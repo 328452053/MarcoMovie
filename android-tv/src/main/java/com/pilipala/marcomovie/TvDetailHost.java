@@ -30,6 +30,7 @@ final class TvDetailHost {
 
     static final int INLINE_PRE_SEARCH_CONCURRENCY = 5;
     static final int INLINE_PRE_SEARCH_MAX_SOURCES = 16;
+    static final long HISTORY_DEFERRED_PRESEARCH_DELAY_MS = 1200L;
     static final int INLINE_PRE_SEARCH_SITE_TIMEOUT_MS = 4500;
     static final int INLINE_PRE_SEARCH_SESSION_TIMEOUT_MS = 12000;
     private static final int INLINE_DETAIL_PREFETCH_CAP = 6;
@@ -541,40 +542,72 @@ final class TvDetailHost {
         line = readyLineIndex(video.lines, matchedPref);
         boolean preferReady = readyLine(video.lines.get(line));
         if (bookmark != null) {
+            boolean matchedBookmarkLine = false;
             for (int i = 0; i < video.lines.size(); i++) {
                 Cms.Line candidate = video.lines.get(i);
                 if (candidate == null
                         || candidate.name == null
                         || !candidate.name.equals(bookmark.line)
                         || (preferReady && !readyLine(candidate))) continue;
+                matchedBookmarkLine = true;
                 line = i;
-                if (candidate.episodes != null) {
-                    int foundIdx = -1;
-                    int bmEpNum = TvSeriesScraper.extractEpisodeNumber(bookmark.episode);
-                    for (int n = 0; n < candidate.episodes.size(); n++) {
-                        Cms.Episode ep = candidate.episodes.get(n);
-                        if (ep != null && Objects.equals(ep.name, bookmark.episode)) {
-                            foundIdx = n;
+                int foundIdx = findBookmarkEpisodeIndex(candidate, bookmark.episode);
+                if (foundIdx >= 0 && candidate.episodes != null) {
+                    page =
+                            (descending ? candidate.episodes.size() - 1 - foundIdx : foundIdx)
+                                    / 50;
+                }
+                break;
+            }
+            // Legacy single-line "Emby" bookmarks seamlessly locate their episode after upgrading
+            // to multi-version Emby lines: strictly prefer exact name match across all ready Emby
+            // lines first, then season+episode match (never matching S2E2 to S1E2).
+            if (!matchedBookmarkLine
+                    && "Emby".equals(bookmark.line)
+                    && bookmark.episode != null
+                    && !bookmark.episode.trim().isEmpty()) {
+                int lineCount = video.lines.size();
+                int chosenLine = -1;
+                int chosenIdx = -1;
+                // Pass 1: exact episode name across ready Emby lines (default line checked first)
+                for (int offset = 0; offset < lineCount; offset++) {
+                    int i = (line + offset) % lineCount;
+                    Cms.Line candidate = video.lines.get(i);
+                    if (candidate == null
+                            || !EmbyMediaSourcePicker.isEmbyLine(candidate)
+                            || (preferReady && !readyLine(candidate))) continue;
+                    int idx = findBookmarkEpisodeIndexExactName(candidate, bookmark.episode);
+                    if (idx >= 0) {
+                        chosenLine = i;
+                        chosenIdx = idx;
+                        break;
+                    }
+                }
+                // Pass 2: season + episode number match across ready Emby lines
+                if (chosenLine < 0) {
+                    for (int offset = 0; offset < lineCount; offset++) {
+                        int i = (line + offset) % lineCount;
+                        Cms.Line candidate = video.lines.get(i);
+                        if (candidate == null
+                                || !EmbyMediaSourcePicker.isEmbyLine(candidate)
+                                || (preferReady && !readyLine(candidate))) continue;
+                        int idx = findBookmarkEpisodeIndexBySeasonAndEp(candidate, bookmark.episode);
+                        if (idx >= 0) {
+                            chosenLine = i;
+                            chosenIdx = idx;
                             break;
                         }
                     }
-                    if (foundIdx < 0 && bmEpNum > 0) {
-                        for (int n = 0; n < candidate.episodes.size(); n++) {
-                            Cms.Episode ep = candidate.episodes.get(n);
-                            if (ep != null
-                                    && TvSeriesScraper.extractEpisodeNumber(ep.name) == bmEpNum) {
-                                foundIdx = n;
-                                break;
-                            }
-                        }
-                    }
-                    if (foundIdx >= 0) {
+                }
+                if (chosenLine >= 0 && chosenIdx >= 0) {
+                    Cms.Line target = video.lines.get(chosenLine);
+                    line = chosenLine;
+                    if (target != null && target.episodes != null) {
                         page =
-                                (descending ? candidate.episodes.size() - 1 - foundIdx : foundIdx)
+                                (descending ? target.episodes.size() - 1 - chosenIdx : chosenIdx)
                                         / 50;
                     }
                 }
-                break;
             }
         }
         if (saved != null && saved.selected)
@@ -610,26 +643,94 @@ final class TvDetailHost {
         return "上次观看 · " + a.historyLabel(bookmark);
     }
 
+    private static int findBookmarkEpisodeIndexExactName(
+            Cms.Line candidate, String bookmarkEpisode) {
+        if (candidate == null || candidate.episodes == null || bookmarkEpisode == null) return -1;
+        for (int n = 0; n < candidate.episodes.size(); n++) {
+            Cms.Episode ep = candidate.episodes.get(n);
+            if (ep != null
+                    && !Cms.pendingLinkNotice(ep.name)
+                    && Cms.hasEpisodeTarget(ep.url)
+                    && Objects.equals(ep.name, bookmarkEpisode)) {
+                return n;
+            }
+        }
+        return -1;
+    }
+
+    private static int findBookmarkEpisodeIndexBySeasonAndEp(
+            Cms.Line candidate, String bookmarkEpisode) {
+        if (candidate == null || candidate.episodes == null || bookmarkEpisode == null) return -1;
+        int bmEpNum = EmbyMediaSourcePicker.extractEmbyEpisodeNumber(bookmarkEpisode);
+        if (bmEpNum <= 0) return -1;
+        int bmSeason = EmbyMediaSourcePicker.extractEmbySeasonNumber(bookmarkEpisode);
+        for (int n = 0; n < candidate.episodes.size(); n++) {
+            Cms.Episode ep = candidate.episodes.get(n);
+            if (ep == null || Cms.pendingLinkNotice(ep.name) || !Cms.hasEpisodeTarget(ep.url)) {
+                continue;
+            }
+            if (EmbyMediaSourcePicker.extractEmbyEpisodeNumber(ep.name) != bmEpNum) continue;
+            int candSeason = EmbyMediaSourcePicker.extractEmbySeasonNumber(ep.name);
+            if (EmbyMediaSourcePicker.seasonsConflict(bmSeason, candSeason)) continue;
+            if (bmSeason >= 0 && candSeason != bmSeason) continue;
+            return n;
+        }
+        return -1;
+    }
+
+    private static int findBookmarkEpisodeIndex(Cms.Line candidate, String bookmarkEpisode) {
+        if (candidate == null || candidate.episodes == null || bookmarkEpisode == null) return -1;
+        for (int n = 0; n < candidate.episodes.size(); n++) {
+            Cms.Episode ep = candidate.episodes.get(n);
+            if (ep != null && Objects.equals(ep.name, bookmarkEpisode)) {
+                return n;
+            }
+        }
+        int bmEpNum = EmbyMediaSourcePicker.extractEmbyEpisodeNumber(bookmarkEpisode);
+        if (bmEpNum > 0) {
+            int bmSeason = EmbyMediaSourcePicker.extractEmbySeasonNumber(bookmarkEpisode);
+            for (int n = 0; n < candidate.episodes.size(); n++) {
+                Cms.Episode ep = candidate.episodes.get(n);
+                if (ep == null) continue;
+                if (EmbyMediaSourcePicker.extractEmbyEpisodeNumber(ep.name) != bmEpNum) continue;
+                int candSeason = EmbyMediaSourcePicker.extractEmbySeasonNumber(ep.name);
+                if (EmbyMediaSourcePicker.seasonsConflict(bmSeason, candSeason)) continue;
+                if (bmSeason >= 0 && candSeason != bmSeason) continue;
+                return n;
+            }
+        }
+        return -1;
+    }
+
     static Cms.Episode resolveActiveEpisode(Cms.Line line, WatchHistory.Entry bookmark) {
         if (line == null || line.episodes == null || line.episodes.isEmpty()) return null;
         if (bookmark != null
-                && Objects.equals(line.name, bookmark.line)
-                && bookmark.episode != null) {
+                && bookmark.episode != null
+                && (Objects.equals(line.name, bookmark.line)
+                        || ("Emby".equals(bookmark.line)
+                                && EmbyMediaSourcePicker.isEmbyLine(line)))) {
             for (Cms.Episode ep : line.episodes) {
                 if (ep != null
                         && !Cms.pendingLinkNotice(ep.name)
                         && Cms.hasEpisodeTarget(ep.url)
                         && bookmark.episode.equals(ep.name)) return ep;
             }
-            int bmNum = TvSeriesScraper.extractEpisodeNumber(bookmark.episode);
+            int bmNum = EmbyMediaSourcePicker.extractEmbyEpisodeNumber(bookmark.episode);
             if (bmNum > 0) {
+                int bmSeason = EmbyMediaSourcePicker.extractEmbySeasonNumber(bookmark.episode);
                 for (Cms.Episode ep : line.episodes) {
-                    if (ep != null
-                            && !Cms.pendingLinkNotice(ep.name)
-                            && Cms.hasEpisodeTarget(ep.url)
-                            && TvSeriesScraper.extractEpisodeNumber(ep.name) == bmNum) {
-                        return ep;
+                    if (ep == null
+                            || Cms.pendingLinkNotice(ep.name)
+                            || !Cms.hasEpisodeTarget(ep.url)) {
+                        continue;
                     }
+                    if (EmbyMediaSourcePicker.extractEmbyEpisodeNumber(ep.name) != bmNum) {
+                        continue;
+                    }
+                    int candSeason = EmbyMediaSourcePicker.extractEmbySeasonNumber(ep.name);
+                    if (EmbyMediaSourcePicker.seasonsConflict(bmSeason, candSeason)) continue;
+                    if (bmSeason >= 0 && candSeason != bmSeason) continue;
+                    return ep;
                 }
             }
         }
@@ -651,6 +752,43 @@ final class TvDetailHost {
             return pendingFallback;
         }
         return null;
+    }
+
+    /**
+     * When entering Detail from Watch History with a concrete saved {@code (site, videoId)}, fetch
+     * that exact last-played source exclusively first without launching 16-source concurrent
+     * pre-search competition. Alternative sources are searched only after the primary source fails
+     * or returns no playable lines (or lazily after the primary source is already ready).
+     */
+    static boolean shouldDeferPreSearchForHistoryPrimary(
+            WatchHistory.Entry historyFallbackBookmark,
+            Cms.Site site,
+            Cms.Video video,
+            boolean initiallyPlayable) {
+        if (initiallyPlayable
+                || historyFallbackBookmark == null
+                || site == null
+                || video == null) {
+            return false;
+        }
+        if (TvCuratedHome.isCuratedSite(site)) return false;
+        if (isGenericPlaceholderVodId(video.id)) return false;
+        return PlaybackController.matchesHistoryFallbackBookmark(
+                historyFallbackBookmark, site, video);
+    }
+
+    /**
+     * Preserves fresh in-memory detail cache populated during the current session (e.g. from focus
+     * prefetch on the Watch History shelf or just returning from playback) for non-netdisk sources,
+     * while still invalidating stale cross-session disk cache so expired links/new episodes refresh
+     * live. Netdisk sites always bypass detail cache so short-lived share tokens are renewed.
+     */
+    static boolean shouldPreserveFreshSessionDetailCache(
+            Cms.Site site, boolean hasInMemoryDetailCache) {
+        return hasInMemoryDetailCache
+                && site != null
+                && !site.isNetdiskSite()
+                && !SourceController.isConfigOrNetdiskSite(site);
     }
 
     private static WatchHistory.Entry findBookmark(MainActivity a, Cms.Site site, Cms.Video video) {
@@ -2099,7 +2237,53 @@ final class TvDetailHost {
                                 activeVideo,
                                 activeBookmark,
                                 query));
-        ui.setSourceSelectListener(
+        if (site != null && site.key != null && !site.key.isEmpty()) {
+            a.lastActiveDetailSiteKey = site.key;
+        }
+        final PreSearchSession initialSession = sessionRef[0];
+        final boolean[] preSearchStarted = {false};
+        final Runnable[] pendingDeferredPreSearch = {null};
+        final Runnable cancelDeferredPreSearch =
+                () -> {
+                    if (pendingDeferredPreSearch[0] != null) {
+                        a.ui.removeCallbacks(pendingDeferredPreSearch[0]);
+                        pendingDeferredPreSearch[0] = null;
+                    }
+                };
+        final Runnable launchPreSearchOnce =
+                () -> {
+                    cancelDeferredPreSearch.run();
+                    if (preSearchStarted[0]
+                            || query.isEmpty()
+                            || !valid.get()
+                            || sessionRef[0] != initialSession
+                            || initialSession.cancelled.get()
+                            || activeSourceRequestSerial[0] != initialRequestSerial) {
+                        return;
+                    }
+                    preSearchStarted[0] = true;
+                    ui.setAllSourceSearchLabel("🔍 全源搜索");
+                    startConcurrentPreSearch(
+                            a,
+                            ui,
+                            valid,
+                            contextRef[0],
+                            initialVideo,
+                            query,
+                            initialSession,
+                            activeSite,
+                            activeVideo,
+                            activeBookmark,
+                            screen,
+                            false,
+                            new boolean[] {hasPlayableLines(activeVideo[0])},
+                            activeSourceRequestSerial,
+                            null);
+                };
+        final boolean deferPreSearchForHistory =
+                shouldDeferPreSearchForHistoryPrimary(
+                        a.historyFallbackBookmark, site, initialVideo, initiallyPlayable);
+        final TvV17DetailScreen.SourceSelectListener baseManualSourceSelect =
                 buildManualSourceSelectListener(
                         a,
                         ui,
@@ -2110,7 +2294,29 @@ final class TvDetailHost {
                         activeVideo,
                         activeBookmark,
                         activeSourceRequestSerial,
-                        query));
+                        query);
+        ui.setSourceSelectListener(
+                cand -> {
+                    cancelDeferredPreSearch.run();
+                    ui.setAllSourceSearchLabel("🔍 全源搜索");
+                    baseManualSourceSelect.onSelect(cand);
+                });
+        ui.setAllSourceSearchAction(
+                () -> {
+                    if (!valid.get()) return;
+                    if (deferPreSearchForHistory && !preSearchStarted[0]) {
+                        launchPreSearchOnce.run();
+                    }
+                    String q =
+                            activeVideo[0] != null && activeVideo[0].title != null
+                                    ? activeVideo[0].title
+                                    : initialVideo.title;
+                    TvDetailAllSourceSearchDialog.show(
+                            a,
+                            q,
+                            (pickedSite, pickedVideo) -> a.openListing(pickedSite, pickedVideo));
+                });
+
         ui.view.addOnAttachStateChangeListener(
                 new View.OnAttachStateChangeListener() {
                     @Override
@@ -2118,6 +2324,7 @@ final class TvDetailHost {
 
                     @Override
                     public void onViewDetachedFromWindow(View v) {
+                        cancelDeferredPreSearch.run();
                         if (sessionRef[0] != null) sessionRef[0].cancel();
                     }
                 });
@@ -2139,7 +2346,7 @@ final class TvDetailHost {
         if (!initiallyPlayable) {
             ui.setSourceLoading("正在获取播放线路…");
             if (screen.focus == null || "detail-back".equals(screen.focus)) {
-                screen.focus = "detail-favorite";
+                screen.focus = initialLoadingFocusTag();
             }
         } else {
             bindSeasonPopupDiscovery(a, site, initialVideo, ui);
@@ -2150,22 +2357,12 @@ final class TvDetailHost {
         a.restore(screen);
 
         if (!query.isEmpty()) {
-            startConcurrentPreSearch(
-                    a,
-                    ui,
-                    valid,
-                    contextRef[0],
-                    initialVideo,
-                    query,
-                    sessionRef[0],
-                    activeSite,
-                    activeVideo,
-                    activeBookmark,
-                    screen,
-                    false,
-                    new boolean[] {initiallyPlayable},
-                    activeSourceRequestSerial,
-                    null);
+            if (deferPreSearchForHistory) {
+                ui.setAllSourceSearchLabel("🔍 查找备用来源");
+                ui.setPreSearchStatus("优先加载上次片源…向右可提前查找备用来源");
+            } else {
+                launchPreSearchOnce.run();
+            }
         }
 
         final MainActivity.Done<Cms.Video>[] bindInPlaceRef = new MainActivity.Done[1];
@@ -2240,6 +2437,7 @@ final class TvDetailHost {
                             histCap);
                     if (resolved.hasPendingLinkNotice && !Cms.hasReadyLines(resolved)) {
                         ui.setSourceFailure("该来源标记线路待补链，可重试本源或查找其它片源");
+                        if (deferPreSearchForHistory) launchPreSearchOnce.run();
                         return;
                     }
                     if (!playable) {
@@ -2276,6 +2474,7 @@ final class TvDetailHost {
                                             return;
                                         }
                                         ui.setSourceFailure("该来源没有返回可播放线路，可在下方片源轨切换其他片源");
+                                        if (deferPreSearchForHistory) launchPreSearchOnce.run();
                                     });
                             return;
                         }
@@ -2288,10 +2487,23 @@ final class TvDetailHost {
                             return;
                         }
                         ui.setSourceFailure("该来源没有返回可播放线路，可在下方片源轨切换其他片源");
+                        if (deferPreSearchForHistory) launchPreSearchOnce.run();
                     } else {
                         ui.setLoadingStatus("");
+                        ui.setAllSourceSearchLabel("🔍 全源搜索");
                         bindSeasonPopupDiscovery(a, site, resolved, ui);
                         focusReadyPlayIfAtEntry(a, screen, ui);
+                        if (deferPreSearchForHistory && !preSearchStarted[0] && !query.isEmpty()) {
+                            ui.setPreSearchStatus("");
+                            cancelDeferredPreSearch.run();
+                            Runnable delayedTask =
+                                    () -> {
+                                        pendingDeferredPreSearch[0] = null;
+                                        launchPreSearchOnce.run();
+                                    };
+                            pendingDeferredPreSearch[0] = delayedTask;
+                            a.ui.postDelayed(delayedTask, HISTORY_DEFERRED_PRESEARCH_DELAY_MS);
+                        }
                     }
                 };
         bindInPlaceRef[0] = bindInPlace;
@@ -2334,6 +2546,7 @@ final class TvDetailHost {
                                         return;
                                     }
                                     ui.setSourceFailure(a.message(error));
+                                    if (deferPreSearchForHistory) launchPreSearchOnce.run();
                                 });
                         return;
                     }
@@ -2346,6 +2559,7 @@ final class TvDetailHost {
                         return;
                     }
                     ui.setSourceFailure(a.message(error));
+                    if (deferPreSearchForHistory) launchPreSearchOnce.run();
                 };
 
         if (ready != null) {
@@ -2399,7 +2613,8 @@ final class TvDetailHost {
                         ui.setSourceFailure("该来源没有返回可播放线路");
                     });
         } else {
-            if (a.historyFallbackBookmark != null
+            final boolean requireFreshNetwork = a.historyFallbackBookmark != null;
+            if (requireFreshNetwork
                     && site != null
                     && site.key != null
                     && listing != null
@@ -2407,10 +2622,14 @@ final class TvDetailHost {
                     && !listing.id.trim().isEmpty()) {
                 String staleKey =
                         a.engineEpoch + ":" + site.key.length() + ":" + site.key + listing.id;
-                a.detailCache.remove(staleKey);
-                SourceController.invalidateDetailDiskCache(a, site, listing.id);
+                boolean hasFreshNetCache = a.detailCache.hasFreshNetwork(staleKey);
+                if (!shouldPreserveFreshSessionDetailCache(site, hasFreshNetCache)) {
+                    a.detailCache.remove(staleKey);
+                    SourceController.invalidateDetailDiskCache(a, site, listing.id);
+                }
             }
-            a.loadDetail(site, listing.id, bindInPlace, onDetailError);
+            SourceController.loadDetail(
+                    a, site, listing.id, bindInPlace, onDetailError, false, requireFreshNetwork);
         }
     }
 
@@ -2895,7 +3114,8 @@ final class TvDetailHost {
                 });
 
         mountDetail(a, ui, paintStart, false);
-        screen.focus = "detail-favorite";
+        ui.setSourceLoading("正在为您查找可播片源…");
+        screen.focus = initialLoadingFocusTag();
         a.restore(screen);
 
         List<Cms.Site> allSources = collectUserSearchableSites(a);
@@ -2942,9 +3162,14 @@ final class TvDetailHost {
         ui.play.requestFocus();
     }
 
+    static String initialLoadingFocusTag() {
+        return "detail-play";
+    }
+
     static boolean isPendingEntryFocusTag(Object tag) {
         return "detail-play".equals(tag)
                 || "detail-back".equals(tag)
-                || "detail-favorite".equals(tag);
+                || "detail-favorite".equals(tag)
+                || "detail-all-source-search".equals(tag);
     }
 }

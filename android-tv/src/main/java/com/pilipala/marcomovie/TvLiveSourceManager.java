@@ -226,6 +226,7 @@ final class TvLiveSourceManager {
                 if (memory.lastChannel(url).isEmpty()) {
                     memory.rememberChannel(url, memory.lastChannel(oldUrl));
                 }
+                memory.migrateSourceScope(oldUrl, url);
             }
             LiveController.clearCatalogCache();
             a.toast("直播源已更新");

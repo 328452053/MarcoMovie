@@ -74,6 +74,12 @@ final class TvInPlayerSourceSwitcher {
             Cms.Episode from,
             SeriesScrapeStore.OverrideRecord fromOv) {
         if (line == null || Cms.pendingLine(line) || line.episodes.isEmpty()) return null;
+        if (from != null && EmbyMediaSourcePicker.isSameEmbyServerLine(from.url, line)) {
+            String[] fromEmby = EmbyEngine.extractEmbyItemAndSourceId(from.url);
+            return fromEmby != null
+                    ? EmbyMediaSourcePicker.findEpisodeByEmbyItemId(line, fromEmby[0])
+                    : null;
+        }
         Cms.Episode preferred =
                 TvSeriesScraper.findMatchingEpisodeAcrossSources(
                         title, line, targetOv, fromLine, from, fromOv);
@@ -368,12 +374,35 @@ final class TvInPlayerSourceSwitcher {
                         ? resolved.media.optJSONArray("qualities")
                         : null;
         int qCount = qualities != null && qualities.length() > 1 ? qualities.length() : 0;
+        org.json.JSONArray embyVersions =
+                resolved != null && resolved.media != null
+                        ? resolved.media.optJSONArray("_embyVersions")
+                        : null;
+        int curEmbyVerIdx =
+                resolved != null && resolved.media != null
+                        ? resolved.media.optInt("_embyVersionIdx", 0)
+                        : 0;
+        Cms.Episode curActiveEp = a.activeEpisode != null ? a.activeEpisode : resolved;
+        String[] curEmbyParsed =
+                EmbyEngine.extractEmbyItemAndSourceId(
+                        curActiveEp != null && curActiveEp.url != null
+                                ? curActiveEp.url
+                                : (resolved != null ? resolved.url : ""));
+        String curEmbyItemId = curEmbyParsed != null ? curEmbyParsed[0] : "";
         List<String> videoTracks =
                 (a.player != null && a.prepared)
                         ? a.player.trackLabels(2)
                         : Collections.emptyList();
         int vTrackMenuCount = videoTracks.size() > 1 ? videoTracks.size() + 1 : 0;
         boolean isLiveMode = site != null && "live".equals(site.key);
+        int embyVerCount =
+                (!isLiveMode
+                                && embyVersions != null
+                                && embyVersions.length() > 1
+                                && !EmbyMediaSourcePicker.allVersionsCoveredByLines(
+                                        video, curEmbyItemId, embyVersions))
+                        ? embyVersions.length()
+                        : 0;
         boolean canCrossSource =
                 video != null
                         && video.title != null
@@ -397,12 +426,18 @@ final class TvInPlayerSourceSwitcher {
             }
         }
 
-        if (lineCount == 0 && qCount == 0 && vTrackMenuCount == 0 && !canCrossSource && !canEpg) {
+        if (lineCount == 0
+                && embyVerCount == 0
+                && qCount == 0
+                && vTrackMenuCount == 0
+                && !canCrossSource
+                && !canEpg) {
             return null;
         }
 
         int groupCount =
                 (lineCount > 0 ? 1 : 0)
+                        + (embyVerCount > 0 ? 1 : 0)
                         + ((qCount > 0 || vTrackMenuCount > 0) ? 1 : 0)
                         + (canEpg ? 1 : 0)
                         + (canCrossSource ? 1 : 0);
@@ -425,13 +460,37 @@ final class TvInPlayerSourceSwitcher {
                 if (name.isEmpty()) name = "线路 " + (i + 1);
                 String quality = TvSeriesScraper.extractLineAndSourceQualityTag("", "", l);
                 int epCnt = l != null && l.episodes != null ? l.episodes.size() : 0;
-                StringBuilder label = new StringBuilder(name);
-                if (!quality.isEmpty()) label.append(" · ").append(quality);
+                String baseLabel = EmbyMediaSourcePicker.appendNonRedundantSpec(name, quality);
+                StringBuilder label = new StringBuilder(baseLabel);
                 if (epCnt > 1) label.append(" · ").append(epCnt).append("集");
-                if (active) label.append("（当前）");
+                if (active) {
+                    label.append("（当前）");
+                } else if (EmbyMediaSourcePicker.isSameEmbyLineSwitch(curEmbyItemId, l)
+                        && EmbyMediaSourcePicker.findEpisodeByEmbyItemId(l, curEmbyItemId) == null) {
+                    label.append("（无本集）");
+                }
                 rows.add(
                         PlayerBubble.Row.itemWithKey(
                                 nextActionIdx++, "line:" + i, label.toString(), active, true));
+            }
+        }
+
+        // 1b. 本集 Emby 多版本（当从播放历史直达或本集有额外 MediaSource 未包含在当前线路时展示）
+        final int embyVerStart = nextActionIdx;
+        if (embyVerCount > 0) {
+            if (useHeaders) rows.add(PlayerBubble.Row.header("本集版本"));
+            for (int ev = 0; ev < embyVerCount; ev++) {
+                org.json.JSONObject evObj = embyVersions.optJSONObject(ev);
+                String evName =
+                        evObj != null ? evObj.optString("name", "版本 " + (ev + 1)) : "版本 " + (ev + 1);
+                boolean activeEv = (ev == curEmbyVerIdx);
+                rows.add(
+                        PlayerBubble.Row.itemWithKey(
+                                nextActionIdx++,
+                                "embyver:" + ev,
+                                evName + (activeEv ? "（当前）" : ""),
+                                activeEv,
+                                true));
             }
         }
 
@@ -525,8 +584,12 @@ final class TvInPlayerSourceSwitcher {
         }
 
         int initialFocus;
-        if (lineCount > 0) {
+        if (embyVerCount > 0 && lineCount <= 1) {
+            initialFocus = embyVerStart + Math.max(0, Math.min(embyVerCount - 1, curEmbyVerIdx));
+        } else if (lineCount > 0) {
             initialFocus = lineStart + Math.max(0, Math.min(lineCount - 1, curLineIdx));
+        } else if (embyVerCount > 0) {
+            initialFocus = embyVerStart + Math.max(0, Math.min(embyVerCount - 1, curEmbyVerIdx));
         } else if (qCount > 0) {
             initialFocus = qStart + Math.max(0, Math.min(qCount - 1, currentQualityIdx));
         } else if (vTrackMenuCount > 0) {
@@ -551,14 +614,19 @@ final class TvInPlayerSourceSwitcher {
         String panelTitle =
                 altCount > 0
                         ? "换源 / 线路 / 画质"
-                        : ((lineCount > 0 && (qCount > 0 || vTrackMenuCount > 0))
+                        : ((lineCount > 0 && (embyVerCount > 0 || qCount > 0 || vTrackMenuCount > 0))
                                 ? "线路 / 画质"
-                                : (lineCount > 0 ? "线路与换源" : "清晰度 / 片源"));
+                                : (embyVerCount > 0
+                                        ? "版本 / 画质"
+                                        : (lineCount > 0 ? "线路与换源" : "清晰度 / 片源")));
         String signature = computeMenuSignature(panelTitle, statusBanner, rows);
 
         final int finalVTrackMenuCount = vTrackMenuCount;
         final int finalQCount = qCount;
         final org.json.JSONArray finalQualities = qualities;
+        final int finalEmbyVerCount = embyVerCount;
+        final org.json.JSONArray finalEmbyVersions = embyVersions;
+        final String finalCurEmbyItemId = curEmbyItemId;
         final int finalScanMoreIdx = scanMoreIdx;
         final int finalCrossSearchIdx = crossSearchIdx;
         final List<TvDetailHost.SourceCandidate> finalAltSources = altSources;
@@ -631,6 +699,51 @@ final class TvInPlayerSourceSwitcher {
                         }
                         return;
                     }
+                    int evChoice = i - embyVerStart;
+                    if (evChoice >= 0 && evChoice < finalEmbyVerCount && finalEmbyVersions != null) {
+                        org.json.JSONObject evObj = finalEmbyVersions.optJSONObject(evChoice);
+                        if (evObj != null) {
+                            String vUrl = evObj.optString("url", "").trim();
+                            String vItemId = evObj.optString("itemId", "").trim();
+                            String vSourceId = evObj.optString("id", "").trim();
+                            if (!vUrl.isEmpty()) {
+                                int resumePos = currentResumePos(a, isLiveMode, 0);
+                                PlaybackControls.markSleepTimerInPlaceSwitch();
+                                Object[] matchedLineEp =
+                                        EmbyMediaSourcePicker.findLineAndEpisodeForMediaSource(
+                                                video, vItemId, vSourceId);
+                                if (matchedLineEp != null) {
+                                    a.changeEpisode(
+                                            site,
+                                            video,
+                                            (Cms.Line) matchedLineEp[0],
+                                            (Cms.Episode) matchedLineEp[1],
+                                            resumePos);
+                                } else {
+                                    Cms.Episode prevEp =
+                                            a.activeEpisode != null ? a.activeEpisode : resolved;
+                                    Cms.Episode nextEp = new Cms.Episode();
+                                    nextEp.name =
+                                            prevEp != null && prevEp.name != null
+                                                    ? prevEp.name
+                                                    : "";
+                                    nextEp.url = vUrl;
+                                    if (prevEp != null && prevEp.headers != null) {
+                                        nextEp.headers.putAll(prevEp.headers);
+                                    }
+                                    Cms.Line targetLine = a.activeLine;
+                                    if (targetLine == null
+                                            && video != null
+                                            && video.lines != null
+                                            && !video.lines.isEmpty()) {
+                                        targetLine = video.lines.get(0);
+                                    }
+                                    a.changeEpisode(site, video, targetLine, nextEp, resumePos);
+                                }
+                            }
+                        }
+                        return;
+                    }
                     int lineIdx = i - lineStart;
                     if (lineIdx >= 0 && lineIdx < lineCount) {
                         Cms.Line line = video.lines.get(lineIdx);
@@ -640,9 +753,17 @@ final class TvInPlayerSourceSwitcher {
                             SeriesScrapeStore.OverrideRecord ov =
                                     SeriesScrapeStore.load(
                                             a, site != null ? site.key : "", video.id, video.title);
-                            Cms.Episode matched =
-                                    matchingReadyEpisode(
-                                            video.title, line, ov, a.activeLine, prevEp, ov);
+                            Cms.Episode matched;
+                            if (EmbyMediaSourcePicker.isSameEmbyLineSwitch(
+                                    finalCurEmbyItemId, line)) {
+                                matched =
+                                        EmbyMediaSourcePicker.findEpisodeByEmbyItemId(
+                                                line, finalCurEmbyItemId);
+                            } else {
+                                matched =
+                                        matchingReadyEpisode(
+                                                video.title, line, ov, a.activeLine, prevEp, ov);
+                            }
                             if (matched == null) {
                                 a.toast("这条线路没有当前可播剧集，已保持当前播放");
                                 return;

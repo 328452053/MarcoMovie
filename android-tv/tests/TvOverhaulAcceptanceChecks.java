@@ -150,6 +150,7 @@ public final class TvOverhaulAcceptanceChecks {
         // overexposure
         String homeSrc = readTvSrc("HomeScreen.java");
         String ambientSrc = readTvSrc("HomeAmbient.java");
+        String posterSrc = readTvSrc("ImmersivePoster.java");
         check(
                 homeSrc.contains("PorterDuff.Mode.DST_IN")
                         && !homeSrc.contains("PorterDuff.Mode.ADD")
@@ -159,7 +160,9 @@ public final class TvOverhaulAcceptanceChecks {
                         && homeSrc.contains("LEFT_SCRIM_WIDTH_RATIO = 0.48f")
                         && homeSrc.contains("home-immersive-backdrop-stage")
                         && homeSrc.contains("scheduleHeroPreview(")
-                        && homeSrc.contains("sampleHeroBottomEdge("),
+                        && (homeSrc.contains("sampleHeroBottomEdge(")
+                                || (homeSrc.contains("peekBottomEdgeColors(")
+                                        && posterSrc.contains("HomeAmbient.sampleHeroBottomEdge("))),
                 "HomeScreen uses DST_IN hardware stage, narrow 0.48w left scrim, zero opaque #ff0b0e14 bottom fill, zero clearToPlaceholder, and 180ms card-to-hero linkage");
         check(
                 ambientSrc.contains("wanted = null;")
@@ -1196,8 +1199,11 @@ public final class TvOverhaulAcceptanceChecks {
                                 "updateColumn.addView(rightCard, new LinearLayout.LayoutParams(-1, -2));")
                         && updateSrc.contains(
                                 "updateColumn.addView(bottomStrip, new LinearLayout.LayoutParams(-1, -2));")
-                        && updateSrc.contains(
-                                "donateCard, primaryBtn, secondaryActionBtn, viewAllNotesBtn, modeRow, installRow);")
+                        && updateSrc.contains("primaryBtn.setNextFocusRightId(secondaryActionBtn.getId());")
+                        && updateSrc.contains("primaryBtn.setNextFocusDownId(viewAllNotesBtn.getId());")
+                        && updateSrc.contains("viewAllNotesBtn.setNextFocusDownId(modeRow.getId());")
+                        && updateSrc.contains("modeRow.setNextFocusDownId(installRow.getId());")
+                        && updateSrc.contains("sponsorEntry.setNextFocusDownId(primaryBtn.getId());")
                         && updateSrc.contains(
                                 "leftCard.addView(leftActionRow, new LinearLayout.LayoutParams(-1, a.dp(46)));")
                         && updateSrc.contains(

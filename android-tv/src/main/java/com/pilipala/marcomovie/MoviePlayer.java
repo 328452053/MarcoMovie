@@ -1772,7 +1772,8 @@ public class MoviePlayer {
             exo.setTrackSelectionParameters(paramBuilder.build());
             exo.setMediaSource(playbackSource(address));
             exo.prepare();
-        } catch (Exception error) {
+        } catch (Throwable error) {
+            if (error instanceof ThreadDeath) throw (ThreadDeath) error;
             lastError = error.getClass().getSimpleName();
             if (errorListener != null)
                 errorListener.onError(
@@ -2776,6 +2777,16 @@ public class MoviePlayer {
             int maxBuf = Math.max(10000, Math.min(userBufferMs, 16000));
             return new LoadControlProfile(
                     6000, maxBuf, startBufferMs, rebufferMs, 16 * 1024 * 1024, false);
+        }
+        if (memoryClassMb > 0 && memoryClassMb <= 192) {
+            int maxBuf = Math.max(12000, Math.min(userBufferMs, 20000));
+            return new LoadControlProfile(
+                    Math.min(8000, maxBuf),
+                    maxBuf,
+                    startBufferMs,
+                    rebufferMs,
+                    24 * 1024 * 1024,
+                    false);
         }
         if (memoryClassMb > 0 && memoryClassMb <= 256) {
             int maxBuf = Math.max(15000, Math.min(userBufferMs, 30000));

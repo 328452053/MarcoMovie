@@ -90,6 +90,18 @@ final class ImageLoader {
     private static final java.util.Map<String, InFlightEntry> IN_FLIGHT = new java.util.HashMap<>();
     private static final java.util.WeakHashMap<Object, Integer> OWNER_BIND_TOKENS =
             new java.util.WeakHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicLong DIAG_SUBMITTED =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong DIAG_STARTED =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong DIAG_REJECTED =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong DIAG_CANCELLED =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong DIAG_QUEUE_WAIT_TOTAL_MS =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong DIAG_QUEUE_WAIT_MAX_MS =
+            new java.util.concurrent.atomic.AtomicLong();
     private static final ConcurrentHashMap<String, String> LAST_CACHE_KEY_BY_URL =
             new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Long> POSTER_DISK_INDEX =
@@ -103,9 +115,9 @@ final class ImageLoader {
     private static final long DISK_FRESH_MS = 7L * 24 * 3600 * 1000L;
     private static final long NEGATIVE_HOST_TTL_MS = 45_000L;
     private static final long NEGATIVE_URL_TTL_MS = 60_000L;
-    private static final ExecutorService DISK_DECODE_POOL = createDiskDecodePool();
+    private static final ThreadPoolExecutor DISK_DECODE_POOL = createDiskDecodePool();
 
-    private static ExecutorService createDiskDecodePool() {
+    private static ThreadPoolExecutor createDiskDecodePool() {
         ThreadPoolExecutor pool =
                 new ThreadPoolExecutor(
                         4,
@@ -114,7 +126,18 @@ final class ImageLoader {
                         java.util.concurrent.TimeUnit.SECONDS,
                         new java.util.concurrent.LinkedBlockingQueue<Runnable>(),
                         r -> {
-                            Thread t = new Thread(r, "artwork-disk");
+                            Thread t =
+                                    new Thread(
+                                            () -> {
+                                                try {
+                                                    android.os.Process.setThreadPriority(
+                                                            android.os.Process
+                                                                    .THREAD_PRIORITY_BACKGROUND);
+                                                } catch (Throwable ignored) {
+                                                }
+                                                r.run();
+                                            },
+                                            "artwork-disk");
                             t.setDaemon(true);
                             return t;
                         });
@@ -122,18 +145,64 @@ final class ImageLoader {
         return pool;
     }
 
-    static void ensureArtworkPoolCapacity(ExecutorService pool) {
+    static void configureArtworkPoolBudget(ExecutorService pool, boolean lowRam) {
         if (!(pool instanceof ThreadPoolExecutor)) return;
-        ThreadPoolExecutor tpe = (ThreadPoolExecutor) pool;
-        try {
-            if (tpe.getMaximumPoolSize() < 14) {
-                tpe.setMaximumPoolSize(14);
-            }
-            if (tpe.getCorePoolSize() < 10) {
-                tpe.setCorePoolSize(10);
-            }
-        } catch (Throwable ignored) {
+        int cap = MainActivity.startupArtworkPoolCap(lowRam);
+        MainActivity.resizeStartupArtworkPool((ThreadPoolExecutor) pool, cap);
+    }
+
+    static void configureDiskDecodePool(int threads) {
+        int cap = Math.max(2, Math.min(4, threads));
+        if (cap > DISK_DECODE_POOL.getMaximumPoolSize()) {
+            DISK_DECODE_POOL.setMaximumPoolSize(cap);
         }
+        DISK_DECODE_POOL.setCorePoolSize(cap);
+        if (cap < DISK_DECODE_POOL.getMaximumPoolSize()) {
+            DISK_DECODE_POOL.setMaximumPoolSize(cap);
+        }
+    }
+
+    static int diskDecodePoolCapacity() {
+        return DISK_DECODE_POOL.getMaximumPoolSize();
+    }
+
+    static String diagnosticSnapshot(ExecutorService artworkPool) {
+        int artActive = -1, artQueue = -1, artCore = -1, artMax = -1;
+        if (artworkPool instanceof ThreadPoolExecutor) {
+            ThreadPoolExecutor tpe = (ThreadPoolExecutor) artworkPool;
+            artActive = tpe.getActiveCount();
+            artQueue = tpe.getQueue().size();
+            artCore = tpe.getCorePoolSize();
+            artMax = tpe.getMaximumPoolSize();
+        }
+        long started = DIAG_STARTED.get();
+        long avgWait = started > 0L ? (DIAG_QUEUE_WAIT_TOTAL_MS.get() / started) : 0L;
+        return "art="
+                + artActive
+                + "/"
+                + artCore
+                + ".."
+                + artMax
+                + " q="
+                + artQueue
+                + " disk="
+                + DISK_DECODE_POOL.getActiveCount()
+                + "/"
+                + DISK_DECODE_POOL.getMaximumPoolSize()
+                + " dq="
+                + DISK_DECODE_POOL.getQueue().size()
+                + " inFlight="
+                + inFlightCount()
+                + " submitted="
+                + DIAG_SUBMITTED.get()
+                + " rejected="
+                + DIAG_REJECTED.get()
+                + " cancelled="
+                + DIAG_CANCELLED.get()
+                + " waitAvgMs="
+                + avgWait
+                + " waitMaxMs="
+                + DIAG_QUEUE_WAIT_MAX_MS.get();
     }
 
     static void prewarmDiskIndexAsync(Context context) {
@@ -253,6 +322,7 @@ final class ImageLoader {
         image.setTag(TAG_INFLIGHT_KEY, null);
         try {
             image.setImageDrawable(null);
+            TvV17PosterCard.onPosterBitmapCleared(image);
         } catch (Throwable ignored) {
         }
         if (keyObj instanceof String) {
@@ -548,7 +618,6 @@ final class ImageLoader {
     static void preloadDiskCachedPoster(
             final MainActivity a, String address, int targetWidth, int targetHeight) {
         if (a == null || a.images == null || a.artwork == null || address == null) return;
-        ensureArtworkPoolCapacity(a.artwork);
         ensurePosterDiskIndexAsync(a);
         final String normalized = normalizeArtworkAddress(address);
         final boolean isLocal = isLocalArtworkAddress(normalized);
@@ -683,7 +752,6 @@ final class ImageLoader {
             unbindBitmapTarget(a, ownerToken);
         }
         if (a == null || callback == null || address == null || address.isEmpty()) return;
-        ensureArtworkPoolCapacity(a.artwork);
         ensurePosterDiskIndexAsync(a);
         if (isScopeCancelled(scopeToken) || (ticket != 0 && ticket != a.generation)) return;
         final String normalized = normalizeArtworkAddress(address);
@@ -740,112 +808,114 @@ final class ImageLoader {
                 isLocalArtworkAddress(normalized) || hasFreshDiskCachedPoster(a, normalized, false);
         java.util.concurrent.ExecutorService targetPool =
                 preferDiskPool ? DISK_DECODE_POOL : a.artwork;
-        Future<?> request =
-                RequestScope.submit(
-                        targetPool,
-                        () -> {
-                            if (!hasActiveWaiters(key, owned, a.generation)) return;
-                            try {
-                                byte[] bytes;
-                                if (isLocalArtworkAddress(normalized)) {
-                                    bytes = readLocalArtworkBytes(a, normalized);
-                                } else {
-                                    Cms.ImageRequest source = Cms.imageRequest(normalized);
-                                    String resolvedUrl = Cms.normalizeHttp(source.url);
-                                    if (resolvedUrl.startsWith("catpaw://")) {
-                                        resolvedUrl =
-                                                new com.pilipala.catpaw.CatPawHost(a)
-                                                        .resolve(resolvedUrl);
-                                    }
-                                    String targetUrl = upgradePosterUrl(resolvedUrl, false);
-                                    bytes =
-                                            fetchPosterBytesWithFallback(
-                                                    a, source, resolvedUrl, targetUrl, false);
-                                }
-                                if (bytes == null || bytes.length == 0) return;
-                                if (!hasActiveWaiters(key, owned, a.generation)) return;
-                                BitmapFactory.Options options = new BitmapFactory.Options();
-                                options.inJustDecodeBounds = true;
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
-                                if (options.outWidth <= 0 || options.outHeight <= 0) return;
-                                options.inSampleSize =
-                                        ImageDecodePolicy.sample(
-                                                options.outWidth,
-                                                options.outHeight,
-                                                width,
-                                                height,
-                                                true,
-                                                false);
-                                if (a.isTvDevice()) {
-                                    options.inPreferredConfig = Bitmap.Config.RGB_565;
-                                }
-                                options.inJustDecodeBounds = false;
-                                RequestScope.current().check();
-                                Bitmap decoded =
-                                        BitmapFactory.decodeByteArray(
-                                                bytes, 0, bytes.length, options);
-                                final Bitmap bitmap =
-                                        downscaleTvCardPosterIfOversized(a, decoded, width, height);
-                                if (bitmap == null) return;
-                                if (Thread.currentThread().isInterrupted()
-                                        || !hasActiveWaiters(key, owned, a.generation)) {
-                                    bitmap.recycle();
+        final long queuedAtMs = System.nanoTime() / 1_000_000L;
+        DIAG_SUBMITTED.incrementAndGet();
+        final Future<?> request;
+        try {
+            request =
+                    RequestScope.submit(
+                            targetPool,
+                            () -> {
+                                recordQueueWaitMs(queuedAtMs);
+                                if (!hasActiveWaiters(key, owned, a.generation)) {
+                                    DIAG_CANCELLED.incrementAndGet();
                                     return;
                                 }
-                                putCachedBitmap(a, normalized, key, bitmap);
-                                final java.util.List<Waiter> targets;
-                                synchronized (IN_FLIGHT) {
-                                    InFlightEntry removed =
-                                            IN_FLIGHT.get(key) == owned
-                                                    ? IN_FLIGHT.remove(key)
-                                                    : null;
-                                    targets =
-                                            removed == null
-                                                    ? java.util.Collections.<Waiter>emptyList()
-                                                    : new java.util.ArrayList<>(removed.waiters);
-                                }
-                                if (targets.isEmpty()) return;
-                                a.ui.post(
-                                        () -> {
-                                            if (a.isFinishing() || bitmap.isRecycled()) return;
-                                            boolean tv = a.isTvDevice();
-                                            for (Waiter waiter : targets) {
-                                                if (waiter.callback != null) {
-                                                    if (isBitmapWaiterStillValid(
-                                                            waiter, a.generation)) {
-                                                        waiter.callback.onBitmap(bitmap);
-                                                    }
-                                                } else if (waiter.viewRef != null) {
-                                                    ImageView target = waiter.viewRef.get();
-                                                    if (isTargetStillBound(
-                                                            target, normalized, waiter)) {
-                                                        target.setImageBitmap(bitmap);
-                                                        if (tv
-                                                                && !a.reduced
-                                                                && target.isAttachedToWindow()) {
-                                                            target.animate().cancel();
-                                                            target.setAlpha(0f);
-                                                            target.animate()
-                                                                    .alpha(1f)
-                                                                    .setDuration(160L)
-                                                                    .start();
-                                                        } else if (target.getAlpha() != 1f) {
-                                                            target.animate().cancel();
-                                                            target.setAlpha(1f);
+                                try {
+                                    byte[] bytes;
+                                    if (isLocalArtworkAddress(normalized)) {
+                                        bytes = readLocalArtworkBytes(a, normalized);
+                                    } else {
+                                        Cms.ImageRequest source = Cms.imageRequest(normalized);
+                                        String resolvedUrl = Cms.normalizeHttp(source.url);
+                                        if (resolvedUrl.startsWith("catpaw://")) {
+                                            resolvedUrl =
+                                                    new com.pilipala.catpaw.CatPawHost(a)
+                                                            .resolve(resolvedUrl);
+                                        }
+                                        String targetUrl = upgradePosterUrl(resolvedUrl, false);
+                                        bytes =
+                                                fetchPosterBytesWithFallback(
+                                                        a, source, resolvedUrl, targetUrl, false);
+                                    }
+                                    if (bytes == null || bytes.length == 0) return;
+                                    if (!hasActiveWaiters(key, owned, a.generation)) {
+                                        DIAG_CANCELLED.incrementAndGet();
+                                        return;
+                                    }
+                                    BitmapFactory.Options options = new BitmapFactory.Options();
+                                    options.inJustDecodeBounds = true;
+                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+                                    if (options.outWidth <= 0 || options.outHeight <= 0) return;
+                                    options.inSampleSize =
+                                            ImageDecodePolicy.sample(
+                                                    options.outWidth,
+                                                    options.outHeight,
+                                                    width,
+                                                    height,
+                                                    true,
+                                                    false);
+                                    if (a.isTvDevice()) {
+                                        options.inPreferredConfig = Bitmap.Config.RGB_565;
+                                    }
+                                    options.inJustDecodeBounds = false;
+                                    RequestScope.current().check();
+                                    Bitmap decoded =
+                                            BitmapFactory.decodeByteArray(
+                                                    bytes, 0, bytes.length, options);
+                                    final Bitmap bitmap =
+                                            downscaleTvCardPosterIfOversized(
+                                                    a, decoded, width, height);
+                                    if (bitmap == null) return;
+                                    if (Thread.currentThread().isInterrupted()
+                                            || !hasActiveWaiters(key, owned, a.generation)) {
+                                        DIAG_CANCELLED.incrementAndGet();
+                                        bitmap.recycle();
+                                        return;
+                                    }
+                                    putCachedBitmap(a, normalized, key, bitmap);
+                                    final java.util.List<Waiter> targets;
+                                    synchronized (IN_FLIGHT) {
+                                        InFlightEntry removed =
+                                                IN_FLIGHT.get(key) == owned
+                                                        ? IN_FLIGHT.remove(key)
+                                                        : null;
+                                        targets =
+                                                removed == null
+                                                        ? java.util.Collections.<Waiter>emptyList()
+                                                        : new java.util.ArrayList<>(
+                                                                removed.waiters);
+                                    }
+                                    if (targets.isEmpty()) return;
+                                    a.ui.post(
+                                            () -> {
+                                                if (a.isFinishing() || bitmap.isRecycled()) return;
+                                                boolean tv = a.isTvDevice();
+                                                for (Waiter waiter : targets) {
+                                                    if (waiter.callback != null) {
+                                                        if (isBitmapWaiterStillValid(
+                                                                waiter, a.generation)) {
+                                                            waiter.callback.onBitmap(bitmap);
                                                         }
-                                                        if (!tv) {
-                                                            com.pilipala.glass.GlassworkSurface
-                                                                    .invalidateBackdrop(target);
+                                                    } else if (waiter.viewRef != null) {
+                                                        ImageView target = waiter.viewRef.get();
+                                                        if (isTargetStillBound(
+                                                                target, normalized, waiter)) {
+                                                            deliverImageViewBitmap(
+                                                                    a, target, bitmap, tv);
                                                         }
                                                     }
                                                 }
-                                            }
-                                        });
-                            } catch (Throwable ignored) {
-                            } finally {
-                                finishFailedArtwork(a, key, owned);
-                            }
-                        });
+                                            });
+                                } catch (Throwable ignored) {
+                                } finally {
+                                    finishFailedArtwork(a, key, owned);
+                                }
+                            });
+        } catch (RuntimeException rejected) {
+            releaseRejectedArtwork(a, key, owned);
+            return;
+        }
         boolean cancelImmediately = false;
         synchronized (IN_FLIGHT) {
             owned.future = request;
@@ -854,6 +924,7 @@ final class ImageLoader {
             }
         }
         if (cancelImmediately) {
+            DIAG_CANCELLED.incrementAndGet();
             request.cancel(true);
             return;
         }
@@ -862,6 +933,59 @@ final class ImageLoader {
             if (f.isDone() || f.isCancelled()) it.remove();
         }
         a.artworkRequests.add(request);
+    }
+
+    private static void recordQueueWaitMs(long queuedAtMs) {
+        long waited = Math.max(0L, (System.nanoTime() / 1_000_000L) - queuedAtMs);
+        DIAG_STARTED.incrementAndGet();
+        DIAG_QUEUE_WAIT_TOTAL_MS.addAndGet(waited);
+        long prevMax = DIAG_QUEUE_WAIT_MAX_MS.get();
+        while (waited > prevMax && !DIAG_QUEUE_WAIT_MAX_MS.compareAndSet(prevMax, waited)) {
+            prevMax = DIAG_QUEUE_WAIT_MAX_MS.get();
+        }
+    }
+
+    /**
+     * Releases an in-flight entry whose submission was rejected by a saturated/closing executor.
+     * Never executes rejected work synchronously on the calling UI thread, clears owner tokens so
+     * callers can retry cleanly, and notifies fallback callbacks asynchronously.
+     */
+    private static void releaseRejectedArtwork(MainActivity a, String key, InFlightEntry owned) {
+        DIAG_REJECTED.incrementAndGet();
+        java.util.List<Waiter> released;
+        synchronized (IN_FLIGHT) {
+            if (IN_FLIGHT.get(key) == owned) {
+                IN_FLIGHT.remove(key);
+            }
+            released = new java.util.ArrayList<>(owned.waiters);
+            owned.waiters.clear();
+            for (Waiter w : released) {
+                if (w.ownerToken != null) {
+                    Integer curBind = OWNER_BIND_TOKENS.get(w.ownerToken);
+                    if (curBind != null && curBind.intValue() == w.bindToken) {
+                        OWNER_BIND_TOKENS.remove(w.ownerToken);
+                    }
+                }
+            }
+        }
+        for (Waiter waiter : released) {
+            if (waiter.viewRef != null) {
+                ImageView iv = waiter.viewRef.get();
+                if (iv != null && key.equals(iv.getTag(TAG_INFLIGHT_KEY))) {
+                    iv.setTag(TAG_INFLIGHT_KEY, null);
+                }
+            }
+            if (waiter.callback instanceof BitmapFallbackCallback) {
+                a.ui.post(
+                        () -> {
+                            if (!a.isFinishing()
+                                    && !isScopeCancelled(waiter.scopeToken)
+                                    && (waiter.ticket == 0 || waiter.ticket == a.generation)) {
+                                ((BitmapFallbackCallback) waiter.callback).onUnavailable();
+                            }
+                        });
+            }
+        }
     }
 
     // Successful decodes already removed this entry. Report a failure only to still-bound
@@ -902,10 +1026,10 @@ final class ImageLoader {
                 && !normalized.startsWith("catpaw://")
                 && !isLocalArtworkAddress(normalized)) {
             image.setImageDrawable(null);
+            TvV17PosterCard.onPosterBitmapCleared(image);
             return;
         }
         address = normalized;
-        ensureArtworkPoolCapacity(a.artwork);
         ensurePosterDiskIndexAsync(a);
         final int ticket = a.generation;
         int rawViewW = image.getWidth();
@@ -932,6 +1056,7 @@ final class ImageLoader {
             image.animate().cancel();
             if (image.getAlpha() != 1f) image.setAlpha(1f);
             image.setImageBitmap(immediate);
+            if (a.isTvDevice()) TvV17PosterCard.onPosterBitmapBound(image, immediate);
             if (!a.isTvDevice()) com.pilipala.glass.GlassworkSurface.invalidateBackdrop(image);
             return;
         }
@@ -962,6 +1087,7 @@ final class ImageLoader {
             image.animate().cancel();
             if (image.getAlpha() != 1f) image.setAlpha(1f);
             image.setImageBitmap(preview);
+            if (a.isTvDevice()) TvV17PosterCard.onPosterBitmapBound(image, preview);
             if (!a.isTvDevice()) com.pilipala.glass.GlassworkSurface.invalidateBackdrop(image);
             if ((!detail && !focusSized)
                     || (preview.getWidth() >= initialW && preview.getHeight() >= initialH)) {
@@ -970,6 +1096,312 @@ final class ImageLoader {
         }
         startPosterLoad(
                 a, address, image, detail, ticket, bindToken, scopeToken, initialW, initialH);
+    }
+
+    /**
+     * Pure-JVM testable frame-budget pacer for async TV view bitmap commits. Prevents cold-cache
+     * bursts from uploading 10+ bitmaps to GPU on a single VSync while prioritizing the currently
+     * focused card first and skipping stale/unbound entries for free.
+     */
+    static final class TvBitmapCommitPacer<T> {
+        static final int MAX_COMMITS_NAVIGATING = 2;
+        static final int MAX_COMMITS_IDLE = 3;
+
+        interface EntryRunner<T> {
+            /** Returns true if an actual bitmap commit occurred, false if stale/skipped. */
+            boolean run(T entry);
+        }
+
+        private final java.util.ArrayDeque<T> priority = new java.util.ArrayDeque<>();
+        private final java.util.ArrayDeque<T> normal = new java.util.ArrayDeque<>();
+
+        void enqueue(T entry, boolean highPriority) {
+            if (entry == null) return;
+            if (highPriority) priority.addLast(entry);
+            else normal.addLast(entry);
+        }
+
+        int pendingCount() {
+            return priority.size() + normal.size();
+        }
+
+        boolean isEmpty() {
+            return priority.isEmpty() && normal.isEmpty();
+        }
+
+        int drainFrame(boolean navigating, EntryRunner<T> runner) {
+            int budget = navigating ? MAX_COMMITS_NAVIGATING : MAX_COMMITS_IDLE;
+            int committed = 0;
+            while (committed < budget) {
+                T next = !priority.isEmpty() ? priority.pollFirst() : normal.pollFirst();
+                if (next == null) break;
+                if (runner.run(next)) {
+                    committed++;
+                }
+            }
+            return committed;
+        }
+
+        void clear() {
+            priority.clear();
+            normal.clear();
+        }
+    }
+
+    private static final class PendingBitmapViewCommit {
+        final MainActivity activity;
+        final int expectedTicket;
+        final String address;
+        final Bitmap bitmap;
+        final Waiter waiter;
+        final long queuedAtMs;
+
+        PendingBitmapViewCommit(
+                MainActivity activity,
+                int expectedTicket,
+                String address,
+                Bitmap bitmap,
+                Waiter waiter,
+                long queuedAtMs) {
+            this.activity = activity;
+            this.expectedTicket = expectedTicket;
+            this.address = address;
+            this.bitmap = bitmap;
+            this.waiter = waiter;
+            this.queuedAtMs = queuedAtMs;
+        }
+    }
+
+    private static final TvBitmapCommitPacer<PendingBitmapViewCommit> TV_COMMIT_PACER =
+            new TvBitmapCommitPacer<>();
+    private static boolean tvCommitDrainScheduled = false;
+    private static int activeTvPosterFades = 0;
+    private static volatile long firstPosterLoggedGeneration = -1L;
+
+    static boolean shouldSkipPosterFade(boolean tvDevice, int sdkInt, boolean navigating) {
+        return tvDevice && sdkInt <= 28 && navigating;
+    }
+
+    /**
+     * Pure-JVM policy gating TV poster arrival alpha animations. Preserves smooth fades for single
+     * idle arrivals while avoiding concurrent 60fps alpha-layer bursts during API &lt;= 28 post-settle
+     * backfill or active full-screen Hero/Ambient backdrop crossfades.
+     */
+    static boolean shouldFadeCommittedPoster(
+            boolean tvDevice,
+            int sdkInt,
+            boolean reducedMotion,
+            boolean navigating,
+            boolean backdropAnimating,
+            int pendingCommits,
+            int activeFadeCount) {
+        if (!tvDevice || reducedMotion) return false;
+        if (shouldSkipPosterFade(tvDevice, sdkInt, navigating)) return false;
+        if (sdkInt <= 28 && (backdropAnimating || pendingCommits > 0 || activeFadeCount > 0)) {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean isHomeNavigating(MainActivity a) {
+        return a != null
+                && a.current != null
+                && a.current.home
+                && a.current.retainedHome != null
+                && a.current.retainedHome.isNavigating();
+    }
+
+    private static boolean isHomeBackdropAnimating(MainActivity a) {
+        return a != null
+                && a.current != null
+                && a.current.home
+                && a.current.retainedHome != null
+                && a.current.retainedHome.isBackdropAnimating();
+    }
+
+    private static void applyTvPosterFadeOrSnap(
+            MainActivity a, ImageView target, boolean tv, boolean navigating, int pendingCommits) {
+        boolean backdropAnimating = tv && isHomeBackdropAnimating(a);
+        if (target.isAttachedToWindow()
+                && shouldFadeCommittedPoster(
+                        tv,
+                        android.os.Build.VERSION.SDK_INT,
+                        a != null && a.reduced,
+                        navigating,
+                        backdropAnimating,
+                        pendingCommits,
+                        activeTvPosterFades)) {
+            target.animate().cancel();
+            target.setAlpha(0f);
+            activeTvPosterFades++;
+            final boolean[] finished = new boolean[] {false};
+            Runnable release =
+                    () -> {
+                        if (!finished[0]) {
+                            finished[0] = true;
+                            activeTvPosterFades = Math.max(0, activeTvPosterFades - 1);
+                            target.animate().setListener(null);
+                        }
+                    };
+            target.animate()
+                    .alpha(1f)
+                    .setDuration(160L)
+                    .setListener(
+                            new android.animation.AnimatorListenerAdapter() {
+                                @Override
+                                public void onAnimationEnd(android.animation.Animator animation) {
+                                    release.run();
+                                }
+
+                                @Override
+                                public void onAnimationCancel(
+                                        android.animation.Animator animation) {
+                                    release.run();
+                                }
+                            })
+                    .start();
+        } else if (target.getAlpha() != 1f) {
+            target.animate().cancel();
+            target.setAlpha(1f);
+        }
+    }
+
+    private static boolean hasFocusedAncestor(View view) {
+        View cur = view;
+        int depth = 0;
+        while (cur != null && depth < 5) {
+            if (cur.hasFocus()) return true;
+            android.view.ViewParent parent = cur.getParent();
+            cur = parent instanceof View ? (View) parent : null;
+            depth++;
+        }
+        return false;
+    }
+
+    private static void deliverImageViewBitmap(
+            MainActivity a, ImageView target, Bitmap bitmap, boolean tv) {
+        target.setImageBitmap(bitmap);
+        if (tv) {
+            TvV17PosterCard.onPosterBitmapBound(target, bitmap);
+        }
+        applyTvPosterFadeOrSnap(a, target, tv, isHomeNavigating(a), TV_COMMIT_PACER.pendingCount());
+        if (!tv) {
+            com.pilipala.glass.GlassworkSurface.invalidateBackdrop(target);
+        }
+    }
+
+    private static boolean applyBitmapToViewCommit(PendingBitmapViewCommit c) {
+        MainActivity a = c.activity;
+        if (a == null
+                || a.isFinishing()
+                || (c.expectedTicket != 0 && c.expectedTicket != a.generation)
+                || c.bitmap == null
+                || c.bitmap.isRecycled()) {
+            return false;
+        }
+        ImageView target = c.waiter.viewRef == null ? null : c.waiter.viewRef.get();
+        if (!isTargetStillBound(target, c.address, c.waiter)) {
+            return false;
+        }
+        boolean tv = a.isTvDevice();
+        boolean navigating = isHomeNavigating(a);
+        target.setImageBitmap(c.bitmap);
+        if (tv) TvV17PosterCard.onPosterBitmapBound(target, c.bitmap);
+        applyTvPosterFadeOrSnap(a, target, tv, navigating, TV_COMMIT_PACER.pendingCount());
+        if (!tv) {
+            com.pilipala.glass.GlassworkSurface.invalidateBackdrop(target);
+        }
+        if (tv && MainActivity.isHomePerfLogEnabled()) {
+            long nowNs = System.nanoTime();
+            long waitMs = Math.max(0L, (nowNs / 1_000_000L) - c.queuedAtMs);
+            long relMs = a.perfHomeElapsedMs(nowNs);
+            boolean first = firstPosterLoggedGeneration != a.generation;
+            if (first) firstPosterLoggedGeneration = a.generation;
+            if (first || waitMs >= 16L) {
+                android.util.Log.d(
+                        "MarcoHomePerf",
+                        "poster_commit t_ms="
+                                + relMs
+                                + " first="
+                                + first
+                                + " ms="
+                                + waitMs
+                                + " nav="
+                                + navigating
+                                + " pending="
+                                + TV_COMMIT_PACER.pendingCount()
+                                + " size="
+                                + c.bitmap.getWidth()
+                                + "x"
+                                + c.bitmap.getHeight());
+            }
+        }
+        return true;
+    }
+
+    private static void scheduleTvCommitDrain(MainActivity a) {
+        if (tvCommitDrainScheduled || a == null || a.isFinishing()) return;
+        tvCommitDrainScheduled = true;
+        Runnable drain =
+                () -> {
+                    tvCommitDrainScheduled = false;
+                    boolean nav = isHomeNavigating(a);
+                    TV_COMMIT_PACER.drainFrame(nav, ImageLoader::applyBitmapToViewCommit);
+                    if (!TV_COMMIT_PACER.isEmpty() && !a.isFinishing()) {
+                        scheduleTvCommitDrain(a);
+                    }
+                };
+        if (a.root != null && a.root.isAttachedToWindow()) {
+            a.root.postOnAnimation(drain);
+        } else {
+            a.ui.post(drain);
+        }
+    }
+
+    private static void deliverDecodedBitmapOnUi(
+            MainActivity a,
+            int expectedTicket,
+            String address,
+            Bitmap bitmap,
+            java.util.List<Waiter> targets,
+            long queuedAtMs) {
+        if (a == null
+                || a.isFinishing()
+                || (expectedTicket != 0 && expectedTicket != a.generation)
+                || bitmap == null
+                || bitmap.isRecycled()) {
+            return;
+        }
+        boolean tv = a.isTvDevice();
+        boolean enqueuedTvView = false;
+        for (Waiter waiter : targets) {
+            if (waiter.callback != null) {
+                if (isBitmapWaiterStillValid(waiter, a.generation)) {
+                    waiter.callback.onBitmap(bitmap);
+                }
+            } else if (waiter.viewRef != null) {
+                ImageView target = waiter.viewRef.get();
+                if (!isTargetStillBound(target, address, waiter)) continue;
+                PendingBitmapViewCommit commit =
+                        new PendingBitmapViewCommit(
+                                a, expectedTicket, address, bitmap, waiter, queuedAtMs);
+                if (tv) {
+                    TV_COMMIT_PACER.enqueue(commit, hasFocusedAncestor(target));
+                    enqueuedTvView = true;
+                } else {
+                    applyBitmapToViewCommit(commit);
+                }
+            }
+        }
+        if (enqueuedTvView) {
+            scheduleTvCommitDrain(a);
+        }
+    }
+
+    static Bitmap peekMemoryCachedPoster(MainActivity a, String address, int width, int height) {
+        if (a == null || a.images == null || address == null || address.isEmpty()) return null;
+        String normalized = normalizeArtworkAddress(address);
+        return cachedPosterBitmap(a, normalized, width, height);
     }
 
     /**
@@ -992,7 +1424,6 @@ final class ImageLoader {
         }
         if (a == null || callback == null || address == null || address.trim().isEmpty()) return;
         if (isScopeCancelled(scopeToken) || (ticket != 0 && ticket != a.generation)) return;
-        ensureArtworkPoolCapacity(a.artwork);
         ensurePosterDiskIndexAsync(a);
 
         final String normalized =
@@ -1053,11 +1484,19 @@ final class ImageLoader {
         final boolean preferDiskPool =
                 isLocalArtworkAddress(normalized) || hasFreshDiskCachedPoster(a, normalized, true);
         ExecutorService targetPool = preferDiskPool ? DISK_DECODE_POOL : a.artwork;
-        Future<?> request =
-                RequestScope.submit(
-                        targetPool,
-                        () -> {
-                            if (!hasActiveWaiters(key, owned, a.generation)) return;
+        final long queuedAtMs = System.nanoTime() / 1_000_000L;
+        DIAG_SUBMITTED.incrementAndGet();
+        final Future<?> request;
+        try {
+            request =
+                    RequestScope.submit(
+                            targetPool,
+                            () -> {
+                                recordQueueWaitMs(queuedAtMs);
+                                if (!hasActiveWaiters(key, owned, a.generation)) {
+                                    DIAG_CANCELLED.incrementAndGet();
+                                    return;
+                                }
                             try {
                                 byte[] bytes;
                                 if (isLocalArtworkAddress(normalized)) {
@@ -1141,6 +1580,10 @@ final class ImageLoader {
                                 finishFailedArtwork(a, key, owned);
                             }
                         });
+        } catch (RuntimeException rejected) {
+            releaseRejectedArtwork(a, key, owned);
+            return;
+        }
         boolean cancelImmediately = false;
         synchronized (IN_FLIGHT) {
             owned.future = request;
@@ -1149,6 +1592,7 @@ final class ImageLoader {
             }
         }
         if (cancelImmediately) {
+            DIAG_CANCELLED.incrementAndGet();
             request.cancel(true);
             return;
         }
@@ -1267,17 +1711,23 @@ final class ImageLoader {
                 isLocalArtworkAddress(address) || hasFreshDiskCachedPoster(a, address, detail);
         java.util.concurrent.ExecutorService targetPool =
                 preferDiskPool ? DISK_DECODE_POOL : a.artwork;
-        Future<?> request =
-                RequestScope.submit(
-                        targetPool,
-                        () -> {
-                            if (ticket != a.generation
-                                    || !hasActiveWaiters(key, owned, a.generation)) {
-                                synchronized (IN_FLIGHT) {
-                                    if (IN_FLIGHT.get(key) == owned) IN_FLIGHT.remove(key);
+        final long queuedAtMs = System.nanoTime() / 1_000_000L;
+        DIAG_SUBMITTED.incrementAndGet();
+        final Future<?> request;
+        try {
+            request =
+                    RequestScope.submit(
+                            targetPool,
+                            () -> {
+                                recordQueueWaitMs(queuedAtMs);
+                                if (ticket != a.generation
+                                        || !hasActiveWaiters(key, owned, a.generation)) {
+                                    DIAG_CANCELLED.incrementAndGet();
+                                    synchronized (IN_FLIGHT) {
+                                        if (IN_FLIGHT.get(key) == owned) IN_FLIGHT.remove(key);
+                                    }
+                                    return;
                                 }
-                                return;
-                            }
                             HttpURLConnection connection = null;
                             try {
                                 byte[] bytes;
@@ -1347,44 +1797,14 @@ final class ImageLoader {
                                     }
                                     if (targets.isEmpty()) return;
                                     a.ui.post(
-                                            () -> {
-                                                if (ticket != a.generation || a.isFinishing())
-                                                    return;
-                                                if (bitmap.isRecycled()) return;
-                                                boolean tv = a.isTvDevice();
-                                                for (Waiter waiter : targets) {
-                                                    if (waiter.callback != null) {
-                                                        if (isBitmapWaiterStillValid(
-                                                                waiter, a.generation)) {
-                                                            waiter.callback.onBitmap(bitmap);
-                                                        }
-                                                    } else if (waiter.viewRef != null) {
-                                                        ImageView target = waiter.viewRef.get();
-                                                        if (isTargetStillBound(
-                                                                target, address, waiter)) {
-                                                            target.setImageBitmap(bitmap);
-                                                            if (tv
-                                                                    && !a.reduced
-                                                                    && target
-                                                                            .isAttachedToWindow()) {
-                                                                target.animate().cancel();
-                                                                target.setAlpha(0f);
-                                                                target.animate()
-                                                                        .alpha(1f)
-                                                                        .setDuration(160L)
-                                                                        .start();
-                                                            } else if (target.getAlpha() != 1f) {
-                                                                target.animate().cancel();
-                                                                target.setAlpha(1f);
-                                                            }
-                                                            if (!tv) {
-                                                                com.pilipala.glass.GlassworkSurface
-                                                                        .invalidateBackdrop(target);
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            });
+                                            () ->
+                                                    deliverDecodedBitmapOnUi(
+                                                            a,
+                                                            ticket,
+                                                            address,
+                                                            bitmap,
+                                                            targets,
+                                                            queuedAtMs));
                                 }
                             } catch (Throwable ignored) {
                             } finally {
@@ -1395,23 +1815,47 @@ final class ImageLoader {
                                 }
                             }
                         });
-        owned.future = request;
+        } catch (RuntimeException rejected) {
+            releaseRejectedArtwork(a, key, owned);
+            return;
+        }
+        boolean cancelImmediately = false;
+        synchronized (IN_FLIGHT) {
+            owned.future = request;
+            if (IN_FLIGHT.get(key) != owned || owned.waiters.isEmpty()) {
+                cancelImmediately = true;
+            }
+        }
+        if (cancelImmediately) {
+            DIAG_CANCELLED.incrementAndGet();
+            request.cancel(true);
+            return;
+        }
         for (Iterator<Future<?>> it = a.artworkRequests.iterator(); it.hasNext(); ) {
-            if (it.next().isDone()) it.remove();
+            Future<?> f = it.next();
+            if (f.isDone() || f.isCancelled()) it.remove();
         }
         a.artworkRequests.add(request);
     }
 
-    private static String diskCacheKeyName(String url) {
+    private static final char[] HEX_CHARS = "0123456789abcdef".toCharArray();
+
+    static String diskCacheKeyName(String url) {
+        if (url == null || url.isEmpty()) return null;
         try {
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
             byte[] d = md.digest(url.getBytes("UTF-8"));
-            StringBuilder sb = new StringBuilder(36);
+            char[] out = new char[36];
             for (int i = 0; i < 16; i++) {
-                sb.append(String.format(java.util.Locale.ROOT, "%02x", d[i] & 255));
+                int v = d[i] & 0xFF;
+                out[i * 2] = HEX_CHARS[v >>> 4];
+                out[i * 2 + 1] = HEX_CHARS[v & 0x0F];
             }
-            sb.append(".img");
-            return sb.toString();
+            out[32] = '.';
+            out[33] = 'i';
+            out[34] = 'm';
+            out[35] = 'g';
+            return new String(out);
         } catch (Exception e) {
             return null;
         }
@@ -1458,6 +1902,18 @@ final class ImageLoader {
         return false;
     }
 
+    static boolean shouldAllowSyncDiskStatOnLookup(boolean indexReady, boolean isMainThread) {
+        return !indexReady && !isMainThread;
+    }
+
+    private static boolean isOnMainThread() {
+        try {
+            return android.os.Looper.myLooper() == android.os.Looper.getMainLooper();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static boolean isUrlDiskFresh(MainActivity a, String url) {
         if (url == null || url.isEmpty()) return false;
         if (posterDiskIndexReady) {
@@ -1469,6 +1925,9 @@ final class ImageLoader {
                 return true;
             }
             POSTER_DISK_INDEX.remove(keyName, mod);
+            return false;
+        }
+        if (!shouldAllowSyncDiskStatOnLookup(false, isOnMainThread())) {
             return false;
         }
         return isDiskFileFresh(diskCacheFile(a, url));
@@ -1716,7 +2175,7 @@ final class ImageLoader {
                                 useDoh
                                         ? TvTmdbArtworkClient.openDohConnection(
                                                 u, true, connectTimeoutMs, readTimeoutMs)
-                                        : ProxyAddress.openHttpConnection(u);
+                                        : Cms.openDualStackConnection(u, null, false, false);
                         connection.setInstanceFollowRedirects(false);
                         connection.setConnectTimeout(connectTimeoutMs);
                         connection.setReadTimeout(readTimeoutMs);

@@ -388,10 +388,13 @@ final class TvLiveEpgDialog {
     }
 
     private boolean canReplay(LiveEpgService.Program programme) {
-        return catchup
-                && programme.stopMs > 0
-                && programme.stopMs <= now
-                && programme.startMs >= now - catchupDays * 24L * 3600L * 1000L;
+        if (!catchup || programme == null || programme.stopMs <= 0 || programme.stopMs > now) {
+            return false;
+        }
+        String udpxy = a.prefs != null ? a.prefs.getString(Prefs.LIVE_UDPXY_URL, "") : "";
+        return LiveEpgService.resolveCatchupStream(
+                        channel, udpxy, -1, programme.startMs, programme.stopMs, null, now)
+                != null;
     }
 
     private TextView text(String value, float size, int color) {

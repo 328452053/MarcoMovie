@@ -59,11 +59,31 @@ final class TvMediaLibraryPicker {
         List<Runnable> actions = new ArrayList<>();
         Set<String> localKeys = a.getSharedPreferences("emby.accounts", 0).getAll().keySet();
         List<Cms.Site> current = a.config == null ? Collections.emptyList() : a.config.sites;
-        for (Cms.Site site : embySites(current, localKeys)) {
+        List<Cms.Site> embyList = embySites(current, localKeys);
+        List<Cms.Site> connectedEmbySites = new ArrayList<>();
+        for (Cms.Site site : embyList) {
             boolean connected = localKeys.contains(site.api);
             String name = site.name == null || site.name.trim().isEmpty() ? "Emby 媒体库" : site.name;
-            labels.add(connected ? name : name + " · 需在电视登录");
-            actions.add(connected ? () -> browse(a, site, "", name) : () -> EmbyEngine.connect(a));
+            if (connected) {
+                connectedEmbySites.add(site);
+                labels.add(name);
+                actions.add(() -> browse(a, site, "", name));
+            } else {
+                labels.add(name + " · 需重新连接");
+                actions.add(
+                        () ->
+                                EmbyEngine.reconnect(
+                                        a,
+                                        site,
+                                        saved -> {
+                                            Cms.Site target = saved != null ? saved : site;
+                                            String title =
+                                                    target.name == null || target.name.trim().isEmpty()
+                                                            ? name
+                                                            : target.name;
+                                            browse(a, target, "", title);
+                                        }));
+            }
         }
         Set<String> mounts = new java.util.HashSet<>();
         for (AlistEngine.MountConfig mount : AlistAccounts.list(a)) {
@@ -92,8 +112,12 @@ final class TvMediaLibraryPicker {
                         a.open(
                                 new MainActivity.Screen(() -> new TvLocalDriveScreen(a).show()),
                                 true));
-        labels.add("连接 Emby（在此电视登录）");
+        labels.add("连接 Emby（扫码 / 手动配置）");
         actions.add(() -> EmbyEngine.connect(a));
+        if (!connectedEmbySites.isEmpty()) {
+            labels.add("重新连接已有 Emby");
+            actions.add(() -> chooseEmbyToReconnect(a, connectedEmbySites));
+        }
         labels.add("管理 AList 网盘");
         actions.add(() -> AlistAccounts.openManager(a));
         labels.add("切换到订阅片源");
@@ -102,6 +126,24 @@ final class TvMediaLibraryPicker {
                 .setTitle("媒体库")
                 .wrapChoices()
                 .setItems(labels.toArray(new String[0]), (d, i) -> actions.get(i).run())
+                .setNegativeButton("返回", null)
+                .show();
+    }
+
+    private static void chooseEmbyToReconnect(MainActivity a, List<Cms.Site> sites) {
+        if (sites.size() == 1) {
+            EmbyEngine.reconnect(a, sites.get(0), null);
+            return;
+        }
+        String[] names = new String[sites.size()];
+        for (int i = 0; i < sites.size(); i++) {
+            Cms.Site s = sites.get(i);
+            names[i] = s.name == null || s.name.trim().isEmpty() ? "Emby 媒体库" : s.name;
+        }
+        new AppDialog.Builder(a)
+                .setTitle("选择要重新连接的 Emby")
+                .wrapChoices()
+                .setItems(names, (d, i) -> EmbyEngine.reconnect(a, sites.get(i), null))
                 .setNegativeButton("返回", null)
                 .show();
     }

@@ -57,6 +57,7 @@ public final class LiveCatalog {
     public static final class Catalog {
         final Map<String, String> epgHeaders = new LinkedHashMap<>();
         public String origin = "";
+        public boolean mergedSingleSource = false;
         public final List<Group> groups = new ArrayList<>();
         public final Map<String, String> options = new LinkedHashMap<>();
         public final List<String> warnings = new ArrayList<>();
@@ -162,14 +163,29 @@ public final class LiveCatalog {
 
     public static final class Channel {
         public String name = "", id = "", logo = "";
+        public String mergeKey = "", sourceGroup = "";
+        public String sourceScopeDigest = "";
+        public boolean hasIdConflict = false;
+        public boolean hasDuplicateRawRow = false;
+        public boolean isUnmergedRow = false;
+        public boolean hasLegacyNameAmbiguity = false;
+        public boolean hasLegacyIdAmbiguity = false;
+        public boolean hasLegacyGroupAmbiguity = false;
         public final List<Stream> streams = new ArrayList<>();
         public final Map<String, String> options = new LinkedHashMap<>();
+        public final List<String> mergedRawOrderKeys = new ArrayList<>(0);
+        public final List<String> mergedRawFavoriteKeys = new ArrayList<>(0);
+        public final List<String> legacySingleLineFavoriteKeys = new ArrayList<>(0);
+        public final List<String> mergedRawIds = new ArrayList<>(0);
     }
 
     public static final class Stream {
         public String url = "", label = "";
+        public String sourceName = "", rawChannelName = "", rawChannelId = "";
+        public boolean hasOwnChannelMeta = false;
         public final Map<String, String> headers = new LinkedHashMap<>(),
-                options = new LinkedHashMap<>();
+                options = new LinkedHashMap<>(),
+                channelOptions = new LinkedHashMap<>(0);
 
         public boolean isHttp() {
             return Cms.isHttp(url);
@@ -374,12 +390,8 @@ public final class LiveCatalog {
             long remaining = (deadline - System.nanoTime()) / 1000000L;
             if (remaining <= 0) throw new SocketTimeoutException("直播列表请求超时");
             boolean canFallbackDirect = !forceDirect && ProxyAddress.hasActiveHttpProxy(next);
-            java.net.InetAddress ipv4Override =
-                    canFallbackDirect ? null : Cms.preferredIpv4ForDualStackHost(next.getHost());
             HttpURLConnection connection =
-                    ipv4Override != null
-                            ? Cms.openConnectionWithOverride(next, ipv4Override, forceDirect)
-                            : ProxyAddress.openHttpConnection(next, forceDirect);
+                    Cms.openDualStackConnection(next, null, false, forceDirect);
             connection.setConnectTimeout((int) Math.min(remaining, 12000));
             connection.setReadTimeout((int) Math.min(remaining, 12000));
             connection.setInstanceFollowRedirects(false);
@@ -393,12 +405,22 @@ public final class LiveCatalog {
                 try {
                     status = connection.getResponseCode();
                 } catch (ConnectException | SocketTimeoutException proxyIo) {
+                    Cms.logNetworkDiagnostic(
+                            next,
+                            canFallbackDirect ? "live_proxy" : "live_system",
+                            proxyIo);
                     if (canFallbackDirect) {
                         forceDirect = true;
                         hop--;
                         continue;
                     }
                     throw proxyIo;
+                } catch (IOException ioErr) {
+                    Cms.logNetworkDiagnostic(
+                            next,
+                            canFallbackDirect ? "live_proxy" : "live_system",
+                            ioErr);
+                    throw ioErr;
                 }
                 if (canFallbackDirect && ProxyAddress.shouldRetryDirectAfterStatus(status)) {
                     forceDirect = true;

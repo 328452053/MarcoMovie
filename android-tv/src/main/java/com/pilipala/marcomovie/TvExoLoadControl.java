@@ -84,7 +84,7 @@ final class TvExoLoadControl extends DefaultLoadControl {
     }
 
     static int targetBytes(int base, boolean demanding, int heapMb, boolean lowRam, long headroom) {
-        if (!demanding || lowRam || heapMb <= 128) return base;
+        if (!demanding || lowRam || heapMb < 256) return base;
         long budget = Math.min(96L, heapMb / 4) * MIB;
         return (int) Math.max(base, Math.min(budget, headroom / 3));
     }

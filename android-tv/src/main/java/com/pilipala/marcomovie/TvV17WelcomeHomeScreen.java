@@ -173,7 +173,7 @@ final class TvV17WelcomeHomeScreen {
                         "电视直播",
                         "welcome-live",
                         false,
-                        () -> a.open(new MainActivity.Screen(a::liveSources), true)),
+                        a::openLiveFromEntryClick),
                 true);
         heroCard.addView(primaryRow, new LinearLayout.LayoutParams(-1, -2));
         a.gap(heroCard, 12);

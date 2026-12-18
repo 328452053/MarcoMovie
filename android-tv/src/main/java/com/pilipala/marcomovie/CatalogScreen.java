@@ -733,7 +733,14 @@ final class CatalogScreen {
         v.id = id;
         v.title = e.title == null ? "" : e.title;
         v.poster = e.poster == null ? "" : e.poster;
-        SourceController.prefetchDetail(a, site, v);
+        SourceController.prefetchDetail(a, site, v, true);
+    }
+
+    static void warmHistoryEntryEngineIfIdle(MainActivity a, WatchHistory.Entry e) {
+        if (a == null || e == null || a.privateMode || "live".equals(e.site)) return;
+        Cms.Site site = resolvePreferredHistorySite(a, e);
+        if (site == null) return;
+        SourceController.warmSingleHistoryEngineIfIdle(a, site);
     }
 
     /**
@@ -952,12 +959,17 @@ final class CatalogScreen {
                 };
         launchVideoRef[0] = launchVideo;
 
-        // Always bypass stale detail cache when resuming from Watch History so expired token URLs
-        // are refreshed live from the source.
+        a.lastActiveDetailSiteKey = resolvedSite.key == null ? "" : resolvedSite.key;
+        // Preserve fresh in-session NETWORK memory prefetch for non-netdisk sources; never trust
+        // disk-backfilled or cross-session cache for history resume, while sharing any in-flight
+        // prefetch on the same flight key.
         String staleCacheKey =
                 a.engineEpoch + ":" + resolvedSite.key.length() + ":" + resolvedSite.key + targetId;
-        a.detailCache.remove(staleCacheKey);
-        SourceController.invalidateDetailDiskCache(a, resolvedSite, targetId);
+        boolean hasFreshNetCache = a.detailCache.hasFreshNetwork(staleCacheKey);
+        if (!TvDetailHost.shouldPreserveFreshSessionDetailCache(resolvedSite, hasFreshNetCache)) {
+            a.detailCache.remove(staleCacheKey);
+            SourceController.invalidateDetailDiskCache(a, resolvedSite, targetId);
+        }
         SourceController.loadDetail(
                 a,
                 resolvedSite,
@@ -966,7 +978,9 @@ final class CatalogScreen {
                 error -> {
                     if (ticket != a.generation || a.isFinishing()) return;
                     trySameSiteOrAlternative.run();
-                });
+                },
+                false,
+                true);
     }
 
     private static Cms.Site findSiteByKey(Cms.Config cfg, String key) {
@@ -1015,6 +1029,7 @@ final class CatalogScreen {
             }
             forwarded.site = selected.key;
         }
+        a.lastActiveDetailSiteKey = selected.key == null ? "" : selected.key;
         a.historyFallbackBookmark = forwarded;
         a.historyFallbackInFlight = false;
         Cms.Video listing = new Cms.Video();
@@ -1325,6 +1340,7 @@ final class CatalogScreen {
             }
             forwarded.site = site.key;
         }
+        a.lastActiveDetailSiteKey = site.key == null ? "" : site.key;
         a.historyFallbackBookmark = forwarded;
         a.historyFallbackInFlight = false;
         a.resumeAt = bookmark.resume();
@@ -1652,6 +1668,11 @@ final class CatalogScreen {
                     new Thread(
                             () -> {
                                 try {
+                                    android.os.Process.setThreadPriority(
+                                            android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                                } catch (Throwable ignored) {
+                                }
+                                try {
                                     Class.forName(RecyclerView.class.getName());
                                     Class.forName(GridLayoutManager.class.getName());
                                     Class.forName(TvHistoryPageHost.class.getName());
@@ -1720,6 +1741,13 @@ final class CatalogScreen {
                                                             }
                                                             return;
                                                         }
+                                                        if (HomeScreen.isHomeNavigating(a)
+                                                                || a.isRecentlyInteracting(3000L)) {
+                                                            if (tries[0]++ < 10) {
+                                                                a.ui.postDelayed(this, 600L);
+                                                            }
+                                                            return;
+                                                        }
                                                         try {
                                                             final TvHistoryPageHost shell =
                                                                     obtainOrCreateTvHistoryHost(
@@ -1749,6 +1777,13 @@ final class CatalogScreen {
                                                                             if (shell.grid
                                                                                             .getChildCount()
                                                                                     > 0) {
+                                                                                return;
+                                                                            }
+                                                                            if (HomeScreen.isHomeNavigating(a)
+                                                                                    || a.isRecentlyInteracting(
+                                                                                            3000L)) {
+                                                                                a.ui.postDelayed(
+                                                                                        this, 600L);
                                                                                 return;
                                                                             }
                                                                             int cur =
@@ -1795,7 +1830,7 @@ final class CatalogScreen {
                             },
                             "tv-history-prewarm");
             t.setDaemon(true);
-            t.setPriority(Thread.NORM_PRIORITY - 1);
+            t.setPriority(Thread.MIN_PRIORITY);
             t.start();
         } catch (Throwable ignored) {
         }
@@ -2047,6 +2082,10 @@ final class CatalogScreen {
      * initial grid snapshot in tiny non-blocking idle slices during Home idle so the very first
      * "历史" open hits the warm retained-host swap path with zero cold layout stall.
      */
+    static boolean shouldAttachOffscreenHistoryHost(boolean isTv, boolean constrainedMemory) {
+        return isTv && !constrainedMemory;
+    }
+
     static void prewarmTvHistoryOnIdle(final MainActivity a) {
         if (a == null || !a.isTvDevice() || a.privateMode || a.ui == null) return;
         // Verify RecyclerView + History card classes on a background thread during startup so
@@ -2067,6 +2106,7 @@ final class CatalogScreen {
         }
         final int homeGen = a.generation;
         final boolean[] readyAfterSplash = {false};
+        final int[] deferCount = {0};
         final Runnable kickoff =
                 new Runnable() {
                     @Override
@@ -2086,13 +2126,33 @@ final class CatalogScreen {
                         }
                         if (!readyAfterSplash[0]) {
                             readyAfterSplash[0] = true;
-                            a.ui.postDelayed(this, 3600L);
+                            a.ui.postDelayed(this, 11000L);
                             return;
                         }
-                        if (a.current.retainedHome != null && a.current.retainedHome.busy) {
-                            a.ui.postDelayed(this, 900L);
+                        boolean homeBusy =
+                                a.current.retainedHome != null && a.current.retainedHome.busy;
+                        if (homeBusy
+                                || !a.tryClaimColdStartupTaskSlot(
+                                        "history_idle_prewarm",
+                                        MainActivity.TV_STARTUP_QUIET_WINDOW_MS,
+                                        deferCount[0])) {
+                            if (homeBusy) a.logHomePerfBg("history_idle_prewarm", "defer", -1L);
+                            deferCount[0]++;
+                            a.ui.postDelayed(this, a.nextColdStartupRetryDelayMs(4500L));
                             return;
                         }
+                        final long startNs = a.beginColdStartupTask("history_idle_prewarm");
+                        final java.util.concurrent.atomic.AtomicBoolean finished =
+                                new java.util.concurrent.atomic.AtomicBoolean(false);
+                        final long[] uiTotalUs = {0L};
+                        final Runnable finishOnce =
+                                () -> {
+                                    if (finished.compareAndSet(false, true)) {
+                                        a.endColdStartupTask(
+                                                "history_idle_prewarm", startNs, uiTotalUs[0]);
+                                    }
+                                };
+                        final long uiT0 = System.nanoTime();
                         try {
                             final int columns = historyColumns(a);
                             final int availPx = Math.max(1, a.windowWidth() - a.dp(92));
@@ -2110,6 +2170,12 @@ final class CatalogScreen {
                             final TvHistoryCardTheme theme =
                                     obtainTvHistoryTheme(a, cardW, artWPx, artHPx);
                             theme.prepareBitmapsAsync(a);
+                            if (!shouldAttachOffscreenHistoryHost(
+                                    a.isTvDevice(), a.isLowRamTv())) {
+                                uiTotalUs[0] += Math.max(0L, (System.nanoTime() - uiT0) / 1000L);
+                                finishOnce.run();
+                                return;
+                            }
                             final TvHistoryPageHost host =
                                     obtainOrCreateTvHistoryHost(a, columns, theme, gridH, null);
                             a.attachPrewarmedHistoryRoot(host.root);
@@ -2119,6 +2185,7 @@ final class CatalogScreen {
                             // Prime Minikin glyph caches for common history badge/time characters.
                             theme.progTextPaint.measureText("已看 99% 已看完 刚刚观看");
                             theme.subTextWarmup();
+                            uiTotalUs[0] += Math.max(0L, (System.nanoTime() - uiT0) / 1000L);
                             final int target = Math.min(12, Math.max(columns, visibleCap));
                             final int[] slice = {0};
                             final int[] textCursor = {0};
@@ -2133,8 +2200,15 @@ final class CatalogScreen {
                                                     || a.sourceDialog != null
                                                     || a.current == null
                                                     || !a.current.home) {
+                                                finishOnce.run();
                                                 return;
                                             }
+                                            if (HomeScreen.isHomeNavigating(a)
+                                                    || a.isRecentlyInteracting(3000L)) {
+                                                a.ui.postDelayed(this, 1000L);
+                                                return;
+                                            }
+                                            long sliceT0 = System.nanoTime();
                                             int now = pool.getRecycledViewCount(0);
                                             int add = Math.min(3, Math.max(0, target - now));
                                             for (int k = 0; k < add; k++) {
@@ -2148,6 +2222,10 @@ final class CatalogScreen {
                                             }
                                             textCursor[0] = textEnd;
                                             slice[0]++;
+                                            uiTotalUs[0] +=
+                                                    Math.max(
+                                                            0L,
+                                                            (System.nanoTime() - sliceT0) / 1000L);
                                             if ((pool.getRecycledViewCount(0) < target
                                                             || textCursor[0] < visibleCap)
                                                     && slice[0] < 6) {
@@ -2163,9 +2241,13 @@ final class CatalogScreen {
                                                                 || a.player != null
                                                                 || a.sourceDialog != null
                                                                 || a.current == null
-                                                                || !a.current.home) {
+                                                                || !a.current.home
+                                                                || HomeScreen.isHomeNavigating(a)
+                                                                || a.isRecentlyInteracting(2500L)) {
+                                                            finishOnce.run();
                                                             return;
                                                         }
+                                                        long layT0 = System.nanoTime();
                                                         try {
                                                             List<WatchHistory.Entry> curEntries =
                                                                     a.displayWatchHistory();
@@ -2221,6 +2303,14 @@ final class CatalogScreen {
                                                                 }
                                                             }
                                                         } catch (Throwable ignored) {
+                                                        } finally {
+                                                            uiTotalUs[0] +=
+                                                                    Math.max(
+                                                                            0L,
+                                                                            (System.nanoTime()
+                                                                                            - layT0)
+                                                                                    / 1000L);
+                                                            finishOnce.run();
                                                         }
                                                     },
                                                     32L);
@@ -2228,6 +2318,7 @@ final class CatalogScreen {
                                     };
                             step.run();
                         } catch (Throwable ignored) {
+                            finishOnce.run();
                         }
                     }
                 };

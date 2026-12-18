@@ -58,6 +58,60 @@ final class TvClearLogoResolver {
     // Computed from the pixels already read by the decoder. Weak keys follow both bitmap caches.
     private static final java.util.Map<Bitmap, Boolean> LOGO_DARK_INK =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final ConcurrentHashMap<String, Boolean> LOGO_DISK_INDEX =
+            new ConcurrentHashMap<>();
+    private static final LruCache<String, Boolean> LOGO_DISK_MISS_CACHE = new LruCache<>(256);
+    private static volatile boolean logoDiskIndexReady = false;
+    private static volatile String logoDiskIndexDirPath = "";
+    private static final java.util.concurrent.atomic.AtomicBoolean logoDiskIndexScheduled =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    static boolean shouldAllowSyncLogoDiskStat(boolean onMainThread) {
+        return !onMainThread;
+    }
+
+    private static boolean isOnMainThread() {
+        try {
+            android.os.Looper main = android.os.Looper.getMainLooper();
+            return main != null && android.os.Looper.myLooper() == main;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static void prewarmLogoDiskIndexAsync(Context context) {
+        if (context == null || logoDiskIndexReady) return;
+        if (!logoDiskIndexScheduled.compareAndSet(false, true)) return;
+        final Context appCtx =
+                context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        try {
+            LOGO_POOL.execute(
+                    () -> {
+                        try {
+                            File cacheDir = appCtx.getCacheDir();
+                            if (cacheDir != null && cacheDir.isDirectory()) {
+                                String[] names = cacheDir.list();
+                                LOGO_DISK_INDEX.clear();
+                                if (names != null) {
+                                    for (String name : names) {
+                                        if (name != null
+                                                && name.startsWith("tv_clearlogo_")
+                                                && name.endsWith(".png")) {
+                                            LOGO_DISK_INDEX.put(name, Boolean.TRUE);
+                                        }
+                                    }
+                                }
+                                logoDiskIndexDirPath = cacheDir.getAbsolutePath();
+                                logoDiskIndexReady = true;
+                            }
+                        } catch (Throwable ignored) {
+                            logoDiskIndexScheduled.set(false);
+                        }
+                    });
+        } catch (Throwable rejected) {
+            logoDiskIndexScheduled.set(false);
+        }
+    }
 
     private static final String DESKTOP_CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -246,6 +300,7 @@ final class TvClearLogoResolver {
         LOGO_URI_CACHE.evictAll();
         LOGO_BITMAP_CACHE.evictAll();
         LOGO_NEGATIVE_UNTIL.clear();
+        LOGO_DISK_MISS_CACHE.evictAll();
     }
 
     static void trimMemory(int level) {
@@ -262,6 +317,10 @@ final class TvClearLogoResolver {
         LOGO_URI_CACHE.evictAll();
         LOGO_BITMAP_CACHE.evictAll();
         LOGO_NEGATIVE_UNTIL.clear();
+        LOGO_DISK_MISS_CACHE.evictAll();
+        LOGO_DISK_INDEX.clear();
+        logoDiskIndexReady = false;
+        logoDiskIndexScheduled.set(false);
         if (context == null) return;
         File cacheDir = null;
         try {
@@ -333,6 +392,7 @@ final class TvClearLogoResolver {
         }
         String key = logoCacheKey(cleanTitle, cleanYear);
         LOGO_URI_CACHE.put(key, logoUrl.trim());
+        LOGO_DISK_MISS_CACHE.remove(key);
     }
 
     static void rememberCachedLogoBitmap(String uriOrKey, Bitmap bmp) {
@@ -415,13 +475,32 @@ final class TvClearLogoResolver {
         if (normalizedTitle.isEmpty()) return "";
         String key = logoCacheKey(normalizedTitle, cleanYear);
         String mem = LOGO_URI_CACHE.get(key);
+        boolean allowSyncStat = shouldAllowSyncLogoDiskStat(isOnMainThread());
         if (mem != null && !mem.isEmpty()) {
-            if (!mem.startsWith("file:") || isExistingFileUri(mem)) {
+            if (!allowSyncStat || !mem.startsWith("file:") || isExistingFileUri(mem)) {
                 return mem;
             }
             LOGO_URI_CACHE.remove(key);
         }
         if (context == null) return "";
+        if (!allowSyncStat) {
+            if (Boolean.TRUE.equals(LOGO_DISK_MISS_CACHE.get(key))) return "";
+            if (!logoDiskIndexReady) {
+                prewarmLogoDiskIndexAsync(context);
+                return "";
+            }
+            String fileName =
+                    logoDiskFileName(key, TvTmdbArtworkClient.hasValidApiKey(context));
+            if (LOGO_DISK_INDEX.containsKey(fileName) && !logoDiskIndexDirPath.isEmpty()) {
+                String uri = toCanonicalFileUri(new File(logoDiskIndexDirPath, fileName));
+                if (!uri.isEmpty()) {
+                    LOGO_URI_CACHE.put(key, uri);
+                    return uri;
+                }
+            }
+            LOGO_DISK_MISS_CACHE.put(key, Boolean.TRUE);
+            return "";
+        }
         File cacheDir = null;
         try {
             cacheDir = context.getCacheDir();
@@ -434,7 +513,15 @@ final class TvClearLogoResolver {
                         normalizedTitle,
                         cleanYear,
                         TvTmdbArtworkClient.hasValidApiKey(context));
-        if (!disk.isEmpty()) LOGO_URI_CACHE.put(key, disk);
+        if (!disk.isEmpty()) {
+            LOGO_URI_CACHE.put(key, disk);
+            LOGO_DISK_MISS_CACHE.remove(key);
+            LOGO_DISK_INDEX.put(
+                    logoDiskFileName(key, TvTmdbArtworkClient.hasValidApiKey(context)),
+                    Boolean.TRUE);
+        } else {
+            LOGO_DISK_MISS_CACHE.put(key, Boolean.TRUE);
+        }
         return disk;
     }
 
@@ -1655,6 +1742,11 @@ final class TvClearLogoResolver {
             tmp.delete();
             return "";
         }
+        LOGO_DISK_INDEX.put(target.getName(), Boolean.TRUE);
+        LOGO_DISK_MISS_CACHE.remove(cacheKey);
+        if (logoDiskIndexDirPath.isEmpty()) {
+            logoDiskIndexDirPath = cacheDir.getAbsolutePath();
+        }
         return toCanonicalFileUri(target);
     }
 
@@ -1702,7 +1794,7 @@ final class TvClearLogoResolver {
                         useDoh
                                 ? TvTmdbArtworkClient.openDohConnection(
                                         u, true, timeoutMs, timeoutMs)
-                                : ProxyAddress.openHttpConnection(u);
+                                : Cms.openDualStackConnection(u, null, false, false);
                 RequestScope.attach(conn);
                 conn.setConnectTimeout(timeoutMs);
                 conn.setReadTimeout(timeoutMs);

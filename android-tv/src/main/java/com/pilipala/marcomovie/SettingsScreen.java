@@ -1123,7 +1123,22 @@ final class SettingsScreen {
                             "settings-live-udpxy",
                             () -> SourceController.showUdpxyDialog(a));
                     toggle("直播优先最高画质与 IPv6", Prefs.LIVE_HIGH_QUALITY, true, null);
+                    customToggle(
+                            "同名频道合并多线路",
+                            "普通直播源内同组同名合并为一台并保留全部有效线路",
+                            "live_merge_same_name",
+                            () -> LiveController.lineMemory(a).mergeSameName(),
+                            nextVal -> {
+                                LiveController.lineMemory(a).mergeSameName(nextVal);
+                                LiveController.clearCatalogCache();
+                            });
                     toggle("跨源同名频道智能聚合", Prefs.LIVE_MERGE_SOURCES, true, null);
+                    customToggle(
+                            "点击直播自动播放上次频道",
+                            "从首页明确点击「直播」时直接进入上次成功播放的频道",
+                            "live_auto_play_last",
+                            () -> LiveController.lineMemory(a).autoPlayLastChannel(),
+                            nextVal -> LiveController.lineMemory(a).autoPlayLastChannel(nextVal));
                 };
         boolean deferOffscreen =
                 a.isTvDevice()
@@ -4032,7 +4047,22 @@ final class SettingsScreen {
                 "settings-live-epg",
                 () -> SourceController.showEpgDialog(a));
         toggle("直播优先最高画质与 IPv6", Prefs.LIVE_HIGH_QUALITY, true, null);
+        customToggle(
+                "同名频道合并多线路",
+                "普通直播源内同组同名合并为一台并保留全部有效线路",
+                "live_merge_same_name",
+                () -> LiveController.lineMemory(a).mergeSameName(),
+                nextVal -> {
+                    LiveController.lineMemory(a).mergeSameName(nextVal);
+                    LiveController.clearCatalogCache();
+                });
         toggle("跨源同名频道智能聚合", Prefs.LIVE_MERGE_SOURCES, true, null);
+        customToggle(
+                "点击直播自动播放上次频道",
+                "从首页明确点击「直播」时直接进入上次成功播放的频道",
+                "live_auto_play_last",
+                () -> LiveController.lineMemory(a).autoPlayLastChannel(),
+                nextVal -> LiveController.lineMemory(a).autoPlayLastChannel(nextVal));
         if (a.config != null && a.config.depots.length() > 1) {
             link(
                     "切换影视仓线路",
@@ -4227,6 +4257,145 @@ final class SettingsScreen {
                         })
                 .setPositiveButton("关闭", null)
                 .show();
+    }
+
+    interface BoolReader {
+        boolean read();
+    }
+
+    interface BoolWriter {
+        void write(boolean value);
+    }
+
+    /**
+     * Renders a settings toggle backed directly by an external store (such as {@link
+     * LiveLineMemory}'s local {@code live_state}) without creating a duplicate preference key or
+     * altering {@link Prefs#KEYS}.
+     */
+    void customToggle(
+            String title, String subtitleNote, String key, BoolReader reader, BoolWriter writer) {
+        boolean tv = a.isTvDevice();
+        boolean initial = reader.read();
+        LinearLayout row = a.row();
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(
+                a.dp(tv ? 22 : 18), a.dp(tv ? 18 : 14), a.dp(tv ? 22 : 18), a.dp(tv ? 18 : 14));
+        MobileShell.SettingIconView icon =
+                new MobileShell.SettingIconView(
+                        a, MobileShell.SettingIconView.kindForSetting(key, title));
+        LinearLayout.LayoutParams iconLp =
+                new LinearLayout.LayoutParams(a.dp(tv ? 36 : 38), a.dp(tv ? 36 : 38));
+        iconLp.rightMargin = a.dp(tv ? 16 : 14);
+        row.addView(icon, iconLp);
+        LinearLayout copy = a.vertical();
+        final TextView titleView = a.text(title, tv ? 16 : 17, MainActivity.WHITE);
+        titleView.setTypeface(null, Typeface.BOLD);
+        copy.addView(titleView);
+        final TextView noteView;
+        if (subtitleNote != null && !subtitleNote.trim().isEmpty()) {
+            noteView = a.text(subtitleNote.trim(), 12f, 0xa8ebebf5);
+            noteView.setPadding(0, a.dp(3), 0, 0);
+            copy.addView(noteView);
+        } else {
+            noteView = null;
+        }
+        final TextView caption = tv ? null : a.text(initial ? "开启" : "关闭", 12.5f, 0xa8ebebf5);
+        if (caption != null) {
+            caption.setPadding(0, a.dp(3), 0, 0);
+            copy.addView(caption);
+        }
+        row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+
+        final MobileShell.IosSwitchView toggleSwitch = new MobileShell.IosSwitchView(a, initial);
+        LinearLayout.LayoutParams switchLp = new LinearLayout.LayoutParams(a.dp(50), a.dp(30));
+        switchLp.leftMargin = a.dp(8);
+        row.addView(toggleSwitch, switchLp);
+
+        row.setTag("setting-" + key);
+        if (tv) {
+            row.setAccessibilityDelegate(
+                    new View.AccessibilityDelegate() {
+                        @Override
+                        public void onInitializeAccessibilityNodeInfo(
+                                View v, android.view.accessibility.AccessibilityNodeInfo info) {
+                            super.onInitializeAccessibilityNodeInfo(v, info);
+                            info.setClassName("android.widget.Switch");
+                            info.setContentDescription(title);
+                            info.setCheckable(true);
+                            info.setChecked(reader.read());
+                        }
+                    });
+        }
+        row.setId(View.generateViewId());
+        row.setFocusable(tv);
+        row.setFocusableInTouchMode(tv);
+        row.setClickable(true);
+        final int surface =
+                tv && a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false)
+                        ? 0xee1c212b
+                        : 0xbf1a1f29;
+        final android.graphics.drawable.GradientDrawable rowBg =
+                tv
+                        ? TvV17Surface.rounded(
+                                surface, a.dp(14), android.graphics.Color.TRANSPARENT, 0)
+                        : null;
+        row.setBackground(tv ? rowBg : a.bg(0xff222226, 14));
+        final FocusMotion.SpringHandle tvRowSpring =
+                tv
+                        ? FocusMotion.bindCustomSpring(
+                                a,
+                                row,
+                                1.018f,
+                                p -> {
+                                    rowBg.setColor(FocusMotion.lerpColor(surface, 0xfff5f5f7, p));
+                                    rowBg.setStroke(0, android.graphics.Color.TRANSPARENT);
+                                    titleView.setTextColor(
+                                            FocusMotion.lerpColor(
+                                                    MainActivity.WHITE, 0xff101013, p));
+                                    if (noteView != null) {
+                                        noteView.setTextColor(
+                                                FocusMotion.lerpColor(0xa8ebebf5, 0xff48484a, p));
+                                    }
+                                    if (caption != null) {
+                                        caption.setTextColor(
+                                                FocusMotion.lerpColor(0xa8ebebf5, 0xff48484a, p));
+                                    }
+                                })
+                        : null;
+        row.setOnFocusChangeListener(
+                (v, f) -> {
+                    if (!tv) {
+                        FocusMotion.style(
+                                a,
+                                row,
+                                f,
+                                0xff222226,
+                                0xff37373e,
+                                14,
+                                MainActivity.WHITE,
+                                MainActivity.WHITE,
+                                true,
+                                1.008f);
+                        return;
+                    }
+                    tvRowSpring.setFocused(f);
+                });
+        if (tv) {
+            a.pressFeedback(row);
+            registerTvRightControl(row);
+        } else {
+            MobileShell.bindCardTouchFeedback(a, row, a.bg(0xff222226, 14), a.bg(0xff303038, 14));
+        }
+        row.setOnClickListener(
+                v -> {
+                    boolean nextVal = !reader.read();
+                    writer.write(nextVal);
+                    toggleSwitch.setChecked(nextVal, !a.reduced);
+                    if (caption != null) caption.setText(nextVal ? "开启" : "关闭");
+                });
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+        size.bottomMargin = a.dp(14);
+        a.body.addView(row, size);
     }
 
     void toggle(String title, String key, boolean defaultValue, Runnable after) {

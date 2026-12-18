@@ -15,6 +15,9 @@ final class LiveSession {
     final List<LiveCatalog.Group> groups = new ArrayList<>();
     final List<LiveCatalog.Channel> channels = new ArrayList<>();
     List<LiveCatalog.Group> displayGroups = Collections.emptyList();
+    final Map<String, LiveCatalog.Channel> channelByScopedRawKey = new HashMap<>();
+    final IdentityHashMap<LiveCatalog.Channel, List<String>> rawKeysByChannel =
+            new IdentityHashMap<>();
     volatile LiveEpgService.Guide epgGuide;
     enum EpgUpdate { SNAPSHOT, COMPLETE, SUPERSEDED }
 
@@ -96,59 +99,124 @@ final class LiveSession {
 
     static String channelFavoriteKey(LiveCatalog.Channel channel) {
         if (channel == null) return "";
-        return channelFavoriteKey(channel.name);
+        return channelExactFavoriteKey(channel);
+    }
+
+    static String channelExactFavoriteKey(LiveCatalog.Channel channel) {
+        if (channel == null) return "";
+        return LiveQualityPolicy.exactRowFavoriteKey(
+                channel, channel.sourceGroup, channel.hasIdConflict, channel.hasDuplicateRawRow);
     }
 
     static String channelFavoriteKey(String channelName) {
-        if (channelName == null) return "";
-        String canon = LiveQualityPolicy.canonicalChannelName(channelName);
-        String clean = canon == null || canon.trim().isEmpty() ? channelName.trim() : canon.trim();
-        return clean.toLowerCase(Locale.ROOT);
+        return LiveQualityPolicy.channelFavoriteBaseKey(channelName);
+    }
+
+    static boolean isFavorite(Set<String> favorites, LiveCatalog.Channel channel) {
+        return !matchedFavoriteKey(favorites, channel).isEmpty();
+    }
+
+    static String matchedFavoriteKey(Set<String> favorites, LiveCatalog.Channel channel) {
+        if (favorites == null || favorites.isEmpty() || channel == null) return "";
+        String exact = channelExactFavoriteKey(channel);
+        if (!exact.isEmpty() && favorites.contains(exact)) return exact;
+        for (String rawFav : channel.mergedRawFavoriteKeys) {
+            if (rawFav != null && !rawFav.isEmpty() && favorites.contains(rawFav)) {
+                return rawFav;
+            }
+        }
+        // Merged -> unmerged continuity within the exact same source + group (+ stable ID)
+        String scopedMerged = LiveQualityPolicy.scopedMergedFavoriteKey(channel);
+        if (!scopedMerged.isEmpty() && favorites.contains(scopedMerged)) {
+            return scopedMerged;
+        }
+        // Historical single-first-stream key for multi-stream rows (only retained on channels
+        // whose catalog-wide ownership of that single stream key is strictly unique).
+        for (String legacyLineFav : channel.legacySingleLineFavoriteKeys) {
+            if (legacyLineFav != null && !legacyLineFav.isEmpty() && favorites.contains(legacyLineFav)) {
+                return legacyLineFav;
+            }
+        }
+        // Prior-candidate (5b82d6c3: base|id:<sid> and base|g:<grp>) and older bare-name legacy
+        // favorites: match ONLY when uniquely identified inside the catalog (never cross-attaching
+        // ambiguous entries or guessing across feeds).
+        String base = channelFavoriteKey(channel.name);
+        if (!base.isEmpty()) {
+            String sid = LiveQualityPolicy.extractStableChannelIdForMerge(channel);
+            if (!sid.isEmpty() && !channel.hasLegacyIdAmbiguity) {
+                String legacyIdKey = base + "|id:" + sid;
+                if (favorites.contains(legacyIdKey)) return legacyIdKey;
+            }
+            if (!channel.hasIdConflict) {
+                String grp =
+                        channel.sourceGroup == null
+                                ? ""
+                                : channel.sourceGroup.trim().toLowerCase(Locale.ROOT);
+                if (sid.isEmpty() && !grp.isEmpty() && !channel.hasLegacyGroupAmbiguity) {
+                    String legacyGroupKey = base + "|g:" + grp;
+                    if (favorites.contains(legacyGroupKey)) return legacyGroupKey;
+                }
+                if (!channel.hasLegacyNameAmbiguity && favorites.contains(base)) {
+                    return base;
+                }
+            }
+        }
+        return "";
     }
 
     static String channelOrderBaseKey(LiveCatalog.Channel channel) {
-        if (channel == null) return "";
-        String raw = channel.name == null ? "" : channel.name.trim().toLowerCase(Locale.ROOT);
-        return raw.isEmpty() ? channelFavoriteKey(channel) : raw;
+        return LiveQualityPolicy.channelOrderBaseKey(channel);
     }
 
     static List<String> assignGroupChannelKeys(List<LiveCatalog.Channel> channels) {
-        if (channels == null || channels.isEmpty()) return Collections.emptyList();
-        Map<String, Integer> counts = new HashMap<String, Integer>();
-        for (LiveCatalog.Channel ch : channels) {
-            String base = channelOrderBaseKey(ch);
-            Integer prev = counts.get(base);
-            counts.put(base, prev == null ? 1 : prev + 1);
+        return LiveQualityPolicy.assignGroupChannelKeys(channels);
+    }
+
+    /**
+     * Maps a legacy raw-mode group order onto a merged group using each merged channel's
+     * {@code mergedRawOrderKeys} (taking only unambiguous matches).
+     */
+    static List<String> mapLegacyOrderKeysToMerged(
+            List<LiveCatalog.Channel> mergedChannels, List<String> legacyRawOrder) {
+        if (mergedChannels == null
+                || mergedChannels.isEmpty()
+                || legacyRawOrder == null
+                || legacyRawOrder.isEmpty()) {
+            return Collections.emptyList();
         }
-        List<String> keys = new ArrayList<String>(channels.size());
-        Set<String> used = new LinkedHashSet<String>();
-        for (int i = 0; i < channels.size(); i++) {
-            LiveCatalog.Channel ch = channels.get(i);
-            String base = channelOrderBaseKey(ch);
-            Integer count = counts.get(base);
-            String candidate = base;
-            if (count != null && count > 1) {
-                String disambig = "";
-                if (ch != null && ch.id != null && !ch.id.trim().isEmpty()) {
-                    disambig = ch.id.trim().toLowerCase(Locale.ROOT);
-                } else if (ch != null && ch.streams != null && !ch.streams.isEmpty()) {
-                    LiveCatalog.Stream first = ch.streams.get(0);
-                    if (first != null && first.url != null) {
-                        disambig = LiveQualityPolicy.metricKey(first.url);
-                    }
-                }
-                if (!disambig.isEmpty()) {
-                    candidate = base + "|" + disambig;
+        List<String> mergedKeys = assignGroupChannelKeys(mergedChannels);
+        Map<String, String> rawToMergedUnique = new HashMap<>();
+        Set<String> ambiguousRaw = new HashSet<>();
+        for (int i = 0; i < mergedChannels.size(); i++) {
+            LiveCatalog.Channel ch = mergedChannels.get(i);
+            String mKey = i < mergedKeys.size() ? mergedKeys.get(i) : "";
+            if (ch == null || mKey.isEmpty()) continue;
+            List<String> rawKeys = ch.mergedRawOrderKeys;
+            if (rawKeys.isEmpty()) {
+                rawKeys = Collections.singletonList(mKey);
+            }
+            for (String rk : rawKeys) {
+                if (rk == null || rk.isEmpty()) continue;
+                String prev = rawToMergedUnique.get(rk);
+                if (prev == null) {
+                    rawToMergedUnique.put(rk, mKey);
+                } else if (!prev.equals(mKey)) {
+                    ambiguousRaw.add(rk);
                 }
             }
-            String unique = candidate;
-            int seq = 1;
-            while (!used.add(unique)) {
-                unique = candidate + "#" + (++seq);
-            }
-            keys.add(unique);
         }
-        return keys;
+        List<String> out = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (String legacyKey : legacyRawOrder) {
+            if (legacyKey == null || legacyKey.isEmpty() || ambiguousRaw.contains(legacyKey)) {
+                continue;
+            }
+            String mapped = rawToMergedUnique.get(legacyKey);
+            if (mapped != null && seen.add(mapped)) {
+                out.add(mapped);
+            }
+        }
+        return out;
     }
 
     static List<LiveCatalog.Channel> applyGroupChannelOrder(
@@ -196,22 +264,44 @@ final class LiveSession {
         if (!q.isEmpty()) {
             LiveCatalog.Group searchGroup = new LiveCatalog.Group();
             searchGroup.name = SEARCH_GROUP_NAME;
+            IdentityHashMap<LiveCatalog.Channel, Boolean> seenObj = new IdentityHashMap<>();
             Set<String> seen = new LinkedHashSet<String>();
             long now = System.currentTimeMillis();
             for (LiveCatalog.Group g : raw.groups) {
                 if (g == null || g.channels == null) continue;
                 String gName = g.name == null ? "" : g.name.trim();
                 if (!gName.isEmpty() && blockedSet.contains(gName)) continue;
-                for (LiveCatalog.Channel ch : g.channels) {
+                List<String> orderKeys = assignGroupChannelKeys(g.channels);
+                for (int i = 0; i < g.channels.size(); i++) {
+                    LiveCatalog.Channel ch = g.channels.get(i);
                     if (ch == null || ch.name == null) continue;
                     LiveEpgService.Program programme = guide == null ? null
                             : guide.currentProgram(ch.id, ch.options.get("tvg-name"), ch.name, now);
                     String epg = programme == null ? ch.options.get("epg") : programme.title;
                     boolean matchName = ch.name.toLowerCase(Locale.ROOT).contains(q);
+                    if (!matchName && !ch.streams.isEmpty()) {
+                        for (LiveCatalog.Stream s : ch.streams) {
+                            if (s != null
+                                    && s.rawChannelName != null
+                                    && s.rawChannelName.toLowerCase(Locale.ROOT).contains(q)) {
+                                matchName = true;
+                                break;
+                            }
+                        }
+                    }
                     boolean matchEpg = epg != null && epg.toLowerCase(Locale.ROOT).contains(q);
                     if (matchName || matchEpg) {
-                        String key = channelFavoriteKey(ch) + "|" + ch.name;
+                        if (seenObj.containsKey(ch)) continue;
+                        String orderKey =
+                                i < orderKeys.size() ? orderKeys.get(i) : Integer.toString(i);
+                        String key =
+                                gName
+                                        + "\u0000"
+                                        + orderKey
+                                        + "\u0000"
+                                        + channelExactFavoriteKey(ch);
                         if (seen.add(key)) {
+                            seenObj.put(ch, Boolean.TRUE);
                             searchGroup.channels.add(ch);
                         }
                     }
@@ -238,14 +328,14 @@ final class LiveSession {
             if (!favSet.isEmpty()) {
                 for (LiveCatalog.Channel ch : orderedGroup.channels) {
                     if (ch == null) continue;
-                    String key = channelFavoriteKey(ch);
-                    if (!key.isEmpty() && favSet.contains(key)) {
-                        LiveCatalog.Channel prev = favByKey.get(key);
+                    String matchedKey = matchedFavoriteKey(favSet, ch);
+                    if (!matchedKey.isEmpty()) {
+                        LiveCatalog.Channel prev = favByKey.get(matchedKey);
                         boolean prevEmpty =
                                 prev == null || prev.streams == null || prev.streams.isEmpty();
                         boolean curPlayable = ch.streams != null && !ch.streams.isEmpty();
                         if (prev == null || (prevEmpty && curPlayable)) {
-                            favByKey.put(key, ch);
+                            favByKey.put(matchedKey, ch);
                         }
                     }
                 }
@@ -279,17 +369,34 @@ final class LiveSession {
             Map<String, List<String>> groupOrders) {
         groups.clear();
         channels.clear();
+        channelByScopedRawKey.clear();
+        rawKeysByChannel.clear();
         displayGroups = buildDisplayGroups(catalog, favorites, blockedGroups, "", groupOrders);
         IdentityHashMap<LiveCatalog.Channel, Boolean> seen = new IdentityHashMap<>();
         for (LiveCatalog.Group g : displayGroups) {
             if (g == null || g.channels == null) continue;
             LiveCatalog.Group playable = new LiveCatalog.Group();
             playable.name = g.name;
-            for (LiveCatalog.Channel ch : g.channels) {
+            List<String> keys = assignGroupChannelKeys(g.channels);
+            String gScope = g.name == null ? "" : g.name.trim();
+            for (int i = 0; i < g.channels.size(); i++) {
+                LiveCatalog.Channel ch = g.channels.get(i);
                 if (ch != null && !ch.streams.isEmpty()) {
                     playable.channels.add(ch);
                     if (seen.put(ch, Boolean.TRUE) == null) {
                         channels.add(ch);
+                    }
+                    String dispKey = i < keys.size() ? keys.get(i) : "";
+                    if (!dispKey.isEmpty() && !FAVORITES_GROUP_NAME.equals(gScope)) {
+                        channelByScopedRawKey.put(gScope + "\u0000" + dispKey, ch);
+                    }
+                    if (!ch.mergedRawOrderKeys.isEmpty() && !FAVORITES_GROUP_NAME.equals(gScope)) {
+                        rawKeysByChannel.put(ch, ch.mergedRawOrderKeys);
+                        for (String rawKey : ch.mergedRawOrderKeys) {
+                            if (rawKey != null && !rawKey.isEmpty()) {
+                                channelByScopedRawKey.put(gScope + "\u0000" + rawKey, ch);
+                            }
+                        }
                     }
                 }
             }
@@ -297,6 +404,29 @@ final class LiveSession {
                 groups.add(playable);
             }
         }
+    }
+
+    /** Resolves a channel in this session by either a merged order key or an original raw row order key. */
+    LiveCatalog.Channel resolveByAnyOrderKey(String groupName, String orderKey) {
+        if (orderKey == null || orderKey.trim().isEmpty()) return null;
+        String gScope = groupName == null ? "" : groupName.trim();
+        String key = orderKey.trim();
+        if (!gScope.isEmpty()) {
+            LiveCatalog.Channel direct = channelByScopedRawKey.get(gScope + "\u0000" + key);
+            if (direct != null) return direct;
+        }
+        for (LiveCatalog.Group g : displayGroups) {
+            if (g == null || g.channels == null) continue;
+            if (!gScope.isEmpty() && !gScope.equals(g.name == null ? "" : g.name.trim())) continue;
+            List<String> keys = assignGroupChannelKeys(g.channels);
+            for (int i = 0; i < g.channels.size(); i++) {
+                LiveCatalog.Channel ch = g.channels.get(i);
+                if (ch == null) continue;
+                if (i < keys.size() && key.equals(keys.get(i))) return ch;
+                if (ch.mergedRawOrderKeys.contains(key)) return ch;
+            }
+        }
+        return null;
     }
 
     Set<LiveCatalog.Channel> numbersAssignedInFavorites() {

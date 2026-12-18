@@ -20,11 +20,25 @@ final class TvScrollView extends ScrollView {
         private int lastLast = Integer.MIN_VALUE;
         private int previousBottom, firstBottom, lastTop, nextTop;
 
+        static final int VIEWPORT_OVERSCAN_DP = 48;
+        /**
+         * Below this child count (e.g. a typical 8-row / 40-card TV Home grid), let HWUI keep all
+         * row RenderNodes permanently warm and natively quick-reject off-screen draw ops against
+         * {@link TvScrollView}'s viewport clip — eliminating mid-scroll {@code invalidate()}
+         * DisplayList rebuilds and cold row syncs. Above this threshold, activate tight range
+         * culling so very tall paginated lists stay bounded.
+         */
+        static final int CULL_CHILD_THRESHOLD = 16;
+
+        static boolean shouldUseViewportCulling(int childCount) {
+            return childCount > CULL_CHILD_THRESHOLD;
+        }
+
         ViewportLinearLayout(MainActivity host, TvScrollView viewport) {
             super(host);
             setOrientation(VERTICAL);
             this.viewport = viewport;
-            this.overscanPx = host != null ? host.dp(48) : 96;
+            this.overscanPx = host != null ? host.dp(VIEWPORT_OVERSCAN_DP) : 96;
         }
 
         private int computeOffsetYInViewport() {
@@ -86,8 +100,12 @@ final class TvScrollView extends ScrollView {
         }
 
         void syncViewportRange() {
-            if (viewport == null || viewport.getHeight() <= 0 || getOrientation() != VERTICAL)
+            if (viewport == null
+                    || viewport.getHeight() <= 0
+                    || getOrientation() != VERTICAL
+                    || !shouldUseViewportCulling(getChildCount())) {
                 return;
+            }
             int offset = computeOffsetYInViewport();
             if (offset == Integer.MIN_VALUE) return;
             int top = viewport.getScrollY() - offset;
@@ -115,7 +133,10 @@ final class TvScrollView extends ScrollView {
 
         @Override
         protected void dispatchDraw(android.graphics.Canvas canvas) {
-            if (viewport == null || viewport.getHeight() <= 0 || getOrientation() != VERTICAL) {
+            if (viewport == null
+                    || viewport.getHeight() <= 0
+                    || getOrientation() != VERTICAL
+                    || !shouldUseViewportCulling(getChildCount())) {
                 super.dispatchDraw(canvas);
                 return;
             }
@@ -166,6 +187,7 @@ final class TvScrollView extends ScrollView {
     final TvFocusFrame focusFrame;
     private final ArrayList<ViewportLinearLayout> cullingGroups = new ArrayList<>();
     MotionLoop.Step motion;
+    Runnable onMotionSettled;
     boolean focusing, layingOut;
     boolean readingMode;
     View readingFooter;
@@ -199,25 +221,21 @@ final class TvScrollView extends ScrollView {
         this.animateFocusScroll = animateFocusScroll;
         a = host;
         focusFrame = (host != null && host.isTvDevice()) ? new TvFocusFrame(host, this) : null;
+        if (host != null && host.isTvDevice()) {
+            setVerticalScrollBarEnabled(false);
+        }
         setOverScrollMode(OVER_SCROLL_NEVER);
         setSmoothScrollingEnabled(false);
         UiCompat.setDefaultFocusHighlightEnabled(this, false);
-        setClipChildren(false);
-        setClipToPadding(false);
+        // Clip strictly to the scroll viewport on TvScrollView itself (inner body/rows/cards stay
+        // unclipped) so HWUI uses native RenderThread scroll offset + quick-reject clipping
+        // without re-recording a custom dispatchDraw() DisplayList on every scroll frame.
+        setClipChildren(true);
+        setClipToPadding(true);
     }
 
     void setFocusFrameEnabled(boolean enabled) {
         if (focusFrame != null) focusFrame.setEnabled(enabled);
-    }
-
-    @Override
-    protected void dispatchDraw(android.graphics.Canvas canvas) {
-        int save = canvas.save();
-        canvas.clipRect(
-                getScrollX(), getScrollY(), getScrollX() + getWidth(), getScrollY() + getHeight());
-        super.dispatchDraw(canvas);
-        if (focusFrame != null) focusFrame.draw(canvas);
-        canvas.restoreToCount(save);
     }
 
     int limit() {
@@ -264,6 +282,8 @@ final class TvScrollView extends ScrollView {
                     if (next != getScrollY()) TvScrollView.super.scrollTo(0, next);
                     if (!moving) {
                         motion = null;
+                        Runnable settled = onMotionSettled;
+                        if (settled != null) settled.run();
                         return false;
                     }
                     return true;

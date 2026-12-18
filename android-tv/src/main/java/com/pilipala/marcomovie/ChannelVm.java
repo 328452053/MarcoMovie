@@ -361,10 +361,7 @@ final class ChannelVm {
             Set<String> favorites,
             LiveEpgService.Guide guide,
             long nowMs) {
-        boolean favorite =
-                favorites != null
-                        && !favorites.isEmpty()
-                        && favorites.contains(LiveSession.channelFavoriteKey(channel));
+        boolean favorite = LiveSession.isFavorite(favorites, channel);
         return new ChannelVm(channel, orderKey, number, favorite, guide, nowMs);
     }
 

@@ -253,7 +253,11 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
         a.ui.removeCallbacks(saveOrder);
         List<String> keys = new ArrayList<>(rows.size());
         for (ChannelVm row : rows) keys.add(row.channelOrderKey);
-        LivePreferences.setGroupCustomOrderKeys(a, dirtyGroup, keys);
+        boolean mergedMode =
+                a.liveSession != null
+                        && a.liveSession.catalog != null
+                        && a.liveSession.catalog.mergedSingleSource;
+        LivePreferences.setGroupCustomOrderKeys(a, dirtyGroup, keys, mergedMode);
         dirtyGroup = null;
         if (a.pendingLiveOrderSave == saveOrder) a.pendingLiveOrderSave = null;
     }

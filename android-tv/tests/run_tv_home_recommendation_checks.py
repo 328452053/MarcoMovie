@@ -38,10 +38,13 @@ class PolicyChecks {
                     "com.pilipala.marcomovie.PolicyChecks"], check=True)
 home = (src / "HomeScreen.java").read_text()
 settings = (src / "SettingsScreen.java").read_text()
-for needle in ("recommendationHero(catalog, heroCategory)", "filterHomeRecommendations(catalog.hotMovies)",
-               "filterHomeRecommendations(catalog.hotAnime)", "filterHomeRecommendations(catalog.hotVariety)",
-               "filterHomeRecommendations(hotDramas)", "selectCuratedRecentHistory(",
-               "greenHomeRecommendations() && !eligibleHomeRecommendation(item)",
+for needle in ("recommendationHero(catalog, heroCategory)",
+               "selectCuratedShelf(\n                        catalog.hotMovies,\n                        TvHomeRecommendationPolicy.MOVIE,\n                        greenHomeRecommendations())",
+               "selectCuratedShelf(\n                        catalog.hotAnime,\n                        TvHomeRecommendationPolicy.ANIME,\n                        greenHomeRecommendations())",
+               "selectCuratedShelf(\n                        catalog.hotVariety,\n                        TvHomeRecommendationPolicy.VARIETY,\n                        greenHomeRecommendations())",
+               "selectCuratedDramas(catalog, greenHomeRecommendations())",
+               "selectCuratedRecentHistory(",
+               "greenMode && !eligibleHomeRecommendation(item)",
                "getBoolean(TvHomeRecommendationPolicy.GREEN_KEY, false)"):
     assert needle in home, needle
 assert '"沉浸推荐类别"' in settings and '"首页绿色模式"' in settings

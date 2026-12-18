@@ -1956,6 +1956,9 @@ final class PlaybackController {
                                                         }
                                                         v.lines.clear();
                                                         v.lines.addAll(searchedVideo.lines);
+                                                        v.embyItemOrder.clear();
+                                                        v.embyItemOrder.addAll(
+                                                                searchedVideo.embyItemOrder);
                                                         result = sRes;
                                                         resolvedCandidate = sResolved;
                                                         chosenLine = candLine;
@@ -2513,6 +2516,23 @@ final class PlaybackController {
             episode.media.remove("_dvGlFallback");
             episode.media.remove("_embyTranscodeFallback");
         }
+        if (line != null
+                && a.activeLine != null
+                && line != a.activeLine
+                && episode != null
+                && a.activeEpisode != null
+                && EmbyMediaSourcePicker.isEmbyLine(line)
+                && EmbyMediaSourcePicker.isEmbyLine(a.activeLine)) {
+            String[] fromEmby = EmbyEngine.extractEmbyItemAndSourceId(a.activeEpisode.url);
+            String[] toEmby = EmbyEngine.extractEmbyItemAndSourceId(episode.url);
+            if (fromEmby != null
+                    && toEmby != null
+                    && !fromEmby[0].equals(toEmby[0])
+                    && line.name != null
+                    && !line.name.trim().isEmpty()) {
+                a.toast("当前版本无此集，已自动切至 " + line.name.trim());
+            }
+        }
         a.changingMiniEpisode = a.miniMode;
         a.resumeAt = position;
         if (a.miniMode) {
@@ -2769,16 +2789,26 @@ final class PlaybackController {
         else retained = null;
         releasePlayer(a, true);
         a.activeDanmuContext = pageDanmuCtx;
+        CrashReportStore.notePlayerState(a, CrashReportStore.ExitPhase.PLAYER_OPENING);
         try {
             android.app.ActivityManager am =
                     (android.app.ActivityManager)
                             a.getSystemService(android.content.Context.ACTIVITY_SERVICE);
-            if (am != null
-                    && ((android.os.Build.VERSION.SDK_INT >= 19 && am.isLowRamDevice())
-                            || am.getMemoryClass() <= 128)) {
+            int trimMode =
+                    am == null
+                            ? PRE_PLAYBACK_TRIM_NONE
+                            : prePlaybackCacheTrimMode(
+                                    android.os.Build.VERSION.SDK_INT >= 19 && am.isLowRamDevice(),
+                                    am.getMemoryClass());
+            if (trimMode == PRE_PLAYBACK_TRIM_FULL) {
                 a.images.evictAll();
+                ImageLoader.clearWallpaperCache();
                 ImmersivePoster.trimMemory(
                         android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW);
+            } else if (trimMode == PRE_PLAYBACK_TRIM_SOFT) {
+                UiCompat.trimCache(a.images, a.images.maxSize() / 2);
+                ImmersivePoster.trimMemory(
+                        android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
             }
         } catch (Throwable ignored) {
         }
@@ -2884,11 +2914,12 @@ final class PlaybackController {
         a.scroll = null;
         final int decoderPreference = a.prefs.getInt(Prefs.DECODER_MODE, 0);
         final boolean autoMpvSelected =
-                !ep.media.optBoolean("_systemFallback")
-                        && !ep.media.optBoolean("_mpvFallback")
-                        && MpvPlayer.isAvailable()
-                        && (ep.media.optBoolean("_dvMpvFallback")
-                                || ep.media.optBoolean("_autoMpvFallback"));
+                shouldSelectAutoMpv(
+                        ep.media.optBoolean("_systemFallback"),
+                        ep.media.optBoolean("_mpvFallback"),
+                        ep.media.optBoolean("_dvMpvFallback"),
+                        ep.media.optBoolean("_autoMpvFallback"),
+                        MpvPlayer::isAvailable);
         final boolean useDecoderFallback =
                 !autoMpvSelected
                         && useAutomaticDecoderFallback(
@@ -3067,16 +3098,16 @@ final class PlaybackController {
                                                                             "_dvProfile5Detected")
                                                                     && engPref != 3));
                                     boolean useMpv =
-                                            !useDv5GlMedia3
-                                                    && !ep.media.optBoolean("_systemFallback")
-                                                    && !useDecoderFallback
-                                                    && !ep.media.optBoolean("_mpvFallback")
-                                                    && drmScheme.isEmpty()
-                                                    && MpvPlayer.isAvailable()
-                                                    && (engPref == 3
-                                                            || ep.media.optBoolean("_dvMpvFallback")
-                                                            || ep.media.optBoolean(
-                                                                    "_autoMpvFallback"));
+                                            shouldUseMpvEngine(
+                                                    useDv5GlMedia3,
+                                                    ep.media.optBoolean("_systemFallback"),
+                                                    useDecoderFallback,
+                                                    ep.media.optBoolean("_mpvFallback"),
+                                                    drmScheme,
+                                                    engPref,
+                                                    ep.media.optBoolean("_dvMpvFallback"),
+                                                    ep.media.optBoolean("_autoMpvFallback"),
+                                                    MpvPlayer::isAvailable);
                                     boolean forceDvToneMapMpv =
                                             ep.media.optBoolean("_dvMpvFallback")
                                                     || ep.media.optBoolean("_dvToneMapMpv")
@@ -3394,10 +3425,13 @@ final class PlaybackController {
                                                                             activeSurface[0]);
                                                                     maybeRecordLiveSuccess(
                                                                             a,
+                                                                            ticket,
+                                                                            sessionId,
                                                                             s,
                                                                             ep,
                                                                             ready,
                                                                             outputState,
+                                                                            activeSurface[0],
                                                                             latestVideoWidth[0],
                                                                             latestVideoHeight[0],
                                                                             liveSuccessRecorded);
@@ -3438,10 +3472,13 @@ final class PlaybackController {
                                                                             activeSurface[0]);
                                                                     maybeRecordLiveSuccess(
                                                                             a,
+                                                                            ticket,
+                                                                            sessionId,
                                                                             s,
                                                                             ep,
                                                                             ready,
                                                                             outputState,
+                                                                            activeSurface[0],
                                                                             latestVideoWidth[0],
                                                                             latestVideoHeight[0],
                                                                             liveSuccessRecorded);
@@ -3516,6 +3553,20 @@ final class PlaybackController {
                                                                             ready,
                                                                             outputState,
                                                                             activeSurface[0]);
+                                                                    if (configured) {
+                                                                        maybeRecordLiveSuccess(
+                                                                                a,
+                                                                                ticket,
+                                                                                sessionId,
+                                                                                s,
+                                                                                ep,
+                                                                                ready,
+                                                                                outputState,
+                                                                                activeSurface[0],
+                                                                                latestVideoWidth[0],
+                                                                                latestVideoHeight[0],
+                                                                                liveSuccessRecorded);
+                                                                    }
                                                                 }
                                                             });
                                                     ready.setOnPreparedListener(
@@ -3577,10 +3628,13 @@ final class PlaybackController {
                                                                         activeSurface[0]);
                                                                 maybeRecordLiveSuccess(
                                                                         a,
+                                                                        ticket,
+                                                                        sessionId,
                                                                         s,
                                                                         ep,
                                                                         ready,
                                                                         outputState,
+                                                                        activeSurface[0],
                                                                         latestVideoWidth[0],
                                                                         latestVideoHeight[0],
                                                                         liveSuccessRecorded);
@@ -3734,10 +3788,13 @@ final class PlaybackController {
                                                                     }
                                                                     maybeRecordLiveSuccess(
                                                                             a,
+                                                                            ticket,
+                                                                            sessionId,
                                                                             s,
                                                                             ep,
                                                                             ready,
                                                                             outputState,
+                                                                            activeSurface[0],
                                                                             w,
                                                                             h,
                                                                             liveSuccessRecorded);
@@ -4599,7 +4656,9 @@ final class PlaybackController {
                                                                     7500L);
                                                         }
                                                     }
-                                                } catch (Exception attachErr) {
+                                                } catch (Throwable attachErr) {
+                                                    if (attachErr instanceof ThreadDeath)
+                                                        throw (ThreadDeath) attachErr;
                                                     handleRecoverablePlaybackException(
                                                             a,
                                                             ticket,
@@ -4996,23 +5055,37 @@ final class PlaybackController {
 
     private static void maybeRecordLiveSuccess(
             MainActivity a,
+            int ticket,
+            int sessionId,
             Cms.Site s,
             Cms.Episode ep,
             MoviePlayer mp,
             PlaybackOutputState outputState,
+            Surface activeSurface,
             int w,
             int h,
             boolean[] recordedFlag) {
         if (recordedFlag == null || recordedFlag[0]) return;
         if (a == null || s == null || ep == null || mp == null || outputState == null) return;
         if (!"live".equals(s.key) || a.prefs == null) return;
-        if (!outputState.shouldRecordLiveSuccess()) return;
+        if (ep.media != null && ep.media.optBoolean("catchupReplay", false)) return;
+        boolean mpvVoOk = mp instanceof MpvPlayer && isMpvVoConfigured(mp, activeSurface);
+        boolean outputConfirmed = outputState.shouldRecordLiveSuccess(mpvVoOk);
+        if (!outputConfirmed) return;
         if (outputState.videoTrack == PlaybackOutputState.VideoTrackPresence.PRESENT
                 && (w <= 0 || h <= 0)) {
             w = mp.getVideoWidth();
             h = mp.getVideoHeight();
             if (w <= 0 || h <= 0) return;
         }
+        if (a.privateMode) {
+            recordedFlag[0] = true;
+            return;
+        }
+        boolean committed =
+                LiveController.commitConfirmedLiveSuccess(
+                        a, s, ep, ticket, sessionId, outputConfirmed);
+        if (!committed) return;
         recordedFlag[0] = true;
         String updated =
                 LiveQualityPolicy.recordStreamSuccess(
@@ -5025,6 +5098,59 @@ final class PlaybackController {
         a.prefs.edit().putString(Prefs.LIVE_STREAM_METRICS, updated).apply();
     }
 
+    interface AvailabilityCheck {
+        boolean isAvailable();
+    }
+
+    static final int PRE_PLAYBACK_TRIM_NONE = 0;
+    static final int PRE_PLAYBACK_TRIM_SOFT = 1;
+    static final int PRE_PLAYBACK_TRIM_FULL = 2;
+
+    static int prePlaybackCacheTrimMode(boolean lowRamDevice, int memoryClassMb) {
+        if (lowRamDevice || (memoryClassMb > 0 && memoryClassMb <= 192)) {
+            return PRE_PLAYBACK_TRIM_FULL;
+        }
+        if (memoryClassMb > 0 && memoryClassMb <= 256) {
+            return PRE_PLAYBACK_TRIM_SOFT;
+        }
+        return PRE_PLAYBACK_TRIM_NONE;
+    }
+
+    /** Short-circuits fallback flags before probing {@link MpvPlayer#isAvailable()} so engine=0 never loads libmpv. */
+    static boolean shouldSelectAutoMpv(
+            boolean systemFallback,
+            boolean mpvFallback,
+            boolean dvMpvFallback,
+            boolean autoMpvFallback,
+            AvailabilityCheck mpvAvailable) {
+        return !systemFallback
+                && !mpvFallback
+                && (dvMpvFallback || autoMpvFallback)
+                && mpvAvailable != null
+                && mpvAvailable.isAvailable();
+    }
+
+    /** Short-circuits engine/fallback predicates before loading libmpv native libraries. */
+    static boolean shouldUseMpvEngine(
+            boolean useDv5GlMedia3,
+            boolean systemFallback,
+            boolean useDecoderFallback,
+            boolean mpvFallback,
+            String drmScheme,
+            int engPref,
+            boolean dvMpvFallback,
+            boolean autoMpvFallback,
+            AvailabilityCheck mpvAvailable) {
+        return !useDv5GlMedia3
+                && !systemFallback
+                && !useDecoderFallback
+                && !mpvFallback
+                && (drmScheme == null || drmScheme.isEmpty())
+                && (engPref == 3 || dvMpvFallback || autoMpvFallback)
+                && mpvAvailable != null
+                && mpvAvailable.isAvailable();
+    }
+
     private static void handleRecoverablePlaybackException(
             MainActivity a,
             int ticket,
@@ -5034,7 +5160,7 @@ final class PlaybackController {
             Cms.Video v,
             Cms.Episode ep,
             String phase,
-            Exception error) {
+            Throwable error) {
         AppLog.w("PlaybackController", "recoverable playback exception at " + phase, error);
         if (a == null
                 || ticket != a.generation
@@ -5516,6 +5642,9 @@ final class PlaybackController {
         } catch (Exception ignored) {
         }
         applyCandidateHeaders(s, ep, nextQ);
+        if ("live".equals(s.key)) {
+            LiveController.onLiveFailoverAdvanced(a, nextIndex);
+        }
         if (tvLive && a.liveOsd != null) {
             a.liveOsd.status("线路 " + LiveQualityPolicy.lineNumberLabel(qIdx)
                     + " 无响应，切换至线路 " + (nextIndex + 1));
@@ -5736,7 +5865,12 @@ final class PlaybackController {
     }
 
     static void showLivePlaybackFailure(MainActivity a, String reason) {
+        CrashReportStore.notePlayerState(a, CrashReportStore.ExitPhase.PLAYER_RELEASE);
         if (a.liveWatchdog != null) a.liveWatchdog.stop();
+        Cms.Episode activeEp = a.playbackControls != null ? a.playbackControls.resolved : null;
+        if (LiveController.handleAutoPlayTerminalFailure(a, activeEp)) {
+            return;
+        }
         MoviePlayer failed = a.player;
         a.player = null;
         safeReleasePlayer(failed);
@@ -5801,11 +5935,17 @@ final class PlaybackController {
         }
         String mime = qObj.optString("mimeType", "").trim();
         JSONObject drm = qObj.optJSONObject("drm");
+        int candPlayerType = qObj.optInt("playerType", 0);
+        String candClick = qObj.optString("click", "").trim();
         try {
             if (!mime.isEmpty()) ep.media.put("mimeType", mime);
             else ep.media.remove("mimeType");
             if (drm != null) ep.media.put("drm", new JSONObject(drm.toString()));
             else ep.media.remove("drm");
+            if (candPlayerType > 0) ep.media.put("playerType", candPlayerType);
+            else if (s != null && "live".equals(s.key)) ep.media.remove("playerType");
+            if (!candClick.isEmpty()) ep.media.put("click", candClick);
+            else if (s != null && "live".equals(s.key)) ep.media.remove("click");
         } catch (Exception ignored) {
         }
     }
@@ -5980,6 +6120,9 @@ final class PlaybackController {
             a.activeDanmuContext = null;
             a.activeLine = null;
             a.activeEpisode = null;
+            a.pendingLiveAttempt = null;
+            a.restoredLiveLine = null;
+            a.clearLiveAutoPlayRecovery();
         }
         if (a.markerHost != null) a.markerHost.abort();
         a.seekGestureSerial++;
@@ -6011,8 +6154,8 @@ final class PlaybackController {
         a.playbackControls = null;
         a.prepared = false;
         a.playing = false;
+        CrashReportStore.notePlayerState(a, CrashReportStore.ExitPhase.PLAYER_RELEASE);
         if (a.player != null) {
-            CrashReportStore.notePlayerState(a, CrashReportStore.ExitPhase.PLAYER_RELEASE);
             try {
                 a.player.release();
             } catch (Exception error) {

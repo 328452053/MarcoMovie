@@ -77,38 +77,26 @@ final class HotTitleCatalog {
      * Populates the public-space phonetic index with cached and/or freshly fetched recent trending
      * movie and TV titles. Strictly no-op in private mode.
      */
-    static void ensureLoadedAsync(final MainActivity a, final Runnable onUpdatedUi) {
+    static synchronized void ensureLoadedAsync(final MainActivity a) {
         if (a == null || a.privateMode || a.isFinishing()) return;
         final long now = System.currentTimeMillis();
         if (!memoryCache.isEmpty() && (now - lastLoadedMs) < CACHE_TTL_MS) {
-            applyToIndex(a, memoryCache, onUpdatedUi);
+            applyToIndex(a, null);
             return;
         }
-        if (fetchInFlight) return;
+        if (fetchInFlight) {
+            // A replacement activity may have a fresh session while the public charts load.
+            applyToIndex(a, null);
+            return;
+        }
         fetchInFlight = true;
         final File cacheFile = new File(a.getCacheDir(), CACHE_FILE);
         try {
             a.worker.execute(
                     () -> {
                         try {
-                            // 0. Instant curated seed warm-up so first keystrokes always have
-                            // trending titles
-                            try {
-                                TvCuratedHome.Catalog seeded = TvCuratedHome.peekOrSeed(a);
-                                if (seeded != null) {
-                                    List<String> seedTitles = new ArrayList<>();
-                                    for (Cms.Video v : seeded.hotDramas) {
-                                        if (v != null && v.title != null) seedTitles.add(v.title);
-                                    }
-                                    for (Cms.Video v : seeded.hotMovies) {
-                                        if (v != null && v.title != null) seedTitles.add(v.title);
-                                    }
-                                    if (!seedTitles.isEmpty()) {
-                                        applyToIndex(a, seedTitles, null);
-                                    }
-                                }
-                            } catch (Exception ignored) {
-                            }
+                            // Never wait for the network before making local titles selectable.
+                            applyToIndex(a, TvCuratedHome.peekOrSeed(a));
                             // 1. Fast disk cache warm-up (fresh or stale-while-revalidate)
                             long[] savedAtRef = {0L};
                             List<String> disk = readDiskCache(cacheFile, now, savedAtRef);
@@ -117,19 +105,26 @@ final class HotTitleCatalog {
                                 boolean fresh =
                                         savedAtRef[0] > 0L && (now - savedAtRef[0]) < CACHE_TTL_MS;
                                 lastLoadedMs = fresh ? savedAtRef[0] : 0L;
-                                applyToIndex(a, memoryCache, onUpdatedUi);
+                                applyToIndex(a, null);
                                 if (fresh) return;
                             }
                             // 2. Fetch live recent trending collections from Douban Rexxar
                             Set<String> merged = new LinkedHashSet<>();
                             for (String col : COLLECTIONS) {
+                                if (a.privateMode || a.isFinishing() || a.isDestroyed()) return;
                                 String url =
                                         "https://m.douban.com/rexxar/api/v2/subject_collection/"
                                                 + col
                                                 + "/items?start=0&count=50";
-                                String body = httpGet(url, "https://m.douban.com/movie/");
+                                String body = httpGet(url, col.startsWith("movie_")
+                                        ? "https://m.douban.com/movie/" : "https://m.douban.com/tv/");
                                 for (String t : parseDoubanCollectionJson(body)) {
                                     merged.add(t);
+                                }
+                                if (!merged.isEmpty() && memoryCache.isEmpty()) {
+                                    // Display the first usable chart while the rest load.
+                                    memoryCache = Collections.unmodifiableList(new ArrayList<>(merged));
+                                    applyToIndex(a, null);
                                 }
                                 if (merged.size() >= 320) break;
                             }
@@ -138,7 +133,7 @@ final class HotTitleCatalog {
                                 memoryCache = Collections.unmodifiableList(fresh);
                                 lastLoadedMs = System.currentTimeMillis();
                                 writeDiskCache(cacheFile, fresh, lastLoadedMs);
-                                applyToIndex(a, memoryCache, onUpdatedUi);
+                                applyToIndex(a, null);
                             }
                         } catch (Exception ignored) {
                         } finally {
@@ -150,8 +145,28 @@ final class HotTitleCatalog {
         }
     }
 
-    private static void applyToIndex(MainActivity a, List<String> titles, Runnable onUpdatedUi) {
-        if (a == null || a.privateMode || titles == null || titles.isEmpty()) return;
+    // Interleave the live home charts so the first category cannot occupy the entire top tier.
+    static List<String> rankedTitles(TvCuratedHome.Catalog home, List<String> cached) {
+        Set<String> ranked = new LinkedHashSet<>();
+        if (home != null) {
+            List<List<Cms.Video>> charts = java.util.Arrays.asList(
+                    home.hotDramas, home.hotMovies, home.hotAnime, home.hotVariety);
+            for (int i = 0; i < 50; i++) {
+                if (i < cached.size()) ranked.add(cached.get(i));
+                for (List<Cms.Video> chart : charts) {
+                    if (i >= chart.size()) continue;
+                    Cms.Video v = chart.get(i);
+                    String title = v == null ? "" : cleanHotTitle(v.title);
+                    if (!title.isEmpty()) ranked.add(title);
+                }
+            }
+        }
+        ranked.addAll(cached);
+        return new ArrayList<>(ranked);
+    }
+
+    static void applyToIndex(MainActivity a, TvCuratedHome.Catalog home) {
+        if (a == null || a.privateMode || a.isFinishing()) return;
         try {
             a.phoneticWork.execute(
                     () -> {
@@ -160,18 +175,19 @@ final class HotTitleCatalog {
                                 a.phoneticReady.await(6, java.util.concurrent.TimeUnit.SECONDS);
                             }
                             PhoneticSearchIndex idx = a.phonetic;
-                            if (idx != null && !a.privateMode) {
-                                idx.learnHotTitles(titles);
-                                if (onUpdatedUi != null) {
-                                    a.ui.post(
-                                            () -> {
-                                                if (!a.isFinishing() && !a.privateMode) {
-                                                    onUpdatedUi.run();
-                                                }
-                                            });
+                            if (idx == null || a.privateMode || a.isFinishing()) return;
+                            idx.learnHotTitles(rankedTitles(
+                                    home != null ? home : TvCuratedHome.peekOrSeed(), memoryCache));
+                            // The warm-up often starts before Search exists. Notify the current
+                            // screen, never the one which happened to initiate the download.
+                            a.ui.post(() -> {
+                                if (a.phonetic == idx && !a.privateMode && !a.isFinishing()
+                                        && a.searchScreen != null) {
+                                    a.searchScreen.onHotTitlesReady();
                                 }
-                            }
-                        } catch (Exception ignored) {
+                            });
+                        } catch (InterruptedException cancelled) {
+                            Thread.currentThread().interrupt();
                         }
                     });
         } catch (java.util.concurrent.RejectedExecutionException ignored) {

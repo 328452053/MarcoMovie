@@ -541,7 +541,10 @@ final class TvLiveChannelDrawer {
     private void refreshSession() {
         if (adapter != null) adapter.flushOrder();
         favorites = LivePreferences.loadFavorites(a);
-        session.refresh(favorites, LivePreferences.loadBlockedGroups(a), LivePreferences.loadGroupOrders(a));
+        session.refresh(
+                favorites,
+                LivePreferences.loadBlockedGroups(a),
+                LivePreferences.loadGroupOrdersForCatalog(a, session.catalog));
         groups = session.groups;
     }
 

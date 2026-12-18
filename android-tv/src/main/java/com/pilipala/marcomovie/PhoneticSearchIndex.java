@@ -13,7 +13,10 @@ public final class PhoneticSearchIndex {
             text = t;
             full = p.replace(" ", "");
             StringBuilder initials = new StringBuilder();
-            for (String s : p.split(" ")) if (!s.isEmpty()) initials.append(s.charAt(0));
+            for (int i = 0; i < p.length(); i++) {
+                if (p.charAt(i) != ' ' && (i == 0 || p.charAt(i - 1) == ' '))
+                    initials.append(p.charAt(i));
+            }
             this.initials = initials.toString();
             weight = w;
         }
@@ -96,15 +99,244 @@ public final class PhoneticSearchIndex {
         {"扎", "zha", "za"},
         {"粘", "zhan", "nian"},
         {"属", "shu", "zhu"},
+        {"哪", "ne", "na"},
     };
+
+    private static final int MAX_INITIALS_VARIANTS = 16;
+
+    /**
+     * Compact prebuilt inverted index over titles and aliases so {@link #suggestTitles} and {@link
+     * #expand} never linearly scan the full title dictionary on keystrokes.
+     */
+    private static final class TitleBucketIndex {
+        final Map<String, List<String>> exactInitials = new HashMap<>();
+        final Map<String, List<String>> prefixInitials = new HashMap<>();
+        final Map<String, List<String>> clauseInitials = new HashMap<>();
+        final Map<Character, List<String>> firstChar = new HashMap<>();
+        final Map<String, List<String>> interiorInitials = new HashMap<>();
+        final Map<Character, List<String>> cjkChar = new HashMap<>();
+
+        void clear() {
+            exactInitials.clear();
+            prefixInitials.clear();
+            clauseInitials.clear();
+            firstChar.clear();
+            interiorInitials.clear();
+            cjkChar.clear();
+        }
+
+        boolean isEmpty() {
+            return firstChar.isEmpty() && exactInitials.isEmpty() && cjkChar.isEmpty();
+        }
+
+        private static <K> void addTo(Map<K, List<String>> map, K key, String value) {
+            List<String> list = map.get(key);
+            if (list == null) {
+                list = new ArrayList<>(4);
+                map.put(key, list);
+                list.add(value);
+                return;
+            }
+            if (!list.isEmpty() && list.get(list.size() - 1).equals(value)) return;
+            if (!list.contains(value)) list.add(value);
+        }
+
+        void index(String key, Token[] tokens) {
+            if (key == null || key.isEmpty()) return;
+            String literal = normalize(key);
+            if (!literal.isEmpty()) {
+                addTo(firstChar, literal.charAt(0), key);
+            }
+            for (int i = 0; i < key.length(); i++) {
+                char c = key.charAt(i);
+                if (c >= '\u3400' && c <= '\u9fff') {
+                    addTo(cjkChar, c, key);
+                }
+            }
+            if (tokens == null || tokens.length == 0) return;
+
+            for (String py : tokens[0].readings) {
+                if (!py.isEmpty()) addTo(firstChar, py.charAt(0), key);
+            }
+
+            List<String> fullInitials = collectInitialsVariants(tokens, 0, tokens.length);
+            for (String init : fullInitials) {
+                if (init.isEmpty()) continue;
+                addTo(exactInitials, init, key);
+                int maxPrefix = Math.min(4, init.length());
+                for (int len = 1; len <= maxPrefix; len++) {
+                    addTo(prefixInitials, init.substring(0, len), key);
+                }
+                if (init.length() >= 4) {
+                    for (int off = 1; off + 3 <= init.length(); off++) {
+                        addTo(interiorInitials, init.substring(off, off + 3), key);
+                    }
+                }
+            }
+
+            for (int s = 1; s < tokens.length; s++) {
+                if (!tokens[s].clauseStart) continue;
+                int end = s + 1;
+                while (end < tokens.length && !tokens[end].clauseStart) end++;
+                List<String> clauseInits = collectInitialsVariants(tokens, s, end);
+                for (String cInit : clauseInits) {
+                    if (cInit.isEmpty()) continue;
+                    addTo(clauseInitials, cInit, key);
+                    int maxP = Math.min(3, cInit.length());
+                    for (int len = 1; len <= maxP; len++) {
+                        addTo(clauseInitials, cInit.substring(0, len), key);
+                    }
+                }
+            }
+        }
+
+        void collectCandidates(String q, boolean allowInterior, LinkedHashSet<String> out) {
+            if (q == null || q.isEmpty() || isEmpty()) return;
+            int len = q.length();
+            List<String> exact = exactInitials.get(q);
+            if (exact != null) out.addAll(exact);
+
+            String pKey = len <= 4 ? q : q.substring(0, 4);
+            List<String> prefix = prefixInitials.get(pKey);
+            if (prefix != null) out.addAll(prefix);
+            if (len >= 3) {
+                // Also pull the 2-char initials bucket (avg ~3 titles) so mixed queries like
+                // "lldiqiu" (2 leading initials + full pinyin tail) never miss their candidate.
+                List<String> p2 = prefixInitials.get(q.substring(0, 2));
+                if (p2 != null) out.addAll(p2);
+            }
+
+            List<String> cExact = clauseInitials.get(q);
+            if (cExact != null) out.addAll(cExact);
+            String cKey = len <= 3 ? q : q.substring(0, 3);
+            List<String> cPrefix = clauseInitials.get(cKey);
+            if (cPrefix != null) out.addAll(cPrefix);
+
+            if (allowInterior && len >= 3) {
+                List<String> interior = interiorInitials.get(q.substring(0, 3));
+                if (interior != null) out.addAll(interior);
+            }
+
+            char first = q.charAt(0);
+            if (first >= '\u3400' && first <= '\u9fff') {
+                List<String> cjk = cjkChar.get(first);
+                if (cjk != null) out.addAll(cjk);
+            } else {
+                // Full-pinyin / mixed pinyin+initials (e.g. "qingyn") or literal ASCII prefix
+                // may have more query chars than title initials; narrow by first letter only when
+                // the query can be a full/mixed pinyin sequence or literal prefix.
+                List<String> byFirst = firstChar.get(first);
+                if (byFirst != null) {
+                    if (len <= 2 || !isPureInitialsBucketSufficient(q, out)) {
+                        out.addAll(byFirst);
+                    }
+                }
+            }
+        }
+
+        /**
+         * Avoid pulling the entire first-letter bucket on 3+ char pure-initials queries that cannot
+         * be full-pinyin syllables (e.g. {@code ttnkh}, {@code xskdjs}, {@code lldq}) unless they
+         * start with a plausible multi-letter pinyin syllable (vowel in index 1..2 or zh/ch/sh).
+         */
+        private static boolean isPureInitialsBucketSufficient(String q, Set<String> out) {
+            if (q.length() < 3) return false;
+            char c0 = q.charAt(0);
+            char c1 = q.charAt(1);
+            // If the second char is a vowel or h after z/c/s, query could be full/mixed pinyin
+            // (e.g. "qingyn", "zhuan", "aile") so we must inspect firstChar candidates.
+            if (isVowel(c1)) return false;
+            if (c1 == 'h' && (c0 == 'z' || c0 == 'c' || c0 == 's')) {
+                if (q.length() >= 3 && isVowel(q.charAt(2))) return false;
+            }
+            // If query starts with a vowel (e.g. "an", "er", "ou"), it could be a full syllable.
+            if (isVowel(c0)) return false;
+            return !out.isEmpty();
+        }
+
+        private static boolean isVowel(char c) {
+            return c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'v';
+        }
+    }
+
+    private static List<String> collectInitialsVariants(Token[] tokens, int start, int end) {
+        if (tokens == null || start >= end) return Collections.emptyList();
+        List<StringBuilder> builders = new ArrayList<>(2);
+        builders.add(new StringBuilder(end - start));
+        for (int i = start; i < end; i++) {
+            List<String> reads = tokens[i].readings;
+            if (reads == null || reads.isEmpty()) continue;
+            char first = 0;
+            char[] distinct = null;
+            int distinctCount = 0;
+            for (int r = 0, rn = reads.size(); r < rn; r++) {
+                String py = reads.get(r);
+                if (py == null || py.isEmpty()) continue;
+                char ch = py.charAt(0);
+                if (distinctCount == 0) {
+                    first = ch;
+                    distinctCount = 1;
+                } else if (distinctCount == 1) {
+                    if (ch != first) {
+                        distinct = new char[Math.min(4, rn)];
+                        distinct[0] = first;
+                        distinct[1] = ch;
+                        distinctCount = 2;
+                    }
+                } else {
+                    boolean seen = false;
+                    for (int k = 0; k < distinctCount; k++) {
+                        if (distinct[k] == ch) {
+                            seen = true;
+                            break;
+                        }
+                    }
+                    if (!seen && distinctCount < distinct.length) {
+                        distinct[distinctCount++] = ch;
+                    }
+                }
+            }
+            if (distinctCount == 0) continue;
+            if (distinctCount == 1) {
+                for (int b = 0, bn = builders.size(); b < bn; b++) {
+                    builders.get(b).append(first);
+                }
+            } else {
+                List<StringBuilder> expanded = new ArrayList<>(Math.min(MAX_INITIALS_VARIANTS, builders.size() * distinctCount));
+                for (int b = 0, bn = builders.size(); b < bn; b++) {
+                    String prefix = builders.get(b).toString();
+                    for (int d = 0; d < distinctCount; d++) {
+                        if (expanded.size() >= MAX_INITIALS_VARIANTS) break;
+                        StringBuilder sb = new StringBuilder(end - start);
+                        sb.append(prefix).append(distinct[d]);
+                        expanded.add(sb);
+                    }
+                    if (expanded.size() >= MAX_INITIALS_VARIANTS) break;
+                }
+                builders = expanded;
+            }
+        }
+        List<String> out = new ArrayList<>(builders.size());
+        for (StringBuilder sb : builders) {
+            if (sb.length() > 0) out.add(sb.toString());
+        }
+        return out;
+    }
 
     final Map<Integer, List<String>> readings = new HashMap<>();
     final Map<Character, List<Entry>> words = new HashMap<>();
     final List<Entry> entries = new ArrayList<>();
-    final LinkedHashMap<String, List<Entry>> titles = new LinkedHashMap<>();
-    final LinkedHashMap<String, List<Entry>> hotTitles = new LinkedHashMap<>();
-    private final Map<String, Token[]> titleTokens = new HashMap<>();
-    private final LinkedHashMap<String, List<Entry>> dictionaryTitles = new LinkedHashMap<>();
+    final LinkedHashMap<String, Token[]> titles = new LinkedHashMap<>();
+    final LinkedHashMap<String, Token[]> hotTitles = new LinkedHashMap<>();
+    private final LinkedHashMap<String, Token[]> dictionaryTitles = new LinkedHashMap<>();
+    private final LinkedHashMap<String, Integer> dictionaryOrder = new LinkedHashMap<>();
+    private final LinkedHashMap<String, String> dictionaryAliases = new LinkedHashMap<>();
+    private final LinkedHashMap<String, Token[]> dictionaryAliasTokens = new LinkedHashMap<>();
+    private TitleBucketIndex dictIndex = new TitleBucketIndex();
+    private final TitleBucketIndex dynamicIndex = new TitleBucketIndex();
+    private final TitleBucketIndex hotIndex = new TitleBucketIndex();
+    private final LinkedHashMap<String, Integer> hotOrder = new LinkedHashMap<>();
+    private int lastScoredCandidates = 0;
     final List<String> preferred = new ArrayList<>();
     private boolean learningAllowed = true;
 
@@ -115,20 +347,31 @@ public final class PhoneticSearchIndex {
         session.words.putAll(words);
         session.entries.addAll(entries);
         session.dictionaryTitles.putAll(dictionaryTitles);
+        session.dictionaryOrder.putAll(dictionaryOrder);
+        session.dictionaryAliases.putAll(dictionaryAliases);
+        session.dictionaryAliasTokens.putAll(dictionaryAliasTokens);
+        session.dictIndex = this.dictIndex;
         session.titles.putAll(dictionaryTitles);
-        for (String key : dictionaryTitles.keySet()) {
-            Token[] toks = titleTokens.get(key);
-            if (toks != null) session.titleTokens.put(key, toks);
-        }
         session.learningAllowed = publicSpace;
         return session;
+    }
+
+    public synchronized int dictionaryTitleCount() {
+        return dictionaryTitles.size();
+    }
+
+    public synchronized int dictionaryAliasCount() {
+        return dictionaryAliases.size();
+    }
+
+    public synchronized int lastScoredCandidateCount() {
+        return lastScoredCandidates;
     }
 
     private PhoneticSearchIndex() {}
 
     static final class PreparedTitles {
-        private final Map<String, List<Entry>> values = new LinkedHashMap<>();
-        private final Map<String, Token[]> tokens = new HashMap<>();
+        private final Map<String, Token[]> values = new LinkedHashMap<>();
     }
 
     private static final java.util.regex.Pattern JUNK_LEARNED_TITLE =
@@ -162,8 +405,7 @@ public final class PhoneticSearchIndex {
         for (String raw : pending) {
             if (!isValidLearnedTitle(raw)) continue;
             String title = raw.trim();
-            result.values.put(title, titleEntries(title));
-            result.tokens.put(title, tokenizeTitle(title));
+            result.values.put(title, tokenizeTitle(title));
             if (result.values.size() >= 400) break;
         }
         return result;
@@ -172,18 +414,41 @@ public final class PhoneticSearchIndex {
     /** Caller validates its space on the UI thread; only bounded map updates happen here. */
     synchronized void learnPrepared(PreparedTitles prepared) {
         if (!learningAllowed) return;
-        for (Map.Entry<String, List<Entry>> title : prepared.values.entrySet()) {
-            String key = title.getKey();
+        for (Map.Entry<String, Token[]> entry : prepared.values.entrySet()) {
+            String key = entry.getKey();
+            Token[] tokens = entry.getValue();
             if (!titles.containsKey(key)) {
-                titles.put(key, title.getValue());
-                Token[] toks = prepared.tokens.get(key);
-                titleTokens.put(key, toks != null ? toks : tokenizeTitle(key));
+                titles.put(key, tokens);
+                if (!dictionaryTitles.containsKey(key)) {
+                    dynamicIndex.index(key, tokens);
+                }
             }
         }
-        while (titles.size() > 2000) {
-            String oldest = titles.keySet().iterator().next();
-            titles.remove(oldest);
-            if (!hotTitles.containsKey(oldest)) titleTokens.remove(oldest);
+        trimLearnedTitles();
+    }
+
+    private void trimLearnedTitles() {
+        int maxSize = Math.max(2000, dictionaryTitles.size() + 400);
+        if (titles.size() <= maxSize) return;
+        boolean evicted = false;
+        Iterator<String> keys = titles.keySet().iterator();
+        while (titles.size() > maxSize && keys.hasNext()) {
+            if (!dictionaryTitles.containsKey(keys.next())) {
+                keys.remove();
+                evicted = true;
+            }
+        }
+        if (evicted) {
+            rebuildDynamicIndex();
+        }
+    }
+
+    private void rebuildDynamicIndex() {
+        dynamicIndex.clear();
+        for (Map.Entry<String, Token[]> entry : titles.entrySet()) {
+            if (!dictionaryTitles.containsKey(entry.getKey())) {
+                dynamicIndex.index(entry.getKey(), entry.getValue());
+            }
         }
     }
 
@@ -217,25 +482,37 @@ public final class PhoneticSearchIndex {
             String line;
             while ((line = reader.readLine()) != null) {
                 if (line.startsWith("#")) continue;
-                String[] parts = line.split("\t");
-                if (parts.length < 3) continue;
+                int first = line.indexOf('\t');
+                if (first <= 0) continue;
+                int second = line.indexOf('\t', first + 1);
+                if (second < 0) continue;
+                int end = line.indexOf('\t', second + 1);
                 try {
-                    Entry e = new Entry(parts[0], parts[1], Integer.parseInt(parts[2]));
+                    int weight = Integer.parseInt(line.substring(second + 1, end < 0 ? line.length() : end));
+                    String pronunciation = line.substring(first + 1, second);
+                    Entry e = new Entry(line.substring(0, first), pronunciation, weight);
                     if (e.full.isEmpty() || e.text.length() > 12) continue;
                     int cpCount = e.text.codePointCount(0, e.text.length());
                     if (cpCount == 1) {
                         addReading(e.text.codePointAt(0), e.full);
                     } else if (e.weight >= 50) {
-                        String[] syllables = parts[1].trim().split("\\s+");
-                        if (syllables.length == cpCount) {
+                        // This loop runs for tens of thousands of phrases on older TVs.
+                        // Avoid regex compilation, split arrays and normalization per syllable.
+                        if (e.initials.length() == cpCount) {
                             int offset = 0;
-                            for (int si = 0; si < cpCount; si++) {
+                            for (int start = 0; start < pronunciation.length();) {
+                                if (pronunciation.charAt(start) == ' ') {
+                                    start++;
+                                    continue;
+                                }
+                                int stop = pronunciation.indexOf(' ', start);
+                                if (stop < 0) stop = pronunciation.length();
                                 int cp = e.text.codePointAt(offset);
                                 offset += Character.charCount(cp);
-                                String sy = normalize(syllables[si]);
-                                if (sy.matches("[a-zv]+")) {
-                                    addReading(cp, sy);
-                                }
+                                String sy = pronunciation.substring(start, stop);
+                                if (!isSyllable(sy)) sy = normalize(sy);
+                                if (isSyllable(sy)) addReading(cp, sy);
+                                start = stop + 1;
                             }
                         }
                     }
@@ -259,10 +536,41 @@ public final class PhoneticSearchIndex {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     line = line.trim();
-                    if (!line.isEmpty() && !line.startsWith("#")) learn(line);
+                    if (line.isEmpty() || line.startsWith("#")) continue;
+                    String[] parts = line.split("\t");
+                    String canonical = parts[0].trim();
+                    if (!isValidLearnedTitle(canonical)) continue;
+                    if (!dictionaryTitles.containsKey(canonical)) {
+                        Token[] tokens = tokenizeTitle(canonical);
+                        int orderIdx = dictionaryTitles.size();
+                        dictionaryTitles.put(canonical, tokens);
+                        dictionaryOrder.put(canonical, orderIdx);
+                        titles.put(canonical, tokens);
+                        dictIndex.index(canonical, tokens);
+                    }
+                    for (int i = 1; i < parts.length; i++) {
+                        String alias = parts[i].trim();
+                        if (!isValidLearnedTitle(alias)
+                                || alias.equals(canonical)
+                                || dictionaryTitles.containsKey(alias)
+                                || dictionaryAliases.containsKey(alias)) {
+                            continue;
+                        }
+                        Token[] aliasTokens = tokenizeTitle(alias);
+                        dictionaryAliases.put(alias, canonical);
+                        dictionaryAliasTokens.put(alias, aliasTokens);
+                        dictIndex.index(alias, aliasTokens);
+                    }
                 }
             }
-        dictionaryTitles.putAll(titles);
+    }
+
+    private static boolean isSyllable(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < 'a' || c > 'z') return false;
+        }
+        return !text.isEmpty();
     }
 
     private void addReading(int cp, String py) {
@@ -289,51 +597,36 @@ public final class PhoneticSearchIndex {
         if (!learningAllowed || !isValidLearnedTitle(title)) return;
         String clean = title.trim();
         if (titles.containsKey(clean)) return;
-        titles.put(clean, titleEntries(clean));
-        titleTokens.put(clean, tokenizeTitle(clean));
-        while (titles.size() > 2000) {
-            String oldest = titles.keySet().iterator().next();
-            titles.remove(oldest);
-            if (!hotTitles.containsKey(oldest)) titleTokens.remove(oldest);
+        Token[] tokens = tokenizeTitle(clean);
+        titles.put(clean, tokens);
+        if (!dictionaryTitles.containsKey(clean)) {
+            dynamicIndex.index(clean, tokens);
         }
+        trimLearnedTitles();
     }
 
-    /** Registers live trending hot titles for initials/pinyin suggestions (public mode only). */
+    /** A ranked snapshot, not an append-only list. Reuse tokens on cache refresh. */
     public synchronized void learnHotTitles(Collection<String> incoming) {
         if (!learningAllowed || incoming == null || incoming.isEmpty()) return;
+        LinkedHashMap<String, Token[]> next = new LinkedHashMap<>();
         for (String raw : incoming) {
-            if (raw == null) continue;
+            if (!isValidLearnedTitle(raw)) continue;
             String title = raw.trim();
-            if (title.isEmpty() || title.length() > 60 || hotTitles.containsKey(title)) continue;
-            hotTitles.put(title, titleEntries(title));
-            titleTokens.put(title, tokenizeTitle(title));
-            if (hotTitles.size() >= 400) break;
+            if (title.length() > 60 || next.containsKey(title)) continue;
+            Token[] existing = hotTitles.get(title);
+            if (existing == null) existing = titles.get(title);
+            next.put(title, existing == null ? tokenizeTitle(title) : existing);
+            if (next.size() >= 400) break;
         }
-    }
-
-    private List<Entry> titleEntries(String title) {
-        List<String> variants = new ArrayList<>();
-        variants.add("");
-        String text = title.replaceAll("[\\s\\p{Punct}，。！？·《》【】（）]", "").toLowerCase(Locale.ROOT);
-        for (int at = 0; at < text.length(); ) {
-            int cp = text.codePointAt(at);
-            at += Character.charCount(cp);
-            List<String> syllables = readings.get(cp);
-            if (syllables == null)
-                syllables = Collections.singletonList(new String(Character.toChars(cp)));
-            List<String> next = new ArrayList<>();
-            for (String before : variants) {
-                for (String py : syllables) {
-                    next.add(before.isEmpty() ? py : before + " " + py);
-                    if (next.size() >= 48) break;
-                }
-                if (next.size() >= 48) break;
-            }
-            variants = next;
+        hotTitles.clear();
+        hotTitles.putAll(next);
+        hotOrder.clear();
+        hotIndex.clear();
+        int idx = 0;
+        for (Map.Entry<String, Token[]> entry : hotTitles.entrySet()) {
+            hotOrder.put(entry.getKey(), idx++);
+            hotIndex.index(entry.getKey(), entry.getValue());
         }
-        List<Entry> values = new ArrayList<>();
-        for (String variant : variants) values.add(new Entry(title, variant, 1000000));
-        return values;
     }
 
     private static boolean isClauseDelimiter(int cp) {
@@ -380,8 +673,8 @@ public final class PhoneticSearchIndex {
         String literal = normalize(title);
         int best =
                 literal.equals(q)
-                        ? 13000
-                        : literal.startsWith(q) ? 5000 : literal.contains(q) ? 900 : 0;
+                        ? 25000
+                        : literal.startsWith(q) ? 7500 : literal.contains(q) ? 1200 : 0;
         if (tokens == null || tokens.length == 0) return best;
         int m = q.length();
         int n = tokens.length;
@@ -438,17 +731,28 @@ public final class PhoneticSearchIndex {
                     int tierScore;
                     if (atStart) {
                         if (t == n - 1) {
-                            tierScore = (endMask & (BIT_FULL | BIT_INIT)) != 0 ? 11500 : 11000;
+                            // Strictly separated exact full-initials / full-pinyin tier so hot or
+                            // recent bonuses can never let a prefix or sequel outrank an exact hit.
+                            tierScore = (endMask & (BIT_FULL | BIT_INIT)) != 0 ? 20000 : 19000;
+                        } else if (m >= 2 && t == n - 2 && (endMask & BIT_INIT) != 0
+                                && isSeasonNumber(tokens[n - 1])) {
+                            // A single-digit numbered sequel sits in the complete base-initials
+                            // tier so chart rank breaks ties between base titles and hot sequels,
+                            // while staying far above all prefix and interior matches.
+                            tierScore = 20000;
+                        } else if (m >= 2 && (endMask & BIT_INIT) != 0) {
+                            // For ZH, two matched characters should beat a truncated "zh..." syllable.
+                            tierScore = 6000;
                         } else if ((endMask & BIT_FULL) != 0) {
-                            tierScore = 3600;
+                            tierScore = 5200;
                         } else if ((endMask & BIT_MIXED) != 0) {
-                            tierScore = 3100;
+                            tierScore = 4500;
                         } else {
-                            tierScore = 2400;
+                            tierScore = 3600;
                         }
                     } else if (atClause) {
                         boolean wholeClause = (t == n - 1) || tokens[t + 1].clauseStart;
-                        tierScore = wholeClause ? 9200 : 1800;
+                        tierScore = wholeClause ? 10500 : 2400;
                     } else {
                         tierScore = 650;
                     }
@@ -463,6 +767,39 @@ public final class PhoneticSearchIndex {
         return best;
     }
 
+    private static boolean isSeasonNumber(Token token) {
+        if (token.readings.size() != 1) return false;
+        String s = token.readings.get(0);
+        return s.length() == 1 && s.charAt(0) >= '0' && s.charAt(0) <= '9';
+    }
+
+    private static boolean containsCjk(String text) {
+        if (text == null) return false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c >= '\u3400' && c <= '\u9fff') return true;
+        }
+        return false;
+    }
+
+    /**
+     * Returns true ONLY when {@code title} is a Chinese title whose full leading initials + sequel
+     * number strongly match an ASCII numeric-initials query (e.g. {@code "战狼2"} for {@code "zl2"}
+     * or {@code "流浪地球2"} for {@code "lldq2"}), while rejecting literal English/numeric titles
+     * such as {@code "F1"}, {@code "A24"}, or {@code "Batman 2022"}.
+     */
+    public synchronized boolean isStrongNumericInitialsMatch(String title, String query) {
+        if (title == null || query == null || !containsCjk(title)) return false;
+        String q = normalize(query);
+        if (q.length() < 3) return false;
+        String lowerTitle = title.toLowerCase(Locale.ROOT);
+        if (lowerTitle.contains(q) || normalize(title).contains(q)) return false;
+        Token[] tokens = titles.get(title);
+        if (tokens == null) tokens = hotTitles.get(title);
+        if (tokens == null) tokens = tokenizeTitle(title);
+        return scoreTitleMatch(title, tokens, q, false) >= 18000;
+    }
+
     public synchronized boolean matches(String title, String query) {
         if (title == null || query == null) return false;
         String q = normalize(query);
@@ -470,7 +807,8 @@ public final class PhoneticSearchIndex {
         if (title.toLowerCase(Locale.ROOT).contains(q) || normalize(title).contains(q)) return true;
         if (title.length() > 100) return false;
         // Matching private results must not populate suggestions or future request expansion.
-        Token[] tokens = titleTokens.get(title);
+        Token[] tokens = titles.get(title);
+        if (tokens == null) tokens = hotTitles.get(title);
         if (tokens == null) tokens = tokenizeTitle(title);
         return scoreTitleMatch(title, tokens, q, q.length() >= 3) > 0;
     }
@@ -489,12 +827,24 @@ public final class PhoneticSearchIndex {
     }
 
     public synchronized List<String> suggestTitles(String query, int limit, boolean pinyinInput) {
+        return suggestTitles(query, limit, pinyinInput, Collections.emptyList());
+    }
+
+    /** History only reorders already indexed matches for this view. Never import it into the index. */
+    synchronized List<String> suggestTitles(
+            String query, int limit, boolean pinyinInput, List<String> recentTitles) {
         String q = normalize(query);
         if (q.isEmpty() || limit <= 0) return Collections.emptyList();
         Map<String, Integer> ranks = new HashMap<>();
-        scoreTitleMap(titles, q, 0, ranks);
-        if (learningAllowed && !hotTitles.isEmpty()) {
-            scoreTitleMap(hotTitles, q, 650, ranks);
+        scoreIndexedCandidates(q, true, ranks);
+        if (learningAllowed) {
+            for (int i = 0; i < Math.min(8, recentTitles.size()); i++) {
+                String title = recentTitles.get(i);
+                Integer rank = ranks.get(title);
+                if (rank != null && rank >= 2400 * 64) {
+                    ranks.put(title, rank + (320 - i * 20) * 64);
+                }
+            }
         }
         List<String> out = new ArrayList<>(ranks.keySet());
         Collections.sort(
@@ -527,21 +877,58 @@ public final class PhoneticSearchIndex {
         return deduped;
     }
 
-    private void scoreTitleMap(
-            Map<String, List<Entry>> source, String q, int bonus, Map<String, Integer> ranks) {
-        boolean allowInterior = q.length() >= 3;
-        for (String titleKey : source.keySet()) {
-            Token[] tokens = titleTokens.get(titleKey);
-            if (tokens == null) tokens = tokenizeTitle(titleKey);
-            int rank = scoreTitleMatch(titleKey, tokens, q, allowInterior);
-            if (rank > 0) {
-                int recent = preferred.indexOf(titleKey);
-                int recentBonus = recent >= 0 ? (1200 - recent) : 0;
-                int finalScore = rank + bonus + recentBonus - Math.min(40, titleKey.length());
-                Integer prev = ranks.get(titleKey);
-                if (prev == null || finalScore > prev) {
-                    ranks.put(titleKey, finalScore);
+    private void scoreIndexedCandidates(String q, boolean suggestions, Map<String, Integer> ranks) {
+        boolean allowInterior = suggestions && q.length() >= 3;
+        int minRank = suggestions ? 1 : 2400;
+        LinkedHashSet<String> candidates = new LinkedHashSet<>(64);
+        dictIndex.collectCandidates(q, allowInterior, candidates);
+        if (!dynamicIndex.isEmpty()) {
+            dynamicIndex.collectCandidates(q, allowInterior, candidates);
+        }
+        if (learningAllowed && !hotIndex.isEmpty()) {
+            hotIndex.collectCandidates(q, allowInterior, candidates);
+        }
+        lastScoredCandidates = candidates.size();
+        int dictTotal = Math.max(1, dictionaryTitles.size());
+        for (String candidateKey : candidates) {
+            if (Thread.currentThread().isInterrupted()) return;
+            String canonical = dictionaryAliases.get(candidateKey);
+            boolean isAlias = (canonical != null);
+            String targetTitle = isAlias ? canonical : candidateKey;
+            Token[] tokens;
+            if (isAlias) {
+                tokens = dictionaryAliasTokens.get(candidateKey);
+            } else {
+                tokens = hotTitles.get(targetTitle);
+                if (tokens == null) tokens = titles.get(targetTitle);
+            }
+            if (tokens == null) continue;
+            int rank = scoreTitleMatch(candidateKey, tokens, q, allowInterior);
+            if (rank < minRank) continue;
+            if (isAlias) {
+                // Keep exact/prefix alias hits strictly inside their tier while breaking same-tier
+                // ties in favor of direct canonical titles.
+                rank = Math.max(minRank, rank - 120);
+            }
+            boolean isHot = learningAllowed && hotTitles.containsKey(targetTitle);
+            int bonus = 0;
+            if (isHot) {
+                Integer hOrd = hotOrder.get(targetTitle);
+                int ord = hOrd == null ? 300 : hOrd;
+                bonus = 420 + Math.max(0, 300 - ord);
+            } else {
+                Integer dOrd = dictionaryOrder.get(targetTitle);
+                if (dOrd != null) {
+                    bonus = Math.max(1, 420 - (dOrd * 419) / dictTotal);
                 }
+            }
+            int recent = preferred.indexOf(targetTitle);
+            if (recent >= 0) bonus = Math.max(bonus, 900 - recent * 10);
+            if (rank < 2400) bonus = Math.min(300, bonus);
+            int combined = (rank + bonus) * 64 - Math.min(40, targetTitle.length());
+            Integer prev = ranks.get(targetTitle);
+            if (prev == null || combined > prev) {
+                ranks.put(targetTitle, combined);
             }
         }
     }
@@ -554,10 +941,7 @@ public final class PhoneticSearchIndex {
             return new ArrayList<>(out);
         }
         Map<String, Integer> ranks = new HashMap<>();
-        collectExpandRanks(titles, q, 0, ranks);
-        if (learningAllowed && !hotTitles.isEmpty()) {
-            collectExpandRanks(hotTitles, q, 650, ranks);
-        }
+        scoreIndexedCandidates(q, false, ranks);
         List<String> ranked = new ArrayList<>(ranks.keySet());
         Collections.sort(
                 ranked,
@@ -584,27 +968,6 @@ public final class PhoneticSearchIndex {
         }
         out.add(query.trim());
         return new ArrayList<>(out);
-    }
-
-    private void collectExpandRanks(
-            Map<String, List<Entry>> source, String q, int bonus, Map<String, Integer> ranks) {
-        for (String titleKey : source.keySet()) {
-            Token[] tokens = titleTokens.get(titleKey);
-            if (tokens == null) tokens = tokenizeTitle(titleKey);
-            int rank = scoreTitleMatch(titleKey, tokens, q, false);
-            if (rank >= 1800) {
-                int recent = preferred.indexOf(titleKey);
-                int finalScore =
-                        rank
-                                + bonus
-                                + (recent >= 0 ? (1000 - recent) : 0)
-                                - Math.min(40, titleKey.length());
-                Integer prevRank = ranks.get(titleKey);
-                if (prevRank == null || finalScore > prevRank) {
-                    ranks.put(titleKey, finalScore);
-                }
-            }
-        }
     }
 
     /** Bound expanded requests while always preserving literal English/number/acronym searches. */
@@ -647,7 +1010,10 @@ public final class PhoneticSearchIndex {
         return best.get(query.length());
     }
 
+    private static final java.util.regex.Pattern SEPARATORS =
+            java.util.regex.Pattern.compile("[\\s'’-]");
+
     static String normalize(String query) {
-        return query.toLowerCase(Locale.ROOT).replace("ü", "v").replaceAll("[\\s'’-]", "");
+        return SEPARATORS.matcher(query.toLowerCase(Locale.ROOT).replace('ü', 'v')).replaceAll("");
     }
 }

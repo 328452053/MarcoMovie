@@ -626,6 +626,7 @@ public final class CompatChecks {
                                         + "final class NetdiskCookieSync {\n"
                                         + "    static final String VAULT_PREF_NAME = \"marco_netdisk_vault\";\n"
                                         + "    static Map<String, String> approvedCredentials(Context c, Cms.Config cfg, Cms.Site s) { return Collections.emptyMap(); }\n"
+                                        + "    static boolean hasVaultCredential(Context c, String k) { return false; }\n"
                                         + "    static Object approvedExt(Context c, Cms.Config cfg, Cms.Site s) { return s == null ? null : s.ext; }\n"
                                         + "    static Object panFileExt(Context c, Object o, Map<String, String> a) { return o; }\n"
                                         + "    static String readScriptCredential(Map<String, String> a, String k, char sep, String local) { return local; }\n"

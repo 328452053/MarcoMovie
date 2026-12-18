@@ -47,6 +47,16 @@ final class DoubanScoreRepository {
     private static final int TAG_BIND_TOKEN = 0x5f444254; // "DBT"
     private static final int TAG_SCOPE_TOKEN = 0x5f444255; // "DBU"
     private static final AtomicInteger NEXT_BIND_TOKEN = new AtomicInteger(1);
+    private static volatile android.os.Handler mainHandler;
+
+    private static android.os.Handler uiHandler() {
+        android.os.Handler h = mainHandler;
+        if (h == null) {
+            h = new android.os.Handler(android.os.Looper.getMainLooper());
+            mainHandler = h;
+        }
+        return h;
+    }
 
     private static final Pattern YEAR_PATTERN = Pattern.compile("(19[4-9]\\d|20[0-3]\\d)");
     private static final Pattern NUMERIC_ID_PATTERN = Pattern.compile("^\\d{5,12}$");
@@ -77,8 +87,12 @@ final class DoubanScoreRepository {
                 }
             };
     private static final AtomicBoolean DISK_LOAD_STARTED = new AtomicBoolean(false);
+    private static final java.util.concurrent.CountDownLatch DISK_LOAD_LATCH =
+            new java.util.concurrent.CountDownLatch(1);
     private static volatile long lastDiskSaveMs;
     private static final AtomicBoolean DISK_SAVE_SCHEDULED = new AtomicBoolean(false);
+    private static final AtomicBoolean DISK_SAVE_DEBOUNCED = new AtomicBoolean(false);
+    private static final long DISK_SAVE_COOLDOWN_MS = 4500L;
 
     private static final class BadgeWaiter {
         final WeakReference<MainActivity> hostRef;
@@ -400,30 +414,44 @@ final class DoubanScoreRepository {
             return;
         }
 
-        final android.os.Handler mainHandler =
-                new android.os.Handler(android.os.Looper.getMainLooper());
         final FetchTask task =
                 new FetchTask(
                         key,
                         () -> {
                             double resolved = 0.0;
+                            boolean fromDiskCache = false;
                             try {
-                                resolved = fetchRemoteDoubanScore(cleanTitle, year, doubanId);
-                            } catch (Throwable ignored) {
-                            } finally {
-                                long now = System.currentTimeMillis();
-                                synchronized (CACHE_LOCK) {
-                                    CACHE.put(key, new CacheEntry(resolved, now));
-                                    if (resolved >= 2.0) {
-                                        int hash = key.indexOf('#');
-                                        if (hash > 0) {
-                                            CACHE.put(
-                                                    key.substring(0, hash),
-                                                    new CacheEntry(resolved, now));
-                                        }
+                                if (DISK_LOAD_STARTED.get()) {
+                                    try {
+                                        DISK_LOAD_LATCH.await(1500L, TimeUnit.MILLISECONDS);
+                                    } catch (InterruptedException ie) {
+                                        Thread.currentThread().interrupt();
                                     }
                                 }
-                                scheduleDiskSave(appCtx);
+                                CacheEntry postDiskHit = peekMemoryCache(key);
+                                if (postDiskHit != null) {
+                                    resolved = postDiskHit.score;
+                                    fromDiskCache = true;
+                                } else {
+                                    resolved = fetchRemoteDoubanScore(cleanTitle, year, doubanId);
+                                }
+                            } catch (Throwable ignored) {
+                            } finally {
+                                if (!fromDiskCache) {
+                                    long now = System.currentTimeMillis();
+                                    synchronized (CACHE_LOCK) {
+                                        CACHE.put(key, new CacheEntry(resolved, now));
+                                        if (resolved >= 2.0) {
+                                            int hash = key.indexOf('#');
+                                            if (hash > 0) {
+                                                CACHE.put(
+                                                        key.substring(0, hash),
+                                                        new CacheEntry(resolved, now));
+                                            }
+                                        }
+                                    }
+                                    scheduleDiskSave(appCtx);
+                                }
                                 final double finalScore = resolved;
                                 final CopyOnWriteArrayList<BadgeWaiter> targets =
                                         INFLIGHT.remove(key);
@@ -433,40 +461,13 @@ final class DoubanScoreRepository {
                                 }
                                 if (finalScore >= 2.0 && targets != null && !targets.isEmpty()) {
                                     final String label = formatBadgeText(finalScore);
-                                    mainHandler.post(
-                                            () -> {
-                                                for (BadgeWaiter target : targets) {
-                                                    MainActivity host = target.hostRef.get();
-                                                    TextView tv = target.badgeRef.get();
-                                                    if (host == null || tv == null) continue;
-                                                    boolean scopeCancelled =
-                                                            ImageLoader.isScopeCancelled(
-                                                                    target.scopeToken);
-                                                    if (!shouldDeliverToWaiter(
-                                                            host.isFinishing(),
-                                                            host.privateMode,
-                                                            host.generation,
-                                                            target.activityGeneration,
-                                                            target.bindToken,
-                                                            target.scopeToken,
-                                                            scopeCancelled,
-                                                            tv.isAttachedToWindow(),
-                                                            tv.getTag(TAG_LOOKUP_KEY),
-                                                            key,
-                                                            tv.getTag(TAG_BIND_TOKEN))) {
-                                                        continue;
-                                                    }
-                                                    tv.setText(label);
-                                                    if (tv.getVisibility() != View.VISIBLE) {
-                                                        tv.setAlpha(0f);
-                                                        tv.setVisibility(View.VISIBLE);
-                                                        tv.animate()
-                                                                .alpha(1f)
-                                                                .setDuration(150)
-                                                                .start();
-                                                    }
-                                                }
-                                            });
+                                    uiHandler()
+                                            .post(
+                                                    () -> {
+                                                        for (BadgeWaiter target : targets) {
+                                                            applyBadgeWaiterOnUi(target, key, label);
+                                                        }
+                                                    });
                                 }
                             }
                         });
@@ -475,6 +476,45 @@ final class DoubanScoreRepository {
             return;
         }
         FETCH_POOL.execute(task);
+    }
+
+    private static void applyBadgeWaiterOnUi(
+            final BadgeWaiter target, final String key, final String label) {
+        MainActivity host = target.hostRef.get();
+        TextView tv = target.badgeRef.get();
+        if (host == null || tv == null) return;
+        boolean scopeCancelled = ImageLoader.isScopeCancelled(target.scopeToken);
+        if (!shouldDeliverToWaiter(
+                host.isFinishing(),
+                host.privateMode,
+                host.generation,
+                target.activityGeneration,
+                target.bindToken,
+                target.scopeToken,
+                scopeCancelled,
+                tv.isAttachedToWindow(),
+                tv.getTag(TAG_LOOKUP_KEY),
+                key,
+                tv.getTag(TAG_BIND_TOKEN))) {
+            return;
+        }
+        // Avoid mid-scroll full-window requestLayout passes from async Douban badge arrivals on TV.
+        if (host.isTvDevice() && HomeScreen.isHomeNavigating(host)) {
+            host.current.retainedHome.enqueuePostNavigationUi(
+                    () -> applyBadgeWaiterOnUi(target, key, label));
+            return;
+        }
+        tv.setText(label);
+        if (tv.getVisibility() != View.VISIBLE) {
+            if (host.isTvDevice() && host.reduced) {
+                tv.setAlpha(1f);
+                tv.setVisibility(View.VISIBLE);
+            } else {
+                tv.setAlpha(0f);
+                tv.setVisibility(View.VISIBLE);
+                tv.animate().alpha(1f).setDuration(150).start();
+            }
+        }
     }
 
     private static double fetchRemoteDoubanScore(String cleanTitle, String year, String doubanId) {
@@ -634,35 +674,68 @@ final class DoubanScoreRepository {
         }
     }
 
+    static void prewarmDiskCacheAsync(Context context) {
+        ensureDiskLoadedAsync(context);
+    }
+
+    private static CacheEntry peekMemoryCache(String key) {
+        if (key == null || key.isEmpty()) return null;
+        long now = System.currentTimeMillis();
+        synchronized (CACHE_LOCK) {
+            CacheEntry hit = CACHE.get(key);
+            if (hit != null && !hit.isExpired(now)) return hit;
+            int hash = key.indexOf('#');
+            if (hash > 0) {
+                CacheEntry bare = CACHE.get(key.substring(0, hash));
+                if (bare != null && bare.score >= 2.0 && !bare.isExpired(now)) return bare;
+            }
+        }
+        return null;
+    }
+
+    static boolean shouldDeferDiskSave(long nowMs, long lastSaveMs, boolean alreadyScheduled) {
+        if (alreadyScheduled) return true;
+        return lastSaveMs > 0L && nowMs >= lastSaveMs && (nowMs - lastSaveMs) < DISK_SAVE_COOLDOWN_MS;
+    }
+
     private static void ensureDiskLoadedAsync(Context context) {
         if (context == null || !DISK_LOAD_STARTED.compareAndSet(false, true)) return;
         final Context appCtx = context.getApplicationContext();
-        if (appCtx == null) return;
-        DISK_IO_POOL.execute(
-                () -> {
-                    try {
-                        File f = new File(appCtx.getFilesDir(), CACHE_FILE);
-                        if (!f.exists() || !f.canRead() || f.length() > 2 * 1024 * 1024) return;
-                        String raw;
-                        try (FileInputStream in = new FileInputStream(f)) {
-                            byte[] data = new byte[(int) f.length()];
-                            int read = in.read(data);
-                            if (read <= 0) return;
-                            raw = new String(data, 0, read, StandardCharsets.UTF_8);
-                        }
-                        Map<String, CacheEntry> parsed = new LinkedHashMap<>();
-                        parseCacheJsonInto(raw, parsed);
-                        if (parsed.isEmpty()) return;
-                        synchronized (CACHE_LOCK) {
-                            for (Map.Entry<String, CacheEntry> e : parsed.entrySet()) {
-                                if (!CACHE.containsKey(e.getKey())) {
-                                    CACHE.put(e.getKey(), e.getValue());
+        if (appCtx == null) {
+            DISK_LOAD_LATCH.countDown();
+            return;
+        }
+        try {
+            DISK_IO_POOL.execute(
+                    () -> {
+                        try {
+                            File f = new File(appCtx.getFilesDir(), CACHE_FILE);
+                            if (!f.exists() || !f.canRead() || f.length() > 2 * 1024 * 1024) return;
+                            String raw;
+                            try (FileInputStream in = new FileInputStream(f)) {
+                                byte[] data = new byte[(int) f.length()];
+                                int read = in.read(data);
+                                if (read <= 0) return;
+                                raw = new String(data, 0, read, StandardCharsets.UTF_8);
+                            }
+                            Map<String, CacheEntry> parsed = new LinkedHashMap<>();
+                            parseCacheJsonInto(raw, parsed);
+                            if (parsed.isEmpty()) return;
+                            synchronized (CACHE_LOCK) {
+                                for (Map.Entry<String, CacheEntry> e : parsed.entrySet()) {
+                                    if (!CACHE.containsKey(e.getKey())) {
+                                        CACHE.put(e.getKey(), e.getValue());
+                                    }
                                 }
                             }
+                        } catch (Throwable ignored) {
+                        } finally {
+                            DISK_LOAD_LATCH.countDown();
                         }
-                    } catch (Throwable ignored) {
-                    }
-                });
+                    });
+        } catch (Throwable ignored) {
+            DISK_LOAD_LATCH.countDown();
+        }
     }
 
     static void parseCacheJsonInto(String raw, Map<String, CacheEntry> target) {
@@ -706,14 +779,36 @@ final class DoubanScoreRepository {
 
     private static void scheduleDiskSave(final Context context) {
         if (context == null) return;
-        long now = System.currentTimeMillis();
-        if (now - lastDiskSaveMs < 4000L && DISK_SAVE_SCHEDULED.get()) return;
-        if (!DISK_SAVE_SCHEDULED.compareAndSet(false, true)) return;
         final Context appCtx = context.getApplicationContext();
-        if (appCtx == null) {
-            DISK_SAVE_SCHEDULED.set(false);
+        if (appCtx == null) return;
+        long now = System.currentTimeMillis();
+        if (shouldDeferDiskSave(now, lastDiskSaveMs, DISK_SAVE_SCHEDULED.get())) {
+            if (DISK_SAVE_DEBOUNCED.compareAndSet(false, true)) {
+                long remaining =
+                        lastDiskSaveMs > 0L
+                                ? Math.max(
+                                        1000L,
+                                        DISK_SAVE_COOLDOWN_MS - Math.max(0L, now - lastDiskSaveMs))
+                                : DISK_SAVE_COOLDOWN_MS;
+                try {
+                    uiHandler()
+                            .postDelayed(
+                                    () -> {
+                                        DISK_SAVE_DEBOUNCED.set(false);
+                                        flushDiskSaveAsync(appCtx);
+                                    },
+                                    remaining);
+                } catch (Throwable ignored) {
+                    DISK_SAVE_DEBOUNCED.set(false);
+                }
+            }
             return;
         }
+        flushDiskSaveAsync(appCtx);
+    }
+
+    private static void flushDiskSaveAsync(final Context appCtx) {
+        if (appCtx == null || !DISK_SAVE_SCHEDULED.compareAndSet(false, true)) return;
         DISK_IO_POOL.execute(
                 () -> {
                     try {

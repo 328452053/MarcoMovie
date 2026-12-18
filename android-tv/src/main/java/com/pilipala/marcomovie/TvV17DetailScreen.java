@@ -434,6 +434,7 @@ final class TvV17DetailScreen {
     private Runnable allSourceSearchAction;
     private boolean pendingRetryBusy;
     private boolean heroRetriesSource;
+    private boolean heroLoadingSource;
     private Runnable switchSourceAction;
     private Runnable warehouseSwitchAction;
     private SourceSelectListener sourceSelectListener;
@@ -765,8 +766,13 @@ final class TvV17DetailScreen {
                         playLabel,
                         "detail-play",
                         () -> {
-                            if (heroRetriesSource) retryPendingSource();
-                            else actions.play();
+                            if (heroLoadingSource) {
+                                host.toast("正在加载上次片源线路，请稍候；向右可提前查找备用来源");
+                            } else if (heroRetriesSource) {
+                                retryPendingSource();
+                            } else {
+                                actions.play();
+                            }
                         });
         play.setId(View.generateViewId());
         play.setEnabled(playEnabled);
@@ -1783,8 +1789,7 @@ final class TvV17DetailScreen {
             int epCount = line.episodes == null ? 0 : line.episodes.size();
             StringBuilder label = new StringBuilder();
             if (selected) label.append("● ");
-            label.append(cleanName);
-            if (!spec.isEmpty()) label.append(" · ").append(spec);
+            label.append(EmbyMediaSourcePicker.appendNonRedundantSpec(cleanName, spec));
             if (epCount > 0) label.append(" · ").append(epCount).append("集");
 
             final Button choice =
@@ -2139,7 +2144,10 @@ final class TvV17DetailScreen {
         workbenchState.selectLine(activeInlineLineIdx, totalEpisodes, safePage, columns);
 
         final String bookmarkedEpisode =
-                currentBookmark != null && safeLineName.equals(currentBookmark.line)
+                currentBookmark != null
+                                && (safeLineName.equals(currentBookmark.line)
+                                        || ("Emby".equals(currentBookmark.line)
+                                                && EmbyMediaSourcePicker.isEmbyLine(line)))
                         ? currentBookmark.episode
                         : "";
         DetailScreen.EqualHeightEpisodeRow row = null;
@@ -2463,10 +2471,17 @@ final class TvV17DetailScreen {
     private void setSourceRequestStatus(String message, boolean finished) {
         setLoadingStatus(message);
         SourceHero action =
-                sourceHero(site, video, play.isEnabled() && !heroRetriesSource, finished);
+                sourceHero(
+                        site,
+                        video,
+                        play.isEnabled() && !heroRetriesSource && !heroLoadingSource,
+                        finished);
         if (action == SourceHero.PLAY) return;
         heroRetriesSource = action == SourceHero.RETRY;
-        play.setEnabled(heroRetriesSource);
+        heroLoadingSource = action == SourceHero.LOADING;
+        // Keep the primary button focusable (non-destructive) while loading so default TV focus
+        // stays safely on detail-play instead of falling onto detail-favorite.
+        play.setEnabled(heroRetriesSource || heroLoadingSource);
         play.setText(action.label);
         DetailScreen.styleHeroPlayButton(host, play, play.hasFocus());
         wireWorkbenchFocusLinks();
@@ -2499,6 +2514,12 @@ final class TvV17DetailScreen {
         this.allSourceSearchAction = action;
         allSourceSearchBtn.setVisibility(View.VISIBLE);
         wireWorkbenchFocusLinks();
+    }
+
+    void setAllSourceSearchLabel(String label) {
+        if (allSourceSearchBtn == null) return;
+        String text = label == null || label.trim().isEmpty() ? "🔍 全源搜索" : label.trim();
+        allSourceSearchBtn.setText(text);
     }
 
     void setSourceSwitchAction(String label, Runnable action) {
@@ -2547,6 +2568,7 @@ final class TvV17DetailScreen {
 
         boolean playable = Cms.hasPlayableLines(this.video);
         heroRetriesSource = false;
+        heroLoadingSource = false;
         play.setEnabled(playable);
         play.setText(playLabel != null && !playLabel.isEmpty() ? playLabel : "► 开始播放");
         DetailScreen.styleHeroPlayButton(host, play, play.hasFocus());
@@ -2785,7 +2807,9 @@ final class TvV17DetailScreen {
             if (activeLine.episodes != null && !activeLine.episodes.isEmpty()) {
                 activeEpisode = activeLine.episodes.get(0);
                 if (bookmark != null
-                        && Objects.equals(activeLine.name, bookmark.line)
+                        && (Objects.equals(activeLine.name, bookmark.line)
+                                || ("Emby".equals(bookmark.line)
+                                        && EmbyMediaSourcePicker.isEmbyLine(activeLine)))
                         && bookmark.episode != null) {
                     for (Cms.Episode ep : activeLine.episodes) {
                         if (bookmark.episode.equals(ep.name)) {

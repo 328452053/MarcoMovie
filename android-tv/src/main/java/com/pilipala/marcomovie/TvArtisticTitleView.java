@@ -58,6 +58,7 @@ final class TvArtisticTitleView extends FrameLayout {
     private float baseTextSizeSp = 31f;
     private int styleVariant = STYLE_GILDED;
     private boolean compactMode = false;
+    private boolean fixedSlotHeight = false;
     private boolean explicitMaxLogoHeight = false;
     private boolean explicitMaxTextHeight = false;
     private boolean showingClearLogo = false;
@@ -221,6 +222,27 @@ final class TvArtisticTitleView extends FrameLayout {
         animateLogoArrival = animate;
     }
 
+    /**
+     * Enables fixed-slot bottom-aligned rendering (used by Home Hero) so updating title text or
+     * swapping between calligraphy and ClearLogo only invalidates inside the fixed bounds with
+     * zero upward {@code requestLayout()} propagation across {@link TvScrollView}.
+     */
+    void setFixedSlotHeight(boolean enabled) {
+        if (this.fixedSlotHeight == enabled) return;
+        this.fixedSlotHeight = enabled;
+        int size = enabled ? LayoutParams.MATCH_PARENT : LayoutParams.WRAP_CONTENT;
+        int grav = enabled ? (Gravity.START | Gravity.BOTTOM) : (Gravity.START | Gravity.CENTER_VERTICAL);
+        calligraphyView.setLayoutParams(new LayoutParams(size, size, grav));
+        logoView.setLayoutParams(new LayoutParams(size, size, grav));
+        if (enabled && !showingClearLogo && !logoOnly) {
+            logoView.setVisibility(View.INVISIBLE);
+        }
+    }
+
+    boolean isFixedSlotHeight() {
+        return fixedSlotHeight;
+    }
+
     void clearLogo() {
         updateLogoUrl("");
     }
@@ -249,7 +271,10 @@ final class TvArtisticTitleView extends FrameLayout {
         setContentDescription(nextTitle);
 
         if (textChanged) {
-            calligraphyView.requestLayout();
+            calligraphyView.markContentDirty();
+            if (!fixedSlotHeight || !isLaidOut() || getWidth() <= 0 || getHeight() <= 0) {
+                calligraphyView.requestLayout();
+            }
             calligraphyView.invalidate();
         }
         updateLogoUrl(nextLogo);
@@ -316,13 +341,18 @@ final class TvArtisticTitleView extends FrameLayout {
         showingClearLogo = false;
         logoView.animate().cancel();
         logoView.setBitmap(null);
-        logoView.setVisibility(View.GONE);
+        logoView.setVisibility(fixedSlotHeight ? View.INVISIBLE : View.GONE);
         calligraphyView.animate().cancel();
         calligraphyView.setAlpha(1f);
-        calligraphyView.setVisibility(logoOnly ? View.GONE : View.VISIBLE);
+        calligraphyView.setVisibility(
+                logoOnly ? (fixedSlotHeight ? View.INVISIBLE : View.GONE) : View.VISIBLE);
         if (logoOnly) setVisibility(View.GONE);
         if (logoMirror != null) logoMirror.showFallbackCalligraphy();
-        requestLayout();
+        if (!fixedSlotHeight || !isLaidOut() || getWidth() <= 0 || getHeight() <= 0) {
+            requestLayout();
+        } else {
+            invalidate();
+        }
     }
 
     private void applyClearLogoBitmap(Bitmap bmp, boolean animate) {
@@ -331,19 +361,24 @@ final class TvArtisticTitleView extends FrameLayout {
         if (logoOnly) setVisibility(logoOnlyVisible ? View.VISIBLE : View.GONE);
         if (logoMirror != null) logoMirror.applyClearLogoBitmap(bmp, false);
         logoView.setVisibility(View.VISIBLE);
+        int hiddenVis = fixedSlotHeight ? View.INVISIBLE : View.GONE;
         boolean reduce = host != null && host.reduced;
         if (animate && animateLogoArrival && !reduce && isAttachedToWindow()) {
             logoView.animate().cancel();
             logoView.setAlpha(0f);
             logoView.animate().alpha(1f).setDuration(200L).start();
             calligraphyView.animate().cancel();
-            calligraphyView.setVisibility(View.GONE);
+            calligraphyView.setVisibility(hiddenVis);
         } else {
             logoView.animate().cancel();
             logoView.setAlpha(1f);
-            calligraphyView.setVisibility(View.GONE);
+            calligraphyView.setVisibility(hiddenVis);
         }
-        requestLayout();
+        if (!fixedSlotHeight || !isLaidOut() || getWidth() <= 0 || getHeight() <= 0) {
+            requestLayout();
+        } else {
+            invalidate();
+        }
     }
 
     @Override
@@ -456,12 +491,22 @@ final class TvArtisticTitleView extends FrameLayout {
             if (logoBitmap == bmp) return;
             this.logoBitmap = bmp;
             this.darkInk = TvClearLogoResolver.isDarkInkBitmap(bmp);
-            requestLayout();
+            if (!fixedSlotHeight || !isLaidOut() || getWidth() <= 0 || getHeight() <= 0) {
+                requestLayout();
+            }
             invalidate();
         }
 
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            if (fixedSlotHeight
+                    && MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY
+                    && MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) {
+                setMeasuredDimension(
+                        MeasureSpec.getSize(widthMeasureSpec),
+                        MeasureSpec.getSize(heightMeasureSpec));
+                return;
+            }
             Bitmap bmp = logoBitmap;
             if (bmp == null || bmp.isRecycled() || bmp.getWidth() <= 0 || bmp.getHeight() <= 0) {
                 setMeasuredDimension(0, 0);
@@ -493,13 +538,18 @@ final class TvArtisticTitleView extends FrameLayout {
             if (w <= 0 || h <= 0) return;
             float density = getResources().getDisplayMetrics().density;
             float padShadow = (darkInk ? 4.5f : 3f) * density;
-            float drawW = Math.max(1f, w - padShadow);
-            float drawH = Math.max(1f, h - padShadow);
+            int boxW = fixedSlotHeight ? Math.min(w, maxLogoWidthPx) : w;
+            int boxH = fixedSlotHeight ? Math.min(h, maxLogoHeightPx) : h;
+            float drawW = Math.max(1f, boxW - padShadow);
+            float drawH = Math.max(1f, boxH - padShadow);
             float scale = Math.min(drawW / bmp.getWidth(), drawH / bmp.getHeight());
             float bw = bmp.getWidth() * scale;
             float bh = bmp.getHeight() * scale;
             float dx = darkInk ? 2.2f * density : 0f;
-            float dy = (drawH - bh) * 0.5f + (darkInk ? 2.2f * density : 0f);
+            float dy =
+                    fixedSlotHeight
+                            ? Math.max(0f, h - bh - (darkInk ? 2.2f * density : 2.5f * density))
+                            : ((drawH - bh) * 0.5f + (darkInk ? 2.2f * density : 0f));
             if (darkInk) {
                 // Soft pale-gold / warm-white outer glow so dark calligraphic logos pop cleanly
                 // over dark cinema stills without ugly rectangular plates.
@@ -644,14 +694,58 @@ final class TvArtisticTitleView extends FrameLayout {
             return "";
         }
 
-        @Override
-        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            float density = Math.max(1f, getResources().getDisplayMetrics().density);
-            int availW =
-                    MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED
-                            ? maxTextWidthPx
-                            : Math.min(maxTextWidthPx, MeasureSpec.getSize(widthMeasureSpec));
+        private boolean layoutDirty = true;
+        private int lastLayoutAvailW = -1;
+        private float cachedContentH = 0f;
+        private float cachedShaderTop = -1f;
+        private float cachedOrnPadX = -1f;
+        private float cachedOrnBarY = -1f;
+        private float cachedOrnBarW = -1f;
+        private int cachedOrnVariant = -1;
+        private final android.util.LruCache<String, CachedCalligraphyLayout> layoutCache =
+                new android.util.LruCache<>(16);
+
+        private final class CachedCalligraphyLayout {
+            final String[] lines;
+            final String seal;
+            final float textSizePx;
+            final float lineHeight;
+            final float sealH;
+            final float sealGap;
+            final boolean sealOnNewLine;
+            final int measuredW;
+            final float contentH;
+
+            CachedCalligraphyLayout(
+                    String[] lines,
+                    String seal,
+                    float textSizePx,
+                    float lineHeight,
+                    float sealH,
+                    float sealGap,
+                    boolean sealOnNewLine,
+                    int measuredW,
+                    float contentH) {
+                this.lines = lines;
+                this.seal = seal;
+                this.textSizePx = textSizePx;
+                this.lineHeight = lineHeight;
+                this.sealH = sealH;
+                this.sealGap = sealGap;
+                this.sealOnNewLine = sealOnNewLine;
+                this.measuredW = measuredW;
+                this.contentH = contentH;
+            }
+        }
+
+        void markContentDirty() {
+            layoutDirty = true;
+        }
+
+        private void computeTextLayout(int availW, float density) {
             if (availW <= 0) availW = maxTextWidthPx;
+            lastLayoutAvailW = availW;
+            layoutDirty = false;
             float padX = 4f * density;
             float usableW = Math.max(80f, availW - padX * 2f);
 
@@ -660,11 +754,42 @@ final class TvArtisticTitleView extends FrameLayout {
                 cachedSeal = "";
                 int emptyH = Math.round(spToPx(baseTextSizeSp));
                 if (maxTextHeightPx > 0) emptyH = Math.min(maxTextHeightPx, emptyH);
-                setMeasuredDimension(1, Math.max(1, emptyH));
+                cachedContentH = Math.max(1, emptyH);
                 return;
             }
 
             cachedSeal = buildSealText();
+            String cacheKey =
+                    title
+                            + "|"
+                            + cachedSeal
+                            + "|"
+                            + availW
+                            + "|"
+                            + (compactMode ? 1 : 0)
+                            + "|"
+                            + maxTextHeightPx
+                            + "|"
+                            + Math.round(baseTextSizeSp * 10f);
+            CachedCalligraphyLayout hit = layoutCache.get(cacheKey);
+            if (hit != null) {
+                cachedLines = hit.lines;
+                cachedSeal = hit.seal;
+                cachedTextSizePx = hit.textSizePx;
+                cachedLineHeight = hit.lineHeight;
+                cachedSealH = hit.sealH;
+                cachedSealGap = hit.sealGap;
+                cachedSealOnNewLine = hit.sealOnNewLine;
+                cachedMeasuredW = hit.measuredW;
+                cachedContentH = hit.contentH;
+                fillPaint.setTextSize(cachedTextSizePx);
+                strokePaint.setTextSize(cachedTextSizePx);
+                strokePaint.setStrokeWidth(Math.max(1.0f, 1.25f * density));
+                shadowPaint.setTextSize(cachedTextSizePx);
+                boolean tight = compactMode || cachedTextSizePx <= spToPx(20f) || maxTextHeightPx > 0;
+                sealTextPaint.setTextSize(spToPx(tight ? 10f : 11f));
+                return;
+            }
             float chosenSp = baseTextSizeSp;
             float minSp = maxTextHeightPx > 0 ? 15f : Math.max(18f, baseTextSizeSp * 0.68f);
             String[] lines = null;
@@ -759,22 +884,64 @@ final class TvArtisticTitleView extends FrameLayout {
                                 ? Math.max(maxLineW, sealW)
                                 : Math.max(maxLineW, lastLineW + 10f * density + sealW);
             }
-
-            int measuredW = Math.min(availW, Math.max(1, Math.round(totalW + padX * 2f)));
-            int measuredH = Math.max(1, Math.round(totalH));
+            cachedMeasuredW = Math.min(availW, Math.max(1, Math.round(totalW + padX * 2f)));
+            int mh = Math.max(1, Math.round(totalH));
             if (maxTextHeightPx > 0) {
-                measuredH = Math.min(maxTextHeightPx, measuredH);
+                mh = Math.min(maxTextHeightPx, mh);
             }
-            setMeasuredDimension(measuredW, measuredH);
+            cachedContentH = mh;
+            layoutCache.put(
+                    cacheKey,
+                    new CachedCalligraphyLayout(
+                            cachedLines,
+                            cachedSeal,
+                            cachedTextSizePx,
+                            cachedLineHeight,
+                            cachedSealH,
+                            cachedSealGap,
+                            cachedSealOnNewLine,
+                            cachedMeasuredW,
+                            cachedContentH));
+        }
+
+        private int cachedMeasuredW = 1;
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            float density = Math.max(1f, getResources().getDisplayMetrics().density);
+            int availW =
+                    MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED
+                            ? maxTextWidthPx
+                            : Math.min(maxTextWidthPx, MeasureSpec.getSize(widthMeasureSpec));
+            if (fixedSlotHeight
+                    && MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY
+                    && MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) {
+                computeTextLayout(availW, density);
+                setMeasuredDimension(
+                        MeasureSpec.getSize(widthMeasureSpec),
+                        MeasureSpec.getSize(heightMeasureSpec));
+                return;
+            }
+            computeTextLayout(availW, density);
+            setMeasuredDimension(cachedMeasuredW, Math.max(1, Math.round(cachedContentH)));
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
-            if (cachedLines.length == 0) return;
             float density = Math.max(1f, getResources().getDisplayMetrics().density);
+            int availW = Math.min(maxTextWidthPx, Math.max(1, getWidth()));
+            if (layoutDirty || lastLayoutAvailW != availW) {
+                computeTextLayout(availW, density);
+            }
+            if (cachedLines.length == 0) return;
             int h = Math.max(1, getHeight());
-            if (cachedShaderH != h || cachedVariant != styleVariant) {
-                cachedShaderH = h;
+            float contentH = Math.max(1f, Math.min(h, cachedContentH > 0f ? cachedContentH : h));
+            float topOffset = fixedSlotHeight ? Math.max(0f, h - contentH) : 0f;
+            if (cachedShaderH != Math.round(contentH)
+                    || Math.abs(cachedShaderTop - topOffset) > 0.5f
+                    || cachedVariant != styleVariant) {
+                cachedShaderH = Math.round(contentH);
+                cachedShaderTop = topOffset;
                 cachedVariant = styleVariant;
                 int[] colors =
                         styleVariant == STYLE_WARM_JADE
@@ -783,9 +950,9 @@ final class TvArtisticTitleView extends FrameLayout {
                 fillPaint.setShader(
                         new LinearGradient(
                                 0f,
+                                topOffset,
                                 0f,
-                                0f,
-                                h,
+                                topOffset + contentH,
                                 colors,
                                 new float[] {0f, 0.54f, 1f},
                                 Shader.TileMode.CLAMP));
@@ -793,7 +960,7 @@ final class TvArtisticTitleView extends FrameLayout {
 
             Paint.FontMetrics fm = fillPaint.getFontMetrics();
             float padX = 2f * density;
-            float baseline = -fm.ascent + 1.5f * density;
+            float baseline = topOffset - fm.ascent + 1.5f * density;
             float lastBaseline = baseline;
             float lastLineW = 0f;
 
@@ -812,17 +979,26 @@ final class TvArtisticTitleView extends FrameLayout {
                     Math.min(Math.max(54f * density, lastLineW * 0.44f), getWidth() - padX * 2f);
             float barY = lastBaseline + Math.max(2f * density, fm.descent * 0.52f);
             if (barW > 20f && barY + 2f * density < getHeight()) {
-                int barStart = styleVariant == STYLE_WARM_JADE ? 0xc8a7d8c5 : 0xd8f2d282;
-                int barEnd = styleVariant == STYLE_WARM_JADE ? 0x00a7d8c5 : 0x00d4a94d;
-                ornamentPaint.setShader(
-                        new LinearGradient(
-                                padX,
-                                barY,
-                                padX + barW,
-                                barY,
-                                new int[] {barStart, barEnd},
-                                new float[] {0f, 1f},
-                                Shader.TileMode.CLAMP));
+                if (Math.abs(cachedOrnPadX - padX) > 0.5f
+                        || Math.abs(cachedOrnBarY - barY) > 0.5f
+                        || Math.abs(cachedOrnBarW - barW) > 0.5f
+                        || cachedOrnVariant != styleVariant) {
+                    cachedOrnPadX = padX;
+                    cachedOrnBarY = barY;
+                    cachedOrnBarW = barW;
+                    cachedOrnVariant = styleVariant;
+                    int barStart = styleVariant == STYLE_WARM_JADE ? 0xc8a7d8c5 : 0xd8f2d282;
+                    int barEnd = styleVariant == STYLE_WARM_JADE ? 0x00a7d8c5 : 0x00d4a94d;
+                    ornamentPaint.setShader(
+                            new LinearGradient(
+                                    padX,
+                                    barY,
+                                    padX + barW,
+                                    barY,
+                                    new int[] {barStart, barEnd},
+                                    new float[] {0f, 1f},
+                                    Shader.TileMode.CLAMP));
+                }
                 canvas.drawRect(
                         padX,
                         barY,

@@ -405,7 +405,7 @@ final class CloudSyncDialog {
                                     if (act.current != null
                                             && act.current.home
                                             && act.player == null) {
-                                        act.refresh();
+                                        act.applyBackgroundHomeDataSync("cloud_sync", false);
                                     }
                                 });
                     }
@@ -565,8 +565,13 @@ final class CloudSyncDialog {
                 new ConfigLibrary(dir), a.prefs.getString(Prefs.PREFERRED_SITE, ""),
                 (cfg, site) -> SourceController.available(a, cfg, site));
         runOnMainSync(a, () -> {
-            if (!a.privateMode && !a.isFinishing() && !a.isDestroyed())
-                a.applyMultiSourceEffectiveBuild(built, false, 0, 0, "");
+            if (a.privateMode || a.isFinishing() || a.isDestroyed()) return;
+            a.deferBackgroundHomeAction(
+                    "cloud_sync_subs",
+                    () -> {
+                        if (!a.privateMode && !a.isFinishing() && !a.isDestroyed())
+                            a.applyMultiSourceEffectiveBuild(built, false, 0, 0, "");
+                    });
         });
         return true;
     }

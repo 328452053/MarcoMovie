@@ -2544,6 +2544,7 @@ final class PlayerChrome {
     }
 
     void setTerminalError(String message) {
+        CrashReportStore.notePlayerState(a, CrashReportStore.ExitPhase.PLAYER_RELEASE);
         overlayState.setTerminalError(message);
         mirrorOverlayFields();
         if (LiveController.isTvLivePlayback(a)) a.liveOsd.onError();

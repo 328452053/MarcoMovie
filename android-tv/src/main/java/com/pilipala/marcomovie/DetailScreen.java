@@ -776,7 +776,10 @@ final class DetailScreen {
         if (a.current != null) a.current.selection.select(safeLineName, safePage, totalEpisodes);
         WatchHistory.Entry currentBookmark = findHistoryBookmark(a, site, video);
         final String bookmarkedEpisode =
-                currentBookmark != null && safeLineName.equals(currentBookmark.line)
+                currentBookmark != null
+                                && (safeLineName.equals(currentBookmark.line)
+                                        || ("Emby".equals(currentBookmark.line)
+                                                && EmbyMediaSourcePicker.isEmbyLine(line)))
                         ? currentBookmark.episode
                         : "";
 
@@ -847,7 +850,7 @@ final class DetailScreen {
             final String lineSpec =
                     MediaBadges.formatDotJoined(lineBadges, MediaBadgeView.LINE_PICKER_MAX_BADGES);
             final String lineBaseLabel =
-                    lineSpec.isEmpty() ? candName : (candName + " · " + lineSpec);
+                    EmbyMediaSourcePicker.appendNonRedundantSpec(candName, lineSpec);
             final Button choice =
                     a.button(
                             selected ? "● " + lineBaseLabel : lineBaseLabel,

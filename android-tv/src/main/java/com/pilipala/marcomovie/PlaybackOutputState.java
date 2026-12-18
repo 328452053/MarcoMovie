@@ -336,6 +336,26 @@ final class PlaybackOutputState {
     }
 
     /**
+     * Variant used by runtime live playback recording that additionally accepts MPV once decoder
+     * preparation and {@code vo-configured} are both confirmed on the active foreground Surface
+     * (libmpv does not expose a per-frame Surface presentation callback like Media3).
+     */
+    boolean shouldRecordLiveSuccess(boolean mpvVoConfigured) {
+        if (shouldRecordLiveSuccess()) return true;
+        if (!decoderPrepared
+                || !mpvEngine
+                || !foreground
+                || !playing
+                || !userWantsPlay
+                || completed
+                || reportedStalled) {
+            return false;
+        }
+        return frameState == VideoFrameState.OUTPUT_UNCONFIRMED
+                && isVoConfiguredForCurrentSurface(mpvVoConfigured);
+    }
+
+    /**
      * Evaluates whether a genuine "prepared with video track but no rendered frame" fault requires
      * bounded recovery. Strictly gated on foreground + user playing + valid surface + confirmed
      * video track + non-buffering + non-completed + grace period elapsed.

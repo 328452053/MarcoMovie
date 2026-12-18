@@ -1569,14 +1569,28 @@ final class SourcePicker {
      * Precomputes the immutable PickerSnapshot off the UI thread so first open avoids scanning all
      * sites.
      */
+    static boolean shouldPrewarmOffscreenDialogViews(boolean isTv, boolean constrainedMemory) {
+        return isTv && !constrainedMemory;
+    }
+
     static void warmSnapshotAsync(final MainActivity a) {
-        if (a == null || a.config == null || !a.isTvDevice() || a.worker == null) return;
+        warmSnapshotAsync(a, null);
+    }
+
+    static void warmSnapshotAsync(final MainActivity a, final Runnable onDone) {
+        if (a == null || a.config == null || !a.isTvDevice() || a.worker == null) {
+            if (onDone != null) onDone.run();
+            return;
+        }
         final Cms.Config cfg = a.config;
         final long rev = a.multiSourceRevision();
         final String sel = a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
         final String pref = a.prefs != null ? a.prefs.getString(Prefs.PREFERRED_SITE, "") : "";
         PickerSnapshot existing = cachedPickerSnapshot;
-        if (existing != null && existing.matches(cfg, rev, sel, pref)) return;
+        if (existing != null && existing.matches(cfg, rev, sel, pref)) {
+            if (onDone != null) onDone.run();
+            return;
+        }
         a.worker.execute(
                 () -> {
                     try {
@@ -1586,59 +1600,113 @@ final class SourcePicker {
                             cachedPickerSnapshot = snap;
                         }
                     } catch (Throwable ignored) {
+                    } finally {
+                        if (onDone != null) onDone.run();
                     }
                 });
     }
 
     /**
-     * Pre-warms snapshot + lightweight PickerShell + pooled SiteViewHolders once Home settles so
-     * the user's very first "换源" open on real TV avoids cold view-tree inflation (211ms ->
-     * ~30-45ms).
+     * Pre-warms snapshot (off-UI) and, on memory-headroom TVs, lightweight PickerShell views once
+     * Home settles. On constrained low-RAM TVs, skips heavy offscreen Dialog/RecyclerView inflation
+     * and measure/layout during Home idle so continuous poster scrolling stays jank-free.
      */
     static void prewarmForHomeIdle(final MainActivity a) {
         if (a == null || !a.isTvDevice() || a.config == null) return;
         final int homeGen = a.generation;
-        a.ui.postDelayed(
-                () -> {
-                    if (a.isFinishing()
-                            || (Build.VERSION.SDK_INT >= 17 && a.isDestroyed())
-                            || a.generation != homeGen
-                            || a.config == null
-                            || a.player != null
-                            || a.sourceDialog != null
-                            || a.current == null
-                            || !a.current.home) {
-                        return;
-                    }
-                    warmSnapshotAsync(a);
-                    try {
-                        PickerShell shell = ensureCachedShellForActivity(a);
-                        if (shell != null) {
-                            shell.schedulePoolPrewarm(8);
-                            a.ui.postDelayed(
-                                    () -> {
-                                        if (a.isFinishing()
-                                                || (Build.VERSION.SDK_INT >= 17 && a.isDestroyed())
-                                                || a.generation != homeGen
-                                                || a.config == null
-                                                || a.player != null
-                                                || a.sourceDialog != null
-                                                || a.current == null
-                                                || !a.current.home
-                                                || cachedPickerShell != shell) {
-                                            return;
-                                        }
-                                        try {
-                                            shell.prebindForIdle(a);
-                                        } catch (Throwable ignored) {
-                                        }
-                                    },
-                                    180L);
+        final Runnable task =
+                new Runnable() {
+                    private int deferCount;
+
+                    @Override
+                    public void run() {
+                        if (a.isFinishing()
+                                || (Build.VERSION.SDK_INT >= 17 && a.isDestroyed())
+                                || a.generation != homeGen
+                                || a.config == null
+                                || a.player != null
+                                || a.sourceDialog != null
+                                || a.current == null
+                                || !a.current.home) {
+                            return;
                         }
-                    } catch (Throwable ignored) {
+                        if (!a.tryClaimColdStartupTaskSlot(
+                                "source_picker_prewarm",
+                                MainActivity.TV_STARTUP_QUIET_WINDOW_MS,
+                                deferCount)) {
+                            deferCount++;
+                            a.ui.postDelayed(this, a.nextColdStartupRetryDelayMs(4500L));
+                            return;
+                        }
+                        final long startNs = a.beginColdStartupTask("source_picker_prewarm");
+                        final boolean prewarmViews =
+                                shouldPrewarmOffscreenDialogViews(
+                                        a.isTvDevice(), a.isLowRamTv());
+                        if (!prewarmViews) {
+                            warmSnapshotAsync(
+                                    a,
+                                    () ->
+                                            a.endColdStartupTask(
+                                                    "source_picker_prewarm", startNs, 0L));
+                            return;
+                        }
+                        final long uiStartNs = System.nanoTime();
+                        final java.util.concurrent.atomic.AtomicBoolean finished =
+                                new java.util.concurrent.atomic.AtomicBoolean(false);
+                        final long[] uiTotalUs = {0L};
+                        final Runnable finishOnce =
+                                () -> {
+                                    if (finished.compareAndSet(false, true)) {
+                                        a.endColdStartupTask(
+                                                "source_picker_prewarm", startNs, uiTotalUs[0]);
+                                    }
+                                };
+                        warmSnapshotAsync(a);
+                        try {
+                            PickerShell shell = ensureCachedShellForActivity(a);
+                            uiTotalUs[0] += Math.max(0L, (System.nanoTime() - uiStartNs) / 1000L);
+                            if (shell != null) {
+                                shell.schedulePoolPrewarm(8);
+                                a.ui.postDelayed(
+                                        () -> {
+                                            if (a.isFinishing()
+                                                    || (Build.VERSION.SDK_INT >= 17
+                                                            && a.isDestroyed())
+                                                    || a.generation != homeGen
+                                                    || a.config == null
+                                                    || a.player != null
+                                                    || a.sourceDialog != null
+                                                    || a.current == null
+                                                    || !a.current.home
+                                                    || cachedPickerShell != shell
+                                                    || HomeScreen.isHomeNavigating(a)
+                                                    || a.isRecentlyInteracting(2500L)) {
+                                                finishOnce.run();
+                                                return;
+                                            }
+                                            long bindStartNs = System.nanoTime();
+                                            try {
+                                                shell.prebindForIdle(a);
+                                            } catch (Throwable ignored) {
+                                            } finally {
+                                                uiTotalUs[0] +=
+                                                        Math.max(
+                                                                0L,
+                                                                (System.nanoTime() - bindStartNs)
+                                                                        / 1000L);
+                                                finishOnce.run();
+                                            }
+                                        },
+                                        180L);
+                            } else {
+                                finishOnce.run();
+                            }
+                        } catch (Throwable ignored) {
+                            finishOnce.run();
+                        }
                     }
-                },
-                4500L);
+                };
+        a.ui.postDelayed(task, 10000L);
     }
 
     private static void applyFastTextProps(TextView tv) {
@@ -3632,6 +3700,11 @@ final class SourcePicker {
                     () -> {
                         pendingPrewarmTask = null;
                         if (activity.isFinishing() || prewarmedHolders >= targetCount) return;
+                        if (!dialog.isShowing()
+                                && (HomeScreen.isHomeNavigating(activity)
+                                        || activity.isRecentlyInteracting(2500L))) {
+                            return;
+                        }
                         RecyclerView.RecycledViewPool pool = sitesRv.getRecycledViewPool();
                         int batch = Math.min(2, targetCount - prewarmedHolders);
                         for (int i = 0; i < batch; i++) {

@@ -78,9 +78,11 @@ public final class TvStabilityBehaviorChecks {
         testUnifiedSearchBudgetAndObjectGraph();
         testSearchBatchHandoffAndCardClosureReachability();
         testSearchPaginationTrimRewindAndPinyinScanCursor();
+        testTvSearchNumericInitialsAndDebounce();
         testWatchHistoryDefaultFocusAfterGenericRestore();
         testHttp404TerminalErrorOverlayAndRemoteActions();
         testTvDetailHostHistoryFallbackBookmarkOwnership();
+        testHistoryResumePrioritizesLastPlayedSource();
         testWatchHistoryScopedMigrationSafety();
         testWatchHistoryFullCapacityMigration60Entries();
         testWatchHistoryMigrationTimingBackgroundHomeAndProgressGate();
@@ -1566,6 +1568,54 @@ public final class TvStabilityBehaviorChecks {
                 !dupStop.hasMore());
     }
 
+    private static void testTvSearchNumericInitialsAndDebounce() throws Exception {
+        // Numeric-initials detection: accepts pinyin-origin sequels (zl2/qyn2/lldq2/sdyjq10)
+        // while preserving literal English/numeric searches (NBA, F1, A24, 007, 2012, LETTERS mode)
+        check(
+                "Numeric-initials classifier accepts pinyin-origin sequel queries (zl2/qyn2/lldq2/sdyjq10)",
+                GlobalSearchScreen.isNumericInitialsQuery("zl2", PinyinKeyboardModel.Mode.NUMBERS, true)
+                        && GlobalSearchScreen.isNumericInitialsQuery("qyn2", PinyinKeyboardModel.Mode.PINYIN, true)
+                        && GlobalSearchScreen.isNumericInitialsQuery("lldq2", PinyinKeyboardModel.Mode.NUMBERS, true)
+                        && GlobalSearchScreen.isNumericInitialsQuery("sdyjq10", PinyinKeyboardModel.Mode.NUMBERS, true));
+        check(
+                "Numeric-initials classifier preserves literal English, short codes, years, and LETTERS/remote inputs",
+                !GlobalSearchScreen.isNumericInitialsQuery("nba", PinyinKeyboardModel.Mode.PINYIN, true)
+                        && !GlobalSearchScreen.isNumericInitialsQuery("f1", PinyinKeyboardModel.Mode.NUMBERS, true)
+                        && !GlobalSearchScreen.isNumericInitialsQuery("a24", PinyinKeyboardModel.Mode.NUMBERS, true)
+                        && !GlobalSearchScreen.isNumericInitialsQuery("007", PinyinKeyboardModel.Mode.NUMBERS, false)
+                        && !GlobalSearchScreen.isNumericInitialsQuery("2012", PinyinKeyboardModel.Mode.NUMBERS, false)
+                        && !GlobalSearchScreen.isNumericInitialsQuery("zl2024", PinyinKeyboardModel.Mode.NUMBERS, true)
+                        && !GlobalSearchScreen.isNumericInitialsQuery("zl2", PinyinKeyboardModel.Mode.LETTERS, true)
+                        && !GlobalSearchScreen.isNumericInitialsQuery("zl2", PinyinKeyboardModel.Mode.NUMBERS, false));
+        check(
+                "Switching from PINYIN initials to 123 enters transitional guard instead of flashing literal letters",
+                GlobalSearchScreen.isPendingNumericInitialsTransition("zl", PinyinKeyboardModel.Mode.NUMBERS, true)
+                        && !GlobalSearchScreen.isPendingNumericInitialsTransition("zl2", PinyinKeyboardModel.Mode.NUMBERS, true)
+                        && !GlobalSearchScreen.isPendingNumericInitialsTransition("zl", PinyinKeyboardModel.Mode.LETTERS, false)
+                        && !GlobalSearchScreen.isPendingNumericInitialsTransition("zl", PinyinKeyboardModel.Mode.PINYIN, true));
+        check(
+                "Auto-search waits for in-flight suggestionWork on composing/numeric-initials queries and proceeds immediately once predictedFor matches or callback settles",
+                GlobalSearchScreen.shouldWaitForSuggestionBeforeAutoSearch(true, "qy", true, false, false, "", true)
+                        && GlobalSearchScreen.shouldWaitForSuggestionBeforeAutoSearch(true, "zl2", false, true, false, "", true)
+                        && !GlobalSearchScreen.shouldWaitForSuggestionBeforeAutoSearch(true, "zl2", false, true, false, "zl2", true)
+                        && !GlobalSearchScreen.shouldWaitForSuggestionBeforeAutoSearch(true, "zl2", false, true, false, "", false)
+                        && !GlobalSearchScreen.shouldWaitForSuggestionBeforeAutoSearch(true, "nba", false, false, false, "", true));
+        long d2Rapid = GlobalSearchScreen.computeTvAutoSearchDelayMs(true, "qy", true, false, false, true);
+        long d3Rapid = GlobalSearchScreen.computeTvAutoSearchDelayMs(true, "qyn", true, false, false, true);
+        long d123 = GlobalSearchScreen.computeTvAutoSearchDelayMs(true, "qyn", false, false, true, true);
+        long dZl2 = GlobalSearchScreen.computeTvAutoSearchDelayMs(true, "zl2", false, true, false, true);
+        long dCommitted = GlobalSearchScreen.computeTvAutoSearchDelayMs(true, "战狼2", false, false, false, true);
+        long dNonTv = GlobalSearchScreen.computeTvAutoSearchDelayMs(false, "qy", true, false, false, true);
+        check(
+                "Adaptive TV auto-search debounce throttles 2-3 char composing & 123 transition while keeping numeric-initials & committed queries responsive",
+                d2Rapid >= 1000L
+                        && d3Rapid >= 800L
+                        && d123 >= 1100L
+                        && dZl2 >= 480L && dZl2 <= 600L
+                        && dCommitted <= 520L
+                        && dNonTv == 650L);
+    }
+
     /**
      * Regression for TV watch-history default focus: models the exact MainActivity.openScreenNow()
      * + CatalogScreen.historyPage() + MainActivity.restore() UI queue order so a regression that
@@ -1852,6 +1902,93 @@ public final class TvStabilityBehaviorChecks {
                         && onErrorSection.contains("a.historyFallbackBookmark = null;")
                         && onErrorSection.contains(
                                 "CatalogScreen.resumeHistoryFromAlternativeSources("));
+    }
+
+    /**
+     * Verifies Watch History resume prioritizes fetching the exact last-played source first without
+     * 16-source concurrent pre-search contention, preserves fresh in-session memory prefetch for
+     * non-netdisk sites, and still falls back to same-site/other-source search on failure.
+     */
+    private static void testHistoryResumePrioritizesLastPlayedSource() throws Exception {
+        Cms.Site embySite = site("emby_home", 3);
+        embySite.api = "emby://account/acct1";
+        Cms.Site cmsSite = site("cms_main", 1);
+        Cms.Site otherSite = site("cms_other", 1);
+        Cms.Site netdiskSite = site("quark_pan", 3);
+        netdiskSite.api = "csp_QuarkPan";
+        netdiskSite.name = "夸克网盘";
+        Cms.Site myPanSite = site("my_pan_drive", 3);
+        myPanSite.api = "csp_MyPan";
+        myPanSite.name = "我的云盘";
+        Cms.Site curatedSite = TvCuratedHome.curatedSite();
+
+        WatchHistory.Entry bm = new WatchHistory.Entry();
+        bm.site = embySite.key;
+        bm.id = "item_42";
+        bm.title = "测试热剧";
+        bm.episode = "S1E5";
+
+        Cms.Video video = new Cms.Video();
+        video.id = "item_42";
+        video.title = "测试热剧";
+
+        Cms.Video otherVideo = new Cms.Video();
+        otherVideo.id = "item_99";
+        otherVideo.title = "另一部剧";
+
+        Cms.Video placeholderVideo = new Cms.Video();
+        placeholderVideo.id = "0";
+        placeholderVideo.title = "测试热剧";
+
+        check(
+                "History entry with matching concrete (site, id) defers 16-source pre-search until"
+                        + " primary detail loads",
+                TvDetailHost.shouldDeferPreSearchForHistoryPrimary(bm, embySite, video, false));
+        check(
+                "Normal non-history detail open does NOT defer pre-search",
+                !TvDetailHost.shouldDeferPreSearchForHistoryPrimary(null, embySite, video, false));
+        check(
+                "Already-playable detail does NOT defer pre-search",
+                !TvDetailHost.shouldDeferPreSearchForHistoryPrimary(bm, embySite, video, true));
+        check(
+                "Stale history bookmark for different site or video does NOT defer pre-search",
+                !TvDetailHost.shouldDeferPreSearchForHistoryPrimary(bm, otherSite, video, false)
+                        && !TvDetailHost.shouldDeferPreSearchForHistoryPrimary(
+                                bm, embySite, otherVideo, false));
+        check(
+                "Curated site or placeholder vod id '0' does NOT defer pre-search",
+                !TvDetailHost.shouldDeferPreSearchForHistoryPrimary(bm, curatedSite, video, false)
+                        && !TvDetailHost.shouldDeferPreSearchForHistoryPrimary(
+                                bm, embySite, placeholderVideo, false));
+
+        check(
+                "Fresh in-session memory detail cache is preserved for Emby and CMS sites",
+                TvDetailHost.shouldPreserveFreshSessionDetailCache(embySite, true)
+                        && TvDetailHost.shouldPreserveFreshSessionDetailCache(cmsSite, true));
+        check(
+                "Cold open without in-memory cache still invalidates stale disk cache",
+                !TvDetailHost.shouldPreserveFreshSessionDetailCache(embySite, false)
+                        && !TvDetailHost.shouldPreserveFreshSessionDetailCache(cmsSite, false));
+        check(
+                "Netdisk and personal cloud-drive sites always refresh detail live instead of"
+                        + " preserving detail cache",
+                !TvDetailHost.shouldPreserveFreshSessionDetailCache(netdiskSite, true)
+                        && !TvDetailHost.shouldPreserveFreshSessionDetailCache(myPanSite, true));
+
+        String detailHostSrc =
+                readSrc("android-tv/src/main/java/com/pilipala/marcomovie/TvDetailHost.java");
+        String catalogSrc =
+                readSrc("android-tv/src/main/java/com/pilipala/marcomovie/CatalogScreen.java");
+        check(
+                "TvDetailHost wires deferred history pre-search, detach cancellation, and fresh"
+                        + " session cache preservation",
+                detailHostSrc.contains("shouldDeferPreSearchForHistoryPrimary(")
+                        && detailHostSrc.contains("HISTORY_DEFERRED_PRESEARCH_DELAY_MS")
+                        && detailHostSrc.contains("cancelDeferredPreSearch.run();")
+                        && detailHostSrc.contains("shouldPreserveFreshSessionDetailCache("));
+        check(
+                "CatalogScreen preserves fresh in-session memory prefetch in direct history resume",
+                catalogSrc.contains("TvDetailHost.shouldPreserveFreshSessionDetailCache("));
     }
 
     /**
