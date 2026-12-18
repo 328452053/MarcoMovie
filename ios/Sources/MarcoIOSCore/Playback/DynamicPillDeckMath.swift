@@ -324,25 +324,25 @@ public enum DynamicPillDeckMath {
         let availableRise = max(Double(max(1, count - 1)) * 34.0, lowestY - highestAllowedY)
         let desiredStepY = min(56.0, max(38.0, availableRise / Double(max(1, count - 1))))
 
-        // Curve slightly toward the horizontal center as cards rise, fanning with gentle progressive angle
+        // Curve gracefully diagonally upward from beneath the held bottom card, fanning with progressive angle
         let screenMidX = containerWidth * 0.5
-        let baseCenterX = min(maxCenterX, max(minCenterX, anchorX * 0.65 + screenMidX * 0.35))
-        let maxArcBowX = min(30.0, max(10.0, (containerWidth - cardWidth) * 0.24))
-        // Lean toward the wider side of the screen (usually slightly right when deck is on left of pill)
+        let baseCenterX = min(maxCenterX, max(minCenterX, anchorX * 0.68 + screenMidX * 0.32))
+        let maxArcBowX = min(42.0, max(14.0, (containerWidth - cardWidth) * 0.32))
+        // Fan diagonally toward the open side of the screen (sweeping cleanly right when deck is on left of pill)
         let bowSign: Double = (anchorX <= screenMidX) ? 1.0 : -1.0
 
         var results: [DynamicPillArcFanItemLayout] = []
         results.reserveCapacity(count)
         for i in 0..<count {
             let t = count > 1 ? Double(i) / Double(count - 1) : 0.0
-            // Graceful macOS Dock-style quadratic curve sweeping upward and fanning gently
+            // Graceful diagonal fan sweeping upward from underneath the bottom card
             let cy = lowestY - Double(i) * desiredStepY
-            let curveX = bowSign * (pow(t, 1.42) * maxArcBowX - sin(t * .pi) * 4.0)
+            let curveX = bowSign * (pow(t, 1.32) * maxArcBowX - sin(t * .pi) * 3.0)
             let cx = min(maxCenterX, max(minCenterX, baseCenterX + curveX))
-            // Fan rotation radiates smoothly from ~ -1.5° at bottom up to ±10.5° at top
-            let rotDeg = bowSign * (1.4 + pow(t, 1.15) * 9.2)
+            // Fan rotation radiates diagonally from ~2.2° at bottom up to ~12.6° at top
+            let rotDeg = bowSign * (2.2 + pow(t, 1.12) * 10.4)
             let rotRad = rotDeg * .pi / 180.0
-            let stagger = Double(i) * 0.026
+            let stagger = Double(i) * 0.036
             results.append(
                 DynamicPillArcFanItemLayout(
                     index: i,

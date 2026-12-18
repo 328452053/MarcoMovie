@@ -5454,6 +5454,42 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("CinemaMediaBadgeResolver.resolve(", player_src)
 
+        # Round-3 real-device UX polish guardrails:
+        # 1. Progressive gradient-masked blur editorial top bar + blank-space horizontal swipe (`发现 ↔ 直播 ↔ 我的`)
+        editorial_bar_src = editorial_bar_path.read_text(encoding="utf-8")
+        for token in ("backdropBlurMaskLayer", "backdropScrimGradientLayer"):
+            self.assertIn(token, editorial_bar_src, f"MarcoEditorialTopBarView.swift missing {token}")
+        for token in ("editorialSwipePanGesture", "handleEditorialHorizontalSwipe"):
+            self.assertIn(token, root_src, f"RootNavigationCoordinator.swift missing {token}")
+
+        # 2. Restored multi-button long-press Settings popup menus with inline dock style switch in both docks
+        for token in ("网盘配置中心", "切换至灵动丸底栏"):
+            self.assertIn(token, floating_dock_src, f"MarcoFloatingDockView.swift missing {token}")
+        for token in ("网盘配置中心", "切换至经典四栏底栏", "settingsButton.showsMenuAsPrimaryAction = false"):
+            self.assertIn(token, dock_src, f"MarcoDynamicPillDockView.swift missing {token}")
+
+        # 3 & 4. 5-card fan excluding held card, borderless auto-fading top hint, launched diagonally from underneath
+        for token in (
+            "rebuildCandidateItems(excluding:",
+            "belowSubview: dock",
+            "hintFadeOutWorkItem",
+            "launchOriginInHost",
+        ):
+            self.assertIn(token, dock_src, f"MarcoDynamicPillDockView.swift missing {token}")
+
+        # 5. Low-obstruction 爱优腾-style Cinema Player HUD (borderless bottom bar + slim 2.5pt hairline scrubber)
+        self.assertNotIn(
+            "private let bottomBarSurface = MarcoGlassSurfaceView",
+            player_src,
+            "bottomBarSurface must be a transparent borderless UIView rather than a heavy frosted card",
+        )
+        for token in ("makeScrubberTrackImage(", "UIButton.Configuration.plain()"):
+            self.assertIn(token, player_src, f"CinemaPlayerViewController.swift missing {token}")
+
+        # 6. Bottom-edge progressive blur mist band + borderless floating wordmark on home scroll
+        for token in ("bottomMistBlurView", "bottomMistMaskLayer", "bottomMistScrimLayer"):
+            self.assertIn(token, dock_src, f"MarcoDynamicPillDockView.swift missing {token}")
+
 
 if __name__ == "__main__":
     unittest.main()

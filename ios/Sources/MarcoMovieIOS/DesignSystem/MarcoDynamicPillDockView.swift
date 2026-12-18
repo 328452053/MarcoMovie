@@ -949,9 +949,9 @@ private final class MarcoArcFanCardItemView: UIControl {
     }
 }
 
-/// Full-window overlay fanning all 6 real tactile cards upward in a sweeping curved arc above the
-/// Dynamic Pill — supporting both continuous long-press drag-to-select and post-release thumb
-/// scrubbing or direct tapping.
+/// Full-screen overlay fanning the other 5 real tactile cards diagonally upward out from
+/// underneath the held bottom Dynamic Pill card — with a borderless auto-fading top hint and
+/// fluid hover magnification + neighbor parting as the thumb glides upward.
 private final class MarcoDynamicPillArcFanOverlay: UIView {
     private let backdropBlurView = UIVisualEffectView(effect: nil)
     private let backdropDimView = UIView()
@@ -963,14 +963,18 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
     private var contentsSnapshot: [DynamicPillCardKind: MarcoDynamicPillCardContent] = [:]
     private var currentFrontKind: DynamicPillCardKind = .brand
     private var anchorPointInSelf: CGPoint = .zero
+    private var launchOriginInSelf: CGPoint = .zero
+    private var fanBowSign: CGFloat = 1.0
     private var currentCardSize: CGSize = CGSize(width: 236, height: 50)
     private var hoveredIndex: Int?
+    private var hintFadeOutWorkItem: DispatchWorkItem?
     private let selectionFeedback = UISelectionFeedbackGenerator()
 
     var onSelectKind: ((DynamicPillCardKind) -> Void)?
     var onDismiss: (() -> Void)?
 
     var itemCount: Int { itemViews.count }
+    var presentedKindsForTesting: [DynamicPillCardKind] { itemViews.map(\.kind) }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -980,6 +984,10 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        hintFadeOutWorkItem?.cancel()
     }
 
     private func setupHierarchy() {
@@ -1001,22 +1009,40 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
         scrubPan.maximumNumberOfTouches = 1
         addGestureRecognizer(scrubPan)
 
-        hintPill.layer.cornerCurve = .continuous
-        hintPill.layer.shadowColor = UIColor.black.cgColor
-        hintPill.layer.shadowOpacity = 0.22
-        hintPill.layer.shadowRadius = 10
-        hintPill.layer.shadowOffset = CGSize(width: 0, height: 3)
+        // Borderless floating top guidance text (zero background box, zero border; auto-fades cleanly)
+        hintPill.backgroundColor = .clear
+        hintPill.layer.borderWidth = 0
+        hintPill.layer.cornerRadius = 0
         hintPill.alpha = 0
         hintPill.isUserInteractionEnabled = false
         hintPill.layer.zPosition = 90
         addSubview(hintPill)
 
-        hintLabel.font = UIFont.systemFont(ofSize: 12.0, weight: .semibold)
+        hintLabel.font = UIFont.systemFont(ofSize: 13.0, weight: .semibold)
         hintLabel.textAlignment = .center
         hintLabel.lineBreakMode = .byTruncatingTail
+        hintLabel.backgroundColor = .clear
+        hintLabel.layer.shadowColor = UIColor.black.cgColor
+        hintLabel.layer.shadowOpacity = 0.65
+        hintLabel.layer.shadowRadius = 4.0
+        hintLabel.layer.shadowOffset = CGSize(width: 0, height: 1.0)
         hintPill.addSubview(hintLabel)
+    }
 
-        for kind in DynamicPillCardKind.allCases {
+    private func rebuildCandidateItems(excluding currentKind: DynamicPillCardKind) {
+        for view in itemViews {
+            view.removeFromSuperview()
+        }
+        itemViews.removeAll()
+
+        // Only fan the OTHER 5 cards (never duplicate the currently held bottom card)
+        var candidates: [DynamicPillCardKind] = []
+        var cursor = currentKind.next
+        while cursor != currentKind && candidates.count < DynamicPillCardKind.allCases.count {
+            candidates.append(cursor)
+            cursor = cursor.next
+        }
+        for kind in candidates {
             let item = MarcoArcFanCardItemView(kind: kind)
             item.addTarget(self, action: #selector(handleItemTapped(_:)), for: .touchUpInside)
             addSubview(item)
@@ -1026,37 +1052,42 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
 
     func present(
         in hostView: UIView,
+        belowView dockView: UIView?,
         anchorPointInHost: CGPoint,
+        launchOriginInHost: CGPoint,
         contents: [DynamicPillCardKind: MarcoDynamicPillCardContent],
         currentKind: DynamicPillCardKind,
         animated: Bool
     ) {
         frame = hostView.bounds
         autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        hostView.addSubview(self)
+        if let dock = dockView, dock.superview === hostView {
+            hostView.insertSubview(self, belowSubview: dock)
+        } else {
+            hostView.addSubview(self)
+        }
 
         contentsSnapshot = contents
         currentFrontKind = currentKind
         anchorPointInSelf = anchorPointInHost
+        launchOriginInSelf = launchOriginInHost
+        fanBowSign = (anchorPointInHost.x <= bounds.width * 0.5) ? 1.0 : -1.0
         hoveredIndex = nil
+        hintFadeOutWorkItem?.cancel()
         selectionFeedback.prepare()
+
+        rebuildCandidateItems(excluding: currentKind)
 
         let dark = traitCollection.userInterfaceStyle == .dark
         backdropBlurView.frame = bounds
         backdropBlurView.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
         backdropDimView.frame = bounds
         backdropDimView.backgroundColor = (dark ? UIColor.black : UIColor(white: 0.06, alpha: 1.0))
-            .withAlphaComponent(dark ? 0.40 : 0.20)
+            .withAlphaComponent(dark ? 0.36 : 0.18)
 
-        let scale = hostView.window?.screen.scale ?? UIScreen.main.scale
-        let pixel = 1.0 / max(scale, 1.0)
-        hintPill.backgroundColor = dark
-            ? MarcoDynamicPillPalette.hex(0xEB151A25)
-            : MarcoDynamicPillPalette.hex(0xF5FFFFFF)
-        hintPill.layer.borderWidth = pixel
-        hintPill.layer.borderColor = (dark ? UIColor.white : UIColor.black)
-            .withAlphaComponent(dark ? 0.20 : 0.10).cgColor
-        hintLabel.textColor = MarcoDynamicPillPalette.titleInk(dark: dark)
+        hintPill.backgroundColor = .clear
+        hintPill.layer.borderWidth = 0
+        hintLabel.textColor = UIColor.white.withAlphaComponent(0.94)
 
         let safeTop = Double(hostView.safeAreaInsets.top)
         let cardW = min(max(204.0, Double(bounds.width) - 72.0), 252.0)
@@ -1088,21 +1119,22 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
             )
         }
 
-        // Place compact status caption cleanly above the highest fanned card
+        // Borderless top guidance text positioned cleanly near top above the highest fanned card
         let highestCardTop = (itemLayouts.map(\.centerY).min() ?? Double(anchorPointInHost.y - 240)) - cardH * 0.5
-        let hintW = min(bounds.width - 48.0, 224.0)
-        let hintH: CGFloat = 30.0
-        let hintY = max(CGFloat(safeTop) + 22.0, CGFloat(highestCardTop) - 26.0)
+        let hintW = min(bounds.width - 40.0, 260.0)
+        let hintH: CGFloat = 24.0
+        let hintY = max(CGFloat(safeTop) + 20.0, CGFloat(highestCardTop) - 24.0)
         hintPill.bounds = CGRect(x: 0, y: 0, width: hintW, height: hintH)
         hintPill.center = CGPoint(x: bounds.width * 0.5, y: hintY)
-        hintPill.layer.cornerRadius = hintH * 0.5
-        hintLabel.frame = CGRect(x: 12, y: 0, width: hintW - 24, height: hintH)
-        updateHintCaption(hoveredKind: nil)
+        hintLabel.frame = hintPill.bounds
+        updateHintCaption(hoveredKind: nil, autoFadeAfter: animated ? 1.35 : nil)
 
+        // Start every card physically tucked underneath the bottom held card, angled slightly along the diagonal
+        let startRotation = -fanBowSign * 0.065
         for (i, item) in itemViews.enumerated() {
             let content = contents[item.kind] ?? MarcoDynamicPillCardContent(title: item.kind.displayName, subtitle: "")
             item.bounds = CGRect(origin: .zero, size: currentCardSize)
-            item.configure(content: content, isCurrent: item.kind == currentKind, dark: dark)
+            item.configure(content: content, isCurrent: false, dark: dark)
             let layout = itemLayouts[i]
             item.baseCenter = CGPoint(x: layout.centerX, y: layout.centerY)
             item.baseRotation = CGFloat(layout.rotationRadians)
@@ -1110,8 +1142,11 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
             item.isHovered = false
 
             if animated && !UIAccessibility.isReduceMotionEnabled {
-                item.center = CGPoint(x: anchorPointInHost.x, y: anchorPointInHost.y + 8.0)
-                item.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
+                item.center = CGPoint(
+                    x: launchOriginInHost.x - fanBowSign * 6.0,
+                    y: launchOriginInHost.y + 8.0
+                )
+                item.transform = CGAffineTransform(rotationAngle: startRotation).scaledBy(x: 0.76, y: 0.76)
                 item.layer.zPosition = item.baseZPosition
                 item.alpha = 0
             } else {
@@ -1127,28 +1162,29 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
         }
 
         if !animated || UIAccessibility.isReduceMotionEnabled {
-            backdropBlurView.alpha = 0.76
+            backdropBlurView.alpha = 0.74
             backdropDimView.alpha = 1.0
-            hintPill.alpha = 1.0
+            hintPill.alpha = 0.0
             hintPill.transform = .identity
             return
         }
 
-        hintPill.transform = CGAffineTransform(translationX: 0, y: 10).scaledBy(x: 0.92, y: 0.92)
-        UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-            self.backdropBlurView.alpha = 0.76
+        hintPill.transform = CGAffineTransform(translationX: 0, y: 8)
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            self.backdropBlurView.alpha = 0.74
             self.backdropDimView.alpha = 1.0
-            self.hintPill.alpha = 1.0
+            self.hintPill.alpha = 0.92
             self.hintPill.transform = .identity
         }
 
+        // Launch cards sequentially one-by-one diagonally upward from underneath the bottom card
         for (i, item) in itemViews.enumerated() {
             let layout = itemLayouts[i]
             UIView.animate(
-                withDuration: 0.44,
+                withDuration: 0.48,
                 delay: layout.staggerDelay,
-                usingSpringWithDamping: 0.72,
-                initialSpringVelocity: 0.55,
+                usingSpringWithDamping: 0.70,
+                initialSpringVelocity: 0.78,
                 options: [.allowUserInteraction, .beginFromCurrentState]
             ) {
                 item.applyFanPose(
@@ -1177,9 +1213,9 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
 
         if let idx = hitIdx, itemViews.indices.contains(idx) {
             selectionFeedback.selectionChanged()
-            updateHintCaption(hoveredKind: itemViews[idx].kind)
+            updateHintCaption(hoveredKind: itemViews[idx].kind, autoFadeAfter: 0.95)
         } else {
-            updateHintCaption(hoveredKind: nil)
+            fadeOutHintCaption(duration: 0.28)
         }
     }
 
@@ -1190,24 +1226,24 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
                 item.isHovered = isSelected
                 if let active = hoveredIndex {
                     if isSelected {
-                        // Level card cleanly, scale forward, lift slightly toward thumb
+                        // Pop card forward, straighten to horizontal, glide outward along diagonal fan
                         item.applyFanPose(
-                            offsetY: -4.0,
-                            offsetX: 0.0,
-                            scale: 1.075,
+                            offsetY: -5.0,
+                            offsetX: self.fanBowSign * 14.0,
+                            scale: 1.095,
                             rotation: 0.0,
                             zPosition: 60.0,
                             alpha: 1.0
                         )
                     } else {
-                        // Gracefully part neighboring cards above & below so hovered card breathes cleanly
+                        // Gracefully part neighboring cards above & below so hovered card stands out crisply
                         let delta = i - active
-                        let partY: CGFloat = delta > 0 ? -13.0 : 12.0
-                        let dampAlpha: CGFloat = abs(delta) == 1 ? 0.86 : 0.72
+                        let partY: CGFloat = delta > 0 ? -15.0 : 14.0
+                        let dampAlpha: CGFloat = abs(delta) == 1 ? 0.80 : 0.66
                         item.applyFanPose(
                             offsetY: partY,
                             offsetX: 0.0,
-                            scale: 0.96,
+                            scale: 0.945,
                             rotation: item.baseRotation,
                             zPosition: item.baseZPosition,
                             alpha: dampAlpha
@@ -1227,10 +1263,10 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
         }
         if animated && !UIAccessibility.isReduceMotionEnabled {
             UIView.animate(
-                withDuration: 0.26,
+                withDuration: 0.28,
                 delay: 0,
-                usingSpringWithDamping: 0.74,
-                initialSpringVelocity: 0.35,
+                usingSpringWithDamping: 0.72,
+                initialSpringVelocity: 0.45,
                 options: [.allowUserInteraction, .beginFromCurrentState],
                 animations: update
             )
@@ -1248,14 +1284,17 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
     }
 
     func dismiss(animated: Bool, completion: (() -> Void)? = nil) {
+        hintFadeOutWorkItem?.cancel()
+        hintFadeOutWorkItem = nil
         isUserInteractionEnabled = false
         if !animated || UIAccessibility.isReduceMotionEnabled {
             removeFromSuperview()
             completion?()
             return
         }
+        let retractRotation = -fanBowSign * 0.065
         UIView.animate(
-            withDuration: 0.24,
+            withDuration: 0.25,
             delay: 0,
             usingSpringWithDamping: 0.90,
             initialSpringVelocity: 0.15,
@@ -1264,10 +1303,13 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
                 self.backdropBlurView.alpha = 0
                 self.backdropDimView.alpha = 0
                 self.hintPill.alpha = 0
-                self.hintPill.transform = CGAffineTransform(translationX: 0, y: 8).scaledBy(x: 0.92, y: 0.92)
+                self.hintPill.transform = CGAffineTransform(translationX: 0, y: -6)
                 for item in self.itemViews {
-                    item.center = CGPoint(x: self.anchorPointInSelf.x, y: self.anchorPointInSelf.y + 8.0)
-                    item.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
+                    item.center = CGPoint(
+                        x: self.launchOriginInSelf.x - self.fanBowSign * 6.0,
+                        y: self.launchOriginInSelf.y + 8.0
+                    )
+                    item.transform = CGAffineTransform(rotationAngle: retractRotation).scaledBy(x: 0.74, y: 0.74)
                     item.alpha = 0
                 }
             },
@@ -1278,11 +1320,35 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
         )
     }
 
-    private func updateHintCaption(hoveredKind: DynamicPillCardKind?) {
+    private func updateHintCaption(hoveredKind: DynamicPillCardKind?, autoFadeAfter delay: TimeInterval?) {
+        hintFadeOutWorkItem?.cancel()
+        hintFadeOutWorkItem = nil
+
         if let kind = hoveredKind {
             hintLabel.text = "松手打开 · \(kind.displayName)"
+            if !UIAccessibility.isReduceMotionEnabled {
+                UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                    self.hintPill.alpha = 0.92
+                    self.hintPill.transform = .identity
+                }
+            }
         } else {
-            hintLabel.text = "上下滑动卡片 · 松手直达"
+            hintLabel.text = "向上滑动选择卡片 · 松手直达"
+        }
+
+        if let fadeDelay = delay, !UIAccessibility.isReduceMotionEnabled {
+            let work = DispatchWorkItem { [weak self] in
+                self?.fadeOutHintCaption(duration: 0.55)
+            }
+            hintFadeOutWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + fadeDelay, execute: work)
+        }
+    }
+
+    private func fadeOutHintCaption(duration: TimeInterval) {
+        UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+            self.hintPill.alpha = 0.0
+            self.hintPill.transform = CGAffineTransform(translationX: 0, y: -4)
         }
     }
 
@@ -1297,12 +1363,12 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
             } else {
                 hoveredIndex = nil
                 applyHoverChoreography(hoveredIndex: nil, animated: true)
-                updateHintCaption(hoveredKind: nil)
+                fadeOutHintCaption(duration: 0.24)
             }
         case .cancelled, .failed:
             hoveredIndex = nil
             applyHoverChoreography(hoveredIndex: nil, animated: true)
-            updateHintCaption(hoveredKind: nil)
+            fadeOutHintCaption(duration: 0.24)
         default:
             break
         }
@@ -1382,12 +1448,20 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         slimBrandButton
     }
 
+    public var bottomMistBlurViewForTesting: UIView {
+        bottomMistBlurView
+    }
+
     public var isArcFanPresentedForTesting: Bool {
         activeArcFanOverlay?.superview != nil
     }
 
     public var arcFanItemCountForTesting: Int {
         activeArcFanOverlay?.itemCount ?? 0
+    }
+
+    public var arcFanPresentedKindsForTesting: [DynamicPillCardKind] {
+        activeArcFanOverlay?.presentedKindsForTesting ?? []
     }
 
     public func presentArcFanForTesting(animated: Bool = false) {
@@ -1437,6 +1511,11 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         let duration: CFTimeInterval
     }
 
+    // Scroll-down delicate bottom-edge progressive blur mist band (replaces clunky shrunk card)
+    private let bottomMistBlurView = UIVisualEffectView(effect: nil)
+    private let bottomMistMaskLayer = CAGradientLayer()
+    private let bottomMistScrimLayer = CAGradientLayer()
+
     private let capsuleShadowContainer = UIView()
     private let capsuleClipView = UIView()
     private let capsuleBlurView = UIVisualEffectView(effect: nil)
@@ -1459,7 +1538,7 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
     private let searchButton = MarcoTactileCircleButton(type: .custom)
     private let settingsButton = MarcoTactileCircleButton(type: .custom)
 
-    // Scroll-down minimized slim official Brand Wordmark capsule (BrandHorizontalDark / Light)
+    // Scroll-down borderless floating official Brand Wordmark (BrandHorizontalDark / Light) over bottom mist
     private let slimBrandButton = UIButton(type: .custom)
     private let slimWordmarkImageView = UIImageView()
     private let slimFallbackMarkImageView = UIImageView()
@@ -1469,7 +1548,6 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
     private var activeArcFanOverlay: MarcoDynamicPillArcFanOverlay?
     private var deckPanGesture: UIPanGestureRecognizer?
     private var deckLongPressGesture: UILongPressGestureRecognizer?
-    private var settingsLongPressGesture: UILongPressGestureRecognizer?
 
     // 120Hz physics display links (weak proxy -> zero retain cycles)
     private var scrollMorphDisplayLink: CADisplayLink?
@@ -1563,6 +1641,28 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         let hC = heightAnchor.constraint(equalToConstant: currentDockHeight)
         heightConstraint = hC
         hC.isActive = true
+
+        // 0. Delicate bottom-edge progressive blur mist band (shown smoothly while scrolling down)
+        bottomMistBlurView.isUserInteractionEnabled = false
+        bottomMistBlurView.alpha = 0
+        bottomMistBlurView.isHidden = true
+        bottomMistBlurView.accessibilityIdentifier = "marco.dynamic_pill.bottom_mist"
+        bottomMistScrimLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        bottomMistScrimLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        bottomMistScrimLayer.locations = [0.0, 0.34, 0.72, 1.0]
+        bottomMistBlurView.contentView.layer.addSublayer(bottomMistScrimLayer)
+
+        bottomMistMaskLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        bottomMistMaskLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        bottomMistMaskLayer.colors = [
+            UIColor.clear.cgColor,
+            UIColor.white.withAlphaComponent(0.24).cgColor,
+            UIColor.white.withAlphaComponent(0.78).cgColor,
+            UIColor.white.cgColor,
+        ]
+        bottomMistMaskLayer.locations = [0.0, 0.30, 0.68, 1.0]
+        bottomMistBlurView.layer.mask = bottomMistMaskLayer
+        insertSubview(bottomMistBlurView, at: 0)
 
         // 1. Sculpted outer frosted-capsule shell (shadow container + clipped blur/gradient surface)
         capsuleShadowContainer.backgroundColor = .clear
@@ -1668,28 +1768,22 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
             label: "设置",
             action: #selector(handleSettingsTapped)
         )
-        settingsButton.accessibilityHint = "轻点打开设置，长按切换为经典四键 Dock"
-        let settingsLongPress = UILongPressGestureRecognizer(
-            target: self,
-            action: #selector(handleSettingsLongPress(_:))
-        )
-        settingsLongPress.minimumPressDuration = 0.40
-        settingsLongPress.allowableMovement = 14.0
-        settingsLongPress.delegate = self
-        settingsButton.addGestureRecognizer(settingsLongPress)
-        settingsLongPressGesture = settingsLongPress
+        settingsButton.showsMenuAsPrimaryAction = false
+        settingsButton.accessibilityHint = "轻点打开设置，长按呼出设置快捷菜单与底栏样式切换"
 
         fullContentContainer.addSubview(searchButton)
         fullContentContainer.addSubview(settingsButton)
 
-        // 3. Minimized slim official Brand Wordmark capsule (shown while scrolling downward)
+        // 3. Borderless floating official Brand Wordmark (floats cleanly over bottom mist while scrolling)
         slimBrandButton.backgroundColor = .clear
+        slimBrandButton.layer.borderWidth = 0
+        slimBrandButton.layer.cornerRadius = 0
         slimBrandButton.alpha = 0
         slimBrandButton.isHidden = true
         slimBrandButton.accessibilityIdentifier = "marco.dynamic_pill.slim_brand"
         slimBrandButton.accessibilityLabel = "Marco Movie，轻点回到首页顶部"
         slimBrandButton.addTarget(self, action: #selector(handleSlimBrandTapped), for: .touchUpInside)
-        capsuleShadowContainer.addSubview(slimBrandButton)
+        addSubview(slimBrandButton)
 
         slimWordmarkImageView.contentMode = .scaleAspectFit
         slimWordmarkImageView.clipsToBounds = false
@@ -1913,11 +2007,15 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         let slimW = min(Self.slimMinimizedWidth, cw)
         let slimH = min(Self.slimMinimizedHeight, fullH)
 
+        // Anchor the floating borderless logo softly inside the bottom-edge mist above the Home Indicator
+        let logoCenterY = ch - 14.0
+        let restShellCenterY = ch - fullH * 0.5
         let targetW = max(slimW * 0.92, min(cw * 1.02, cw + (slimW - cw) * elasticP))
         let targetH = max(slimH * 0.92, min(fullH * 1.02, fullH + (slimH - fullH) * elasticP))
+        let targetCenterY = restShellCenterY + (logoCenterY - restShellCenterY) * elasticP
         let shellFrame = CGRect(
             x: (cw - targetW) * 0.5,
-            y: ch - targetH,
+            y: targetCenterY - targetH * 0.5,
             width: targetW,
             height: targetH
         )
@@ -1926,11 +2024,38 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         let pixel = 1.0 / max(scale, 1.0)
 
         let morph = DynamicPillDeckMath.scrollMorphSample(progress: Double(p))
+        let showFull = morph.fullContentAlpha > 0.01
+
+        // Smooth edge-to-edge bottom mist fade (`0 -> 0.94`) synchronized with scroll hide/reveal
+        let mistT = min(1.0, max(0.0, (p - 0.16) / 0.76))
+        let mistAlpha = mistT * mistT * (3.0 - 2.0 * mistT) * 0.94
+
+        let hostWidth = superview?.bounds.width ?? (cw + 128.0)
+        let hostOriginX = superview.map { convert(CGPoint(x: $0.bounds.minX, y: 0), from: $0).x } ?? -64.0
+        let hostBottomY = superview.map { convert(CGPoint(x: 0, y: $0.bounds.maxY), from: $0).y } ?? (ch + 28.0)
+        let mistHeight: CGFloat = 92.0
+        let mistFrame = CGRect(
+            x: hostOriginX - 4.0,
+            y: hostBottomY - mistHeight,
+            width: hostWidth + 8.0,
+            height: mistHeight + 4.0
+        )
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
+        // 0. Delicate bottom-edge progressive blur mist band (edge-to-edge, zero hard cutoff line)
+        bottomMistBlurView.frame = mistFrame
+        bottomMistMaskLayer.frame = bottomMistBlurView.bounds
+        bottomMistScrimLayer.frame = bottomMistBlurView.bounds
+        bottomMistBlurView.alpha = mistAlpha
+        bottomMistBlurView.isHidden = mistAlpha <= 0.008
+
+        // 1. Complete Dynamic Pill shell (dissolves smoothly into mist while scrolling; blooms upward from logo on stop)
         capsuleShadowContainer.frame = shellFrame
+        capsuleShadowContainer.alpha = CGFloat(morph.fullContentAlpha)
+        capsuleShadowContainer.isHidden = !showFull
+        capsuleShadowContainer.isUserInteractionEnabled = (p < 0.5)
         capsuleShadowContainer.layer.shadowPath = UIBezierPath(
             roundedRect: capsuleShadowContainer.bounds,
             cornerRadius: radius
@@ -1953,7 +2078,7 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
             height: pixel
         )
 
-        // Full Dynamic Pill content geometry (non-overlapping 2-phase fade + gentle scale contraction)
+        // 2. Full Dynamic Pill content geometry (non-overlapping 2-phase fade + upward bloom scale)
         let fullBounds = CGRect(x: 0, y: 0, width: cw, height: fullH)
         fullContentContainer.bounds = fullBounds
         fullContentContainer.center = CGPoint(x: targetW * 0.5, y: targetH * 0.5)
@@ -1965,7 +2090,6 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
             x: CGFloat(morph.fullContentScale),
             y: CGFloat(morph.fullContentScale)
         )
-        let showFull = morph.fullContentAlpha > 0.01
         fullContentContainer.isHidden = !showFull
         fullContentContainer.isUserInteractionEnabled = (p < 0.5)
 
@@ -2005,9 +2129,10 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
             applyRestingStackTransforms()
         }
 
-        // Official Visual Asset Pack Slim Brand Capsule (`BrandHorizontalDark` / `BrandHorizontalLight`)
-        slimBrandButton.bounds = CGRect(origin: .zero, size: capsuleShadowContainer.bounds.size)
-        slimBrandButton.center = CGPoint(x: targetW * 0.5, y: targetH * 0.5)
+        // 3. Borderless floating official Brand Wordmark (`BrandHorizontalDark` / `BrandHorizontalLight`)
+        let brandH: CGFloat = 34.0
+        slimBrandButton.bounds = CGRect(x: 0, y: 0, width: slimW, height: brandH)
+        slimBrandButton.center = CGPoint(x: cw * 0.5, y: logoCenterY)
         slimBrandButton.alpha = CGFloat(morph.slimBrandAlpha)
         slimBrandButton.transform = CGAffineTransform(
             translationX: 0,
@@ -2020,18 +2145,18 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         slimBrandButton.isHidden = !showSlim
         slimBrandButton.isUserInteractionEnabled = (p >= 0.5)
 
-        let wordmarkH = min(24.0, max(16.0, targetH - 13.0))
-        let wordmarkW = max(72.0, targetW - 28.0)
+        let wordmarkH: CGFloat = 22.0
+        let wordmarkW = max(92.0, slimW - 20.0)
         slimWordmarkImageView.frame = CGRect(
-            x: (targetW - wordmarkW) * 0.5,
-            y: (targetH - wordmarkH) * 0.5,
+            x: (slimW - wordmarkW) * 0.5,
+            y: (brandH - wordmarkH) * 0.5,
             width: wordmarkW,
             height: wordmarkH
         )
-        let markSide = min(22.0, max(16.0, targetH - 14.0))
+        let markSide: CGFloat = 22.0
         slimFallbackMarkImageView.frame = CGRect(
-            x: (targetW - markSide) * 0.5,
-            y: (targetH - markSide) * 0.5,
+            x: (slimW - markSide) * 0.5,
+            y: (brandH - markSide) * 0.5,
             width: markSide,
             height: markSide
         )
@@ -2057,13 +2182,23 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         rearCard3View.transform = CGAffineTransform(translationX: 0, y: 10.2).scaledBy(x: 0.85, y: 0.85)
     }
 
-    /// Pass transparent gutter touches cleanly to content underneath (critical when minimized to slim card!).
+    /// Pass transparent gutter & bottom-mist touches cleanly to feed content underneath.
     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01, isUserInteractionEnabled else { return nil }
+        if !slimBrandButton.isHidden, slimBrandButton.alpha > 0.1, slimBrandButton.isUserInteractionEnabled {
+            let ptInBrand = convert(point, to: slimBrandButton)
+            if slimBrandButton.bounds.insetBy(dx: -8.0, dy: -8.0).contains(ptInBrand) {
+                return slimBrandButton
+            }
+            if capsuleShadowContainer.isHidden || capsuleShadowContainer.alpha <= 0.05 {
+                return nil
+            }
+        }
+        guard !capsuleShadowContainer.isHidden, capsuleShadowContainer.alpha > 0.05 else { return nil }
         let ptInShell = convert(point, to: capsuleShadowContainer)
         guard capsuleShadowContainer.bounds.contains(ptInShell) else { return nil }
         guard let hit = super.hitTest(point, with: event) else { return nil }
-        if hit === self || hit === capsuleShadowContainer || hit === capsuleClipView || hit === fullContentContainer || hit === deckStageView {
+        if hit === self || hit === bottomMistBlurView || hit === capsuleShadowContainer || hit === capsuleClipView || hit === fullContentContainer || hit === deckStageView {
             return nil
         }
         return hit
@@ -2079,13 +2214,28 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
     private func refreshMaterialsAndPalette() {
         let dark = (traitCollection.userInterfaceStyle == .dark)
         let reduceTrans = UIAccessibility.isReduceTransparencyEnabled
+        let canvasColor = MarcoColors.canvasBackground.resolvedColor(with: traitCollection)
 
         if reduceTrans {
+            bottomMistBlurView.effect = nil
+            bottomMistScrimLayer.colors = [
+                canvasColor.withAlphaComponent(0.0).cgColor,
+                canvasColor.withAlphaComponent(0.45).cgColor,
+                canvasColor.withAlphaComponent(0.84).cgColor,
+                canvasColor.withAlphaComponent(0.96).cgColor,
+            ]
             capsuleBlurView.effect = nil
             capsuleGradientLayer.colors = dark
                 ? [MarcoDynamicPillPalette.hex(0xFF171B26).cgColor, MarcoDynamicPillPalette.hex(0xFF0A0D15).cgColor]
                 : [MarcoDynamicPillPalette.hex(0xFFEAEFF7).cgColor, MarcoDynamicPillPalette.hex(0xFFD8E0EE).cgColor]
         } else {
+            bottomMistBlurView.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+            bottomMistScrimLayer.colors = [
+                canvasColor.withAlphaComponent(0.0).cgColor,
+                canvasColor.withAlphaComponent(dark ? 0.14 : 0.12).cgColor,
+                canvasColor.withAlphaComponent(dark ? 0.44 : 0.36).cgColor,
+                canvasColor.withAlphaComponent(dark ? 0.72 : 0.62).cgColor,
+            ]
             capsuleBlurView.effect = UIBlurEffect(style: dark ? .systemChromeMaterialDark : .systemChromeMaterialLight)
             capsuleGradientLayer.colors = dark
                 ? [MarcoDynamicPillPalette.hex(0xDA171B26).cgColor, MarcoDynamicPillPalette.hex(0xE80A0D15).cgColor]
@@ -2111,7 +2261,7 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         dividerView.backgroundColor = (dark ? UIColor.white : MarcoDynamicPillPalette.hex(0xFF0F172A))
             .withAlphaComponent(dark ? 0.16 : 0.11)
 
-        // Official Visual Asset Pack artwork for scrolled slim capsule (`BrandHorizontalDark` / `BrandHorizontalLight`)
+        // Official Visual Asset Pack borderless wordmark (`BrandHorizontalDark` / `BrandHorizontalLight`)
         let lockupName = dark ? "BrandHorizontalDark" : "BrandHorizontalLight"
         if let lockup = UIImage(named: lockupName)?.withRenderingMode(.alwaysOriginal) {
             slimWordmarkImageView.image = lockup
@@ -2130,6 +2280,15 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
                 hierarchicalColor: MarcoColors.accentTint.resolvedColor(with: traitCollection)
             )
             slimFallbackMarkImageView.isHidden = false
+        }
+
+        // Subtle legibility shadow so borderless wordmark stays crisp over bright/dark scrolling posters
+        let wordmarkShadowOpacity: Float = dark ? 0.52 : 0.14
+        for imgView in [slimWordmarkImageView, slimFallbackMarkImageView] {
+            imgView.layer.shadowColor = UIColor.black.cgColor
+            imgView.layer.shadowOpacity = wordmarkShadowOpacity
+            imgView.layer.shadowRadius = dark ? 6.0 : 4.0
+            imgView.layer.shadowOffset = CGSize(width: 0, height: 1.0)
         }
 
         frontCardView.refreshPalette(shadowStrength: 1.0)
@@ -2271,12 +2430,20 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
 
     private func presentArcFanOverlay(animated: Bool) {
         dismissArcFanIfNeeded(animated: false)
-        guard let hostView = window ?? superview else { return }
+        guard let hostView = superview ?? window else { return }
+        if superview === hostView {
+            hostView.bringSubviewToFront(self)
+        }
         let anchorInStage = CGPoint(
             x: currentDeckFrameInStage.width > 1 ? currentDeckFrameInStage.midX : deckStageView.bounds.midX,
             y: currentDeckFrameInStage.width > 1 ? currentDeckFrameInStage.minY : 0
         )
+        let launchInStage = CGPoint(
+            x: currentDeckFrameInStage.width > 1 ? currentDeckFrameInStage.midX : deckStageView.bounds.midX,
+            y: currentDeckFrameInStage.width > 1 ? currentDeckFrameInStage.midY : deckStageView.bounds.midY
+        )
         let anchorInHost = deckStageView.convert(anchorInStage, to: hostView)
+        let launchOriginInHost = deckStageView.convert(launchInStage, to: hostView)
 
         let overlay = MarcoDynamicPillArcFanOverlay(frame: hostView.bounds)
         overlay.onSelectKind = { [weak self] kind in
@@ -2288,7 +2455,9 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         activeArcFanOverlay = overlay
         overlay.present(
             in: hostView,
+            belowView: self,
             anchorPointInHost: anchorInHost,
+            launchOriginInHost: launchOriginInHost,
             contents: cardContents,
             currentKind: frontCard,
             animated: animated
@@ -2336,7 +2505,11 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
 
     @objc private func handleDeckTapped() {
         handleDeckTouchCancel()
-        guard !isDraggingDeck, !isAnimatingDeck, activeArcFanOverlay == nil else { return }
+        if activeArcFanOverlay != nil {
+            dismissArcFanIfNeeded(animated: true)
+            return
+        }
+        guard !isDraggingDeck, !isAnimatingDeck else { return }
         MarcoHaptics.selection()
         onTapCard?(frontCard)
     }
@@ -2642,7 +2815,7 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         }
     }
 
-    // MARK: - Right Action Handlers & Direct Long-Press Dock Toggle
+    // MARK: - Right Action Handlers & Native Multi-Button Long-Press Menus
 
     @objc private func handleSearchTapped() {
         MarcoHaptics.selection()
@@ -2654,35 +2827,8 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         onSelectSettings?()
     }
 
-    @objc private func handleSettingsLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began, !isScrollMinimized else { return }
-        MarcoHaptics.medium()
-        if !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(
-                withDuration: 0.14,
-                delay: 0,
-                options: [.allowUserInteraction, .beginFromCurrentState],
-                animations: {
-                    self.settingsButton.transform = CGAffineTransform(scaleX: 0.86, y: 0.86)
-                },
-                completion: { _ in
-                    UIView.animate(
-                        withDuration: 0.24,
-                        delay: 0,
-                        usingSpringWithDamping: 0.68,
-                        initialSpringVelocity: 0.4,
-                        options: [.allowUserInteraction],
-                        animations: {
-                            self.settingsButton.transform = .identity
-                        }
-                    )
-                }
-            )
-        }
-        onRequestSwitchToClassicDock?()
-    }
-
     private func rebuildActionMenus() {
+        searchButton.showsMenuAsPrimaryAction = false
         searchButton.menu = UIMenu(
             title: "搜索快捷操作",
             children: [
@@ -2702,11 +2848,62 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
             ]
         )
 
-        // Settings button intentionally uses direct long-press (`handleSettingsLongPress`) to toggle
-        // cleanly back and forth between Dynamic Pill and Classic 4-Dock without a blocking menu.
-        settingsButton.menu = nil
+        let configCenter = UIAction(
+            title: "网盘配置中心",
+            image: MarcoSymbols.image("cloud.fill", pointSize: 15)
+        ) { [weak self] _ in
+            self?.onMenuAction?(.settingsConfigCenter)
+        }
+        let sources = UIAction(
+            title: "片源与订阅管理",
+            image: MarcoSymbols.image("globe", pointSize: 15)
+        ) { [weak self] _ in
+            self?.onMenuAction?(.settingsSources)
+        }
+        let netdisk = UIAction(
+            title: "网盘账号",
+            image: MarcoSymbols.image("externaldrive.fill.badge.icloud", pointSize: 15)
+        ) { [weak self] _ in
+            self?.onMenuAction?(.settingsNetdisk)
+        }
+        let cloudSync = UIAction(
+            title: "云同步与快传",
+            image: MarcoSymbols.image("icloud.and.arrow.up", pointSize: 15)
+        ) { [weak self] _ in
+            self?.onMenuAction?(.settingsCloudSync)
+        }
+        let aiLab = UIAction(
+            title: "AI 观影实验室",
+            image: MarcoSymbols.image("sparkles", pointSize: 15)
+        ) { [weak self] _ in
+            self?.onMenuAction?(.settingsAiLab)
+        }
+        let primarySettingsGroup = UIMenu(
+            title: "",
+            options: .displayInline,
+            children: [configCenter, sources, netdisk, cloudSync, aiLab]
+        )
+        let switchToClassic = UIAction(
+            title: "切换至经典四栏底栏",
+            image: MarcoSymbols.image("square.grid.2x2", pointSize: 15)
+        ) { [weak self] _ in
+            MarcoHaptics.medium()
+            self?.onRequestSwitchToClassicDock?()
+        }
+        let dockSwitchGroup = UIMenu(
+            title: "",
+            options: .displayInline,
+            children: [switchToClassic]
+        )
+
+        settingsButton.showsMenuAsPrimaryAction = false
+        settingsButton.menu = UIMenu(
+            title: "设置",
+            children: [primarySettingsGroup, dockSwitchGroup]
+        )
         if #available(iOS 16.0, *) {
             searchButton.preferredMenuElementOrder = .fixed
+            settingsButton.preferredMenuElementOrder = .fixed
         }
     }
 
@@ -2725,9 +2922,6 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         }
         if gestureRecognizer === deckLongPressGesture {
             return !isDraggingDeck && !isAnimatingDeck && !isScrollMinimized
-        }
-        if gestureRecognizer === settingsLongPressGesture {
-            return activeArcFanOverlay == nil && !isScrollMinimized
         }
         return true
     }

@@ -459,7 +459,12 @@ public final class CinemaPlayerViewController: UIViewController,
     private var activeDuoHudMode: DuoPostureLayoutMath.DuoPlayerHudLayoutMode = .standard
     private var gestureHudDefaultCenterYConstraint: NSLayoutConstraint?
     private var gestureHudTabletopCenterYConstraint: NSLayoutConstraint?
-    private let bottomBarSurface = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 22, isInteractive: true)
+    private let bottomBarSurface: UIView = {
+        let v = UIView()
+        v.backgroundColor = .clear
+        v.isOpaque = false
+        return v
+    }()
     private var bottomBarLeadingConstraint: NSLayoutConstraint?
     private var bottomBarTrailingConstraint: NSLayoutConstraint?
     private var bottomBarBottomConstraint: NSLayoutConstraint?
@@ -540,9 +545,9 @@ public final class CinemaPlayerViewController: UIViewController,
 
     // Center transport controls
     private let centerTransportStack = UIStackView()
-    private let skipBackwardButton = CinemaHudButton(symbolName: "gobackward.15", pointSize: 22, diameter: 48)
+    private let skipBackwardButton = CinemaHudButton(symbolName: "gobackward.15", pointSize: 19, diameter: 42)
     private let centerPlayPauseButton = CinemaCenterPlayButton()
-    private let skipForwardButton = CinemaHudButton(symbolName: "goforward.15", pointSize: 22, diameter: 48)
+    private let skipForwardButton = CinemaHudButton(symbolName: "goforward.15", pointSize: 19, diameter: 42)
     private let lockToggleButton = CinemaHudButton(symbolName: "lock.open", pointSize: 16, diameter: 44)
     private let aiFloatingButton = CinemaHudButton(symbolName: "sparkles", pointSize: 16, diameter: 44)
     private enum PendingAiQuickAction: Equatable {
@@ -1493,8 +1498,8 @@ public final class CinemaPlayerViewController: UIViewController,
             topScrimLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0.0, topHeight))
             bottomScrimLayer.frame = .zero
         } else {
-            let topHeight = min(184.0, bounds.height * 0.34)
-            let bottomHeight = min(192.0, bounds.height * 0.38)
+            let topHeight = min(124.0, bounds.height * 0.24)
+            let bottomHeight = min(128.0, bounds.height * 0.27)
             topScrimLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: topHeight)
             bottomScrimLayer.frame = CGRect(
                 x: 0,
@@ -2314,19 +2319,19 @@ public final class CinemaPlayerViewController: UIViewController,
         clearLogoOverlayImageView.layer.shadowOffset = CGSize(width: 0, height: 2)
         view.addSubview(clearLogoOverlayImageView)
 
-        // 5. Soft Borderless Scrims & HUD Container
+        // 5. Airy Borderless Gradient Scrims & HUD Container (爱优腾 low-obstruction cinema style)
         topScrimLayer.colors = [
-            UIColor.black.withAlphaComponent(0.74).cgColor,
-            UIColor.black.withAlphaComponent(0.38).cgColor,
+            UIColor.black.withAlphaComponent(0.62).cgColor,
+            UIColor.black.withAlphaComponent(0.24).cgColor,
             UIColor.clear.cgColor,
         ]
-        topScrimLayer.locations = [0.0, 0.56, 1.0]
+        topScrimLayer.locations = [0.0, 0.54, 1.0]
         bottomScrimLayer.colors = [
             UIColor.clear.cgColor,
-            UIColor.black.withAlphaComponent(0.42).cgColor,
-            UIColor.black.withAlphaComponent(0.82).cgColor,
+            UIColor.black.withAlphaComponent(0.26).cgColor,
+            UIColor.black.withAlphaComponent(0.68).cgColor,
         ]
-        bottomScrimLayer.locations = [0.0, 0.45, 1.0]
+        bottomScrimLayer.locations = [0.0, 0.46, 1.0]
 
         hudContainerView.translatesAutoresizingMaskIntoConstraints = false
         hudContainerView.backgroundColor = .clear
@@ -2708,7 +2713,7 @@ public final class CinemaPlayerViewController: UIViewController,
         centerTransportStack.translatesAutoresizingMaskIntoConstraints = false
         centerTransportStack.axis = .horizontal
         centerTransportStack.alignment = .center
-        centerTransportStack.spacing = 34
+        centerTransportStack.spacing = 28
         centerTransportStack.addArrangedSubview(skipBackwardButton)
         centerTransportStack.addArrangedSubview(centerPlayPauseButton)
         centerTransportStack.addArrangedSubview(skipForwardButton)
@@ -2814,28 +2819,37 @@ public final class CinemaPlayerViewController: UIViewController,
         bottomBarSurface.translatesAutoresizingMaskIntoConstraints = false
         hudContainerView.addSubview(bottomBarSurface)
 
-        // Row 1 (VOD): Precision Timeline Progress Scrubber + Thumb Halo + Floating Preview Bubble
+        let applyHudShadow: (UILabel) -> Void = { label in
+            label.layer.shadowColor = UIColor.black.cgColor
+            label.layer.shadowOpacity = 0.65
+            label.layer.shadowRadius = 2.5
+            label.layer.shadowOffset = CGSize(width: 0, height: 1)
+        }
+
+        // Row 1 (VOD): Ultra-slim 2.5pt Hairline Progress Scrubber (爱优腾 low-obstruction pattern)
         scrubberContainer.translatesAutoresizingMaskIntoConstraints = false
         elapsedTimeLabel.translatesAutoresizingMaskIntoConstraints = false
-        elapsedTimeLabel.font = MarcoTypography.monospacedDigits(size: 12.5, weight: .semibold)
-        elapsedTimeLabel.textColor = .white
+        elapsedTimeLabel.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .semibold)
+        elapsedTimeLabel.textColor = UIColor.white.withAlphaComponent(0.95)
         elapsedTimeLabel.text = "00:00"
         elapsedTimeLabel.textAlignment = .left
+        applyHudShadow(elapsedTimeLabel)
 
         remainingTimeLabel.translatesAutoresizingMaskIntoConstraints = false
-        remainingTimeLabel.font = MarcoTypography.monospacedDigits(size: 12.5, weight: .semibold)
-        remainingTimeLabel.textColor = UIColor.white.withAlphaComponent(0.78)
+        remainingTimeLabel.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .semibold)
+        remainingTimeLabel.textColor = UIColor.white.withAlphaComponent(0.82)
         remainingTimeLabel.text = "00:00"
         remainingTimeLabel.textAlignment = .right
         remainingTimeLabel.isUserInteractionEnabled = true
         remainingTimeLabel.addGestureRecognizer(
             UITapGestureRecognizer(target: self, action: #selector(handleToggleRemainingTimeDisplay))
         )
+        applyHudShadow(remainingTimeLabel)
 
         bufferedProgressView.translatesAutoresizingMaskIntoConstraints = false
-        bufferedProgressView.progressTintColor = UIColor.white.withAlphaComponent(0.35)
-        bufferedProgressView.trackTintColor = UIColor.white.withAlphaComponent(0.16)
-        bufferedProgressView.layer.cornerRadius = 2
+        bufferedProgressView.progressTintColor = UIColor.white.withAlphaComponent(0.32)
+        bufferedProgressView.trackTintColor = UIColor.white.withAlphaComponent(0.18)
+        bufferedProgressView.layer.cornerRadius = 1.25
         bufferedProgressView.clipsToBounds = true
 
         progressSlider.translatesAutoresizingMaskIntoConstraints = false
@@ -2843,17 +2857,19 @@ public final class CinemaPlayerViewController: UIViewController,
         progressSlider.maximumValue = 1
         progressSlider.minimumTrackTintColor = .white
         progressSlider.maximumTrackTintColor = .clear
-        progressSlider.setThumbImage(Self.makeScrubberThumbImage(diameter: 14), for: .normal)
-        progressSlider.setThumbImage(Self.makeScrubberThumbImage(diameter: 18), for: .highlighted)
+        progressSlider.setMinimumTrackImage(Self.makeScrubberTrackImage(color: .white, height: 2.5), for: .normal)
+        progressSlider.setMaximumTrackImage(Self.makeScrubberTrackImage(color: .clear, height: 2.5), for: .normal)
+        progressSlider.setThumbImage(Self.makeScrubberThumbImage(diameter: 10), for: .normal)
+        progressSlider.setThumbImage(Self.makeScrubberThumbImage(diameter: 15), for: .highlighted)
         progressSlider.addTarget(self, action: #selector(handleScrubberTouchDown), for: .touchDown)
         progressSlider.addTarget(self, action: #selector(handleScrubberValueChanged), for: .valueChanged)
         progressSlider.addTarget(self, action: #selector(handleScrubberTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
 
         scrubThumbHaloView.translatesAutoresizingMaskIntoConstraints = false
-        scrubThumbHaloView.backgroundColor = UIColor.white.withAlphaComponent(0.26)
-        scrubThumbHaloView.layer.borderColor = UIColor.white.withAlphaComponent(0.82).cgColor
-        scrubThumbHaloView.layer.borderWidth = 1.25
-        scrubThumbHaloView.layer.cornerRadius = 15
+        scrubThumbHaloView.backgroundColor = UIColor.white.withAlphaComponent(0.24)
+        scrubThumbHaloView.layer.borderColor = UIColor.white.withAlphaComponent(0.84).cgColor
+        scrubThumbHaloView.layer.borderWidth = 1.15
+        scrubThumbHaloView.layer.cornerRadius = 12
         scrubThumbHaloView.isUserInteractionEnabled = false
         scrubThumbHaloView.isHidden = true
         scrubThumbHaloView.alpha = 0
@@ -2868,28 +2884,30 @@ public final class CinemaPlayerViewController: UIViewController,
         scrubThumbHaloCenterXConstraint = haloCenterX
 
         NSLayoutConstraint.activate([
+            scrubberContainer.heightAnchor.constraint(equalToConstant: 24),
+
             elapsedTimeLabel.leadingAnchor.constraint(equalTo: scrubberContainer.leadingAnchor),
             elapsedTimeLabel.centerYAnchor.constraint(equalTo: scrubberContainer.centerYAnchor),
-            elapsedTimeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 46),
+            elapsedTimeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 42),
 
             remainingTimeLabel.trailingAnchor.constraint(equalTo: scrubberContainer.trailingAnchor),
             remainingTimeLabel.centerYAnchor.constraint(equalTo: scrubberContainer.centerYAnchor),
-            remainingTimeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 48),
+            remainingTimeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
 
-            progressSlider.leadingAnchor.constraint(equalTo: elapsedTimeLabel.trailingAnchor, constant: 10),
-            progressSlider.trailingAnchor.constraint(equalTo: remainingTimeLabel.leadingAnchor, constant: -10),
+            progressSlider.leadingAnchor.constraint(equalTo: elapsedTimeLabel.trailingAnchor, constant: 8),
+            progressSlider.trailingAnchor.constraint(equalTo: remainingTimeLabel.leadingAnchor, constant: -8),
             progressSlider.topAnchor.constraint(equalTo: scrubberContainer.topAnchor),
             progressSlider.bottomAnchor.constraint(equalTo: scrubberContainer.bottomAnchor),
 
             bufferedProgressView.leadingAnchor.constraint(equalTo: progressSlider.leadingAnchor, constant: 2),
             bufferedProgressView.trailingAnchor.constraint(equalTo: progressSlider.trailingAnchor, constant: -2),
             bufferedProgressView.centerYAnchor.constraint(equalTo: progressSlider.centerYAnchor),
-            bufferedProgressView.heightAnchor.constraint(equalToConstant: 3.5),
+            bufferedProgressView.heightAnchor.constraint(equalToConstant: 2.5),
 
             haloCenterX,
             scrubThumbHaloView.centerYAnchor.constraint(equalTo: progressSlider.centerYAnchor),
-            scrubThumbHaloView.widthAnchor.constraint(equalToConstant: 30),
-            scrubThumbHaloView.heightAnchor.constraint(equalToConstant: 30),
+            scrubThumbHaloView.widthAnchor.constraint(equalToConstant: 24),
+            scrubThumbHaloView.heightAnchor.constraint(equalToConstant: 24),
         ])
 
         // Floating Time Preview Bubble pinned cleanly above the active scrubber thumb
@@ -2911,26 +2929,28 @@ public final class CinemaPlayerViewController: UIViewController,
             scrubPreviewLabel.trailingAnchor.constraint(equalTo: scrubPreviewBubble.contentView.trailingAnchor, constant: -12),
         ])
 
-        // Row 1 (Live): EPG Current Program Name + Live Program Progress Bar
+        // Row 1 (Live): EPG Current Program Name + Slim Live Program Progress Bar
         liveEpgDeckView.translatesAutoresizingMaskIntoConstraints = false
         liveEpgTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        liveEpgTitleLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        liveEpgTitleLabel.font = UIFont.systemFont(ofSize: 12.0, weight: .semibold)
         liveEpgTitleLabel.textColor = .white
         liveEpgTitleLabel.numberOfLines = 1
         liveEpgTitleLabel.lineBreakMode = .byTruncatingTail
         liveEpgTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        applyHudShadow(liveEpgTitleLabel)
 
         liveEpgTimeLabel.translatesAutoresizingMaskIntoConstraints = false
-        liveEpgTimeLabel.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .medium)
-        liveEpgTimeLabel.textColor = UIColor.white.withAlphaComponent(0.74)
+        liveEpgTimeLabel.font = MarcoTypography.monospacedDigits(size: 11.0, weight: .medium)
+        liveEpgTimeLabel.textColor = UIColor.white.withAlphaComponent(0.78)
         liveEpgTimeLabel.textAlignment = .right
         liveEpgTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         liveEpgTimeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        applyHudShadow(liveEpgTimeLabel)
 
         epgProgressBar.translatesAutoresizingMaskIntoConstraints = false
         epgProgressBar.progressTintColor = MarcoColors.accentTint
         epgProgressBar.trackTintColor = UIColor.white.withAlphaComponent(0.20)
-        epgProgressBar.layer.cornerRadius = 2
+        epgProgressBar.layer.cornerRadius = 1.25
         epgProgressBar.clipsToBounds = true
 
         liveEpgDeckView.addSubview(liveEpgTitleLabel)
@@ -2944,17 +2964,17 @@ public final class CinemaPlayerViewController: UIViewController,
             liveEpgTimeLabel.centerYAnchor.constraint(equalTo: liveEpgTitleLabel.centerYAnchor),
             liveEpgTimeLabel.trailingAnchor.constraint(equalTo: liveEpgDeckView.trailingAnchor),
 
-            epgProgressBar.topAnchor.constraint(equalTo: liveEpgTitleLabel.bottomAnchor, constant: 6),
+            epgProgressBar.topAnchor.constraint(equalTo: liveEpgTitleLabel.bottomAnchor, constant: 5),
             epgProgressBar.leadingAnchor.constraint(equalTo: liveEpgDeckView.leadingAnchor),
             epgProgressBar.trailingAnchor.constraint(equalTo: liveEpgDeckView.trailingAnchor),
-            epgProgressBar.heightAnchor.constraint(equalToConstant: 3.5),
+            epgProgressBar.heightAnchor.constraint(equalToConstant: 2.5),
             epgProgressBar.bottomAnchor.constraint(equalTo: liveEpgDeckView.bottomAnchor),
         ])
 
         scrubberContainer.isHidden = context.isLive
         liveEpgDeckView.isHidden = true
 
-        // Row 2: Action buttons (Live deck vs Dynamic 14-item customizable VOD deck)
+        // Row 2: Borderless Action Controls (Live deck vs Dynamic 14-item customizable VOD deck)
         bottomPlayPauseButton.addTarget(self, action: #selector(handlePlayPauseTapped), for: .touchUpInside)
         nextEpisodeButton.addTarget(self, action: #selector(handleNextEpisodeTapped), for: .touchUpInside)
 
@@ -2975,7 +2995,7 @@ public final class CinemaPlayerViewController: UIViewController,
         bottomActionsScroll.alwaysBounceHorizontal = true
         bottomActionsScroll.contentInsetAdjustmentBehavior = .never
         bottomActionsScroll.clipsToBounds = true
-        bottomActionsScroll.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 6)
+        bottomActionsScroll.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 4)
 
         bottomActionsStack.translatesAutoresizingMaskIntoConstraints = false
         bottomActionsStack.axis = .horizontal
@@ -2990,7 +3010,7 @@ public final class CinemaPlayerViewController: UIViewController,
             bottomActionsStack.leadingAnchor.constraint(equalTo: bottomActionsScroll.contentLayoutGuide.leadingAnchor),
             bottomActionsStack.trailingAnchor.constraint(equalTo: bottomActionsScroll.contentLayoutGuide.trailingAnchor),
             bottomActionsStack.heightAnchor.constraint(equalTo: bottomActionsScroll.frameLayoutGuide.heightAnchor),
-            bottomActionsScroll.heightAnchor.constraint(equalToConstant: 38),
+            bottomActionsScroll.heightAnchor.constraint(equalToConstant: 32),
         ])
 
         if context.isLive {
@@ -3002,8 +3022,8 @@ public final class CinemaPlayerViewController: UIViewController,
         let bottomVStack = UIStackView(arrangedSubviews: [scrubberContainer, liveEpgDeckView, bottomActionsScroll])
         bottomVStack.translatesAutoresizingMaskIntoConstraints = false
         bottomVStack.axis = .vertical
-        bottomVStack.spacing = 8
-        bottomBarSurface.contentView.addSubview(bottomVStack)
+        bottomVStack.spacing = 4
+        bottomBarSurface.addSubview(bottomVStack)
 
         let previewCenterX = scrubPreviewBubble.centerXAnchor.constraint(equalTo: progressSlider.leadingAnchor, constant: 40)
         previewCenterX.priority = .defaultHigh
@@ -3011,11 +3031,11 @@ public final class CinemaPlayerViewController: UIViewController,
 
         let bottomLeading = bottomBarSurface.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14)
         let bottomTrailing = bottomBarSurface.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14)
-        let bottomBottom = bottomBarSurface.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10)
+        let bottomBottom = bottomBarSurface.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -6)
         bottomBottom.priority = UILayoutPriority(999)
-        let bottomPhysLeading = bottomBarSurface.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20)
-        let bottomPhysTrailing = bottomBarSurface.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20)
-        let bottomPhysBottom = bottomBarSurface.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -14)
+        let bottomPhysLeading = bottomBarSurface.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 18)
+        let bottomPhysTrailing = bottomBarSurface.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18)
+        let bottomPhysBottom = bottomBarSurface.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8)
         bottomPhysBottom.priority = UILayoutPriority(999)
         let tabletopMinTop = bottomBarSurface.topAnchor.constraint(greaterThanOrEqualTo: view.topAnchor, constant: 0)
         bottomBarLeadingConstraint = bottomLeading
@@ -3027,17 +3047,17 @@ public final class CinemaPlayerViewController: UIViewController,
         bottomBarTabletopMinTopConstraint = tabletopMinTop
 
         NSLayoutConstraint.activate([
-            bottomVStack.topAnchor.constraint(equalTo: bottomBarSurface.contentView.topAnchor, constant: 10),
-            bottomVStack.bottomAnchor.constraint(equalTo: bottomBarSurface.contentView.bottomAnchor, constant: -10),
-            bottomVStack.leadingAnchor.constraint(equalTo: bottomBarSurface.contentView.leadingAnchor, constant: 14),
-            bottomVStack.trailingAnchor.constraint(equalTo: bottomBarSurface.contentView.trailingAnchor, constant: -14),
+            bottomVStack.topAnchor.constraint(equalTo: bottomBarSurface.topAnchor, constant: 2),
+            bottomVStack.bottomAnchor.constraint(equalTo: bottomBarSurface.bottomAnchor, constant: -2),
+            bottomVStack.leadingAnchor.constraint(equalTo: bottomBarSurface.leadingAnchor, constant: 2),
+            bottomVStack.trailingAnchor.constraint(equalTo: bottomBarSurface.trailingAnchor, constant: -2),
 
             bottomLeading,
             bottomTrailing,
             bottomBottom,
 
             previewCenterX,
-            scrubPreviewBubble.bottomAnchor.constraint(equalTo: bottomBarSurface.topAnchor, constant: -10),
+            scrubPreviewBubble.bottomAnchor.constraint(equalTo: bottomBarSurface.topAnchor, constant: -8),
             scrubPreviewBubble.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
             scrubPreviewBubble.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
         ])
@@ -12512,6 +12532,21 @@ public final class CinemaPlayerViewController: UIViewController,
             UIBezierPath(ovalIn: rect).fill()
         }
     }
+
+    private static func makeScrubberTrackImage(color: UIColor, height: CGFloat) -> UIImage {
+        let h = max(2.0, height)
+        let r = h * 0.5
+        let w = max(6.0, h * 2.0 + 2.0)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: w, height: h))
+        let img = renderer.image { _ in
+            color.setFill()
+            UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: w, height: h), cornerRadius: r).fill()
+        }
+        return img.resizableImage(
+            withCapInsets: UIEdgeInsets(top: 0, left: r, bottom: 0, right: r),
+            resizingMode: .stretch
+        )
+    }
 }
 
 // MARK: - HUD Control Components
@@ -12782,18 +12817,20 @@ private final class CinemaCenterPlayButton: UIButton, UIPointerInteractionDelega
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        backgroundColor = UIColor.white.withAlphaComponent(0.92)
-        tintColor = UIColor(red: 0.05, green: 0.06, blue: 0.08, alpha: 1.0)
+        backgroundColor = UIColor.black.withAlphaComponent(0.36)
+        tintColor = .white
         layer.cornerCurve = .continuous
+        layer.borderWidth = 0.75
+        layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         clipsToBounds = false
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = 0.34
-        layer.shadowRadius = 14
-        layer.shadowOffset = CGSize(width: 0, height: 4)
+        layer.shadowRadius = 12
+        layer.shadowOffset = CGSize(width: 0, height: 3)
         setPlaying(false)
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 64),
-            heightAnchor.constraint(equalToConstant: 64),
+            widthAnchor.constraint(equalToConstant: 54),
+            heightAnchor.constraint(equalToConstant: 54),
         ])
         addInteraction(UIPointerInteraction(delegate: self))
     }
@@ -12807,7 +12844,7 @@ private final class CinemaCenterPlayButton: UIButton, UIPointerInteractionDelega
         guard currentPlaying != playing else { return }
         currentPlaying = playing
         let symbol = playing ? "pause.fill" : "play.fill"
-        setImage(MarcoSymbols.image(symbol, pointSize: 26, weight: .bold), for: .normal)
+        setImage(MarcoSymbols.image(symbol, pointSize: 23, weight: .bold), for: .normal)
     }
 
     override func layoutSubviews() {
@@ -12819,7 +12856,8 @@ private final class CinemaCenterPlayButton: UIButton, UIPointerInteractionDelega
     override var isHighlighted: Bool {
         didSet {
             UIView.animate(withDuration: 0.14) {
-                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.93, y: 0.93) : .identity
+                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.92, y: 0.92) : .identity
+                self.backgroundColor = UIColor.black.withAlphaComponent(self.isHighlighted ? 0.52 : 0.36)
             }
         }
     }
@@ -12926,13 +12964,78 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
 
     private func rebuildAppearance() {
         let symbol = currentSymbolName.flatMap {
-            MarcoSymbols.image($0, pointSize: 12.5, weight: .semibold)
+            MarcoSymbols.image($0, pointSize: isEmbeddedInGlassSurface ? 13.0 : 12.5, weight: .semibold)
         }
-        let horizontalInset: CGFloat = isCompact ? 8 : 11
-        let imagePadding: CGFloat = isCompact ? 4 : 5
+        let horizontalInset: CGFloat = isEmbeddedInGlassSurface
+            ? (isCompact ? 5.5 : 7.5)
+            : (isCompact ? 8 : 11)
+        let verticalInset: CGFloat = isEmbeddedInGlassSurface ? 5 : 6
+        let imagePadding: CGFloat = isCompact ? 3.5 : 4.5
         let labelFont: UIFont = isCompact
-            ? MarcoTypography.badge
-            : UIFont.systemFont(ofSize: 12.0, weight: .semibold)
+            ? UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+            : UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+
+        // Borderless 爱优腾 bottom toolbar items (`isEmbeddedInGlassSurface == true`):
+        // crisp pure-white text/icons with dark readability shadow, zero heavy pill boxes.
+        if isEmbeddedInGlassSurface {
+            let fgTint: UIColor = isAccent
+                ? MarcoColors.accentTint
+                : UIColor.white.withAlphaComponent(0.95)
+            let activeBg: UIColor = isAccent
+                ? MarcoColors.accentTint.withAlphaComponent(0.16)
+                : .clear
+
+            layer.borderWidth = 0
+            layer.borderColor = nil
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = 0.58
+            layer.shadowRadius = 2.5
+            layer.shadowOffset = CGSize(width: 0, height: 1)
+
+            if #available(iOS 15.0, *) {
+                var attr = AttributedString(currentTitleText)
+                attr.font = labelFont
+                var cfg = UIButton.Configuration.plain()
+                cfg.attributedTitle = attr
+                cfg.titleLineBreakMode = .byClipping
+                cfg.image = symbol
+                cfg.imagePadding = imagePadding
+                cfg.baseForegroundColor = fgTint
+                cfg.background.backgroundColor = activeBg
+                cfg.background.strokeWidth = 0
+                cfg.background.cornerRadius = 14
+                cfg.contentInsets = NSDirectionalEdgeInsets(
+                    top: verticalInset,
+                    leading: horizontalInset,
+                    bottom: verticalInset,
+                    trailing: horizontalInset
+                )
+                self.configuration = cfg
+            } else {
+                backgroundColor = activeBg
+                tintColor = fgTint
+                setTitleColor(fgTint, for: .normal)
+                setTitle(currentTitleText, for: .normal)
+                titleLabel?.font = labelFont
+                titleLabel?.numberOfLines = 1
+                titleLabel?.lineBreakMode = .byClipping
+                setImage(symbol, for: .normal)
+                contentEdgeInsets = UIEdgeInsets(
+                    top: verticalInset,
+                    left: horizontalInset,
+                    bottom: verticalInset,
+                    right: horizontalInset
+                )
+                if symbol != nil {
+                    imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
+                    titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
+                }
+            }
+            return
+        }
+
+        // Standalone floating action capsules (e.g. `portraitToLandscapeButton`) retain sleek glass pill styling.
+        layer.shadowOpacity = 0
         let fillTint: UIColor = isAccent
             ? MarcoColors.accentTint.withAlphaComponent(0.32)
             : UIColor.white.withAlphaComponent(0.14)
@@ -12944,9 +13047,7 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
             var attr = AttributedString(currentTitleText)
             attr.font = labelFont
             #if compiler(>=6.2)
-            // Never stack nested `.glass()` pills inside `bottomBarSurface` (`UIGlassEffect`),
-            // which would trigger 12+ live backdrop refraction passes over active 4K/HDR video.
-            if !isEmbeddedInGlassSurface, #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+            if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
                 layer.borderWidth = 0
                 layer.borderColor = nil
                 var cfg = UIButton.Configuration.glass()
@@ -12958,9 +13059,9 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
                 cfg.baseBackgroundColor = fillTint
                 cfg.cornerStyle = .capsule
                 cfg.contentInsets = NSDirectionalEdgeInsets(
-                    top: 6,
+                    top: verticalInset,
                     leading: horizontalInset,
-                    bottom: 6,
+                    bottom: verticalInset,
                     trailing: horizontalInset
                 )
                 self.configuration = cfg
@@ -12981,9 +13082,9 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
             cfg.background.strokeWidth = 0.5
             cfg.cornerStyle = .capsule
             cfg.contentInsets = NSDirectionalEdgeInsets(
-                top: 6,
+                top: verticalInset,
                 leading: horizontalInset,
-                bottom: 6,
+                bottom: verticalInset,
                 trailing: horizontalInset
             )
             self.configuration = cfg
@@ -12999,9 +13100,9 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
             titleLabel?.lineBreakMode = .byClipping
             setImage(symbol, for: .normal)
             contentEdgeInsets = UIEdgeInsets(
-                top: 6,
+                top: verticalInset,
                 left: horizontalInset,
-                bottom: 6,
+                bottom: verticalInset,
                 right: horizontalInset
             )
             if symbol != nil {

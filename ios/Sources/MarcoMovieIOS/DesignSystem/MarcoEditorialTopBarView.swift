@@ -69,7 +69,9 @@ public final class MarcoEditorialTopBarView: UIView {
 
     // MARK: - Subviews
 
-    private let backdropBlurView = UIVisualEffectView(effect: nil)
+    private let backdropBlurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+    private let backdropScrimGradientLayer = CAGradientLayer()
+    private let backdropBlurMaskLayer = CAGradientLayer()
     private let backdropGradientLayer = CAGradientLayer()
     private let contentRow = UIView()
 
@@ -125,14 +127,31 @@ public final class MarcoEditorialTopBarView: UIView {
         clipsToBounds = false
         accessibilityIdentifier = "marco.editorial_top_bar"
 
+        // Progressive borderless frosted blur shield (exact same 4-stop feather mask as Classic Home)
+        // Extends 32pt below bottomAnchor so there is NEVER a solid block or visible cutoff line.
         backdropBlurView.translatesAutoresizingMaskIntoConstraints = false
         backdropBlurView.isUserInteractionEnabled = false
         backdropBlurView.alpha = 0
+        backdropScrimGradientLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        backdropScrimGradientLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        backdropScrimGradientLayer.locations = [0.0, 0.52, 0.84, 1.0]
+        backdropBlurView.contentView.layer.addSublayer(backdropScrimGradientLayer)
+
+        backdropBlurMaskLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        backdropBlurMaskLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        backdropBlurMaskLayer.locations = [0.0, 0.58, 0.85, 1.0]
+        backdropBlurMaskLayer.colors = [
+            UIColor.white.withAlphaComponent(1.0).cgColor,
+            UIColor.white.withAlphaComponent(0.92).cgColor,
+            UIColor.white.withAlphaComponent(0.34).cgColor,
+            UIColor.white.withAlphaComponent(0.0).cgColor,
+        ]
+        backdropBlurView.layer.mask = backdropBlurMaskLayer
         addSubview(backdropBlurView)
 
         backdropGradientLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
         backdropGradientLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
-        backdropGradientLayer.locations = [0.0, 0.65, 1.0]
+        backdropGradientLayer.locations = [0.0, 0.38, 0.72, 1.0]
         layer.addSublayer(backdropGradientLayer)
 
         contentRow.translatesAutoresizingMaskIntoConstraints = false
@@ -258,7 +277,7 @@ public final class MarcoEditorialTopBarView: UIView {
             backdropBlurView.topAnchor.constraint(equalTo: topAnchor),
             backdropBlurView.leadingAnchor.constraint(equalTo: leadingAnchor),
             backdropBlurView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            backdropBlurView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            backdropBlurView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: 32),
 
             contentRow.topAnchor.constraint(equalTo: guide.topAnchor, constant: 2),
             contentRow.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
@@ -318,7 +337,14 @@ public final class MarcoEditorialTopBarView: UIView {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        backdropGradientLayer.frame = bounds
+        backdropBlurMaskLayer.frame = backdropBlurView.bounds
+        backdropScrimGradientLayer.frame = backdropBlurView.contentView.bounds
+        backdropGradientLayer.frame = CGRect(
+            x: 0,
+            y: 0,
+            width: bounds.width,
+            height: bounds.height + 40.0
+        )
         privacyGradientLayer.frame = privacyExitButton.bounds
         CATransaction.commit()
     }
@@ -427,12 +453,24 @@ public final class MarcoEditorialTopBarView: UIView {
         let lightInkOnHero = isOverDarkHero
         let useLightArtwork = lightInkOnHero || dark
         let accent = MarcoColors.accentTint.resolvedColor(with: traitCollection)
+        let canvas = MarcoColors.canvasBackground.resolvedColor(with: traitCollection)
 
         let activeInk: UIColor = lightInkOnHero ? .white : MarcoColors.primaryText.resolvedColor(with: traitCollection)
         let inactiveInk: UIColor = lightInkOnHero
             ? UIColor.white.withAlphaComponent(0.66)
             : MarcoColors.secondaryText.resolvedColor(with: traitCollection)
         let barColor: UIColor = lightInkOnHero ? .white : accent
+
+        // Seamless progressive scrim matching Classic Home's borderless gradient-masked blur (zero solid cutoff line)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        backdropScrimGradientLayer.colors = [
+            canvas.withAlphaComponent(dark ? 0.86 : 0.90).cgColor,
+            canvas.withAlphaComponent(dark ? 0.62 : 0.72).cgColor,
+            canvas.withAlphaComponent(dark ? 0.24 : 0.30).cgColor,
+            canvas.withAlphaComponent(0.0).cgColor,
+        ]
+        CATransaction.commit()
 
         let applyColors = {
             for (i, section) in Self.primarySections.enumerated() {
@@ -446,28 +484,26 @@ public final class MarcoEditorialTopBarView: UIView {
             }
             self.underlineIndicatorView.backgroundColor = barColor
 
-            // Smooth backdrop feather: pure dark top feather over Hero, frosted chrome when scrolled off Hero
-            if self.isContentScrolled && !self.isOverDarkHero {
-                self.backdropBlurView.effect = UIBlurEffect(style: dark ? .systemChromeMaterialDark : .systemChromeMaterialLight)
-                self.backdropBlurView.alpha = 0.92
+            let reduceTrans = UIAccessibility.isReduceTransparencyEnabled
+            if self.isOverDarkHero {
+                // Over full-bleed Hero: airy progressive dark top feather, progressive blur activates softly only when scrolling
+                self.backdropBlurView.effect = reduceTrans ? nil : UIBlurEffect(style: .systemUltraThinMaterialDark)
+                self.backdropBlurView.alpha = self.isContentScrolled ? 0.45 : 0.0
                 self.backdropGradientLayer.colors = [
-                    (dark ? UIColor.black : UIColor.white).withAlphaComponent(0.18).cgColor,
-                    (dark ? UIColor.black : UIColor.white).withAlphaComponent(0.06).cgColor,
-                    UIColor.clear.cgColor,
-                ]
-            } else if self.isOverDarkHero {
-                self.backdropBlurView.alpha = 0.0
-                self.backdropGradientLayer.colors = [
-                    UIColor.black.withAlphaComponent(self.isContentScrolled ? 0.52 : 0.36).cgColor,
-                    UIColor.black.withAlphaComponent(self.isContentScrolled ? 0.22 : 0.14).cgColor,
+                    UIColor.black.withAlphaComponent(self.isContentScrolled ? 0.64 : 0.56).cgColor,
+                    UIColor.black.withAlphaComponent(self.isContentScrolled ? 0.40 : 0.34).cgColor,
+                    UIColor.black.withAlphaComponent(self.isContentScrolled ? 0.16 : 0.12).cgColor,
                     UIColor.clear.cgColor,
                 ]
             } else {
-                self.backdropBlurView.alpha = 0.0
+                // Scrolled off Hero OR Live / Library: soft gradient-masked progressive blur melting smoothly into canvas
+                self.backdropBlurView.effect = reduceTrans ? nil : UIBlurEffect(style: dark ? .systemChromeMaterialDark : .systemChromeMaterialLight)
+                self.backdropBlurView.alpha = self.isContentScrolled ? 0.96 : 0.88
                 self.backdropGradientLayer.colors = [
-                    UIColor.clear.cgColor,
-                    UIColor.clear.cgColor,
-                    UIColor.clear.cgColor,
+                    canvas.withAlphaComponent(dark ? 0.68 : 0.76).cgColor,
+                    canvas.withAlphaComponent(dark ? 0.44 : 0.52).cgColor,
+                    canvas.withAlphaComponent(dark ? 0.16 : 0.20).cgColor,
+                    canvas.withAlphaComponent(0.0).cgColor,
                 ]
             }
         }

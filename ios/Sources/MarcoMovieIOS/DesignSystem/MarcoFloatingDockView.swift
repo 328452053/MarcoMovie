@@ -1477,9 +1477,6 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         let (idx, _) = indexForX(loc.x)
         guard idx >= 0, idx < slotViews.count else { return false }
         let section = slotViews[idx].section
-        if section == .settings && onLongPressSettings != nil {
-            return true
-        }
         if #available(iOS 17.4, *) {
             return menuProvider?(section) != nil
         }
@@ -1494,12 +1491,6 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         }
         let (idx, _) = indexForX(loc.x)
         guard idx >= 0, idx < slotViews.count else { return }
-        if slotViews[idx].section == .settings, let onLongPressSettings {
-            resetScrubbingState(animated: true)
-            MarcoHaptics.medium()
-            onLongPressSettings()
-            return
-        }
         if #available(iOS 17.4, *) {
             presentTabMenuAnchored(at: idx)
         }
@@ -2271,9 +2262,6 @@ public final class MarcoFloatingDockView: UIView {
             return UIMenu(title: "我的", children: [primaryGroup, addLib])
 
         case .settings:
-            if onRequestSwitchToDynamicPill != nil {
-                return nil
-            }
             let configCenter = UIAction(
                 title: "网盘配置中心",
                 image: MarcoSymbols.image("cloud.fill", pointSize: 15)
@@ -2294,7 +2282,23 @@ public final class MarcoFloatingDockView: UIView {
                 title: "AI 观影实验室",
                 image: MarcoSymbols.image("sparkles", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.settingsAiLab) }
-            return UIMenu(title: "设置", children: [configCenter, sources, netdisk, cloudSync, aiLab])
+            let primaryGroup = UIMenu(
+                title: "",
+                options: .displayInline,
+                children: [configCenter, sources, netdisk, cloudSync, aiLab]
+            )
+            var children: [UIMenuElement] = [primaryGroup]
+            if onRequestSwitchToDynamicPill != nil {
+                let switchToPill = UIAction(
+                    title: "切换至灵动丸底栏",
+                    image: MarcoSymbols.image("rectangle.stack.fill", pointSize: 15)
+                ) { [weak self] _ in
+                    MarcoHaptics.medium()
+                    self?.onRequestSwitchToDynamicPill?()
+                }
+                children.append(UIMenu(title: "", options: .displayInline, children: [switchToPill]))
+            }
+            return UIMenu(title: "设置", children: children)
 
         case .search, .discover:
             return nil

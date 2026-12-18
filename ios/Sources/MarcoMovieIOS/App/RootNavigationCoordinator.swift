@@ -254,6 +254,8 @@ public final class RootNavigationCoordinator: UIViewController,
     private var lastAppliedEditorialTopBarHidden: Bool?
     private var lastEditorialTopBarSection: AppSection?
     private weak var activeDockStyleToastView: UIView?
+    private var editorialSwipePanGesture: UIPanGestureRecognizer?
+    private var editorialSwipeStartSection: AppSection?
 
     // Dual-edge vertical Liquid Glass dock (`.duoOuterCompact`, `.duoOuterLandscape`, `.duoInnerLandscape`, Book)
     // Center axis pinned at 48pt from physical edge (`trailing = -20pt` / `leading = +20pt` standard 56pt; `-22pt`/`+22pt` compact 52pt)
@@ -1235,6 +1237,17 @@ public final class RootNavigationCoordinator: UIViewController,
             editorialBar.leadingAnchor.constraint(equalTo: tabController.view.leadingAnchor),
             editorialBar.trailingAnchor.constraint(equalTo: tabController.view.trailingAnchor),
         ])
+
+        // 1d. Horizontal blank-space swipe navigation (`发现 ↔ 直播 ↔ 我的`) in Dynamic Pill mode
+        let swipePan = UIPanGestureRecognizer(
+            target: self,
+            action: #selector(handleEditorialHorizontalSwipe(_:))
+        )
+        swipePan.maximumNumberOfTouches = 1
+        swipePan.cancelsTouchesInView = true
+        swipePan.delegate = self
+        tabController.view.addGestureRecognizer(swipePan)
+        editorialSwipePanGesture = swipePan
 
         // 2. Mount Dual-Edge Vertical Liquid Glass Dock (center axis strictly aligned to 48pt from physical edge:
         //    trailing = -20pt / leading = +20pt for standard 56pt; -22pt / +22pt for compact 52pt outer landscape)
@@ -2921,5 +2934,174 @@ public final class RootNavigationCoordinator: UIViewController,
             return selected
         }
         return sectionNavControllers[activeSection] ?? sectionNavControllers[.home]
+    }
+
+    // MARK: - Editorial Blank-Space Horizontal Swipe Navigation (`发现 ↔ 直播 ↔ 我的`)
+
+    private func editorialSwipeTargetSection(from current: AppSection, deltaX: CGFloat) -> AppSection? {
+        let normalized: AppSection = (current == .discover) ? .home : current
+        let order = MarcoEditorialTopBarView.primarySections
+        guard let idx = order.firstIndex(of: normalized) else { return nil }
+        if deltaX < 0, idx + 1 < order.count {
+            return order[idx + 1]
+        }
+        if deltaX > 0, idx - 1 >= 0 {
+            return order[idx - 1]
+        }
+        return nil
+    }
+
+    @objc private func handleEditorialHorizontalSwipe(_ pan: UIPanGestureRecognizer) {
+        guard let hostView = rootTabBarController?.view,
+              let currentNav = currentActiveNavigationController()
+        else { return }
+        let translation = pan.translation(in: hostView)
+        let velocity = pan.velocity(in: hostView)
+
+        switch pan.state {
+        case .began:
+            editorialSwipeStartSection = activeSection
+
+        case .changed:
+            let origin = editorialSwipeStartSection ?? activeSection
+            let canGo = editorialSwipeTargetSection(from: origin, deltaX: translation.x) != nil
+            let damped = canGo
+                ? max(-56.0, min(56.0, translation.x * 0.28))
+                : max(-18.0, min(18.0, translation.x * 0.10))
+            currentNav.view.transform = CGAffineTransform(translationX: damped, y: 0)
+
+        case .ended:
+            let origin = editorialSwipeStartSection ?? activeSection
+            editorialSwipeStartSection = nil
+            let shouldCommit = abs(translation.x) >= 48.0
+                || (abs(velocity.x) >= 320.0 && translation.x * velocity.x >= 0)
+            if shouldCommit, let target = editorialSwipeTargetSection(from: origin, deltaX: translation.x) {
+                currentNav.view.transform = .identity
+                let enterFromX: CGFloat = (translation.x < 0) ? 44.0 : -44.0
+                MarcoHaptics.selection()
+                selectSection(target)
+                if let incomingView = sectionNavControllers[target]?.view,
+                   !UIAccessibility.isReduceMotionEnabled
+                {
+                    incomingView.transform = CGAffineTransform(translationX: enterFromX, y: 0)
+                    incomingView.alpha = 0.88
+                    UIView.animate(
+                        withDuration: 0.26,
+                        delay: 0,
+                        usingSpringWithDamping: 0.88,
+                        initialSpringVelocity: 0.30,
+                        options: [.allowUserInteraction, .beginFromCurrentState]
+                    ) {
+                        incomingView.transform = .identity
+                        incomingView.alpha = 1.0
+                    }
+                }
+            } else {
+                UIView.animate(
+                    withDuration: 0.22,
+                    delay: 0,
+                    usingSpringWithDamping: 0.86,
+                    initialSpringVelocity: 0.2,
+                    options: [.allowUserInteraction, .beginFromCurrentState]
+                ) {
+                    currentNav.view.transform = .identity
+                }
+            }
+
+        case .cancelled, .failed:
+            editorialSwipeStartSection = nil
+            UIView.animate(withDuration: 0.20) {
+                currentNav.view.transform = .identity
+            }
+
+        default:
+            break
+        }
+    }
+}
+
+extension RootNavigationCoordinator: UIGestureRecognizerDelegate {
+    public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === editorialSwipePanGesture,
+              let pan = gestureRecognizer as? UIPanGestureRecognizer,
+              let hostView = rootTabBarController?.view
+        else {
+            return true
+        }
+        let snapshot = resolveCurrentPostureSnapshot()
+        guard snapshot.usesBottomFloatingDock,
+              effectiveBottomDockStyle == .dynamicPill,
+              dockHideReasons.isEmpty,
+              let activeNav = currentActiveNavigationController(),
+              !isPushedOrImmersiveContent(in: activeNav)
+        else {
+            return false
+        }
+
+        let vel = pan.velocity(in: hostView)
+        let trans = pan.translation(in: hostView)
+        let dominantDX = abs(vel.x) > 1.0 ? vel.x : trans.x
+        let dominantDY = abs(vel.y) > 1.0 ? vel.y : trans.y
+        guard abs(dominantDX) > abs(dominantDY) * 1.25,
+              abs(dominantDX) > 12.0 || abs(trans.x) > 4.0
+        else {
+            return false
+        }
+        guard editorialSwipeTargetSection(from: activeSection, deltaX: dominantDX) != nil else {
+            return false
+        }
+
+        // Never intercept touches on the Dynamic Pill, sliders, or horizontal carousels
+        let startPoint = pan.location(in: hostView)
+        if let pill = dynamicPillDockView, !pill.isHidden, pill.alpha > 0.05 {
+            let ptInPill = hostView.convert(startPoint, to: pill)
+            if pill.bounds.insetBy(dx: -8, dy: -8).contains(ptInPill) {
+                return false
+            }
+        }
+        var cursor: UIView? = hostView.hitTest(startPoint, with: nil)
+        while let current = cursor, current !== hostView {
+            if current is UISlider || current is UISwitch || current is UISegmentedControl {
+                return false
+            }
+            if let sv = current as? UIScrollView,
+               sv.isScrollEnabled,
+               sv.contentSize.width > sv.bounds.width + 6.0
+            {
+                let minX = -sv.adjustedContentInset.left
+                let maxX = max(minX, sv.contentSize.width - sv.bounds.width + sv.adjustedContentInset.right)
+                let atLeadingEdge = (sv.contentOffset.x <= minX + 2.0)
+                let atTrailingEdge = (sv.contentOffset.x >= maxX - 2.0)
+                if dominantDX > 0 && !atLeadingEdge {
+                    return false
+                }
+                if dominantDX < 0 && !atTrailingEdge {
+                    return false
+                }
+            }
+            cursor = current.superview
+        }
+        return true
+    }
+
+    public func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard gestureRecognizer === editorialSwipePanGesture else { return false }
+        if let otherScroll = otherGestureRecognizer.view as? UIScrollView,
+           otherGestureRecognizer === otherScroll.panGestureRecognizer,
+           otherScroll.contentSize.width <= otherScroll.bounds.width + 6.0
+        {
+            return true
+        }
+        return false
+    }
+
+    public func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        false
     }
 }

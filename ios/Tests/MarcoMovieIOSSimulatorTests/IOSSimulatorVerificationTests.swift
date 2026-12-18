@@ -7514,24 +7514,50 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         window.layoutIfNeeded()
         _ = try await captureWindow(window, filename: "\(env.prefix)_25_dynamic_pill_dark.png", settleSeconds: 0.35)
 
-        // Verify upward curved tactile card fan showcase opens cleanly with all 6 cards and dismisses cleanly
+        // Verify multi-button long-press settings popup menu is mounted (including inline dock toggle)
+        XCTAssertNotNil(
+            pill.settingsActionButtonForTesting.menu,
+            "Dynamic Pill settings button must expose multi-button long-press UIMenu"
+        )
+        XCTAssertFalse(
+            pill.settingsActionButtonForTesting.showsMenuAsPrimaryAction,
+            "Tap on settings must open Settings directly while long-press shows multi-button menu"
+        )
+
+        // Verify upward curved tactile card fan showcase opens cleanly with the OTHER 5 cards (excluding held bottom card)
         pill.presentArcFanForTesting(animated: false)
         XCTAssertTrue(pill.isArcFanPresentedForTesting, "Long-press upward card fan overlay must present")
-        XCTAssertEqual(pill.arcFanItemCountForTesting, DynamicPillCardKind.allCases.count)
+        XCTAssertEqual(
+            pill.arcFanItemCountForTesting,
+            DynamicPillCardKind.allCases.count - 1,
+            "Upward card fan must show only the other 5 cards and never duplicate the currently held bottom card"
+        )
+        XCTAssertFalse(
+            pill.arcFanPresentedKindsForTesting.contains(pill.frontCard),
+            "Upward card fan must exclude the currently held front card"
+        )
         _ = try await captureWindow(window, filename: "\(env.prefix)_25b_dynamic_pill_arc_fan.png", settleSeconds: 0.25)
         pill.dismissArcFanForTesting(animated: false)
         XCTAssertFalse(pill.isArcFanPresentedForTesting, "Upward card fan overlay must dismiss cleanly")
 
-        // Verify scroll-down morph into slim official brand wordmark card and scroll-stop auto-expand back to full Dynamic Pill
+        // Verify scroll-down hides Dynamic Pill into a subtle bottom-edge blur mist + borderless floating official Brand Wordmark,
+        // and scroll-stop blooms upward smoothly back into the full Dynamic Pill
         let fullWidth = pill.outerCapsuleViewForTesting.bounds.width
         pill.setScrollMinimized(true, animated: false)
         window.layoutIfNeeded()
         XCTAssertTrue(pill.isScrollMinimized)
-        XCTAssertLessThan(pill.outerCapsuleViewForTesting.bounds.width, fullWidth - 40.0, "Scrolled slim card must shrink width")
-        XCTAssertFalse(pill.slimBrandButtonForTesting.isHidden, "Slim official brand card must be visible while scrolled down")
+        XCTAssertLessThan(pill.outerCapsuleViewForTesting.bounds.width, fullWidth - 40.0, "Scrolled shell footprint must contract toward floating logo anchor")
+        XCTAssertLessThan(pill.outerCapsuleViewForTesting.alpha, 0.05, "Outer Dynamic Pill capsule must fade out into bottom mist while scrolling")
+        XCTAssertFalse(pill.bottomMistBlurViewForTesting.isHidden, "Bottom-edge blur mist band must appear while scrolling")
+        XCTAssertGreaterThan(pill.bottomMistBlurViewForTesting.alpha, 0.8)
+        XCTAssertFalse(pill.slimBrandButtonForTesting.isHidden, "Borderless official Brand Wordmark must float over bottom mist while scrolling")
+        XCTAssertGreaterThan(pill.slimBrandButtonForTesting.alpha, 0.9)
+        _ = try await captureWindow(window, filename: "\(env.prefix)_25c_dynamic_pill_bottom_mist.png", settleSeconds: 0.20)
         pill.setScrollMinimized(false, animated: false)
         window.layoutIfNeeded()
         XCTAssertFalse(pill.isScrollMinimized)
+        XCTAssertGreaterThan(pill.outerCapsuleViewForTesting.alpha, 0.95)
+        XCTAssertTrue(pill.bottomMistBlurViewForTesting.isHidden, "Bottom mist band must hide when full Dynamic Pill expands")
         XCTAssertEqual(pill.outerCapsuleViewForTesting.bounds.width, fullWidth, accuracy: 2.0)
 
         // Verify full 6-card cyclic advance + playback-return Resume activation + Light Mode capture

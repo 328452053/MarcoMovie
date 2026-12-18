@@ -218,8 +218,17 @@ private final class VaultPadlockBadgeView: UIView {
         applyLockSymbol(unlocked: false, pointSize: 26)
     }
 
+    private var lastAppliedPointSize: CGFloat = 0
+
     private func applyLockSymbol(unlocked: Bool, pointSize: CGFloat) {
+        if isUnlockedVisual == unlocked,
+           abs(lastAppliedPointSize - pointSize) < 0.25,
+           iconImageView.image != nil
+        {
+            return
+        }
         isUnlockedVisual = unlocked
+        lastAppliedPointSize = pointSize
         let name = unlocked ? "lock.open.fill" : "lock.fill"
         iconImageView.image = MarcoSymbols.image(
             name,
