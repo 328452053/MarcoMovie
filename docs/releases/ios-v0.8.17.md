@@ -24,14 +24,14 @@
 
 ## 验证范围
 
-- CI 构建提交：待回填
-- CI 全量验证记录：待回填（离线护栏与 44 项 iOS Python 护栏、iPhone/iPad 横竖屏模拟器验证与全套 `MarcoIOSCore` Swift 单测、Xcode 27 主包与 Duo 姿态旋转测试、Xcode 16 iOS 14.0+ 兼容包构建验包）
+- CI 构建提交：[`073b5c8f`](https://github.com/Pilipala9919/MarcoMovie/commit/073b5c8f1562754553f1277925ca30fb5db2d666)
+- CI 全量验证记录：[Run #50316116630](https://github.com/Pilipala9919/MarcoMovie/actions/runs/50316116630)（4/4 全部通过：离线护栏与 44 项 iOS Python 护栏、iPhone/iPad 横竖屏模拟器验证与全套 `MarcoIOSCore` Swift 单测、Xcode 27 主包与 Duo 姿态旋转测试、Xcode 16 iOS 14.0+ 兼容包构建验包）
 
 ## 安装包 SHA-256
 
 | 文件 | 大小 / 说明 | SHA-256 |
 |---|---|---|
-| `MarcoMovie-0.8.17-ios-iphone-ipad-unsigned.ipa` | 待回填（iOS 15.0+ 主包，推荐） | `PENDING` |
-| `MarcoMovie-0.8.17-ios-unsigned.ipa` | 待回填（iOS 15.0+ 主包，同字节兼容文件名） | `PENDING` |
-| `MarcoMovie-0.8.17-ios14-unsigned.ipa` | 待回填（iOS 14.0+ 兼容包） | `PENDING` |
+| `MarcoMovie-0.8.17-ios-iphone-ipad-unsigned.ipa` | 65580008（iOS 15.0+ 主包，推荐） | `6ee171173089ce346a8713b98f58a6b1628593960a0abc9a09298622dc7b078d` |
+| `MarcoMovie-0.8.17-ios-unsigned.ipa` | 65580008（iOS 15.0+ 主包，同字节兼容文件名） | `6ee171173089ce346a8713b98f58a6b1628593960a0abc9a09298622dc7b078d` |
+| `MarcoMovie-0.8.17-ios14-unsigned.ipa` | 68121727（iOS 14.0+ 兼容包） | `6cb7c5680ceedafbd4c01b362dafdf36003959613761020333e4b17dca1f1d6d` |
 | `MarcoMovie-ios-v0.8.17-source.zip` | 见 Release 页 | 对应主线提交完整源码包（精确字节与 SHA-256 见对应 GitHub Release 发布页） |
