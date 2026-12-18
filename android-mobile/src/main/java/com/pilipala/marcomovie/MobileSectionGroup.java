@@ -104,6 +104,7 @@ final class MobileSectionGroup {
 
         if (valueText != null && !valueText.isEmpty()) {
             TextView val = a.text(valueText, 13f, p.textTertiary);
+            val.setTag("nav-row-value");
             val.setSingleLine(true);
             val.setEllipsize(TextUtils.TruncateAt.END);
             val.setMaxWidth(a.dp(136));
@@ -175,6 +176,7 @@ final class MobileSectionGroup {
 
         if (valueText != null && !valueText.isEmpty()) {
             TextView val = a.text(valueText, 13f, p.textTertiary);
+            val.setTag("nav-row-value");
             val.setSingleLine(true);
             val.setEllipsize(TextUtils.TruncateAt.END);
             val.setMaxWidth(a.dp(136));

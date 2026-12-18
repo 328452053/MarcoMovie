@@ -203,6 +203,23 @@ final class MobileFloatingMiniPlayer {
     private int pipExitHostH;
 
     private final Runnable hideHudRunnable = () -> setHudVisible(false);
+    private final Runnable postPipRelayoutFallback =
+            new Runnable() {
+                @Override
+                public void run() {
+                    if (closed || inSystemPip || !awaitingPostPipRelayout || cardView == null) {
+                        return;
+                    }
+                    awaitingPostPipRelayout = false;
+                    computeCardDimensions();
+                    applyClampedCardPosition(prePipCardLeftPx, prePipCardTopPx, true);
+                    applyMiniAspect();
+                    if (userPaused || completed || playbackErrored) {
+                        setHudVisible(true);
+                    }
+                    a.syncAutoPip();
+                }
+            };
     private final Runnable progressTicker =
             new Runnable() {
                 @Override
@@ -814,6 +831,7 @@ final class MobileFloatingMiniPlayer {
                                         : (newW > pipExitHostW || newH > pipExitHostH);
                         if (restoredHostSize) {
                             awaitingPostPipRelayout = false;
+                            a.ui.removeCallbacks(postPipRelayoutFallback);
                             computeCardDimensions();
                             applyClampedCardPosition(prePipCardLeftPx, prePipCardTopPx, true);
                             applyMiniAspect();
@@ -1082,6 +1100,7 @@ final class MobileFloatingMiniPlayer {
             if (hudLayer != null) hudLayer.setVisibility(View.GONE);
             if (progressTrack != null) progressTrack.setVisibility(View.GONE);
             cardView.setBackgroundColor(Color.BLACK);
+            a.ui.removeCallbacks(postPipRelayoutFallback);
             if (Build.VERSION.SDK_INT >= 21) {
                 UiCompat.setClipToOutline(cardView, false);
             }
@@ -1100,6 +1119,10 @@ final class MobileFloatingMiniPlayer {
                             && (pipExitHostW >= Math.round(prePipHostW * 0.75f)
                                     || pipExitHostH >= Math.round(prePipHostH * 0.75f));
             awaitingPostPipRelayout = !alreadyFullHost && pipExitHostW > 0 && pipExitHostH > 0;
+            a.ui.removeCallbacks(postPipRelayoutFallback);
+            if (awaitingPostPipRelayout) {
+                a.ui.postDelayed(postPipRelayoutFallback, 500L);
+            }
             cardView.setBackground(buildMiniCardBackground());
             if (Build.VERSION.SDK_INT >= 21) {
                 cardView.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
@@ -1122,6 +1145,7 @@ final class MobileFloatingMiniPlayer {
                             return;
                         }
                         awaitingPostPipRelayout = false;
+                        a.ui.removeCallbacks(postPipRelayoutFallback);
                         computeCardDimensions();
                         applyClampedCardPosition(prePipCardLeftPx, prePipCardTopPx, true);
                         applyMiniAspect();
@@ -1353,7 +1377,7 @@ final class MobileFloatingMiniPlayer {
                 a.activeLine = activeLine;
                 a.activeEpisode = rawEpisode;
                 a.resumeAt = isLiveStream() ? 0 : resumePos;
-                a.pendingLiveHandoff = null;
+                PlaybackController.releaseUnusedPendingLiveHandoff(a, cloudLeaseId, blurayLeaseId);
                 a.dismissOnboarding();
                 a.cancelActiveTransition();
                 MainActivity.Screen screen =
@@ -1399,7 +1423,8 @@ final class MobileFloatingMiniPlayer {
         a.activeLine = activeLine;
         a.activeEpisode = rawEpisode;
         a.resumeAt = 0;
-        a.pendingLiveHandoff =
+        PlaybackController.setPendingLiveHandoff(
+                a,
                 new PlaybackController.LivePlayerHandoff(
                         live,
                         site,
@@ -1415,7 +1440,7 @@ final class MobileFloatingMiniPlayer {
                         true,
                         cloudLeaseId,
                         retained,
-                        false);
+                        false));
         PlaybackController.openPlayer(a, site, video, resolvedEpisode);
     }
 
@@ -1435,6 +1460,7 @@ final class MobileFloatingMiniPlayer {
         }
         a.ui.removeCallbacks(hideHudRunnable);
         a.ui.removeCallbacks(progressTicker);
+        a.ui.removeCallbacks(postPipRelayoutFallback);
 
         final MoviePlayer toRelease = this.player;
         this.player = null;
@@ -1466,10 +1492,27 @@ final class MobileFloatingMiniPlayer {
 
         final FrameLayout host = this.overlayHost;
         final FrameLayout card = this.cardView;
+        final VideoOutput vo = this.videoOutput;
         this.overlayHost = null;
         this.cardView = null;
         this.videoOutput = null;
         if (host != null) {
+            final Runnable removeHostOnce =
+                    new Runnable() {
+                        private boolean removed;
+
+                        @Override
+                        public void run() {
+                            if (removed) return;
+                            removed = true;
+                            if (host.getParent() instanceof ViewGroup) {
+                                ((ViewGroup) host.getParent()).removeView(host);
+                            }
+                            if (vo != null) {
+                                vo.release();
+                            }
+                        }
+                    };
             if (animateOut && !MobileMotion.isReduced(a) && card != null && host.isAttachedToWindow()) {
                 card.animate().cancel();
                 card.animate()
@@ -1477,16 +1520,27 @@ final class MobileFloatingMiniPlayer {
                         .scaleX(0.88f)
                         .scaleY(0.88f)
                         .setDuration(150L)
-                        .withEndAction(
-                                () -> {
-                                    if (host.getParent() instanceof ViewGroup) {
-                                        ((ViewGroup) host.getParent()).removeView(host);
+                        .setListener(
+                                new android.animation.AnimatorListenerAdapter() {
+                                    @Override
+                                    public void onAnimationEnd(android.animation.Animator animation) {
+                                        card.animate().setListener(null);
+                                        removeHostOnce.run();
+                                    }
+
+                                    @Override
+                                    public void onAnimationCancel(
+                                            android.animation.Animator animation) {
+                                        card.animate().setListener(null);
+                                        removeHostOnce.run();
                                     }
                                 })
                         .start();
-            } else if (host.getParent() instanceof ViewGroup) {
-                ((ViewGroup) host.getParent()).removeView(host);
+            } else {
+                removeHostOnce.run();
             }
+        } else if (vo != null) {
+            vo.release();
         }
     }
 }

@@ -72,6 +72,13 @@ final class QueuedSourceEngine implements SourceEngine {
     }
 
     public void close() {
+        if (gate.isWedged()) {
+            try {
+                delegate.close();
+            } catch (Throwable ignored) {
+            }
+            return;
+        }
         try {
             gate.call(
                     true,
@@ -79,8 +86,19 @@ final class QueuedSourceEngine implements SourceEngine {
                         delegate.close();
                         return null;
                     });
-        } catch (Exception ignored) {
+        } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
+            try {
+                delegate.close();
+            } catch (Throwable ignored) {
+            }
+        } catch (Exception ignored) {
+            // Do NOT poison the caller thread's interrupt flag when a single gate is wedged,
+            // otherwise batch cleanup loops abort closing all remaining healthy engines.
+            try {
+                delegate.close();
+            } catch (Throwable ignored2) {
+            }
         }
     }
 }

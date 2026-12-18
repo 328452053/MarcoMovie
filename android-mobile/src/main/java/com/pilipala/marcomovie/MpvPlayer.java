@@ -326,11 +326,11 @@ public final class MpvPlayer extends MoviePlayer {
             boolean voFallbackForcedToGpu,
             String configuredHwdec,
             String configuredVo) {
-        if (!hdrToneMapping || !isHdrVideo || voFallbackForcedToGpu) return false;
+        if (!hdrToneMapping || !isHdrVideo) return false;
         boolean needsHwdec =
                 !"no".equalsIgnoreCase(configuredHwdec)
                         && !"mediacodec-copy".equalsIgnoreCase(configuredHwdec);
-        boolean needsVo = !"gpu-next".equalsIgnoreCase(configuredVo);
+        boolean needsVo = !voFallbackForcedToGpu && !"gpu-next".equalsIgnoreCase(configuredVo);
         return needsHwdec || needsVo;
     }
 
@@ -495,6 +495,78 @@ public final class MpvPlayer extends MoviePlayer {
         return "gpu";
     }
 
+    private static volatile Boolean cachedMaliGlesLibraryPresent;
+
+    private static boolean hasSystemMaliGlesDriver() {
+        Boolean cached = cachedMaliGlesLibraryPresent;
+        if (cached != null) return cached;
+        boolean present = false;
+        try {
+            present =
+                    new File("/vendor/lib64/egl/libGLES_mali.so").exists()
+                            || new File("/vendor/lib/egl/libGLES_mali.so").exists()
+                            || new File("/system/vendor/lib64/egl/libGLES_mali.so").exists();
+        } catch (Throwable ignored) {
+        }
+        cachedMaliGlesLibraryPresent = present;
+        return present;
+    }
+
+    /**
+     * Guards against deterministic {@code SIGSEGV} null-pointer dereferences inside ARM Mali /
+     * Immortalis OpenGL ES drivers ({@code libGLES_mali.so glGetQueryObjectuiv+128 <- libmpv.so
+     * pl_dispatch_finish}) on Android 16+ (API 36+) when {@code vo=gpu-next} ({@code libplacebo})
+     * polls {@code GL_EXT_disjoint_timer_query} on every render pass. Keeping {@code vo=gpu} avoids
+     * {@code pl_dispatch_finish} timer queries while retaining hardware decode and HDR tone mapping.
+     */
+    static boolean isUnsafeGpuNextMaliPlatform(
+            int sdkInt,
+            String hardware,
+            String board,
+            String socModel,
+            boolean maliGlesLibraryPresent) {
+        if (sdkInt < 36) return false;
+        if (maliGlesLibraryPresent) return true;
+        String merged =
+                ((hardware == null ? "" : hardware)
+                                + " "
+                                + (board == null ? "" : board)
+                                + " "
+                                + (socModel == null ? "" : socModel))
+                        .toLowerCase(Locale.ROOT)
+                        .trim();
+        if (merged.isEmpty()) return false;
+        if (merged.contains("mali")
+                || merged.contains("immortalis")
+                || merged.contains("o1_asic")
+                || merged.contains("xring")) {
+            return true;
+        }
+        return merged.matches(
+                ".*\\b(?:o1|mt69\\d\\d|mt68\\d\\d|mt67\\d\\d|mt81\\d\\d|mt87\\d\\d"
+                        + "|exynos[a-z0-9_]*|s5e[a-z0-9_]*|zuma[a-z0-9_]*|gs101|gs201"
+                        + "|tensor[a-z0-9_]*|kirin[a-z0-9_]*)\\b.*");
+    }
+
+    private static boolean isCurrentDeviceUnsafeGpuNextMali() {
+        String soc = android.os.Build.VERSION.SDK_INT >= 31 ? android.os.Build.SOC_MODEL : "";
+        return isUnsafeGpuNextMaliPlatform(
+                android.os.Build.VERSION.SDK_INT,
+                android.os.Build.HARDWARE,
+                android.os.Build.BOARD,
+                soc,
+                hasSystemMaliGlesDriver());
+    }
+
+    static String selectSafeInitialVo(
+            boolean hdrToneMapping,
+            boolean anime4k,
+            boolean forceHdrOrDovi,
+            boolean unsafeGpuNextMali) {
+        if (unsafeGpuNextMali) return "gpu";
+        return selectInitialVo(hdrToneMapping, anime4k, forceHdrOrDovi);
+    }
+
     /**
      * Pure-JVM state machine detecting "audio advancing while video frame presentation is frozen"
      * stalls in libmpv (e.g., Android EGL/TextureView presentation queue deadlock after ~20 min).
@@ -617,11 +689,32 @@ public final class MpvPlayer extends MoviePlayer {
     static int mpvBufferBytes(long maxHeapBytes, boolean is64Bit) {
         int base = safeBufferBytes(maxHeapBytes);
         if (is64Bit) {
-            int cap64 = maxHeapBytes <= 256L * 1024L * 1024L ? 96 * 1024 * 1024 : 128 * 1024 * 1024;
+            int cap64 = maxHeapBytes <= 256L * 1024L * 1024L ? 48 * 1024 * 1024 : 64 * 1024 * 1024;
             return Math.min(base, cap64);
         }
         int cap = maxHeapBytes <= 256L * 1024L * 1024L ? 32 * 1024 * 1024 : 48 * 1024 * 1024;
         return Math.min(base, cap);
+    }
+
+    /**
+     * Trims native libmpv demuxer buffers under Android memory pressure ({@code onTrimMemory} /
+     * {@code onLowMemory}) to keep total process RSS bounded on high-bitrate 4K streams.
+     */
+    static void trimMemory(int level) {
+        if (level < 10) return;
+        final MpvPlayer inst = activeInstance;
+        if (inst == null || inst.released || !inst.initialized) return;
+        final int trimFwd = level >= 15 ? 8 * 1024 * 1024 : 12 * 1024 * 1024;
+        final int trimBack = 4 * 1024 * 1024;
+        inst.main.post(
+                () -> {
+                    if (inst.released || !inst.initialized || activeInstance != inst) return;
+                    try {
+                        MPVLib.setPropertyString("demuxer-max-bytes", String.valueOf(trimFwd));
+                        MPVLib.setPropertyString("demuxer-max-back-bytes", String.valueOf(trimBack));
+                    } catch (Throwable ignored) {
+                    }
+                });
     }
 
     private static boolean is64BitProcess() {
@@ -791,6 +884,7 @@ public final class MpvPlayer extends MoviePlayer {
     private boolean nativeCreated;
     private boolean initialized;
     private boolean surfaceAttached;
+    private boolean nativeSurfaceGlobalRefHeld;
     private Surface attachedSurface;
     private int lastSurfaceWidth;
     private int lastSurfaceHeight;
@@ -1077,8 +1171,16 @@ public final class MpvPlayer extends MoviePlayer {
         boolean eglHdrPassthrough = supportsAndroidEglHdrPassthrough();
         boolean is64Bit = is64BitProcess();
         String unsafeCsv = prefs.getString(Prefs.MPV_UNSAFE_DIRECT_CODECS, "");
-        configuredVo = selectInitialVo(hdrToneMappingActive, anime4kActive, false);
-        voFallbackForcedToGpu = false;
+        voFallbackForcedToGpu = isCurrentDeviceUnsafeGpuNextMali();
+        configuredVo =
+                selectSafeInitialVo(
+                        hdrToneMappingActive, anime4kActive, false, voFallbackForcedToGpu);
+        if (voFallbackForcedToGpu) {
+            AppLog.i(
+                    "MpvPlayer",
+                    "Mali/Android 16+ GLES driver guard active; forcing vo=gpu to prevent"
+                            + " libGLES_mali glGetQueryObjectuiv SIGSEGV");
+        }
         configuredHwdec =
                 selectInitialHwdecMode(
                         decoderMode, anime4kActive, hdrToneMappingActive, false, unsafeCsv, "");
@@ -1458,11 +1560,13 @@ public final class MpvPlayer extends MoviePlayer {
             MPVLib.setPropertyString("vo", "null");
             MPVLib.detachSurface();
             surfaceAttached = false;
+            nativeSurfaceGlobalRefHeld = false;
             if (released || !initialized || targetSurface == null || !targetSurface.isValid()) {
                 attachedSurface = null;
                 return false;
             }
             MPVLib.attachSurface(targetSurface);
+            nativeSurfaceGlobalRefHeld = true;
             attachedSurface = targetSurface;
             surfaceAttached = true;
             if (w > 0 && h > 0) {
@@ -1486,18 +1590,23 @@ public final class MpvPlayer extends MoviePlayer {
                         if (surfaceAttached && attachedSurface == surface) {
                             return null;
                         }
-                        if (surfaceAttached) {
+                        if (surfaceAttached || nativeSurfaceGlobalRefHeld) {
                             try {
                                 MPVLib.setPropertyString("vo", "null");
+                            } catch (Throwable ignored) {
+                            }
+                            try {
                                 MPVLib.detachSurface();
                             } catch (Throwable ignored) {
                             }
                             surfaceAttached = false;
+                            nativeSurfaceGlobalRefHeld = false;
                             attachedSurface = null;
                         }
                         if (!surface.isValid()) return null;
                         try {
                             MPVLib.attachSurface(surface);
+                            nativeSurfaceGlobalRefHeld = true;
                             attachedSurface = surface;
                             surfaceAttached = true;
                             if (lastSurfaceWidth > 0 && lastSurfaceHeight > 0) {
@@ -1510,17 +1619,32 @@ public final class MpvPlayer extends MoviePlayer {
                             }
                         } catch (Throwable error) {
                             AppLog.w("MpvPlayer", "setSurface attach failed", error);
+                            if (nativeSurfaceGlobalRefHeld) {
+                                try {
+                                    MPVLib.setPropertyString("vo", "null");
+                                } catch (Throwable ignored) {
+                                }
+                                try {
+                                    MPVLib.detachSurface();
+                                } catch (Throwable ignored) {
+                                }
+                                nativeSurfaceGlobalRefHeld = false;
+                            }
                             surfaceAttached = false;
                             attachedSurface = null;
                         }
-                    } else if (surfaceAttached) {
+                    } else if (surfaceAttached || nativeSurfaceGlobalRefHeld) {
                         freezeWatchdog.resetStallWindow();
                         try {
                             MPVLib.setPropertyString("vo", "null");
+                        } catch (Throwable ignored) {
+                        }
+                        try {
                             MPVLib.detachSurface();
                         } catch (Throwable ignored) {
                         }
                         surfaceAttached = false;
+                        nativeSurfaceGlobalRefHeld = false;
                         attachedSurface = null;
                     }
                     return null;
@@ -2044,24 +2168,23 @@ public final class MpvPlayer extends MoviePlayer {
                 activeHw,
                 forcedDoviSw)) {
             ensureDolbyVisionPipeline();
-        } else if (hdrToneMappingActive && isHdrVideo() && !voFallbackForcedToGpu) {
+        } else if (hdrToneMappingActive && isHdrVideo()) {
             applyBrightSdrToneMappingProperties();
-            if (shouldPromoteHdrHardwarePipeline(
-                    hdrToneMappingActive,
-                    true,
-                    voFallbackForcedToGpu,
-                    configuredHwdec,
-                    configuredVo)) {
+            boolean needHwdecCopy =
+                    !"no".equalsIgnoreCase(configuredHwdec)
+                            && !"mediacodec-copy".equalsIgnoreCase(configuredHwdec);
+            boolean needGpuNext =
+                    !voFallbackForcedToGpu && !"gpu-next".equalsIgnoreCase(configuredVo);
+            if (needHwdecCopy || needGpuNext) {
                 // Always promote HDR10/HLG streams off opaque zero-copy hwdec=mediacodec onto
-                // hwdec=mediacodec-copy + vo=gpu-next so libplacebo performs single-pass BT.2390
-                // tone-mapping on raw YUV planes instead of letting Adreno/Mali samplerExternalOES
-                // double-map PQ/BT.2020 textures into crushed dark output.
+                // hwdec=mediacodec-copy (+ vo=gpu-next where safe) so mpv performs single-pass
+                // BT.2390 tone-mapping on raw YUV planes instead of letting Adreno/Mali
+                // samplerExternalOES double-map PQ/BT.2020 textures into crushed dark output.
                 boolean mayBeOpaqueMediaCodec =
                         "mediacodec".equalsIgnoreCase(hwdecCurrent)
                                 || (hwdecCurrent.isEmpty() && (prepared || loadfileDispatched));
                 boolean hwdecChanged = false;
-                if (!"no".equalsIgnoreCase(configuredHwdec)
-                        && !"mediacodec-copy".equalsIgnoreCase(configuredHwdec)) {
+                if (needHwdecCopy) {
                     configuredHwdec = "mediacodec-copy";
                     hwdecChanged = true;
                     try {
@@ -2069,7 +2192,7 @@ public final class MpvPlayer extends MoviePlayer {
                     } catch (Throwable ignored) {
                     }
                 }
-                if (!"gpu-next".equalsIgnoreCase(configuredVo)) {
+                if (needGpuNext) {
                     configuredVo = "gpu-next";
                     if (hasValidAttachedSurface()) {
                         rebindAttachedSurfaceVo("gpu-next", lastSurfaceWidth, lastSurfaceHeight);
@@ -2359,7 +2482,7 @@ public final class MpvPlayer extends MoviePlayer {
                     voDelayedFrames = 0;
                     estimatedVfFps = -1.0;
                     estimatedVfFpsKnown = false;
-                    voFallbackForcedToGpu = false;
+                    voFallbackForcedToGpu = isCurrentDeviceUnsafeGpuNextMali();
                     freezeWatchdog.reset();
                     main.removeCallbacks(freezeWatchdogTick);
                     deliveredWidth = deliveredHeight = 0;
@@ -2432,7 +2555,11 @@ public final class MpvPlayer extends MoviePlayer {
                         }
                     }
                     String desiredInitialVo =
-                            selectInitialVo(hdrToneMappingActive, anime4kActive, forceHdrOrDovi);
+                            selectSafeInitialVo(
+                                    hdrToneMappingActive,
+                                    anime4kActive,
+                                    forceHdrOrDovi,
+                                    voFallbackForcedToGpu);
                     if (!desiredInitialVo.equalsIgnoreCase(configuredVo)) {
                         configuredVo = desiredInitialVo;
                         if (hasValidAttachedSurface()) {
@@ -3211,7 +3338,7 @@ public final class MpvPlayer extends MoviePlayer {
         if (released) return;
         released = true;
         prepared = false;
-        main.removeCallbacksAndMessages(null);
+        main.removeCallbacks(freezeWatchdogTick);
         if (audio != null && focusHeld) {
             audio.abandonAudioFocus(focusChange);
             focusHeld = false;
@@ -3220,30 +3347,16 @@ public final class MpvPlayer extends MoviePlayer {
         if (initialized) {
             initialized = false;
             shouldDestroyNative = true;
-            try {
-                MPVLib.removeObserver(observer);
-            } catch (Throwable ignored) {
-            }
-            try {
-                MPVLib.setPropertyBoolean("pause", Boolean.TRUE);
-            } catch (Throwable ignored) {
-            }
-            if (surfaceAttached) {
+            try { MPVLib.removeObserver(observer); } catch (Throwable ignored) {}
+            try { MPVLib.setPropertyBoolean("pause", Boolean.TRUE); } catch (Throwable ignored) {}
+            if (surfaceAttached || nativeSurfaceGlobalRefHeld) {
                 surfaceAttached = false;
+                nativeSurfaceGlobalRefHeld = false;
                 attachedSurface = null;
-                try {
-                    MPVLib.setPropertyString("vo", "null");
-                } catch (Throwable ignored) {
-                }
-                try {
-                    MPVLib.detachSurface();
-                } catch (Throwable ignored) {
-                }
+                try { MPVLib.setPropertyString("vo", "null"); } catch (Throwable ignored) {}
+                try { MPVLib.detachSurface(); } catch (Throwable ignored) {}
             }
-            try {
-                MPVLib.command(new String[] {"stop"});
-            } catch (Throwable ignored) {
-            }
+            try { MPVLib.command(new String[] {"stop"}); } catch (Throwable ignored) {}
         }
         loadfileDispatched = pendingDoviKeyframeResync = autoSwitchedToSdrSibling = false;
         pendingSeek.set(null);
@@ -3257,6 +3370,11 @@ public final class MpvPlayer extends MoviePlayer {
                     MPVLib.destroy();
                 } catch (Throwable ignored) {
                 }
+            } else {
+                // Native g_mpv remains allocated because MPVLib.init() failed before thread start;
+                // disable MPV for the remainder of this process so a subsequent MPVLib.create()
+                // cannot abort with die("mpv is already initialized").
+                available = Boolean.FALSE;
             }
         }
         if (activeInstance == this) {

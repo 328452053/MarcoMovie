@@ -716,25 +716,29 @@ final class OnlineSubtitleDanmakuService {
                                     (HttpURLConnection)
                                             new URL("https://api.opensubtitles.com/api/v1/download")
                                                     .openConnection();
-                            conn.setRequestMethod("POST");
-                            conn.setDoOutput(true);
-                            conn.setRequestProperty("Api-Key", osKey);
-                            conn.setRequestProperty("Content-Type", "application/json");
-                            conn.setRequestProperty("Accept", "application/json");
-                            conn.setRequestProperty("User-Agent", Cms.USER_AGENT);
-                            byte[] req =
-                                    new JSONObject()
-                                            .put("file_id", Integer.parseInt(cand.id))
-                                            .toString()
-                                            .getBytes("UTF-8");
-                            try (OutputStream out = conn.getOutputStream()) {
-                                out.write(req);
-                            }
-                            try (InputStream in = conn.getInputStream()) {
-                                JSONObject resp = new JSONObject(Cms.read(in, 65536));
-                                downloadUrl = resp.optString("link", "");
-                                String fn = resp.optString("file_name", "");
-                                if (!fn.isEmpty()) fileName = fn;
+                            try {
+                                conn.setConnectTimeout(12000);
+                                conn.setReadTimeout(20000);
+                                conn.setRequestMethod("POST");
+                                conn.setDoOutput(true);
+                                conn.setRequestProperty("Api-Key", osKey);
+                                conn.setRequestProperty("Content-Type", "application/json");
+                                conn.setRequestProperty("Accept", "application/json");
+                                conn.setRequestProperty("User-Agent", Cms.USER_AGENT);
+                                byte[] req =
+                                        new JSONObject()
+                                                .put("file_id", Integer.parseInt(cand.id))
+                                                .toString()
+                                                .getBytes("UTF-8");
+                                try (OutputStream out = conn.getOutputStream()) {
+                                    out.write(req);
+                                }
+                                try (InputStream in = conn.getInputStream()) {
+                                    JSONObject resp = new JSONObject(Cms.read(in, 65536));
+                                    downloadUrl = resp.optString("link", "");
+                                    String fn = resp.optString("file_name", "");
+                                    if (!fn.isEmpty()) fileName = fn;
+                                }
                             } finally {
                                 conn.disconnect();
                             }

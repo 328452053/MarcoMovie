@@ -2009,13 +2009,61 @@ final class MobileDetailScreen {
 
     private static final class EpisodeSelectionState {
         final String lineName;
+        final String lineId;
+        final int lineIndex;
+        final int page;
+        final boolean descending;
+        final Cms.Site site;
+        final Cms.Video video;
+        final java.lang.ref.WeakReference<LinearLayout> panelRef;
+        final WatchHistory.Entry remembered;
+        final java.util.Map<Integer, Cms.Video> discoveredSeasons;
+        final java.util.Map<Integer, String> discoveredLabels;
+        final boolean aiUnlocked;
+        final int storedCleanMode;
         final Map<Integer, java.lang.ref.WeakReference<TextView>> numPills = new HashMap<>();
         final Map<Integer, EpisodeCardHolder> cards = new HashMap<>();
         java.lang.ref.WeakReference<HorizontalScrollView> numScrollRef;
         java.lang.ref.WeakReference<HorizontalScrollView> cardScrollRef;
 
-        EpisodeSelectionState(String lineName) {
-            this.lineName = lineName;
+        EpisodeSelectionState(
+                String lineName,
+                String lineId,
+                int lineIndex,
+                int page,
+                boolean descending,
+                Cms.Site site,
+                Cms.Video video,
+                LinearLayout panel,
+                WatchHistory.Entry remembered,
+                java.util.Map<Integer, Cms.Video> discoveredSeasons,
+                java.util.Map<Integer, String> discoveredLabels,
+                boolean aiUnlocked,
+                int storedCleanMode) {
+            this.lineName = lineName == null ? "" : lineName;
+            this.lineId = lineId == null ? "" : lineId;
+            this.lineIndex = lineIndex;
+            this.page = page;
+            this.descending = descending;
+            this.site = site;
+            this.video = video;
+            this.panelRef = panel == null ? null : new java.lang.ref.WeakReference<>(panel);
+            this.remembered = remembered;
+            this.discoveredSeasons = discoveredSeasons;
+            this.discoveredLabels = discoveredLabels;
+            this.aiUnlocked = aiUnlocked;
+            this.storedCleanMode = storedCleanMode;
+        }
+
+        boolean matchesLine(String targetLineId, String targetLineName) {
+            if (targetLineId != null && !targetLineId.isEmpty() && !lineId.isEmpty()) {
+                return targetLineId.equals(lineId);
+            }
+            return targetLineName != null && targetLineName.equals(lineName);
+        }
+
+        boolean containsEpisode(int epIdx) {
+            return numPills.containsKey(epIdx) || cards.containsKey(epIdx);
         }
 
         void setNumScroll(HorizontalScrollView sv) {
@@ -2104,14 +2152,223 @@ final class MobileDetailScreen {
         }
     }
 
+    static int resolveEpisodeIndexInLine(Cms.Line line, Cms.Episode ep) {
+        if (line == null || ep == null || line.episodes == null || line.episodes.isEmpty()) {
+            return -1;
+        }
+        for (int i = 0; i < line.episodes.size(); i++) {
+            if (line.episodes.get(i) == ep) return i;
+        }
+        String targetUrl = ep.url == null ? "" : ep.url.trim();
+        String targetName = ep.name == null ? "" : ep.name.trim();
+        if (!targetUrl.isEmpty()) {
+            for (int i = 0; i < line.episodes.size(); i++) {
+                Cms.Episode cand = line.episodes.get(i);
+                if (cand == null) continue;
+                String candUrl = cand.url == null ? "" : cand.url.trim();
+                String candName = cand.name == null ? "" : cand.name.trim();
+                if (targetUrl.equals(candUrl) && targetName.equals(candName)) {
+                    return i;
+                }
+            }
+            for (int i = 0; i < line.episodes.size(); i++) {
+                Cms.Episode cand = line.episodes.get(i);
+                if (cand == null) continue;
+                String candUrl = cand.url == null ? "" : cand.url.trim();
+                if (targetUrl.equals(candUrl)) {
+                    return i;
+                }
+            }
+        }
+        if (!targetName.isEmpty()) {
+            for (int i = 0; i < line.episodes.size(); i++) {
+                Cms.Episode cand = line.episodes.get(i);
+                if (cand == null) continue;
+                String candUrl = cand.url == null ? "" : cand.url.trim();
+                // Never fall back to name-only matching when both episodes carry distinct URLs
+                // (prevents cross-video matching on generic names like "第2集").
+                if (!targetUrl.isEmpty() && !candUrl.isEmpty()) continue;
+                if (targetName.equals(cand.name == null ? "" : cand.name.trim())) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    static int findLineIndexInVideo(Cms.Video video, Cms.Line line, Cms.Episode ep) {
+        if (video == null || video.lines == null || line == null) return -1;
+        for (int i = 0; i < video.lines.size(); i++) {
+            if (video.lines.get(i) == line) return i;
+        }
+        if (ep == null) return -1;
+        String targetLineId = line.lineId();
+        String targetUrl = ep.url == null ? "" : ep.url.trim();
+        if (targetLineId != null && !targetLineId.isEmpty()) {
+            for (int i = 0; i < video.lines.size(); i++) {
+                Cms.Line cand = video.lines.get(i);
+                if (cand == null || !targetLineId.equals(cand.lineId())) continue;
+                if (cand.episodes == null) continue;
+                for (int j = 0; j < cand.episodes.size(); j++) {
+                    Cms.Episode candEp = cand.episodes.get(j);
+                    if (candEp == null) continue;
+                    if (candEp == ep) return i;
+                    String candUrl = candEp.url == null ? "" : candEp.url.trim();
+                    if (!targetUrl.isEmpty() && targetUrl.equals(candUrl)) {
+                        return i;
+                    }
+                }
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Synchronizes the detail screen's episode strip highlight, page, line strip, scroll position,
+     * primary play button action/label, and download button whenever playback switches or
+     * auto-advances to another episode (#301).
+     */
+    static void syncActiveEpisodeHighlight(MainActivity a, Cms.Line line, Cms.Episode ep) {
+        if (line == null || ep == null) return;
+        final int epIdx = resolveEpisodeIndexInLine(line, ep);
+        if (epIdx < 0) return;
+        final String lineName = line.name == null ? "" : line.name;
+        final String lineId = line.lineId();
+        if (a == null) {
+            awaitingExplicitReselection = false;
+            userSelectedDetailTarget = true;
+            selectedEpisodeLine = lineName;
+            selectedEpisodeLineId = lineId;
+            selectedEpisodeIndex = epIdx;
+            return;
+        }
+        if (a.isFinishing()) return;
+        Runnable applyUi =
+                () -> {
+                    if (a.isFinishing() || a.isDestroyed()) return;
+                    View bodyHost =
+                            a.root == null ? null : a.root.findViewWithTag("detail-episodes-body");
+                    EpisodeSelectionState state =
+                            bodyHost == null ? null : SELECTION_STATES.get(bodyHost);
+                    if (state != null && state.video != null) {
+                        int lineIdx = findLineIndexInVideo(state.video, line, ep);
+                        if (lineIdx < 0) {
+                            // Another video's detail page is currently visible (e.g. background
+                            // floating mini player auto-advanced); do not hijack its state.
+                            return;
+                        }
+                        Cms.Line targetLine = state.video.lines.get(lineIdx);
+                        int targetEpIdx = resolveEpisodeIndexInLine(targetLine, ep);
+                        if (targetEpIdx < 0) targetEpIdx = epIdx;
+                        Cms.Episode targetEp =
+                                targetEpIdx >= 0 && targetEpIdx < targetLine.episodes.size()
+                                        ? targetLine.episodes.get(targetEpIdx)
+                                        : ep;
+                        awaitingExplicitReselection = false;
+                        userSelectedDetailTarget = true;
+                        selectedEpisodeLine = targetLine.name == null ? "" : targetLine.name;
+                        selectedEpisodeLineId = targetLine.lineId();
+                        selectedEpisodeLineIndex = lineIdx;
+                        selectedEpisodeIndex = targetEpIdx;
+                        activeDetailLineIndex = lineIdx;
+
+                        int total = targetLine.episodes.size();
+                        int visIdx =
+                                activeVideoDescending ? (total - 1 - targetEpIdx) : targetEpIdx;
+                        int targetPage = total > 0 ? Math.max(0, visIdx / 50) : 0;
+                        activeDetailPage = targetPage;
+
+                        boolean sameRenderedLine =
+                                state.lineIndex == lineIdx
+                                        && state.matchesLine(
+                                                selectedEpisodeLineId, selectedEpisodeLine);
+                        if (sameRenderedLine && state.containsEpisode(targetEpIdx)) {
+                            state.applySelection(a, targetEpIdx);
+                            state.scrollToEpisode(targetEpIdx, true);
+                            View playBtnView = a.root.findViewWithTag("detail-play");
+                            if (playBtnView instanceof Button) {
+                                PrimaryPlayAction pickedAction =
+                                        resolvePrimaryPlayAction(
+                                                state.video,
+                                                lineIdx,
+                                                state.remembered,
+                                                true,
+                                                targetLine,
+                                                targetEpIdx,
+                                                state.aiUnlocked,
+                                                state.storedCleanMode);
+                                bindPrimaryPlayButton(
+                                        a,
+                                        state.site,
+                                        state.video,
+                                        (Button) playBtnView,
+                                        pickedAction);
+                            }
+                            bindTopDownloadButton(
+                                    a,
+                                    state.site,
+                                    state.video,
+                                    targetLine,
+                                    targetEp,
+                                    targetEpIdx,
+                                    true);
+                        } else {
+                            LinearLayout panel =
+                                    state.panelRef == null ? null : state.panelRef.get();
+                            if (panel != null && UiCompat.isAttached(panel)) {
+                                renderMobileEpisodes(
+                                        a,
+                                        state.site,
+                                        state.video,
+                                        lineIdx,
+                                        targetPage,
+                                        panel,
+                                        state.remembered,
+                                        state.discoveredSeasons,
+                                        state.discoveredLabels);
+                                View nextBody = a.root.findViewWithTag("detail-episodes-body");
+                                EpisodeSelectionState nextState =
+                                        nextBody == null ? null : SELECTION_STATES.get(nextBody);
+                                if (nextState != null) {
+                                    nextState.scrollToEpisode(targetEpIdx, true);
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    awaitingExplicitReselection = false;
+                    userSelectedDetailTarget = true;
+                    selectedEpisodeLine = lineName;
+                    selectedEpisodeLineId = lineId;
+                    selectedEpisodeIndex = epIdx;
+                };
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            applyUi.run();
+        } else {
+            a.ui.post(applyUi);
+        }
+    }
+
     private static void refreshSelectedEpisodeHighlight(
-            MainActivity a, String lineName, int activeIdx) {
-        if (a == null || a.root == null || lineName == null) return;
+            MainActivity a, String lineId, String lineName, int activeIdx) {
+        refreshSelectedEpisodeHighlight(a, lineId, lineName, activeIdx, false);
+    }
+
+    private static void refreshSelectedEpisodeHighlight(
+            MainActivity a,
+            String lineId,
+            String lineName,
+            int activeIdx,
+            boolean scrollIntoView) {
+        if (a == null || a.root == null) return;
         View bodyHost = a.root.findViewWithTag("detail-episodes-body");
         if (bodyHost == null) return;
         EpisodeSelectionState state = SELECTION_STATES.get(bodyHost);
-        if (state != null && lineName.equals(state.lineName)) {
+        if (state != null && state.matchesLine(lineId, lineName)) {
             state.applySelection(a, activeIdx);
+            if (scrollIntoView) {
+                state.scrollToEpisode(activeIdx, true);
+            }
         }
     }
 
@@ -2483,7 +2740,8 @@ final class MobileDetailScreen {
             if (selectedEpisodeLineIndex >= 0) {
                 activeDetailLineIndex = selectedEpisodeLineIndex;
             }
-            refreshSelectedEpisodeHighlight(a, selectedEpisodeLine, selectedEpisodeIndex);
+            refreshSelectedEpisodeHighlight(
+                    a, selectedEpisodeLineId, selectedEpisodeLine, selectedEpisodeIndex);
             View playBtnView = a.root == null ? null : a.root.findViewWithTag("detail-play");
             if (playBtnView instanceof Button) {
                 Button playBtn = (Button) playBtnView;
@@ -7573,7 +7831,21 @@ final class MobileDetailScreen {
 
         int start = safePage * 50;
         int end = Math.min(start + 50, total);
-        final EpisodeSelectionState selectionState = new EpisodeSelectionState(line.name);
+        final EpisodeSelectionState selectionState =
+                new EpisodeSelectionState(
+                        line.name,
+                        line.lineId(),
+                        safeLineIdx,
+                        safePage,
+                        descending,
+                        site,
+                        video,
+                        panel,
+                        remembered,
+                        discoveredSeasons,
+                        discoveredLabels,
+                        renderAiUnlocked,
+                        renderStoredCleanMode);
         SELECTION_STATES.put(bodyHost, selectionState);
 
         // 2. Quick Episode Number Tile Strip — pure episode locator (highlights & scrolls episode

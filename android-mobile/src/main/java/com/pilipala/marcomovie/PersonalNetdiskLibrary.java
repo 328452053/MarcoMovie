@@ -1035,7 +1035,13 @@ final class PersonalNetdiskLibrary {
      * token is present. Mirrors {@link #prepareUcSession} without mutating {@link NetdiskStore}.
      */
     private boolean refreshQuarkPuus(Map<String, String> cookies) throws IOException {
+        return refreshQuarkPuus(cookies, null);
+    }
+
+    private boolean refreshQuarkPuus(
+            Map<String, String> cookies, CloudMediaProxy.AccessGuard guard) throws IOException {
         if (cookies == null || cookies.isEmpty()) return false;
+        if (guard != null && !guard.isCurrent()) return false;
         String prevPuus = NetdiskStore.cookieValueIgnoreCase(cookies, "__puus");
         String pus = NetdiskStore.cookieValueIgnoreCase(cookies, "__pus");
         if (!pus.isEmpty()) {
@@ -1052,6 +1058,7 @@ final class PersonalNetdiskLibrary {
                             quarkCookieHeaders(cookies, false, QUARK_UA_V3),
                             null,
                             cookies);
+            if (guard != null && !guard.isCurrent()) return false;
             checkQuarkAuthFailure(memberRes);
         } catch (PersonalCloudException authErr) {
             if (NetdiskStore.cookieValueIgnoreCase(cookies, "__puus").isEmpty()
@@ -1061,6 +1068,7 @@ final class PersonalNetdiskLibrary {
             throw authErr;
         } catch (IOException ignored) {
         }
+        if (guard != null && !guard.isCurrent()) return false;
         if (NetdiskStore.cookieValueIgnoreCase(cookies, "__puus").isEmpty()) {
             String cfgUrl =
                     endpoints.quarkDriveBase + "/1/clouddrive/config?pr=ucpro&fr=pc&uc_param_str=";
@@ -1072,6 +1080,7 @@ final class PersonalNetdiskLibrary {
                                 quarkCookieHeaders(cookies, false, QUARK_UA_V3),
                                 null,
                                 cookies);
+                if (guard != null && !guard.isCurrent()) return false;
                 checkQuarkAuthFailure(cfgRes);
             } catch (PersonalCloudException authErr) {
                 if (NetdiskStore.cookieValueIgnoreCase(cookies, "__puus").isEmpty()
@@ -1120,8 +1129,12 @@ final class PersonalNetdiskLibrary {
     }
 
     private String fetchQuarkShareToken(
-            String shareId, String passcode, Map<String, String> cookies)
+            String shareId,
+            String passcode,
+            Map<String, String> cookies,
+            CloudMediaProxy.AccessGuard guard)
             throws IOException, org.json.JSONException {
+        if (guard != null && !guard.isCurrent()) return "";
         String url =
                 endpoints.quarkDriveBase
                         + "/1/clouddrive/share/sharepage/token?pr=ucpro&fr=pc&uc_param_str=";
@@ -1132,6 +1145,7 @@ final class PersonalNetdiskLibrary {
         HttpRes res =
                 httpRequest(
                         "POST", url, quarkCookieHeaders(cookies, true), body.toString(), cookies);
+        if (guard != null && !guard.isCurrent()) return "";
         checkQuarkAuthFailure(res);
         JSONObject data = quarkOkData(res);
         return data == null ? "" : data.optString("stoken", "").trim();
@@ -1141,8 +1155,8 @@ final class PersonalNetdiskLibrary {
             QuarkShareSpec spec, Map<String, String> cookies, CloudMediaProxy.AccessGuard guard)
             throws IOException, org.json.JSONException {
         if (!guard.isCurrent()) return null;
-        String stoken = fetchQuarkShareToken(spec.shareId, spec.passcode, cookies);
-        if (stoken.isEmpty()) return null;
+        String stoken = fetchQuarkShareToken(spec.shareId, spec.passcode, cookies, guard);
+        if (stoken.isEmpty() || !guard.isCurrent()) return null;
 
         java.util.ArrayDeque<String> queue = new java.util.ArrayDeque<>();
         Set<String> visited = new HashSet<>();
@@ -1173,6 +1187,7 @@ final class PersonalNetdiskLibrary {
                                 + "&_size=100&_fetch_banner=0&_fetch_share=0&_fetch_total=1";
                 HttpRes res =
                         httpRequest("GET", url, quarkCookieHeaders(cookies, false), null, cookies);
+                if (!guard.isCurrent()) return null;
                 checkQuarkAuthFailure(res);
                 JSONObject data = quarkOkData(res);
                 JSONArray list = data == null ? null : data.optJSONArray("list");
@@ -1224,9 +1239,11 @@ final class PersonalNetdiskLibrary {
                             + "&_size=100&_fetch_total=1&_fetch_sub_dirs=0&_sort=file_type:asc,updated_at:desc";
             HttpRes res =
                     httpRequest("GET", url, quarkCookieHeaders(cookies, false), null, cookies);
+            if (!guard.isCurrent()) return "";
             checkQuarkAuthFailure(res);
             if (page == 1 && isQuarkPreconditionFailed(res, parseJsonSafe(res.body))) {
-                refreshQuarkPuus(cookies);
+                refreshQuarkPuus(cookies, guard);
+                if (!guard.isCurrent()) return "";
                 res =
                         httpRequest(
                                 "GET",
@@ -1234,6 +1251,7 @@ final class PersonalNetdiskLibrary {
                                 quarkCookieHeaders(cookies, false, QUARK_UA_V3),
                                 null,
                                 cookies);
+                if (!guard.isCurrent()) return "";
                 checkQuarkAuthFailure(res);
             }
             JSONObject data = quarkOkData(res);
@@ -1265,6 +1283,7 @@ final class PersonalNetdiskLibrary {
                         quarkCookieHeaders(cookies, true),
                         createBody.toString(),
                         cookies);
+        if (!guard.isCurrent()) return "";
         checkQuarkAuthFailure(created);
         JSONObject data = quarkOkData(created);
         return data == null ? "" : data.optString("fid", "").trim();
@@ -1281,6 +1300,7 @@ final class PersonalNetdiskLibrary {
                             + "&_page=1&_size=50&_fetch_total=1&_fetch_sub_dirs=0&_sort=file_type:asc,updated_at:desc";
             HttpRes res =
                     httpRequest("GET", url, quarkCookieHeaders(cookies, false), null, cookies);
+            if (!guard.isCurrent()) return;
             JSONObject data = quarkOkData(res);
             JSONArray rows = data == null ? null : data.optJSONArray("list");
             if (rows == null || rows.length() <= 5) return;
@@ -1319,6 +1339,7 @@ final class PersonalNetdiskLibrary {
                             + "&_page=1&_size=20&_fetch_total=1&_fetch_sub_dirs=0&_sort=file_type:asc,updated_at:desc";
             HttpRes res =
                     httpRequest("GET", url, quarkCookieHeaders(cookies, false), null, cookies);
+            if (!guard.isCurrent()) return "";
             JSONObject data = quarkOkData(res);
             JSONArray rows = data == null ? null : data.optJSONArray("list");
             if (rows == null) return "";
@@ -1373,9 +1394,11 @@ final class PersonalNetdiskLibrary {
                         quarkCookieHeaders(cookies, true),
                         body.toString(),
                         cookies);
+        if (!guard.isCurrent()) return "";
         checkQuarkAuthFailure(res);
         if (isQuarkPreconditionFailed(res, parseJsonSafe(res.body))) {
-            refreshQuarkPuus(cookies);
+            refreshQuarkPuus(cookies, guard);
+            if (!guard.isCurrent()) return "";
             res =
                     httpRequest(
                             "POST",
@@ -1383,6 +1406,7 @@ final class PersonalNetdiskLibrary {
                             quarkCookieHeaders(cookies, true, QUARK_UA_V3),
                             body.toString(),
                             cookies);
+            if (!guard.isCurrent()) return "";
             checkQuarkAuthFailure(res);
         }
         JSONObject data = quarkOkData(res);
@@ -1407,6 +1431,7 @@ final class PersonalNetdiskLibrary {
                 HttpRes taskRes =
                         httpRequest(
                                 "GET", taskUrl, quarkCookieHeaders(cookies, false), null, cookies);
+                if (!guard.isCurrent()) return "";
                 checkQuarkAuthFailure(taskRes);
                 JSONObject taskData = quarkOkData(taskRes);
                 lastStatus = taskData == null ? -1 : taskData.optInt("status", -1);
@@ -1460,7 +1485,7 @@ final class PersonalNetdiskLibrary {
                 || !guard.isCurrent()) {
             return null;
         }
-        if (!granted.equals(requireCredential(NetdiskStore.DRIVE_QUARK))) {
+        if (!granted.equals(NetdiskStore.getCredential(store, NetdiskStore.DRIVE_QUARK))) {
             return null;
         }
         Map<String, String> cookies = new LinkedHashMap<>(NetdiskStore.parseCookieMap(granted));
@@ -1521,7 +1546,9 @@ final class PersonalNetdiskLibrary {
         int dlCode = -1;
         String downloadUa = QUARK_UA;
         boolean refreshedFor412 = false;
-        for (int attempt = 0; attempt < 3 && guard.isCurrent(); attempt++) {
+        boolean sleptFor404 = false;
+        boolean resavedFor404 = false;
+        for (int attempt = 0; attempt < 4 && guard.isCurrent(); attempt++) {
             dlRes =
                     httpRequest(
                             "POST",
@@ -1529,6 +1556,7 @@ final class PersonalNetdiskLibrary {
                             quarkCookieHeaders(cookies, true, downloadUa),
                             dlBody.toString(),
                             cookies);
+            if (!guard.isCurrent()) return null;
             checkQuarkAuthFailure(dlRes);
             dlJson = parseJsonSafe(dlRes.body);
             dlCode = dlJson == null ? -1 : dlJson.optInt("code", 0);
@@ -1538,26 +1566,57 @@ final class PersonalNetdiskLibrary {
                     && dlCode == 0) {
                 break;
             }
-            if (isQuarkPreconditionFailed(dlRes, dlJson) && !refreshedFor412) {
+            if (isQuarkPreconditionFailed(dlRes, dlJson) && !refreshedFor412 && guard.isCurrent()) {
                 refreshedFor412 = true;
                 AppLog.i(
                         "CloudPlayback",
                         "Quark share download hit HTTP 412; refreshing __puus and retrying with v3 UA");
-                refreshQuarkPuus(cookies);
+                refreshQuarkPuus(cookies, guard);
+                if (!guard.isCurrent()) return null;
                 downloadUa = QUARK_UA_V3;
                 continue;
             }
-            if (attempt == 0 && (dlRes.code == 404 || dlCode == 21001)) {
-                try {
-                    Thread.sleep(350L);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    return null;
+            if ((dlRes.code == 404 || dlCode == 21001) && guard.isCurrent()) {
+                if (!sleptFor404) {
+                    sleptFor404 = true;
+                    try {
+                        Thread.sleep(350L);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        return null;
+                    }
+                    continue;
                 }
-                continue;
+                if (!resavedFor404 && guard.isCurrent()) {
+                    resavedFor404 = true;
+                    QuarkShareResolvedFile refreshed = refreshQuarkShareFile(spec, cookies, guard);
+                    String resavedFid =
+                            refreshed != null && guard.isCurrent()
+                                    ? saveQuarkShareFile(
+                                            spec.shareId,
+                                            refreshed.fid,
+                                            refreshed.stoken,
+                                            refreshed.fileToken,
+                                            refreshed.parentFid,
+                                            tempDirFid,
+                                            spec.expectedSize,
+                                            cookies,
+                                            guard)
+                                    : "";
+                    if (!resavedFid.isEmpty() && !resavedFid.equals(ownedFid)) {
+                        ownedFid = resavedFid;
+                        dlBody = new JSONObject().put("fids", new JSONArray().put(ownedFid));
+                        AppLog.i(
+                                "CloudPlayback",
+                                "Quark share download hit HTTP 404/21001; re-saved fresh fid and"
+                                        + " retrying");
+                        continue;
+                    }
+                }
             }
             break;
         }
+        if (!guard.isCurrent()) return null;
         AppLog.i(
                 "CloudPlayback",
                 "Quark share download HTTP "
@@ -1574,9 +1633,10 @@ final class PersonalNetdiskLibrary {
             boolean dlHit412 = isQuarkPreconditionFailed(dlRes, dlJson);
             if (dlHit412 || (dlRes != null && dlRes.code == 403) || dlCode == 23018) {
                 String fallbackPlay = fetchQuarkTranscodedFmp4Url(ownedFid, cookies, downloadUa);
+                if (!guard.isCurrent()) return null;
                 String validatedFallback =
                         fallbackPlay.isEmpty() ? null : normalizeQuarkMediaAddress(fallbackPlay);
-                if (validatedFallback != null && guard.isCurrent()) {
+                if (validatedFallback != null) {
                     AppLog.i(
                             "CloudPlayback",
                             "Quark share download blocked (HTTP "
@@ -1610,23 +1670,28 @@ final class PersonalNetdiskLibrary {
         }
         String address = row.optString("download_url", "").trim();
         String fileNameLower = row.optString("file_name", "").trim().toLowerCase(Locale.ROOT);
+        boolean usedTranscoded = false;
         if (address.isEmpty()) {
             address = fetchQuarkTranscodedFmp4Url(ownedFid, cookies, downloadUa);
+            if (!guard.isCurrent()) return null;
+            usedTranscoded = !address.isEmpty();
         }
         if (address.isEmpty()) return null;
         String validatedAddress = normalizeQuarkMediaAddress(address);
         if (validatedAddress == null) return null;
         Map<String, String> media = buildQuarkMediaHeaders(validatedAddress, cookies, downloadUa);
         boolean isDiscImage = false;
-        if (fileNameLower.endsWith(".iso")) {
+        if (!usedTranscoded && fileNameLower.endsWith(".iso")) {
             MediaProbeResult headerProbe =
                     probeMediaRangeWithStatus(validatedAddress, media, 0L, 256);
-            if (headerProbe.httpCode == 412 && !refreshedFor412 && guard.isCurrent()) {
+            if (!guard.isCurrent()) return null;
+            if (headerProbe.httpCode == 412 && !refreshedFor412) {
                 refreshedFor412 = true;
                 AppLog.i(
                         "CloudPlayback",
                         "Quark share .iso CDN returned HTTP 412; refreshing __puus and re-fetching download URL");
-                refreshQuarkPuus(cookies);
+                refreshQuarkPuus(cookies, guard);
+                if (!guard.isCurrent()) return null;
                 downloadUa = QUARK_UA_V3;
                 HttpRes retryDl =
                         httpRequest(
@@ -1635,6 +1700,7 @@ final class PersonalNetdiskLibrary {
                                 quarkCookieHeaders(cookies, true, downloadUa),
                                 dlBody.toString(),
                                 cookies);
+                if (!guard.isCurrent()) return null;
                 checkQuarkAuthFailure(retryDl);
                 JSONObject retryJson = parseJsonSafe(retryDl.body);
                 if (retryDl.code == 200
@@ -1653,13 +1719,16 @@ final class PersonalNetdiskLibrary {
                         validatedAddress = validatedRetry;
                         media = buildQuarkMediaHeaders(validatedAddress, cookies, downloadUa);
                         headerProbe = probeMediaRangeWithStatus(validatedAddress, media, 0L, 256);
+                        if (!guard.isCurrent()) return null;
                     }
                 }
             }
             byte[] headerBytes = headerProbe.bytes;
             String magicHex = formatMagicPrefixHex(headerBytes, 8);
             if (headerProbe.httpCode == 412 || headerProbe.httpCode == 403) {
+                if (!guard.isCurrent()) return null;
                 String transcoded = fetchQuarkTranscodedFmp4Url(ownedFid, cookies, downloadUa);
+                if (!guard.isCurrent()) return null;
                 String validatedTranscoded =
                         transcoded.isEmpty() ? null : normalizeQuarkMediaAddress(transcoded);
                 if (validatedTranscoded != null) {
@@ -1683,7 +1752,8 @@ final class PersonalNetdiskLibrary {
                                 + magicHex
                                 + "); streaming original quality");
             } else if (hasZeroIsoLeadIn(headerBytes)
-                    && hasDiscImageVolumeDescriptors(validatedAddress, media, actualSize)) {
+                    && hasDiscImageVolumeDescriptors(validatedAddress, media, actualSize, guard)) {
+                if (!guard.isCurrent()) return null;
                 isDiscImage = true;
                 AppLog.i(
                         "CloudPlayback",
@@ -1691,7 +1761,9 @@ final class PersonalNetdiskLibrary {
                                 + magicHex
                                 + "); streaming original quality for BlurayIsoProxy");
             } else {
+                if (!guard.isCurrent()) return null;
                 String fmp4 = fetchQuarkTranscodedFmp4Url(ownedFid, cookies, downloadUa);
+                if (!guard.isCurrent()) return null;
                 String validatedFmp4 = fmp4.isEmpty() ? null : normalizeQuarkMediaAddress(fmp4);
                 if (validatedFmp4 != null) {
                     AppLog.i(
@@ -1835,11 +1907,22 @@ final class PersonalNetdiskLibrary {
 
     private boolean hasDiscImageVolumeDescriptors(
             String mediaUrl, Map<String, String> mediaHeaders, long fileSize) {
+        return hasDiscImageVolumeDescriptors(mediaUrl, mediaHeaders, fileSize, null);
+    }
+
+    private boolean hasDiscImageVolumeDescriptors(
+            String mediaUrl,
+            Map<String, String> mediaHeaders,
+            long fileSize,
+            CloudMediaProxy.AccessGuard guard) {
+        if (guard != null && !guard.isCurrent()) return false;
         byte[] avdp = probeMediaRangeBytes(mediaUrl, mediaHeaders, 256L * 2048L, 32);
+        if (guard != null && !guard.isCurrent()) return false;
         if (avdp.length >= 2 && BlurayIsoProxy.IsoFilesystem.u16LE(avdp, 0) == 2) {
             return true;
         }
         byte[] pvd = probeMediaRangeBytes(mediaUrl, mediaHeaders, 16L * 2048L, 16);
+        if (guard != null && !guard.isCurrent()) return false;
         if (BlurayIsoProxy.hasIsoMagicAtSector16(pvd)) {
             return true;
         }
@@ -1848,7 +1931,9 @@ final class PersonalNetdiskLibrary {
             long[] tailCandidates = new long[] {totalSectors - 257L, totalSectors - 1L};
             for (long sec : tailCandidates) {
                 if (sec <= 256L) continue;
+                if (guard != null && !guard.isCurrent()) return false;
                 byte[] tailAvdp = probeMediaRangeBytes(mediaUrl, mediaHeaders, sec * 2048L, 32);
+                if (guard != null && !guard.isCurrent()) return false;
                 if (tailAvdp.length >= 2 && BlurayIsoProxy.IsoFilesystem.u16LE(tailAvdp, 0) == 2) {
                     return true;
                 }

@@ -106,7 +106,7 @@ final class CatalogScreen {
     static void categories(MainActivity a, Cms.Site s) {
         a.prefs.edit().putString(Prefs.SELECTED_SITE, s.key).apply();
         final boolean tv = a.isTvDevice();
-        a.renderPage(s.name, tv ? "CHOOSE A CATEGORY" : "");
+        a.renderPage(tv ? s.name : "", tv ? "CHOOSE A CATEGORY" : "");
         if (!tv) {
             addMobileHeader(a, s.name, "选择分类目录", "catalog-back", a::globalSearchDialog);
             TextView latestPill =
@@ -194,7 +194,7 @@ final class CatalogScreen {
     static void videos(
             MainActivity a, Cms.Site s, String cat, String title, int page, String search) {
         final boolean tv = a.isTvDevice();
-        a.renderPage(title, tv ? "EXPLORE THE LIBRARY" : "");
+        a.renderPage(tv ? title : "", tv ? "EXPLORE THE LIBRARY" : "");
         if (s != null
                 && (SourceController.isConfigOrNetdiskSite(s)
                         || ConfigCenterBridge.isConfigCenterSite(s))) {
@@ -1100,8 +1100,11 @@ final class CatalogScreen {
                             else {
                                 List<Cms.Site> avail = a.config != null ? a.config.sites : null;
                                 List<String> keys =
-                                        WatchHistory.matchingDuplicateKeys(
-                                                a.watchHistory(), e, avail);
+                                        CrossSourceHistoryMerger.matchingKeysForRemoval(
+                                                a.watchHistory(),
+                                                e,
+                                                avail,
+                                                CrossSourceHistoryMerger.isEnabled(a));
                                 CloudSyncDialog.removeHistoriesWithTombstone(a, keys, a::refresh);
                             }
                         })
@@ -1112,8 +1115,10 @@ final class CatalogScreen {
     static void historyPage(MainActivity a) {
         a.renderPage("观看历史", "CONTINUE WATCHING");
         List<WatchHistory.Entry> entries =
-                WatchHistory.collapseCrossDeviceDuplicates(
-                        a.watchHistory(), a.config != null ? a.config.sites : null);
+                CrossSourceHistoryMerger.collapseForDisplay(
+                        a.watchHistory(),
+                        a.config != null ? a.config.sites : null,
+                        CrossSourceHistoryMerger.isEnabled(a));
         if (entries.isEmpty()) {
             boolean corrupted =
                     WatchHistory.isCorrupted()
@@ -1357,13 +1362,14 @@ final class CatalogScreen {
                             "移除",
                             "history-remove:" + e.key(),
                             () -> {
-                                final String entryKey = e.key();
-                                a.removeWatchHistory(
-                                        entryKey,
-                                        () -> {
-                                            CloudSyncDialog.onHistoryDeleted(a, entryKey);
-                                            a.refresh();
-                                        });
+                                List<Cms.Site> avail = a.config != null ? a.config.sites : null;
+                                List<String> keys =
+                                        CrossSourceHistoryMerger.matchingKeysForRemoval(
+                                                a.watchHistory(),
+                                                e,
+                                                avail,
+                                                CrossSourceHistoryMerger.isEnabled(a));
+                                CloudSyncDialog.removeHistoriesWithTombstone(a, keys, a::refresh);
                             }));
             a.body.addView(line);
             a.gap(a.body, 8);

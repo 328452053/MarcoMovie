@@ -27,6 +27,14 @@ final class UpdateManager {
         return instance;
     }
 
+    static final int CHECK_IDLE = 0;
+    static final int CHECK_UP_TO_DATE = 1;
+    static final int CHECK_UPDATE_AVAILABLE = 2;
+    static final int CHECK_FAILED = 3;
+    static final int CHECK_INCOMPATIBLE = 4;
+    static final long OPEN_RECHECK_COOLDOWN_MS = 30L * 1000L;
+    static final long OFFER_RECHECK_COOLDOWN_MS = 5L * 60L * 1000L;
+
     final Context context;
     final SharedPreferences prefs;
     final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -34,7 +42,11 @@ final class UpdateManager {
     volatile Release available;
     volatile String message = "尚未检查更新";
     volatile boolean busy;
+    volatile boolean checking;
+    volatile int checkState = CHECK_IDLE;
     volatile int percent = -1;
+    private volatile long lastSuccessfulCheckAtMs;
+    private int routeGeneration;
     private volatile boolean cancel;
     private volatile HttpURLConnection activeConnection;
     private Runnable listener;
@@ -60,6 +72,39 @@ final class UpdateManager {
         void verify(Context c, File file, Release r) throws Exception;
     }
 
+    interface PackageEnv {
+        int installedCode(Context c);
+
+        String installedVersion(Context c);
+
+        boolean mobileEdition(Context c);
+
+        int sdkInt();
+    }
+
+    private static final PackageEnv SYSTEM_ENV =
+            new PackageEnv() {
+                @Override
+                public int installedCode(Context c) {
+                    return UpdateManager.installedCode(c);
+                }
+
+                @Override
+                public String installedVersion(Context c) {
+                    return UpdateManager.installedVersion(c);
+                }
+
+                @Override
+                public boolean mobileEdition(Context c) {
+                    return UpdateManager.mobileEdition(c);
+                }
+
+                @Override
+                public int sdkInt() {
+                    return Build.VERSION.SDK_INT;
+                }
+            };
+
     static final class InsufficientSpaceException extends IOException {
         final long usableBytes;
         final long requiredBytes;
@@ -74,6 +119,7 @@ final class UpdateManager {
     final Connector connector;
     final SpaceProvider spaceProvider;
     final ApkVerifier apkVerifier;
+    final PackageEnv packageEnv;
 
     private UpdateManager(Context c) {
         this(
@@ -81,11 +127,18 @@ final class UpdateManager {
                 c.getSharedPreferences("updates", 0),
                 UpdateManager::open,
                 File::getUsableSpace,
-                UpdateManager::verifyApk);
+                UpdateManager::verifyApk,
+                SYSTEM_ENV);
     }
 
     UpdateManager(Context c, SharedPreferences preferences, Connector connection) {
-        this(c, preferences, connection, File::getUsableSpace, UpdateManager::verifyApk);
+        this(
+                c,
+                preferences,
+                connection,
+                File::getUsableSpace,
+                UpdateManager::verifyApk,
+                SYSTEM_ENV);
     }
 
     UpdateManager(
@@ -94,19 +147,36 @@ final class UpdateManager {
             Connector connection,
             SpaceProvider space,
             ApkVerifier verifier) {
+        this(c, preferences, connection, space, verifier, SYSTEM_ENV);
+    }
+
+    UpdateManager(
+            Context c,
+            SharedPreferences preferences,
+            Connector connection,
+            SpaceProvider space,
+            ApkVerifier verifier,
+            PackageEnv env) {
         context = c;
         prefs = preferences;
         connector = connection;
         spaceProvider = space != null ? space : File::getUsableSpace;
         apkVerifier = verifier != null ? verifier : UpdateManager::verifyApk;
-        int code = installedCode(c), old = prefs.getInt("installed_code", code);
+        packageEnv = env != null ? env : SYSTEM_ENV;
+        int code = packageEnv.installedCode(c), old = prefs.getInt("installed_code", code);
         if (code > old) {
             prefs.edit()
-                    .putString("result", "已升级至 " + installedVersion(context) + "。" + bridgeNote())
+                    .putString(
+                            "result",
+                            "已升级至 " + packageEnv.installedVersion(context) + "。" + bridgeNote())
                     .remove("download_sha")
+                    .remove("partial_sha")
                     .remove("pending_code")
+                    .remove("metadata")
+                    .remove("last_attempt")
                     .apply();
             apk().delete();
+            new File(folder(), "release.part").delete();
         } else if (prefs.contains("pending_code"))
             prefs.edit()
                     .putString("result", "上次安装未完成，当前版本仍可使用。可重新选择安装。")
@@ -122,8 +192,11 @@ final class UpdateManager {
         } catch (Exception ignored) {
         }
         if (available != null
-                && (available.code <= code || available.minSdk > Build.VERSION.SDK_INT))
+                && (available.code <= code || available.minSdk > packageEnv.sdkInt())) {
             available = null;
+            prefs.edit().remove("metadata").apply();
+        }
+        checkState = available != null ? CHECK_UPDATE_AVAILABLE : CHECK_IDLE;
         message = prefs.getString("result", "尚未检查更新");
     }
 
@@ -136,7 +209,7 @@ final class UpdateManager {
     }
 
     private boolean mobileEdition() {
-        return mobileEdition(context);
+        return packageEnv.mobileEdition(context);
     }
 
     private static boolean mobileEdition(Context context) {
@@ -166,8 +239,14 @@ final class UpdateManager {
         return prefs.getBoolean(Prefs.UPDATE_PREFER_GITHUB, false);
     }
 
-    void setPreferGithub(boolean prefer) {
+    synchronized void setPreferGithub(boolean prefer) {
+        if (prefer == preferGithub()) return;
         prefs.edit().putBoolean(Prefs.UPDATE_PREFER_GITHUB, prefer).apply();
+        routeGeneration++;
+        if (checkState == CHECK_FAILED) {
+            checkState = CHECK_IDLE;
+        }
+        lastSuccessfulCheckAtMs = 0L;
         changed();
     }
 
@@ -221,7 +300,7 @@ final class UpdateManager {
     boolean ready() {
         Release r = available;
         return r != null
-                && r.code > installedCode(context)
+                && r.code > packageEnv.installedCode(context)
                 && apk().isFile()
                 && apk().length() == r.size
                 && r.sha.equals(prefs.getString("download_sha", ""));
@@ -230,7 +309,7 @@ final class UpdateManager {
     boolean consumeNotice() {
         Release r = available;
         if (r == null
-                || r.code <= installedCode(context)
+                || r.code <= packageEnv.installedCode(context)
                 || noticedCode == r.code
                 || "off".equals(mode())) return false;
         noticedCode = r.code;
@@ -257,8 +336,29 @@ final class UpdateManager {
         new File(folder(), "release.part").delete();
         prefs.edit().remove("partial_sha").apply();
         noticedCode = 0;
+        checkState = CHECK_IDLE;
+        lastSuccessfulCheckAtMs = 0L;
         message = "渠道已切换，请检查更新";
         changed();
+        return true;
+    }
+
+    boolean shouldAutoCheckOnOpen() {
+        return shouldAutoCheckOnOpen(System.currentTimeMillis());
+    }
+
+    boolean shouldAutoCheckOnOpen(long nowMs) {
+        if (busy || ready() || "off".equals(mode())) return false;
+        long last = lastSuccessfulCheckAtMs;
+        long elapsed = last > 0L ? (nowMs - last) : -1L;
+        if (available != null) {
+            return elapsed < 0L || elapsed >= OFFER_RECHECK_COOLDOWN_MS;
+        }
+        if ((checkState == CHECK_UP_TO_DATE || checkState == CHECK_INCOMPATIBLE)
+                && elapsed >= 0L
+                && elapsed < OPEN_RECHECK_COOLDOWN_MS) {
+            return false;
+        }
         return true;
     }
 
@@ -268,14 +368,24 @@ final class UpdateManager {
                         >= 6 * 60 * 60 * 1000L) check(false);
     }
 
-    synchronized void check(boolean manual) {
+    void check(boolean manual) {
+        checkInternal(manual, true);
+    }
+
+    void checkOnScreenOpen() {
+        checkInternal(false, false);
+    }
+
+    private synchronized void checkInternal(boolean manual, final boolean allowAutoDownload) {
         if (busy) return;
         busy = true;
+        checking = true;
         cancel = false;
         message = "正在检查更新…";
         percent = -1;
         changed();
         final String channel = channel();
+        final int startRouteGen = routeGeneration;
         prefs.edit().putLong("last_attempt", System.currentTimeMillis()).apply();
         worker.execute(
                 () -> {
@@ -283,38 +393,74 @@ final class UpdateManager {
                         JSONObject data = readRelease(channel);
                         Release r = new Release(data, channel, mobileEdition());
                         if (cancel) throw new InterruptedIOException();
-                        if (!UpdatePolicy.newer(r.code, installedCode(context))) {
+                        if (!UpdatePolicy.newer(r.code, packageEnv.installedCode(context))) {
                             clearOffer();
-                            message = "当前渠道暂无更高版本（本机 " + installedVersion(context) + "）";
-                        } else if (r.minSdk > Build.VERSION.SDK_INT) {
+                            recordCheckOutcome(CHECK_UP_TO_DATE, startRouteGen);
+                            message =
+                                    "当前已是最新版本（本机 "
+                                            + packageEnv.installedVersion(context)
+                                            + "）";
+                        } else if (r.minSdk > packageEnv.sdkInt()) {
                             clearOffer();
+                            recordCheckOutcome(CHECK_INCOMPATIBLE, startRouteGen);
                             message = "发现新版，但其系统版本要求不适合本机，已停止下载";
                         } else {
                             available = r;
+                            recordCheckOutcome(CHECK_UPDATE_AVAILABLE, startRouteGen);
                             message = "发现新版 " + r.version;
                             prefs.edit().putString("metadata", data.toString()).apply();
-                            if ("download".equals(mode()) && !ready()) downloadFile(r);
+                            if (allowAutoDownload && "download".equals(mode()) && !ready()) {
+                                checking = false;
+                                changed();
+                                downloadFile(r);
+                            }
                         }
                     } catch (InsufficientSpaceException e) {
+                        recordFailureIfNoOffer(startRouteGen);
                         message = "存储空间不足，无法下载或续传更新，请清理空间后重试";
                         AppLog.w("UpdateManager", "Insufficient space for update", e);
                     } catch (InterruptedIOException e) {
-                        message = cancel ? "已取消，当前版本不受影响" : "网络连接超时；若已有下载进度，再次下载可继续";
+                        if (cancel) {
+                            synchronized (UpdateManager.this) {
+                                checkState =
+                                        available != null ? CHECK_UPDATE_AVAILABLE : CHECK_IDLE;
+                            }
+                            message = "已取消，当前版本不受影响";
+                        } else {
+                            recordFailureIfNoOffer(startRouteGen);
+                            message = "网络连接超时；若已有下载进度，再次下载可继续";
+                        }
                     } catch (Exception e) {
+                        recordFailureIfNoOffer(startRouteGen);
                         message = "检查或下载失败，请检查网络后重试；现有版本仍可使用";
                         AppLog.w("UpdateManager", "Check failed", e);
                     } finally {
-                        busy = false;
-                        percent = -1;
+                        synchronized (UpdateManager.this) {
+                            checking = false;
+                            percent = -1;
+                            busy = false;
+                        }
                         changed();
                     }
                 });
     }
 
+    private synchronized void recordCheckOutcome(int state, int startRouteGen) {
+        checkState = state;
+        lastSuccessfulCheckAtMs =
+                routeGeneration == startRouteGen ? System.currentTimeMillis() : 0L;
+    }
+
+    private synchronized void recordFailureIfNoOffer(int startRouteGen) {
+        if (available == null) {
+            checkState = routeGeneration == startRouteGen ? CHECK_FAILED : CHECK_IDLE;
+        }
+    }
+
     synchronized void download() {
         if (busy || available == null) return;
         Release r = available;
-        if (r.minSdk > Build.VERSION.SDK_INT || r.code <= installedCode(context)) return;
+        if (r.minSdk > packageEnv.sdkInt() || r.code <= packageEnv.installedCode(context)) return;
         busy = true;
         cancel = false;
         worker.execute(
@@ -330,8 +476,10 @@ final class UpdateManager {
                         message = "下载或校验失败，未安装。请重试或从官方发布页下载";
                         AppLog.w("UpdateManager", "Download failed", e);
                     } finally {
-                        busy = false;
-                        percent = -1;
+                        synchronized (UpdateManager.this) {
+                            percent = -1;
+                            busy = false;
+                        }
                         changed();
                     }
                 });
@@ -608,6 +756,9 @@ final class UpdateManager {
             c.setConnectTimeout(12000);
             c.setReadTimeout(45000);
             if (offset > 0) c.setRequestProperty("Range", "bytes=" + offset + "-");
+            if (offset == 0 && address.endsWith(".json")) {
+                c.setRequestProperty("Cache-Control", "no-cache");
+            }
             c.setRequestProperty("User-Agent", "MarcoMovie-Updater");
             c.setRequestProperty("Accept-Encoding", "identity");
             c.setUseCaches(false);
@@ -632,13 +783,21 @@ final class UpdateManager {
         throw new IOException("redirect limit");
     }
 
-    private JSONObject readRelease(String channel) throws Exception {
+    JSONObject readRelease(String channel) throws Exception {
         Exception failure = null;
-        for (String address : UpdatePolicy.feeds(channel, mobileEdition(), preferGithub())) {
+        boolean mobile = mobileEdition();
+        int installed = packageEnv.installedCode(context);
+        for (String address : UpdatePolicy.feeds(channel, mobile, preferGithub())) {
             if (cancel) throw new InterruptedIOException();
+            if (UpdatePolicy.shouldSkipLegacyFeed(address, installed)) continue;
             try {
                 JSONObject data = new JSONObject(new String(readFeed(address), "UTF-8"));
-                new Release(data, channel, mobileEdition());
+                Release parsed = new Release(data, channel, mobile);
+                if (!data.has("platform")
+                        && failure != null
+                        && !UpdatePolicy.newer(parsed.code, installed)) {
+                    continue;
+                }
                 return data;
             } catch (Exception e) {
                 failure = e;

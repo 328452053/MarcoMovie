@@ -1094,8 +1094,10 @@ final class MobileRootShell {
             a.inlinePlayer.detach();
             a.inlinePlayer = null;
         }
+        a.updateScreen = null;
         a.applyMobileSystemBars(false);
         a.root = shellRoot;
+        MobileSettingsScreen.refreshUpdateBadges(a);
         ViewGroup content = a.findViewById(android.R.id.content);
         if (shellRoot.getParent() != content || content == null) {
             if (shellRoot.getParent() instanceof ViewGroup) {
@@ -3397,7 +3399,11 @@ final class MobileRootShell {
         } else if (index == TAB_SEARCH) {
             MobileSearchPage.render(this, overlayPageHost);
         }
-        if (!MobileMotion.isReduced(a) && overlayPageHost.getChildCount() > 0) {
+        boolean animateOverlaySwap =
+                switched || index != TAB_SETTINGS || settingsSubDir != 0;
+        if (animateOverlaySwap
+                && !MobileMotion.isReduced(a)
+                && overlayPageHost.getChildCount() > 0) {
             View nextPage = overlayPageHost.getChildAt(overlayPageHost.getChildCount() - 1);
             int dir = settingsSubDir != 0 ? settingsSubDir : 1;
             MobileMotion.animatePageSwap(nextPage, dir, settingsSubDir != 0 ? 22f : 12f);

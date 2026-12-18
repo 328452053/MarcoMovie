@@ -224,8 +224,9 @@ final class CastService implements Closeable {
             notifySocket = new DatagramSocket();
         } catch (Exception ignored) {
         }
+        MulticastSocket ms = null;
         try {
-            MulticastSocket ms = new MulticastSocket(null);
+            ms = new MulticastSocket(null);
             ms.setReuseAddress(true);
             ms.bind(new InetSocketAddress(SSDP_PORT));
             InetAddress group = InetAddress.getByName(SSDP_ADDR);
@@ -253,18 +254,27 @@ final class CastService implements Closeable {
                 }
             }
             ssdpSocket = ms;
+            ms = null;
             ssdpActive = true;
             Thread ssdpReader =
                     new Thread(
                             () -> {
                                 byte[] buf = new byte[4096];
-                                while (!closed && ssdpSocket != null) {
+                                while (!closed && ssdpSocket != null && !ssdpSocket.isClosed()) {
                                     try {
                                         DatagramPacket pkt = new DatagramPacket(buf, buf.length);
                                         ssdpSocket.receive(pkt);
                                         handleSsdpPacket(pkt);
                                     } catch (IOException err) {
-                                        if (closed) break;
+                                        if (closed || ssdpSocket == null || ssdpSocket.isClosed()) {
+                                            break;
+                                        }
+                                        try {
+                                            Thread.sleep(200L);
+                                        } catch (InterruptedException ie) {
+                                            Thread.currentThread().interrupt();
+                                            break;
+                                        }
                                     }
                                 }
                             },
@@ -273,6 +283,13 @@ final class CastService implements Closeable {
             ssdpReader.start();
         } catch (Exception e) {
             AppLog.w("CastService", "SSDP multicast bind failed; HTTP/QR cast remains active", e);
+        } finally {
+            if (ms != null) {
+                try {
+                    ms.close();
+                } catch (Throwable ignored) {
+                }
+            }
         }
 
         scheduler =

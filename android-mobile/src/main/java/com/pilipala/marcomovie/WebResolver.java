@@ -205,6 +205,7 @@ public final class WebResolver {
         main.postDelayed(
                 () -> {
                     if (!stopped) {
+                        stop();
                         callback.failed("页面未返回可直接播放的视频。可在下方网页完成登录或验证，再重试。");
                     }
                 },

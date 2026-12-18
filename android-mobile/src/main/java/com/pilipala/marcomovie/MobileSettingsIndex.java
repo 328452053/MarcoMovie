@@ -151,7 +151,7 @@ final class MobileSettingsIndex {
                 "ms-corner-hud",
                 "播放与触控手势",
                 "播放状态与角落信息",
-                "网速 电量 时间 播放进度 时间进度 分辨率 hud 角标 位置 偏移 拖动 角落 左上 右上 右下 左下 一键关闭 hud隐藏后 保持显示 常显 随hud 独立位置");
+                "网速 电量 时间 播放进度 时间进度 分辨率 hud 角标 位置 偏移 拖动 角落 左上 右上 右下 左下 一键关闭 hud隐藏后 保持显示 常显 随hud 随播放控件 显示或隐藏 独立位置");
         add(
                 SUB_PLAYBACK,
                 "ms-artistic-watermark",

@@ -1427,7 +1427,472 @@ public final class Batch3MobileChecks {
         testP4MdblistWordingAndSecrets(srcRoot);
         testP5LowSpaceUpdateResume(workDir);
         testP6JujuFourPanHistoryAndPlaceholderGuard(srcRoot);
+        testP7UpdaterFalseUpToDateAndAutoCheck(workDir, srcRoot);
         System.out.println(checks + " Batch 3 mobile checks passed");
         System.exit(0);
+    }
+
+    private static void awaitUpdateIdle(UpdateManager mgr) throws Exception {
+        long deadline = System.currentTimeMillis() + 5000L;
+        while (mgr.busy && System.currentTimeMillis() < deadline) {
+            Thread.sleep(15L);
+        }
+        if (mgr.busy) throw new AssertionError("UpdateManager remained busy");
+    }
+
+    private static UpdateManager.PackageEnv fakePackageEnv(
+            final int code, final String version, final boolean mobile, final int sdkInt) {
+        return new UpdateManager.PackageEnv() {
+            @Override
+            public int installedCode(Context c) {
+                return code;
+            }
+
+            @Override
+            public String installedVersion(Context c) {
+                return version;
+            }
+
+            @Override
+            public boolean mobileEdition(Context c) {
+                return mobile;
+            }
+
+            @Override
+            public int sdkInt() {
+                return sdkInt;
+            }
+        };
+    }
+
+    private static JSONObject makeDedicatedMobileFeed(String version, int code, int minSdk)
+            throws Exception {
+        String name = "MarcoMovie-" + version + "-android-mobile.apk";
+        String sha = new String(new char[64]).replace('\0', 'b');
+        return new JSONObject()
+                .put("schema", 1)
+                .put("platform", "android-mobile")
+                .put("versionName", version)
+                .put("versionCode", code)
+                .put("minSdk", minSdk)
+                .put("size", 1024L)
+                .put("sha256", sha)
+                .put("url", UpdatePolicy.MIRROR + name)
+                .put(
+                        "githubUrl",
+                        "https://github.com/Pilipala9919/MarcoMovie/releases/download/android-mobile-v"
+                                + version
+                                + "/"
+                                + name)
+                .put("prerelease", false)
+                .put("notes", "Mobile " + version);
+    }
+
+    private static void testP7UpdaterFalseUpToDateAndAutoCheck(File workDir, File srcRoot)
+            throws Exception {
+        File base = new File(workDir, "p7-updater");
+        base.mkdirs();
+
+        // 7a. Dedicated feeds fail transiently -> MUST NOT fall back to frozen 0.5.0 preview.json
+        //     and MUST report CHECK_FAILED instead of false "up to date", preserving cached offer.
+        File dirA = new File(base, "legacy-skip");
+        dirA.mkdirs();
+        Context ctxA =
+                new android.content.ContextWrapper(null) {
+                    @Override
+                    public File getCacheDir() {
+                        return dirA;
+                    }
+
+                    @Override
+                    public String getPackageName() {
+                        return "com.pilipala.marcomovie";
+                    }
+                };
+        MapPrefs prefsA = new MapPrefs();
+        prefsA.edit().putInt("installed_code", 130).apply();
+        final List<String> requestedA = new java.util.ArrayList<>();
+        byte[] legacyFrozenBytes =
+                new JSONObject()
+                        .put("schema", 1)
+                        .put("versionCode", 50)
+                        .put("versionName", "0.5.0")
+                        .put("minSdk", 23)
+                        .put("prerelease", false)
+                        .put(
+                                "mobile",
+                                new JSONObject()
+                                        .put("size", 59823888L)
+                                        .put("sha256", new String(new char[64]).replace('\0', 'c'))
+                                        .put("url", UpdatePolicy.downloads("0.5.0", true)[1]))
+                        .toString()
+                        .getBytes(StandardCharsets.UTF_8);
+        UpdateManager mgrA =
+                new UpdateManager(
+                        ctxA,
+                        prefsA,
+                        (address, offset) -> {
+                            requestedA.add(address);
+                            if (UpdatePolicy.isLegacyFeedUrl(address)) {
+                                return mockHttpConnection(
+                                        200, null, legacyFrozenBytes.length, legacyFrozenBytes);
+                            }
+                            throw new IOException("transient mirror/github error");
+                        },
+                        File::getUsableSpace,
+                        (c, f, r) -> {},
+                        fakePackageEnv(130, "0.7.30", true, 35));
+        try {
+            check(
+                    mgrA.checkState == UpdateManager.CHECK_IDLE && mgrA.shouldAutoCheckOnOpen(),
+                    "P7: fresh UpdateManager starts CHECK_IDLE and auto-checks on screen open");
+            mgrA.check(true);
+            awaitUpdateIdle(mgrA);
+            boolean hitLegacy = false;
+            for (String u : requestedA) {
+                if (UpdatePolicy.isLegacyFeedUrl(u)) hitLegacy = true;
+            }
+            check(
+                    !hitLegacy
+                            && requestedA.size() == 2
+                            && mgrA.checkState == UpdateManager.CHECK_FAILED
+                            && !mgrA.message.contains("最新")
+                            && mgrA.shouldAutoCheckOnOpen(),
+                    "P7: modern client never falls back to frozen 0.5.0 preview.json and marks CHECK_FAILED");
+        } finally {
+            mgrA.worker.shutdownNow();
+        }
+
+        // 7a2. Cached offer exists + dedicated feeds fail transiently -> offer preserved,
+        //      checkState remains CHECK_UPDATE_AVAILABLE, legacy feed still never requested.
+        File dirA2 = new File(base, "legacy-skip-preserve");
+        dirA2.mkdirs();
+        Context ctxA2 =
+                new android.content.ContextWrapper(null) {
+                    @Override
+                    public File getCacheDir() {
+                        return dirA2;
+                    }
+
+                    @Override
+                    public String getPackageName() {
+                        return "com.pilipala.marcomovie";
+                    }
+                };
+        MapPrefs prefsA2 = new MapPrefs();
+        prefsA2.edit()
+                .putInt("installed_code", 130)
+                .putString("metadata", makeDedicatedMobileFeed("0.7.31", 131, 23).toString())
+                .apply();
+        final List<String> requestedA2 = new java.util.ArrayList<>();
+        UpdateManager mgrA2 =
+                new UpdateManager(
+                        ctxA2,
+                        prefsA2,
+                        (address, offset) -> {
+                            requestedA2.add(address);
+                            if (UpdatePolicy.isLegacyFeedUrl(address)) {
+                                return mockHttpConnection(
+                                        200, null, legacyFrozenBytes.length, legacyFrozenBytes);
+                            }
+                            throw new IOException("offline");
+                        },
+                        File::getUsableSpace,
+                        (c, f, r) -> {},
+                        fakePackageEnv(130, "0.7.30", true, 35));
+        try {
+            check(
+                    mgrA2.available != null
+                            && mgrA2.checkState == UpdateManager.CHECK_UPDATE_AVAILABLE
+                            && mgrA2.shouldAutoCheckOnOpen(),
+                    "P7: disk-restored offer starts CHECK_UPDATE_AVAILABLE and refreshes once on open");
+            mgrA2.checkOnScreenOpen();
+            awaitUpdateIdle(mgrA2);
+            boolean hitLegacy2 = false;
+            for (String u : requestedA2) {
+                if (UpdatePolicy.isLegacyFeedUrl(u)) hitLegacy2 = true;
+            }
+            check(
+                    !hitLegacy2
+                            && mgrA2.available != null
+                            && "0.7.31".equals(mgrA2.available.version)
+                            && mgrA2.checkState == UpdateManager.CHECK_UPDATE_AVAILABLE,
+                    "P7: transient offline recheck preserves cached offer and never falls back to legacy feed");
+        } finally {
+            mgrA2.worker.shutdownNow();
+        }
+
+        // 7a3. Legacy device (installedCode <= 50) still rejects non-newer legacy fallback after
+        //      dedicated failure, so an error cannot be disguised as "up to date".
+        File dirA3 = new File(base, "legacy-old-device");
+        dirA3.mkdirs();
+        Context ctxA3 =
+                new android.content.ContextWrapper(null) {
+                    @Override
+                    public File getCacheDir() {
+                        return dirA3;
+                    }
+
+                    @Override
+                    public String getPackageName() {
+                        return "com.pilipala.marcomovie";
+                    }
+                };
+        UpdateManager mgrA3 =
+                new UpdateManager(
+                        ctxA3,
+                        new MapPrefs(),
+                        (address, offset) -> {
+                            if (UpdatePolicy.isLegacyFeedUrl(address)) {
+                                return mockHttpConnection(
+                                        200, null, legacyFrozenBytes.length, legacyFrozenBytes);
+                            }
+                            throw new IOException("dedicated unavailable");
+                        },
+                        File::getUsableSpace,
+                        (c, f, r) -> {},
+                        fakePackageEnv(50, "0.5.0", true, 35));
+        try {
+            mgrA3.check(true);
+            awaitUpdateIdle(mgrA3);
+            check(
+                    mgrA3.checkState == UpdateManager.CHECK_FAILED && mgrA3.available == null,
+                    "P7: installedCode=50 rejects non-newer legacy fallback after dedicated feed failure");
+        } finally {
+            mgrA3.worker.shutdownNow();
+        }
+
+        // 7b. Dedicated feed confirms up-to-date -> CHECK_UP_TO_DATE + 30s open recheck cooldown
+        File dirB = new File(base, "up-to-date");
+        dirB.mkdirs();
+        Context ctxB =
+                new android.content.ContextWrapper(null) {
+                    @Override
+                    public File getCacheDir() {
+                        return dirB;
+                    }
+
+                    @Override
+                    public String getPackageName() {
+                        return "com.pilipala.marcomovie";
+                    }
+                };
+        byte[] sameVerBytes =
+                makeDedicatedMobileFeed("0.7.31", 131, 23)
+                        .toString()
+                        .getBytes(StandardCharsets.UTF_8);
+        UpdateManager mgrB =
+                new UpdateManager(
+                        ctxB,
+                        new MapPrefs(),
+                        (address, offset) ->
+                                mockHttpConnection(200, null, sameVerBytes.length, sameVerBytes),
+                        File::getUsableSpace,
+                        (c, f, r) -> {},
+                        fakePackageEnv(131, "0.7.31", true, 35));
+        try {
+            mgrB.check(true);
+            awaitUpdateIdle(mgrB);
+            long now = System.currentTimeMillis();
+            check(
+                    mgrB.checkState == UpdateManager.CHECK_UP_TO_DATE
+                            && mgrB.available == null
+                            && mgrB.message.contains("当前已是最新版本")
+                            && !mgrB.shouldAutoCheckOnOpen(now + 5_000L)
+                            && mgrB.shouldAutoCheckOnOpen(
+                                    now + UpdateManager.OPEN_RECHECK_COOLDOWN_MS + 1_000L)
+                            && mgrB.shouldAutoCheckOnOpen(now - 5_000L),
+                    "P7: verified up-to-date honors 30s open cooldown and handles backwards wall-clock jump");
+            // Same-value setPreferGithub is a no-op; switching route clears cooldown
+            mgrB.setPreferGithub(false);
+            check(
+                    !mgrB.shouldAutoCheckOnOpen(now + 5_000L),
+                    "P7: no-op setPreferGithub preserves cooldown");
+            mgrB.setPreferGithub(true);
+            check(
+                    mgrB.shouldAutoCheckOnOpen(now + 5_000L),
+                    "P7: real route switch clears cooldown for immediate recheck");
+            // Explicit "off" mode suppresses auto-check on open
+            mgrB.setMode("off");
+            check(
+                    !mgrB.shouldAutoCheckOnOpen(now + 60_000L),
+                    "P7: manual-only ('off') update mode suppresses auto-check on open");
+        } finally {
+            mgrB.worker.shutdownNow();
+        }
+
+        // 7c. Upgrade constructor (code > old) clears last_attempt, metadata, partial_sha, release.apk & release.part
+        File dirC = new File(base, "upgrade-clean");
+        File updatesDirC = new File(dirC, "updates");
+        updatesDirC.mkdirs();
+        File oldApk = new File(updatesDirC, "release.apk");
+        File oldPart = new File(updatesDirC, "release.part");
+        Files.write(oldApk.toPath(), "apk".getBytes(StandardCharsets.UTF_8));
+        Files.write(oldPart.toPath(), "part".getBytes(StandardCharsets.UTF_8));
+        MapPrefs prefsC = new MapPrefs();
+        prefsC.edit()
+                .putInt("installed_code", 130)
+                .putLong("last_attempt", System.currentTimeMillis())
+                .putString("metadata", makeDedicatedMobileFeed("0.7.31", 131, 23).toString())
+                .putString("download_sha", "aaa")
+                .putString("partial_sha", "bbb")
+                .putInt("pending_code", 131)
+                .apply();
+        Context ctxC =
+                new android.content.ContextWrapper(null) {
+                    @Override
+                    public File getCacheDir() {
+                        return dirC;
+                    }
+
+                    @Override
+                    public String getPackageName() {
+                        return "com.pilipala.marcomovie";
+                    }
+                };
+        UpdateManager mgrC =
+                new UpdateManager(
+                        ctxC,
+                        prefsC,
+                        (address, offset) -> {
+                            throw new IOException("unused");
+                        },
+                        File::getUsableSpace,
+                        (c, f, r) -> {},
+                        fakePackageEnv(131, "0.7.31", true, 35));
+        try {
+            check(
+                    !oldApk.exists()
+                            && !oldPart.exists()
+                            && !prefsC.contains("last_attempt")
+                            && !prefsC.contains("metadata")
+                            && !prefsC.contains("download_sha")
+                            && !prefsC.contains("partial_sha")
+                            && !prefsC.contains("pending_code")
+                            && mgrC.available == null
+                            && mgrC.checkState == UpdateManager.CHECK_IDLE
+                            && mgrC.shouldAutoCheckOnOpen(),
+                    "P7: post-upgrade constructor sweeps stale prefs/files including last_attempt and allows immediate check");
+        } finally {
+            mgrC.worker.shutdownNow();
+        }
+
+        // 7d. Incompatible minSdk -> CHECK_INCOMPATIBLE (not CHECK_UP_TO_DATE)
+        File dirD = new File(base, "incompat");
+        dirD.mkdirs();
+        Context ctxD =
+                new android.content.ContextWrapper(null) {
+                    @Override
+                    public File getCacheDir() {
+                        return dirD;
+                    }
+
+                    @Override
+                    public String getPackageName() {
+                        return "com.pilipala.marcomovie";
+                    }
+                };
+        byte[] highSdkBytes =
+                makeDedicatedMobileFeed("0.7.32", 132, 36)
+                        .toString()
+                        .getBytes(StandardCharsets.UTF_8);
+        UpdateManager mgrD =
+                new UpdateManager(
+                        ctxD,
+                        new MapPrefs(),
+                        (address, offset) ->
+                                mockHttpConnection(200, null, highSdkBytes.length, highSdkBytes),
+                        File::getUsableSpace,
+                        (c, f, r) -> {},
+                        fakePackageEnv(131, "0.7.31", true, 31));
+        try {
+            mgrD.check(true);
+            awaitUpdateIdle(mgrD);
+            check(
+                    mgrD.checkState == UpdateManager.CHECK_INCOMPATIBLE && mgrD.available == null,
+                    "P7: incompatible minSdk sets CHECK_INCOMPATIBLE instead of CHECK_UP_TO_DATE");
+        } finally {
+            mgrD.worker.shutdownNow();
+        }
+
+        // 7e. Newer offer found via checkOnScreenOpen in "download" mode -> discovers offer
+        //     without unsolicited download; 5m offer cooldown & backwards clock; ready() blocks recheck.
+        File dirE = new File(base, "offer-cooldown");
+        dirE.mkdirs();
+        Context ctxE =
+                new android.content.ContextWrapper(null) {
+                    @Override
+                    public File getCacheDir() {
+                        return dirE;
+                    }
+
+                    @Override
+                    public String getPackageName() {
+                        return "com.pilipala.marcomovie";
+                    }
+                };
+        JSONObject offerJson = makeDedicatedMobileFeed("0.7.32", 132, 23);
+        byte[] offerBytes = offerJson.toString().getBytes(StandardCharsets.UTF_8);
+        MapPrefs prefsE = new MapPrefs();
+        prefsE.edit().putString("mode", "download").apply();
+        final int[] apkRequestsE = {0};
+        UpdateManager mgrE =
+                new UpdateManager(
+                        ctxE,
+                        prefsE,
+                        (address, offset) -> {
+                            if (address.endsWith(".apk")) apkRequestsE[0]++;
+                            return mockHttpConnection(200, null, offerBytes.length, offerBytes);
+                        },
+                        File::getUsableSpace,
+                        (c, f, r) -> {},
+                        fakePackageEnv(131, "0.7.31", true, 35));
+        try {
+            mgrE.checkOnScreenOpen();
+            awaitUpdateIdle(mgrE);
+            long now = System.currentTimeMillis();
+            check(
+                    apkRequestsE[0] == 0
+                            && mgrE.checkState == UpdateManager.CHECK_UPDATE_AVAILABLE
+                            && mgrE.available != null
+                            && "0.7.32".equals(mgrE.available.version)
+                            && !mgrE.shouldAutoCheckOnOpen(now + 10_000L)
+                            && mgrE.shouldAutoCheckOnOpen(now - 5_000L)
+                            && mgrE.shouldAutoCheckOnOpen(
+                                    now + UpdateManager.OFFER_RECHECK_COOLDOWN_MS + 1_000L),
+                    "P7: checkOnScreenOpen skips unsolicited download in download mode and honors 5m/backwards-clock rules");
+            // Simulate verified downloaded APK on disk -> ready() must block auto-recheck on open
+            File readyApk = mgrE.apk();
+            readyApk.getParentFile().mkdirs();
+            Files.write(readyApk.toPath(), new byte[1024]);
+            prefsE.edit().putString("download_sha", offerJson.getString("sha256")).apply();
+            check(
+                    mgrE.ready()
+                            && !mgrE.shouldAutoCheckOnOpen(
+                                    now + UpdateManager.OFFER_RECHECK_COOLDOWN_MS + 60_000L),
+                    "P7: downloaded & verified update package suppresses auto-recheck on open");
+        } finally {
+            mgrE.worker.shutdownNow();
+        }
+
+        // 7f. UpdateScreen / MainActivity / MobileRootShell / MobileSettingsScreen wiring guards
+        String screenSrc = readUtf8(new File(srcRoot, "UpdateScreen.java"));
+        String mainSrc = readUtf8(new File(srcRoot, "MainActivity.java"));
+        String shellSrc = readUtf8(new File(srcRoot, "MobileRootShell.java"));
+        String settingsSrc = readUtf8(new File(srcRoot, "MobileSettingsScreen.java"));
+        check(
+                screenSrc.contains("updates.shouldAutoCheckOnOpen()")
+                        && screenSrc.contains("updates.checkOnScreenOpen()")
+                        && screenSrc.contains("a.updateScreen != this")
+                        && screenSrc.contains("UpdateManager.CHECK_UP_TO_DATE")
+                        && screenSrc.contains("UpdateManager.CHECK_FAILED")
+                        && screenSrc.contains("UpdateManager.CHECK_INCOMPATIBLE")
+                        && !screenSrc.contains("已安装当前版本")
+                        && mainSrc.contains("updateScreen = null;")
+                        && mainSrc.contains("MobileSettingsScreen.refreshUpdateBadges(this);")
+                        && shellSrc.contains("a.updateScreen = null;")
+                        && shellSrc.contains("MobileSettingsScreen.refreshUpdateBadges(a);")
+                        && settingsSrc.contains("refreshUpdateBadges("),
+                "P7: UpdateScreen auto-checks safely, guards detached lifecycle, and refreshes Settings badges live");
     }
 }

@@ -30,13 +30,24 @@ import org.json.JSONObject;
  * history bookmark persistence extracted from {@link MainActivity}.
  */
 final class PlaybackController {
-    static final ExecutorService PLAYER_RESOLVE =
-            Executors.newCachedThreadPool(
-                    r -> {
-                        Thread t = new Thread(r, "player-resolve");
-                        t.setDaemon(true);
-                        return t;
-                    });
+    static final ExecutorService PLAYER_RESOLVE = createPlayerResolveExecutor();
+
+    private static ExecutorService createPlayerResolveExecutor() {
+        java.util.concurrent.ThreadPoolExecutor exec =
+                new java.util.concurrent.ThreadPoolExecutor(
+                        8,
+                        8,
+                        30L,
+                        java.util.concurrent.TimeUnit.SECONDS,
+                        new java.util.concurrent.LinkedBlockingQueue<Runnable>(),
+                        r -> {
+                            Thread t = new Thread(r, "player-resolve");
+                            t.setDaemon(true);
+                            return t;
+                        });
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
     static final ExecutorService PLAYER_INIT =
             Executors.newSingleThreadExecutor(
                     r -> {
@@ -148,6 +159,7 @@ final class PlaybackController {
         }
         final int ticket = a.generation;
         final int serial = a.playbackResolveSerial;
+        stopWeb(a);
         try {
             Cms.Config cfg = playbackConfig(a, s);
             List<Cms.SniffRule> sniffRules =
@@ -1427,16 +1439,79 @@ final class PlaybackController {
         }
     }
 
-    private static void releaseUnusedPendingLiveHandoff(MainActivity a) {
+    static void setPendingLiveHandoff(MainActivity a, LivePlayerHandoff next) {
+        if (a == null) return;
+        LivePlayerHandoff stale = a.pendingLiveHandoff;
+        a.pendingLiveHandoff = next;
+        if (stale != null && stale != next) {
+            String nextCloud = next != null && next.cloudLeaseId != null ? next.cloudLeaseId : "";
+            String nextBluray = extractEpisodeBlurayLeaseId(next != null ? next.resolvedEpisode : null);
+            cleanupOrphanedLiveHandoff(a, stale, nextCloud, nextBluray);
+        }
+    }
+
+    static void releaseUnusedPendingLiveHandoff(MainActivity a) {
+        releaseUnusedPendingLiveHandoff(a, "", "");
+    }
+
+    static void releaseUnusedPendingLiveHandoff(
+            MainActivity a, String keepCloudLeaseId, String keepBlurayLeaseId) {
         if (a == null || a.pendingLiveHandoff == null) return;
         LivePlayerHandoff stale = a.pendingLiveHandoff;
         a.pendingLiveHandoff = null;
-        try {
-            if (stale.player != null) stale.player.release();
-        } catch (Throwable ignored) {
+        cleanupOrphanedLiveHandoff(a, stale, keepCloudLeaseId, keepBlurayLeaseId);
+    }
+
+    static String extractEpisodeCloudLeaseId(Cms.Episode ep) {
+        return ep != null && ep.media != null ? ep.media.optString("_cloudLeaseId", "").trim() : "";
+    }
+
+    static String extractEpisodeBlurayLeaseId(Cms.Episode ep) {
+        return ep != null && ep.media != null
+                ? ep.media.optString("_blurayLeaseId", "").trim()
+                : "";
+    }
+
+    static void cleanupOrphanedLiveHandoff(
+            MainActivity a,
+            LivePlayerHandoff orphan,
+            String keepCloudLeaseId,
+            String keepBlurayLeaseId) {
+        if (orphan == null) return;
+        if (orphan.player != null) {
+            try {
+                detachAllPlayerListeners(orphan.player);
+            } catch (Throwable ignored) {
+            }
+            try {
+                orphan.player.setSurface(null);
+            } catch (Throwable ignored) {
+            }
+            try {
+                orphan.player.release();
+            } catch (Throwable ignored) {
+            }
         }
-        if (stale.retainedSurface != null) {
-            stale.retainedSurface.releaseIfUnconsumed();
+        if (orphan.retainedSurface != null) {
+            orphan.retainedSurface.releaseIfUnconsumed();
+        }
+        String keepCloud = keepCloudLeaseId == null ? "" : keepCloudLeaseId.trim();
+        String miniCloud = a != null ? MobileFloatingMiniPlayer.activeCloudLeaseId(a) : "";
+        if (orphan.cloudLeaseId != null
+                && !orphan.cloudLeaseId.isEmpty()
+                && !orphan.cloudLeaseId.equals(keepCloud)
+                && !orphan.cloudLeaseId.equals(miniCloud)
+                && (a == null || !orphan.cloudLeaseId.equals(a.inlineReturnLeaseId))) {
+            PersonalNetdiskBrowser.releaseLeaseById(orphan.cloudLeaseId);
+        }
+        if (a != null && a.player == null && a.inlinePlayer == null) {
+            String safeKeepBluray =
+                    keepBlurayLeaseId != null && !keepBlurayLeaseId.trim().isEmpty()
+                            ? keepBlurayLeaseId.trim()
+                            : (!readInlineReturnBlurayLeaseSafe(a).isEmpty()
+                                    ? readInlineReturnBlurayLeaseSafe(a)
+                                    : MobileFloatingMiniPlayer.activeBlurayLeaseId(a));
+            BlurayIsoProxy.releaseInactiveLeases(a, safeKeepBluray);
         }
     }
 
@@ -1606,6 +1681,9 @@ final class PlaybackController {
             showEpisodeDetails(a, site, video);
         } else {
             rememberEpisodeOnBackStack(a, line, episode);
+            if (!a.isTvDevice()) {
+                MobileDetailScreen.syncActiveEpisodeHighlight(a, line, episode);
+            }
             if (a.current != null && a.current.player) {
                 prepareInPlaceSwitch(a, line, episode);
             }
@@ -2175,13 +2253,8 @@ final class PlaybackController {
         if (sameWork) {
             return candidate;
         }
-        try {
-            if (candidate.player != null) candidate.player.release();
-        } catch (Throwable ignored) {
-        }
-        if (candidate.retainedSurface != null) {
-            candidate.retainedSurface.releaseIfUnconsumed();
-        }
+        cleanupOrphanedLiveHandoff(
+                a, candidate, extractEpisodeCloudLeaseId(ep), extractEpisodeBlurayLeaseId(ep));
         return null;
     }
 
@@ -2412,9 +2485,7 @@ final class PlaybackController {
             a.clearPlaybackLoading();
             a.changingMiniEpisode = false;
             setShortDramaMode(a, false);
-            if (livePlayer != null) {
-                releasePlayer(a, a.inlineReturnLeaseId, returningBlurayLeaseId);
-            }
+            releasePlayer(a, a.inlineReturnLeaseId, returningBlurayLeaseId);
             a.applyMobileSystemBars(false);
             boolean restorePortraitPhone = resolveSmallestWidthDp(a) < 600f;
             a.setRequestedOrientation(
@@ -2730,15 +2801,14 @@ final class PlaybackController {
                                 v != null ? v.title : "",
                                 v != null ? v.remarks : "");
         boolean mpvPlanned =
-                MpvPlayer.isAvailable()
-                        && (initialEngPref == ENGINE_MPV
-                                || ep.media.optBoolean(MEDIA_KEY_TRY_MPV_FALLBACK)
-                                || ep.media.optBoolean(MEDIA_KEY_FORCE_MPV_SOFTWARE_DOVI)
-                                || ep.media.optBoolean(MEDIA_KEY_PROACTIVE_DOVI_MPV)
-                                || ep.media.optBoolean(MEDIA_KEY_PROACTIVE_BLURAY_MPV)
-                                || proactiveDoviMpv
-                                || (initialEngPref == ENGINE_MEDIA3
-                                        && BlurayIsoProxy.isIsoTarget(ep.url, ep)));
+                isMpvPlannedForVideoOutput(
+                        initialEngPref,
+                        ep.media,
+                        ep.url,
+                        MpvPlayer.isAvailable(),
+                        proactiveDoviMpv,
+                        BlurayIsoProxy.isIsoTarget(ep.url, ep)
+                                || requiresMpvForBlurayOrM2ts(ep.url, null, ep));
         VideoOutput.RetainedSurface adoptedSurface =
                 liveHandoff != null ? liveHandoff.retainedSurface : null;
         boolean useCompatibleOutput =
@@ -2805,6 +2875,7 @@ final class PlaybackController {
                             bottom = Math.max(bottom, cutout.getSafeInsetBottom());
                         }
                         lastCutoutTopPx[0] = cutoutTop;
+                        chrome.cutoutTopInset = Math.max(0, cutoutTop);
                         chrome.safeInsets(left, top, right, bottom);
                         if (a.playbackControls != null && a.playbackControls.danmaku != null) {
                             a.playbackControls.danmaku.setPadding(
@@ -2989,23 +3060,37 @@ final class PlaybackController {
                 a.prefs.getInt(Prefs.DECODER_MODE, 0) == 2
                         || (ep.media.optBoolean("_softwareFallback")
                                 && ep.media.optInt("_fallbackMode", 2) == 2);
+        int swapEngPref = a.prefs.getInt(Prefs.PLAYER_ENGINE, 0);
+        boolean proactiveDoviMpv =
+                (swapEngPref == ENGINE_MEDIA3 || swapEngPref == ENGINE_MPV)
+                        && !deviceSupportsNativeDolbyVision(a)
+                        && isLikelyDolbyVisionMedia(
+                                ep.url,
+                                ep.name,
+                                a.activeLine != null ? a.activeLine.name : "",
+                                v != null ? v.title : "",
+                                v != null ? v.remarks : "");
         boolean mpvPlanned =
-                MpvPlayer.isAvailable()
-                        && (a.prefs.getInt(Prefs.PLAYER_ENGINE, 0) == ENGINE_MPV
-                                || ep.media.optBoolean(MEDIA_KEY_TRY_MPV_FALLBACK)
-                                || ep.media.optBoolean(MEDIA_KEY_FORCE_MPV_SOFTWARE_DOVI)
-                                || ep.media.optBoolean(MEDIA_KEY_PROACTIVE_DOVI_MPV)
-                                || ep.media.optBoolean(MEDIA_KEY_PROACTIVE_BLURAY_MPV)
-                                || (a.prefs.getInt(Prefs.PLAYER_ENGINE, 0) == ENGINE_MEDIA3
-                                        && BlurayIsoProxy.isIsoTarget(ep.url, ep)));
+                isMpvPlannedForVideoOutput(
+                        swapEngPref,
+                        ep.media,
+                        ep.url,
+                        MpvPlayer.isAvailable(),
+                        proactiveDoviMpv,
+                        BlurayIsoProxy.isIsoTarget(ep.url, ep)
+                                || requiresMpvForBlurayOrM2ts(ep.url, null, ep));
         boolean useCompatibleOutput =
                 shouldUseCompatibleVideoOutput(
                         a.prefs.getInt(Prefs.VIDEO_OUTPUT, 0), softwareVideoActive, mpvPlanned);
 
         final PlaybackControls controls = a.playbackControls;
         VideoOutput oldSurface = controls.surface;
-        if (oldSurface != null && oldSurface.getParent() == a.playbackLayer) {
-            a.playbackLayer.removeView(oldSurface);
+        if (oldSurface != null) {
+            oldSurface.listen(null);
+            if (oldSurface.getParent() == a.playbackLayer) {
+                a.playbackLayer.removeView(oldSurface);
+            }
+            oldSurface.release();
         }
         VideoOutput freshSurface = new VideoOutput(a, useCompatibleOutput);
         a.playbackLayer.addView(
@@ -3149,6 +3234,7 @@ final class PlaybackController {
                                     int engPref = a.prefs.getInt(Prefs.PLAYER_ENGINE, 0);
                                     final String playUrl = preparePlayUrl(a, s, ep, mediaHeaders);
                                     annotateLocalHlsMpvCompatibility(playUrl, ep.media);
+                                    annotateDashMpvCompatibility(ep.url, playUrl, ep.media);
                                     annotateBlurayIsoPreflight(ep.url, playUrl, ep);
                                     annotateDolbyVisionPreflight(
                                             playUrl,
@@ -3239,23 +3325,39 @@ final class PlaybackController {
                                                     }
                                                     throw setupErr;
                                                 }
-                                                a.player = ready;
-                                                controls.updateLabels();
-                                                if (activeSurface[0] != null
-                                                        && activeSurface[0].isValid()) {
-                                                    ready.setSurface(activeSurface[0]);
-                                                    if (surface.getWidth() > 0
-                                                            && surface.getHeight() > 0) {
-                                                        ready.setSurfaceSize(
-                                                                surface.getWidth(),
-                                                                surface.getHeight());
+                                                try {
+                                                    a.player = ready;
+                                                    controls.updateLabels();
+                                                    if (activeSurface[0] != null
+                                                            && activeSurface[0].isValid()) {
+                                                        ready.setSurface(activeSurface[0]);
+                                                        if (surface.getWidth() > 0
+                                                                && surface.getHeight() > 0) {
+                                                            ready.setSurfaceSize(
+                                                                    surface.getWidth(),
+                                                                    surface.getHeight());
+                                                        }
                                                     }
+                                                    bindFullscreenRuntimeListeners(
+                                                            a, s, v, ep, surface, controls, ready,
+                                                            playUrl, ticket, sessionId);
+                                                    a.playStatus.setText("正在加载播放…");
+                                                    ready.prepareAsync();
+                                                } catch (Throwable prepErr) {
+                                                    detachAllPlayerListeners(ready);
+                                                    try {
+                                                        ready.setSurface(null);
+                                                    } catch (Throwable ignored) {
+                                                    }
+                                                    try {
+                                                        ready.release();
+                                                    } catch (Throwable ignored) {
+                                                    }
+                                                    if (a.player == ready) {
+                                                        a.player = null;
+                                                    }
+                                                    throw prepErr;
                                                 }
-                                                bindFullscreenRuntimeListeners(
-                                                        a, s, v, ep, surface, controls, ready,
-                                                        playUrl, ticket, sessionId);
-                                                a.playStatus.setText("正在加载播放…");
-                                                ready.prepareAsync();
                                                 if ("live".equals(s.key)) {
                                                     JSONArray liveQs =
                                                             ep.media.optJSONArray("qualities");
@@ -3819,16 +3921,29 @@ final class PlaybackController {
                                     return;
                                 }
                                 stopEmbySession(a);
-                                a.prepared = false;
-                                a.playing = false;
-                                a.syncAutoPip();
-                                if (a.playerChrome != null) a.playerChrome.setLoading(false);
-                                a.playStatus.setText(
+                                String failMessage =
                                         mp.getFailureMessage(what)
                                                 + (autoSwitchKernel ? "" : "（自动切核已关闭）")
                                                 + "（"
                                                 + what
-                                                + "）");
+                                                + "）";
+                                if (a.player == ready) {
+                                    a.player = null;
+                                }
+                                detachAllPlayerListeners(ready);
+                                try {
+                                    ready.setSurface(null);
+                                } catch (Throwable ignored) {
+                                }
+                                try {
+                                    ready.release();
+                                } catch (Throwable ignored) {
+                                }
+                                a.prepared = false;
+                                a.playing = false;
+                                a.syncAutoPip();
+                                if (a.playerChrome != null) a.playerChrome.setLoading(false);
+                                a.playStatus.setText(failMessage);
                                 showControls(a, true);
                             };
 
@@ -4292,9 +4407,10 @@ final class PlaybackController {
         if (nextUrl.isEmpty()) return false;
         try {
             ep.media.put("_qualityIdx", qIdx + 1);
-            ep.media.remove("_softwareFallback");
-            ep.media.remove("_systemFallback");
-            ep.media.remove("_mpvFallback");
+            clearTransientFallbackFlags(ep.media);
+            ep.media.remove(MEDIA_KEY_DIRECT_URL_FALLBACK);
+            ep.media.remove(MEDIA_KEY_MPV_INCOMPATIBLE_DASH);
+            ep.media.remove(MEDIA_KEY_MPV_INCOMPATIBLE_LOCAL_HLS);
         } catch (Exception ignored) {
         }
         applyCandidateHeaders(s, ep, nextQ);
@@ -4388,13 +4504,35 @@ final class PlaybackController {
         if (s != null && !"live".equals(s.key)) {
             ep.headers.putAll(s.headers);
         }
+        if ((s == null || !"live".equals(s.key)) && ep.media != null) {
+            for (String hKey : new String[] {"header", "headers"}) {
+                Object value = ep.media.opt(hKey);
+                if (value instanceof String) {
+                    try {
+                        value = new JSONObject((String) value);
+                    } catch (org.json.JSONException ignored) {
+                    }
+                }
+                if (value instanceof JSONObject) {
+                    MediaOptions.headers(ep.headers, (JSONObject) value);
+                }
+            }
+            for (String key : new String[] {"User-Agent", "UA", "ua"}) {
+                String val = ep.media.optString(key, "");
+                if (!val.isEmpty()) MediaOptions.put(ep.headers, "User-Agent", val);
+            }
+            for (String key : new String[] {"Referer", "referer"}) {
+                String val = ep.media.optString(key, "");
+                if (!val.isEmpty()) MediaOptions.put(ep.headers, "Referer", val);
+            }
+        }
         JSONObject hs = qObj.optJSONObject("headers");
         if (hs != null) {
             java.util.Iterator<String> keys = hs.keys();
             while (keys.hasNext()) {
                 String k = keys.next();
                 String val = hs.optString(k, "");
-                if (!val.isEmpty()) ep.headers.put(k, val);
+                if (!val.isEmpty()) MediaOptions.put(ep.headers, k, val);
             }
         }
         if (s != null && "live".equals(s.key)) {
@@ -4414,6 +4552,12 @@ final class PlaybackController {
                 if (drm != null) ep.media.put("drm", new JSONObject(drm.toString()));
                 else ep.media.remove("drm");
                 String prevBlurayLease = ep.media.optString("_blurayLeaseId", "").trim();
+                clearTransientFallbackFlags(ep.media);
+                ep.media.remove(MEDIA_KEY_DIRECT_URL_FALLBACK);
+                ep.media.remove(MEDIA_KEY_MPV_INCOMPATIBLE_DASH);
+                ep.media.remove(MEDIA_KEY_MPV_INCOMPATIBLE_LOCAL_HLS);
+                ep.media.remove(MEDIA_KEY_PROACTIVE_DOVI_MPV);
+                ep.media.remove(MEDIA_KEY_FORCE_MPV_SOFTWARE_DOVI);
                 ep.media.remove("_blurayLeaseId");
                 ep.media.remove("_isoHint");
                 ep.media.remove(MEDIA_KEY_ISO_PROBE_ATTEMPTED);
@@ -4471,6 +4615,7 @@ final class PlaybackController {
     static final int ENGINE_IJK = 2;
     static final int ENGINE_MPV = 3;
     static final String MEDIA_KEY_MPV_INCOMPATIBLE_LOCAL_HLS = "_mpvIncompatibleLocalHls";
+    static final String MEDIA_KEY_MPV_INCOMPATIBLE_DASH = "_mpvIncompatibleDash";
     static final String MEDIA_KEY_SINGLE_PLAY_FALLBACK_FROM_MPV = "_singlePlayFallbackFromMpv";
     static final String MEDIA_KEY_DIRECT_URL_FALLBACK = "_directUrlFallback";
     static final String MEDIA_KEY_TRY_MPV_FALLBACK = "_tryMpvFallback";
@@ -4859,6 +5004,107 @@ final class PlaybackController {
         return new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
     }
 
+    static boolean requiresMedia3ForMpvIncompatibleDash(String playUrl, JSONObject media) {
+        String declared = media == null ? null : MediaOptions.mime(media);
+        if (declared != null && declared.toLowerCase(Locale.ROOT).contains("dash")) {
+            return true;
+        }
+        if (playUrl == null || playUrl.trim().isEmpty()) return false;
+        String trimmed = playUrl.trim();
+        if (trimmed.regionMatches(true, 0, "data:application/dash+xml", 0, 25)) {
+            return true;
+        }
+        String lowerFull = trimmed.toLowerCase(Locale.ROOT);
+        String clean = lowerFull.split("[?#]", 2)[0];
+        if (clean.endsWith(".mpd")) return true;
+        int q = lowerFull.indexOf('?');
+        if (q >= 0) {
+            String query = lowerFull.substring(q + 1);
+            if (query.contains("type=mpd")
+                    || query.contains("format=mpd")
+                    || query.contains("type=dash")
+                    || query.contains("format=dash")
+                    || query.contains("application/dash+xml")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Marks DASH manifests ({@code .mpd} / {@code application/dash+xml}, e.g. Bilibili HDR/4K DASH)
+     * as Media3-routed because bundled Android {@code libmpv.so} is built without {@code libxml2} /
+     * {@code ff_dash_demuxer}. Routing directly to Media3 eliminates a wasted MPV failure roundtrip
+     * and preserves hardware HDR10 {@code SurfaceView} passthrough instead of trapping fallback
+     * playback on an 8-bit SDR {@code TextureView}.
+     */
+    static boolean annotateDashMpvCompatibility(
+            String rawUrl, String effectiveUrl, JSONObject media) {
+        boolean incompatible =
+                requiresMedia3ForMpvIncompatibleDash(rawUrl, media)
+                        || requiresMedia3ForMpvIncompatibleDash(effectiveUrl, media);
+        if (media != null) {
+            try {
+                if (incompatible) {
+                    media.put(MEDIA_KEY_MPV_INCOMPATIBLE_DASH, true);
+                } else {
+                    media.remove(MEDIA_KEY_MPV_INCOMPATIBLE_DASH);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return incompatible;
+    }
+
+    static boolean annotateDashMpvCompatibility(String playUrl, JSONObject media) {
+        return annotateDashMpvCompatibility(playUrl, null, media);
+    }
+
+    /**
+     * Pure-JVM policy deciding whether the upcoming playback session will actually instantiate
+     * {@link MpvPlayer} (which requires {@code TextureView}) versus {@code Media3} / system player
+     * (which should keep {@code SurfaceView} for hardware HDR10 passthrough when user selects
+     * fidelity output). Matches {@link #planEngine(int, JSONObject, boolean)} precedence: hard MPV
+     * disqualifiers first, then {@code MEDIA_KEY_TRY_MPV_FALLBACK}, then {@code _systemFallback} /
+     * {@code _softwareFallback}, then engine preference.
+     */
+    static boolean isMpvPlannedForVideoOutput(
+            int engPref,
+            JSONObject media,
+            String rawUrl,
+            boolean mpvAvailable,
+            boolean proactiveDoviMpv,
+            boolean isoTarget) {
+        if (!mpvAvailable) return false;
+        JSONObject m = media == null ? new JSONObject() : media;
+        if (requiresMedia3ForMpvIncompatibleDash(rawUrl, m)) {
+            return false;
+        }
+        if (m.optBoolean("_mpvFallback")
+                || m.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_LOCAL_HLS)
+                || m.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_DASH)) {
+            return false;
+        }
+        JSONObject drmObj = m.optJSONObject("drm");
+        String drmScheme =
+                drmObj == null
+                        ? m.optString("drmScheme", "")
+                        : drmObj.optString("scheme", drmObj.optString("type", ""));
+        if (!drmScheme.isEmpty()) return false;
+        if (m.optBoolean(MEDIA_KEY_TRY_MPV_FALLBACK)) return true;
+        if (m.optBoolean("_systemFallback") || m.optBoolean("_softwareFallback")) {
+            return false;
+        }
+        if (engPref == ENGINE_MPV) return true;
+        if (engPref == ENGINE_MEDIA3) {
+            return m.optBoolean(MEDIA_KEY_PROACTIVE_DOVI_MPV)
+                    || m.optBoolean(MEDIA_KEY_PROACTIVE_BLURAY_MPV)
+                    || proactiveDoviMpv
+                    || isoTarget;
+        }
+        return false;
+    }
+
     static EnginePlan planEngine(int engPref, JSONObject media, boolean mpvAvailable) {
         JSONObject m = media == null ? new JSONObject() : media;
         JSONObject drmObj = m.optJSONObject("drm");
@@ -4874,7 +5120,8 @@ final class PlaybackController {
                 && !mpvFallback
                 && mpvAvailable
                 && drmScheme.isEmpty()
-                && !m.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_LOCAL_HLS)) {
+                && !m.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_LOCAL_HLS)
+                && !m.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_DASH)) {
             return new EnginePlan(
                     ENGINE_MPV, false, 0, false, "MPV", "Media3 / 系统播放器异常，已切换 MPV 兼容内核");
         }
@@ -4913,6 +5160,15 @@ final class PlaybackController {
                         swFallback ? "Media3 (软解)" : "Media3",
                         "离线多段 fMP4 HLS 不兼容 MPV，本次已回退 Media3（全局仍为 MPV）");
             }
+            if (m.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_DASH)) {
+                return new EnginePlan(
+                        ENGINE_MEDIA3,
+                        swFallback,
+                        swFallback ? m.optInt("_fallbackMode", 2) : 0,
+                        false,
+                        swFallback ? "Media3 (软解)" : "Media3",
+                        "DASH 流媒体需使用 Media3 解析，本次已自动使用 Media3（全局仍为 MPV）");
+            }
             if (!mpvFallback && !swFallback) {
                 return new EnginePlan(ENGINE_MPV, false, 0, false, "MPV", "");
             }
@@ -4943,6 +5199,7 @@ final class PlaybackController {
                 && mpvAvailable
                 && drmScheme.isEmpty()
                 && !m.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_LOCAL_HLS)
+                && !m.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_DASH)
                 && (m.optBoolean(MEDIA_KEY_PROACTIVE_DOVI_MPV)
                         || m.optBoolean(MEDIA_KEY_PROACTIVE_BLURAY_MPV))) {
             return new EnginePlan(ENGINE_MPV, false, 0, false, "MPV", "");
@@ -5236,7 +5493,8 @@ final class PlaybackController {
                 && drmScheme.isEmpty()
                 && !media.optBoolean("_mpvFallback")
                 && !media.optBoolean(MEDIA_KEY_TRY_MPV_FALLBACK)
-                && !media.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_LOCAL_HLS)) {
+                && !media.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_LOCAL_HLS)
+                && !media.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_DASH)) {
             try {
                 media.put(MEDIA_KEY_TRY_MPV_FALLBACK, true);
                 if (unsupportedDv5) {
@@ -5326,7 +5584,8 @@ final class PlaybackController {
                     && drmScheme.isEmpty()
                     && !media.optBoolean("_mpvFallback")
                     && !media.optBoolean(MEDIA_KEY_TRY_MPV_FALLBACK)
-                    && !media.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_LOCAL_HLS)) {
+                    && !media.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_LOCAL_HLS)
+                    && !media.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_DASH)) {
                 media.put(MEDIA_KEY_TRY_MPV_FALLBACK, true);
                 if (unsupportedDv5) {
                     media.put(MEDIA_KEY_FORCE_MPV_SOFTWARE_DOVI, true);
@@ -5494,7 +5753,9 @@ final class PlaybackController {
                 && !isoMountFailed
                 && !rawPlayUrl.toLowerCase(Locale.ROOT).split("[?#]", 2)[0].endsWith(".iso")) {
             int cacheMb = a.prefs.getInt(Prefs.MEDIA_CACHE_MB, 256);
-            if (cacheMb > 0 && MediaDiskCache.isCacheableDirectUrl(rawPlayUrl, declaredMime)) {
+            if (cacheMb > 0
+                    && !requiresMedia3ForMpvIncompatibleDash(rawPlayUrl, ep.media)
+                    && MediaDiskCache.isCacheableDirectUrl(rawPlayUrl, declaredMime)) {
                 try {
                     SourceController.ensureProxy(a, a.config != null ? a.config : new Cms.Config());
                     playUrl =
@@ -5526,26 +5787,26 @@ final class PlaybackController {
         a.fullscreenPlaybackSession++;
         ISO_PROBE_IN_FLIGHT.remove(a);
         a.fullscreenInlineReturn = null;
-        if (a.pendingLiveHandoff != null) {
-            LivePlayerHandoff orphan = a.pendingLiveHandoff;
-            a.pendingLiveHandoff = null;
-            if (orphan.player != null) {
-                try {
-                    orphan.player.release();
-                } catch (Throwable ignored) {
-                }
-            }
-            if (orphan.retainedSurface != null) {
-                orphan.retainedSurface.releaseIfUnconsumed();
-            }
-        }
-        AiSubtitleTranslator.cancelActiveTranslation();
+        String safeKeepCloud = keepCloudLeaseId == null ? "" : keepCloudLeaseId;
+        String safeKeepBluray = keepBlurayLeaseId == null ? "" : keepBlurayLeaseId;
         String effectiveCloudLease =
                 !a.inlineReturnLeaseId.isEmpty()
                         ? a.inlineReturnLeaseId
-                        : (!keepCloudLeaseId.isEmpty()
-                                ? keepCloudLeaseId
+                        : (!safeKeepCloud.isEmpty()
+                                ? safeKeepCloud
                                 : MobileFloatingMiniPlayer.activeCloudLeaseId(a));
+        String effectiveBlurayLease =
+                !safeKeepBluray.isEmpty()
+                        ? safeKeepBluray
+                        : (!readInlineReturnBlurayLeaseSafe(a).isEmpty()
+                                ? readInlineReturnBlurayLeaseSafe(a)
+                                : MobileFloatingMiniPlayer.activeBlurayLeaseId(a));
+        if (a.pendingLiveHandoff != null) {
+            LivePlayerHandoff orphan = a.pendingLiveHandoff;
+            a.pendingLiveHandoff = null;
+            cleanupOrphanedLiveHandoff(a, orphan, effectiveCloudLease, effectiveBlurayLease);
+        }
+        AiSubtitleTranslator.cancelActiveTranslation();
         PersonalNetdiskBrowser.releaseActiveLeaseExcept(effectiveCloudLease);
         SeekCommitGuard guard = SeekCommitGuard.forHost(a);
         guard.onSeekFailedOrCancelled();
@@ -5593,13 +5854,13 @@ final class PlaybackController {
             }
             a.player = null;
         }
-        String effectiveBlurayLease =
-                !keepBlurayLeaseId.isEmpty()
-                        ? keepBlurayLeaseId
+        String finalBlurayLease =
+                !safeKeepBluray.isEmpty()
+                        ? safeKeepBluray
                         : (!readInlineReturnBlurayLeaseSafe(a).isEmpty()
                                 ? readInlineReturnBlurayLeaseSafe(a)
                                 : MobileFloatingMiniPlayer.activeBlurayLeaseId(a));
-        BlurayIsoProxy.releaseInactiveLeases(a, effectiveBlurayLease);
+        BlurayIsoProxy.releaseInactiveLeases(a, finalBlurayLease);
         VideoOutput.setWindowHdrMode(a, false);
         android.view.Window win = a.getWindow();
         if (win != null && !MobileFloatingMiniPlayer.isPlaying(a)) {

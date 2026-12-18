@@ -102,6 +102,7 @@ final class PlayerChrome {
     private boolean mobileTopLongProgressSlot = false;
     private boolean mobileStatusDockedNarrow = false;
     final Rect windowInsets = new Rect();
+    int cutoutTopInset;
     boolean layoutPending;
     String lastBadgeSignature = "";
     String lastMobileSpecSignature = "";
@@ -2072,6 +2073,9 @@ final class PlayerChrome {
     void safeInsets(int left, int top, int right, int bottom) {
         windowInsets.set(left, top, right, bottom);
         relayout();
+        if (a.mobilePlayerOverlay != null) {
+            a.mobilePlayerOverlay.refreshSafeInsets();
+        }
     }
 
     void relayout() {
@@ -2164,6 +2168,9 @@ final class PlayerChrome {
         }
         if (a.playbackControls != null) {
             a.playbackControls.updateSafeTop(safe.top);
+        }
+        if (a.mobilePlayerOverlay != null) {
+            a.mobilePlayerOverlay.refreshSafeInsets();
         }
         int width = safe.width(), height = safe.height();
         boolean mobileLandscape = !a.isTvDevice() && !portrait;

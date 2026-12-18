@@ -20,6 +20,8 @@ import org.json.*;
 public final class CspEngine implements SourceEngine {
     static final int MAX_PLUGIN_BYTES = 64 * 1024 * 1024;
     private static final long MAX_NATIVE_EXTRACT_BYTES = 128L * 1024 * 1024;
+    private static final int MAX_CACHED_PURE_DEX_LOADERS = 6;
+    private static final Deque<String> LOADER_ORDER = new ArrayDeque<>();
     static final Map<String, DexClassLoader> LOADERS =
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final Set<String> NATIVE_LIB_SHAS =
@@ -529,7 +531,14 @@ public final class CspEngine implements SourceEngine {
     final Cms.Config ownerConfig;
     final Cms.Site site;
     final Spider spider;
-    final Object pluginLock;
+    final java.util.concurrent.locks.ReentrantLock pluginLock =
+            new java.util.concurrent.locks.ReentrantLock();
+    private final Object leaseLock = new Object();
+    private volatile boolean closed;
+    private final java.util.concurrent.atomic.AtomicBoolean pendingDestroy =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicBoolean destroyed =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
     final List<String> vipFlags;
     final String accountScope;
     private final File pluginArtifact;
@@ -601,7 +610,6 @@ public final class CspEngine implements SourceEngine {
             pluginSha256 = resolvedSha;
             pluginArtifact = artifact;
             activeProxyLoader = loader;
-            pluginLock = new Object();
             String className = "com.github.catvod.spider." + site.api.substring(4);
             Class<?> spiderType = loader.loadClass(className);
             if (requestedArtifact) FtyBaiduSession.restore(application, config, site, spiderType);
@@ -613,7 +621,8 @@ public final class CspEngine implements SourceEngine {
                     new ScopedPluginApplication(unwrapApplication(app), loader);
             List<Object> beforeSpiderInit = lifecycleCallbacks(app);
             try {
-                synchronized (pluginLock) {
+                pluginLock.lock();
+                try {
                     try {
                         spider.initApi(new com.github.catvod.crawler.SpiderApi());
                     } catch (Throwable ignored) {
@@ -674,6 +683,8 @@ public final class CspEngine implements SourceEngine {
                     }
                     FtyQuarkSession.restore(
                             application, accountScope, site, spider, artifact, resolvedSha);
+                } finally {
+                    pluginLock.unlock();
                 }
                 publishSpiderInitLoaders(loader, spider, spiderScopedApp, app, beforeSpiderInit);
             } finally {
@@ -1061,6 +1072,23 @@ public final class CspEngine implements SourceEngine {
                         });
             } finally {
                 initScopedApp.finishTracking();
+            }
+            LOADER_ORDER.remove(sha);
+            LOADER_ORDER.addLast(sha);
+            while (LOADERS.size() > MAX_CACHED_PURE_DEX_LOADERS && !LOADER_ORDER.isEmpty()) {
+                String victimSha = null;
+                for (String candSha : LOADER_ORDER) {
+                    if (candSha == null || candSha.equals(sha) || NATIVE_LIB_SHAS.contains(candSha)) {
+                        continue;
+                    }
+                    DexClassLoader candLoader = LOADERS.get(candSha);
+                    if (candLoader != null && candLoader == activeProxyLoader) continue;
+                    victimSha = candSha;
+                    break;
+                }
+                if (victimSha == null) break;
+                LOADER_ORDER.remove(victimSha);
+                LOADERS.remove(victimSha);
             }
             return loader;
         }
@@ -1869,10 +1897,21 @@ public final class CspEngine implements SourceEngine {
                             } catch (Throwable peekErr) {
                                 nonEmptyStream = false;
                                 last = peekErr;
+                                try {
+                                    is.close();
+                                } catch (Throwable ignored) {
+                                }
                             }
                         }
-                        if (nonEmptyStream && isUsableProxyResult(arr)) return arr;
-                        if (fallbackResult == null) fallbackResult = arr;
+                        if (nonEmptyStream && isUsableProxyResult(arr)) {
+                            closeProxyPayloadQuietly(fallbackResult);
+                            return arr;
+                        }
+                        if (fallbackResult == null) {
+                            fallbackResult = arr;
+                        } else {
+                            closeProxyPayloadQuietly(arr);
+                        }
                     }
                 } catch (ClassNotFoundException | NoSuchMethodException ignored) {
                 } catch (InvocationTargetException ite) {
@@ -1885,6 +1924,15 @@ public final class CspEngine implements SourceEngine {
         if (fallbackResult != null) return fallbackResult;
         if (last != null) throw last;
         return null;
+    }
+
+    private static void closeProxyPayloadQuietly(Object[] arr) {
+        if (arr != null && arr.length > 2 && arr[2] instanceof Closeable) {
+            try {
+                ((Closeable) arr[2]).close();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     public static Object[] proxy(Application app, Cms.Config config, Map<String, String> params)
@@ -1925,8 +1973,15 @@ public final class CspEngine implements SourceEngine {
             syncPluginActivity(candidate, MainActivity.activeActivity);
             try {
                 Object[] res = invokeProxyOnLoader(candidate, params);
-                if (isUsableProxyResult(res)) return res;
-                if (fallbackResult == null && res != null) fallbackResult = res;
+                if (isUsableProxyResult(res)) {
+                    closeProxyPayloadQuietly(fallbackResult);
+                    return res;
+                }
+                if (fallbackResult == null && res != null) {
+                    fallbackResult = res;
+                } else {
+                    closeProxyPayloadQuietly(res);
+                }
             } catch (Throwable t) {
                 lastError = t;
             }
@@ -1951,7 +2006,9 @@ public final class CspEngine implements SourceEngine {
     }
 
     private String call(String operation, Call c, boolean cmsObject) throws Exception {
-        synchronized (pluginLock) {
+        pluginLock.lock();
+        try {
+            if (closed) throw new IOException("扩展来源已关闭");
             try {
                 ensurePluginActivitiesSynced(MainActivity.activeActivity);
                 String result = c.run();
@@ -1970,6 +2027,8 @@ public final class CspEngine implements SourceEngine {
                                 + "。请检查来源或稍后重试。",
                         error);
             }
+        } finally {
+            unlockPluginAndDrainDeferredDestroy();
         }
     }
 
@@ -2260,11 +2319,19 @@ public final class CspEngine implements SourceEngine {
             CloudMediaProxy.Lease next) {
         if (next == null) return;
         CloudMediaProxy.Lease evicted = null;
-        synchronized (pluginLock) {
-            ring.addLast(next);
-            if (ring.size() > MAX_RETAINED_SHARE_LEASES) {
-                evicted = ring.removeFirst();
+        boolean alreadyClosed;
+        synchronized (leaseLock) {
+            alreadyClosed = closed;
+            if (!alreadyClosed) {
+                ring.addLast(next);
+                if (ring.size() > MAX_RETAINED_SHARE_LEASES) {
+                    evicted = ring.removeFirst();
+                }
             }
+        }
+        if (alreadyClosed) {
+            if (proxy != null) proxy.releaseLease(next);
+            return;
         }
         if (evicted != null && evicted != next && proxy != null) {
             proxy.releaseLease(evicted);
@@ -2553,7 +2620,10 @@ public final class CspEngine implements SourceEngine {
                     }
                     int upstream =
                             probeUrlHttpStatus(normalizedLoc, redirectHeaders, isoSuspectedOut);
-                    return upstream != 401 && upstream != 403 && upstream != 412;
+                    return upstream != 401
+                            && upstream != 403
+                            && upstream != 404
+                            && upstream != 412;
                 }
                 return true;
             }
@@ -2695,6 +2765,43 @@ public final class CspEngine implements SourceEngine {
         }
     }
 
+    /**
+     * Detects transient Quark spider empty-URL download failures (e.g. {@code [quark](download)
+     * 夸克接口异常：HTTP 404} or code {@code 21001} after an abrupt crash leaves a stale/evicted temp
+     * {@code fid}) that warrant a brief retry before surfacing an error.
+     */
+    static boolean isRetryableQuarkTransientError(String raw) {
+        if (raw == null) return false;
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith("{")) return false;
+        try {
+            JSONObject obj = new JSONObject(trimmed);
+            JSONArray quals = new JSONArray();
+            String selected = MediaOptions.extractPlayUrl(obj.opt("url"), quals);
+            if ((selected != null && !selected.trim().isEmpty())
+                    || !obj.optString("playUrl", "").trim().isEmpty()) {
+                return false;
+            }
+            if (PlaybackController.netdiskLoginRequired(obj)) return false;
+            String msg = "";
+            for (String field : new String[] {"msg", "message", "tip"}) {
+                if (!obj.isNull(field) && obj.opt(field) instanceof String) {
+                    msg = obj.optString(field).trim();
+                    if (!msg.isEmpty()) break;
+                }
+            }
+            if (msg.isEmpty()) return false;
+            String lower = msg.toLowerCase(Locale.ROOT);
+            return lower.contains("404")
+                    || lower.contains("21001")
+                    || lower.contains("文件不存在")
+                    || (lower.contains("quark") && lower.contains("download"))
+                    || (lower.contains("夸克") && lower.contains("接口异常"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private String recoverQuarkShare(String flag, String id, String raw) {
         Application context = unwrapApplication(app);
         MainActivity activity = MainActivity.activeActivity;
@@ -2733,7 +2840,8 @@ public final class CspEngine implements SourceEngine {
             boolean deadDirectQuark =
                     directQuarkStatus == 412
                             || directQuarkStatus == 403
-                            || directQuarkStatus == 401;
+                            || directQuarkStatus == 401
+                            || directQuarkStatus == 404;
             boolean isGuardSite =
                     site != null
                             && site.api != null
@@ -2801,6 +2909,25 @@ public final class CspEngine implements SourceEngine {
                                             .openQuarkShare(parsedSpec, grant, guard);
                             if (next != null) {
                                 CloudMediaProxy proxy = CloudMediaProxy.shared();
+                                if (!guard.isCurrent()) {
+                                    proxy.releaseLease(next);
+                                    return new JSONObject().put("url", "").toString();
+                                }
+                                if (HlsStreamProxy.looksLikeHls(next.upstreamUrl, "")) {
+                                    proxy.releaseLease(next);
+                                    JSONObject recovered =
+                                            new JSONObject()
+                                                    .put("url", next.upstreamUrl)
+                                                    .put("parse", 0)
+                                                    .put("mimeType", "application/x-mpegURL");
+                                    if (next.upstreamHeaders != null
+                                            && !next.upstreamHeaders.isEmpty()) {
+                                        recovered.put(
+                                                "header", new JSONObject(next.upstreamHeaders));
+                                    }
+                                    copyAuxMediaFields(result, recovered);
+                                    return recovered.toString();
+                                }
                                 quarkShareLease = next;
                                 retainShareLease(proxy, quarkShareLeases, next);
                                 JSONObject recovered =
@@ -3017,6 +3144,21 @@ public final class CspEngine implements SourceEngine {
                         try {
                             raw = spider.playerContent(flag, id, mutableFlags(vipFlags));
                             if (raw != null && !raw.trim().isEmpty()) {
+                                if (isQuarkLine
+                                        && attempt == 0
+                                        && isRetryableQuarkTransientError(raw)) {
+                                    AppLog.i(
+                                            "CloudPlayback",
+                                            "Quark spider returned transient 404/download error;"
+                                                    + " retrying playerContent once");
+                                    try {
+                                        Thread.sleep(400);
+                                    } catch (InterruptedException ie) {
+                                        Thread.currentThread().interrupt();
+                                        break;
+                                    }
+                                    continue;
+                                }
                                 break;
                             }
                         } catch (Throwable t) {
@@ -3096,7 +3238,9 @@ public final class CspEngine implements SourceEngine {
     }
 
     public String action(String value) throws Exception {
-        synchronized (pluginLock) {
+        pluginLock.lock();
+        try {
+            if (closed) throw new IOException("扩展来源已关闭");
             try {
                 PluginDialogStyler.allowInteractivePluginUi();
                 syncAllPluginActivities(MainActivity.activeActivity);
@@ -3107,6 +3251,8 @@ public final class CspEngine implements SourceEngine {
                 throw new EngineException(
                         "来源交互失败：" + unwrap(error).getClass().getSimpleName(), unwrap(error));
             }
+        } finally {
+            unlockPluginAndDrainDeferredDestroy();
         }
     }
 
@@ -3168,7 +3314,9 @@ public final class CspEngine implements SourceEngine {
 
     @Override
     public String detailAction(String id) throws Exception {
-        synchronized (pluginLock) {
+        pluginLock.lock();
+        try {
+            if (closed) throw new IOException("扩展来源已关闭");
             try {
                 PluginDialogStyler.allowInteractivePluginUi();
                 syncAllPluginActivities(MainActivity.activeActivity);
@@ -3193,6 +3341,8 @@ public final class CspEngine implements SourceEngine {
                 diagnostic("detail_action_failed", site.api, cause);
                 throw new EngineException("来源交互失败：" + cause.getClass().getSimpleName(), cause);
             }
+        } finally {
+            unlockPluginAndDrainDeferredDestroy();
         }
     }
 
@@ -3200,23 +3350,92 @@ public final class CspEngine implements SourceEngine {
         return true;
     }
 
-    public void close() {
-        synchronized (pluginLock) {
+    @Override
+    public boolean isClosed() {
+        return closed;
+    }
+
+    private void runDeferredDestroyIfLocked() {
+        if (pluginLock.getHoldCount() == 1
+                && pendingDestroy.get()
+                && destroyed.compareAndSet(false, true)) {
             try {
-                if (!ucShareLeases.isEmpty() || !quarkShareLeases.isEmpty()) {
-                    CloudMediaProxy proxy = CloudMediaProxy.shared();
-                    while (!ucShareLeases.isEmpty()) {
-                        proxy.releaseLease(ucShareLeases.removeFirst());
-                    }
-                    while (!quarkShareLeases.isEmpty()) {
-                        proxy.releaseLease(quarkShareLeases.removeFirst());
-                    }
-                }
-                ucShareLease = null;
-                quarkShareLease = null;
                 spider.destroy();
             } catch (Throwable e) {
                 AppLog.w("CspEngine", "destroy failed: " + site.api, e);
+            }
+        }
+    }
+
+    private void unlockPluginAndDrainDeferredDestroy() {
+        boolean lastHold = pluginLock.getHoldCount() == 1;
+        if (lastHold) {
+            runDeferredDestroyIfLocked();
+        }
+        pluginLock.unlock();
+        if (lastHold && pendingDestroy.get() && !destroyed.get() && pluginLock.tryLock()) {
+            try {
+                runDeferredDestroyIfLocked();
+            } finally {
+                pluginLock.unlock();
+            }
+        }
+    }
+
+    public void close() {
+        closed = true;
+        List<CloudMediaProxy.Lease> leasesToRelease = new ArrayList<>();
+        synchronized (leaseLock) {
+            while (!ucShareLeases.isEmpty()) {
+                leasesToRelease.add(ucShareLeases.removeFirst());
+            }
+            while (!quarkShareLeases.isEmpty()) {
+                leasesToRelease.add(quarkShareLeases.removeFirst());
+            }
+            ucShareLease = null;
+            quarkShareLease = null;
+        }
+        if (!leasesToRelease.isEmpty()) {
+            try {
+                CloudMediaProxy proxy = CloudMediaProxy.shared();
+                for (CloudMediaProxy.Lease lease : leasesToRelease) {
+                    try {
+                        proxy.releaseLease(lease);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            } catch (Throwable e) {
+                AppLog.w("CspEngine", "lease cleanup failed: " + site.api, e);
+            }
+        }
+        boolean acquired = false;
+        try {
+            acquired = pluginLock.tryLock(200L, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+        if (acquired) {
+            try {
+                if (destroyed.compareAndSet(false, true)) {
+                    try {
+                        spider.destroy();
+                    } catch (Throwable e) {
+                        AppLog.w("CspEngine", "destroy failed: " + site.api, e);
+                    }
+                }
+            } finally {
+                pluginLock.unlock();
+            }
+            return;
+        }
+        // A wedged spider call currently holds pluginLock: mark deferred destroy and return
+        // immediately so ENGINE_CLOSE_EXECUTOR threads can never starve or deadlock.
+        pendingDestroy.set(true);
+        if (pluginLock.tryLock()) {
+            try {
+                runDeferredDestroyIfLocked();
+            } finally {
+                pluginLock.unlock();
             }
         }
     }

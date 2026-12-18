@@ -158,12 +158,61 @@ final class SourceController {
     }
 
     private static final Object PROXY_LOCK = new Object();
+    private static final int MAX_RETAINED_WEBVIEW_ENGINES = 3;
+    private static final java.util.concurrent.ThreadPoolExecutor ENGINE_CLOSE_EXECUTOR =
+            createEngineCloseExecutor();
+
+    private static java.util.concurrent.ThreadPoolExecutor createEngineCloseExecutor() {
+        java.util.concurrent.ThreadPoolExecutor exec =
+                new java.util.concurrent.ThreadPoolExecutor(
+                        4,
+                        4,
+                        30L,
+                        java.util.concurrent.TimeUnit.SECONDS,
+                        new java.util.concurrent.LinkedBlockingQueue<Runnable>(),
+                        r -> {
+                            Thread t = new Thread(r, "close-source-engines");
+                            t.setDaemon(true);
+                            return t;
+                        });
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
+
+    private static void closeEnginesAsync(final List<SourceEngine> enginesToClose) {
+        if (enginesToClose == null || enginesToClose.isEmpty()) return;
+        // Close non-CSP engines (WebViewJsEngine, JsEngine, NativePythonEngine, etc.) first and
+        // submit each engine individually so one busy gate cannot delay unrelated closures.
+        List<SourceEngine> fastFirst = new ArrayList<>(enginesToClose.size());
+        List<SourceEngine> others = new ArrayList<>();
+        for (SourceEngine eng : enginesToClose) {
+            if (eng == null) continue;
+            SourceEngine inner =
+                    eng instanceof QueuedSourceEngine ? ((QueuedSourceEngine) eng).delegate : eng;
+            if (inner instanceof CspEngine) {
+                others.add(eng);
+            } else {
+                fastFirst.add(eng);
+            }
+        }
+        fastFirst.addAll(others);
+        for (final SourceEngine eng : fastFirst) {
+            ENGINE_CLOSE_EXECUTOR.execute(
+                    () -> {
+                        try {
+                            eng.close();
+                        } catch (Throwable ignored) {
+                        }
+                    });
+        }
+    }
 
     static SourceEngine engine(MainActivity a, Cms.Site requestedSite, TvSearchContext context)
             throws Exception {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         final Cms.Config snapshot;
         final int epoch;
+        SourceEngine wedgedToClose = null;
         synchronized (a.engines) {
             if (context != null && !context.matches(a.config, a.privateMode, a.engineEpoch))
                 throw new IOException("搜索上下文已失效");
@@ -171,11 +220,15 @@ final class SourceController {
             if (existing instanceof QueuedSourceEngine
                     && ((QueuedSourceEngine) existing).isWedged()) {
                 a.engines.remove(requestedSite.key);
+                wedgedToClose = existing;
                 existing = null;
             }
             if (existing != null) return existing;
             snapshot = a.config;
             epoch = a.engineEpoch;
+        }
+        if (wedgedToClose != null) {
+            closeEnginesAsync(java.util.Collections.singletonList(wedgedToClose));
         }
         return a.engineInitializations.get(
                 epoch + ":" + requestedSite.key,
@@ -273,6 +326,7 @@ final class SourceController {
                     } else throw new IOException("来源需要尚未启用的扩展引擎");
                     SourceEngine created = new QueuedSourceEngine(raw);
                     List<SourceEngine> evicted = java.util.Collections.emptyList();
+                    boolean published = false;
                     synchronized (a.engines) {
                         if (epoch == a.engineEpoch
                                 && (context == null
@@ -280,47 +334,68 @@ final class SourceController {
                                                 a.config, a.privateMode, a.engineEpoch))) {
                             if (raw instanceof JsEngine) ((JsEngine) raw).activate();
                             a.engines.put(s.key, created);
-                            int maxRetained = isConstrainedHeap(a) ? 20 : 48;
-                            evicted = collectEvictableEnginesLocked(a, maxRetained);
-                            if (!evicted.isEmpty()) {
-                                final List<SourceEngine> toClose = evicted;
-                                Thread t =
-                                        new Thread(
-                                                () -> {
-                                                    for (SourceEngine old : toClose) {
-                                                        try {
-                                                            old.close();
-                                                        } catch (Throwable ignored) {
-                                                        }
-                                                    }
-                                                },
-                                                "evict-source-engines");
-                                t.setDaemon(true);
-                                t.start();
-                            }
-                            return created;
+                            int maxRetained = isConstrainedHeap(a) ? 12 : 16;
+                            evicted = collectEvictableEnginesLocked(a, maxRetained, s.key);
+                            published = true;
                         }
+                    }
+                    if (published) {
+                        if (!evicted.isEmpty()) {
+                            closeEnginesAsync(evicted);
+                        }
+                        return created;
                     }
                     created.close();
                     throw new IOException("配置已更改，请重新选择来源");
                 });
     }
 
-    private static List<SourceEngine> collectEvictableEnginesLocked(
-            MainActivity a, int maxRetained) {
-        if (a == null || a.engines.size() <= maxRetained) {
+    static List<SourceEngine> collectEvictableEnginesLocked(
+            MainActivity a, int maxRetained, String protectKey) {
+        if (a == null || a.engines.isEmpty()) {
             return java.util.Collections.emptyList();
         }
         String activeKey = a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
-        int toEvict = a.engines.size() - maxRetained;
         List<SourceEngine> evicted = new ArrayList<>();
+        // Strictly cap concurrent Chromium WebViewJsEngine instances regardless of total cache
+        // budget so browsing multiple JS sites never exhausts process FD/RSS budgets.
+        int webViewCount = 0;
+        for (SourceEngine eng : a.engines.values()) {
+            SourceEngine inner =
+                    eng instanceof QueuedSourceEngine ? ((QueuedSourceEngine) eng).delegate : eng;
+            if (inner instanceof WebViewJsEngine) webViewCount++;
+        }
+        if (webViewCount > MAX_RETAINED_WEBVIEW_ENGINES) {
+            int excessWv = webViewCount - MAX_RETAINED_WEBVIEW_ENGINES;
+            java.util.Iterator<java.util.Map.Entry<String, SourceEngine>> wvIt =
+                    a.engines.entrySet().iterator();
+            while (wvIt.hasNext() && excessWv > 0) {
+                java.util.Map.Entry<String, SourceEngine> entry = wvIt.next();
+                String key = entry.getKey();
+                SourceEngine eng = entry.getValue();
+                if (key != null && (key.equals(activeKey) || key.equals(protectKey))) continue;
+                SourceEngine inner =
+                        eng instanceof QueuedSourceEngine
+                                ? ((QueuedSourceEngine) eng).delegate
+                                : eng;
+                if (inner instanceof WebViewJsEngine) {
+                    wvIt.remove();
+                    excessWv--;
+                    if (eng != null) evicted.add(eng);
+                }
+            }
+        }
+        if (a.engines.size() <= maxRetained) {
+            return evicted;
+        }
+        int toEvict = a.engines.size() - maxRetained;
         java.util.Iterator<java.util.Map.Entry<String, SourceEngine>> it =
                 a.engines.entrySet().iterator();
         while (it.hasNext() && toEvict > 0) {
             java.util.Map.Entry<String, SourceEngine> entry = it.next();
             String key = entry.getKey();
             SourceEngine eng = entry.getValue();
-            if (key != null && key.equals(activeKey)) continue;
+            if (key != null && (key.equals(activeKey) || key.equals(protectKey))) continue;
             SourceEngine inner =
                     eng instanceof QueuedSourceEngine ? ((QueuedSourceEngine) eng).delegate : eng;
             if (inner instanceof CspEngine) continue;
@@ -345,22 +420,11 @@ final class SourceController {
         if (a == null) return;
         final List<SourceEngine> evicted;
         synchronized (a.engines) {
-            evicted = collectEvictableEnginesLocked(a, 8);
+            evicted = collectEvictableEnginesLocked(a, 8, null);
         }
-        if (evicted.isEmpty()) return;
-        Thread t =
-                new Thread(
-                        () -> {
-                            for (SourceEngine eng : evicted) {
-                                try {
-                                    eng.close();
-                                } catch (Throwable ignored) {
-                                }
-                            }
-                        },
-                        "trim-source-engines");
-        t.setDaemon(true);
-        t.start();
+        if (!evicted.isEmpty()) {
+            closeEnginesAsync(evicted);
+        }
     }
 
     static void evictSiteEngine(MainActivity a, String siteKey) {
@@ -450,19 +514,7 @@ final class SourceController {
             a.spiderGateway.clearCachedEngines();
         }
         if (!evicted.isEmpty()) {
-            Thread t =
-                    new Thread(
-                            () -> {
-                                for (SourceEngine eng : evicted) {
-                                    try {
-                                        eng.close();
-                                    } catch (Throwable ignored) {
-                                    }
-                                }
-                            },
-                            "cookie-sync-evict");
-            t.setDaemon(true);
-            t.start();
+            closeEnginesAsync(evicted);
         }
         return evicted.size();
     }
@@ -743,13 +795,9 @@ final class SourceController {
                 a.localProxy = null;
             }
         }
-        if (!old.isEmpty())
-            new Thread(
-                            () -> {
-                                for (SourceEngine e : old) e.close();
-                            },
-                            "close-source-engines")
-                    .start();
+        if (!old.isEmpty()) {
+            closeEnginesAsync(old);
+        }
     }
 
     static volatile long lastConfigActionAt;
@@ -1148,7 +1196,11 @@ final class SourceController {
     static <T> void load(
             MainActivity a, String label, MainActivity.Work<T> task, MainActivity.Done<T> done) {
         final int ticket = a.generation;
-        TextView loading = a.text(label, 17, MainActivity.MUTED);
+        TextView loading =
+                a.text(
+                        label,
+                        17,
+                        !a.isTvDevice() ? a.mobilePalette().textSecondary : MainActivity.MUTED);
         a.body.addView(loading);
         a.submitPage(
                 () -> {
@@ -4553,8 +4605,14 @@ final class SourceController {
             final Runnable onCommitted)
             throws Exception {
         a.configImportSeq.incrementAndGet();
-        if (!c.warehouse.isEmpty()) origin = c.warehouse;
-        else if (!c.origin.isEmpty()) origin = c.origin;
+        if (SubscriptionManager.isMergedOrigin(origin)
+                || SubscriptionManager.isMergedOrigin(c.origin)) {
+            if (origin == null || origin.isEmpty()) origin = c.origin;
+        } else if (!c.warehouse.isEmpty()) {
+            origin = c.warehouse;
+        } else if (!c.origin.isEmpty()) {
+            origin = c.origin;
+        }
         if (origin == null) origin = "";
         final ConfigLibrary library =
                 a.configStore != null ? new ConfigLibrary(a.configStore.directory) : null;

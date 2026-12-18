@@ -208,27 +208,59 @@ final class CloudMediaProxy implements Closeable {
                         t.setDaemon(true);
                         return t;
                     });
-    private final ExecutorService chunkPool =
-            Executors.newCachedThreadPool(
-                    r -> {
-                        Thread t = new Thread(r, "marco-cloud-proxy-chunk");
-                        t.setDaemon(true);
-                        return t;
-                    });
+    private final ExecutorService chunkPool = createChunkPool();
+
+    private static ExecutorService createChunkPool() {
+        ThreadPoolExecutor exec =
+                new ThreadPoolExecutor(
+                        24,
+                        24,
+                        30L,
+                        TimeUnit.SECONDS,
+                        new java.util.concurrent.LinkedBlockingQueue<Runnable>(),
+                        r -> {
+                            Thread t = new Thread(r, "marco-cloud-proxy-chunk");
+                            t.setDaemon(true);
+                            return t;
+                        });
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
+
     private volatile boolean closed;
 
     CloudMediaProxy() throws IOException {
-        this.server = new ServerSocket();
-        this.server.setReuseAddress(true);
-        this.server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+        ServerSocket bound = new ServerSocket();
+        try {
+            bound.setReuseAddress(true);
+            bound.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+        } catch (Throwable bindErr) {
+            try {
+                bound.close();
+            } catch (Throwable ignored) {
+            }
+            if (bindErr instanceof IOException) throw (IOException) bindErr;
+            if (bindErr instanceof RuntimeException) throw (RuntimeException) bindErr;
+            throw new IOException("CloudMediaProxy bind failed", bindErr);
+        }
+        this.server = bound;
         Thread accept =
                 new Thread(
                         () -> {
                             while (!closed) {
+                                Socket sock = null;
                                 try {
-                                    Socket sock = server.accept();
-                                    connectionPool.execute(() -> serve(sock));
+                                    sock = server.accept();
+                                    final Socket accepted = sock;
+                                    connectionPool.execute(() -> serve(accepted));
+                                    sock = null;
                                 } catch (Throwable e) {
+                                    if (sock != null) {
+                                        try {
+                                            sock.close();
+                                        } catch (Throwable ignored) {
+                                        }
+                                    }
                                     if (!closed) {
                                         try {
                                             Thread.sleep(20);
@@ -801,6 +833,14 @@ final class CloudMediaProxy implements Closeable {
                             && isSameVendorCloudRedirect(originUri, hopUri);
             HttpURLConnection conn = ProxyAddress.openHttpConnection(hopUrl);
             window.activeConnections.put(conn, Boolean.TRUE);
+            if (!lease.isWindowCurrent(window)) {
+                window.activeConnections.remove(conn);
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {
+                }
+                return null;
+            }
             try {
                 conn.setRequestMethod("GET");
                 conn.setInstanceFollowRedirects(false);

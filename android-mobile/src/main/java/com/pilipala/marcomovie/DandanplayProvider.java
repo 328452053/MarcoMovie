@@ -1213,11 +1213,13 @@ public final class DandanplayProvider implements DanmuProvider {
         }
         if (enc.contains("deflate")) {
             for (boolean nowrap : new boolean[] {true, false}) {
+                Inflater inflater = new Inflater(nowrap);
                 try (InputStream inf =
-                        new InflaterInputStream(
-                                new ByteArrayInputStream(raw), new Inflater(nowrap))) {
+                        new InflaterInputStream(new ByteArrayInputStream(raw), inflater)) {
                     return new String(readBounded(inf, MAX_PAYLOAD_BYTES, token), UTF_8);
                 } catch (IOException ignored) {
+                } finally {
+                    inflater.end();
                 }
             }
         }

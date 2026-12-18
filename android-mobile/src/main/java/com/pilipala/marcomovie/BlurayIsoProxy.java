@@ -621,7 +621,18 @@ final class BlurayIsoProxy implements Closeable {
                             connectTimeoutMs,
                             readTimeoutMs);
             if (usedCachedRedirect) {
-                int status = conn.getResponseCode();
+                int status;
+                try {
+                    status = conn.getResponseCode();
+                } catch (Throwable e) {
+                    try {
+                        conn.disconnect();
+                    } catch (Throwable ignored) {
+                    }
+                    if (e instanceof IOException) throw (IOException) e;
+                    if (e instanceof RuntimeException) throw (RuntimeException) e;
+                    throw new IOException("Cached redirect probe failed", e);
+                }
                 if (status == 401 || status == 403 || status == 410 || status == 412) {
                     conn.disconnect();
                     resolvedRedirect = null;
@@ -2615,17 +2626,37 @@ final class BlurayIsoProxy implements Closeable {
     private volatile boolean closed;
 
     BlurayIsoProxy() throws IOException {
-        this.server = new ServerSocket();
-        this.server.setReuseAddress(true);
-        this.server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+        ServerSocket bound = new ServerSocket();
+        try {
+            bound.setReuseAddress(true);
+            bound.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+        } catch (Throwable bindErr) {
+            try {
+                bound.close();
+            } catch (Throwable ignored) {
+            }
+            if (bindErr instanceof IOException) throw (IOException) bindErr;
+            if (bindErr instanceof RuntimeException) throw (RuntimeException) bindErr;
+            throw new IOException("BlurayIsoProxy bind failed", bindErr);
+        }
+        this.server = bound;
         Thread accept =
                 new Thread(
                         () -> {
                             while (!closed) {
+                                Socket sock = null;
                                 try {
-                                    Socket sock = server.accept();
-                                    connectionPool.execute(() -> serve(sock));
+                                    sock = server.accept();
+                                    final Socket accepted = sock;
+                                    connectionPool.execute(() -> serve(accepted));
+                                    sock = null;
                                 } catch (Throwable e) {
+                                    if (sock != null) {
+                                        try {
+                                            sock.close();
+                                        } catch (Throwable ignored) {
+                                        }
+                                    }
                                     if (!closed) {
                                         try {
                                             Thread.sleep(20L);

@@ -787,6 +787,107 @@ final class DownloadManager {
         save();
     }
 
+    /** Atomically pauses all matching waiting/running tasks with a single persistence flush. */
+    int pauseBatch(java.util.Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return 0;
+        java.util.Set<String> targetIds = new java.util.HashSet<>(ids);
+        List<Run> toStop = new ArrayList<>();
+        int paused = 0;
+        synchronized (this) {
+            for (Task t : tasks) {
+                if (t == null || !targetIds.contains(t.id)) continue;
+                if (t.state != WAITING && t.state != RUNNING) continue;
+                t.state = PAUSED;
+                t.retrying = false;
+                t.speed = 0;
+                t.pendingResume = false;
+                Run run = t.run;
+                if (run != null) {
+                    run.stop = true;
+                    if (!run.started) run.finished = true;
+                    toStop.add(run);
+                }
+                paused++;
+            }
+        }
+        for (Run run : toStop) {
+            stop(run);
+        }
+        if (paused > 0) save();
+        return paused;
+    }
+
+    /** Atomically resumes/retries all matching paused/failed tasks with a single persistence flush. */
+    int resumeBatch(java.util.Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return 0;
+        java.util.Set<String> targetIds = new java.util.HashSet<>(ids);
+        int resumed = 0;
+        synchronized (this) {
+            for (Task t : tasks) {
+                if (t == null || !targetIds.contains(t.id)) continue;
+                if (t.state != PAUSED && t.state != FAILED) continue;
+                t.error = "";
+                t.retryCount = 0;
+                t.retrying = false;
+                if (t.run != null && !t.run.finished) {
+                    t.state = WAITING;
+                    t.pendingResume = true;
+                } else {
+                    schedule(t);
+                }
+                resumed++;
+            }
+        }
+        if (resumed > 0) save();
+        return resumed;
+    }
+
+    /**
+     * Atomically removes all matching download tasks, stops active transfers, cleans up inactive
+     * local media files on one background worker thread, and persists the queue once.
+     */
+    int deleteBatch(java.util.Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return 0;
+        java.util.Set<String> targetIds = new java.util.HashSet<>(ids);
+        List<Task> removedTasks = new ArrayList<>();
+        List<Run> toStop = new ArrayList<>();
+        List<Task> inactiveToClean = new ArrayList<>();
+        synchronized (this) {
+            for (int i = tasks.size() - 1; i >= 0; i--) {
+                Task t = tasks.get(i);
+                if (t == null || !targetIds.contains(t.id)) continue;
+                tasks.remove(i);
+                t.removed = true;
+                removedTasks.add(t);
+                Run run = t.run;
+                boolean active = run != null && run.started && !run.finished;
+                if (run != null) {
+                    run.stop = true;
+                    toStop.add(run);
+                }
+                if (!active) {
+                    inactiveToClean.add(t);
+                }
+            }
+        }
+        for (Run run : toStop) {
+            stop(run);
+        }
+        if (!inactiveToClean.isEmpty()) {
+            final List<Task> cleanList = inactiveToClean;
+            new Thread(
+                            () -> {
+                                for (Task gone : cleanList) {
+                                    cleanup(gone);
+                                }
+                            },
+                            "movie-download-batch-clean")
+                    .start();
+        }
+        if (!removedTasks.isEmpty()) save();
+        return removedTasks.size();
+    }
+
     String folderPath() {
         try {
             return folder().getAbsolutePath();

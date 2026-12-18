@@ -20,16 +20,33 @@ public final class MainActivity extends Activity {
     static final int WHITE = 0xfff5f5f7, MUTED = 0xffa1a1aa, DARK = 0xff101013;
     final Handler ui = new Handler(Looper.getMainLooper());
     int cloudFilePlaySequence;
-    final ExecutorService worker = Executors.newFixedThreadPool(8);
-    final ExecutorService details = Executors.newFixedThreadPool(12);
-    final ExecutorService raceCoord = Executors.newFixedThreadPool(4);
+    private static ExecutorService createTimeoutFixedPool(int threads, final String name) {
+        ThreadPoolExecutor exec =
+                new ThreadPoolExecutor(
+                        threads,
+                        threads,
+                        30L,
+                        TimeUnit.SECONDS,
+                        new LinkedBlockingQueue<Runnable>(),
+                        r -> {
+                            Thread t = new Thread(r, name);
+                            t.setDaemon(true);
+                            return t;
+                        });
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
+
+    final ExecutorService worker = createTimeoutFixedPool(8, "mm-worker");
+    final ExecutorService details = createTimeoutFixedPool(12, "mm-details");
+    final ExecutorService raceCoord = createTimeoutFixedPool(4, "mm-race");
     final DetailCache detailCache = new DetailCache();
     final SingleFlight<String> detailFlights = new SingleFlight<>();
     Future<?> detailPrefetch;
     final List<Future<?>> pageRequests = new ArrayList<>();
-    final ExecutorService artwork = Executors.newFixedThreadPool(8);
+    final ExecutorService artwork = createTimeoutFixedPool(8, "mm-artwork");
     final List<Future<?>> artworkRequests = new ArrayList<>();
-    final ExecutorService phoneticWork = Executors.newSingleThreadExecutor();
+    final ExecutorService phoneticWork = createTimeoutFixedPool(1, "mm-phonetic");
     final LinkedHashSet<String> pendingTitles = new LinkedHashSet<>();
     final Runnable learnPendingTitles = this::learnPendingTitles;
 
@@ -2247,7 +2264,7 @@ public final class MainActivity extends Activity {
     }
 
     void paragraph(String s) {
-        TextView t = text(s, 16, MUTED);
+        TextView t = text(s, 16, !isTvDevice() ? mobilePalette().textSecondary : MUTED);
         t.setLineSpacing(dp(5), 1);
         body.addView(t);
         gap(body, 14);
@@ -2397,6 +2414,7 @@ public final class MainActivity extends Activity {
             searchScreen.close();
             searchScreen = null;
         }
+        updateScreen = null;
         stopWeb();
         stopMagnet();
         releasePlayer();
@@ -2505,11 +2523,13 @@ public final class MainActivity extends Activity {
             }
         }
         if (!title.isEmpty()) {
-            TextView eye = text(eyebrow, 12, 0xffa9c9f3);
+            int eyeColor = !isTvDevice() ? mobilePalette().accent : 0xffa9c9f3;
+            int headingColor = !isTvDevice() ? mobilePalette().textPrimary : WHITE;
+            TextView eye = text(eyebrow, 12, eyeColor);
             eye.setLetterSpacing(.15f);
             body.addView(eye);
             gap(body, 10);
-            TextView heading = text(title, 36, WHITE);
+            TextView heading = text(title, 36, headingColor);
             heading.setTypeface(null, Typeface.BOLD);
             body.addView(heading);
             gap(body, 16);
@@ -4607,6 +4627,8 @@ public final class MainActivity extends Activity {
         ImmersivePoster.trimMemory(level);
         MobileClearLogoResolver.trimMemory(level);
         MobileHeroArtworkResolver.trimMemory(level);
+        MobileMediaBadgePacks.trimMemory(level);
+        MpvPlayer.trimMemory(level);
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
             SourceController.trimIdleSearchEngines(this);
         }
@@ -4619,6 +4641,8 @@ public final class MainActivity extends Activity {
         ImmersivePoster.trimMemory(TRIM_MEMORY_COMPLETE);
         MobileClearLogoResolver.trimMemory(TRIM_MEMORY_COMPLETE);
         MobileHeroArtworkResolver.trimMemory(TRIM_MEMORY_COMPLETE);
+        MobileMediaBadgePacks.trimMemory(TRIM_MEMORY_COMPLETE);
+        MpvPlayer.trimMemory(TRIM_MEMORY_COMPLETE);
         SourceController.trimIdleSearchEngines(this);
     }
 
@@ -4644,7 +4668,9 @@ public final class MainActivity extends Activity {
                 .listen(
                         () -> {
                             if (updateScreen != null) updateScreen.refresh();
+                            MobileSettingsScreen.refreshUpdateBadges(this);
                             if (foreground
+                                    && updateScreen == null
                                     && current != null
                                     && current.home
                                     && appDialog == null
@@ -4811,6 +4837,10 @@ public final class MainActivity extends Activity {
                         || switchingPrivacy
                         || externalActivityPending
                         || (appDialog != null && appDialog.isShowing())
+                        || AppDialog.hasActiveDialog(this)
+                        || (sourceDialog != null && sourceDialog.isShowing())
+                        || (accountDialog != null && accountDialog.isShowing())
+                        || MobileBottomSheet.hasActiveDialog(this)
                         || (playbackControls != null && playbackControls.dialogOpen)
                         || playbackLoading != null);
     }
@@ -5102,6 +5132,22 @@ public final class MainActivity extends Activity {
             MobileDetailScreen.resetDetailSelectionState();
         }
         cancelActiveTransition();
+        MobileBottomSheet.dismissAllActive(this);
+        AppDialog.dismissAllActive(this);
+        if (sourceDialog != null) {
+            try {
+                sourceDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+            sourceDialog = null;
+        }
+        if (accountDialog != null) {
+            try {
+                accountDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+            accountDialog = null;
+        }
         MobileAuthorNotice.dismissActive();
         dismissOnboarding();
         clearPlaybackLoading();
@@ -5129,6 +5175,7 @@ public final class MainActivity extends Activity {
         ui.removeCallbacksAndMessages(null);
         images.evictAll();
         ImmersivePoster.trimMemory(TRIM_MEMORY_COMPLETE);
+        MobileMediaBadgePacks.clearIconCache();
         clearStartupBootGuard(getCacheDir());
         super.onDestroy();
     }

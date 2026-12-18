@@ -395,10 +395,12 @@ public final class JsEngine implements SourceEngine {
                         initialize();
                         return null;
                     });
-        } catch (Exception e) {
+        } catch (Throwable e) {
             failedOperation = true;
             close();
-            throw e;
+            if (e instanceof Exception) throw (Exception) e;
+            if (e instanceof Error) throw (Error) e;
+            throw new IOException("JavaScript 来源初始化失败", e);
         }
     }
 
@@ -1652,7 +1654,7 @@ public final class JsEngine implements SourceEngine {
                                     cleanup.finish();
                                 }
                             }
-                        } catch (Exception ignored) {
+                        } catch (Throwable ignored) {
                         } finally {
                             if (nativeDeadline != null) {
                                 nativeDeadline.close();

@@ -8,6 +8,7 @@ import java.net.URI;
 final class UpdatePolicy {
     static final long MAX_APK = 128L * 1024 * 1024;
     static final long SPACE_RESERVE_BYTES = 16L * 1024 * 1024;
+    static final int LEGACY_FROZEN_VERSION_CODE = 50;
     static final String FEED =
             "https://raw.githubusercontent.com/Pilipala9919/mtv/main/movie/updates/";
     static final String MIRROR = "https://marcotv.wlj9919.top/movie/";
@@ -16,6 +17,23 @@ final class UpdatePolicy {
         if (!"stable".equals(channel) && !"preview".equals(channel))
             throw new IllegalArgumentException("channel");
         return new String[] {MIRROR + "updates/" + channel + ".json", FEED + channel + ".json"};
+    }
+
+    static boolean isLegacyFeedUrl(String url) {
+        if (url == null) return false;
+        return url.equals(MIRROR + "updates/preview.json")
+                || url.equals(FEED + "preview.json")
+                || url.equals(MIRROR + "updates/stable.json")
+                || url.equals(FEED + "stable.json");
+    }
+
+    /**
+     * Legacy root feeds ({@code preview.json} / {@code stable.json}) are frozen at v0.5.0
+     * (versionCode 50). Modern platform clients must not silently fall back to them when dedicated
+     * feeds fail transiently, otherwise a network error is misreported as "up to date".
+     */
+    static boolean shouldSkipLegacyFeed(String url, int installedCode) {
+        return isLegacyFeedUrl(url) && installedCode > LEGACY_FROZEN_VERSION_CODE;
     }
 
     static String platform(boolean mobile) {

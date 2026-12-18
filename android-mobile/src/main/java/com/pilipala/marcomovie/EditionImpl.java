@@ -220,21 +220,25 @@ final class EditionImpl {
                                             (HttpURLConnection)
                                                     new URL(Cms.normalizeHttp(target))
                                                             .openConnection();
-                                    conn.setRequestMethod("POST");
-                                    conn.setDoOutput(true);
-                                    conn.setConnectTimeout(8000);
-                                    conn.setReadTimeout(12000);
-                                    conn.setRequestProperty(
-                                            "Content-Type",
-                                            "application/x-www-form-urlencoded; charset=UTF-8");
-                                    byte[] body =
-                                            ("address=" + URLEncoder.encode(originUrl, "UTF-8"))
-                                                    .getBytes("UTF-8");
-                                    try (OutputStream out = conn.getOutputStream()) {
-                                        out.write(body);
+                                    final int code;
+                                    try {
+                                        conn.setRequestMethod("POST");
+                                        conn.setDoOutput(true);
+                                        conn.setConnectTimeout(8000);
+                                        conn.setReadTimeout(12000);
+                                        conn.setRequestProperty(
+                                                "Content-Type",
+                                                "application/x-www-form-urlencoded; charset=UTF-8");
+                                        byte[] body =
+                                                ("address=" + URLEncoder.encode(originUrl, "UTF-8"))
+                                                        .getBytes("UTF-8");
+                                        try (OutputStream out = conn.getOutputStream()) {
+                                            out.write(body);
+                                        }
+                                        code = conn.getResponseCode();
+                                    } finally {
+                                        conn.disconnect();
                                     }
-                                    int code = conn.getResponseCode();
-                                    conn.disconnect();
                                     a.ui.post(
                                             () ->
                                                     a.toast(

@@ -510,6 +510,7 @@ public class MoviePlayer {
                                                     .build())
                                     .setLooper(Looper.getMainLooper())
                                     .build();
+                    try {
                     androidx.media3.exoplayer.trackselection.DefaultTrackSelector.Parameters.Builder
                             trackParams =
                                     new androidx.media3.exoplayer.trackselection
@@ -869,6 +870,14 @@ public class MoviePlayer {
                                     }
                                 }
                             });
+                    } catch (Throwable initErr) {
+                        try {
+                            exo.release();
+                        } catch (Throwable ignored) {
+                        }
+                        exo = null;
+                        throw initErr;
+                    }
                     return null;
                 });
     }
@@ -1160,37 +1169,53 @@ public class MoviePlayer {
 
                     // Ambiguous extensionless HTTP URLs: inspect a bounded response prefix off the
                     // UI thread so HLS/DASH uses the right parser without blocking main looper.
-                    Thread sniff =
-                            new Thread(
-                                    () -> {
-                                        String mime = null;
-                                        try {
-                                            mime =
-                                                    scope.call(
-                                                            () ->
-                                                                    sniffMime(
-                                                                            context,
-                                                                            address,
-                                                                            requestHeaders,
-                                                                            scope));
-                                        } catch (Exception ignored) {
-                                        }
-                                        if (scope.cancelled) return;
-                                        final String resolvedMime = mime != null ? mime : declared;
-                                        main.post(
-                                                () ->
-                                                        startExoPrepare(
-                                                                address,
-                                                                requestHeaders,
-                                                                scope,
-                                                                resolvedMime,
-                                                                ticket));
-                                    },
-                                    "media-type-probe");
-                    sniff.setDaemon(true);
-                    sniff.start();
+                    PROBE_EXECUTOR.execute(
+                            () -> {
+                                String mime = null;
+                                try {
+                                    mime =
+                                            scope.call(
+                                                    () ->
+                                                            sniffMime(
+                                                                    context,
+                                                                    address,
+                                                                    requestHeaders,
+                                                                    scope));
+                                } catch (Exception ignored) {
+                                }
+                                if (scope.cancelled) return;
+                                final String resolvedMime = mime != null ? mime : declared;
+                                main.post(
+                                        () ->
+                                                startExoPrepare(
+                                                        address,
+                                                        requestHeaders,
+                                                        scope,
+                                                        resolvedMime,
+                                                        ticket));
+                            });
                     return null;
                 });
+    }
+
+    private static final java.util.concurrent.ThreadPoolExecutor PROBE_EXECUTOR =
+            createProbeExecutor();
+
+    private static java.util.concurrent.ThreadPoolExecutor createProbeExecutor() {
+        java.util.concurrent.ThreadPoolExecutor exec =
+                new java.util.concurrent.ThreadPoolExecutor(
+                        4,
+                        4,
+                        30L,
+                        TimeUnit.SECONDS,
+                        new java.util.concurrent.LinkedBlockingQueue<Runnable>(),
+                        r -> {
+                            Thread t = new Thread(r, "media-type-probe");
+                            t.setDaemon(true);
+                            return t;
+                        });
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
     }
 
     private void startExoPrepare(

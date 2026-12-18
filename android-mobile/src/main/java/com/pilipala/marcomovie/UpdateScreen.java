@@ -54,6 +54,7 @@ final class UpdateScreen {
     private TextView sourceValueView;
     private TextView footerView;
     private TextView modeValueView;
+    private View pageRootView;
 
     UpdateScreen(MainActivity host) {
         a = host;
@@ -100,6 +101,7 @@ final class UpdateScreen {
             a.setContentView(pageRoot);
         }
         a.updateScreen = this;
+        pageRootView = a.root;
 
         // Top Navigation Bar
         if (!tv) {
@@ -552,6 +554,9 @@ final class UpdateScreen {
             }
         }
 
+        if (!tv && updates.shouldAutoCheckOnOpen()) {
+            updates.checkOnScreenOpen();
+        }
         refresh();
     }
 
@@ -568,11 +573,15 @@ final class UpdateScreen {
                     cur,
                     idx -> {
                         boolean preferGh = idx == 1;
+                        if (preferGh == updates.preferGithub()) return;
                         updates.setPreferGithub(preferGh);
                         a.mobilePrefs()
                                 .edit()
                                 .putBoolean(Prefs.UPDATE_PREFER_GITHUB, preferGh)
                                 .apply();
+                        if (!updates.busy && !updates.ready() && !"off".equals(updates.mode())) {
+                            updates.checkOnScreenOpen();
+                        }
                         refresh();
                         a.toast(preferGh ? "已切换为 GitHub 优先 · 镜像站备用" : "已切换为镜像站优先 · GitHub 备用");
                     });
@@ -593,6 +602,10 @@ final class UpdateScreen {
     }
 
     void refresh() {
+        if (a.updateScreen != this || (pageRootView != null && a.root != pageRootView)) {
+            if (a.updateScreen == this) a.updateScreen = null;
+            return;
+        }
         String installedVer = UpdateManager.installedVersion(a);
         boolean tv = a.isTvDevice();
         MobileTheme.Palette p = tv ? null : MobileTheme.of(a);
@@ -608,10 +621,17 @@ final class UpdateScreen {
                             + (updates.percent >= 0 ? " · " + updates.percent + "%" : "")
                             + "\n"
                             + modeName(updates.mode()));
-            if (updates.ready() || (rel == null && !updates.busy)) {
-                status.setTextColor(tv ? 0xff34d399 : p.success);
-            } else if (updates.busy) {
+            if (updates.busy) {
                 status.setTextColor(tv ? 0xff5ac8fa : p.accent);
+            } else if (updates.ready()
+                    || (rel == null && updates.checkState == UpdateManager.CHECK_UP_TO_DATE)) {
+                status.setTextColor(tv ? 0xff34d399 : p.success);
+            } else if (rel == null
+                    && (updates.checkState == UpdateManager.CHECK_FAILED
+                            || updates.checkState == UpdateManager.CHECK_INCOMPATIBLE)) {
+                status.setTextColor(tv ? 0xfff87171 : p.warning);
+            } else if (rel == null) {
+                status.setTextColor(tv ? MainActivity.MUTED : p.textSecondary);
             } else {
                 status.setTextColor(tv ? 0xfffbbf24 : p.warning);
             }
@@ -626,11 +646,19 @@ final class UpdateScreen {
         }
 
         if (heroMetaSubtitle != null) {
-            if (rel != null && rel.size > 0) {
+            if (updates.busy && updates.checking) {
+                heroMetaSubtitle.setText(platformLabel + " · 正在检查更新…");
+            } else if (rel != null && rel.size > 0) {
                 String sizeMb = String.format(Locale.US, "%.1f MB", rel.size / (1024f * 1024f));
                 heroMetaSubtitle.setText(platformLabel + " · 新版本可用 · " + sizeMb);
+            } else if (updates.checkState == UpdateManager.CHECK_UP_TO_DATE) {
+                heroMetaSubtitle.setText(platformLabel + " · 当前已是最新版本 " + installedVer);
+            } else if (updates.checkState == UpdateManager.CHECK_INCOMPATIBLE) {
+                heroMetaSubtitle.setText(platformLabel + " · 新版本不兼容当前系统");
+            } else if (updates.checkState == UpdateManager.CHECK_FAILED) {
+                heroMetaSubtitle.setText(platformLabel + " · 检查更新失败，请点击下方重试");
             } else {
-                heroMetaSubtitle.setText(platformLabel + " · 已安装当前版本 " + installedVer);
+                heroMetaSubtitle.setText(platformLabel + " · 当前版本 " + installedVer);
             }
         }
 
@@ -668,7 +696,7 @@ final class UpdateScreen {
 
         if (primaryBtn != null && secondaryActionBtn != null) {
             if (updates.busy) {
-                primaryBtn.setText("正在处理… 取消任务");
+                primaryBtn.setText(updates.checking ? "正在检查更新… 取消" : "正在处理… 取消任务");
                 secondaryActionBtn.setVisibility(View.GONE);
             } else if (updates.ready() && rel != null) {
                 primaryBtn.setText("现在安装 " + rel.version);
@@ -678,6 +706,9 @@ final class UpdateScreen {
                 primaryBtn.setText("下载并更新 (" + rel.version + ")");
                 secondaryActionBtn.setText("重新检查");
                 secondaryActionBtn.setVisibility(View.VISIBLE);
+            } else if (updates.checkState == UpdateManager.CHECK_FAILED) {
+                primaryBtn.setText("重新检查更新");
+                secondaryActionBtn.setVisibility(View.GONE);
             } else {
                 primaryBtn.setText("检查软件更新");
                 secondaryActionBtn.setVisibility(View.GONE);
@@ -713,7 +744,11 @@ final class UpdateScreen {
             }
         }
         if (progTitleView != null) {
-            progTitleView.setText(preferGh ? "正在优先从 GitHub 传输安装包…" : "正在优先从镜像站传输安装包…");
+            boolean activeGh =
+                    updates.busy && !updates.checking && updates.message != null
+                            ? updates.message.contains("GitHub")
+                            : preferGh;
+            progTitleView.setText(activeGh ? "正在优先从 GitHub 传输安装包…" : "正在优先从镜像站传输安装包…");
         }
         if (footerView != null) {
             footerView.setText(

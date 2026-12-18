@@ -1268,18 +1268,42 @@ final class MobileMediaBadgePacks {
         }
     }
 
+    private static final int ICON_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+
     private static LruCache<String, Bitmap> getIconCache() {
         if (ICON_BITMAP_CACHE == null) {
             synchronized (MobileMediaBadgePacks.class) {
                 if (ICON_BITMAP_CACHE == null) {
-                    ICON_BITMAP_CACHE = new LruCache<String, Bitmap>(128);
+                    ICON_BITMAP_CACHE =
+                            new LruCache<String, Bitmap>(ICON_CACHE_MAX_BYTES) {
+                                @Override
+                                protected int sizeOf(String key, Bitmap value) {
+                                    if (value == null) return 0;
+                                    int bytes =
+                                            android.os.Build.VERSION.SDK_INT >= 19
+                                                    ? value.getAllocationByteCount()
+                                                    : value.getByteCount();
+                                    return Math.max(1024, bytes);
+                                }
+                            };
                 }
             }
         }
         return ICON_BITMAP_CACHE;
     }
 
-    private static void clearIconCache() {
+    static void trimMemory(int level) {
+        if (level >= 15) {
+            clearIconCache();
+        } else if (level >= 10 && ICON_BITMAP_CACHE != null) {
+            try {
+                ICON_BITMAP_CACHE.trimToSize(ICON_CACHE_MAX_BYTES / 2);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    static void clearIconCache() {
         if (ICON_BITMAP_CACHE != null) {
             try {
                 ICON_BITMAP_CACHE.evictAll();

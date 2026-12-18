@@ -397,6 +397,82 @@ final class CrashReportStore {
                 String res = sanitize(a.player.videoResolution());
                 if (!res.isEmpty()) sb.append(", res=").append(res);
             }
+            String procRes = captureProcessResourceSummary();
+            if (!procRes.isEmpty()) {
+                if (sb.length() > 0) sb.append(", ");
+                sb.append(procRes);
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /**
+     * Captures a compact, privacy-safe summary of current open file descriptors, RLIMIT_NOFILE,
+     * thread count, and VmRSS from Linux {@code /proc/self/*} for crash and diagnostic reports.
+     */
+    static String captureProcessResourceSummary() {
+        try {
+            StringBuilder sb = new StringBuilder();
+            File fdDir = new File("/proc/self/fd");
+            String[] fds = fdDir.isDirectory() ? fdDir.list() : null;
+            String fdLimit = "";
+            File limitsFile = new File("/proc/self/limits");
+            if (limitsFile.isFile()) {
+                try (java.io.BufferedReader br =
+                        new java.io.BufferedReader(
+                                new java.io.InputStreamReader(
+                                        new java.io.FileInputStream(limitsFile),
+                                        StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        if (line.startsWith("Max open files")) {
+                            String[] parts = line.substring("Max open files".length()).trim().split("\\s+");
+                            if (parts.length >= 2) {
+                                fdLimit = parts[0] + "/" + parts[1];
+                            } else if (parts.length == 1) {
+                                fdLimit = parts[0];
+                            }
+                            break;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (fds != null) {
+                sb.append("fds=").append(fds.length);
+                if (!fdLimit.isEmpty()) sb.append(" (limit ").append(fdLimit).append(')');
+            }
+            File statusFile = new File("/proc/self/status");
+            if (statusFile.isFile()) {
+                String threads = "";
+                String vmRss = "";
+                try (java.io.BufferedReader br =
+                        new java.io.BufferedReader(
+                                new java.io.InputStreamReader(
+                                        new java.io.FileInputStream(statusFile),
+                                        StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        if (line.startsWith("Threads:")) {
+                            threads = line.substring("Threads:".length()).trim();
+                        } else if (line.startsWith("VmRSS:")) {
+                            vmRss = line.substring("VmRSS:".length()).trim();
+                        }
+                        if (!threads.isEmpty() && !vmRss.isEmpty()) break;
+                    }
+                } catch (Throwable ignored) {
+                }
+                if (!threads.isEmpty()) {
+                    if (sb.length() > 0) sb.append(", ");
+                    sb.append("threads=").append(threads);
+                }
+                if (!vmRss.isEmpty()) {
+                    if (sb.length() > 0) sb.append(", ");
+                    sb.append("vmRss=").append(vmRss);
+                }
+            }
             return sb.toString();
         } catch (Throwable ignored) {
             return "";
@@ -670,8 +746,12 @@ final class CrashReportStore {
                 byte[] buf = new byte[4096];
                 int n;
                 int limit = 512 * 1024;
-                while ((n = in.read(buf)) > 0 && out.size() < limit) {
-                    int keep = Math.min(n, limit - out.size());
+                int maxBytes =
+                        info.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE
+                                ? (4 * 1024 * 1024)
+                                : limit;
+                while ((n = in.read(buf)) > 0 && out.size() < maxBytes) {
+                    int keep = Math.min(n, maxBytes - out.size());
                     out.write(buf, 0, keep);
                 }
                 return extractSanitizedNativeTrace(out.toByteArray());
@@ -865,6 +945,8 @@ final class CrashReportStore {
             String abortMessage = "";
             List<String> causes = new ArrayList<>();
             java.util.Map<Integer, TombstoneThread> threads = new java.util.LinkedHashMap<>();
+            int openFdCount = 0;
+            java.util.Map<String, Integer> openFdCategories = new java.util.HashMap<>();
 
             while (root.hasMore()) {
                 try {
@@ -933,6 +1015,23 @@ final class CrashReportStore {
                                 threads.put(key, thr);
                             }
                         }
+                    } else if (field == 19 && wire == 2) {
+                        int[] fds = root.readLengthSlice();
+                        ProtoCursor fc = new ProtoCursor(rawTrace, fds[0], fds[1]);
+                        String fdPath = "";
+                        String fdOwner = "";
+                        while (fc.hasMore()) {
+                            long ft = fc.readVarint();
+                            int ff = (int) (ft >>> 3);
+                            int fw = (int) (ft & 0x7L);
+                            if (ff == 2 && fw == 2) fdPath = fc.readUtf8String();
+                            else if (ff == 3 && fw == 2) fdOwner = fc.readUtf8String();
+                            else fc.skip(fw);
+                        }
+                        openFdCount++;
+                        String cat = classifySanitizedFdCategory(fdPath, fdOwner);
+                        Integer prev = openFdCategories.get(cat);
+                        openFdCategories.put(cat, prev == null ? 1 : (prev + 1));
                     } else {
                         root.skip(wire);
                     }
@@ -987,6 +1086,13 @@ final class CrashReportStore {
                     out.append("Cause: ").append(cleanCause).append('\n');
                 }
             }
+            if (openFdCount > 0) {
+                out.append("OpenFds: ")
+                        .append(openFdCount)
+                        .append(" (")
+                        .append(formatTopFdCategories(openFdCategories, 6))
+                        .append(")\n");
+            }
             if (crashingThread != null) {
                 appendFormattedThread(out, "CrashingThread", crashingThread, 24);
             }
@@ -1035,6 +1141,61 @@ final class CrashReportStore {
             }
         }
         return thr;
+    }
+
+    static String classifySanitizedFdCategory(String rawPath, String rawOwner) {
+        String p = rawPath == null ? "" : rawPath.trim().toLowerCase(Locale.ROOT);
+        String o = rawOwner == null ? "" : rawOwner.trim().toLowerCase(Locale.ROOT);
+        if (p.startsWith("socket:")) return "socket";
+        if (p.startsWith("pipe:")) return "pipe";
+        if (p.startsWith("anon_inode:")) {
+            if (p.contains("dmabuf")) return "anon:dmabuf";
+            if (p.contains("sync_file") || p.contains("sync_fence")) return "anon:sync_file";
+            if (p.contains("eventpoll")) return "anon:eventpoll";
+            if (p.contains("eventfd")) return "anon:eventfd";
+            if (p.contains("timerfd")) return "anon:timerfd";
+            if (p.contains("inotify")) return "anon:inotify";
+            return "anon:other";
+        }
+        if (p.contains("dmabuf") || p.startsWith("/memfd:") || p.startsWith("/dev/ashmem")) {
+            return "memfd/dmabuf";
+        }
+        if (p.startsWith("/dev/binder") || p.startsWith("/dev/hwbinder") || p.startsWith("/dev/vndbinder")) {
+            return "binder";
+        }
+        if (p.startsWith("/dev/")) return "dev";
+        if (p.endsWith(".so")
+                || p.endsWith(".apk")
+                || p.endsWith(".jar")
+                || p.endsWith(".dex")
+                || p.endsWith(".odex")
+                || p.endsWith(".vdex")
+                || p.endsWith(".art")) {
+            return "code/dex";
+        }
+        if (p.endsWith(".db") || p.endsWith(".db-wal") || p.endsWith(".db-shm") || p.contains("sqlite")) {
+            return "sqlite";
+        }
+        if (o.contains("unique_fd") || o.contains("fdsan")) return "owned_fd";
+        return "file";
+    }
+
+    private static String formatTopFdCategories(java.util.Map<String, Integer> counts, int maxItems) {
+        java.util.List<java.util.Map.Entry<String, Integer>> list =
+                new ArrayList<>(counts.entrySet());
+        java.util.Collections.sort(
+                list,
+                (a, b) -> {
+                    int cmp = Integer.compare(b.getValue(), a.getValue());
+                    return cmp != 0 ? cmp : a.getKey().compareTo(b.getKey());
+                });
+        StringBuilder sb = new StringBuilder();
+        int shown = Math.min(maxItems, list.size());
+        for (int i = 0; i < shown; i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(list.get(i).getKey()).append('=').append(list.get(i).getValue());
+        }
+        return sb.toString();
     }
 
     private static TombstoneFrame parseTombstoneFrame(byte[] data, int start, int end) {

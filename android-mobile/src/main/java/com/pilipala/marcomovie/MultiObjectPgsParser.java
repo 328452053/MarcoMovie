@@ -160,7 +160,6 @@ public final class MultiObjectPgsParser implements SubtitleParser {
     private final Map<Integer, PgsObject> objects = new LinkedHashMap<>();
     private final Map<Integer, WindowDef> windows = new LinkedHashMap<>();
 
-    private Inflater inflater;
     private int planeWidth;
     private int planeHeight;
     private int activePaletteId;
@@ -362,20 +361,16 @@ public final class MultiObjectPgsParser implements SubtitleParser {
         if (length <= 0 || (data[offset] & 0xFF) != INFLATE_HEADER) {
             return data;
         }
-        if (inflater == null) {
-            inflater = new Inflater();
-        } else {
-            inflater.reset();
-        }
-        inflater.setInput(data, offset, length);
+        Inflater inf = new Inflater();
+        inf.setInput(data, offset, length);
         ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.max(length * 2, 256));
         byte[] chunk = new byte[1024];
         try {
-            while (!inflater.finished()) {
-                int count = inflater.inflate(chunk);
+            while (!inf.finished()) {
+                int count = inf.inflate(chunk);
                 if (count > 0) {
                     baos.write(chunk, 0, count);
-                } else if (inflater.needsDictionary() || inflater.needsInput()) {
+                } else if (inf.needsDictionary() || inf.needsInput()) {
                     break;
                 }
             }
@@ -383,7 +378,7 @@ public final class MultiObjectPgsParser implements SubtitleParser {
         } catch (Exception ignored) {
             return data;
         } finally {
-            inflater.reset();
+            inf.end();
         }
     }
 

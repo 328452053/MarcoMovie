@@ -193,6 +193,12 @@ final class MobilePlayerOverlay {
                     updateWatermarkLayoutAndMargins();
                 }
             };
+
+    void refreshSafeInsets() {
+        if (closed) return;
+        updateCapsuleSafeMargins();
+        updateWatermarkLayoutAndMargins();
+    }
     private final View.OnLayoutChangeListener capsuleLayoutListener =
             (v, l, t, r, b, ol, ot, or, ob) -> {
                 if (!closed && (r - l != or - ol || b - t != ob - ot)) {
@@ -361,6 +367,24 @@ final class MobilePlayerOverlay {
             return 0;
         }
         return pinnedBadgesBottomPx + Math.max(0, gapPx);
+    }
+
+    /**
+     * Pure-JVM top safe inset for the fullscreen corner artistic watermark (#316).
+     *
+     * <p>In landscape fullscreen, the status bar is hidden and display cutouts sit on the left/right
+     * edges; inheriting {@code overlay.getPaddingTop()} (which reserves 24dp+ for the HUD top bar)
+     * or {@code WindowInsets.Type.systemGestures().top} (24–32dp notification-shade gesture band)
+     * pushes the top-left artistic title noticeably down into the picture. Anchor flush against the
+     * actual top display cutout in landscape, and the system/cutout top inset in portrait.
+     */
+    static int resolveWatermarkSafeTopPx(
+            boolean isPortrait, int cutoutTopPx, int windowInsetTopPx) {
+        int safeCutout = Math.max(0, cutoutTopPx);
+        if (!isPortrait) {
+            return safeCutout;
+        }
+        return Math.max(safeCutout, Math.max(0, windowInsetTopPx));
     }
 
     static void applyFixedTelemetrySlotWidths(
@@ -1364,8 +1388,9 @@ final class MobilePlayerOverlay {
                                     ? a.playerChrome.windowInsets.left
                                     : Math.min(a.dp(24), a.playerChrome.windowInsets.left));
             safeTop =
-                    Math.max(
-                            a.playerChrome.overlay.getPaddingTop(),
+                    resolveWatermarkSafeTopPx(
+                            a.isPortrait(),
+                            a.playerChrome.cutoutTopInset,
                             a.playerChrome.windowInsets.top);
             safeRight =
                     Math.max(
@@ -1392,7 +1417,11 @@ final class MobilePlayerOverlay {
                                         WATERMARK_SCALE_DEFAULT));
         float pipScale = appliedPipScale > 0f ? appliedPipScale : 1.0f;
         int padHPx = pipMode ? Math.max(a.dp(5), Math.round(a.dp(14) * pipScale)) : a.dp(14);
-        int padVPx = pipMode ? Math.max(a.dp(4), Math.round(a.dp(12) * pipScale)) : a.dp(12);
+        int basePadVDp = pos == WATERMARK_POS_TOP_LEFT ? 8 : 12;
+        int padVPx =
+                pipMode
+                        ? Math.max(a.dp(4), Math.round(a.dp(basePadVDp) * pipScale))
+                        : a.dp(basePadVDp);
         int bottomClearancePx = isSlimBarEnabled() ? (pipMode ? a.dp(4) : a.dp(8)) : a.dp(2);
 
         int containerW = a.playbackLayer != null ? a.playbackLayer.getWidth() : 0;

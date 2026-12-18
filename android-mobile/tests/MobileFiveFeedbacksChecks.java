@@ -68,6 +68,8 @@ public final class MobileFiveFeedbacksChecks {
         verifyBlurayIso3002DetectionProbeAndRangeReader(srcDir);
         verifyLocalSubtitleImportAndMpvColorHardening(srcDir);
         verifyDualShellChromeStylesAndSwitchers(srcDir);
+        verifyNativeFdExhaustionAndLifecycleHardening(srcDir);
+        verifyCachedVideoBatchManagement(srcDir);
 
         System.out.println("MobileFiveFeedbacksChecks: ALL " + passed + " CHECKS PASSED");
     }
@@ -1626,6 +1628,610 @@ public final class MobileFiveFeedbacksChecks {
                         && searchSrc.contains("if (!shell.isClassicChromeStyle())")
                         && searchSrc.contains("a.isStalePostPipBounds(r - l, b - t)"),
                 "Settings Appearance exposes dedicated dual-style switcher, hides overlay-only back buttons in Classic mode, and guards Search grid against PiP resize");
+    }
+
+    private static void verifyNativeFdExhaustionAndLifecycleHardening(Path srcDir)
+            throws Exception {
+        // 1. QueuedSourceEngine.close() on a wedged engine must NOT poison caller interrupt flag
+        // and must allow subsequent engines in a batch cleanup loop to close cleanly.
+        final CountDownLatch insideWedgedCall = new CountDownLatch(1);
+        final CountDownLatch releaseWedgedCall = new CountDownLatch(1);
+        final AtomicInteger closedDelegates = new AtomicInteger(0);
+        SourceEngine wedgedDelegate =
+                new SourceEngine() {
+                    @Override
+                    public String home() throws Exception {
+                        insideWedgedCall.countDown();
+                        releaseWedgedCall.await(5, TimeUnit.SECONDS);
+                        return "{}";
+                    }
+
+                    @Override
+                    public String homeVideos() {
+                        return "{}";
+                    }
+
+                    @Override
+                    public String category(String id, int page) {
+                        return "{}";
+                    }
+
+                    @Override
+                    public String search(String query, int page) {
+                        return "{}";
+                    }
+
+                    @Override
+                    public String detail(String id) {
+                        return "{}";
+                    }
+
+                    @Override
+                    public String player(String flag, String id) {
+                        return "{}";
+                    }
+
+                    @Override
+                    public boolean requiresExternalRuntime() {
+                        return false;
+                    }
+
+                    @Override
+                    public void close() {
+                        closedDelegates.incrementAndGet();
+                    }
+                };
+        SourceEngine healthyDelegateA =
+                new SourceEngine() {
+                    @Override
+                    public String home() {
+                        return "{}";
+                    }
+
+                    @Override
+                    public String homeVideos() {
+                        return "{}";
+                    }
+
+                    @Override
+                    public String category(String id, int page) {
+                        return "{}";
+                    }
+
+                    @Override
+                    public String search(String query, int page) {
+                        return "{}";
+                    }
+
+                    @Override
+                    public String detail(String id) {
+                        return "{}";
+                    }
+
+                    @Override
+                    public String player(String flag, String id) {
+                        return "{}";
+                    }
+
+                    @Override
+                    public boolean requiresExternalRuntime() {
+                        return false;
+                    }
+
+                    @Override
+                    public void close() {
+                        closedDelegates.incrementAndGet();
+                    }
+                };
+        SourceEngine healthyDelegateB =
+                new SourceEngine() {
+                    @Override
+                    public String home() {
+                        return "{}";
+                    }
+
+                    @Override
+                    public String homeVideos() {
+                        return "{}";
+                    }
+
+                    @Override
+                    public String category(String id, int page) {
+                        return "{}";
+                    }
+
+                    @Override
+                    public String search(String query, int page) {
+                        return "{}";
+                    }
+
+                    @Override
+                    public String detail(String id) {
+                        return "{}";
+                    }
+
+                    @Override
+                    public String player(String flag, String id) {
+                        return "{}";
+                    }
+
+                    @Override
+                    public boolean requiresExternalRuntime() {
+                        return false;
+                    }
+
+                    @Override
+                    public void close() {
+                        closedDelegates.incrementAndGet();
+                    }
+                };
+        final QueuedSourceEngine wedgedQ = new QueuedSourceEngine(wedgedDelegate);
+        final QueuedSourceEngine healthyQ1 = new QueuedSourceEngine(healthyDelegateA);
+        final QueuedSourceEngine healthyQ2 = new QueuedSourceEngine(healthyDelegateB);
+        Thread holder =
+                new Thread(
+                        () -> {
+                            try {
+                                wedgedQ.home();
+                            } catch (Exception ignored) {
+                            }
+                        },
+                        "test-wedged-holder");
+        holder.setDaemon(true);
+        holder.start();
+        try {
+            check(
+                    insideWedgedCall.await(3, TimeUnit.SECONDS),
+                    "Wedged holder entered SourceGate");
+            wedgedQ.gate.tripWedged(holder);
+            check(wedgedQ.isWedged(), "QueuedSourceEngine reports wedged state");
+            boolean interruptedAfterBatch = false;
+            List<SourceEngine> batch = Arrays.asList(wedgedQ, healthyQ1, healthyQ2);
+            for (SourceEngine eng : batch) {
+                eng.close();
+            }
+            interruptedAfterBatch = Thread.currentThread().isInterrupted();
+            Thread.interrupted(); // clear defensively if broken
+            check(
+                    !interruptedAfterBatch && closedDelegates.get() == 3,
+                    "Batch QueuedSourceEngine.close() closes wedged + all subsequent healthy engines without poisoning interrupt flag");
+        } finally {
+            releaseWedgedCall.countDown();
+            holder.join(2000L);
+        }
+
+        // 2. LocalProxy must close upstream InputStreams on early rejection & chained-range abort
+        final AtomicInteger proxyClosedStreams = new AtomicInteger(0);
+        final AtomicInteger proxyRequestMode = new AtomicInteger(0);
+        LocalProxy.SourceResolver trackingResolver =
+                (app, cfg, params) -> {
+                    int mode = proxyRequestMode.get();
+                    java.io.InputStream trackStream =
+                            new java.io.ByteArrayInputStream(new byte[] {'A', 'B', 'C', 'D'}) {
+                                private boolean closed;
+
+                                @Override
+                                public void close() throws IOException {
+                                    if (!closed) {
+                                        closed = true;
+                                        proxyClosedStreams.incrementAndGet();
+                                    }
+                                    super.close();
+                                }
+                            };
+                    if (mode == 0) {
+                        // Missing Content-Range on 206 triggers early 502 return
+                        return new Object[] {206, "application/octet-stream", trackStream};
+                    }
+                    if (mode == 1) {
+                        // Misaligned Content-Range on 206 triggers early 502 return
+                        java.util.Map<String, String> h = new java.util.LinkedHashMap<>();
+                        h.put("Content-Range", "bytes 100-103/200");
+                        return new Object[] {206, "application/octet-stream", trackStream, h};
+                    }
+                    // Mode 2: first chunk is partial 206 (0-3/8), second continuation returns 200
+                    String range = params.get("Range");
+                    if (range != null && range.startsWith("bytes=4-")) {
+                        return new Object[] {200, "application/octet-stream", trackStream};
+                    }
+                    java.util.Map<String, String> h = new java.util.LinkedHashMap<>();
+                    h.put("Content-Range", "bytes 0-3/8");
+                    return new Object[] {206, "application/octet-stream", trackStream, h};
+                };
+        try (LocalProxy lp =
+                new LocalProxy(
+                        null,
+                        new Cms.Config(),
+                        params -> null,
+                        trackingResolver,
+                        scope -> Collections.<String, String>emptyMap())) {
+            int port = lp.server.getLocalPort();
+            String base = "http://127.0.0.1:" + port + "/proxy?_mm_token=" + lp.token + "&do=test";
+            // Case A: 206 missing Content-Range
+            proxyRequestMode.set(0);
+            java.net.HttpURLConnection c0 =
+                    (java.net.HttpURLConnection) new java.net.URL(base).openConnection();
+            c0.setRequestProperty("Range", "bytes=0-3");
+            try {
+                check(c0.getResponseCode() == 502, "LocalProxy rejects 206 missing Content-Range");
+            } finally {
+                c0.disconnect();
+            }
+            // Case B: 206 misaligned Content-Range
+            proxyRequestMode.set(1);
+            java.net.HttpURLConnection c1 =
+                    (java.net.HttpURLConnection) new java.net.URL(base).openConnection();
+            c1.setRequestProperty("Range", "bytes=0-3");
+            try {
+                check(c1.getResponseCode() == 502, "LocalProxy rejects misaligned 206 Content-Range");
+            } finally {
+                c1.disconnect();
+            }
+            // Case C: Chained 206 where continuation returns HTTP 200
+            proxyRequestMode.set(2);
+            java.net.HttpURLConnection c2 =
+                    (java.net.HttpURLConnection) new java.net.URL(base).openConnection();
+            c2.setRequestProperty("Range", "bytes=0-7");
+            try {
+                int st = c2.getResponseCode();
+                check(st == 206, "LocalProxy starts chained 206 response");
+                try (java.io.InputStream in = c2.getInputStream()) {
+                    byte[] drain = new byte[64];
+                    while (in.read(drain) != -1) {
+                        // drain
+                    }
+                } catch (IOException expectedShortRead) {
+                }
+            } finally {
+                c2.disconnect();
+            }
+            long waitDeadline = System.currentTimeMillis() + 1500L;
+            while (proxyClosedStreams.get() < 4 && System.currentTimeMillis() < waitDeadline) {
+                Thread.sleep(20L);
+            }
+            check(
+                    proxyClosedStreams.get() == 4,
+                    "LocalProxy closed all 4 upstream InputStreams across early 502 rejections and chained 200 mismatch (got "
+                            + proxyClosedStreams.get()
+                            + ")");
+        }
+
+        // 3. CrashReportStore protobuf tombstone field 19 (open_fds) forensics + privacy redaction
+        ByteArrayOutputStream proto = new ByteArrayOutputStream();
+        writeProtoVarintField(proto, 6, 10742L); // crashing_tid
+        // Signal (field 10): name="SIGABRT" (2), code_name="SI_QUEUE" (4)
+        ByteArrayOutputStream sig = new ByteArrayOutputStream();
+        writeProtoStringField(sig, 2, "SIGABRT");
+        writeProtoStringField(sig, 4, "SI_QUEUE");
+        writeProtoBytesField(proto, 10, sig.toByteArray());
+        writeProtoStringField(
+                proto,
+                14,
+                "channel 'ClientState' ~ Could not make socket (-1) non-blocking: Bad file descriptor");
+        // Crashing thread map entry (field 16)
+        ByteArrayOutputStream frame = new ByteArrayOutputStream();
+        writeProtoVarintField(frame, 1, 0x185d5cL);
+        writeProtoStringField(frame, 4, "android::InputChannel::create");
+        writeProtoStringField(frame, 6, "/system/lib64/libinput.so");
+        ByteArrayOutputStream thr = new ByteArrayOutputStream();
+        writeProtoVarintField(thr, 1, 10742L);
+        writeProtoStringField(thr, 2, "binder:31776_2");
+        writeProtoBytesField(thr, 4, frame.toByteArray());
+        ByteArrayOutputStream mapEntry = new ByteArrayOutputStream();
+        writeProtoVarintField(mapEntry, 1, 10742L);
+        writeProtoBytesField(mapEntry, 2, thr.toByteArray());
+        writeProtoBytesField(proto, 16, mapEntry.toByteArray());
+        // open_fds (field 19): 3 sockets, 2 dmabufs, 1 private user file, 1 .so
+        String[] fdPaths = {
+            "socket:[1001]",
+            "socket:[1002]",
+            "socket:[1003]",
+            "anon_inode:dmabuf",
+            "anon_inode:dmabuf",
+            "/data/user/0/com.pilipala.marcomovie/files/private_secret_token.json",
+            "/system/lib64/libinput.so"
+        };
+        for (int i = 0; i < fdPaths.length; i++) {
+            ByteArrayOutputStream fdMsg = new ByteArrayOutputStream();
+            writeProtoVarintField(fdMsg, 1, i + 10L);
+            writeProtoStringField(fdMsg, 2, fdPaths[i]);
+            writeProtoBytesField(proto, 19, fdMsg.toByteArray());
+        }
+        String decoded = CrashReportStore.parseTombstoneProto(proto.toByteArray());
+        check(
+                decoded.contains("OpenFds: 7 (")
+                        && decoded.contains("socket=3")
+                        && decoded.contains("anon:dmabuf=2")
+                        && !decoded.contains("private_secret_token")
+                        && !decoded.contains("/data/user/0"),
+                "CrashReportStore decodes tombstone.proto field 19 open_fds into sanitized category histogram");
+
+        // 4. Cms.SniOverrideSocketFactory implements equals/hashCode for TLS socket pool reuse
+        javax.net.ssl.SSLSocketFactory defFactory =
+                javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory();
+        Cms.SniOverrideSocketFactory sfA = new Cms.SniOverrideSocketFactory(defFactory, "cdn.example");
+        Cms.SniOverrideSocketFactory sfB = new Cms.SniOverrideSocketFactory(defFactory, "cdn.example");
+        Cms.SniOverrideSocketFactory sfC = new Cms.SniOverrideSocketFactory(defFactory, "other.example");
+        check(
+                sfA.equals(sfB) && sfA.hashCode() == sfB.hashCode() && !sfA.equals(sfC),
+                "Cms.SniOverrideSocketFactory provides value equality for HTTPS connection pooling");
+
+        // 5. MpvPlayer tightened 64-bit remote demuxer cap (while preserving 4K local & lavc threads)
+        check(
+                MpvPlayer.mpvBufferBytes(256L * 1024L * 1024L, true) <= 48 * 1024 * 1024
+                        && MpvPlayer.mpvBufferBytes(512L * 1024L * 1024L, true) <= 64 * 1024 * 1024
+                        && "6".equals(MpvPlayer.resolveLavcDecodeThreads(true)),
+                "MpvPlayer caps 64-bit remote demuxer buffer to 48/64 MiB while preserving lavc=6");
+
+        // 6. Static wiring checks across FD/Surface/Dialog/Native hardening files
+        String voSrc = readUtf8(srcDir.resolve("VideoOutput.java"));
+        String mpvSrc = readUtf8(srcDir.resolve("MpvPlayer.java"));
+        String liveSrc = readUtf8(srcDir.resolve("MobileLivePage.java"));
+        String pbSrc = readUtf8(srcDir.resolve("PlaybackController.java"));
+        String wrSrc = readUtf8(srcDir.resolve("WebResolver.java"));
+        String sheetSrc = readUtf8(srcDir.resolve("MobileBottomSheet.java"));
+        String dlgSrc = readUtf8(srcDir.resolve("AppDialog.java"));
+        String mainSrc = readUtf8(srcDir.resolve("MainActivity.java"));
+        String srcCtrlSrc = readUtf8(srcDir.resolve("SourceController.java"));
+        String cloudSrc = readUtf8(srcDir.resolve("CloudMediaProxy.java"));
+        String isoSrc = readUtf8(srcDir.resolve("BlurayIsoProxy.java"));
+        String wvJsSrc = readUtf8(srcDir.resolve("WebViewJsEngine.java"));
+        String pyRunnerSrc =
+                readUtf8(
+                        srcDir.resolve("../../../../assets/python-native/android_runner.py")
+                                .normalize());
+        String cspSrc = readUtf8(srcDir.resolve("CspEngine.java"));
+        String spiderSrc =
+                readUtf8(
+                        srcDir.resolve("../../../com/github/catvod/crawler/Spider.java")
+                                .normalize());
+        String miniSrc = readUtf8(srcDir.resolve("MobileFloatingMiniPlayer.java"));
+        check(
+                voSrc.contains("if (!isAttachedToWindow()) return null;")
+                        && voSrc.contains("void release()")
+                        && voSrc.contains("if (retained.detachedFromHost)")
+                        && voSrc.contains("if (listener != null) listener.destroyed();")
+                        && voSrc.contains("replaceGlassFrame(null);"),
+                "VideoOutput guards unattached handoff, notifies listener before releasing failed handoff, releases orphaned surfaces, and recycles glassFrame");
+        check(
+                mpvSrc.contains("nativeSurfaceGlobalRefHeld")
+                        && mpvSrc.contains("available = Boolean.FALSE;")
+                        && mpvSrc.contains("static void trimMemory(int level)")
+                        && !mpvSrc.contains("main.removeCallbacksAndMessages(null);"),
+                "MpvPlayer tracks JNI g_surface ref, prevents partial-init SIGABRT, trims memory, and avoids FutureTask purge");
+        check(
+                liveSrc.contains("PREVIEW_RELEASE_EXECUTOR")
+                        && liveSrc.contains("Looper.myLooper() == android.os.Looper.getMainLooper()")
+                        && !liveSrc.contains("PREVIEW_EXECUTOR.execute(")
+                        && liveSrc.contains("PlaybackController.setPendingLiveHandoff(")
+                        && pbSrc.contains("static void setPendingLiveHandoff(")
+                        && pbSrc.contains("cleanupOrphanedLiveHandoff(")
+                        && pbSrc.contains("stopWeb(a);")
+                        && wrSrc.contains("stop();\n                        callback.failed("),
+                "Live/Playback/WebResolver instantiate preview safely on main, clean up orphaned handoff leases, and stop timed-out WebViews");
+        check(
+                sheetSrc.contains("ACTIVE_SHEETS")
+                        && sheetSrc.contains("static void dismissAllActive(")
+                        && sheetSrc.contains("hideDialogSoftInput(")
+                        && sheetSrc.contains("onAnimationCancel(")
+                        && dlgSrc.contains("ACTIVE_DIALOGS")
+                        && dlgSrc.contains("static void dismissAllActive(")
+                        && dlgSrc.contains("detachLayoutListener()")
+                        && dlgSrc.contains("onAnimationCancel(")
+                        && mainSrc.contains("MobileBottomSheet.dismissAllActive(this);")
+                        && mainSrc.contains("AppDialog.dismissAllActive(this);")
+                        && mainSrc.contains("AppDialog.hasActiveDialog(this)")
+                        && mainSrc.contains("MobileBottomSheet.hasActiveDialog(this)")
+                        && mainSrc.contains("MpvPlayer.trimMemory(level);")
+                        && mainSrc.contains("MobileMediaBadgePacks.trimMemory(level);")
+                        && mainSrc.contains("exec.allowCoreThreadTimeOut(true);")
+                        && miniSrc.contains("postPipRelayoutFallback"),
+                "Dialogs, MiniPlayer & MainActivity eliminate cancel/InputChannel leaks, guard Auto-PiP across nested dialogs, timeout idle pools & post-PiP relayout, and trim memory");
+        check(
+                srcCtrlSrc.contains("MAX_RETAINED_WEBVIEW_ENGINES = 3")
+                        && srcCtrlSrc.contains("ENGINE_CLOSE_EXECUTOR")
+                        && srcCtrlSrc.contains("collectEvictableEnginesLocked(a, maxRetained, s.key)")
+                        && cspSrc.contains("pluginLock.tryLock(200L")
+                        && cspSrc.contains("runDeferredDestroyIfLocked()")
+                        && spiderSrc.contains("raceFinished.get()")
+                        && cloudSrc.contains("if (!lease.isWindowCurrent(window))")
+                        && cloudSrc.contains("createChunkPool()")
+                        && isoSrc.contains("Cached redirect probe failed")
+                        && wvJsSrc.contains("wv.removeJavascriptInterface(\"__mmBridge\")")
+                        && pyRunnerSrc.contains("_SESSION_POOL")
+                        && !pyRunnerSrc.contains("keep_open")
+                        && !pyRunnerSrc.contains("_THREAD_LOCAL_SESSIONS"),
+                "SourceController, CspEngine, Spider, CloudMediaProxy, BlurayIsoProxy, WebViewJsEngine & android_runner.py enforce non-blocking wedged close, protectKey non-self-eviction, DoH race finish, and leak-free CPython sessions");
+    }
+
+    private static void writeProtoVarint(ByteArrayOutputStream out, long v) {
+        long val = v;
+        while ((val & ~0x7FL) != 0L) {
+            out.write((int) ((val & 0x7FL) | 0x80L));
+            val >>>= 7;
+        }
+        out.write((int) val);
+    }
+
+    private static void writeProtoVarintField(ByteArrayOutputStream out, int field, long value) {
+        writeProtoVarint(out, ((long) field << 3));
+        writeProtoVarint(out, value);
+    }
+
+    private static void writeProtoBytesField(ByteArrayOutputStream out, int field, byte[] bytes)
+            throws IOException {
+        writeProtoVarint(out, ((long) field << 3) | 2L);
+        writeProtoVarint(out, bytes.length);
+        out.write(bytes);
+    }
+
+    private static void writeProtoStringField(ByteArrayOutputStream out, int field, String value)
+            throws IOException {
+        writeProtoBytesField(out, field, value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void verifyCachedVideoBatchManagement(Path srcDir) throws Exception {
+        // 1. Pure-JVM MobileDownloads batch selection, series group toggle, state filters, pruning, and stats
+        DownloadManager.Task tDone1 = new DownloadManager.Task();
+        tDone1.id = "t1";
+        tDone1.state = DownloadManager.DONE;
+        tDone1.bytes = 500_000_000L;
+
+        DownloadManager.Task tDone2 = new DownloadManager.Task();
+        tDone2.id = "t2";
+        tDone2.state = DownloadManager.DONE;
+        tDone2.bytes = 0L;
+        tDone2.total = 300_000_000L;
+
+        DownloadManager.Task tFailed = new DownloadManager.Task();
+        tFailed.id = "t3";
+        tFailed.state = DownloadManager.FAILED;
+        tFailed.bytes = 10_000_000L;
+
+        DownloadManager.Task tRunning = new DownloadManager.Task();
+        tRunning.id = "t4";
+        tRunning.state = DownloadManager.RUNNING;
+        tRunning.bytes = 50_000_000L;
+
+        List<DownloadManager.Task> allTasks = Arrays.asList(tDone1, tDone2, tFailed, tRunning);
+        List<DownloadManager.Task> seriesGroup = Arrays.asList(tDone1, tDone2);
+
+        Set<String> sel = new LinkedHashSet<>();
+        MobileDownloads.toggleGroupSelection(sel, seriesGroup);
+        check(
+                sel.size() == 2 && sel.contains("t1") && sel.contains("t2"),
+                "Batch downloads: tapping unselected series group selects all episodes in group");
+        sel.remove("t2");
+        check(
+                MobileDownloads.countSelectedInGroup(sel, seriesGroup) == 1,
+                "Batch downloads: partial series selection reports accurate count");
+        MobileDownloads.toggleGroupSelection(sel, seriesGroup);
+        check(
+                MobileDownloads.countSelectedInGroup(sel, seriesGroup) == 2,
+                "Batch downloads: toggling partially selected series selects remaining episodes");
+        MobileDownloads.toggleGroupSelection(sel, seriesGroup);
+        check(
+                sel.isEmpty(),
+                "Batch downloads: toggling fully selected series deselects whole group");
+
+        MobileDownloads.toggleSelectAllTasks(sel, allTasks);
+        check(sel.size() == 4, "Batch downloads: select-all picks all live tasks");
+        MobileDownloads.BatchSelectionStats allStats =
+                MobileDownloads.computeBatchStats(sel, allTasks);
+        check(
+                allStats.allSelected
+                        && allStats.selectedCount == 4
+                        && allStats.selectedDone == 2
+                        && allStats.selectedFailed == 1
+                        && allStats.selectedActive == 1
+                        && allStats.selectedResumable == 1
+                        && allStats.selectedBytes == 860_000_000L
+                        && allStats.totalBytes == 860_000_000L,
+                "Batch downloads: computeBatchStats tallies counts and byte sizes accurately");
+
+        MobileDownloads.toggleSelectAllTasks(sel, allTasks);
+        check(sel.isEmpty(), "Batch downloads: second select-all clears all selections");
+
+        int doneSelected =
+                MobileDownloads.selectTasksByState(sel, allTasks, DownloadManager.DONE);
+        check(
+                doneSelected == 2 && sel.size() == 2 && sel.contains("t1") && sel.contains("t2"),
+                "Batch downloads: select-done filter selects only completed cached videos");
+
+        int failedSelected =
+                MobileDownloads.selectTasksByState(sel, allTasks, DownloadManager.FAILED);
+        check(
+                failedSelected == 1 && sel.size() == 1 && sel.contains("t3"),
+                "Batch downloads: select-failed filter selects only failed tasks");
+
+        sel.add("ghost-id");
+        MobileDownloads.pruneSelection(sel, allTasks);
+        check(
+                sel.size() == 1 && !sel.contains("ghost-id") && sel.contains("t3"),
+                "Batch downloads: pruneSelection drops vanished task IDs cleanly");
+
+        // 2. Live DownloadManager batch pause / resume / delete with disk file cleanup
+        Path tempRoot = Files.createTempDirectory("mm-dl-batch-");
+        try {
+            DownloadManager dm = newIsolatedDownloadManager(tempRoot.toFile());
+            File f1 = new File(tempRoot.toFile(), "ep1.mp4");
+            File f2 = new File(tempRoot.toFile(), "ep2.mp4");
+            File f3 = new File(tempRoot.toFile(), "ep3.mp4");
+            Files.write(f1.toPath(), new byte[1024]);
+            Files.write(f2.toPath(), new byte[2048]);
+            Files.write(f3.toPath(), new byte[512]);
+
+            DownloadManager.Task d1 = new DownloadManager.Task();
+            d1.id = "b1";
+            d1.key = "k1";
+            d1.title = "剧A";
+            d1.episode = "第1集";
+            d1.state = DownloadManager.DONE;
+            d1.path = f1.getAbsolutePath();
+            d1.bytes = 1024L;
+
+            DownloadManager.Task d2 = new DownloadManager.Task();
+            d2.id = "b2";
+            d2.key = "k2";
+            d2.title = "剧A";
+            d2.episode = "第2集";
+            d2.state = DownloadManager.WAITING;
+            d2.path = f2.getAbsolutePath();
+            d2.bytes = 2048L;
+
+            DownloadManager.Task d3 = new DownloadManager.Task();
+            d3.id = "b3";
+            d3.key = "k3";
+            d3.title = "剧B";
+            d3.episode = "正片";
+            d3.state = DownloadManager.DONE;
+            d3.path = f3.getAbsolutePath();
+            d3.bytes = 512L;
+
+            synchronized (dm) {
+                dm.tasks.add(d1);
+                dm.tasks.add(d2);
+                dm.tasks.add(d3);
+            }
+
+            int pausedCount = dm.pauseBatch(Arrays.asList("b1", "b2", "missing"));
+            check(
+                    pausedCount == 1 && d2.state == DownloadManager.PAUSED && d1.state == DownloadManager.DONE,
+                    "Batch downloads: pauseBatch pauses only active tasks and ignores DONE/missing");
+
+            int deletedCount = dm.deleteBatch(Arrays.asList("b1", "b2"));
+            check(
+                    deletedCount == 2 && dm.snapshot().size() == 1 && "b3".equals(dm.snapshot().get(0).id),
+                    "Batch downloads: deleteBatch removes selected tasks atomically while keeping unselected ones");
+
+            long deadline = System.currentTimeMillis() + 3000L;
+            while ((f1.exists() || f2.exists()) && System.currentTimeMillis() < deadline) {
+                Thread.sleep(25L);
+            }
+            check(
+                    !f1.exists() && !f2.exists() && f3.exists(),
+                    "Batch downloads: deleteBatch cleans up deleted local media files and preserves unselected file");
+        } finally {
+            deleteRecursively(tempRoot.toFile());
+        }
+
+        // 3. Static UI wiring checks in MobileDownloads.java
+        String dlUiSrc = readUtf8(srcDir.resolve("MobileDownloads.java"));
+        check(
+                dlUiSrc.contains("\"downloads-batch-manage\"")
+                        && dlUiSrc.contains("\"downloads-batch-done\"")
+                        && dlUiSrc.contains("\"downloads-batch-bar\"")
+                        && dlUiSrc.contains("\"downloads-batch-select-all\"")
+                        && dlUiSrc.contains("\"downloads-batch-select-done\"")
+                        && dlUiSrc.contains("\"downloads-batch-select-failed\"")
+                        && dlUiSrc.contains("\"downloads-batch-resume\"")
+                        && dlUiSrc.contains("\"downloads-batch-pause\"")
+                        && dlUiSrc.contains("\"downloads-batch-delete\"")
+                        && dlUiSrc.contains("manager.deleteBatch(")
+                        && dlUiSrc.contains("manager.pauseBatch(")
+                        && dlUiSrc.contains("manager.resumeBatch(")
+                        && dlUiSrc.contains("MobileBottomSheet.showConfirm("),
+                "Batch downloads UI: toolbar trigger, quick filters, bulk actions, and destructive confirmation wired");
     }
 
     private static DownloadManager newIsolatedDownloadManager(final File rootDir) {

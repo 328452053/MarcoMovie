@@ -166,7 +166,29 @@ final class MobileSettingsScreen {
     }
 
     private static void reloadPreservingScroll(MobileRootShell shell, ScrollView sv) {
+        if (shell == null
+                || shell.a == null
+                || shell.a.isFinishing()
+                || (android.os.Build.VERSION.SDK_INT >= 17 && shell.a.isDestroyed())
+                || shell.a.mobileShell != shell
+                || shell.a.root != shell.shellRoot
+                || MobileRootShell.activeTab != MobileRootShell.TAB_SETTINGS) {
+            return;
+        }
         if (sv != null) {
+            if (!UiCompat.isAttached(sv)) {
+                return;
+            }
+            if (sv.getChildCount() > 0 && sv.getChildAt(0) instanceof LinearLayout) {
+                // Repopulate the existing settings ScrollView in-place instead of tearing down and
+                // rebuilding the whole tab container, eliminating the 1-frame scrollY=0 flash and
+                // page-swap twitch when dismissing settings bottom sheets.
+                final int savedY = Math.max(0, sv.getScrollY());
+                final LinearLayout body = (LinearLayout) sv.getChildAt(0);
+                shell.a.pendingSettingsScrollY = savedY;
+                populate(shell, body, sv);
+                return;
+            }
             shell.a.pendingSettingsScrollY = sv.getScrollY();
         }
         shell.switchTab(MobileRootShell.TAB_SETTINGS);
@@ -280,10 +302,45 @@ final class MobileSettingsScreen {
 
     private static void restorePendingScrollIfNeeded(
             MainActivity a, LinearLayout body, final ScrollView sv) {
-        if (a.pendingSettingsScrollY < 0) return;
-        final int targetY = a.pendingSettingsScrollY;
+        if (a.pendingSettingsScrollY < 0 || sv == null) return;
+        final int targetY = Math.max(0, a.pendingSettingsScrollY);
         a.pendingSettingsScrollY = -1;
-        body.post(() -> sv.scrollTo(0, targetY));
+        final android.view.ViewTreeObserver vto = sv.getViewTreeObserver();
+        if (vto != null && vto.isAlive()) {
+            vto.addOnPreDrawListener(
+                    new android.view.ViewTreeObserver.OnPreDrawListener() {
+                        @Override
+                        public boolean onPreDraw() {
+                            if (vto.isAlive()) {
+                                vto.removeOnPreDrawListener(this);
+                            }
+                            android.view.ViewTreeObserver cur = sv.getViewTreeObserver();
+                            if (cur != null && cur != vto && cur.isAlive()) {
+                                cur.removeOnPreDrawListener(this);
+                            }
+                            if (!UiCompat.isAttached(sv)) {
+                                return true;
+                            }
+                            int maxScroll =
+                                    sv.getChildCount() > 0
+                                            ? Math.max(
+                                                    0,
+                                                    sv.getChildAt(0).getHeight()
+                                                            - sv.getHeight())
+                                            : targetY;
+                            int clamped = Math.min(targetY, maxScroll);
+                            if (sv.getScrollY() != clamped) {
+                                sv.scrollTo(0, clamped);
+                            }
+                            return true;
+                        }
+                    });
+        } else {
+            body.post(
+                    () -> {
+                        if (UiCompat.isAttached(sv)) sv.scrollTo(0, targetY);
+                    });
+        }
     }
 
     // =========================================================================
@@ -552,7 +609,7 @@ final class MobileSettingsScreen {
             case MobileSettingsIndex.SUB_STORAGE:
             default:
                 {
-                    String verVal = "v" + UpdateManager.installedVersion(a);
+                    String verVal = formatUpdateBadge(a);
                     return tagged(
                             MobileSectionGroup.navRow(
                                     a,
@@ -563,6 +620,45 @@ final class MobileSettingsScreen {
                                     () -> openSubPage(shell, MobileSettingsIndex.SUB_STORAGE, "")),
                             "ms-grp-7");
                 }
+        }
+    }
+
+    static String formatUpdateBadge(MainActivity a) {
+        UpdateManager.Release pendingUpdate = UpdateManager.get(a).available;
+        return pendingUpdate != null
+                ? ("新版 v" + pendingUpdate.version)
+                : ("v" + UpdateManager.installedVersion(a));
+    }
+
+    static void refreshUpdateBadges(MainActivity a) {
+        if (a == null
+                || a.isTvDevice()
+                || a.updateScreen != null
+                || MobileRootShell.activeTab != MobileRootShell.TAB_SETTINGS) {
+            return;
+        }
+        String badge = formatUpdateBadge(a);
+        refreshUpdateBadgesInRoot(a.root, badge);
+        if (a.mobileShell != null
+                && a.mobileShell.shellRoot != null
+                && a.mobileShell.shellRoot != a.root) {
+            refreshUpdateBadgesInRoot(a.mobileShell.shellRoot, badge);
+        }
+    }
+
+    private static void refreshUpdateBadgesInRoot(View root, String badge) {
+        if (root == null) return;
+        for (String rowTag : new String[] {"ms-updates", "ms-grp-7"}) {
+            View row = root.findViewWithTag(rowTag);
+            if (row != null) {
+                View valView = row.findViewWithTag("nav-row-value");
+                if (valView instanceof TextView) {
+                    TextView tv = (TextView) valView;
+                    if (!badge.equals(String.valueOf(tv.getText()))) {
+                        tv.setText(badge);
+                    }
+                }
+            }
         }
     }
 
@@ -2442,6 +2538,7 @@ final class MobileSettingsScreen {
 
         // Section ④: 诊断与关于
         int crashCount = CrashReportStore.loadReports(a.getFilesDir()).size();
+        String updateBadge = formatUpdateBadge(a);
         addSection(
                 a,
                 body,
@@ -2454,7 +2551,7 @@ final class MobileSettingsScreen {
                                         MobileIcons.IC_CLOUD_SYNC,
                                         TINT_BLUE,
                                         "检查软件更新",
-                                        "v" + UpdateManager.installedVersion(a),
+                                        updateBadge,
                                         () ->
                                                 a.open(
                                                         new MainActivity.Screen(
@@ -3870,7 +3967,7 @@ final class MobileSettingsScreen {
         LinearLayout content = a.vertical();
         TextView desc =
                 a.text(
-                        "悬浮信息随播放栏 (HUD) 一起显示，各项采用独立固定空间位置，网速或参数波动不影响其他项；关闭「HUD 隐藏后保持显示」可在播放栏收起后自动隐藏。",
+                        "悬浮信息随播放栏 (HUD) 一起显示，各项采用独立固定空间位置，网速或参数波动不影响其他项；关闭「HUD 隐藏后保持显示」即可随播放控件显示或隐藏。",
                         12.5f,
                         p.textSecondary);
         desc.setPadding(a.dp(4), 0, a.dp(4), a.dp(10));

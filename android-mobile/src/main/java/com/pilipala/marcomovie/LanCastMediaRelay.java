@@ -150,17 +150,37 @@ final class LanCastMediaRelay implements Closeable {
 
     LanCastMediaRelay(InetSocketAddress bindAddr, boolean allowLoopbackPeers) throws IOException {
         this.allowLoopbackPeers = allowLoopbackPeers;
-        this.server = new ServerSocket();
-        this.server.setReuseAddress(true);
-        this.server.bind(bindAddr);
+        ServerSocket bound = new ServerSocket();
+        try {
+            bound.setReuseAddress(true);
+            bound.bind(bindAddr);
+        } catch (Throwable bindErr) {
+            try {
+                bound.close();
+            } catch (Throwable ignored) {
+            }
+            if (bindErr instanceof IOException) throw (IOException) bindErr;
+            if (bindErr instanceof RuntimeException) throw (RuntimeException) bindErr;
+            throw new IOException("LanCastMediaRelay bind failed", bindErr);
+        }
+        this.server = bound;
         Thread accept =
                 new Thread(
                         () -> {
                             while (!closed) {
+                                Socket sock = null;
                                 try {
-                                    Socket sock = server.accept();
-                                    workers.execute(() -> serve(sock));
+                                    sock = server.accept();
+                                    final Socket accepted = sock;
+                                    workers.execute(() -> serve(accepted));
+                                    sock = null;
                                 } catch (Throwable e) {
+                                    if (sock != null) {
+                                        try {
+                                            sock.close();
+                                        } catch (Throwable ignored) {
+                                        }
+                                    }
                                     if (!closed) {
                                         try {
                                             Thread.sleep(20);
@@ -676,26 +696,47 @@ final class LanCastMediaRelay implements Closeable {
             if ("GET".equals(method)
                     && isSuccess
                     && (headerSaysHls || urlSaysHls || (declaredLen <= MAX_PLAYLIST_BYTES))) {
-                InputStream rawIn = conn.getInputStream();
-                PushbackInputStream pbis = new PushbackInputStream(rawIn, 16);
-                byte[] peek = new byte[7];
-                int nPeek = readUpTo(pbis, peek, 7);
-                boolean bodyStartsExtM3u =
-                        nPeek == 7 && "#EXTM3U".equals(new String(peek, StandardCharsets.US_ASCII));
-                if (nPeek > 0) {
-                    pbis.unread(peek, 0, nPeek);
-                }
-                if (bodyStartsExtM3u || headerSaysHls) {
-                    byte[] rawPlaylist = readStreamBounded(pbis, MAX_PLAYLIST_BYTES);
-                    String rewritten =
-                            rewriteHlsForRelay(
-                                    new String(rawPlaylist, StandardCharsets.UTF_8),
-                                    currentUrl,
-                                    session);
-                    byte[] body = rewritten.getBytes(StandardCharsets.UTF_8);
-                    writeBytesResponse(out, 200, "application/vnd.apple.mpegurl", body, false);
+                try (PushbackInputStream pbis =
+                        new PushbackInputStream(conn.getInputStream(), 16)) {
+                    byte[] peek = new byte[7];
+                    int nPeek = readUpTo(pbis, peek, 7);
+                    boolean bodyStartsExtM3u =
+                            nPeek == 7
+                                    && "#EXTM3U".equals(new String(peek, StandardCharsets.US_ASCII));
+                    if (nPeek > 0) {
+                        pbis.unread(peek, 0, nPeek);
+                    }
+                    if (bodyStartsExtM3u || headerSaysHls) {
+                        byte[] rawPlaylist = readStreamBounded(pbis, MAX_PLAYLIST_BYTES);
+                        String rewritten =
+                                rewriteHlsForRelay(
+                                        new String(rawPlaylist, StandardCharsets.UTF_8),
+                                        currentUrl,
+                                        session);
+                        byte[] body = rewritten.getBytes(StandardCharsets.UTF_8);
+                        writeBytesResponse(out, 200, "application/vnd.apple.mpegurl", body, false);
+                        return;
+                    }
+                    streamBody(
+                            session,
+                            code,
+                            conn.getResponseMessage(),
+                            contentType != null && !contentType.isEmpty()
+                                    ? contentType
+                                    : inferMimeType(currentUrl, effectiveDeclaredMime),
+                            declaredLen,
+                            contentRange,
+                            acceptRanges,
+                            pbis,
+                            out);
                     return;
                 }
+            }
+
+            try (InputStream bodyStream =
+                    "HEAD".equals(method)
+                            ? null
+                            : (isSuccess ? conn.getInputStream() : conn.getErrorStream())) {
                 streamBody(
                         session,
                         code,
@@ -706,27 +747,9 @@ final class LanCastMediaRelay implements Closeable {
                         declaredLen,
                         contentRange,
                         acceptRanges,
-                        pbis,
+                        bodyStream,
                         out);
-                return;
             }
-
-            InputStream bodyStream = null;
-            if (!"HEAD".equals(method)) {
-                bodyStream = isSuccess ? conn.getInputStream() : conn.getErrorStream();
-            }
-            streamBody(
-                    session,
-                    code,
-                    conn.getResponseMessage(),
-                    contentType != null && !contentType.isEmpty()
-                            ? contentType
-                            : inferMimeType(currentUrl, effectiveDeclaredMime),
-                    declaredLen,
-                    contentRange,
-                    acceptRanges,
-                    bodyStream,
-                    out);
         } finally {
             if (conn != null) conn.disconnect();
         }

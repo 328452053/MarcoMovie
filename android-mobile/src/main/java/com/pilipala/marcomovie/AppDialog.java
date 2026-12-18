@@ -12,6 +12,41 @@ import java.util.*;
 
 /** Shared app-owned dialog chrome for lists, confirmations, text and forms. */
 final class AppDialog extends Dialog {
+    private static final Set<AppDialog> ACTIVE_DIALOGS =
+            Collections.newSetFromMap(new WeakHashMap<AppDialog, Boolean>());
+
+    static boolean hasActiveDialog(MainActivity a) {
+        if (a == null) return false;
+        synchronized (ACTIVE_DIALOGS) {
+            for (AppDialog d : ACTIVE_DIALOGS) {
+                if (d != null && d.a == a && d.isShowing() && !d.dismissing) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static void dismissAllActive(MainActivity a) {
+        if (a == null) return;
+        List<AppDialog> doomed = new ArrayList<>();
+        synchronized (ACTIVE_DIALOGS) {
+            for (AppDialog d : ACTIVE_DIALOGS) {
+                if (d != null && d.a == a) doomed.add(d);
+            }
+        }
+        for (AppDialog d : doomed) {
+            d.finishDismissImmediate();
+        }
+        if (a.appDialog != null) {
+            try {
+                a.appDialog.finishDismissImmediate();
+            } catch (Throwable ignored) {
+            }
+            a.appDialog = null;
+        }
+    }
+
     final MainActivity a;
     final Map<Integer, Button> actions = new HashMap<>();
     final View anchor;
@@ -416,23 +451,29 @@ final class AppDialog extends Dialog {
         dismissing = false;
         setContentView(tv ? panel : mobileViewport(panel, clip, content));
         setOnCancelListener(spec.cancel);
+        synchronized (ACTIVE_DIALOGS) {
+            ACTIVE_DIALOGS.add(this);
+        }
         super.show();
         a.appDialog = this;
+        a.syncAutoPip();
         Window w = getWindow();
         w.setBackgroundDrawableResource(android.R.color.transparent);
         w.getDecorView().setTag("app-dialog");
         w.getDecorView().setMinimumWidth(0);
         w.getDecorView().setPadding(0, 0, 0, 0);
         w.setLayout(width, -2);
+        detachLayoutListener();
         if (!tv) {
-            w.getDecorView()
-                    .getViewTreeObserver()
-                    .addOnGlobalLayoutListener(
-                            () -> {
-                                int target = dialogWidth();
-                                if (isShowing() && w.getAttributes().width != target)
-                                    w.setLayout(target, -2);
-                            });
+            final View decor = w.getDecorView();
+            layoutListenerDecor = decor;
+            layoutListener =
+                    () -> {
+                        int target = dialogWidth();
+                        if (isShowing() && w.getAttributes().width != target)
+                            w.setLayout(target, -2);
+                    };
+            decor.getViewTreeObserver().addOnGlobalLayoutListener(layoutListener);
         }
         w.setGravity(Gravity.CENTER);
         w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
@@ -474,26 +515,88 @@ final class AppDialog extends Dialog {
         }
     }
 
+    private View layoutListenerDecor;
+    private android.view.ViewTreeObserver.OnGlobalLayoutListener layoutListener;
+
+    private void detachLayoutListener() {
+        View decor = layoutListenerDecor;
+        android.view.ViewTreeObserver.OnGlobalLayoutListener listener = layoutListener;
+        layoutListenerDecor = null;
+        layoutListener = null;
+        if (decor != null && listener != null) {
+            try {
+                android.view.ViewTreeObserver vto = decor.getViewTreeObserver();
+                if (vto != null && vto.isAlive()) {
+                    if (Build.VERSION.SDK_INT >= 16) {
+                        vto.removeOnGlobalLayoutListener(listener);
+                    } else {
+                        vto.removeGlobalOnLayoutListener(listener);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void hideSoftInputQuietly() {
+        try {
+            Window w = getWindow();
+            if (w == null) return;
+            View decor = w.getDecorView();
+            View focus = w.getCurrentFocus();
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager)
+                            a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                android.os.IBinder token =
+                        focus != null && focus.getWindowToken() != null
+                                ? focus.getWindowToken()
+                                : (decor != null ? decor.getWindowToken() : null);
+                if (token != null) {
+                    imm.hideSoftInputFromWindow(token, 0);
+                }
+            }
+            if (focus != null) focus.clearFocus();
+        } catch (Throwable ignored) {
+        }
+    }
+
     @Override
     public void dismiss() {
         if (a.isTvDevice()
                 || dismissing
                 || !isShowing()
                 || a.isFinishing()
+                || (Build.VERSION.SDK_INT >= 17 && a.isDestroyed())
                 || dialogPanel == null
                 || !UiCompat.isAttached(dialogPanel)) {
             finishDismissImmediate();
             return;
         }
         dismissing = true;
+        hideSoftInputQuietly();
         dialogPanel.animate().cancel();
+        final android.animation.AnimatorListenerAdapter finishListener =
+                new android.animation.AnimatorListenerAdapter() {
+                    @Override
+                    public void onAnimationEnd(android.animation.Animator animation) {
+                        if (dialogPanel != null) dialogPanel.animate().setListener(null);
+                        finishDismissImmediate();
+                    }
+
+                    @Override
+                    public void onAnimationCancel(android.animation.Animator animation) {
+                        if (dialogPanel != null) dialogPanel.animate().setListener(null);
+                        finishDismissImmediate();
+                    }
+                };
         if (MobileMotion.isReduced(a)) {
             dialogPanel
                     .animate()
                     .alpha(0f)
                     .setDuration(MotionTokens.REDUCE_MOTION_TRANSITION_DURATION_MS)
                     .setInterpolator(MotionTokens.createLinearInterpolator())
-                    .withEndAction(this::finishDismissImmediate)
+                    .setListener(finishListener)
                     .start();
         } else {
             dialogPanel
@@ -503,18 +606,52 @@ final class AppDialog extends Dialog {
                     .scaleY(0.96f)
                     .setDuration(MotionTokens.DURATION_MICRO_MS)
                     .setInterpolator(MotionTokens.createAccelerateInterpolator())
-                    .withEndAction(this::finishDismissImmediate)
+                    .setListener(finishListener)
                     .start();
         }
     }
 
+    @Override
+    protected void onStop() {
+        detachLayoutListener();
+        unregisterActiveDialog();
+        super.onStop();
+        a.syncAutoPip();
+    }
+
+    private void unregisterActiveDialog() {
+        AppDialog remaining = null;
+        synchronized (ACTIVE_DIALOGS) {
+            ACTIVE_DIALOGS.remove(this);
+            for (AppDialog d : ACTIVE_DIALOGS) {
+                if (d != null && d.a == a && d.isShowing() && !d.dismissing) {
+                    remaining = d;
+                    break;
+                }
+            }
+        }
+        if (a.appDialog == this) {
+            a.appDialog = remaining;
+        }
+    }
+
     private void finishDismissImmediate() {
+        dismissing = true;
+        detachLayoutListener();
+        hideSoftInputQuietly();
+        unregisterActiveDialog();
         try {
+            if (dialogPanel != null) dialogPanel.animate().setListener(null);
             super.dismiss();
         } catch (Throwable ignored) {
         }
-        if (a.appDialog == this) a.appDialog = null;
-        if (anchor != null && anchor.isAttachedToWindow()) anchor.requestFocus();
+        a.syncAutoPip();
+        if (!a.isFinishing()
+                && (Build.VERSION.SDK_INT < 17 || !a.isDestroyed())
+                && anchor != null
+                && anchor.isAttachedToWindow()) {
+            anchor.requestFocus();
+        }
     }
 
     static final class Builder {

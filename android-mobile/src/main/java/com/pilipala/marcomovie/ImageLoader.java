@@ -1520,7 +1520,7 @@ final class ImageLoader {
 
         @Override
         protected void onDraw(Canvas canvas) {
-            canvas.drawColor(MainActivity.DARK);
+            canvas.drawColor(a.isTvDevice() ? MainActivity.DARK : a.mobilePalette().bgCanvas);
             if (wallpaper != null && !wallpaper.isRecycled()) {
                 float scale =
                         Math.max(
@@ -1537,7 +1537,16 @@ final class ImageLoader {
                                 (getHeight() + h) / 2),
                         paint);
                 int dim = Prefs.clampWallpaperDim(a.prefs.getInt(Prefs.WALLPAPER_DIM, 60));
-                canvas.drawColor(Color.argb(Math.round(255 * dim / 100f), 0, 0, 0));
+                int veilAlpha = Math.round(255 * dim / 100f);
+                int veilColor;
+                if (a.isTvDevice()) {
+                    veilColor = Color.argb(veilAlpha, 0, 0, 0);
+                } else {
+                    MobileTheme.Palette p = a.mobilePalette();
+                    veilColor =
+                            MobileTheme.withAlpha(p.isDark ? 0x0A0B0E : p.bgCanvas, veilAlpha);
+                }
+                canvas.drawColor(veilColor);
             }
         }
 
