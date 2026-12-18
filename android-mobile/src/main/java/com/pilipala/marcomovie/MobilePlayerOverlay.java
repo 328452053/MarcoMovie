@@ -996,8 +996,12 @@ final class MobilePlayerOverlay {
                         });
             } else if (TmdbService.isConfigured(a)) {
                 final SeasonParser.SeasonMeta sm = SeasonParser.parseSeasonMeta(video.title);
+                int epIdx =
+                        PlayerChrome.resolveEpisodeIndexInLine(
+                                a.activeLine, video, ep, a.activeEpisode);
                 final EpisodeNameCleaner.CleanedEpisode ce =
-                        EpisodeNameCleaner.clean(ep.name, video.title, 1);
+                        EpisodeNameCleaner.clean(
+                                ep.name, video.title, epIdx >= 0 ? (epIdx + 1) : 1);
                 TmdbService.enrichDetailAsync(
                         a,
                         video.title,

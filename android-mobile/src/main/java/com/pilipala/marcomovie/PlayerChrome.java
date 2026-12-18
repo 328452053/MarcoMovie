@@ -421,14 +421,84 @@ final class PlayerChrome {
         }
     }
 
+    /**
+     * Resolves the 0-based index of the current episode inside {@code line.episodes}, matching
+     * direct object identity first, then {@code activeEpisode} (for resolved clones created by
+     * {@code MediaOptions.episode}), then unique URL, then unique raw name. Guarded against stale
+     * lines from a previously played video.
+     */
+    static int resolveEpisodeIndexInLine(
+            Cms.Line line, Cms.Video video, Cms.Episode episode, Cms.Episode activeEpisode) {
+        if (line == null || line.episodes == null || line.episodes.isEmpty()) return -1;
+        if (video != null
+                && video.lines != null
+                && !video.lines.isEmpty()
+                && !video.lines.contains(line)) {
+            return -1;
+        }
+        java.util.List<Cms.Episode> eps = line.episodes;
+        if (episode != null) {
+            int exact = eps.indexOf(episode);
+            if (exact >= 0) return exact;
+        }
+        if (activeEpisode != null && activeEpisode != episode) {
+            int exactActive = eps.indexOf(activeEpisode);
+            if (exactActive >= 0) return exactActive;
+        }
+        for (Cms.Episode candidate : new Cms.Episode[] {episode, activeEpisode}) {
+            if (candidate == null || candidate.url == null || candidate.url.trim().isEmpty()) {
+                continue;
+            }
+            String targetUrl = candidate.url.trim();
+            int hit = -1;
+            int count = 0;
+            for (int i = 0; i < eps.size(); i++) {
+                Cms.Episode item = eps.get(i);
+                if (item != null && item.url != null && targetUrl.equals(item.url.trim())) {
+                    hit = i;
+                    count++;
+                }
+            }
+            if (count == 1) return hit;
+        }
+        for (Cms.Episode candidate : new Cms.Episode[] {episode, activeEpisode}) {
+            if (candidate == null) continue;
+            String rawName = candidate.name == null ? "" : candidate.name.trim();
+            if (rawName.isEmpty() && candidate.media != null) {
+                rawName = candidate.media.optString("_episodeName", "").trim();
+            }
+            if (rawName.isEmpty()) continue;
+            int hit = -1;
+            int count = 0;
+            for (int i = 0; i < eps.size(); i++) {
+                Cms.Episode item = eps.get(i);
+                if (item != null && item.name != null && rawName.equals(item.name.trim())) {
+                    hit = i;
+                    count++;
+                }
+            }
+            if (count == 1) return hit;
+        }
+        return -1;
+    }
+
     /** Pure-JVM mobile header title formatter combining title and cleaned episode name. */
     static String formatMobileHeaderTitle(
             String videoTitle, String episodeName, boolean multiEpisode) {
-        return formatMobileHeaderTitle(videoTitle, episodeName, multiEpisode, "");
+        return formatMobileHeaderTitle(videoTitle, episodeName, multiEpisode, "", 1);
     }
 
     static String formatMobileHeaderTitle(
             String videoTitle, String episodeName, boolean multiEpisode, String scrapedTitle) {
+        return formatMobileHeaderTitle(videoTitle, episodeName, multiEpisode, scrapedTitle, 1);
+    }
+
+    static String formatMobileHeaderTitle(
+            String videoTitle,
+            String episodeName,
+            boolean multiEpisode,
+            String scrapedTitle,
+            int fallbackEpNumber) {
         String base = videoTitle == null ? "" : videoTitle.trim();
         String rawEp = episodeName == null ? "" : episodeName.trim();
         if (rawEp.isEmpty() || rawEp.equalsIgnoreCase(base)) {
@@ -437,7 +507,8 @@ final class PlayerChrome {
         if (!multiEpisode && isGenericEpisodeLabel(rawEp)) {
             return base.isEmpty() ? rawEp : base;
         }
-        EpisodeNameCleaner.CleanedEpisode cleaned = EpisodeNameCleaner.clean(rawEp, base, 1);
+        EpisodeNameCleaner.CleanedEpisode cleaned =
+                EpisodeNameCleaner.clean(rawEp, base, Math.max(1, fallbackEpNumber));
         String epPart =
                 cleaned != null && cleaned.shortLabel != null && !cleaned.shortLabel.isEmpty()
                         ? cleaned.shortLabel
@@ -601,6 +672,9 @@ final class PlayerChrome {
             colLp.leftMargin = a.dp(10);
             colLp.rightMargin = a.dp(8);
 
+            int resolvedEpIdx =
+                    resolveEpisodeIndexInLine(a.activeLine, video, episode, a.activeEpisode);
+            int resolvedFallbackEp = resolvedEpIdx >= 0 ? (resolvedEpIdx + 1) : 1;
             titleView =
                     a.text(
                             formatMobileHeaderTitle(
@@ -610,7 +684,12 @@ final class PlayerChrome {
                                     live
                                             ? ""
                                             : MobileDetailScreen.resolveActiveEpisodeTitle(
-                                                    a, site, video, episode, 0)),
+                                                    a,
+                                                    site,
+                                                    video,
+                                                    episode,
+                                                    Math.max(0, resolvedEpIdx)),
+                                    resolvedFallbackEp),
                             15.5f,
                             MainActivity.WHITE);
             titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
@@ -2834,6 +2913,8 @@ final class PlayerChrome {
         } else {
             boolean multiEp = line != null && line.episodes != null && line.episodes.size() > 1;
             if (titleView != null) {
+                int nextEpIdx = resolveEpisodeIndexInLine(line, chromeVideo, episode, null);
+                int nextFallbackEp = nextEpIdx >= 0 ? (nextEpIdx + 1) : 1;
                 String nextHeaderTitle =
                         formatMobileHeaderTitle(
                                 chromeVideo != null ? chromeVideo.title : "",
@@ -2848,10 +2929,8 @@ final class PlayerChrome {
                                                 chromeSite,
                                                 chromeVideo,
                                                 episode,
-                                                line != null && line.episodes != null
-                                                        ? Math.max(
-                                                                0, line.episodes.indexOf(episode))
-                                                        : 0));
+                                                Math.max(0, nextEpIdx)),
+                                nextFallbackEp);
                 if (!nextHeaderTitle.contentEquals(titleView.getText())) {
                     titleView.setText(nextHeaderTitle);
                 }

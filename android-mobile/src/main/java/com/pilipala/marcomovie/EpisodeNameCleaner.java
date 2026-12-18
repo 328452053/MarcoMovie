@@ -55,6 +55,24 @@ final class EpisodeNameCleaner {
     private static final Pattern CODEC_TAIL =
             Pattern.compile(
                     "(?i)[.\\-_\\s]+(?:2160p|1080p|720p|4k|web-?dl|webrip|bluray|bdrip|hdrip|remux|x264|x265|h264|h265|hevc|avc|10bit|8bit|hdr10\\+?|hdr|dv|ddp\\d*(?:\\.\\d+)?|aac\\d*(?:\\.\\d+)?|atmos|truehd|dts|flac|chs|cht|eng|mp4|mkv).*$");
+    private static final Pattern TRAILING_PLAIN_TECH =
+            Pattern.compile(
+                    "(?i)[\\s·:：._\\-]+(?:4k|2k|2160p|1080p|720p|480p|hd1080p|hd720p|60fps|hdr10?\\+?|dv|dovi|sdr|hq|hd|uhd|web-?dl|webrip|bluray|bdrip|hdrip|hdtv|remux|hevc|avc|h\\.?265|h\\.?264|x265|x264|10bit|8bit|ddp\\d*(?:\\.\\d+)?|aac\\d*(?:\\.\\d+)?|eac3|e-?ac-?3|ac3|ac-?3|atmos|truehd|dts|flac|chs(?:&(?:cht|jpn|eng|kor))?|cht|eng|jpn|kor|v2|fix|fin|end|国语|粤语|中字|双语|双字|中韩双字|中英双字|韩语中字|日语中字|英语中字|国粤双语|超清|高清|臻彩|杜比|无水印|完结|修正|内封[^\\s._\\-]*|内嵌[^\\s._\\-]*)$");
+    private static final Pattern TRAILING_BRACKET_TECH =
+            Pattern.compile(
+                    "(?i)\\s*[\\[【(（](?:4k|2k|2160p|1080p|720p|480p|hd1080p|hd720p|60fps|hdr10?\\+?|dv|dovi|hq|hd|uhd|web-?dl|webrip|bluray|bdrip|hdrip|hdtv|remux|hevc|avc|h\\.?265|h\\.?264|x265|x264|10bit|8bit|aac[^\\]】)）]*|ddp[^\\]】)）]*|atmos|dts|flac|chs[^\\]】)）]*|cht[^\\]】)）]*|eng|jpn|kor|国语|粤语|中字|双语|双字|中韩双字|中英双字|韩语中字|日语中字|超清|高清|臻彩|杜比|无水印|完结)[\\]】)）]$");
+    private static final Pattern EXTRA_EP_LABEL =
+            Pattern.compile("(?i).*(预告|花絮|彩蛋|特辑|番外|先导|特别篇|SP\\d*|OVA|PV).*");
+    private static final Pattern TRAILING_BRACKET_EP_NUM =
+            Pattern.compile("(?<!\\d)[\\[【(（]\\s*(0*[1-9]\\d{0,2})\\s*[\\]】)）]$");
+    private static final Pattern TRAILING_SEP_EP_NUM =
+            Pattern.compile("(?:^|[\\s·:：._\\-】\\])）])(0[1-9]\\d?|[1-9]\\d{1,2})$");
+    private static final Pattern TRAILING_SEP_EP_NUM_ANY =
+            Pattern.compile("(?:^|[\\s·:：._\\-】\\])）])0*([1-9]\\d{0,2})$");
+    private static final Pattern TRAILING_CJK_EP_NUM =
+            Pattern.compile("[\\u4e00-\\u9fa5](0[1-9]\\d?|[1-9]\\d{1,2})$");
+    private static final Pattern TRAILING_CODEC_NUM_GUARD =
+            Pattern.compile("(?i)(?:^|[\\s·:：._\\-])[hx]\\.?26[45]$");
     private static final Pattern MULTI_SPACE = Pattern.compile("\\s+");
     private static final Pattern CJK_HARMONY_NOISE =
             Pattern.compile("(?<=[\\u4e00-\\u9fa5])[%*#^~_|]+(?=[\\u4e00-\\u9fa5])");
@@ -174,19 +192,110 @@ final class EpisodeNameCleaner {
             return new CleanedEpisode("第 " + ep + " 集", sanitizeSubtitle(after), badge, season, ep);
         }
 
-        Matcher mNum = PURE_NUMBER.matcher(s);
+        String beforeCodec = s;
+        String techStripped = stripTrailingTechTokens(s);
+        Matcher mNum = PURE_NUMBER.matcher(techStripped);
         if (mNum.matches()) {
             ep = safeInt(mNum.group(1), fallback);
             return new CleanedEpisode("第 " + ep + " 集", "", badge, 1, ep);
         }
 
+        int trailingEp = extractTrailingEpisodeNumber(beforeCodec, seriesTitle, false);
+        if (trailingEp > 0) {
+            return new CleanedEpisode("第 " + trailingEp + " 集", "", badge, 1, trailingEp);
+        }
+
         s = CODEC_TAIL.matcher(s).replaceAll("").trim();
         s = EDGE_SEP.matcher(s).replaceAll("").trim();
+        Matcher mNumAfterCodec = PURE_NUMBER.matcher(s);
+        if (mNumAfterCodec.matches()) {
+            ep = safeInt(mNumAfterCodec.group(1), fallback);
+            return new CleanedEpisode("第 " + ep + " 集", "", badge, 1, ep);
+        }
         if (s.isEmpty() || (!matchedEp && s.length() > 26)) {
             return new CleanedEpisode(
                     "第 " + fallback + " 集", s.length() <= 32 ? s : "", badge, 1, fallback);
         }
         return new CleanedEpisode(s, "", badge, 1, fallback);
+    }
+
+    static String stripTrailingTechTokens(String raw) {
+        if (raw == null) return "";
+        String cur = raw.trim();
+        for (int i = 0; i < 16; i++) {
+            String next = TRAILING_BRACKET_TECH.matcher(cur).replaceFirst("").trim();
+            next = TRAILING_PLAIN_TECH.matcher(next).replaceFirst("").trim();
+            next = EDGE_SEP.matcher(next).replaceAll("").trim();
+            if (next.equals(cur)) break;
+            cur = next;
+        }
+        return cur;
+    }
+
+    private static int parseValidTrailingEpisodeDigits(String candidate, String digits) {
+        if (digits == null || digits.isEmpty()) return -1;
+        if (TRAILING_CODEC_NUM_GUARD.matcher(candidate).find()) return -1;
+        int n = parseChineseInt(digits, 0);
+        if (n <= 0 || n > 999 || n == 720 || n == 480) return -1;
+        return n;
+    }
+
+    private static int matchTrailingEpisodeNumberOnClean(
+            String clean, boolean allowSingleDigitSep) {
+        if (clean == null || clean.isEmpty()) return -1;
+        Matcher mb = TRAILING_BRACKET_EP_NUM.matcher(clean);
+        if (mb.find()) {
+            int n = parseValidTrailingEpisodeDigits(clean, mb.group(1));
+            if (n > 0) return n;
+        }
+        Pattern sepPattern = allowSingleDigitSep ? TRAILING_SEP_EP_NUM_ANY : TRAILING_SEP_EP_NUM;
+        Matcher ms = sepPattern.matcher(clean);
+        if (ms.find()) {
+            int n = parseValidTrailingEpisodeDigits(clean, ms.group(1));
+            if (n > 0) return n;
+        }
+        Matcher mc = TRAILING_CJK_EP_NUM.matcher(clean);
+        if (mc.find()) {
+            int n = parseValidTrailingEpisodeDigits(clean, mc.group(1));
+            if (n > 0) return n;
+        }
+        return -1;
+    }
+
+    /**
+     * Extracts a trailing episode number from messy netdisk episode names such as
+     * {@code [LIBVIO]求婚大作战日版02}, {@code 太阳的后裔.02.1080p.AAC}, or
+     * {@code 太阳的后裔[02][1080P]}, while rejecting extras, 4-digit years, codec numbers, and exact
+     * movie/series title matches (e.g. {@code 速度与激情10}). Returns {@code -1} when absent.
+     */
+    static int extractTrailingEpisodeNumber(String raw, String seriesTitle) {
+        return extractTrailingEpisodeNumber(raw, seriesTitle, true);
+    }
+
+    static int extractTrailingEpisodeNumber(
+            String raw, String seriesTitle, boolean allowSingleDigitSep) {
+        if (raw == null) return -1;
+        String base = raw.trim();
+        if (base.isEmpty() || EXTRA_EP_LABEL.matcher(base).matches()) return -1;
+        String cleanSeries = seriesTitle == null ? "" : cleanSearchTitle(seriesTitle).trim();
+        String stripped = stripTrailingTechTokens(base);
+        if (!cleanSeries.isEmpty() && stripped.equalsIgnoreCase(cleanSeries)) return -1;
+        int n = matchTrailingEpisodeNumberOnClean(stripped, allowSingleDigitSep);
+        if (n > 0) return n;
+        // Fallback for release-group tails like ".02.1080p.AAC.HD-GROUP": only trust CODEC_TAIL
+        // truncation when the prefix left before the match ends with a valid episode number.
+        String codecTrimmed =
+                EDGE_SEP.matcher(CODEC_TAIL.matcher(stripped).replaceAll("")).replaceAll("").trim();
+        if (!codecTrimmed.isEmpty()
+                && !codecTrimmed.equals(stripped)
+                && (cleanSeries.isEmpty() || !codecTrimmed.equalsIgnoreCase(cleanSeries))) {
+            Matcher pure = PURE_NUMBER.matcher(codecTrimmed);
+            if (pure.matches()) {
+                return parseValidTrailingEpisodeDigits(codecTrimmed, pure.group(1));
+            }
+            return matchTrailingEpisodeNumberOnClean(codecTrimmed, allowSingleDigitSep);
+        }
+        return -1;
     }
 
     /** Purifies a search or scraped media title by stripping brackets, codecs, and harmony noise. */

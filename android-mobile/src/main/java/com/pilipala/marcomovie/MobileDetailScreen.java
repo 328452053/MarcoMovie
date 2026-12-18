@@ -3441,11 +3441,6 @@ final class MobileDetailScreen {
             Pattern.compile("第\\s*([一二三四五六七八九十百零两0-9]{1,5})\\s*[集话期]");
     private static final Pattern STILL_EP_MEDIA_EXT =
             Pattern.compile("(?i)\\.(?:mp4|mkv|ts|m2ts|avi|mov|flv|wmv|webm|rmvb|mpg|mpeg)$");
-    private static final Pattern STILL_EP_TRAILING_TECH =
-            Pattern.compile(
-                    "(?i)(?:[\\s·:：._\\-]+(?:4k|2k|2160p|1080p|720p|480p|60fps|hdr10?\\+?|dv|hq|hd|uhd|web-?dl|bluray|remux|hevc|h265|h264|x265|x264|国语|粤语|中字|双语|超清|高清|臻彩|杜比|无水印))+$");
-    private static final Pattern STILL_EP_TRAILING_NUM =
-            Pattern.compile("(?:^|[\\s·:：._\\-】\\])）])0*([1-9]\\d{0,2})$");
     private static final Pattern STILL_EP_SKIP_PATTERN =
             Pattern.compile("(?i).*(预告|花絮|彩蛋|特辑|番外|先导|特别篇|SP\\d*|OVA|PV).*");
     private static final Pattern GENERIC_EP_NAME_PATTERN =
@@ -3455,9 +3450,15 @@ final class MobileDetailScreen {
     /**
      * Pure-JVM episode number resolution for matching per-episode TMDB stills, titles, and
      * overviews even when a line is sorted newest-first, offset, or uses netdisk prefixes such as
-     * {@code 【韩剧】 01} / {@code [1.74GB] F- 01.mp4}. Returns {@code -1} for previews/extras.
+     * {@code 【韩剧】 01} / {@code [1.74GB] F- 01.mp4} / {@code [LIBVIO]求婚大作战日版02}. Returns
+     * {@code -1} for previews/extras.
      */
     static int resolveEpisodeNumberForStill(Cms.Episode ep, int posIdx, int offset) {
+        return resolveEpisodeNumberForStill(ep, posIdx, offset, "");
+    }
+
+    static int resolveEpisodeNumberForStill(
+            Cms.Episode ep, int posIdx, int offset, String workTitle) {
         String label = ep != null && ep.name != null ? ep.name.trim() : "";
         if (!label.isEmpty()) {
             if (STILL_EP_SKIP_PATTERN.matcher(label).matches()) return -1;
@@ -3492,13 +3493,9 @@ final class MobileDetailScreen {
                 if (n > 0) return Math.max(1, n + offset);
             }
             String stripped = STILL_EP_MEDIA_EXT.matcher(label).replaceFirst("").trim();
-            stripped = STILL_EP_TRAILING_TECH.matcher(stripped).replaceFirst("").trim();
-            Matcher m7 = STILL_EP_TRAILING_NUM.matcher(stripped);
-            if (m7.find()) {
-                int n = EpisodeNameCleaner.parseChineseInt(m7.group(1), 0);
-                if (n > 0 && n <= 999 && n != 720 && n != 480) {
-                    return Math.max(1, n + offset);
-                }
+            int trailingEp = EpisodeNameCleaner.extractTrailingEpisodeNumber(stripped, workTitle);
+            if (trailingEp > 0) {
+                return Math.max(1, trailingEp + offset);
             }
         }
         return Math.max(1, posIdx + 1 + offset);
@@ -3620,7 +3617,9 @@ final class MobileDetailScreen {
         if (video == null || episode == null) return "";
         org.json.JSONObject boundWork = a != null ? MobileSeriesScrape.load(a, site, video) : null;
         int offset = boundWork == null ? 0 : boundWork.optInt("offset", 0);
-        int epNum = resolveEpisodeNumberForStill(episode, Math.max(0, fallbackIdx), offset);
+        int epNum =
+                resolveEpisodeNumberForStill(
+                        episode, Math.max(0, fallbackIdx), offset, video.title);
         Map<Integer, TmdbService.EpisodeStill> eps =
                 tmdbVideoKey(site, video).equals(activeTmdbVideoKey) ? activeTmdbEpisodes : null;
         return resolveEpisodeDisplayTitle(
@@ -8229,7 +8228,7 @@ final class MobileDetailScreen {
             frame.setBackground(MobileTheme.subtleBg(a, 14));
             frame.setClipToOutline(true);
 
-            int stillEpNum = resolveEpisodeNumberForStill(ep, posIdx, epOffset);
+            int stillEpNum = resolveEpisodeNumberForStill(ep, posIdx, epOffset, video.title);
             EpisodeStillCropView stillImg = new EpisodeStillCropView(a, posIdx, stillEpNum);
             frame.addView(stillImg, new FrameLayout.LayoutParams(-1, -1));
             TmdbService.EpisodeStill tmdbEp =
@@ -8670,7 +8669,7 @@ final class MobileDetailScreen {
         if (total > 1 && (!activeTmdbEpisodes.isEmpty() || boundWork != null)) {
             for (int i = 0; i < Math.min(20, total); i++) {
                 Cms.Episode sampleEp = line.episodes.get(i);
-                int epNum = resolveEpisodeNumberForStill(sampleEp, i, epOffset);
+                int epNum = resolveEpisodeNumberForStill(sampleEp, i, epOffset, video.title);
                 String t =
                         resolveEpisodeDisplayTitle(
                                 epNum,
@@ -8730,7 +8729,7 @@ final class MobileDetailScreen {
             EpisodeDisplay disp =
                     parseEpisodeDisplay(ep.name, posIdx + 1, gridAiUnlocked, gridStoredCleanMode);
             if (hasRichEpisodeMeta) {
-                int epNum = resolveEpisodeNumberForStill(ep, posIdx, epOffset);
+                int epNum = resolveEpisodeNumberForStill(ep, posIdx, epOffset, video.title);
                 TmdbService.EpisodeStill tmdbEp = epNum > 0 ? activeTmdbEpisodes.get(epNum) : null;
                 String epTitle =
                         resolveEpisodeDisplayTitle(

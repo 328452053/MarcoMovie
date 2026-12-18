@@ -539,11 +539,121 @@ public final class MobileBugfixWave2Checks {
         netdiskEp.name = "[1.74GB] F- 07.mp4";
         Cms.Episode mkvEp = new Cms.Episode();
         mkvEp.name = "我的有罪之人.S01E03.2160p.mkv";
+        Cms.Episode libvio02 = new Cms.Episode();
+        libvio02.name = "[LIBVIO]求婚大作战日版02";
+        Cms.Episode libvio11 = new Cms.Episode();
+        libvio11.name = "[LIBVIO]求婚大作战日版11";
+        Cms.Episode libvioSp = new Cms.Episode();
+        libvioSp.name = "[1.70GB] Q-求婚大作战-长泽雅美 [LIBVIO]求婚大作战日版SP.mp4";
+        Cms.Episode dotsAac = new Cms.Episode();
+        dotsAac.name = "太阳的后裔.02.1080p.AAC.mp4";
+        Cms.Episode groupTail = new Cms.Episode();
+        groupTail.name = "太阳的后裔.02.1080p.AAC.HD-GROUP.mp4";
+        Cms.Episode cjkTech = new Cms.Episode();
+        cjkTech.name = "太阳的后裔02.HD1080P.中韩双字.mp4";
+        Cms.Episode bracketEp = new Cms.Episode();
+        bracketEp.name = "太阳的后裔[02][1080P][HEVC].mkv";
+        Cms.Episode techBefore = new Cms.Episode();
+        techBefore.name = "狂飙 4K 02.mp4";
+        Cms.Episode singleDigitSep = new Cms.Episode();
+        singleDigitSep.name = "求婚大作战 2";
+        Cms.Episode yearEp = new Cms.Episode();
+        yearEp.name = "请回答1988";
+        Cms.Episode ff10 = new Cms.Episode();
+        ff10.name = "速度与激情10";
+        Cms.Episode dune2 = new Cms.Episode();
+        dune2.name = "沙丘2";
+        Cms.Episode h265Ep = new Cms.Episode();
+        h265Ep.name = "狂飙.H.265.mp4";
+        Cms.Episode trailer02 = new Cms.Episode();
+        trailer02.name = "花絮02";
         check(
                 MobileDetailScreen.resolveEpisodeNumberForStill(kdEp, 0, 0) == 12
                         && MobileDetailScreen.resolveEpisodeNumberForStill(netdiskEp, 0, 0) == 7
-                        && MobileDetailScreen.resolveEpisodeNumberForStill(mkvEp, 0, 0) == 3,
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(mkvEp, 0, 0) == 3
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(
+                                        libvio02, 0, 0, "Q-求婚大作战-长泽雅美")
+                                == 2
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(
+                                        libvio11, 0, 0, "Q-求婚大作战-长泽雅美")
+                                == 11
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(
+                                        libvioSp, 11, 0, "Q-求婚大作战-长泽雅美")
+                                == -1
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(
+                                        dotsAac, 0, 0, "太阳的后裔")
+                                == 2
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(
+                                        groupTail, 0, 0, "太阳的后裔")
+                                == 2
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(
+                                        cjkTech, 0, 0, "太阳的后裔")
+                                == 2
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(
+                                        bracketEp, 0, 0, "太阳的后裔")
+                                == 2
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(
+                                        techBefore, 0, 0, "狂飙")
+                                == 2
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(
+                                        singleDigitSep, 0, 0, "求婚大作战")
+                                == 2
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(
+                                        yearEp, 0, 0, "请回答1988")
+                                == 1
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(
+                                        ff10, 0, 0, "速度与激情10")
+                                == 1
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(
+                                        dune2, 0, 0, "沙丘2")
+                                == 1
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(
+                                        h265Ep, 0, 0, "狂飙")
+                                == 1
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(
+                                        trailer02, 1, 0, "某剧")
+                                == -1,
                 "Bug3E: resolveEpisodeNumberForStill extracts real episode numbers from netdisk filenames");
+
+        check(
+                "第 2 集"
+                                .equals(
+                                        EpisodeNameCleaner.clean(
+                                                        "[LIBVIO]求婚大作战日版02", "Q-求婚大作战-长泽雅美", 1)
+                                                .shortLabel)
+                        && "第 11 集"
+                                .equals(
+                                        EpisodeNameCleaner.clean(
+                                                        "[LIBVIO]求婚大作战日版11", "Q-求婚大作战-长泽雅美", 1)
+                                                .shortLabel)
+                        && "第 2 集"
+                                .equals(
+                                        EpisodeNameCleaner.clean(
+                                                        "太阳的后裔.02.1080p.AAC.mp4", "太阳的后裔", 1)
+                                                .shortLabel)
+                        && "第 2 集"
+                                .equals(
+                                        EpisodeNameCleaner.clean(
+                                                        "太阳的后裔02.HD1080P.中韩双字.mp4", "太阳的后裔", 1)
+                                                .shortLabel)
+                        && "第 2 集"
+                                .equals(
+                                        EpisodeNameCleaner.clean("狂飙 4K 02.mp4", "狂飙", 1)
+                                                .shortLabel)
+                        && "第 2 集"
+                                .equals(
+                                        EpisodeNameCleaner.clean(
+                                                        "太阳的后裔.02.1080p.AAC.HD-GROUP.mp4",
+                                                        "太阳的后裔",
+                                                        1)
+                                                .shortLabel)
+                        && EpisodeNameCleaner.clean("速度与激情10", "速度与激情10", 1).episodeNumber == 1
+                        && EpisodeNameCleaner.clean("花絮02", "某剧", 1).episodeNumber == 1
+                        && EpisodeNameCleaner.clean("狂飙.H.265.mp4", "狂飙", 1).episodeNumber == 1
+                        && EpisodeNameCleaner.clean("请回答1988", "请回答1988", 1).episodeNumber == 1
+                        && EpisodeNameCleaner.clean("沙丘2", "沙丘2", 1).episodeNumber == 1
+                        && EpisodeNameCleaner.clean("Part 2", "", 1).episodeNumber == 1,
+                "Bug3E: EpisodeNameCleaner cleans CJK-attached and tech-tailed episode numbers without sequel/codec false hits");
 
         check(
                 TmdbService.isGenericEpisodeTitle("第 1 集")

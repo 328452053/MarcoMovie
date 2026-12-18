@@ -611,6 +611,104 @@ public final class MobileUiRedesignChecks {
         check(
                 multiTitle.startsWith("三体 · ") && multiTitle.contains("1"),
                 "Pillar 5: PlayerChrome.formatMobileHeaderTitle combines title and cleaned episode label");
+        check(
+                "Q-求婚大作战-长泽雅美 · 第 2 集 · 有咖啡牛奶就能结婚？"
+                                .equals(
+                                        PlayerChrome.formatMobileHeaderTitle(
+                                                "Q-求婚大作战-长泽雅美",
+                                                "[LIBVIO]求婚大作战日版02",
+                                                true,
+                                                "有咖啡牛奶就能结婚？",
+                                                2))
+                        && "太阳的后裔 · 第 2 集 · 暮烟败于财力之下"
+                                .equals(
+                                        PlayerChrome.formatMobileHeaderTitle(
+                                                "太阳的后裔",
+                                                "太阳的后裔.02.1080p.AAC.mp4",
+                                                true,
+                                                "暮烟败于财力之下",
+                                                2))
+                        && "太阳的后裔 · 第 2 集 · 暮烟败于财力之下"
+                                .equals(
+                                        PlayerChrome.formatMobileHeaderTitle(
+                                                "太阳的后裔", "02", true, "暮烟败于财力之下", 2))
+                        && "未知命名剧 · 第 2 集 · 第二集标题"
+                                .equals(
+                                        PlayerChrome.formatMobileHeaderTitle(
+                                                "未知命名剧",
+                                                "长文件名前缀没有集号且超过二十六个字符abcdefghijklmnopqrstuvwxyz",
+                                                true,
+                                                "第二集标题",
+                                                2)),
+                "HUD header uses real fallback episode number and cleans netdisk episode labels");
+        Cms.Video idxVideo = new Cms.Video();
+        Cms.Line idxLine = new Cms.Line();
+        Cms.Episode idxEp1 = new Cms.Episode();
+        idxEp1.name = "正片";
+        idxEp1.url = "https://example.test/1";
+        Cms.Episode idxEp2 = new Cms.Episode();
+        idxEp2.name = "[LIBVIO]求婚大作战日版02";
+        idxEp2.url = "https://example.test/2";
+        Cms.Episode idxEp3 = new Cms.Episode();
+        idxEp3.name = "正片";
+        idxEp3.url = "https://example.test/3";
+        idxLine.episodes.add(idxEp1);
+        idxLine.episodes.add(idxEp2);
+        idxLine.episodes.add(idxEp3);
+        idxVideo.lines.add(idxLine);
+        Cms.Episode resolvedClone = new Cms.Episode();
+        resolvedClone.name = "[LIBVIO]求婚大作战日版02";
+        resolvedClone.url = "http://127.0.0.1:9999/proxy?url=rewritten";
+        Cms.Episode sameUrlClone = new Cms.Episode();
+        sameUrlClone.name = "";
+        sameUrlClone.url = "https://example.test/2";
+        Cms.Episode dupNameClone = new Cms.Episode();
+        dupNameClone.name = "正片";
+        dupNameClone.url = "http://127.0.0.1:9999/proxy?unknown";
+        Cms.Video otherVideo = new Cms.Video();
+        otherVideo.lines.add(new Cms.Line());
+        check(
+                PlayerChrome.resolveEpisodeIndexInLine(idxLine, idxVideo, idxEp2, null) == 1
+                        && PlayerChrome.resolveEpisodeIndexInLine(
+                                        idxLine, idxVideo, resolvedClone, idxEp2)
+                                == 1
+                        && PlayerChrome.resolveEpisodeIndexInLine(
+                                        idxLine, idxVideo, sameUrlClone, null)
+                                == 1
+                        && PlayerChrome.resolveEpisodeIndexInLine(
+                                        idxLine, idxVideo, resolvedClone, null)
+                                == 1
+                        && PlayerChrome.resolveEpisodeIndexInLine(
+                                        idxLine, idxVideo, dupNameClone, null)
+                                == -1
+                        && PlayerChrome.resolveEpisodeIndexInLine(
+                                        idxLine, otherVideo, idxEp2, idxEp2)
+                                == -1,
+                "PlayerChrome.resolveEpisodeIndexInLine resolves exact, clone, URL, unique name and rejects stale/ambiguous matches");
+        String chromeCode =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/PlayerChrome.java");
+        String controlsCode =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/PlaybackControls.java");
+        String overlayCode =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/MobilePlayerOverlay.java");
+        check(
+                !chromeCode.contains("resolveActiveEpisodeTitle(\n                                                    a, site, video, episode, 0)")
+                        && chromeCode.contains(
+                                "resolveEpisodeIndexInLine(a.activeLine, video, episode, a.activeEpisode)")
+                        && chromeCode.contains(
+                                "resolveEpisodeIndexInLine(line, chromeVideo, episode, null)")
+                        && chromeCode.contains("resolvedFallbackEp")
+                        && chromeCode.contains("nextFallbackEp")
+                        && controlsCode.contains(
+                                "resolveEpisodeNumberForStill(\n                                ep, epIndex, offset, video != null ? video.title : \"\")")
+                        && overlayCode.contains("PlayerChrome.resolveEpisodeIndexInLine("),
+                "PlayerChrome, PlaybackControls, and MobilePlayerOverlay wire real episode index and offset consistently");
 
         // PlaybackControls horizontal deck order
         List<String> vodOrder =

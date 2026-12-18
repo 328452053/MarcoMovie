@@ -5209,7 +5209,11 @@ final class PlaybackControls {
             String title =
                     MobileDetailScreen.resolveActiveEpisodeTitle(a, site, video, ep, epIndex);
             if (!title.isEmpty()) {
-                int epNum = MobileDetailScreen.resolveEpisodeNumberForStill(ep, epIndex, 0);
+                org.json.JSONObject boundWork = MobileSeriesScrape.load(a, site, video);
+                int offset = boundWork == null ? 0 : boundWork.optInt("offset", 0);
+                int epNum =
+                        MobileDetailScreen.resolveEpisodeNumberForStill(
+                                ep, epIndex, offset, video != null ? video.title : "");
                 int shown = epNum > 0 ? epNum : (epIndex + 1);
                 return "第" + shown + "集 · " + title;
             }
