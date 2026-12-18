@@ -952,12 +952,15 @@ final class CatalogScreen {
                 };
         launchVideoRef[0] = launchVideo;
 
-        // Always bypass stale detail cache when resuming from Watch History so expired token URLs
-        // are refreshed live from the source.
+        // Preserve fresh in-session memory prefetch for non-netdisk sources; bypass stale disk
+        // cache so expired cross-session token URLs or newly released episodes refresh live.
         String staleCacheKey =
                 a.engineEpoch + ":" + resolvedSite.key.length() + ":" + resolvedSite.key + targetId;
-        a.detailCache.remove(staleCacheKey);
-        SourceController.invalidateDetailDiskCache(a, resolvedSite, targetId);
+        boolean hasMemCache = a.detailCache.get(staleCacheKey) != null;
+        if (!TvDetailHost.shouldPreserveFreshSessionDetailCache(resolvedSite, hasMemCache)) {
+            a.detailCache.remove(staleCacheKey);
+            SourceController.invalidateDetailDiskCache(a, resolvedSite, targetId);
+        }
         SourceController.loadDetail(
                 a,
                 resolvedSite,

@@ -30,6 +30,7 @@ final class TvDetailHost {
 
     static final int INLINE_PRE_SEARCH_CONCURRENCY = 5;
     static final int INLINE_PRE_SEARCH_MAX_SOURCES = 16;
+    static final long HISTORY_DEFERRED_PRESEARCH_DELAY_MS = 1200L;
     static final int INLINE_PRE_SEARCH_SITE_TIMEOUT_MS = 4500;
     static final int INLINE_PRE_SEARCH_SESSION_TIMEOUT_MS = 12000;
     private static final int INLINE_DETAIL_PREFETCH_CAP = 6;
@@ -751,6 +752,43 @@ final class TvDetailHost {
             return pendingFallback;
         }
         return null;
+    }
+
+    /**
+     * When entering Detail from Watch History with a concrete saved {@code (site, videoId)}, fetch
+     * that exact last-played source exclusively first without launching 16-source concurrent
+     * pre-search competition. Alternative sources are searched only after the primary source fails
+     * or returns no playable lines (or lazily after the primary source is already ready).
+     */
+    static boolean shouldDeferPreSearchForHistoryPrimary(
+            WatchHistory.Entry historyFallbackBookmark,
+            Cms.Site site,
+            Cms.Video video,
+            boolean initiallyPlayable) {
+        if (initiallyPlayable
+                || historyFallbackBookmark == null
+                || site == null
+                || video == null) {
+            return false;
+        }
+        if (TvCuratedHome.isCuratedSite(site)) return false;
+        if (isGenericPlaceholderVodId(video.id)) return false;
+        return PlaybackController.matchesHistoryFallbackBookmark(
+                historyFallbackBookmark, site, video);
+    }
+
+    /**
+     * Preserves fresh in-memory detail cache populated during the current session (e.g. from focus
+     * prefetch on the Watch History shelf or just returning from playback) for non-netdisk sources,
+     * while still invalidating stale cross-session disk cache so expired links/new episodes refresh
+     * live. Netdisk sites always bypass detail cache so short-lived share tokens are renewed.
+     */
+    static boolean shouldPreserveFreshSessionDetailCache(
+            Cms.Site site, boolean hasInMemoryDetailCache) {
+        return hasInMemoryDetailCache
+                && site != null
+                && !site.isNetdiskSite()
+                && !SourceController.isConfigOrNetdiskSite(site);
     }
 
     private static WatchHistory.Entry findBookmark(MainActivity a, Cms.Site site, Cms.Video video) {
@@ -2211,6 +2249,49 @@ final class TvDetailHost {
                         activeBookmark,
                         activeSourceRequestSerial,
                         query));
+        final PreSearchSession initialSession = sessionRef[0];
+        final boolean[] preSearchStarted = {false};
+        final Runnable[] pendingDeferredPreSearch = {null};
+        final Runnable cancelDeferredPreSearch =
+                () -> {
+                    if (pendingDeferredPreSearch[0] != null) {
+                        a.ui.removeCallbacks(pendingDeferredPreSearch[0]);
+                        pendingDeferredPreSearch[0] = null;
+                    }
+                };
+        final Runnable launchPreSearchOnce =
+                () -> {
+                    cancelDeferredPreSearch.run();
+                    if (preSearchStarted[0]
+                            || query.isEmpty()
+                            || !valid.get()
+                            || sessionRef[0] != initialSession
+                            || initialSession.cancelled.get()
+                            || activeSourceRequestSerial[0] != initialRequestSerial) {
+                        return;
+                    }
+                    preSearchStarted[0] = true;
+                    startConcurrentPreSearch(
+                            a,
+                            ui,
+                            valid,
+                            contextRef[0],
+                            initialVideo,
+                            query,
+                            initialSession,
+                            activeSite,
+                            activeVideo,
+                            activeBookmark,
+                            screen,
+                            false,
+                            new boolean[] {hasPlayableLines(activeVideo[0])},
+                            activeSourceRequestSerial,
+                            null);
+                };
+        final boolean deferPreSearchForHistory =
+                shouldDeferPreSearchForHistoryPrimary(
+                        a.historyFallbackBookmark, site, initialVideo, initiallyPlayable);
+
         ui.view.addOnAttachStateChangeListener(
                 new View.OnAttachStateChangeListener() {
                     @Override
@@ -2218,6 +2299,7 @@ final class TvDetailHost {
 
                     @Override
                     public void onViewDetachedFromWindow(View v) {
+                        cancelDeferredPreSearch.run();
                         if (sessionRef[0] != null) sessionRef[0].cancel();
                     }
                 });
@@ -2250,22 +2332,11 @@ final class TvDetailHost {
         a.restore(screen);
 
         if (!query.isEmpty()) {
-            startConcurrentPreSearch(
-                    a,
-                    ui,
-                    valid,
-                    contextRef[0],
-                    initialVideo,
-                    query,
-                    sessionRef[0],
-                    activeSite,
-                    activeVideo,
-                    activeBookmark,
-                    screen,
-                    false,
-                    new boolean[] {initiallyPlayable},
-                    activeSourceRequestSerial,
-                    null);
+            if (deferPreSearchForHistory) {
+                ui.setPreSearchStatus("优先加载上次片源…");
+            } else {
+                launchPreSearchOnce.run();
+            }
         }
 
         final MainActivity.Done<Cms.Video>[] bindInPlaceRef = new MainActivity.Done[1];
@@ -2340,6 +2411,7 @@ final class TvDetailHost {
                             histCap);
                     if (resolved.hasPendingLinkNotice && !Cms.hasReadyLines(resolved)) {
                         ui.setSourceFailure("该来源标记线路待补链，可重试本源或查找其它片源");
+                        if (deferPreSearchForHistory) launchPreSearchOnce.run();
                         return;
                     }
                     if (!playable) {
@@ -2376,6 +2448,7 @@ final class TvDetailHost {
                                             return;
                                         }
                                         ui.setSourceFailure("该来源没有返回可播放线路，可在下方片源轨切换其他片源");
+                                        if (deferPreSearchForHistory) launchPreSearchOnce.run();
                                     });
                             return;
                         }
@@ -2388,10 +2461,22 @@ final class TvDetailHost {
                             return;
                         }
                         ui.setSourceFailure("该来源没有返回可播放线路，可在下方片源轨切换其他片源");
+                        if (deferPreSearchForHistory) launchPreSearchOnce.run();
                     } else {
                         ui.setLoadingStatus("");
                         bindSeasonPopupDiscovery(a, site, resolved, ui);
                         focusReadyPlayIfAtEntry(a, screen, ui);
+                        if (deferPreSearchForHistory && !preSearchStarted[0] && !query.isEmpty()) {
+                            ui.setPreSearchStatus("");
+                            cancelDeferredPreSearch.run();
+                            Runnable delayedTask =
+                                    () -> {
+                                        pendingDeferredPreSearch[0] = null;
+                                        launchPreSearchOnce.run();
+                                    };
+                            pendingDeferredPreSearch[0] = delayedTask;
+                            a.ui.postDelayed(delayedTask, HISTORY_DEFERRED_PRESEARCH_DELAY_MS);
+                        }
                     }
                 };
         bindInPlaceRef[0] = bindInPlace;
@@ -2434,6 +2519,7 @@ final class TvDetailHost {
                                         return;
                                     }
                                     ui.setSourceFailure(a.message(error));
+                                    if (deferPreSearchForHistory) launchPreSearchOnce.run();
                                 });
                         return;
                     }
@@ -2446,6 +2532,7 @@ final class TvDetailHost {
                         return;
                     }
                     ui.setSourceFailure(a.message(error));
+                    if (deferPreSearchForHistory) launchPreSearchOnce.run();
                 };
 
         if (ready != null) {
@@ -2507,8 +2594,11 @@ final class TvDetailHost {
                     && !listing.id.trim().isEmpty()) {
                 String staleKey =
                         a.engineEpoch + ":" + site.key.length() + ":" + site.key + listing.id;
-                a.detailCache.remove(staleKey);
-                SourceController.invalidateDetailDiskCache(a, site, listing.id);
+                boolean hasMemCache = a.detailCache.get(staleKey) != null;
+                if (!shouldPreserveFreshSessionDetailCache(site, hasMemCache)) {
+                    a.detailCache.remove(staleKey);
+                    SourceController.invalidateDetailDiskCache(a, site, listing.id);
+                }
             }
             a.loadDetail(site, listing.id, bindInPlace, onDetailError);
         }

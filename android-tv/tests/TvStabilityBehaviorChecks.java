@@ -82,6 +82,7 @@ public final class TvStabilityBehaviorChecks {
         testWatchHistoryDefaultFocusAfterGenericRestore();
         testHttp404TerminalErrorOverlayAndRemoteActions();
         testTvDetailHostHistoryFallbackBookmarkOwnership();
+        testHistoryResumePrioritizesLastPlayedSource();
         testWatchHistoryScopedMigrationSafety();
         testWatchHistoryFullCapacityMigration60Entries();
         testWatchHistoryMigrationTimingBackgroundHomeAndProgressGate();
@@ -1901,6 +1902,93 @@ public final class TvStabilityBehaviorChecks {
                         && onErrorSection.contains("a.historyFallbackBookmark = null;")
                         && onErrorSection.contains(
                                 "CatalogScreen.resumeHistoryFromAlternativeSources("));
+    }
+
+    /**
+     * Verifies Watch History resume prioritizes fetching the exact last-played source first without
+     * 16-source concurrent pre-search contention, preserves fresh in-session memory prefetch for
+     * non-netdisk sites, and still falls back to same-site/other-source search on failure.
+     */
+    private static void testHistoryResumePrioritizesLastPlayedSource() throws Exception {
+        Cms.Site embySite = site("emby_home", 3);
+        embySite.api = "emby://account/acct1";
+        Cms.Site cmsSite = site("cms_main", 1);
+        Cms.Site otherSite = site("cms_other", 1);
+        Cms.Site netdiskSite = site("quark_pan", 3);
+        netdiskSite.api = "csp_QuarkPan";
+        netdiskSite.name = "夸克网盘";
+        Cms.Site myPanSite = site("my_pan_drive", 3);
+        myPanSite.api = "csp_MyPan";
+        myPanSite.name = "我的云盘";
+        Cms.Site curatedSite = TvCuratedHome.curatedSite();
+
+        WatchHistory.Entry bm = new WatchHistory.Entry();
+        bm.site = embySite.key;
+        bm.id = "item_42";
+        bm.title = "测试热剧";
+        bm.episode = "S1E5";
+
+        Cms.Video video = new Cms.Video();
+        video.id = "item_42";
+        video.title = "测试热剧";
+
+        Cms.Video otherVideo = new Cms.Video();
+        otherVideo.id = "item_99";
+        otherVideo.title = "另一部剧";
+
+        Cms.Video placeholderVideo = new Cms.Video();
+        placeholderVideo.id = "0";
+        placeholderVideo.title = "测试热剧";
+
+        check(
+                "History entry with matching concrete (site, id) defers 16-source pre-search until"
+                        + " primary detail loads",
+                TvDetailHost.shouldDeferPreSearchForHistoryPrimary(bm, embySite, video, false));
+        check(
+                "Normal non-history detail open does NOT defer pre-search",
+                !TvDetailHost.shouldDeferPreSearchForHistoryPrimary(null, embySite, video, false));
+        check(
+                "Already-playable detail does NOT defer pre-search",
+                !TvDetailHost.shouldDeferPreSearchForHistoryPrimary(bm, embySite, video, true));
+        check(
+                "Stale history bookmark for different site or video does NOT defer pre-search",
+                !TvDetailHost.shouldDeferPreSearchForHistoryPrimary(bm, otherSite, video, false)
+                        && !TvDetailHost.shouldDeferPreSearchForHistoryPrimary(
+                                bm, embySite, otherVideo, false));
+        check(
+                "Curated site or placeholder vod id '0' does NOT defer pre-search",
+                !TvDetailHost.shouldDeferPreSearchForHistoryPrimary(bm, curatedSite, video, false)
+                        && !TvDetailHost.shouldDeferPreSearchForHistoryPrimary(
+                                bm, embySite, placeholderVideo, false));
+
+        check(
+                "Fresh in-session memory detail cache is preserved for Emby and CMS sites",
+                TvDetailHost.shouldPreserveFreshSessionDetailCache(embySite, true)
+                        && TvDetailHost.shouldPreserveFreshSessionDetailCache(cmsSite, true));
+        check(
+                "Cold open without in-memory cache still invalidates stale disk cache",
+                !TvDetailHost.shouldPreserveFreshSessionDetailCache(embySite, false)
+                        && !TvDetailHost.shouldPreserveFreshSessionDetailCache(cmsSite, false));
+        check(
+                "Netdisk and personal cloud-drive sites always refresh detail live instead of"
+                        + " preserving detail cache",
+                !TvDetailHost.shouldPreserveFreshSessionDetailCache(netdiskSite, true)
+                        && !TvDetailHost.shouldPreserveFreshSessionDetailCache(myPanSite, true));
+
+        String detailHostSrc =
+                readSrc("android-tv/src/main/java/com/pilipala/marcomovie/TvDetailHost.java");
+        String catalogSrc =
+                readSrc("android-tv/src/main/java/com/pilipala/marcomovie/CatalogScreen.java");
+        check(
+                "TvDetailHost wires deferred history pre-search, detach cancellation, and fresh"
+                        + " session cache preservation",
+                detailHostSrc.contains("shouldDeferPreSearchForHistoryPrimary(")
+                        && detailHostSrc.contains("HISTORY_DEFERRED_PRESEARCH_DELAY_MS")
+                        && detailHostSrc.contains("cancelDeferredPreSearch.run();")
+                        && detailHostSrc.contains("shouldPreserveFreshSessionDetailCache("));
+        check(
+                "CatalogScreen preserves fresh in-session memory prefetch in direct history resume",
+                catalogSrc.contains("TvDetailHost.shouldPreserveFreshSessionDetailCache("));
     }
 
     /**
