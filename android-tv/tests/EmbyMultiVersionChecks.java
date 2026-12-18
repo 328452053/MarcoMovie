@@ -890,10 +890,198 @@ public final class EmbyMultiVersionChecks {
                 "late collision on E2 still keeps AAC continuous across E1+E2 in 2 lines");
     }
 
+    private static void testCodexRound21UnnumberedServerOrder(String baseUrl) throws Exception {
+        JSONObject session =
+                new JSONObject()
+                        .put("base", baseUrl)
+                        .put("bareRoot", false)
+                        .put("user", "u1")
+                        .put("token", "fixture-token")
+                        .put("device", "tv-test-device");
+        EmbyEngine engine = new EmbyEngine("emby://account/test_order", session);
+
+        // 1. Unnumbered server order [pilot, middle, finale] where 4K=[pilot, finale], 1080P=[pilot, middle]
+        String bareRaw = engine.detail("bareorder");
+        Cms.Video bare = parseVideoFromDetailJson(bareRaw);
+        check(
+                bare.embyItemOrder.equals(Arrays.asList("pilot", "middle", "finale")),
+                "P1.4 bareorder preserves authoritative server ItemId order [pilot, middle, finale]");
+        Cms.Line bare4k = bare.lines.get(0);
+        Cms.Line bare1080 = bare.lines.get(1);
+        check(
+                bare4k.episodes.size() == 2 && bare1080.episodes.size() == 2,
+                "P1.4 bareorder splits into 4K(2) and 1080P(2)");
+
+        // Forward from 4K pilot -> MUST hit 1080P middle (NOT 4K finale!)
+        EmbyMediaSourcePicker.AdjacentTarget nextFromPilot =
+                EmbyMediaSourcePicker.resolveAdjacentEmbyEpisode(
+                        bare, bare4k, bare4k.episodes.get(0), 1, false);
+        check(
+                nextFromPilot != null
+                        && nextFromPilot.line == bare1080
+                        && nextFromPilot.switchedLine
+                        && "middle"
+                                .equals(
+                                        EmbyEngine.extractEmbyItemAndSourceId(
+                                                nextFromPilot.episode.url)[0]),
+                "P1.4 unnumbered next from 4K pilot hits 1080P middle");
+
+        // Forward from 1080P middle -> MUST hit 4K finale
+        EmbyMediaSourcePicker.AdjacentTarget nextFromMiddle =
+                EmbyMediaSourcePicker.resolveAdjacentEmbyEpisode(
+                        bare, bare1080, bare1080.episodes.get(1), 1, false);
+        check(
+                nextFromMiddle != null
+                        && nextFromMiddle.line == bare4k
+                        && nextFromMiddle.switchedLine
+                        && "finale"
+                                .equals(
+                                        EmbyEngine.extractEmbyItemAndSourceId(
+                                                nextFromMiddle.episode.url)[0]),
+                "P1.4 unnumbered next from 1080P middle hits 4K finale");
+
+        // Backward from 4K finale -> MUST hit 1080P middle (NOT 4K pilot!)
+        EmbyMediaSourcePicker.AdjacentTarget prevFromFinale =
+                EmbyMediaSourcePicker.resolveAdjacentEmbyEpisode(
+                        bare, bare4k, bare4k.episodes.get(1), -1, false);
+        check(
+                prevFromFinale != null
+                        && prevFromFinale.line == bare1080
+                        && prevFromFinale.switchedLine
+                        && "middle"
+                                .equals(
+                                        EmbyEngine.extractEmbyItemAndSourceId(
+                                                prevFromFinale.episode.url)[0]),
+                "P1.4 unnumbered previous from 4K finale hits 1080P middle");
+
+        // Backward from 1080P middle -> stays on 1080P pilot
+        EmbyMediaSourcePicker.AdjacentTarget prevFromMiddle =
+                EmbyMediaSourcePicker.resolveAdjacentEmbyEpisode(
+                        bare, bare1080, bare1080.episodes.get(1), -1, false);
+        check(
+                prevFromMiddle != null
+                        && prevFromMiddle.line == bare1080
+                        && !prevFromMiddle.switchedLine
+                        && "pilot"
+                                .equals(
+                                        EmbyEngine.extractEmbyItemAndSourceId(
+                                                prevFromMiddle.episode.url)[0]),
+                "P1.4 unnumbered previous from 1080P middle stays on 1080P pilot");
+
+        // Same-episode version switch on missing target MUST return null (never substitute finale at index 1!)
+        check(
+                EmbyMediaSourcePicker.findEpisodeByEmbyItemId(bare4k, "middle") == null
+                        && EmbyMediaSourcePicker.findEpisodeByEmbyItemId(bare1080, "finale") == null,
+                "P1.4 same-episode version switch strictly matches ItemId without index substitution");
+
+        // DetailCache round-trip preserves marco_emby_item_order across cache reads
+        DetailCache cache = new DetailCache();
+        cache.put("emby:bareorder", bareRaw);
+        Cms.Video cachedBare = parseVideoFromDetailJson(cache.get("emby:bareorder"));
+        EmbyMediaSourcePicker.AdjacentTarget cachedNext =
+                EmbyMediaSourcePicker.resolveAdjacentEmbyEpisode(
+                        cachedBare,
+                        cachedBare.lines.get(0),
+                        cachedBare.lines.get(0).episodes.get(0),
+                        1,
+                        false);
+        check(
+                cachedBare.embyItemOrder.equals(Arrays.asList("pilot", "middle", "finale"))
+                        && cachedNext != null
+                        && "middle"
+                                .equals(
+                                        EmbyEngine.extractEmbyItemAndSourceId(
+                                                cachedNext.episode.url)[0]),
+                "P1.4 DetailCache round-trip preserves authoritative server ItemId order");
+
+        // 2. Numbered server order [npilot, nmiddle, nfinale]
+        Cms.Video numbered = parseVideoFromDetailJson(engine.detail("numberorder"));
+        EmbyMediaSourcePicker.AdjacentTarget numNext =
+                EmbyMediaSourcePicker.resolveAdjacentEmbyEpisode(
+                        numbered,
+                        numbered.lines.get(0),
+                        numbered.lines.get(0).episodes.get(0),
+                        1,
+                        false);
+        EmbyMediaSourcePicker.AdjacentTarget numPrev =
+                EmbyMediaSourcePicker.resolveAdjacentEmbyEpisode(
+                        numbered,
+                        numbered.lines.get(0),
+                        numbered.lines.get(0).episodes.get(1),
+                        -1,
+                        false);
+        check(
+                numNext != null
+                        && numPrev != null
+                        && "nmiddle".equals(EmbyEngine.extractEmbyItemAndSourceId(numNext.episode.url)[0])
+                        && "nmiddle".equals(EmbyEngine.extractEmbyItemAndSourceId(numPrev.episode.url)[0]),
+                "P1.4 numbered sparse order hits nmiddle in both forward and backward directions");
+
+        // 3. Cross-page unnumbered order [mp1, mp2, mp3, mp4, mp5] across 3 paginated fetches
+        Cms.Video multiPage = parseVideoFromDetailJson(engine.detail("multipage_bare"));
+        check(
+                multiPage.embyItemOrder.equals(Arrays.asList("mp1", "mp2", "mp3", "mp4", "mp5")),
+                "P1.4 cross-page pagination preserves full server order across 3 pages");
+        Cms.Line mp4k = multiPage.lines.get(0);
+        Cms.Line mp1080 = multiPage.lines.get(1);
+        EmbyMediaSourcePicker.AdjacentTarget mp2Next =
+                EmbyMediaSourcePicker.resolveAdjacentEmbyEpisode(
+                        multiPage, mp4k, mp4k.episodes.get(1), 1, false);
+        EmbyMediaSourcePicker.AdjacentTarget mp4Prev =
+                EmbyMediaSourcePicker.resolveAdjacentEmbyEpisode(
+                        multiPage, mp4k, mp4k.episodes.get(2), -1, false);
+        EmbyMediaSourcePicker.AdjacentTarget mp4Next =
+                EmbyMediaSourcePicker.resolveAdjacentEmbyEpisode(
+                        multiPage, mp4k, mp4k.episodes.get(2), 1, false);
+        check(
+                mp2Next != null
+                        && "mp3".equals(EmbyEngine.extractEmbyItemAndSourceId(mp2Next.episode.url)[0])
+                        && mp4Prev != null
+                        && "mp3".equals(EmbyEngine.extractEmbyItemAndSourceId(mp4Prev.episode.url)[0])
+                        && mp4Next != null
+                        && mp4Next.line == mp1080
+                        && "mp5".equals(EmbyEngine.extractEmbyItemAndSourceId(mp4Next.episode.url)[0]),
+                "P1.4 cross-page unnumbered stepping traverses mp2->mp3, mp4->mp3, mp4->mp5 cleanly");
+
+        // 4. Cross-season sparse order [cs_s1e2 -> cs_s2e1 -> cs_s2e2]
+        Cms.Video crossSeason = parseVideoFromDetailJson(engine.detail("crossseason_bare"));
+        Cms.Line cs4k = crossSeason.lines.get(0);
+        EmbyMediaSourcePicker.AdjacentTarget csNext =
+                EmbyMediaSourcePicker.resolveAdjacentEmbyEpisode(
+                        crossSeason, cs4k, cs4k.episodes.get(0), 1, false);
+        EmbyMediaSourcePicker.AdjacentTarget csPrev =
+                EmbyMediaSourcePicker.resolveAdjacentEmbyEpisode(
+                        crossSeason, cs4k, cs4k.episodes.get(1), -1, false);
+        check(
+                csNext != null
+                        && "cs_s2e1".equals(EmbyEngine.extractEmbyItemAndSourceId(csNext.episode.url)[0])
+                        && csPrev != null
+                        && "cs_s2e1".equals(EmbyEngine.extractEmbyItemAndSourceId(csPrev.episode.url)[0]),
+                "P1.4 cross-season sparse stepping hits S2E1 from both S1E2(+1) and S2E2(-1)");
+
+        // 5. Legacy cache compatibility: JSON lacking marco_emby_item_order still falls back cleanly
+        JSONObject legacyRoot = new JSONObject(engine.detail("numberorder"));
+        legacyRoot.getJSONArray("list").getJSONObject(0).remove("marco_emby_item_order");
+        Cms.Video legacyVideo = parseVideoFromDetailJson(legacyRoot.toString());
+        EmbyMediaSourcePicker.AdjacentTarget legacyNext =
+                EmbyMediaSourcePicker.resolveAdjacentEmbyEpisode(
+                        legacyVideo,
+                        legacyVideo.lines.get(0),
+                        legacyVideo.lines.get(0).episodes.get(0),
+                        1,
+                        false);
+        check(
+                legacyVideo.embyItemOrder.isEmpty()
+                        && legacyNext != null
+                        && "nmiddle".equals(EmbyEngine.extractEmbyItemAndSourceId(legacyNext.episode.url)[0]),
+                "P1.4 legacy cached JSON without marco_emby_item_order stays backward-compatible");
+    }
+
     public static void main(String[] args) throws Exception {
         testUnitExtractionAndGrouping();
         testCodexRound20Regressions();
         testEndToEndHttpEmbyEngine(args[0]);
+        testCodexRound21UnnumberedServerOrder(args[0]);
         System.out.println("PASS EmbyMultiVersionChecks (" + passed + " checks)");
     }
 }

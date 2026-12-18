@@ -3614,12 +3614,17 @@ final class HomeScreen {
                             + formatCuratedHistoryBadge(entry));
             card.setOnClickListener(v -> a.resumeHistory(entry));
             final Runnable[] pendingPrefetch = new Runnable[1];
+            final Runnable[] pendingEngineWarm = new Runnable[1];
             card.setOnFocusChangeListener(
                     (v, f) -> {
                         TvV17PosterCard.focus(a, card, name, f);
                         if (pendingPrefetch[0] != null) {
                             v.removeCallbacks(pendingPrefetch[0]);
                             pendingPrefetch[0] = null;
+                        }
+                        if (pendingEngineWarm[0] != null) {
+                            v.removeCallbacks(pendingEngineWarm[0]);
+                            pendingEngineWarm[0] = null;
                         }
                         if (f) {
                             triggerFocusedPosterOnFocus(v, art);
@@ -3711,6 +3716,21 @@ final class HomeScreen {
                             } else {
                                 pendingPrefetch[0] = task;
                                 v.postDelayed(task, 200L);
+                            }
+                            if (!a.privateMode) {
+                                Runnable warmTask =
+                                        () -> {
+                                            pendingEngineWarm[0] = null;
+                                            if (v.hasFocus()
+                                                    && active()
+                                                    && !navigationBusy
+                                                    && !a.isRecentlyInteracting(600L)) {
+                                                CatalogScreen.warmHistoryEntryEngineIfIdle(
+                                                        a, entry);
+                                            }
+                                        };
+                                pendingEngineWarm[0] = warmTask;
+                                v.postDelayed(warmTask, 750L);
                             }
                         }
                     });

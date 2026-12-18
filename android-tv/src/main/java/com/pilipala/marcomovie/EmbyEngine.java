@@ -71,18 +71,12 @@ final class EmbyEngine implements SourceEngine {
     }
 
     static void connect(MainActivity a) {
-        EmbyAccounts.connect(
-                a,
-                site ->
-                        SourceController.mergeOrSaveConfig(
-                                a,
-                                Cms.parseConfig(
-                                        new JSONObject()
-                                                .put("sites", new JSONArray().put(site))
-                                                .toString(),
-                                        ""),
-                                "",
-                                true));
+        TvEmbyConnectDialog.show(a, null, null);
+    }
+
+    static void reconnect(
+            MainActivity a, Cms.Site existingSite, MainActivity.Done<Cms.Site> onConnected) {
+        TvEmbyConnectDialog.show(a, existingSite, onConnected);
     }
 
     public String home() throws Exception {
@@ -167,14 +161,18 @@ final class EmbyEngine implements SourceEngine {
         List<EmbyMediaSourcePicker.BuiltLine> builtLines =
                 EmbyMediaSourcePicker.buildDetailLines(isSeries, records);
         String[] encoded = EmbyMediaSourcePicker.encodePlayFromAndUrl(builtLines);
-        return new JSONObject()
-                .put(
-                        "list",
-                        new JSONArray()
-                                .put(
-                                        video.put("vod_play_from", encoded[0])
-                                                .put("vod_play_url", encoded[1])))
-                .toString();
+        JSONArray serverItemOrder = new JSONArray();
+        java.util.LinkedHashSet<String> seenOrderIds = new java.util.LinkedHashSet<>();
+        for (EmbyMediaSourcePicker.EpisodeRecord rec : records) {
+            if (rec == null || rec.itemId == null || rec.itemId.isEmpty()) continue;
+            if (rec.variants == null || rec.variants.isEmpty()) continue;
+            if (seenOrderIds.add(rec.itemId)) serverItemOrder.put(rec.itemId);
+        }
+        video.put("vod_play_from", encoded[0]).put("vod_play_url", encoded[1]);
+        if (serverItemOrder.length() > 0) {
+            video.put("marco_emby_item_order", serverItemOrder);
+        }
+        return new JSONObject().put("list", new JSONArray().put(video)).toString();
     }
 
     private EmbySession loadSession() {

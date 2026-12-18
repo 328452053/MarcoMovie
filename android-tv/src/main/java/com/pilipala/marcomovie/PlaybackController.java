@@ -1956,6 +1956,9 @@ final class PlaybackController {
                                                         }
                                                         v.lines.clear();
                                                         v.lines.addAll(searchedVideo.lines);
+                                                        v.embyItemOrder.clear();
+                                                        v.embyItemOrder.addAll(
+                                                                searchedVideo.embyItemOrder);
                                                         result = sRes;
                                                         resolvedCandidate = sResolved;
                                                         chosenLine = candLine;

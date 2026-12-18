@@ -490,14 +490,22 @@ public final class CspEngine implements SourceEngine {
                                             NetdiskCookieSync.panFileExt(app, "", approvedCreds);
                                     if (panOnlyExt instanceof JSONObject
                                             && ((JSONObject) panOnlyExt).length() > 0) {
-                                        try {
-                                            Object panHelper =
-                                                    panClass.getDeclaredConstructor().newInstance();
-                                            if (panHelper instanceof Spider) {
-                                                ((Spider) panHelper)
-                                                        .init(app, panOnlyExt.toString());
+                                        String panOnlyJson = panOnlyExt.toString();
+                                        if (shouldPrimePanHelper(
+                                                resolvedSha, panClass.getName(), panOnlyJson)) {
+                                            try {
+                                                Object panHelper =
+                                                        panClass.getDeclaredConstructor()
+                                                                .newInstance();
+                                                if (panHelper instanceof Spider) {
+                                                    ((Spider) panHelper).init(app, panOnlyJson);
+                                                    markPanHelperPrimed(
+                                                            resolvedSha,
+                                                            panClass.getName(),
+                                                            panOnlyJson);
+                                                }
+                                            } catch (Throwable ignored) {
                                             }
-                                        } catch (Throwable ignored) {
                                         }
                                     }
                                 }
@@ -1527,9 +1535,59 @@ public final class CspEngine implements SourceEngine {
                 && s.api.substring(4).matches("[A-Za-z0-9_$.]+");
     }
 
+    private static final java.util.concurrent.ConcurrentHashMap<String, String>
+            PRIMED_PAN_EXT_BY_CLASS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static boolean shouldPrimePanHelper(String sha, String panClassName, String panExtJson) {
+        if (sha == null || sha.isEmpty() || panClassName == null || panClassName.isEmpty()) {
+            return true;
+        }
+        String key = sha + ":" + panClassName;
+        String material =
+                NetdiskCookieSync.credentialMutationEpoch()
+                        + "\u0000"
+                        + (panExtJson == null ? "" : panExtJson);
+        String fp;
+        try {
+            fp = hex(material.getBytes("UTF-8"));
+        } catch (Exception ignored) {
+            fp = String.valueOf(material.hashCode());
+        }
+        String prev = PRIMED_PAN_EXT_BY_CLASS.get(key);
+        return !fp.equals(prev);
+    }
+
+    static void markPanHelperPrimed(String sha, String panClassName, String panExtJson) {
+        if (sha == null || sha.isEmpty() || panClassName == null || panClassName.isEmpty()) return;
+        String key = sha + ":" + panClassName;
+        String material =
+                NetdiskCookieSync.credentialMutationEpoch()
+                        + "\u0000"
+                        + (panExtJson == null ? "" : panExtJson);
+        String fp;
+        try {
+            fp = hex(material.getBytes("UTF-8"));
+        } catch (Exception ignored) {
+            fp = String.valueOf(material.hashCode());
+        }
+        PRIMED_PAN_EXT_BY_CLASS.put(key, fp);
+    }
+
+    static void clearPrimedPanHelpers() {
+        PRIMED_PAN_EXT_BY_CLASS.clear();
+    }
+
+    static boolean hasCachedArtifact(Context app, String declaration) {
+        if (app == null || declaration == null || declaration.trim().isEmpty()) return false;
+        Context base = app instanceof Application ? unwrapApplication((Application) app) : app;
+        File filesDir = base.getFilesDir();
+        return filesDir != null && selectedContentId(filesDir, declaration) != null;
+    }
+
     static void resetActiveProxy() {
         activeProxyLoader = null;
         activeJarDeclaration = "";
+        PRIMED_PAN_EXT_BY_CLASS.clear();
     }
 
     private static boolean isUsableProxyResult(Object[] res) {
@@ -2644,12 +2702,32 @@ public final class CspEngine implements SourceEngine {
         if (!cached.exists()) return false;
         VerifiedArtifact v = VERIFIED_CACHE.get(sha);
         if (v != null && v.matches(cached, sha, expectedMd5)) return true;
-        String actualSha = digest(cached, "SHA-256");
+        // Compute SHA-256 and optional MD5 in a single streaming read pass over the JAR.
+        MessageDigest shaDigest = MessageDigest.getInstance("SHA-256");
+        MessageDigest md5Digest =
+                expectedMd5 != null && !expectedMd5.isEmpty()
+                        ? MessageDigest.getInstance("MD5")
+                        : null;
+        try (InputStream in = new FileInputStream(cached)) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                shaDigest.update(buf, 0, n);
+                if (md5Digest != null) md5Digest.update(buf, 0, n);
+            }
+        }
+        String actualSha = bytesToHex(shaDigest.digest());
         if (!sha.equals(actualSha)) return false;
-        String actualMd5 = expectedMd5.isEmpty() ? "" : digest(cached, "MD5");
-        if (!expectedMd5.isEmpty() && !expectedMd5.equals(actualMd5)) return false;
+        String actualMd5 = md5Digest == null ? "" : bytesToHex(md5Digest.digest());
+        if (md5Digest != null && !expectedMd5.equals(actualMd5)) return false;
         VERIFIED_CACHE.put(sha, new VerifiedArtifact(cached, actualSha, actualMd5));
         return true;
+    }
+
+    private static String bytesToHex(byte[] bytes) {
+        StringBuilder s = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) s.append(String.format(Locale.ROOT, "%02x", b & 255));
+        return s.toString();
     }
 
     /** Routing hint only. The selector is written after verification in obtain(); loading still verifies the JAR. */

@@ -105,7 +105,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
     Runnable pendingSearch, pendingRender;
     java.util.concurrent.Future<?> suggestionWork;
     int suggestionSerial;
+    int renderedSuggestionTicket = -1;
     String suggestedQuery;
+    List<String> lastRenderedSuggestionValues = Collections.emptyList();
     HorizontalScrollView suggestionScroll;
     LinearLayout titleSuggestions;
     HorizontalScrollView tvLeftSuggestionScroll;
@@ -4131,7 +4133,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             lChip.setOnClickListener(
                     v -> {
                         if (!current() || a.privateMode || imeDraft.composing()) return;
-                        if (requireTicketMatch && expectedTicket != suggestionSerial) return;
+                        if (requireTicketMatch && renderedSuggestionTicket != suggestionSerial) return;
                         imeDraft.clear();
                         keyboard.set(lTitle);
                         changed();
@@ -4211,14 +4213,20 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
     }
 
-    void cancelSuggestions() {
+    private void cancelPendingSuggestionWork() {
         suggestionSerial++;
+        renderedSuggestionTicket = -1;
         suggestedQuery = null;
         suggestionUiCallbackPending = false;
         if (suggestionWork != null) {
             suggestionWork.cancel(true);
             suggestionWork = null;
         }
+    }
+
+    void cancelSuggestions() {
+        cancelPendingSuggestionWork();
+        lastRenderedSuggestionValues = Collections.emptyList();
         if (titleSuggestions != null) titleSuggestions.removeAllViews();
         if (suggestionScroll != null) suggestionScroll.setVisibility(View.GONE);
         if (tvReservedSuggestZone != null && tvLeftSuggestionScroll != null) {
@@ -4261,19 +4269,28 @@ public final class GlobalSearchScreen implements AutoCloseable {
             }
             return;
         }
-        cancelSuggestions();
+        if (query.isEmpty()) {
+            cancelSuggestions();
+            hasTitleSuggestionsMatched = false;
+            if (!suppressAutoSearch) {
+                predictedTitle = "";
+                predictedFor = "";
+            }
+            suggestedQuery = query;
+            if (a.isTvDevice() && tvReservedSuggestZone != null) {
+                populateTvDefaultLeftSuggestions();
+            }
+            return;
+        }
+        // Keep existing suggestion chips mounted while the next non-empty query resolves (<1ms)
+        // to eliminate candidate strip flicker during rapid remote typing and backspacing.
+        cancelPendingSuggestionWork();
         hasTitleSuggestionsMatched = false;
         if (!suppressAutoSearch) {
             predictedTitle = "";
             predictedFor = "";
         }
         suggestedQuery = query;
-        if (query.isEmpty()) {
-            if (a.isTvDevice() && tvReservedSuggestZone != null) {
-                populateTvDefaultLeftSuggestions();
-            }
-            return;
-        }
         final int ticket = suggestionSerial;
         final boolean composingPinyin = a.isTvDevice() && !keyboard.composition().isEmpty();
         final boolean numericInitialsAuto =
@@ -4355,6 +4372,16 @@ public final class GlobalSearchScreen implements AutoCloseable {
                                                     && keyboard.candidates().isEmpty()) {
                                                 renderCandidates();
                                             }
+                                            renderedSuggestionTicket = ticket;
+                                            if (values.equals(lastRenderedSuggestionValues)
+                                                    && !values.isEmpty()
+                                                    && titleSuggestions.getChildCount() > 0) {
+                                                return;
+                                            }
+                                            lastRenderedSuggestionValues =
+                                                    values.isEmpty()
+                                                            ? Collections.emptyList()
+                                                            : new ArrayList<>(values);
                                             titleSuggestions.removeAllViews();
                                             if (values.isEmpty()) {
                                                 suggestionScroll.setVisibility(View.GONE);
@@ -4404,7 +4431,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
                                                 choice.setOnClickListener(
                                                         v -> {
                                                             if (!current()
-                                                                    || ticket != suggestionSerial
+                                                                    || renderedSuggestionTicket
+                                                                            != suggestionSerial
                                                                     || a.privateMode
                                                                     || imeDraft.composing()) return;
                                                             imeDraft.clear();

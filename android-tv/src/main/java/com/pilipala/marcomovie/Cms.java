@@ -389,6 +389,7 @@ public final class Cms {
                 imdbSeriesId = "",
                 tvdbSeriesId = "";
         public final List<String> aliases = new ArrayList<>();
+        public final List<String> embyItemOrder = new ArrayList<>();
         public final List<Line> lines = new ArrayList<>();
         boolean hasPendingLinkNotice;
     }
@@ -3901,6 +3902,19 @@ public final class Cms {
         }
         readStructuredPlayLines(v, j.optJSONArray("vod_play_list"), !v.lines.isEmpty());
         prioritizeDirectStreamLines(v);
+        JSONArray embyOrderArr = j.optJSONArray("marco_emby_item_order");
+        if (embyOrderArr != null) {
+            Set<String> seenOrder = new HashSet<>();
+            for (int i = 0; i < embyOrderArr.length(); i++) {
+                Object rawId = embyOrderArr.opt(i);
+                if (rawId instanceof String) {
+                    String idVal = ((String) rawId).trim();
+                    if (!idVal.isEmpty() && !"null".equalsIgnoreCase(idVal) && seenOrder.add(idVal)) {
+                        v.embyItemOrder.add(idVal);
+                    }
+                }
+            }
+        }
         return v;
     }
 

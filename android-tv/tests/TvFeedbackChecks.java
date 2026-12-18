@@ -158,8 +158,14 @@ public final class TvFeedbackChecks {
                         && clearedOnRemoteSet
                         && directNumbersFalse,
                 "PinyinKeyboardModel accurately tracks pinyin-origin across 123 transition, hardware digits, LETTERS override, remote set, and snapshots");
-        check(ranked.suggestTitles("ZH", 5, true).get(0).equals("镇魂街"),
-                "matched initials outrank an incomplete syllable");
+        List<String> zhRanked = ranked.suggestTitles("ZH", 8, true);
+        check(
+                zhRanked.contains("镇魂街")
+                        && (!zhRanked.contains("折腰")
+                                || zhRanked.indexOf("镇魂街") < zhRanked.indexOf("折腰"))
+                        && (!zhRanked.contains("招魂")
+                                || zhRanked.indexOf("招魂") < zhRanked.indexOf("镇魂街")),
+                "exact full-initials outrank hot prefixes, and matched initials outrank an incomplete syllable");
         check(ranked.suggestTitles("ZL2", 5, true, Arrays.asList("战狼2", "战狼200"))
                         .get(0).equals("战狼2") && !ranked.titles.containsKey("战狼200")
                         && ranked.suggestTitles("ZL2", 5, true).get(0).equals("追龙2"),

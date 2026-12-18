@@ -58,6 +58,9 @@ public final class MainActivity extends Activity {
     final DetailCache detailCache = new DetailCache();
     final SingleFlight<String> detailFlights = new SingleFlight<>();
     Future<?> detailPrefetch;
+    Future<?> historyEngineWarmup;
+    volatile String lastActiveDetailSiteKey = "";
+    volatile int startupPriorBootCrashes = 0;
     final List<Future<?>> pageRequests = new ArrayList<>();
     final ExecutorService artwork = boundedTvPool(10, "tv-artwork");
     final List<Future<?>> artworkRequests = new ArrayList<>();
@@ -1544,6 +1547,7 @@ public final class MainActivity extends Activity {
         // Keep the watch guard tiny and ordered with onPause/onDestroy cleanup. The actual
         // restore, recursive cache cleanup, reads and subscription parsing run on a worker.
         final int priorBootCrashes = recordStartupBootGuard(getCacheDir());
+        startupPriorBootCrashes = priorBootCrashes;
         reduced = prefs.getBoolean(Prefs.REDUCED, false);
         // Phone / tablet only: restore the offline download queue (never started on TV).
         if (!isTvDevice()) DownloadManager.get(this);

@@ -2237,18 +2237,9 @@ final class TvDetailHost {
                                 activeVideo,
                                 activeBookmark,
                                 query));
-        ui.setSourceSelectListener(
-                buildManualSourceSelectListener(
-                        a,
-                        ui,
-                        screen,
-                        valid,
-                        sessionRef,
-                        activeSite,
-                        activeVideo,
-                        activeBookmark,
-                        activeSourceRequestSerial,
-                        query));
+        if (site != null && site.key != null && !site.key.isEmpty()) {
+            a.lastActiveDetailSiteKey = site.key;
+        }
         final PreSearchSession initialSession = sessionRef[0];
         final boolean[] preSearchStarted = {false};
         final Runnable[] pendingDeferredPreSearch = {null};
@@ -2271,6 +2262,7 @@ final class TvDetailHost {
                         return;
                     }
                     preSearchStarted[0] = true;
+                    ui.setAllSourceSearchLabel("🔍 全源搜索");
                     startConcurrentPreSearch(
                             a,
                             ui,
@@ -2291,6 +2283,39 @@ final class TvDetailHost {
         final boolean deferPreSearchForHistory =
                 shouldDeferPreSearchForHistoryPrimary(
                         a.historyFallbackBookmark, site, initialVideo, initiallyPlayable);
+        final TvV17DetailScreen.SourceSelectListener baseManualSourceSelect =
+                buildManualSourceSelectListener(
+                        a,
+                        ui,
+                        screen,
+                        valid,
+                        sessionRef,
+                        activeSite,
+                        activeVideo,
+                        activeBookmark,
+                        activeSourceRequestSerial,
+                        query);
+        ui.setSourceSelectListener(
+                cand -> {
+                    cancelDeferredPreSearch.run();
+                    ui.setAllSourceSearchLabel("🔍 全源搜索");
+                    baseManualSourceSelect.onSelect(cand);
+                });
+        ui.setAllSourceSearchAction(
+                () -> {
+                    if (!valid.get()) return;
+                    if (deferPreSearchForHistory && !preSearchStarted[0]) {
+                        launchPreSearchOnce.run();
+                    }
+                    String q =
+                            activeVideo[0] != null && activeVideo[0].title != null
+                                    ? activeVideo[0].title
+                                    : initialVideo.title;
+                    TvDetailAllSourceSearchDialog.show(
+                            a,
+                            q,
+                            (pickedSite, pickedVideo) -> a.openListing(pickedSite, pickedVideo));
+                });
 
         ui.view.addOnAttachStateChangeListener(
                 new View.OnAttachStateChangeListener() {
@@ -2321,7 +2346,7 @@ final class TvDetailHost {
         if (!initiallyPlayable) {
             ui.setSourceLoading("正在获取播放线路…");
             if (screen.focus == null || "detail-back".equals(screen.focus)) {
-                screen.focus = "detail-favorite";
+                screen.focus = initialLoadingFocusTag();
             }
         } else {
             bindSeasonPopupDiscovery(a, site, initialVideo, ui);
@@ -2333,7 +2358,8 @@ final class TvDetailHost {
 
         if (!query.isEmpty()) {
             if (deferPreSearchForHistory) {
-                ui.setPreSearchStatus("优先加载上次片源…");
+                ui.setAllSourceSearchLabel("🔍 查找备用来源");
+                ui.setPreSearchStatus("优先加载上次片源…向右可提前查找备用来源");
             } else {
                 launchPreSearchOnce.run();
             }
@@ -2464,6 +2490,7 @@ final class TvDetailHost {
                         if (deferPreSearchForHistory) launchPreSearchOnce.run();
                     } else {
                         ui.setLoadingStatus("");
+                        ui.setAllSourceSearchLabel("🔍 全源搜索");
                         bindSeasonPopupDiscovery(a, site, resolved, ui);
                         focusReadyPlayIfAtEntry(a, screen, ui);
                         if (deferPreSearchForHistory && !preSearchStarted[0] && !query.isEmpty()) {
@@ -2586,7 +2613,8 @@ final class TvDetailHost {
                         ui.setSourceFailure("该来源没有返回可播放线路");
                     });
         } else {
-            if (a.historyFallbackBookmark != null
+            final boolean requireFreshNetwork = a.historyFallbackBookmark != null;
+            if (requireFreshNetwork
                     && site != null
                     && site.key != null
                     && listing != null
@@ -2594,13 +2622,14 @@ final class TvDetailHost {
                     && !listing.id.trim().isEmpty()) {
                 String staleKey =
                         a.engineEpoch + ":" + site.key.length() + ":" + site.key + listing.id;
-                boolean hasMemCache = a.detailCache.get(staleKey) != null;
-                if (!shouldPreserveFreshSessionDetailCache(site, hasMemCache)) {
+                boolean hasFreshNetCache = a.detailCache.hasFreshNetwork(staleKey);
+                if (!shouldPreserveFreshSessionDetailCache(site, hasFreshNetCache)) {
                     a.detailCache.remove(staleKey);
                     SourceController.invalidateDetailDiskCache(a, site, listing.id);
                 }
             }
-            a.loadDetail(site, listing.id, bindInPlace, onDetailError);
+            SourceController.loadDetail(
+                    a, site, listing.id, bindInPlace, onDetailError, false, requireFreshNetwork);
         }
     }
 
@@ -3085,7 +3114,8 @@ final class TvDetailHost {
                 });
 
         mountDetail(a, ui, paintStart, false);
-        screen.focus = "detail-favorite";
+        ui.setSourceLoading("正在为您查找可播片源…");
+        screen.focus = initialLoadingFocusTag();
         a.restore(screen);
 
         List<Cms.Site> allSources = collectUserSearchableSites(a);
@@ -3132,9 +3162,14 @@ final class TvDetailHost {
         ui.play.requestFocus();
     }
 
+    static String initialLoadingFocusTag() {
+        return "detail-play";
+    }
+
     static boolean isPendingEntryFocusTag(Object tag) {
         return "detail-play".equals(tag)
                 || "detail-back".equals(tag)
-                || "detail-favorite".equals(tag);
+                || "detail-favorite".equals(tag)
+                || "detail-all-source-search".equals(tag);
     }
 }

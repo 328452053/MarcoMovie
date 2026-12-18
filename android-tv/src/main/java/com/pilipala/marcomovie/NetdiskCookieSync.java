@@ -3487,6 +3487,13 @@ final class NetdiskCookieSync {
         return revision;
     }
 
+    private static final java.util.concurrent.atomic.AtomicLong CREDENTIAL_MUTATION_EPOCH =
+            new java.util.concurrent.atomic.AtomicLong(0L);
+
+    static long credentialMutationEpoch() {
+        return CREDENTIAL_MUTATION_EPOCH.get();
+    }
+
     static boolean saveDirectDriveCredential(MainActivity a, String driveKey, String rawCred) {
         return saveDirectDriveCredential(a, driveKey, rawCred, "");
     }
@@ -3498,14 +3505,17 @@ final class NetdiskCookieSync {
         if (!java.util.Arrays.asList(SUPPORTED_DRIVES).contains(drive)) return false;
         String login = normalizeCredentialValue(drive, rawCred);
         if (login.isEmpty()) return false;
-        return storeLogin(
-                        a,
-                        a.getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE),
-                        drive,
-                        login,
-                        null,
-                        "quark".equals(drive) ? pairedQuarkTicket : "")
-                >= 0L;
+        boolean saved =
+                storeLogin(
+                                a,
+                                a.getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE),
+                                drive,
+                                login,
+                                null,
+                                "quark".equals(drive) ? pairedQuarkTicket : "")
+                        >= 0L;
+        if (saved) CREDENTIAL_MUTATION_EPOCH.incrementAndGet();
+        return saved;
     }
 
     static void purgeDriveCredentialsEverywhere(
@@ -3553,6 +3563,7 @@ final class NetdiskCookieSync {
                             clearDriveFromCatPawConfig(app.getFilesDir(), dk);
                             clearDriveKeysFromSpiderPrefs(app, dk);
                             clearDriveKeysFromScriptPrefs(app, a.config, dk);
+                            CREDENTIAL_MUTATION_EPOCH.incrementAndGet();
                         }
                         SourceController.evictIdleVodEnginesForCookieSync(a);
                         a.ui.post(

@@ -733,7 +733,14 @@ final class CatalogScreen {
         v.id = id;
         v.title = e.title == null ? "" : e.title;
         v.poster = e.poster == null ? "" : e.poster;
-        SourceController.prefetchDetail(a, site, v);
+        SourceController.prefetchDetail(a, site, v, true);
+    }
+
+    static void warmHistoryEntryEngineIfIdle(MainActivity a, WatchHistory.Entry e) {
+        if (a == null || e == null || a.privateMode || "live".equals(e.site)) return;
+        Cms.Site site = resolvePreferredHistorySite(a, e);
+        if (site == null) return;
+        SourceController.warmSingleHistoryEngineIfIdle(a, site);
     }
 
     /**
@@ -952,12 +959,14 @@ final class CatalogScreen {
                 };
         launchVideoRef[0] = launchVideo;
 
-        // Preserve fresh in-session memory prefetch for non-netdisk sources; bypass stale disk
-        // cache so expired cross-session token URLs or newly released episodes refresh live.
+        a.lastActiveDetailSiteKey = resolvedSite.key == null ? "" : resolvedSite.key;
+        // Preserve fresh in-session NETWORK memory prefetch for non-netdisk sources; never trust
+        // disk-backfilled or cross-session cache for history resume, while sharing any in-flight
+        // prefetch on the same flight key.
         String staleCacheKey =
                 a.engineEpoch + ":" + resolvedSite.key.length() + ":" + resolvedSite.key + targetId;
-        boolean hasMemCache = a.detailCache.get(staleCacheKey) != null;
-        if (!TvDetailHost.shouldPreserveFreshSessionDetailCache(resolvedSite, hasMemCache)) {
+        boolean hasFreshNetCache = a.detailCache.hasFreshNetwork(staleCacheKey);
+        if (!TvDetailHost.shouldPreserveFreshSessionDetailCache(resolvedSite, hasFreshNetCache)) {
             a.detailCache.remove(staleCacheKey);
             SourceController.invalidateDetailDiskCache(a, resolvedSite, targetId);
         }
@@ -969,7 +978,9 @@ final class CatalogScreen {
                 error -> {
                     if (ticket != a.generation || a.isFinishing()) return;
                     trySameSiteOrAlternative.run();
-                });
+                },
+                false,
+                true);
     }
 
     private static Cms.Site findSiteByKey(Cms.Config cfg, String key) {
@@ -1018,6 +1029,7 @@ final class CatalogScreen {
             }
             forwarded.site = selected.key;
         }
+        a.lastActiveDetailSiteKey = selected.key == null ? "" : selected.key;
         a.historyFallbackBookmark = forwarded;
         a.historyFallbackInFlight = false;
         Cms.Video listing = new Cms.Video();
@@ -1328,6 +1340,7 @@ final class CatalogScreen {
             }
             forwarded.site = site.key;
         }
+        a.lastActiveDetailSiteKey = site.key == null ? "" : site.key;
         a.historyFallbackBookmark = forwarded;
         a.historyFallbackInFlight = false;
         a.resumeAt = bookmark.resume();

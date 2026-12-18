@@ -434,6 +434,7 @@ final class TvV17DetailScreen {
     private Runnable allSourceSearchAction;
     private boolean pendingRetryBusy;
     private boolean heroRetriesSource;
+    private boolean heroLoadingSource;
     private Runnable switchSourceAction;
     private Runnable warehouseSwitchAction;
     private SourceSelectListener sourceSelectListener;
@@ -765,8 +766,13 @@ final class TvV17DetailScreen {
                         playLabel,
                         "detail-play",
                         () -> {
-                            if (heroRetriesSource) retryPendingSource();
-                            else actions.play();
+                            if (heroLoadingSource) {
+                                host.toast("正在加载上次片源线路，请稍候；向右可提前查找备用来源");
+                            } else if (heroRetriesSource) {
+                                retryPendingSource();
+                            } else {
+                                actions.play();
+                            }
                         });
         play.setId(View.generateViewId());
         play.setEnabled(playEnabled);
@@ -2465,10 +2471,17 @@ final class TvV17DetailScreen {
     private void setSourceRequestStatus(String message, boolean finished) {
         setLoadingStatus(message);
         SourceHero action =
-                sourceHero(site, video, play.isEnabled() && !heroRetriesSource, finished);
+                sourceHero(
+                        site,
+                        video,
+                        play.isEnabled() && !heroRetriesSource && !heroLoadingSource,
+                        finished);
         if (action == SourceHero.PLAY) return;
         heroRetriesSource = action == SourceHero.RETRY;
-        play.setEnabled(heroRetriesSource);
+        heroLoadingSource = action == SourceHero.LOADING;
+        // Keep the primary button focusable (non-destructive) while loading so default TV focus
+        // stays safely on detail-play instead of falling onto detail-favorite.
+        play.setEnabled(heroRetriesSource || heroLoadingSource);
         play.setText(action.label);
         DetailScreen.styleHeroPlayButton(host, play, play.hasFocus());
         wireWorkbenchFocusLinks();
@@ -2501,6 +2514,12 @@ final class TvV17DetailScreen {
         this.allSourceSearchAction = action;
         allSourceSearchBtn.setVisibility(View.VISIBLE);
         wireWorkbenchFocusLinks();
+    }
+
+    void setAllSourceSearchLabel(String label) {
+        if (allSourceSearchBtn == null) return;
+        String text = label == null || label.trim().isEmpty() ? "🔍 全源搜索" : label.trim();
+        allSourceSearchBtn.setText(text);
     }
 
     void setSourceSwitchAction(String label, Runnable action) {
@@ -2549,6 +2568,7 @@ final class TvV17DetailScreen {
 
         boolean playable = Cms.hasPlayableLines(this.video);
         heroRetriesSource = false;
+        heroLoadingSource = false;
         play.setEnabled(playable);
         play.setText(playLabel != null && !playLabel.isEmpty() ? playLabel : "► 开始播放");
         DetailScreen.styleHeroPlayButton(host, play, play.hasFocus());

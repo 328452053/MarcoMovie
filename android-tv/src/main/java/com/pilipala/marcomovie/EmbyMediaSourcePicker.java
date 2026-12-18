@@ -1424,6 +1424,30 @@ final class EmbyMediaSourcePicker {
         }
         if (nodes.isEmpty()) return Collections.emptyList();
 
+        // Prefer authoritative cross-page server ItemId order emitted by EmbyEngine.detail() before
+        // version splitting, intersecting with playable Emby itemIds present in video.lines.
+        if (video.embyItemOrder != null && !video.embyItemOrder.isEmpty()) {
+            List<String> authoritative = new ArrayList<>(nodes.size());
+            Set<String> emittedServer = new HashSet<>();
+            for (String serverId : video.embyItemOrder) {
+                if (serverId == null || serverId.isEmpty()) continue;
+                if (nodes.containsKey(serverId) && emittedServer.add(serverId)) {
+                    authoritative.add(serverId);
+                }
+            }
+            if (!authoritative.isEmpty()) {
+                if (authoritative.size() < nodes.size()) {
+                    List<Node> extras = new ArrayList<>();
+                    for (Node n : nodes.values()) {
+                        if (!emittedServer.contains(n.itemId)) extras.add(n);
+                    }
+                    Collections.sort(extras);
+                    for (Node n : extras) authoritative.add(n.itemId);
+                }
+                return authoritative;
+            }
+        }
+
         PriorityQueue<Node> ready = new PriorityQueue<>();
         for (Node n : nodes.values()) {
             if (n.indegree == 0) ready.add(n);

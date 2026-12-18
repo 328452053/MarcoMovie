@@ -208,6 +208,124 @@ SERIES_EPISODES = [
 
 EP_BY_ID = {ep["Id"]: ep for ep in SERIES_EPISODES}
 
+# Round 21 P1.4 fixtures: unnumbered, numbered, cross-page, and cross-season mutually missing versions
+BARE_ORDER_EPISODES = [
+    {
+        "Id": "pilot",
+        "Name": "Pilot",
+        "MediaSources": [
+            ms_4k_dovi_hdr10("ms_pilot_4k", "Pilot"),
+            ms_1080_sdr("ms_pilot_1080", "Pilot", explicit_sdr=True),
+        ],
+    },
+    {
+        "Id": "middle",
+        "Name": "Middle",
+        "MediaSources": [
+            ms_1080_sdr("ms_middle_1080", "Middle", explicit_sdr=True),
+        ],
+    },
+    {
+        "Id": "finale",
+        "Name": "Finale",
+        "MediaSources": [
+            ms_4k_dovi_hdr10("ms_finale_4k", "Finale"),
+        ],
+    },
+]
+
+NUMBER_ORDER_EPISODES = [
+    {
+        "Id": "npilot",
+        "Name": "Pilot",
+        "ParentIndexNumber": 1,
+        "IndexNumber": 1,
+        "MediaSources": [
+            ms_4k_dovi_hdr10("ms_npilot_4k", "S01E01"),
+            ms_1080_sdr("ms_npilot_1080", "S01E01", explicit_sdr=True),
+        ],
+    },
+    {
+        "Id": "nmiddle",
+        "Name": "Middle",
+        "ParentIndexNumber": 1,
+        "IndexNumber": 2,
+        "MediaSources": [
+            ms_1080_sdr("ms_nmiddle_1080", "S01E02", explicit_sdr=True),
+        ],
+    },
+    {
+        "Id": "nfinale",
+        "Name": "Finale",
+        "ParentIndexNumber": 1,
+        "IndexNumber": 3,
+        "MediaSources": [
+            ms_4k_dovi_hdr10("ms_nfinale_4k", "S01E03"),
+        ],
+    },
+]
+
+# Multi-page (forced 2-per-page pagination, 5 unnumbered items spanning 3 pages)
+MULTIPAGE_BARE_EPISODES = [
+    {
+        "Id": "mp1",
+        "Name": "Prologue",
+        "MediaSources": [ms_4k_dovi_hdr10("ms_mp1_4k", "Prologue"), ms_1080_sdr("ms_mp1_1080", "Prologue")],
+    },
+    {
+        "Id": "mp2",
+        "Name": "ActOne",
+        "MediaSources": [ms_4k_dovi_hdr10("ms_mp2_4k", "ActOne"), ms_1080_sdr("ms_mp2_1080", "ActOne")],
+    },
+    {
+        "Id": "mp3",
+        "Name": "Interlude",
+        "MediaSources": [ms_1080_sdr("ms_mp3_1080", "Interlude")],
+    },
+    {
+        "Id": "mp4",
+        "Name": "Climax",
+        "MediaSources": [ms_4k_dovi_hdr10("ms_mp4_4k", "Climax")],
+    },
+    {
+        "Id": "mp5",
+        "Name": "Epilogue",
+        "MediaSources": [ms_1080_sdr("ms_mp5_1080", "Epilogue")],
+    },
+]
+
+# Cross-season sparse series (S1E2 4K+1080P -> S2E1 1080P only -> S2E2 4K only)
+CROSS_SEASON_EPISODES = [
+    {
+        "Id": "cs_s1e2",
+        "Name": "Season1 End",
+        "ParentIndexNumber": 1,
+        "IndexNumber": 2,
+        "MediaSources": [ms_4k_dovi_hdr10("ms_cs1_4k", "S01E02"), ms_1080_sdr("ms_cs1_1080", "S01E02")],
+    },
+    {
+        "Id": "cs_s2e1",
+        "Name": "Season2 Start",
+        "ParentIndexNumber": 2,
+        "IndexNumber": 1,
+        "MediaSources": [ms_1080_sdr("ms_cs2_1080", "S02E01")],
+    },
+    {
+        "Id": "cs_s2e2",
+        "Name": "Season2 Next",
+        "ParentIndexNumber": 2,
+        "IndexNumber": 2,
+        "MediaSources": [ms_4k_dovi_hdr10("ms_cs3_4k", "S02E02")],
+    },
+]
+
+EXTRA_SERIES = {
+    "bareorder": ("Bare Order", BARE_ORDER_EPISODES),
+    "numberorder": ("Number Order", NUMBER_ORDER_EPISODES),
+    "multipage_bare": ("Multi Page Bare", MULTIPAGE_BARE_EPISODES),
+    "crossseason_bare": ("Cross Season Sparse", CROSS_SEASON_EPISODES),
+}
+
 
 def main() -> None:
     errors = []
@@ -279,6 +397,25 @@ def main() -> None:
                 chunk = SERIES_EPISODES[start : start + 2]
                 self.reply({"Items": chunk, "TotalRecordCount": len(SERIES_EPISODES)})
                 return
+
+            for sid, (sname, eps) in EXTRA_SERIES.items():
+                if path == f"/media/emby/Users/u1/Items/{sid}":
+                    self.reply(
+                        {
+                            "Id": sid,
+                            "Name": sname,
+                            "Type": "Series",
+                            "ProductionYear": 2025,
+                            "Overview": sname,
+                        }
+                    )
+                    return
+                if path == f"/media/emby/Shows/{sid}/Episodes":
+                    start = int(query.get("StartIndex", ["0"])[0])
+                    page_size = 2 if sid == "multipage_bare" else 100
+                    chunk = eps[start : start + page_size]
+                    self.reply({"Items": chunk, "TotalRecordCount": len(eps)})
+                    return
 
             if path.startswith("/media/emby/Users/u1/Items/"):
                 item_id = path.rsplit("/", 1)[-1]
