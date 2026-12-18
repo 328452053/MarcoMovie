@@ -379,6 +379,14 @@ final class HomeScreen {
         return image.getDrawable() == null && image.getTag() instanceof String;
     }
 
+    private boolean posterNeedsFocusedLoad(ImageView image) {
+        if (image == null || image.getVisibility() != View.VISIBLE) return false;
+        if (image instanceof AmbientPoster && ((AmbientPoster) image).curatedItem != null) {
+            return ((AmbientPoster) image).needsFocusedCuratedArt();
+        }
+        return image.getDrawable() == null && image.getTag() instanceof String;
+    }
+
     private void triggerPosterLoad(ImageView image) {
         if (image == null) return;
         if (image instanceof AmbientPoster && ((AmbientPoster) image).curatedItem != null) {
@@ -426,7 +434,7 @@ final class HomeScreen {
     }
 
     private void triggerFocusedCuratedPosterOnFocus(final View card, final AmbientPoster art) {
-        if (card == null || art == null || !art.needsCuratedArt()) return;
+        if (card == null || art == null || !art.needsFocusedCuratedArt()) return;
         if (a.isTvDevice() && navigationBusy && art.curatedItem != null) {
             String src = art.curatedItem.poster == null ? "" : art.curatedItem.poster.trim();
             if (!src.isEmpty()) {
@@ -446,8 +454,10 @@ final class HomeScreen {
                     return;
                 }
             }
-            backfillState.markViewportChanged();
-            viewportPostersDeferred = true;
+            if (art.needsCuratedArt()) {
+                backfillState.markViewportChanged();
+                viewportPostersDeferred = true;
+            }
             return;
         }
         art.requestFocusedCuratedArt();
@@ -662,7 +672,7 @@ final class HomeScreen {
                     View focused = a.getCurrentFocus();
                     if (focused != null && focused.isAttachedToWindow()) {
                         ImageView focusedPoster = TvV17PosterCard.findPosterView(focused);
-                        if (focusedPoster != null && posterNeedsLoad(focusedPoster)) {
+                        if (focusedPoster != null && posterNeedsFocusedLoad(focusedPoster)) {
                             if (focusedPoster instanceof AmbientPoster
                                     && ((AmbientPoster) focusedPoster).curatedItem != null) {
                                 ((AmbientPoster) focusedPoster).requestFocusedCuratedArt();
@@ -843,16 +853,15 @@ final class HomeScreen {
         return sdkInt > 28 || !navigating;
     }
 
-    static final int HORIZONTAL_STRIP_CULL_THRESHOLD = 16;
-
     /**
-     * Mirrors {@link TvScrollView.ViewportLinearLayout#shouldUseViewportCulling(int)} for
-     * horizontal shelves: strips with &lt;= 16 cards keep all card RenderNodes warm in HWUI and let
-     * RenderThread natively quick-reject off-screen cards without calling {@code strip.invalidate()}
-     * or cold-building DisplayLists during fast D-pad horizontal scrolling.
+     * Horizontal shelves use {@code clipChildren=false} so focused posters can scale cleanly above
+     * their slot. On Android 9's legacy OpenGL {@code FrameBuilder} pipeline, submitting off-screen
+     * cards in {@code strip.dispatchDraw()} still forces RenderThread to walk/batch all off-screen
+     * children on every frame (+0.7–1.1 ms {@code IssueDrawCommands} on MiTV-ASTP0), so viewport
+     * culling stays enabled whenever a horizontal strip has children.
      */
     static boolean shouldUseHorizontalStripCulling(int childCount) {
-        return childCount > HORIZONTAL_STRIP_CULL_THRESHOLD;
+        return childCount > 0;
     }
 
     static boolean shouldRunFullBeginNavigation(boolean alreadyNavigating) {
@@ -8805,6 +8814,12 @@ final class HomeScreen {
             return (requestedGeneration != a.generation || portraitFallbackDeferred)
                     && curatedItem != null
                     && getDrawable() == null;
+        }
+
+        boolean needsFocusedCuratedArt() {
+            if (curatedItem == null || getDrawable() != null) return false;
+            if (needsCuratedArt()) return true;
+            return android.os.SystemClock.uptimeMillis() - requestedAt >= 10_000L;
         }
 
         void requestFocusedCuratedArt() {

@@ -243,6 +243,26 @@ final class HomeAmbient extends View {
             return false;
         }
 
+        /**
+         * Acquires a fresh paced frame slot without the 6ms same-VSYNC coalesce window. Async
+         * {@code post()} callbacks (such as off-thread ambient field completion) run outside a
+         * Choreographer traversal; coalescing within 6ms after Hero's {@code draw()} would
+         * otherwise schedule a back-to-back 16.7ms frame while RenderThread is still uploading the
+         * Hero backdrop texture.
+         */
+        boolean tryAcquireFresh(long nowMs) {
+            if (lastGrantedMs == Long.MIN_VALUE) {
+                lastGrantedMs = nowMs;
+                return true;
+            }
+            long elapsed = nowMs - lastGrantedMs;
+            if (elapsed < 0L || elapsed >= minIntervalMs) {
+                lastGrantedMs = nowMs;
+                return true;
+            }
+            return false;
+        }
+
         void recordSubmission(long nowMs) {
             lastGrantedMs = nowMs;
         }
@@ -901,8 +921,8 @@ final class HomeAmbient extends View {
                                     morphProgress = 0f;
                                     syncMotionLoop();
                                     if (android.os.Build.VERSION.SDK_INT > 28
-                                            || backdropFramePacer.tryAcquire(
-                                                    android.os.SystemClock.uptimeMillis(), false)) {
+                                            || backdropFramePacer.tryAcquireFresh(
+                                                    android.os.SystemClock.uptimeMillis())) {
                                         invalidate();
                                     }
                                 });

@@ -95,16 +95,17 @@ public final class TvRound18Checks {
 
     private static void testHorizontalStripCullingPolicy() {
         check(
-                !HomeScreen.shouldUseHorizontalStripCulling(0)
-                        && !HomeScreen.shouldUseHorizontalStripCulling(2)
-                        && !HomeScreen.shouldUseHorizontalStripCulling(12)
-                        && !HomeScreen.shouldUseHorizontalStripCulling(14)
-                        && !HomeScreen.shouldUseHorizontalStripCulling(16),
-                "Horizontal shelves with <=16 cards (12-card history, 14-card curated drama) keep warm HWUI RenderNodes without mid-scroll strip.invalidate()");
+                !HomeScreen.shouldUseHorizontalStripCulling(-1)
+                        && !HomeScreen.shouldUseHorizontalStripCulling(0),
+                "Empty horizontal shelves skip viewport culling");
         check(
-                HomeScreen.shouldUseHorizontalStripCulling(17)
+                HomeScreen.shouldUseHorizontalStripCulling(1)
+                        && HomeScreen.shouldUseHorizontalStripCulling(12)
+                        && HomeScreen.shouldUseHorizontalStripCulling(14)
+                        && HomeScreen.shouldUseHorizontalStripCulling(16)
+                        && HomeScreen.shouldUseHorizontalStripCulling(17)
                         && HomeScreen.shouldUseHorizontalStripCulling(32),
-                "Oversized horizontal shelves (>16 cards) retain bounded viewport culling");
+                "Populated horizontal shelves retain viewport culling so Android 9 FrameBuilder never submits off-screen cards");
     }
 
     private static void testBeginNavigationFastPathPolicy() {
@@ -272,7 +273,7 @@ public final class TvRound18Checks {
                         && homeSrc.contains("if (shouldUseHorizontalStripCulling(s.getChildCount()))")
                         && homeSrc.contains("if (vw <= 0 || !shouldUseHorizontalStripCulling(getChildCount()))")
                         && homeSrc.contains("triggerFocusedCuratedPosterOnFocus(v, art);"),
-                "HomeScreen wires warm horizontal strip rendering (<=16 cards) and navigation-gated curated focus poster loads");
+                "HomeScreen wires horizontal strip viewport culling and navigation-gated curated focus poster loads");
 
         check(
                 homeSrc.contains("if (!shouldRunFullBeginNavigation(navigationBusy)) return;")
