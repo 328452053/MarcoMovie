@@ -256,6 +256,7 @@ final class HomeAmbient extends View {
     final TvTextureSyncState tvTextureState = new TvTextureSyncState();
     final TvBackdropFramePacer backdropFramePacer = new TvBackdropFramePacer();
     private int tvTerminalWaitTicks = 0;
+    private boolean stageNeedsFinalInvalidate = false;
 
     static boolean shouldDeferTerminalAmbientDraw(
             TvBackdropFramePacer pacer, long nowMs, int waitedTicks) {
@@ -264,7 +265,7 @@ final class HomeAmbient extends View {
     }
 
     boolean isMorphing() {
-        return morphProgress < 1f;
+        return morphProgress < 1f || tvTerminalWaitTicks > 0;
     }
 
     final MainActivity a;
@@ -339,6 +340,12 @@ final class HomeAmbient extends View {
 
     private boolean advanceDrift(float dt) {
         if (!shouldAnimate()) {
+            if (a.reduced || strength <= 0.01f) {
+                tvTerminalWaitTicks = 0;
+                if (morphProgress >= 1f) {
+                    cachedPrevBitmap = null;
+                }
+            }
             loopRunning = false;
             return false;
         }
@@ -385,6 +392,8 @@ final class HomeAmbient extends View {
             frameAccum = 0f;
             invalidate();
             if (morphProgress >= 1f) {
+                tvTerminalWaitTicks = 0;
+                cachedPrevBitmap = null;
                 loopRunning = false;
                 return false;
             }
@@ -464,6 +473,9 @@ final class HomeAmbient extends View {
                         : 1f;
         adaptivePosterMode = (mode == Prefs.BG_MODE_ADAPTIVE);
         if (mode == Prefs.BG_MODE_WALLPAPER || mode == Prefs.BG_MODE_DARK) {
+            tvTerminalWaitTicks = 0;
+            stageNeedsFinalInvalidate = false;
+            cachedPrevBitmap = null;
             setVisibility(View.GONE);
             syncMotionLoop();
             return;
@@ -731,6 +743,10 @@ final class HomeAmbient extends View {
         float next = Math.max(0f, Math.min(1f, value));
         if (strength == next) return;
         strength = next;
+        if (strength <= 0.01f) {
+            tvTerminalWaitTicks = 0;
+            cachedPrevBitmap = null;
+        }
         appearanceRevision++;
         shadersDirty = true;
         cachedBitmapDirty = true;
@@ -750,6 +766,8 @@ final class HomeAmbient extends View {
         startRight = curRight = right;
         startMid = curMid = targetMid;
         morphProgress = 1f;
+        tvTerminalWaitTicks = 0;
+        stageNeedsFinalInvalidate = false;
         shadersDirty = true;
         cachedBitmapDirty = true;
         cachedPrevBitmap = null;
@@ -772,14 +790,14 @@ final class HomeAmbient extends View {
                     strength,
                     cachedBitmapDirty,
                     asyncTvTextureEnabled && !a.reduced ? tvRenderGate : null)) {
-                if (a.reduced && morphProgress < 1f) {
+                if (a.reduced && (morphProgress < 1f || tvTerminalWaitTicks > 0)) {
                     snapColors(first, second);
                     syncMotionLoop();
                 }
                 return;
             }
         } else if (left == first && right == second) {
-            if (a.reduced && morphProgress < 1f) {
+            if (a.reduced && (morphProgress < 1f || tvTerminalWaitTicks > 0)) {
                 snapColors(first, second);
                 syncMotionLoop();
             }
@@ -812,6 +830,8 @@ final class HomeAmbient extends View {
             cachedPrevBitmap = cachedCurrBitmap;
             cachedCurrBitmap = renderCachedField(left, right);
         }
+        tvTerminalWaitTicks = 0;
+        stageNeedsFinalInvalidate = false;
         morphProgress = 0f;
         syncMotionLoop();
         invalidate();
@@ -876,6 +896,8 @@ final class HomeAmbient extends View {
                                             && !oldPrev.isRecycled()) {
                                         oldPrev.recycle();
                                     }
+                                    tvTerminalWaitTicks = 0;
+                                    stageNeedsFinalInvalidate = false;
                                     morphProgress = 0f;
                                     syncMotionLoop();
                                     if (android.os.Build.VERSION.SDK_INT > 28
@@ -892,11 +914,15 @@ final class HomeAmbient extends View {
 
     void trimMemory(int level) {
         tvRenderGate.cancelAll();
-        if (morphProgress < 1f) {
+        if (morphProgress < 1f || tvTerminalWaitTicks > 0) {
             morphProgress = 1f;
+            tvTerminalWaitTicks = 0;
             curLeft = left;
             curRight = right;
             curMid = targetMid;
+            if (stagePaused) {
+                stageNeedsFinalInvalidate = true;
+            }
         }
         Bitmap prev = cachedPrevBitmap;
         cachedPrevBitmap = null;
@@ -1098,10 +1124,10 @@ final class HomeAmbient extends View {
                 || strength <= 0.01f) {
             return false;
         }
-        // On Android TV, only animate during active color transitions; stay completely idle
-        // between focus changes so scrolling and focus hops hold steady 60fps.
+        // On Android TV, only animate during active color transitions or while a deferred
+        // terminal draw is waiting for the next aligned VSYNC; stay completely idle otherwise.
         if (a.isTvDevice()) {
-            return morphProgress < 1f;
+            return morphProgress < 1f || tvTerminalWaitTicks > 0;
         }
         return true;
     }
@@ -1114,8 +1140,10 @@ final class HomeAmbient extends View {
             if (pending != null) removeCallbacks(pending);
             pending = null;
             // The TV renderer now draws a single existing texture instead of compositing two.
-            if (morphProgress < 1f) {
+            if (morphProgress < 1f || tvTerminalWaitTicks > 0 || cachedPrevBitmap != null) {
                 morphProgress = 1f;
+                tvTerminalWaitTicks = 0;
+                stageNeedsFinalInvalidate = false;
                 curLeft = left;
                 curRight = right;
                 curMid = targetMid;
@@ -1145,19 +1173,26 @@ final class HomeAmbient extends View {
                 removeCallbacks(pending);
                 pending = null;
             }
-            if (morphProgress < 1f) {
+            if (morphProgress < 1f || tvTerminalWaitTicks > 0 || cachedPrevBitmap != null) {
                 morphProgress = 1f;
+                tvTerminalWaitTicks = 0;
                 curLeft = left;
                 curRight = right;
                 curMid = targetMid;
                 cachedPrevBitmap = null;
+                stageNeedsFinalInvalidate = true;
             }
         } else if (!navigationPaused && isAttachedToWindow()) {
             boolean deferred = hasDeferredColors;
             hasDeferredColors = false;
+            boolean needFinalDraw = stageNeedsFinalInvalidate;
+            stageNeedsFinalInvalidate = false;
             if (wanted != null) posterReady(wanted);
             else if (deferred) transition(deferredLeft, deferredRight);
             else syncTvTextureIfStale();
+            if (needFinalDraw && morphProgress >= 1f && tvTerminalWaitTicks == 0) {
+                invalidate();
+            }
         }
         syncMotionLoop();
     }
@@ -1173,6 +1208,8 @@ final class HomeAmbient extends View {
         if (!tvTextureState.needsRender(left, right, strength, cachedBitmapDirty)) return;
         if (a.reduced) {
             tvRenderGate.cancelAll();
+            tvTerminalWaitTicks = 0;
+            stageNeedsFinalInvalidate = false;
             cachedBitmapDirty = true;
             cachedPrevBitmap = null;
             invalidate();
@@ -1188,6 +1225,8 @@ final class HomeAmbient extends View {
         tvRenderGate.cancelAll();
         cachedPrevBitmap = cachedCurrBitmap;
         cachedCurrBitmap = renderCachedField(left, right);
+        tvTerminalWaitTicks = 0;
+        stageNeedsFinalInvalidate = false;
         morphProgress = 0f;
         syncMotionLoop();
         invalidate();
@@ -1260,6 +1299,13 @@ final class HomeAmbient extends View {
                         Math.max(0, Math.min(255, Math.round(cubicEaseOut(morphProgress) * 255f))));
                 c.drawBitmap(cachedCurrBitmap, null, dstRect, cacheCrossfadePaint);
             } else {
+                if (tvTerminalWaitTicks > 0) {
+                    tvTerminalWaitTicks = 0;
+                    cachedPrevBitmap = null;
+                    if (android.os.Build.VERSION.SDK_INT <= 28) {
+                        backdropFramePacer.recordSubmission(android.os.SystemClock.uptimeMillis());
+                    }
+                }
                 c.drawBitmap(cachedCurrBitmap, null, dstRect, cacheDrawPaint);
             }
             return;
@@ -1321,6 +1367,8 @@ final class HomeAmbient extends View {
             loopRunning = false;
             MotionLoop.remove(driftStep);
         }
+        tvTerminalWaitTicks = 0;
+        stageNeedsFinalInvalidate = false;
         cachedPrevBitmap = null;
         cachedCurrBitmap = null;
         cachedBitmapDirty = true;

@@ -779,20 +779,23 @@ final class HomeScreen {
     }
 
     /**
-     * Pure-JVM gate for {@link HeroCoverImageView}'s crossfade animator updates. Stops redundant
-     * redraws once the drawable has already reached steady state and uses linear animation fraction
-     * (never decelerated value) for terminal completion so cubic decelerate cannot trigger 2-3
-     * consecutive 16.7ms full-screen redraws at the end of every crossfade.
+     * Pure-JVM gate for {@link HeroCoverImageView}'s crossfade animator updates. Separates true
+     * linear time progress ({@code linearProgress}, driven by a {@code LinearInterpolator}) from
+     * visual opacity ({@code visualAlpha}, shaped by {@link
+     * MotionTokens#createDecelerateInterpolator()}) so decelerate reaching {@code >= 0.999f} around
+     * 333ms of 360ms never triggers an early forced terminal redraw or prematurely clears the
+     * outgoing bitmap.
      */
     static boolean shouldAdvanceHeroCrossfadeFrame(
             HomeAmbient.TvBackdropFramePacer pacer,
             long nowMs,
-            float animatedValue,
-            float animatedFraction,
+            float visualAlpha,
+            float linearProgress,
             boolean crossfadeFinished) {
-        if (crossfadeFinished || animatedValue <= 0f) return false;
+        if (crossfadeFinished) return false;
+        boolean atEnd = linearProgress >= 0.999f;
+        if (!atEnd && visualAlpha <= 0f) return false;
         if (pacer == null) return true;
-        boolean atEnd = animatedFraction >= 0.999f;
         return pacer.tryAcquire(nowMs, atEnd);
     }
 
@@ -8094,6 +8097,7 @@ final class HomeScreen {
         android.graphics.Bitmap prevBmp;
         android.graphics.Bitmap currBmp;
         float progress = 1f;
+        boolean finished = true;
         private int drawableAlpha = 255;
         private HomeAmbient.TvBackdropFramePacer drawPacer;
 
@@ -8102,7 +8106,7 @@ final class HomeScreen {
         }
 
         boolean isFinished() {
-            return progress >= 0.999f && prevBmp == null;
+            return finished && prevBmp == null && progress >= 0.999f;
         }
 
         HeroCrossfadeDrawable() {
@@ -8116,6 +8120,7 @@ final class HomeScreen {
             prevBmp = null;
             currBmp = next;
             progress = 1f;
+            finished = true;
             invalidateSelf();
         }
 
@@ -8123,27 +8128,37 @@ final class HomeScreen {
             prevBmp = (currBmp != null && !currBmp.isRecycled()) ? currBmp : null;
             currBmp = next;
             progress = prevBmp == null ? 1f : 0f;
+            finished = prevBmp == null;
             invalidateSelf();
         }
 
         void finishTransition() {
-            if (prevBmp != null || progress < 1f) {
+            if (!finished || prevBmp != null || progress < 1f) {
                 prevBmp = null;
                 progress = 1f;
+                finished = true;
                 invalidateSelf();
             }
         }
 
         void setProgress(float p) {
-            float next = Math.max(0f, Math.min(1f, p));
-            if (next >= 0.999f) {
-                if (progress >= 0.999f && prevBmp == null) return;
+            setProgress(p, p >= 0.999f);
+        }
+
+        void setProgress(float visualAlpha, boolean terminal) {
+            float next = Math.max(0f, Math.min(1f, visualAlpha));
+            if (terminal) {
+                if (finished && prevBmp == null && progress >= 0.999f) return;
                 progress = 1f;
                 prevBmp = null;
+                finished = true;
                 invalidateSelf();
                 return;
             }
-            if (Math.abs(next - progress) < 0.002f) return;
+            if (finished) return;
+            int prevByte = Math.round(drawableAlpha * progress);
+            int nextByte = Math.round(drawableAlpha * next);
+            if (prevByte == nextByte && Math.abs(next - progress) < 0.002f) return;
             progress = next;
             invalidateSelf();
         }
@@ -8179,7 +8194,7 @@ final class HomeScreen {
             if (bounds.isEmpty()) return;
             android.graphics.Bitmap prev =
                     (prevBmp != null && !prevBmp.isRecycled()) ? prevBmp : null;
-            if (prev == null || progress >= 0.999f) {
+            if (prev == null || finished) {
                 steadyPaint.setAlpha(drawableAlpha);
                 drawCenterCropped(canvas, cur, bounds, steadyPaint);
                 return;
@@ -8187,9 +8202,14 @@ final class HomeScreen {
             if (drawPacer != null) {
                 drawPacer.recordSubmission(android.os.SystemClock.uptimeMillis());
             }
-            prevPaint.setAlpha(drawableAlpha);
             int currAlpha =
                     Math.max(0, Math.min(drawableAlpha, Math.round(drawableAlpha * progress)));
+            if (currAlpha >= drawableAlpha) {
+                steadyPaint.setAlpha(drawableAlpha);
+                drawCenterCropped(canvas, cur, bounds, steadyPaint);
+                return;
+            }
+            prevPaint.setAlpha(drawableAlpha);
             currPaint.setAlpha(currAlpha);
             drawCenterCropped(canvas, prev, bounds, prevPaint);
             drawCenterCropped(canvas, cur, bounds, currPaint);
@@ -8309,14 +8329,15 @@ final class HomeScreen {
         @Override
         public void setImageBitmap(android.graphics.Bitmap bm) {
             if (bm == null || bm.isRecycled()) return;
-            if (bm == crossfade.currBmp && crossfade.progress >= 0.999f) {
+            if (bm == crossfade.currBmp && (crossfade.isFinished() || isCrossfading())) {
                 if (getAlpha() < 1f) setAlpha(1f);
                 if (bitmapListener != null) bitmapListener.onBitmapApplied(bm);
                 return;
             }
             if (animator != null) {
-                animator.cancel();
+                android.animation.ValueAnimator prevAnim = animator;
                 animator = null;
+                prevAnim.cancel();
             }
             boolean canAnimate =
                     !reduceMotion && !navigationBusy && isShown() && isAttachedToWindow();
@@ -8346,22 +8367,50 @@ final class HomeScreen {
             if (pacer != null) {
                 pacer.recordSubmission(android.os.SystemClock.uptimeMillis());
             }
+            final android.animation.TimeInterpolator visualCurve =
+                    MotionTokens.createDecelerateInterpolator();
+            final boolean[] animCancelled = {false};
             android.animation.ValueAnimator anim = android.animation.ValueAnimator.ofFloat(0f, 1f);
             anim.setDuration(HERO_CROSSFADE_DURATION_MS);
-            anim.setInterpolator(MotionTokens.createDecelerateInterpolator());
+            anim.setInterpolator(MotionTokens.createLinearInterpolator());
             anim.addUpdateListener(
                     a -> {
-                        float val = (Float) a.getAnimatedValue();
-                        float frac = a.getAnimatedFraction();
+                        if (animCancelled[0] || animator != a) return;
+                        float linearProgress = (Float) a.getAnimatedValue();
+                        boolean terminal = linearProgress >= 0.999f;
+                        float visualAlpha =
+                                terminal ? 1f : visualCurve.getInterpolation(linearProgress);
                         if (!shouldAdvanceHeroCrossfadeFrame(
                                 pacer,
                                 android.os.SystemClock.uptimeMillis(),
-                                val,
-                                frac,
+                                visualAlpha,
+                                linearProgress,
                                 crossfade.isFinished())) {
                             return;
                         }
-                        crossfade.setProgress(frac >= 0.999f ? 1f : val);
+                        crossfade.setProgress(visualAlpha, terminal);
+                    });
+            anim.addListener(
+                    new android.animation.AnimatorListenerAdapter() {
+                        @Override
+                        public void onAnimationCancel(android.animation.Animator animation) {
+                            animCancelled[0] = true;
+                        }
+
+                        @Override
+                        public void onAnimationEnd(android.animation.Animator animation) {
+                            boolean wasActive = (animator == animation);
+                            if (wasActive) {
+                                animator = null;
+                            }
+                            if (animCancelled[0] || !wasActive) return;
+                            if (!crossfade.isFinished()) {
+                                if (pacer != null) {
+                                    pacer.recordSubmission(android.os.SystemClock.uptimeMillis());
+                                }
+                                crossfade.finishTransition();
+                            }
+                        }
                     });
             animator = anim;
             anim.start();
@@ -8370,8 +8419,9 @@ final class HomeScreen {
 
         void stopCrossfade() {
             if (animator != null) {
-                animator.cancel();
+                android.animation.ValueAnimator prevAnim = animator;
                 animator = null;
+                prevAnim.cancel();
             }
             crossfade.finishTransition();
         }
@@ -8379,8 +8429,9 @@ final class HomeScreen {
         @Override
         protected void onDetachedFromWindow() {
             if (animator != null) {
-                animator.cancel();
+                android.animation.ValueAnimator prevAnim = animator;
                 animator = null;
+                prevAnim.cancel();
             }
             crossfade.finishTransition();
             super.onDetachedFromWindow();

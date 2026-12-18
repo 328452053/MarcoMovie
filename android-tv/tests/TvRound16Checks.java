@@ -37,6 +37,34 @@ public final class TvRound16Checks {
         System.out.println("ALL ROUND 16 CHECKS PASSED (" + passed + " checks)");
     }
 
+    /**
+     * Exact cubic-Bezier evaluator for {@link MotionTokens#CURVE_DECELERATE}
+     * ({@code PathInterpolator(0.05f, 0.7f, 0.1f, 1.0f)}) matching real Android device readings.
+     */
+    static float decelerateCurve(float linearT) {
+        if (linearT <= 0f) return 0f;
+        if (linearT >= 1f) return 1f;
+        float x1 = MotionTokens.CURVE_DECELERATE[0];
+        float y1 = MotionTokens.CURVE_DECELERATE[1];
+        float x2 = MotionTokens.CURVE_DECELERATE[2];
+        float y2 = MotionTokens.CURVE_DECELERATE[3];
+        double lo = 0.0;
+        double hi = 1.0;
+        for (int i = 0; i < 40; i++) {
+            double mid = 0.5 * (lo + hi);
+            double inv = 1.0 - mid;
+            double x = 3.0 * inv * inv * mid * x1 + 3.0 * inv * mid * mid * x2 + mid * mid * mid;
+            if (x < linearT) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        double u = 0.5 * (lo + hi);
+        double inv = 1.0 - u;
+        return (float) (3.0 * inv * inv * u * y1 + 3.0 * inv * u * u * y2 + u * u * u);
+    }
+
     private static void testCrossfadeAndAmbientEndToEndZero16msInterleaving() {
         HomeAmbient.TvBackdropFramePacer pacer = new HomeAmbient.TvBackdropFramePacer();
         List<Long> gpuSubmitFrames = new ArrayList<>();
@@ -60,20 +88,20 @@ public final class TvRound16Checks {
 
         for (int frame = 1; frame <= 30; frame++) {
             long vsyncMs = Math.round(frame * (1000.0 / 60.0));
-            float heroFrac = Math.min(1f, vsyncMs / (float) HomeScreen.HERO_CROSSFADE_DURATION_MS);
-            float inv = 1f - heroFrac;
-            float heroVal = 1f - inv * inv * inv; // cubic decelerate
+            float linearProgress =
+                    Math.min(1f, vsyncMs / (float) HomeScreen.HERO_CROSSFADE_DURATION_MS);
+            boolean heroTerminal = linearProgress >= 0.999f;
+            float visualAlpha = heroTerminal ? 1f : decelerateCurve(linearProgress);
 
             boolean heroDrew = false;
             boolean ambientDrew = false;
 
             if (vsyncMs <= 380L
                     && HomeScreen.shouldAdvanceHeroCrossfadeFrame(
-                            pacer, vsyncMs, heroVal, heroFrac, heroFinished)) {
+                            pacer, vsyncMs, visualAlpha, linearProgress, heroFinished)) {
                 heroDrew = true;
                 heroDraws++;
-                float applied = heroFrac >= 0.999f ? 1f : heroVal;
-                if (applied >= 0.999f) {
+                if (heroTerminal) {
                     heroFinished = true;
                 }
             }
@@ -127,25 +155,42 @@ public final class TvRound16Checks {
     }
 
     private static void testDecelerateEarlyTerminalGuard() {
+        // Real PathInterpolator(0.05, 0.7, 0.1, 1.0) values verified against device probe.csv:
+        // t=333ms -> linear=0.9250, visualAlpha~=0.99919; t=350ms -> linear=0.9722, visualAlpha~=0.99970
+        float alphaAt333 = decelerateCurve(333f / 360f);
+        float alphaAt350 = decelerateCurve(350f / 360f);
+        check(
+                alphaAt333 >= 0.999f && alphaAt350 >= 0.999f,
+                "Real PathInterpolator decelerate curve reaches >=0.999f by 333ms while linear time is 0.925");
+
         HomeAmbient.TvBackdropFramePacer pacer = new HomeAmbient.TvBackdropFramePacer();
+        pacer.recordSubmission(316L);
+
+        // At 333ms (+17ms after 316ms), visualAlpha >= 0.999f but linearProgress = 0.925 < 0.999f:
+        // must NOT bypass 30ms pacer when driven by true linear progress!
+        check(
+                !HomeScreen.shouldAdvanceHeroCrossfadeFrame(
+                        pacer, 333L, alphaAt333, 333f / 360f, false),
+                "Real decelerate visualAlpha>=0.999f at 333ms (linear=0.925) does NOT force 16.7ms redraw");
+
+        // At 350ms (+17ms after a 333ms draw), visualAlpha~=0.9997 but linearProgress=0.9722:
         pacer.recordSubmission(333L);
-
-        // Decelerate hits val=0.9998 at t=350ms (frac=0.972) only 17ms after t=333ms:
-        // must NOT bypass 30ms pacer when crossfade is still unfinished!
         check(
-                !HomeScreen.shouldAdvanceHeroCrossfadeFrame(pacer, 350L, 0.9998f, 0.972f, false),
-                "Cubic decelerate val>=0.999f before linear fraction end does NOT force 16.7ms redraw");
+                !HomeScreen.shouldAdvanceHeroCrossfadeFrame(
+                        pacer, 350L, alphaAt350, 350f / 360f, false),
+                "Real decelerate visualAlpha>=0.999f at 350ms (linear=0.972) does NOT force 16.7ms redraw");
 
-        // Once crossfade already finished at Frame 20 (333ms), Frames 21 (350ms) & 22 (367ms) are no-ops
+        // Once crossfade finished at linear=1.0, subsequent ticks are no-ops
         check(
-                !HomeScreen.shouldAdvanceHeroCrossfadeFrame(pacer, 350L, 0.9999f, 0.972f, true)
+                !HomeScreen.shouldAdvanceHeroCrossfadeFrame(
+                                pacer, 350L, alphaAt350, 350f / 360f, true)
                         && !HomeScreen.shouldAdvanceHeroCrossfadeFrame(pacer, 367L, 1.0f, 1.0f, true),
-                "Finished HeroCrossfadeDrawable suppresses trailing Frame 21/22 animator ticks completely");
+                "Finished HeroCrossfadeDrawable suppresses trailing animator ticks completely");
 
-        // True linear end (frac=1.0) when still unfinished always completes
+        // True linear end (linearProgress=1.0) when still unfinished always completes
         check(
                 HomeScreen.shouldAdvanceHeroCrossfadeFrame(pacer, 350L, 1.0f, 1.0f, false),
-                "Unfinished crossfade at linear frac=1.0 still completes cleanly");
+                "Unfinished crossfade at linearProgress=1.0 still completes cleanly");
 
         // HomeAmbient terminal draw wait & bounded safety cap
         HomeAmbient.TvBackdropFramePacer ambPacer = new HomeAmbient.TvBackdropFramePacer();
@@ -213,18 +258,20 @@ public final class TvRound16Checks {
                 homeSrc.contains("static boolean shouldAdvanceHeroCrossfadeFrame(")
                         && homeSrc.contains("crossfade.setDrawPacer(pacer);")
                         && homeSrc.contains("boolean isFinished()")
-                        && homeSrc.contains("if (progress >= 0.999f && prevBmp == null) return;")
+                        && homeSrc.contains("void setProgress(float visualAlpha, boolean terminal)")
+                        && homeSrc.contains("anim.setInterpolator(MotionTokens.createLinearInterpolator());")
                         && homeSrc.contains("flushPendingOffscreenHeroTextIfVisible(scrollY);")
                         && homeSrc.contains("heroLogoStaggerDelayMs(")
                         && homeSrc.contains("BOTTOM_FEATHER_POSITIONS")
                         && homeSrc.contains("PorterDuff.Mode.DST_IN"),
-                "HomeScreen wires idempotent HeroCrossfadeDrawable, true-VSYNC pacer stamp, offscreen text deferral, and preserves DST_IN mask");
+                "HomeScreen wires linear-time vs visual-alpha HeroCrossfadeDrawable, true-VSYNC pacer stamp, offscreen text deferral, and preserves DST_IN mask");
 
         check(
                 ambientSrc.contains("static boolean shouldDeferTerminalAmbientDraw(")
+                        && ambientSrc.contains("return morphProgress < 1f || tvTerminalWaitTicks > 0;")
                         && ambientSrc.contains("backdropFramePacer.recordSubmission(android.os.SystemClock.uptimeMillis());")
                         && ambientSrc.contains("frameAccum >= 0.032f"),
-                "HomeAmbient wires terminal VSYNC alignment and true-VSYNC draw stamping while keeping 30fps pacing");
+                "HomeAmbient wires pending-terminal animation continuation, terminal VSYNC alignment, and true-VSYNC draw stamping while keeping 30fps pacing");
 
         check(
                 logoSrc.contains("LOGO_DISK_INDEX")
