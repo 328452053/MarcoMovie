@@ -42,6 +42,7 @@ import '../core/subtitle_layout.dart';
 import '../core/video_kernel.dart';
 import '../core/web_media_resolver.dart';
 import '../core/windows_tray_service.dart';
+import '../core/artwork/hero_artwork_coordinator.dart';
 import '../core/windows_video_quality.dart';
 import '../core/wogg_source.dart';
 import '../core/work_aggregation.dart';
@@ -70,6 +71,7 @@ import 'player/gesture_state_machine.dart';
 import 'player/ios_cast_panel.dart';
 import 'player/ios_player_chrome.dart';
 import 'player/ios_player_toolbar_sheet.dart';
+import 'player/player_artistic_title_overlay.dart';
 import 'player/player_hud_prefs.dart';
 import 'player/ohos_playback_sheet.dart';
 import 'player/skip_countdown.dart';
@@ -1528,6 +1530,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     setState(() {});
   }
 
+  void _onSharedHudPrefsRevision() {
+    if (!mounted || !_ownsHudPrefs) return;
+    unawaited(_hudPrefs.load());
+  }
+
   void _onReduceTransparencyChanged() {
     if (mounted) setState(() {});
   }
@@ -1895,6 +1902,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     _ownsHudPrefs = widget.debugHudPrefs == null;
     _hudPrefs = widget.debugHudPrefs ?? PlayerHudPrefs(isDesktop: _desktop);
     _hudPrefs.addListener(_onHudSubstateChanged);
+    if (_ownsHudPrefs) {
+      PlayerHudPrefs.sharedRevision.addListener(_onSharedHudPrefsRevision);
+    }
     unawaited(_hudPrefs.load());
     _gestureFsm = PlayerGestureStateMachine(config: _buildGestureConfig());
     _sleepTimer = SleepTimerController(onTriggered: _onSleepTimerExpired)
@@ -6650,6 +6660,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     activeAppleModalSheetCount.removeListener(_onPlayerOverlayStateChanged);
     _hudPrefs.removeListener(_onHudSubstateChanged);
     if (_ownsHudPrefs) {
+      PlayerHudPrefs.sharedRevision.removeListener(_onSharedHudPrefsRevision);
       _hudPrefs.dispose();
     }
     _sleepTimer.removeListener(_onHudSubstateChanged);
@@ -9880,6 +9891,33 @@ class _PlayerScreenState extends State<PlayerScreen>
                                   ),
                                 ),
                               ),
+                            // Desktop cinema transparent artistic title watermark
+                            // (常显 / 渐隐 / 隐藏, auto-avoids expanded controls bar).
+                            if (_desktop &&
+                                !OhosRuntime.isOhos &&
+                                !widget.embedded &&
+                                !_castController.isCasting)
+                              PlayerArtisticTitleWatermark(
+                                title: widget.video.title,
+                                year: widget.video.year,
+                                preferTv: HeroArtworkCoordinator.inferPreferTv(
+                                  title: widget.video.title,
+                                  remarks: widget.video.remarks,
+                                ),
+                                episodeKey: '$_lineIndex:$_episodeIndex',
+                                isLive: _isLiveStream,
+                                isPrivate: widget.site.isEffectivelyPrivate,
+                                embedded: widget.embedded,
+                                controlsVisible: _controlsVisible,
+                                screenLocked: _screenLocked,
+                                topSafeInset: (_isWindowsPlayerPlatform &&
+                                        !WindowsImmersiveFrame.fullScreen.value)
+                                    ? WindowsImmersiveFrame.titleBarHeight
+                                    : 0.0,
+                                bottomSafeInset:
+                                    _hudPrefs.effectiveSlimProgress ? 8.0 : 0.0,
+                                prefs: _hudPrefs.data,
+                              ),
                             // Start-of-playback spec banner: ONLY mounted when controls
                             // are hidden so it never overlaps the top-left return capsule.
                             if (_useEnhancedHud &&
@@ -12697,6 +12735,20 @@ class _PlayerScreenState extends State<PlayerScreen>
               onTap: () => closeAndRun(_handleDanmuSettingsTap),
             ),
         ],
+        if (_desktop && !OhosRuntime.isOhos)
+          DesktopMoreMenuRow(
+            key: const ValueKey('windows-more-artistic-title'),
+            icon: CupertinoIcons.textformat,
+            label: '片名透明艺术字',
+            valueText: PlayerHudPrefs.describeArtisticTitleSummary(
+              mode: _hudPrefs.data.artisticTitleMode,
+              position: _hudPrefs.data.artisticTitlePosition,
+              scale: _hudPrefs.data.artisticTitleScale,
+            ),
+            active: _hudPrefs.data.artisticTitleMode !=
+                PlayerHudPrefs.artisticModeOff,
+            onTap: () => closeAndRun(_showArtisticTitleSettingsDialog),
+          ),
         DesktopMoreMenuRow(
           icon: CupertinoIcons.clock,
           label: '右上角常显时间',
@@ -13919,6 +13971,22 @@ class _PlayerScreenState extends State<PlayerScreen>
     setState(() => _repeatMode = next);
     widget.storage.setRepeatMode(next);
     _showHud('循环模式：$_repeatLabel');
+  }
+
+  void _showArtisticTitleSettingsDialog() {
+    if (!mounted) return;
+    unawaited(
+      showPlayerArtisticTitleDialog(
+        context,
+        hudPrefs: _hudPrefs,
+        previewTitle: widget.video.title,
+        previewYear: widget.video.year,
+        previewPreferTv: HeroArtworkCoordinator.inferPreferTv(
+          title: widget.video.title,
+          remarks: widget.video.remarks,
+        ),
+      ),
+    );
   }
 
   void _toggleAlwaysShowClock() {
