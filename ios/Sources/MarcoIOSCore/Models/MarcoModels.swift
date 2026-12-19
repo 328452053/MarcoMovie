@@ -608,6 +608,7 @@ public struct SiteOverride: Codable, Hashable, Sendable {
             type: nextType,
             api: (nextApiTrimmed != nil && !nextApiTrimmed!.isEmpty) ? nextApiTrimmed! : site.api,
             playUrl: nextPlayUrl,
+            danmakuUrl: site.danmakuUrl,
             searchable: searchable ?? site.searchable,
             ext: nextExt,
             extTooLarge: ext != nil ? (nextExt.utf16.count > CmsSite.maxExtSize) : site.extTooLarge,
@@ -914,6 +915,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
     public var type: Int
     public var api: String
     public var playUrl: String
+    public var danmakuUrl: String
     public var searchable: Bool
     public var ext: String
     public var extTooLarge: Bool
@@ -932,7 +934,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
     public var sourceApi: String { originalApi ?? api }
 
     private enum CodingKeys: String, CodingKey {
-        case key, rawKey, originalKey, originalApi, name, type, api, playUrl, searchable
+        case key, rawKey, originalKey, originalApi, name, type, api, playUrl, danmakuUrl, searchable
         case ext, extTooLarge, requiresParser, rawExtension, jar, spider, headers, ua
         case categories, group, isPrivate, subscriptionId
     }
@@ -946,6 +948,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         type: Int,
         api: String,
         playUrl: String = "",
+        danmakuUrl: String = "",
         searchable: Bool = true,
         ext: String = "",
         extTooLarge: Bool = false,
@@ -968,6 +971,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         self.type = type
         self.api = api
         self.playUrl = playUrl
+        self.danmakuUrl = danmakuUrl
         self.searchable = searchable
         self.ext = ext
         self.extTooLarge = extTooLarge
@@ -1004,6 +1008,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         }
         self.api = try c.decodeIfPresent(String.self, forKey: .api) ?? ""
         self.playUrl = try c.decodeIfPresent(String.self, forKey: .playUrl) ?? ""
+        self.danmakuUrl = try c.decodeIfPresent(String.self, forKey: .danmakuUrl) ?? ""
         self.searchable = try c.decodeIfPresent(Bool.self, forKey: .searchable) ?? true
         self.ext = try c.decodeIfPresent(String.self, forKey: .ext) ?? ""
         self.extTooLarge = try c.decodeIfPresent(Bool.self, forKey: .extTooLarge) ?? false
@@ -2768,6 +2773,8 @@ public struct CmsConfig: Codable, Hashable, Sendable {
     public var rules: [CmsSniffRule]
     public var ads: [String]
     public var spider: String
+    public var danmakuUrls: [String]
+    public var danmakuUrlsBySubscription: [String: [String]]
     public var siteOwners: [SiteOwnershipRecord] {
         didSet { rebuildIndices() }
     }
@@ -2795,7 +2802,8 @@ public struct CmsConfig: Codable, Hashable, Sendable {
     public var ambiguousRawKeys: Set<String> { indexBox.ambiguousRawKeys }
 
     private enum CodingKeys: String, CodingKey {
-        case sites, lives, depots, parses, rules, ads, spider, siteOwners, privateSubscriptionIds
+        case sites, lives, depots, parses, rules, ads, spider, danmakuUrls, danmakuUrlsBySubscription
+        case siteOwners, privateSubscriptionIds
         case publicSubscriptionIds, unhydratedPublicSubscriptionIds, knownPrivateSiteKeys, ambiguousLegacyRawKeys
     }
 
@@ -2807,6 +2815,8 @@ public struct CmsConfig: Codable, Hashable, Sendable {
         rules: [CmsSniffRule] = [],
         ads: [String] = [],
         spider: String = "",
+        danmakuUrls: [String] = [],
+        danmakuUrlsBySubscription: [String: [String]] = [:],
         siteOwners: [SiteOwnershipRecord] = [],
         privateSubscriptionIds: Set<String> = [],
         publicSubscriptionIds: Set<String> = [],
@@ -2821,6 +2831,8 @@ public struct CmsConfig: Codable, Hashable, Sendable {
         self.rules = rules
         self.ads = ads
         self.spider = spider
+        self.danmakuUrls = danmakuUrls
+        self.danmakuUrlsBySubscription = danmakuUrlsBySubscription
         self.siteOwners = siteOwners
         self.privateSubscriptionIds = privateSubscriptionIds
         self.publicSubscriptionIds = publicSubscriptionIds
@@ -2848,6 +2860,8 @@ public struct CmsConfig: Codable, Hashable, Sendable {
         let decodedRules = try c.decodeIfPresent([CmsSniffRule].self, forKey: .rules) ?? []
         let decodedAds = try c.decodeIfPresent([String].self, forKey: .ads) ?? []
         let decodedSpider = try c.decodeIfPresent(String.self, forKey: .spider) ?? ""
+        let decodedDanmakuUrls = try c.decodeIfPresent([String].self, forKey: .danmakuUrls) ?? []
+        let decodedDanmakuBySub = try c.decodeIfPresent([String: [String]].self, forKey: .danmakuUrlsBySubscription) ?? [:]
         let decodedOwners = try c.decodeIfPresent([SiteOwnershipRecord].self, forKey: .siteOwners) ?? []
         let decodedPrivSubIds = try c.decodeIfPresent(Set<String>.self, forKey: .privateSubscriptionIds) ?? []
         let decodedPubSubIds = try c.decodeIfPresent(Set<String>.self, forKey: .publicSubscriptionIds) ?? []
@@ -2862,6 +2876,8 @@ public struct CmsConfig: Codable, Hashable, Sendable {
             rules: decodedRules,
             ads: decodedAds,
             spider: decodedSpider,
+            danmakuUrls: decodedDanmakuUrls,
+            danmakuUrlsBySubscription: decodedDanmakuBySub,
             siteOwners: decodedOwners,
             privateSubscriptionIds: decodedPrivSubIds,
             publicSubscriptionIds: decodedPubSubIds,
@@ -2880,6 +2896,12 @@ public struct CmsConfig: Codable, Hashable, Sendable {
         try c.encode(rules, forKey: .rules)
         try c.encode(ads, forKey: .ads)
         try c.encode(spider, forKey: .spider)
+        if !danmakuUrls.isEmpty {
+            try c.encode(danmakuUrls, forKey: .danmakuUrls)
+        }
+        if !danmakuUrlsBySubscription.isEmpty {
+            try c.encode(danmakuUrlsBySubscription, forKey: .danmakuUrlsBySubscription)
+        }
         try c.encode(siteOwners, forKey: .siteOwners)
         try c.encode(privateSubscriptionIds, forKey: .privateSubscriptionIds)
         try c.encode(publicSubscriptionIds, forKey: .publicSubscriptionIds)
@@ -2896,6 +2918,8 @@ public struct CmsConfig: Codable, Hashable, Sendable {
             && lhs.rules == rhs.rules
             && lhs.ads == rhs.ads
             && lhs.spider == rhs.spider
+            && lhs.danmakuUrls == rhs.danmakuUrls
+            && lhs.danmakuUrlsBySubscription == rhs.danmakuUrlsBySubscription
             && lhs.siteOwners == rhs.siteOwners
             && lhs.privateSubscriptionIds == rhs.privateSubscriptionIds
             && lhs.publicSubscriptionIds == rhs.publicSubscriptionIds
@@ -2912,12 +2936,43 @@ public struct CmsConfig: Codable, Hashable, Sendable {
         hasher.combine(rules)
         hasher.combine(ads)
         hasher.combine(spider)
+        hasher.combine(danmakuUrls)
+        hasher.combine(danmakuUrlsBySubscription)
         hasher.combine(siteOwners)
         hasher.combine(privateSubscriptionIds)
         hasher.combine(publicSubscriptionIds)
         hasher.combine(unhydratedPublicSubscriptionIds)
         hasher.combine(knownPrivateSiteKeys)
         hasher.combine(ambiguousLegacyRawKeys)
+    }
+
+    /// Returns config/site-declared danmaku endpoints applicable to `site`, strictly isolating
+    /// private subscription / private playback contexts from public danmaku URLs.
+    public func effectiveDanmakuUrls(for site: CmsSite?, isPrivate: Bool = false) -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        func append(_ raw: String) {
+            for part in raw.components(separatedBy: "$$$") {
+                let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, seen.insert(trimmed).inserted {
+                    out.append(trimmed)
+                }
+            }
+        }
+        let effectivePrivate = isPrivate || (site?.isEffectivelyPrivate == true)
+        if let site {
+            append(site.danmakuUrl)
+            let subId = site.subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !subId.isEmpty, let subUrls = danmakuUrlsBySubscription[subId] {
+                for u in subUrls { append(u) }
+            }
+            if !effectivePrivate {
+                for u in danmakuUrls { append(u) }
+            }
+        } else if !effectivePrivate {
+            for u in danmakuUrls { append(u) }
+        }
+        return out
     }
 
     private mutating func rebuildIndices() {
@@ -6879,6 +6934,7 @@ public struct ResolvedPlayback: Hashable, Sendable {
     public var allowInvalidCert: Bool
     public var subtitleUrls: [String]
     public var externalSubtitles: [ExternalSubtitleTrack]
+    public var danmakuUrls: [String]
     public var containerHint: String
     public var audioCodecHint: String
     public var embyPlaybackSession: EmbyPlaybackSessionMetadata?
@@ -6895,6 +6951,7 @@ public struct ResolvedPlayback: Hashable, Sendable {
         allowInvalidCert: Bool = false,
         subtitleUrls: [String] = [],
         externalSubtitles: [ExternalSubtitleTrack] = [],
+        danmakuUrls: [String] = [],
         containerHint: String = "",
         audioCodecHint: String = "",
         embyPlaybackSession: EmbyPlaybackSessionMetadata? = nil
@@ -6910,6 +6967,7 @@ public struct ResolvedPlayback: Hashable, Sendable {
         self.allowInvalidCert = allowInvalidCert
         self.subtitleUrls = subtitleUrls
         self.externalSubtitles = externalSubtitles
+        self.danmakuUrls = danmakuUrls
         self.containerHint = containerHint
         self.audioCodecHint = audioCodecHint
         self.embyPlaybackSession = embyPlaybackSession

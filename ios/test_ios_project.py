@@ -5954,6 +5954,126 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(test_fn, new_core_tests_src, f"SearchSourceGroupsAndOnlineSubtitleTests.swift missing {test_fn}")
 
+    def test_source_danmaku_guardrails(self) -> None:
+        models_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public var danmakuUrl: String",
+            "public var danmakuUrls: [String]",
+            "public var danmakuUrlsBySubscription: [String: [String]]",
+            "public func effectiveDanmakuUrls(for site: CmsSite?, isPrivate: Bool = false) -> [String]",
+        ):
+            self.assertIn(token, models_src, f"MarcoModels.swift missing {token}")
+
+        parser_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Parser" / "CmsParser.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("collectConfigDanmakuUrls", parser_src)
+
+        danmu_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "DanmuService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public static func extractSourceDanmakuCandidates(",
+            "public static func resolveSubscriptionDanmakuCandidate(",
+            "public static func extractSubscriptionDanmuServerOrigins(",
+            "public static func sanitizeSourceDanmakuHeaders(",
+            "public static func rewriteProxySchemeUrl(",
+            "public static func decodeResponseData(",
+            "public func fetchDirectDanmaku(",
+            "public func loadSourceDanmakuChain(",
+            "DanmuNoRedirectDelegate",
+            "COMPRESSION_ZLIB",
+        ):
+            self.assertIn(token, danmu_src, f"DanmuService.swift missing {token}")
+
+        cms_client_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "CmsClient.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "var spiderDanmakuUrls: [String] = []",
+            "func absorbSpiderDanmaku(",
+            "extraDanmakuUrls: spiderDanmakuUrls",
+            "danmakuUrls: effectiveDanmakuUrls",
+            "appGetClient.resolvePlayStream(",
+            "cspBridge.resolvePlayStream(",
+        ):
+            self.assertIn(token, cms_client_src, f"CmsClient.swift missing {token}")
+
+        player_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "CinemaPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "private var currentResolvedDanmakuUrls: [String] = []",
+            "private func collectSourceDanmakuCandidates() -> [String]",
+            "self.danmuService.loadSourceDanmakuChain(",
+            "已加载源自带弹幕",
+            "danmakuView.clear()",
+            "danmakuView.isHidden = context.isLive || !danmakuView.isDanmakuEnabled",
+        ):
+            self.assertIn(token, player_src, f"CinemaPlayerViewController.swift missing {token}")
+        self.assertNotIn(
+            "guard settings.enabled, !settings.serverUrls.isEmpty else { return }",
+            player_src,
+            "CinemaPlayerViewController must not skip source-provided danmaku when serverUrls is empty",
+        )
+
+        source_danmaku_tests = (
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "SourceDanmakuTests.swift"
+        ).read_text(encoding="utf-8")
+        for test_fn in (
+            "testCmsParserAndPrivacyIsolatedEffectiveDanmakuUrls",
+            "testExtractSourceDanmakuCandidatesAndProxySchemeRewriting",
+            "testMultiFormatDanmakuParserXmlDPlayerLegacyAndDecompression",
+            "testDirectDanmakuFetchSecurityRedirectsRetryFallbackAndLocalFile",
+            "testEndToEndPlayResolutionPropagatesDanmakuAcrossSpidersAndParsers",
+        ):
+            self.assertIn(test_fn, source_danmaku_tests, f"SourceDanmakuTests.swift missing {test_fn}")
+
+    def test_remote_notice_and_home_sections_order_alignment_guardrails(self) -> None:
+        order_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "HomeSectionsOrderViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "static let staticReuseIdentifier",
+            "private let textStack = UIStackView()",
+            "private var switchTrailingConstraint: NSLayoutConstraint?",
+            "toggleSwitch.setContentCompressionResistancePriority(UILayoutPriority(999), for: .horizontal)",
+            "toggleSwitch.setContentHuggingPriority(UILayoutPriority(999), for: .horizontal)",
+            "subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)",
+            "textStack.trailingAnchor.constraint(equalTo: toggleSwitch.leadingAnchor, constant: -12)",
+            "isReorderable: false",
+            "isReorderable: true",
+            "showsReorderControl = isReorderable",
+            "stackTopConstraint.priority = UILayoutPriority(999)",
+            "stackBottomConstraint.priority = UILayoutPriority(999)",
+            "isPersistingLocalChange",
+            "override func prepareForReuse()",
+        ):
+            self.assertIn(token, order_src, f"HomeSectionsOrderViewController.swift missing {token}")
+
+        remote_svc = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "RemoteNoticeService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "https://marcotv.wlj9919.top/movie/updates/notice.json",
+            "resolveCachedBlocking(",
+            "private final class CallState: @unchecked Sendable",
+            "sanitizeActionUrl(",
+        ):
+            self.assertIn(token, remote_svc, f"RemoteNoticeService.swift missing {token}")
+
+        remote_presenter = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "App" / "RemoteNoticePresenter.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "private var blockingWindows:",
+            "private var fetchGeneration: UInt64 = 0",
+            "func detach(windowScene: UIWindowScene?)",
+        ):
+            self.assertIn(token, remote_presenter, f"RemoteNoticePresenter.swift missing {token}")
+
 
 if __name__ == "__main__":
     unittest.main()

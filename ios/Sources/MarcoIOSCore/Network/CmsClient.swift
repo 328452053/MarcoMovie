@@ -2042,7 +2042,9 @@ public final class CmsClient: @unchecked Sendable {
             parses: leaf.config.parses,
             rules: leaf.config.rules,
             ads: leaf.config.ads,
-            spider: leaf.config.spider
+            spider: leaf.config.spider,
+            danmakuUrls: leaf.config.danmakuUrls,
+            danmakuUrlsBySubscription: leaf.config.danmakuUrlsBySubscription
         )
         return ResolvedSubscriptionInput(
             rawContent: leaf.raw,
@@ -2116,7 +2118,9 @@ public final class CmsClient: @unchecked Sendable {
             parses: resolved.config.parses,
             rules: resolved.config.rules,
             ads: resolved.config.ads,
-            spider: resolved.config.spider
+            spider: resolved.config.spider,
+            danmakuUrls: resolved.config.danmakuUrls,
+            danmakuUrlsBySubscription: resolved.config.danmakuUrlsBySubscription
         )
         if !effectivePrivate {
             NetdiskCredentialSyncBridge.extractAndImportMissingCredentials(
@@ -2223,10 +2227,12 @@ public final class CmsClient: @unchecked Sendable {
         var mergedParseMaps: [[String: Any]] = []
         var mergedRuleMaps: [[String: Any]] = []
         var mergedAds: [String] = []
+        var mergedDanmakuUrls: [String] = []
         var seenSiteKeys = Set<String>()
         var seenLiveKeys = Set<String>()
         var seenParseUrls = Set<String>()
         var seenAds = Set<String>()
+        var seenDanmakuUrls = Set<String>()
 
         var directoryOrder: [String] = []
         var directoryByUrl: [String: CmsDepot] = [:]
@@ -2254,6 +2260,14 @@ public final class CmsClient: @unchecked Sendable {
             for discovered in resolved.depots {
                 if directoryByUrl[discovered.url] == nil { directoryOrder.append(discovered.url) }
                 directoryByUrl[discovered.url] = discovered
+            }
+            if isPrivate || !depot.isPrivate {
+                for dmUrl in resolved.config.danmakuUrls {
+                    let cleanDm = dmUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cleanDm.isEmpty && seenDanmakuUrls.insert(cleanDm).inserted {
+                        mergedDanmakuUrls.append(cleanDm)
+                    }
+                }
             }
 
             let depotLabel = depot.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -2399,14 +2413,18 @@ public final class CmsClient: @unchecked Sendable {
                         uniqueKey = "\(uniqueKey)_\(succeededNames.count + 1)"
                         seenSiteKeys.insert(uniqueKey)
                     }
-                    mergedSiteMaps.append([
+                    var siteMap: [String: Any] = [
                         "key": uniqueKey,
                         "name": site.name,
                         "type": site.type,
                         "api": site.api,
                         "ext": site.ext,
                         "group": depotLabel,
-                    ])
+                    ]
+                    if !site.danmakuUrl.isEmpty {
+                        siteMap["danmaku"] = site.danmakuUrl
+                    }
+                    mergedSiteMaps.append(siteMap)
                 }
                 for live in resolved.config.lives {
                     if seenLiveKeys.insert(live.url.lowercased()).inserted {
@@ -2423,13 +2441,16 @@ public final class CmsClient: @unchecked Sendable {
         }
 
         let mergedDepots = directoryOrder.compactMap { directoryByUrl[$0] }
-        let combinedObj: [String: Any] = [
+        var combinedObj: [String: Any] = [
             "sites": mergedSiteMaps,
             "lives": mergedLiveMaps,
             "parses": mergedParseMaps,
             "rules": mergedRuleMaps,
             "ads": mergedAds,
         ]
+        if !mergedDanmakuUrls.isEmpty {
+            combinedObj["danmaku"] = mergedDanmakuUrls
+        }
         let combinedData = try JSONSerialization.data(withJSONObject: combinedObj, options: [.withoutEscapingSlashes])
         let combinedJson = String(decoding: combinedData, as: UTF8.self)
         let parsed = try CmsParser.parseConfig(
@@ -2449,7 +2470,9 @@ public final class CmsClient: @unchecked Sendable {
             parses: parsed.parses,
             rules: parsed.rules,
             ads: parsed.ads,
-            spider: parsed.spider
+            spider: parsed.spider,
+            danmakuUrls: parsed.danmakuUrls,
+            danmakuUrlsBySubscription: parsed.danmakuUrlsBySubscription
         )
         return ResolvedSubscriptionInput(
             rawContent: combinedJson,
@@ -5198,8 +5221,22 @@ public final class CmsClient: @unchecked Sendable {
         var forceParseOrSniff = false
         var spiderSubtitles: [String] = []
         var spiderExternalSubtitles: [ExternalSubtitleTrack] = []
+        var spiderDanmakuUrls: [String] = []
         var spiderContainerHint = ""
         var spiderPlayUrl = ""
+        let universalSiteBundleHash = Self.catpawSiteBundleHash(site)
+        let universalHealFetcher = catpawFallbackBundleFetcher(isPrivate: site.isEffectivelyPrivate, storage: storage)
+        let universalSubId = site.subscriptionId.isEmpty ? nil : site.subscriptionId
+
+        func absorbSpiderDanmaku(_ candidates: [String]) {
+            for raw in candidates {
+                let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty else { continue }
+                if !spiderDanmakuUrls.contains(clean) {
+                    spiderDanmakuUrls.append(clean)
+                }
+            }
+        }
 
         func absorbSpiderSubs(_ subs: [[String: String]]) {
             for sub in subs {
@@ -5257,20 +5294,25 @@ public final class CmsClient: @unchecked Sendable {
                 extraHeaders: mergedHeaders,
                 extraSubtitles: spiderSubtitles,
                 extraExternalSubtitles: spiderExternalSubtitles,
+                extraDanmakuUrls: spiderDanmakuUrls,
                 extraContainerHint: spiderContainerHint,
                 storage: storage,
                 headerProxy: headerProxy,
                 rangeProxy: rangeProxy,
-                qualityPreferenceOverride: qualityPreferenceOverride
+                qualityPreferenceOverride: qualityPreferenceOverride,
+                defaultCatpawBundleHash: universalSiteBundleHash,
+                subscriptionId: universalSubId,
+                catpawBundleFetcher: universalHealFetcher
             )
         }
 
         let lowerUrlStr = urlStr.lowercased()
         if lowerUrlStr.hasPrefix("mmappget://") || site.isAppGetNativeSource {
             do {
-                if let resolved = try await appGetClient.resolvePlayUrl(site: site, episodeUrl: urlStr) {
+                if let resolved = try await appGetClient.resolvePlayStream(site: site, episodeUrl: urlStr) {
                     urlStr = resolved.url
                     mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
+                    absorbSpiderDanmaku(resolved.danmakuUrls)
                 }
             } catch {
                 if error is CancellationError || !episode.isDirectPlayable { throw error }
@@ -5281,14 +5323,15 @@ public final class CmsClient: @unchecked Sendable {
                 mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
             }
         } else if site.isCspBridgeBuiltin,
-                  let bridgeResolved = try await cspBridge.resolvePlayUrl(site: site, episodeUrl: urlStr)
+                  let bridgeResolved = try await cspBridge.resolvePlayStream(site: site, episodeUrl: urlStr)
         {
             urlStr = bridgeResolved.url
             mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, bridgeResolved.headers])
+            absorbSpiderDanmaku(bridgeResolved.danmakuUrls)
         } else if site.isCatPaw {
-            let siteBundleHash = Self.catpawSiteBundleHash(site)
-            let healFetcher = catpawFallbackBundleFetcher(isPrivate: site.isEffectivelyPrivate, storage: storage)
-            let siteSubId = site.subscriptionId.isEmpty ? nil : site.subscriptionId
+            let siteBundleHash = universalSiteBundleHash
+            let healFetcher = universalHealFetcher
+            let siteSubId = universalSubId
             do {
                 if (!wasMmpawPlayUri || lowerUrlStr.hasPrefix("catpaw://")),
                    let directProxy = try await catpawHost.resolveLocalProxyUrl(
@@ -5370,6 +5413,7 @@ public final class CmsClient: @unchecked Sendable {
                                 }
                                 absorbSpiderSubs(normalizedSubs)
                             }
+                            absorbSpiderDanmaku(DanmuService.extractSourceDanmakuCandidates(from: obj, baseOrigin: site.api))
                             if let fmt = (obj["format"] ?? obj["mime"] ?? obj["type"]) as? String {
                                 let cleanFmt = fmt.trimmingCharacters(in: .whitespacesAndNewlines)
                                 if !cleanFmt.isEmpty { spiderContainerHint = cleanFmt }
@@ -5407,11 +5451,15 @@ public final class CmsClient: @unchecked Sendable {
                                 extraHeaders: mergedHeaders,
                                 extraSubtitles: spiderSubtitles,
                                 extraExternalSubtitles: spiderExternalSubtitles,
+                                extraDanmakuUrls: spiderDanmakuUrls,
                                 extraContainerHint: spiderContainerHint,
                                 storage: storage,
                                 headerProxy: headerProxy,
                                 rangeProxy: rangeProxy,
-                                qualityPreferenceOverride: qualityPreferenceOverride
+                                qualityPreferenceOverride: qualityPreferenceOverride,
+                                defaultCatpawBundleHash: siteBundleHash,
+                                subscriptionId: siteSubId,
+                                catpawBundleFetcher: healFetcher
                             )
                         }
 
@@ -5442,12 +5490,16 @@ public final class CmsClient: @unchecked Sendable {
                                     episode: episode,
                                     extraHeaders: mergedHeaders,
                                     extraSubtitles: spiderSubtitles,
-                                extraExternalSubtitles: spiderExternalSubtitles,
+                                    extraExternalSubtitles: spiderExternalSubtitles,
+                                    extraDanmakuUrls: spiderDanmakuUrls,
                                     extraContainerHint: spiderContainerHint,
                                     storage: storage,
                                     headerProxy: headerProxy,
                                     rangeProxy: rangeProxy,
-                                    qualityPreferenceOverride: qualityPreferenceOverride
+                                    qualityPreferenceOverride: qualityPreferenceOverride,
+                                    defaultCatpawBundleHash: siteBundleHash,
+                                    subscriptionId: siteSubId,
+                                    catpawBundleFetcher: healFetcher
                                 )
                             }
                         }
@@ -5470,12 +5522,16 @@ public final class CmsClient: @unchecked Sendable {
                         episode: episode,
                         extraHeaders: mergedHeaders,
                         extraSubtitles: spiderSubtitles,
-                                extraExternalSubtitles: spiderExternalSubtitles,
+                        extraExternalSubtitles: spiderExternalSubtitles,
+                        extraDanmakuUrls: spiderDanmakuUrls,
                         extraContainerHint: spiderContainerHint,
                         storage: storage,
                         headerProxy: headerProxy,
                         rangeProxy: rangeProxy,
-                        qualityPreferenceOverride: qualityPreferenceOverride
+                        qualityPreferenceOverride: qualityPreferenceOverride,
+                        defaultCatpawBundleHash: siteBundleHash,
+                        subscriptionId: siteSubId,
+                        catpawBundleFetcher: healFetcher
                     )
                 }
                 throw error
@@ -5490,6 +5546,7 @@ public final class CmsClient: @unchecked Sendable {
                 if resolved.parse != 0 || resolved.jx != 0 { forceParseOrSniff = true }
                 mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
                 absorbSpiderSubs(resolved.subs)
+                absorbSpiderDanmaku(resolved.danmakuUrls)
                 if !resolved.format.isEmpty { spiderContainerHint = resolved.format }
                 if Self.isEmptyOrPlaceholderPlayUrl(resolved.url)
                     || NetdiskShareResolver.isSharePageOrCustomScheme(resolved.url)
@@ -5506,12 +5563,16 @@ public final class CmsClient: @unchecked Sendable {
                             episode: episode,
                             extraHeaders: mergedHeaders,
                             extraSubtitles: spiderSubtitles,
-                                extraExternalSubtitles: spiderExternalSubtitles,
+                            extraExternalSubtitles: spiderExternalSubtitles,
+                            extraDanmakuUrls: spiderDanmakuUrls,
                             extraContainerHint: spiderContainerHint,
                             storage: storage,
                             headerProxy: headerProxy,
                             rangeProxy: rangeProxy,
-                            qualityPreferenceOverride: qualityPreferenceOverride
+                            qualityPreferenceOverride: qualityPreferenceOverride,
+                            defaultCatpawBundleHash: universalSiteBundleHash,
+                            subscriptionId: universalSubId,
+                            catpawBundleFetcher: universalHealFetcher
                         )
                     }
                 }
@@ -5530,12 +5591,16 @@ public final class CmsClient: @unchecked Sendable {
                         episode: episode,
                         extraHeaders: mergedHeaders,
                         extraSubtitles: spiderSubtitles,
-                                extraExternalSubtitles: spiderExternalSubtitles,
+                        extraExternalSubtitles: spiderExternalSubtitles,
+                        extraDanmakuUrls: spiderDanmakuUrls,
                         extraContainerHint: spiderContainerHint,
                         storage: storage,
                         headerProxy: headerProxy,
                         rangeProxy: rangeProxy,
-                        qualityPreferenceOverride: qualityPreferenceOverride
+                        qualityPreferenceOverride: qualityPreferenceOverride,
+                        defaultCatpawBundleHash: universalSiteBundleHash,
+                        subscriptionId: universalSubId,
+                        catpawBundleFetcher: universalHealFetcher
                     )
                 }
                 throw error
@@ -5564,12 +5629,16 @@ public final class CmsClient: @unchecked Sendable {
                             episode: episode,
                             extraHeaders: mergedHeaders,
                             extraSubtitles: spiderSubtitles,
-                                extraExternalSubtitles: spiderExternalSubtitles,
+                            extraExternalSubtitles: spiderExternalSubtitles,
+                            extraDanmakuUrls: spiderDanmakuUrls,
                             extraContainerHint: spiderContainerHint,
                             storage: storage,
                             headerProxy: headerProxy,
                             rangeProxy: rangeProxy,
-                            qualityPreferenceOverride: qualityPreferenceOverride
+                            qualityPreferenceOverride: qualityPreferenceOverride,
+                            defaultCatpawBundleHash: universalSiteBundleHash,
+                            subscriptionId: universalSubId,
+                            catpawBundleFetcher: universalHealFetcher
                         )
                     }
                 }
@@ -5588,12 +5657,16 @@ public final class CmsClient: @unchecked Sendable {
                         episode: episode,
                         extraHeaders: mergedHeaders,
                         extraSubtitles: spiderSubtitles,
-                                extraExternalSubtitles: spiderExternalSubtitles,
+                        extraExternalSubtitles: spiderExternalSubtitles,
+                        extraDanmakuUrls: spiderDanmakuUrls,
                         extraContainerHint: spiderContainerHint,
                         storage: storage,
                         headerProxy: headerProxy,
                         rangeProxy: rangeProxy,
-                        qualityPreferenceOverride: qualityPreferenceOverride
+                        qualityPreferenceOverride: qualityPreferenceOverride,
+                        defaultCatpawBundleHash: universalSiteBundleHash,
+                        subscriptionId: universalSubId,
+                        catpawBundleFetcher: universalHealFetcher
                     )
                 }
                 throw error
@@ -5637,6 +5710,7 @@ public final class CmsClient: @unchecked Sendable {
                 }
                 mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
                 absorbSpiderSubs(resolved.subs)
+                absorbSpiderDanmaku(resolved.danmakuUrls)
                 if !resolved.format.isEmpty { spiderContainerHint = resolved.format }
                 if !resolved.playUrl.isEmpty { spiderPlayUrl = resolved.playUrl }
                 if Self.isEmptyOrPlaceholderPlayUrl(candidateResolvedUrl)
@@ -5655,11 +5729,15 @@ public final class CmsClient: @unchecked Sendable {
                             extraHeaders: mergedHeaders,
                             extraSubtitles: spiderSubtitles,
                             extraExternalSubtitles: spiderExternalSubtitles,
+                            extraDanmakuUrls: spiderDanmakuUrls,
                             extraContainerHint: spiderContainerHint,
                             storage: storage,
                             headerProxy: headerProxy,
                             rangeProxy: rangeProxy,
-                            qualityPreferenceOverride: qualityPreferenceOverride
+                            qualityPreferenceOverride: qualityPreferenceOverride,
+                            defaultCatpawBundleHash: universalSiteBundleHash,
+                            subscriptionId: universalSubId,
+                            catpawBundleFetcher: universalHealFetcher
                         )
                     }
                 }
@@ -5671,6 +5749,7 @@ public final class CmsClient: @unchecked Sendable {
                 {
                     urlStr = fallbackResolved.url
                     mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, fallbackResolved.headers])
+                    absorbSpiderDanmaku(fallbackResolved.danmakuUrls)
                 } else if let fallbackTarget = Self.resolveNetdiskFallbackTarget(
                     returnedUrl: nil,
                     originalUrl: originalUrlStr,
@@ -5684,11 +5763,15 @@ public final class CmsClient: @unchecked Sendable {
                         extraHeaders: mergedHeaders,
                         extraSubtitles: spiderSubtitles,
                         extraExternalSubtitles: spiderExternalSubtitles,
+                        extraDanmakuUrls: spiderDanmakuUrls,
                         extraContainerHint: spiderContainerHint,
                         storage: storage,
                         headerProxy: headerProxy,
                         rangeProxy: rangeProxy,
-                        qualityPreferenceOverride: qualityPreferenceOverride
+                        qualityPreferenceOverride: qualityPreferenceOverride,
+                        defaultCatpawBundleHash: universalSiteBundleHash,
+                        subscriptionId: universalSubId,
+                        catpawBundleFetcher: universalHealFetcher
                     )
                 } else if !episode.isDirectPlayable {
                     throw error
@@ -5727,6 +5810,7 @@ public final class CmsClient: @unchecked Sendable {
                         }
                         absorbSpiderSubs(normalizedSubs)
                     }
+                    absorbSpiderDanmaku(DanmuService.extractSourceDanmakuCandidates(from: obj, baseOrigin: site.api))
                     if let fmt = (obj["format"] ?? obj["mime"] ?? obj["type"]) as? String {
                         let cleanFmt = fmt.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !cleanFmt.isEmpty { spiderContainerHint = cleanFmt }
@@ -5745,7 +5829,7 @@ public final class CmsClient: @unchecked Sendable {
                 if error is CancellationError || !episode.isDirectPlayable { throw error }
             }
         } else {
-            var jarResolved: (url: String, headers: [String: String])?
+            var jarResolved: (url: String, headers: [String: String], danmakuUrls: [String])?
             var jarFallbackError: Error?
             if site.hasJarDexFallback && !episode.isDirectPlayable {
                 do {
@@ -5758,6 +5842,7 @@ public final class CmsClient: @unchecked Sendable {
             if let fallbackResolved = jarResolved {
                 urlStr = fallbackResolved.url
                 mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, fallbackResolved.headers])
+                absorbSpiderDanmaku(fallbackResolved.danmakuUrls)
             } else if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
                 do {
                     let raw = try await gatewayClient.invoke(
@@ -5793,6 +5878,7 @@ public final class CmsClient: @unchecked Sendable {
                             }
                             absorbSpiderSubs(normalizedSubs)
                         }
+                        absorbSpiderDanmaku(DanmuService.extractSourceDanmakuCandidates(from: obj, baseOrigin: site.api))
                         if let fmt = (obj["format"] ?? obj["mime"] ?? obj["type"]) as? String {
                             let cleanFmt = fmt.trimmingCharacters(in: .whitespacesAndNewlines)
                             if !cleanFmt.isEmpty { spiderContainerHint = cleanFmt }
@@ -5816,11 +5902,15 @@ public final class CmsClient: @unchecked Sendable {
                             extraHeaders: mergedHeaders,
                             extraSubtitles: spiderSubtitles,
                             extraExternalSubtitles: spiderExternalSubtitles,
+                            extraDanmakuUrls: spiderDanmakuUrls,
                             extraContainerHint: spiderContainerHint,
                             storage: storage,
                             headerProxy: headerProxy,
                             rangeProxy: rangeProxy,
-                            qualityPreferenceOverride: qualityPreferenceOverride
+                            qualityPreferenceOverride: qualityPreferenceOverride,
+                            defaultCatpawBundleHash: universalSiteBundleHash,
+                            subscriptionId: universalSubId,
+                            catpawBundleFetcher: universalHealFetcher
                         )
                     }
                     if let resolved = returnedUrl, !resolved.isEmpty {
@@ -5841,11 +5931,15 @@ public final class CmsClient: @unchecked Sendable {
                             extraHeaders: mergedHeaders,
                             extraSubtitles: spiderSubtitles,
                             extraExternalSubtitles: spiderExternalSubtitles,
+                            extraDanmakuUrls: spiderDanmakuUrls,
                             extraContainerHint: spiderContainerHint,
                             storage: storage,
                             headerProxy: headerProxy,
                             rangeProxy: rangeProxy,
-                            qualityPreferenceOverride: qualityPreferenceOverride
+                            qualityPreferenceOverride: qualityPreferenceOverride,
+                            defaultCatpawBundleHash: universalSiteBundleHash,
+                            subscriptionId: universalSubId,
+                            catpawBundleFetcher: universalHealFetcher
                         )
                     }
                     throw error
@@ -5865,9 +5959,6 @@ public final class CmsClient: @unchecked Sendable {
 
         // Universally rewrite any `catpaw://`, relative CatPaw proxy path, or stale loopback URL
         // into an active loopback URL regardless of which spider branch produced it.
-        let universalSiteBundleHash = Self.catpawSiteBundleHash(site)
-        let universalHealFetcher = catpawFallbackBundleFetcher(isPrivate: site.isEffectivelyPrivate, storage: storage)
-        let universalSubId = site.subscriptionId.isEmpty ? nil : site.subscriptionId
         if let activeCatpawProxy = try await catpawHost.resolveLocalProxyUrl(
             urlStr,
             defaultBundleHash: universalSiteBundleHash,
@@ -5889,11 +5980,15 @@ public final class CmsClient: @unchecked Sendable {
                 extraHeaders: mergedHeaders,
                 extraSubtitles: spiderSubtitles,
                 extraExternalSubtitles: spiderExternalSubtitles,
+                extraDanmakuUrls: spiderDanmakuUrls,
                 extraContainerHint: spiderContainerHint,
                 storage: storage,
                 headerProxy: headerProxy,
                 rangeProxy: rangeProxy,
-                qualityPreferenceOverride: qualityPreferenceOverride
+                qualityPreferenceOverride: qualityPreferenceOverride,
+                defaultCatpawBundleHash: universalSiteBundleHash,
+                subscriptionId: universalSubId,
+                catpawBundleFetcher: universalHealFetcher
             )
         }
 
@@ -5930,10 +6025,12 @@ public final class CmsClient: @unchecked Sendable {
                 if let winner = raceOutcome.winner {
                     urlStr = winner.url
                     mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, winner.headers])
+                    absorbSpiderDanmaku(winner.danmakuUrls)
                     resolvedDirect = true
                 } else if let fallback = raceOutcome.fallback {
                     urlStr = fallback.url
                     mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, fallback.headers])
+                    absorbSpiderDanmaku(fallback.danmakuUrls)
                     if !fallback.needsSniff
                         && CmsEpisode(name: episode.name, url: urlStr).isDirectPlayable
                         && !Self.isOfficialVideoPageOrHtmlWrapper(urlStr)
@@ -6063,6 +6160,7 @@ public final class CmsClient: @unchecked Sendable {
             preloadedAdHosts: cfg?.ads,
             subtitleUrls: combinedSubtitles,
             externalSubtitles: combinedExternalSubtitles,
+            danmakuUrls: spiderDanmakuUrls,
             containerHint: finalContainerHint,
             audioCodecHint: episode.audioCodecHint,
             forceProxyWhenHeadersPresent: didResolveViaWebSniffer,
@@ -6144,6 +6242,45 @@ public final class CmsClient: @unchecked Sendable {
         return nil
     }
 
+    /// Rewrites any `catpaw://`, relative CatPaw proxy path, or stale loopback URL among
+    /// source-provided danmaku candidates into live loopback URLs while preserving all other candidates.
+    public func resolveDanmakuProxyCandidates(
+        _ candidates: [String],
+        site: CmsSite?,
+        storage: IOSStorageManager? = nil
+    ) async -> [String] {
+        guard !candidates.isEmpty else { return [] }
+        let bundleHash = site.flatMap { Self.catpawSiteBundleHash($0) }
+        let subId = site.flatMap { $0.subscriptionId.isEmpty ? nil : $0.subscriptionId }
+        let healFetcher = site.map { catpawFallbackBundleFetcher(isPrivate: $0.isEffectivelyPrivate, storage: storage) }
+        var resolvedList: [String] = []
+        var seen = Set<String>()
+        for raw in candidates {
+            var clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { continue }
+            let lower = clean.lowercased()
+            if lower.hasPrefix("catpaw://")
+                || lower.hasPrefix("/proxy")
+                || lower.hasPrefix("http://127.0.0.1:")
+                || lower.hasPrefix("http://localhost:")
+            {
+                if let active = try? await catpawHost.resolveLocalProxyUrl(
+                    clean,
+                    defaultBundleHash: bundleHash,
+                    storage: storage,
+                    subscriptionId: subId,
+                    bundleFetcher: healFetcher
+                ), !active.isEmpty {
+                    clean = active
+                }
+            }
+            if seen.insert(clean).inserted {
+                resolvedList.append(clean)
+            }
+        }
+        return resolvedList
+    }
+
     private func resolveViaNativeNetdisk(
         rawUrl: String,
         lineName: String,
@@ -6151,11 +6288,15 @@ public final class CmsClient: @unchecked Sendable {
         extraHeaders: [String: String],
         extraSubtitles: [String] = [],
         extraExternalSubtitles: [ExternalSubtitleTrack] = [],
+        extraDanmakuUrls: [String] = [],
         extraContainerHint: String = "",
         storage: IOSStorageManager?,
         headerProxy: LocalHeaderProxyServer?,
         rangeProxy: NetdiskRangeProxyServer?,
-        qualityPreferenceOverride: String? = nil
+        qualityPreferenceOverride: String? = nil,
+        defaultCatpawBundleHash: String? = nil,
+        subscriptionId: String? = nil,
+        catpawBundleFetcher: CatpawSourceHost.BundleSourceFetcher? = nil
     ) async throws -> ResolvedPlayback {
         let prefs = storage?.preferences() ?? PlaybackPreferences()
         let effectiveQualityPreference: String = {
@@ -6201,6 +6342,27 @@ public final class CmsClient: @unchecked Sendable {
             mergedExtSubs.append(extTrack)
         }
         resolvedNetdisk.externalSubtitles = mergedExtSubs
+        if !extraDanmakuUrls.isEmpty {
+            var mergedDanmaku = resolvedNetdisk.danmakuUrls
+            var seenDanmaku = Set(mergedDanmaku)
+            for rawDm in extraDanmakuUrls {
+                var cleanDm = rawDm.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleanDm.isEmpty else { continue }
+                if let activeDmProxy = try? await catpawHost.resolveLocalProxyUrl(
+                    cleanDm,
+                    defaultBundleHash: defaultCatpawBundleHash,
+                    storage: storage,
+                    subscriptionId: subscriptionId,
+                    bundleFetcher: catpawBundleFetcher
+                ) {
+                    cleanDm = activeDmProxy
+                }
+                if seenDanmaku.insert(cleanDm).inserted {
+                    mergedDanmaku.append(cleanDm)
+                }
+            }
+            resolvedNetdisk.danmakuUrls = mergedDanmaku
+        }
         if resolvedNetdisk.containerHint.isEmpty && !effectiveContainerHint.isEmpty {
             resolvedNetdisk.containerHint = effectiveContainerHint
         }
@@ -6244,6 +6406,7 @@ public final class CmsClient: @unchecked Sendable {
                     headerProxySessionId: resolvedNetdisk.headerProxySessionId,
                     subtitleUrls: resolvedNetdisk.subtitleUrls,
                     externalSubtitles: resolvedNetdisk.externalSubtitles,
+                    danmakuUrls: resolvedNetdisk.danmakuUrls,
                     containerHint: "iso",
                     audioCodecHint: resolvedNetdisk.audioCodecHint
                 )
@@ -6575,6 +6738,7 @@ public final class CmsClient: @unchecked Sendable {
         preloadedAdHosts: [String]? = nil,
         subtitleUrls: [String] = [],
         externalSubtitles: [ExternalSubtitleTrack] = [],
+        danmakuUrls: [String] = [],
         containerHint: String = "",
         audioCodecHint: String = "",
         embyPlaybackSession: EmbyPlaybackSessionMetadata? = nil,
@@ -6637,6 +6801,25 @@ public final class CmsClient: @unchecked Sendable {
             }
         }
 
+        var effectiveDanmakuUrls: [String] = []
+        var seenDanmakuSet = Set<String>()
+        for rawDanmaku in danmakuUrls {
+            var cleanDanmaku = rawDanmaku.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanDanmaku.isEmpty else { continue }
+            if let resolvedDanmaku = try? await catpawHost.resolveLocalProxyUrl(
+                cleanDanmaku,
+                defaultBundleHash: defaultCatpawBundleHash,
+                storage: storage,
+                subscriptionId: subscriptionId,
+                bundleFetcher: catpawBundleFetcher
+            ) {
+                cleanDanmaku = resolvedDanmaku
+            }
+            if seenDanmakuSet.insert(cleanDanmaku).inserted {
+                effectiveDanmakuUrls.append(cleanDanmaku)
+            }
+        }
+
         let isIso = BlurayIsoLease.isIsoTarget(trimmed) || BlurayIsoLease.isIsoTarget(episodeName)
 
         if trimmed.hasPrefix("/") || trimmed.lowercased().hasPrefix("file://") {
@@ -6655,6 +6838,7 @@ public final class CmsClient: @unchecked Sendable {
                     resolutionBadge: "ISO 原盘",
                     subtitleUrls: effectiveSubtitles,
                     externalSubtitles: effectiveExternalSubtitles,
+                    danmakuUrls: effectiveDanmakuUrls,
                     containerHint: "iso"
                 )
             }
@@ -6667,6 +6851,7 @@ public final class CmsClient: @unchecked Sendable {
                 resolutionBadge: NetdiskShareResolver.inferResolutionBadge(from: trimmed, fallbackQuality: "auto"),
                 subtitleUrls: effectiveSubtitles,
                 externalSubtitles: effectiveExternalSubtitles,
+                danmakuUrls: effectiveDanmakuUrls,
                 containerHint: containerHint.isEmpty ? localUrl.pathExtension.lowercased() : containerHint,
                 audioCodecHint: audioCodecHint
             )
@@ -6726,6 +6911,7 @@ public final class CmsClient: @unchecked Sendable {
                     allowInvalidCert: allowInvalidCert,
                     subtitleUrls: effectiveSubtitles,
                     externalSubtitles: effectiveExternalSubtitles,
+                    danmakuUrls: effectiveDanmakuUrls,
                     containerHint: "m3u8",
                     audioCodecHint: audioCodecHint,
                     embyPlaybackSession: embyPlaybackSession
@@ -6744,6 +6930,7 @@ public final class CmsClient: @unchecked Sendable {
                 allowInvalidCert: allowInvalidCert,
                 subtitleUrls: effectiveSubtitles,
                 externalSubtitles: effectiveExternalSubtitles,
+                danmakuUrls: effectiveDanmakuUrls,
                 containerHint: "m3u8",
                 audioCodecHint: audioCodecHint,
                 embyPlaybackSession: embyPlaybackSession
@@ -6775,6 +6962,7 @@ public final class CmsClient: @unchecked Sendable {
                 allowInvalidCert: allowInvalidCert,
                 subtitleUrls: effectiveSubtitles,
                 externalSubtitles: effectiveExternalSubtitles,
+                danmakuUrls: effectiveDanmakuUrls,
                 containerHint: "iso",
                 audioCodecHint: audioCodecHint,
                 embyPlaybackSession: embyPlaybackSession
@@ -6822,6 +7010,7 @@ public final class CmsClient: @unchecked Sendable {
                 allowInvalidCert: allowInvalidCert,
                 subtitleUrls: effectiveSubtitles,
                 externalSubtitles: effectiveExternalSubtitles,
+                danmakuUrls: effectiveDanmakuUrls,
                 containerHint: containerHint.isEmpty ? finalUrl.pathExtension.lowercased() : containerHint,
                 audioCodecHint: audioCodecHint,
                 embyPlaybackSession: embyPlaybackSession
@@ -6838,6 +7027,7 @@ public final class CmsClient: @unchecked Sendable {
             allowInvalidCert: allowInvalidCert,
             subtitleUrls: effectiveSubtitles,
             externalSubtitles: effectiveExternalSubtitles,
+            danmakuUrls: effectiveDanmakuUrls,
             containerHint: containerHint.isEmpty ? finalUrl.pathExtension.lowercased() : containerHint,
             audioCodecHint: audioCodecHint,
             embyPlaybackSession: embyPlaybackSession
@@ -7204,24 +7394,38 @@ public final class CmsClient: @unchecked Sendable {
     private func resolvePlayViaJarFallback(
         site: CmsSite,
         episodeUrl: String
-    ) async throws -> (url: String, headers: [String: String])? {
+    ) async throws -> (url: String, headers: [String: String], danmakuUrls: [String])? {
         guard let resolved = await resolveJarFallbackRoute(for: site) else { return nil }
         let effectiveSite = resolved.effectiveSite
         switch resolved.route {
         case .ruleAsset(let ruleText):
             guard let rule = parseRuleDict(ruleText) else { return nil }
-            return try await CspRuleEngines.resolvePlayUrl(
+            let out = try await CspRuleEngines.resolvePlayUrl(
                 site: effectiveSite,
                 preloadedRule: rule,
                 episodeUrl: episodeUrl,
                 fetchText: makeTextFetcher(isPrivate: effectiveSite.isEffectivelyPrivate)
             )
+            return (out.url, out.headers, [])
         case .appGet(let cfg):
-            return try await appGetClient.resolvePlayUrl(site: effectiveSite, episodeUrl: episodeUrl, overrideConfig: cfg)
+            guard let out = try await appGetClient.resolvePlayStream(
+                site: effectiveSite,
+                episodeUrl: episodeUrl,
+                overrideConfig: cfg
+            ) else {
+                return nil
+            }
+            return (out.url, out.headers, out.danmakuUrls)
         case .cspApp(let synth):
-            return try await cspBridge.resolvePlayUrl(site: synth, episodeUrl: episodeUrl)
+            guard let out = try await cspBridge.resolvePlayStream(site: synth, episodeUrl: episodeUrl) else {
+                return nil
+            }
+            return (out.url, out.headers, out.danmakuUrls)
         case .html:
-            return try await htmlFallbackSource.resolvePlayUrl(site: effectiveSite, episodeUrl: episodeUrl)
+            guard let out = try await htmlFallbackSource.resolvePlayUrl(site: effectiveSite, episodeUrl: episodeUrl) else {
+                return nil
+            }
+            return (out.url, out.headers, [])
         }
     }
 
@@ -7567,7 +7771,7 @@ public final class CmsClient: @unchecked Sendable {
 
     private static func buildParseTargetUrl(parseBase: String, rawEpisodeUrl: String) -> String {
         var allowed = CharacterSet.urlQueryAllowed
-        allowed.remove(charactersIn: "&+=?#/")
+        allowed.remove(charactersIn: "&+=?#:/")
         let encoded = rawEpisodeUrl.addingPercentEncoding(withAllowedCharacters: allowed) ?? rawEpisodeUrl
         if parseBase.contains("=") && (parseBase.hasSuffix("=") || parseBase.hasSuffix("&")) {
             return parseBase + encoded
@@ -7668,6 +7872,7 @@ public final class CmsClient: @unchecked Sendable {
         let headers: [String: String]
         let needsSniff: Bool
         let isDirectPlayable: Bool
+        let danmakuUrls: [String]
     }
 
     private static func prioritizeWebParseCandidates(
@@ -7880,7 +8085,8 @@ public final class CmsClient: @unchecked Sendable {
             url: parsed.url,
             headers: parsed.headers,
             needsSniff: parsed.needsSniff,
-            isDirectPlayable: isDirect
+            isDirectPlayable: isDirect,
+            danmakuUrls: parsed.danmakuUrls
         )
     }
 
@@ -7888,7 +8094,7 @@ public final class CmsClient: @unchecked Sendable {
         parseBase: String,
         rawEpisodeUrl: String,
         headers: [String: String]
-    ) async -> (url: String, headers: [String: String], needsSniff: Bool)? {
+    ) async -> (url: String, headers: [String: String], needsSniff: Bool, danmakuUrls: [String])? {
         let target = Self.buildParseTargetUrl(parseBase: parseBase, rawEpisodeUrl: rawEpisodeUrl)
         guard let body = try? await fetchText(from: target, headers: headers),
               let data = ConfigDecoder.stripJsonComments(body).data(using: .utf8),
@@ -7903,7 +8109,8 @@ public final class CmsClient: @unchecked Sendable {
         }
         let extraHeaders = Self.extractHeaderMap(from: obj)
         let needsSniff = Self.indicatesParseOrJx(obj)
-        return (resolvedUrl, extraHeaders, needsSniff)
+        let danmakuUrls = DanmuService.extractSourceDanmakuCandidates(from: obj, baseOrigin: target)
+        return (resolvedUrl, extraHeaders, needsSniff, danmakuUrls)
     }
 
     /// Decodes JavaScript `unescape()` output (`%uXXXX` UTF-16 code units including surrogate pairs
