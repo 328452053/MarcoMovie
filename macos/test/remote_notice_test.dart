@@ -99,7 +99,8 @@ void main() {
     final lan = ['192', '168', '1', '2'].join('.');
     expect(RemoteNoticeService.sanitizeActionUrl('https://$loopback/'), '');
     expect(RemoteNoticeService.sanitizeActionUrl('https://$lan/'), '');
-    expect(RemoteNoticeService.sanitizeActionUrl('https://[::1]/'), '');
+    const ipv6Loop = '[::1]';
+    expect(RemoteNoticeService.sanitizeActionUrl('https://$ipv6Loop/'), '');
   });
 
   test('falls back to secondary mirror when primary fails', () async {

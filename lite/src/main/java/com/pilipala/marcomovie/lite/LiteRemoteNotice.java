@@ -40,9 +40,8 @@ import java.util.concurrent.Executors;
 import javax.net.ssl.HttpsURLConnection;
 
 /**
- * API 14+ remote blocking notice and announcement manager for MarcoMovie Lite.
- * Uses {@link NetworkTls} so legacy Android 4.0-4.4 devices establish modern TLS 1.2
- * connections reliably.
+ * API 14+ remote blocking notice and announcement manager for MarcoMovie Lite. Uses {@link
+ * NetworkTls} so legacy Android 4.0-4.4 devices establish modern TLS 1.2 connections reliably.
  */
 final class LiteRemoteNotice {
     private static final String PLATFORM_ID = "android-lite";
@@ -91,10 +90,11 @@ final class LiteRemoteNotice {
         hostRef = new WeakReference<LiteActivity>(activity);
         restoreCachedBlockingIfNeeded(activity);
         enforceBlockingIfNeeded(activity);
-        boolean shouldFetch = !initialFetchStarted
-                || lastSuccessfulFetchElapsedMs == 0L
-                || (SystemClock.elapsedRealtime() - lastSuccessfulFetchElapsedMs)
-                        >= RemoteNoticePolicy.FOREGROUND_RECHECK_INTERVAL_MS;
+        boolean shouldFetch =
+                !initialFetchStarted
+                        || lastSuccessfulFetchElapsedMs == 0L
+                        || (SystemClock.elapsedRealtime() - lastSuccessfulFetchElapsedMs)
+                                >= RemoteNoticePolicy.FOREGROUND_RECHECK_INTERVAL_MS;
         if (shouldFetch) {
             initialFetchStarted = true;
             refreshAsync(false);
@@ -131,8 +131,9 @@ final class LiteRemoteNotice {
         if (raw == null || raw.trim().length() == 0) return;
         String ver = installedVersion(activity);
         int code = installedBuild(activity);
-        Notice resolved = RemoteNoticePolicy.resolveCachedBlocking(
-                raw, PLATFORM_ID, ver, code, System.currentTimeMillis());
+        Notice resolved =
+                RemoteNoticePolicy.resolveCachedBlocking(
+                        raw, PLATFORM_ID, ver, code, System.currentTimeMillis());
         if (resolved == null) {
             prefs.edit().remove(KEY_CACHED_BLOCKING).commit();
             if (activeBlockingNotice != null) {
@@ -157,38 +158,40 @@ final class LiteRemoteNotice {
         final Set<String> dismissedIds =
                 RemoteNoticePolicy.decodeDismissedIds(prefs.getString(KEY_DISMISSED_IDS, ""));
 
-        executor.execute(new Runnable() {
-            public void run() {
-                Evaluation evaluation = null;
-                String[] urls = RemoteNoticePolicy.manifestUrls();
-                for (int i = 0; i < urls.length; i++) {
-                    try {
-                        String payload = fetchHttpsText(urls[i]);
-                        evaluation = RemoteNoticePolicy.evaluateManifest(
-                                payload,
-                                PLATFORM_ID,
-                                version,
-                                build,
-                                dismissedIds,
-                                System.currentTimeMillis());
-                        break;
-                    } catch (Throwable ignored) {
-                        // try fallback URL
-                    }
-                }
-                final Evaluation finalEval = evaluation;
-                mainHandler.post(new Runnable() {
+        executor.execute(
+                new Runnable() {
                     public void run() {
-                        fetchInFlight = false;
-                        applyFetchResult(finalEval, version, build, manualRetry);
+                        Evaluation evaluation = null;
+                        String[] urls = RemoteNoticePolicy.manifestUrls();
+                        for (int i = 0; i < urls.length; i++) {
+                            try {
+                                String payload = fetchHttpsText(urls[i]);
+                                evaluation =
+                                        RemoteNoticePolicy.evaluateManifest(
+                                                payload,
+                                                PLATFORM_ID,
+                                                version,
+                                                build,
+                                                dismissedIds,
+                                                System.currentTimeMillis());
+                                break;
+                            } catch (Throwable ignored) {
+                                // try fallback URL
+                            }
+                        }
+                        final Evaluation finalEval = evaluation;
+                        mainHandler.post(
+                                new Runnable() {
+                                    public void run() {
+                                        fetchInFlight = false;
+                                        applyFetchResult(finalEval, version, build, manualRetry);
+                                    }
+                                });
                     }
                 });
-            }
-        });
     }
 
-    private void applyFetchResult(
-            Evaluation eval, String version, int build, boolean manualRetry) {
+    private void applyFetchResult(Evaluation eval, String version, int build, boolean manualRetry) {
         LiteActivity activity = hostRef.get();
         if (eval == null) {
             if (manualRetry) {
@@ -205,8 +208,9 @@ final class LiteRemoteNotice {
         if (eval.blockingNotice != null) {
             activeBlockingNotice = eval.blockingNotice;
             if (eval.blockingNotice.cacheOffline) {
-                String encoded = RemoteNoticePolicy.encodeCachedBlocking(
-                        eval.blockingNotice, version, build, System.currentTimeMillis());
+                String encoded =
+                        RemoteNoticePolicy.encodeCachedBlocking(
+                                eval.blockingNotice, version, build, System.currentTimeMillis());
                 prefs.edit().putString(KEY_CACHED_BLOCKING, encoded).commit();
             } else {
                 prefs.edit().remove(KEY_CACHED_BLOCKING).commit();
@@ -230,9 +234,10 @@ final class LiteRemoteNotice {
             }
         }
 
-        boolean firstLaunchShowing = activity != null
-                && activity.activeOfficialNoticeDialog != null
-                && activity.activeOfficialNoticeDialog.isShowing();
+        boolean firstLaunchShowing =
+                activity != null
+                        && activity.activeOfficialNoticeDialog != null
+                        && activity.activeOfficialNoticeDialog.isShowing();
         if (eval.dismissibleNotice != null
                 && activity != null
                 && !activity.isFinishing()
@@ -265,13 +270,14 @@ final class LiteRemoteNotice {
             content.addView(msgView, new LinearLayout.LayoutParams(-1, -2));
         }
 
-        final String actionUrl = notice.primaryActionUrl.length() > 0
-                ? notice.primaryActionUrl
-                : (notice.secondaryActionUrl.length() > 0
-                        ? notice.secondaryActionUrl
-                        : (RemoteNoticePolicy.ACTION_UPDATE.equals(notice.primaryActionType)
-                                ? RemoteNoticePolicy.DEFAULT_OFFICIAL_URL
-                                : ""));
+        final String actionUrl =
+                notice.primaryActionUrl.length() > 0
+                        ? notice.primaryActionUrl
+                        : (notice.secondaryActionUrl.length() > 0
+                                ? notice.secondaryActionUrl
+                                : (RemoteNoticePolicy.ACTION_UPDATE.equals(notice.primaryActionType)
+                                        ? RemoteNoticePolicy.DEFAULT_OFFICIAL_URL
+                                        : ""));
         if (actionUrl.length() > 0) {
             Bitmap qrBitmap = a.renderQrBitmap(actionUrl, 280);
             if (qrBitmap != null) {
@@ -303,18 +309,17 @@ final class LiteRemoteNotice {
         scroll.addView(content);
 
         AlertDialog.Builder builder =
-                new AlertDialog.Builder(a)
-                        .setTitle(notice.effectiveTitle())
-                        .setView(scroll);
+                new AlertDialog.Builder(a).setTitle(notice.effectiveTitle()).setView(scroll);
 
         final boolean hasAction =
                 !RemoteNoticePolicy.ACTION_NONE.equals(notice.primaryActionType)
                         && actionUrl.length() > 0;
-        final String primaryLabel = notice.primaryActionLabel.length() > 0
-                ? notice.primaryActionLabel
-                : (RemoteNoticePolicy.ACTION_UPDATE.equals(notice.primaryActionType)
-                        ? "前往下载新版"
-                        : "打开链接");
+        final String primaryLabel =
+                notice.primaryActionLabel.length() > 0
+                        ? notice.primaryActionLabel
+                        : (RemoteNoticePolicy.ACTION_UPDATE.equals(notice.primaryActionType)
+                                ? "前往下载新版"
+                                : "打开链接");
 
         if (notice.blocking) {
             if (hasAction) {
@@ -351,35 +356,38 @@ final class LiteRemoteNotice {
         dialog.setCancelable(!notice.blocking);
         dialog.setCanceledOnTouchOutside(!notice.blocking);
         if (notice.blocking) {
-            dialog.setOnKeyListener(new DialogInterface.OnKeyListener() {
-                public boolean onKey(DialogInterface d, int keyCode, KeyEvent event) {
-                    return keyCode == KeyEvent.KEYCODE_BACK
-                            || keyCode == KeyEvent.KEYCODE_ESCAPE
-                            || keyCode == KeyEvent.KEYCODE_MENU;
-                }
-            });
-        }
-        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
-            public void onDismiss(DialogInterface d) {
-                if (activeDialog == dialog) {
-                    activeDialog = null;
-                    activeDialogNotice = null;
-                    activeStatusView = null;
-                }
-                if (!notice.blocking) {
-                    markDismissed(notice.id);
-                } else if (activeBlockingNotice != null) {
-                    mainHandler.post(new Runnable() {
-                        public void run() {
-                            LiteActivity host = hostRef.get();
-                            if (host != null && !host.isFinishing()) {
-                                enforceBlockingIfNeeded(host);
-                            }
+            dialog.setOnKeyListener(
+                    new DialogInterface.OnKeyListener() {
+                        public boolean onKey(DialogInterface d, int keyCode, KeyEvent event) {
+                            return keyCode == KeyEvent.KEYCODE_BACK
+                                    || keyCode == KeyEvent.KEYCODE_ESCAPE
+                                    || keyCode == KeyEvent.KEYCODE_MENU;
                         }
                     });
-                }
-            }
-        });
+        }
+        dialog.setOnDismissListener(
+                new DialogInterface.OnDismissListener() {
+                    public void onDismiss(DialogInterface d) {
+                        if (activeDialog == dialog) {
+                            activeDialog = null;
+                            activeDialogNotice = null;
+                            activeStatusView = null;
+                        }
+                        if (!notice.blocking) {
+                            markDismissed(notice.id);
+                        } else if (activeBlockingNotice != null) {
+                            mainHandler.post(
+                                    new Runnable() {
+                                        public void run() {
+                                            LiteActivity host = hostRef.get();
+                                            if (host != null && !host.isFinishing()) {
+                                                enforceBlockingIfNeeded(host);
+                                            }
+                                        }
+                                    });
+                        }
+                    }
+                });
 
         activeDialog = dialog;
         activeDialogNotice = notice;
@@ -398,38 +406,42 @@ final class LiteRemoteNotice {
 
         if (notice.blocking) {
             if (posBtn != null) {
-                posBtn.setOnClickListener(new View.OnClickListener() {
-                    public void onClick(View v) {
-                        if (hasAction) {
-                            openExternalUrl(a, actionUrl);
-                        } else if (notice.allowRetryCheck) {
-                            refreshAsync(true);
-                        }
-                    }
-                });
+                posBtn.setOnClickListener(
+                        new View.OnClickListener() {
+                            public void onClick(View v) {
+                                if (hasAction) {
+                                    openExternalUrl(a, actionUrl);
+                                } else if (notice.allowRetryCheck) {
+                                    refreshAsync(true);
+                                }
+                            }
+                        });
             }
             if (neuBtn != null && hasAction && notice.allowRetryCheck) {
-                neuBtn.setOnClickListener(new View.OnClickListener() {
-                    public void onClick(View v) {
-                        refreshAsync(true);
-                    }
-                });
+                neuBtn.setOnClickListener(
+                        new View.OnClickListener() {
+                            public void onClick(View v) {
+                                refreshAsync(true);
+                            }
+                        });
             }
             if (negBtn != null) {
-                negBtn.setOnClickListener(new View.OnClickListener() {
-                    public void onClick(View v) {
-                        a.finish();
-                    }
-                });
+                negBtn.setOnClickListener(
+                        new View.OnClickListener() {
+                            public void onClick(View v) {
+                                a.finish();
+                            }
+                        });
             }
         } else if (posBtn != null && hasAction) {
-            posBtn.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View v) {
-                    markDismissed(notice.id);
-                    dialog.dismiss();
-                    openExternalUrl(a, actionUrl);
-                }
-            });
+            posBtn.setOnClickListener(
+                    new View.OnClickListener() {
+                        public void onClick(View v) {
+                            markDismissed(notice.id);
+                            dialog.dismiss();
+                            openExternalUrl(a, actionUrl);
+                        }
+                    });
         }
     }
 
@@ -446,14 +458,15 @@ final class LiteRemoteNotice {
     }
 
     private void updateInlineStatus(final String text) {
-        mainHandler.post(new Runnable() {
-            public void run() {
-                if (activeStatusView != null) {
-                    activeStatusView.setText(text);
-                    activeStatusView.setVisibility(View.VISIBLE);
-                }
-            }
-        });
+        mainHandler.post(
+                new Runnable() {
+                    public void run() {
+                        if (activeStatusView != null) {
+                            activeStatusView.setText(text);
+                            activeStatusView.setVisibility(View.VISIBLE);
+                        }
+                    }
+                });
     }
 
     private void markDismissed(String id) {

@@ -40,8 +40,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Fetches, caches, and enforces MarcoMovie Android TV remote notices, force-upgrade gates,
- * and dismissible announcements backed by {@link RemoteNoticePolicy}.
+ * Fetches, caches, and enforces MarcoMovie Android TV remote notices, force-upgrade gates, and
+ * dismissible announcements backed by {@link RemoteNoticePolicy}.
  */
 final class RemoteNoticeManager {
     private static final String PLATFORM_ID = "android-tv";
@@ -95,10 +95,11 @@ final class RemoteNoticeManager {
         }
         restoreCachedBlockingIfNeeded(activity);
         enforceBlockingIfNeeded(activity);
-        boolean shouldFetch = !initialFetchStarted
-                || lastSuccessfulFetchElapsedMs == 0L
-                || (SystemClock.elapsedRealtime() - lastSuccessfulFetchElapsedMs)
-                        >= RemoteNoticePolicy.FOREGROUND_RECHECK_INTERVAL_MS;
+        boolean shouldFetch =
+                !initialFetchStarted
+                        || lastSuccessfulFetchElapsedMs == 0L
+                        || (SystemClock.elapsedRealtime() - lastSuccessfulFetchElapsedMs)
+                                >= RemoteNoticePolicy.FOREGROUND_RECHECK_INTERVAL_MS;
         if (shouldFetch) {
             initialFetchStarted = true;
             refreshAsync(false);
@@ -160,8 +161,9 @@ final class RemoteNoticeManager {
         if (raw == null || raw.trim().isEmpty()) return;
         String ver = safeInstalledVersion(activity);
         int code = safeInstalledBuild(activity);
-        Notice resolved = RemoteNoticePolicy.resolveCachedBlocking(
-                raw, PLATFORM_ID, ver, code, System.currentTimeMillis());
+        Notice resolved =
+                RemoteNoticePolicy.resolveCachedBlocking(
+                        raw, PLATFORM_ID, ver, code, System.currentTimeMillis());
         if (resolved == null) {
             prefs.edit().remove(KEY_CACHED_BLOCKING).apply();
             if (activeBlockingNotice != null) {
@@ -185,40 +187,39 @@ final class RemoteNoticeManager {
         final Set<String> dismissedIds =
                 RemoteNoticePolicy.decodeDismissedIds(prefs.getString(KEY_DISMISSED_IDS, ""));
 
-        executor.execute(() -> {
-            Evaluation evaluation = null;
-            String errorText = null;
-            String[] urls = RemoteNoticePolicy.manifestUrls();
-            for (int i = 0; i < urls.length; i++) {
-                try {
-                    String payload = fetchHttpsText(urls[i]);
-                    evaluation = RemoteNoticePolicy.evaluateManifest(
-                            payload,
-                            PLATFORM_ID,
-                            version,
-                            build,
-                            dismissedIds,
-                            System.currentTimeMillis());
-                    break;
-                } catch (Exception e) {
-                    errorText = e.getMessage();
-                }
-            }
-            final Evaluation finalEval = evaluation;
-            final String finalErr = errorText;
-            mainHandler.post(() -> {
-                fetchInFlight = false;
-                applyFetchResult(finalEval, finalErr, version, build, manualRetry);
-            });
-        });
+        executor.execute(
+                () -> {
+                    Evaluation evaluation = null;
+                    String errorText = null;
+                    String[] urls = RemoteNoticePolicy.manifestUrls();
+                    for (int i = 0; i < urls.length; i++) {
+                        try {
+                            String payload = fetchHttpsText(urls[i]);
+                            evaluation =
+                                    RemoteNoticePolicy.evaluateManifest(
+                                            payload,
+                                            PLATFORM_ID,
+                                            version,
+                                            build,
+                                            dismissedIds,
+                                            System.currentTimeMillis());
+                            break;
+                        } catch (Exception e) {
+                            errorText = e.getMessage();
+                        }
+                    }
+                    final Evaluation finalEval = evaluation;
+                    final String finalErr = errorText;
+                    mainHandler.post(
+                            () -> {
+                                fetchInFlight = false;
+                                applyFetchResult(finalEval, finalErr, version, build, manualRetry);
+                            });
+                });
     }
 
     private void applyFetchResult(
-            Evaluation eval,
-            String errorText,
-            String version,
-            int build,
-            boolean manualRetry) {
+            Evaluation eval, String errorText, String version, int build, boolean manualRetry) {
         MainActivity activity = hostRef.get();
         if (eval == null) {
             if (manualRetry) {
@@ -240,8 +241,9 @@ final class RemoteNoticeManager {
             activeBlockingNotice = eval.blockingNotice;
             pendingDismissibleNotice = null;
             if (eval.blockingNotice.cacheOffline) {
-                String encoded = RemoteNoticePolicy.encodeCachedBlocking(
-                        eval.blockingNotice, version, build, System.currentTimeMillis());
+                String encoded =
+                        RemoteNoticePolicy.encodeCachedBlocking(
+                                eval.blockingNotice, version, build, System.currentTimeMillis());
                 prefs.edit().putString(KEY_CACHED_BLOCKING, encoded).apply();
             } else {
                 prefs.edit().remove(KEY_CACHED_BLOCKING).apply();
@@ -346,31 +348,37 @@ final class RemoteNoticeManager {
         dialog.setCancelable(!notice.blocking);
         dialog.setCanceledOnTouchOutside(!notice.blocking);
         if (notice.blocking) {
-            dialog.setOnKeyListener((d, keyCode, event) ->
-                    keyCode == KeyEvent.KEYCODE_BACK
-                            || keyCode == KeyEvent.KEYCODE_ESCAPE
-                            || keyCode == KeyEvent.KEYCODE_MENU);
+            dialog.setOnKeyListener(
+                    (d, keyCode, event) ->
+                            keyCode == KeyEvent.KEYCODE_BACK
+                                    || keyCode == KeyEvent.KEYCODE_ESCAPE
+                                    || keyCode == KeyEvent.KEYCODE_MENU);
         }
-        dialog.setOnDismissListener(d -> {
-            if (activeDialog == dialog) {
-                activeDialog = null;
-                activeDialogNotice = null;
-                activeStatusView = null;
-            }
-            if (!notice.blocking) {
-                markDismissed(notice.id);
-                if (pendingDismissibleNotice != null && notice.id.equals(pendingDismissibleNotice.id)) {
-                    pendingDismissibleNotice = null;
-                }
-            } else if (activeBlockingNotice != null && !allowingUpdateScreen) {
-                mainHandler.post(() -> {
-                    MainActivity host = hostRef.get();
-                    if (host != null && !host.isFinishing() && !host.isDestroyed()) {
-                        enforceBlockingIfNeeded(host);
+        dialog.setOnDismissListener(
+                d -> {
+                    if (activeDialog == dialog) {
+                        activeDialog = null;
+                        activeDialogNotice = null;
+                        activeStatusView = null;
+                    }
+                    if (!notice.blocking) {
+                        markDismissed(notice.id);
+                        if (pendingDismissibleNotice != null
+                                && notice.id.equals(pendingDismissibleNotice.id)) {
+                            pendingDismissibleNotice = null;
+                        }
+                    } else if (activeBlockingNotice != null && !allowingUpdateScreen) {
+                        mainHandler.post(
+                                () -> {
+                                    MainActivity host = hostRef.get();
+                                    if (host != null
+                                            && !host.isFinishing()
+                                            && !host.isDestroyed()) {
+                                        enforceBlockingIfNeeded(host);
+                                    }
+                                });
                     }
                 });
-            }
-        });
 
         activeDialog = dialog;
         activeDialogNotice = notice;
@@ -400,11 +408,12 @@ final class RemoteNoticeManager {
             }
         } else {
             if (posBtn != null && hasPrimary && primaryLabel.length() > 0) {
-                posBtn.setOnClickListener(v -> {
-                    markDismissed(notice.id);
-                    dialog.dismiss();
-                    triggerPrimaryAction(a, notice, null);
-                });
+                posBtn.setOnClickListener(
+                        v -> {
+                            markDismissed(notice.id);
+                            dialog.dismiss();
+                            triggerPrimaryAction(a, notice, null);
+                        });
             }
             if (neuBtn != null && hasSecondary) {
                 neuBtn.setOnClickListener(v -> openUrlOrShowHint(a, notice.secondaryActionUrl));
@@ -448,9 +457,10 @@ final class RemoteNoticeManager {
             root.addView(msgView, msgLp);
         }
 
-        String qrUrl = notice.primaryActionUrl.length() > 0
-                ? notice.primaryActionUrl
-                : notice.secondaryActionUrl;
+        String qrUrl =
+                notice.primaryActionUrl.length() > 0
+                        ? notice.primaryActionUrl
+                        : notice.secondaryActionUrl;
         if (qrUrl.length() > 0 && a.isTvDevice()) {
             Bitmap qrBmp = CrashReportDialog.renderQrBitmap(qrUrl, a.dp(156));
             if (qrBmp != null) {
@@ -477,8 +487,10 @@ final class RemoteNoticeManager {
                 infoLp.leftMargin = a.dp(14);
 
                 TextView qrTitle = new TextView(a);
-                boolean isUpgrade = "force_upgrade".equalsIgnoreCase(notice.kind)
-                        || RemoteNoticePolicy.ACTION_UPDATE.equals(notice.primaryActionType);
+                boolean isUpgrade =
+                        "force_upgrade".equalsIgnoreCase(notice.kind)
+                                || RemoteNoticePolicy.ACTION_UPDATE.equals(
+                                        notice.primaryActionType);
                 qrTitle.setText(isUpgrade ? "手机扫码直接访问下载页" : "手机扫码查看详情");
                 qrTitle.setTextColor(Color.WHITE);
                 qrTitle.setTextSize(14);
@@ -537,7 +549,8 @@ final class RemoteNoticeManager {
             a.startActivity(intent);
         } catch (Exception ignored) {
             try {
-                ClipboardManager cm = (ClipboardManager) a.getSystemService(Context.CLIPBOARD_SERVICE);
+                ClipboardManager cm =
+                        (ClipboardManager) a.getSystemService(Context.CLIPBOARD_SERVICE);
                 if (cm != null) {
                     cm.setPrimaryClip(ClipData.newPlainText("MarcoMovie", safe));
                 }
@@ -549,13 +562,14 @@ final class RemoteNoticeManager {
     }
 
     private void updateInlineStatus(final String text, final int color) {
-        mainHandler.post(() -> {
-            if (activeStatusView != null) {
-                activeStatusView.setText(text);
-                activeStatusView.setTextColor(color);
-                activeStatusView.setVisibility(View.VISIBLE);
-            }
-        });
+        mainHandler.post(
+                () -> {
+                    if (activeStatusView != null) {
+                        activeStatusView.setText(text);
+                        activeStatusView.setTextColor(color);
+                        activeStatusView.setVisibility(View.VISIBLE);
+                    }
+                });
     }
 
     private void markDismissed(String id) {

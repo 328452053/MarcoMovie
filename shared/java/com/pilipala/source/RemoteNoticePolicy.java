@@ -19,12 +19,12 @@ import java.util.Set;
 import java.util.TimeZone;
 
 /**
- * Pure Java (API 14+) evaluator, validator, and offline-cache codec for MarcoMovie
- * remote blocking notices, force-upgrade gates, and dismissible announcements.
+ * Pure Java (API 14+) evaluator, validator, and offline-cache codec for MarcoMovie remote blocking
+ * notices, force-upgrade gates, and dismissible announcements.
  *
- * <p>Shared by {@code android-tv}, {@code android-mobile}, and {@code lite}. Must remain
- * strictly compatible with Android API 14 (no {@code StandardCharsets}, {@code java.time},
- * {@code java.util.stream}, or {@code Objects.requireNonNull}).
+ * <p>Shared by {@code android-tv}, {@code android-mobile}, and {@code lite}. Must remain strictly
+ * compatible with Android API 14 (no {@code StandardCharsets}, {@code java.time}, {@code
+ * java.util.stream}, or {@code Objects.requireNonNull}).
  */
 public final class RemoteNoticePolicy {
     public static final int SCHEMA_VERSION = 1;
@@ -33,11 +33,10 @@ public final class RemoteNoticePolicy {
     public static final long FOREGROUND_RECHECK_INTERVAL_MS = 5L * 60L * 1000L;
 
     public static final String PRIMARY_MANIFEST_URL =
-        "https://marcotv.wlj9919.top/movie/updates/notice.json";
+            "https://marcotv.wlj9919.top/movie/updates/notice.json";
     public static final String FALLBACK_MANIFEST_URL =
-        "https://raw.githubusercontent.com/Pilipala9919/mtv/main/movie/updates/notice.json";
-    public static final String DEFAULT_OFFICIAL_URL =
-        "https://marcotv.wlj9919.top/movie/";
+            "https://raw.githubusercontent.com/Pilipala9919/mtv/main/movie/updates/notice.json";
+    public static final String DEFAULT_OFFICIAL_URL = "https://marcotv.wlj9919.top/movie/";
 
     public static final String ACTION_UPDATE = "update";
     public static final String ACTION_URL = "url";
@@ -74,46 +73,48 @@ public final class RemoteNoticePolicy {
         public final boolean cacheOffline;
 
         public Notice(
-            String id,
-            boolean enabled,
-            boolean blocking,
-            String kind,
-            List<String> platforms,
-            String minSupportedVersion,
-            int minSupportedBuild,
-            String maxAffectedVersion,
-            int maxAffectedBuild,
-            List<String> affectedVersions,
-            List<String> excludeVersions,
-            String expiresAt,
-            String title,
-            String message,
-            String primaryActionLabel,
-            String primaryActionType,
-            String primaryActionUrl,
-            String secondaryActionLabel,
-            String secondaryActionUrl,
-            String dismissLabel,
-            boolean allowRetryCheck,
-            boolean cacheOffline
-        ) {
+                String id,
+                boolean enabled,
+                boolean blocking,
+                String kind,
+                List<String> platforms,
+                String minSupportedVersion,
+                int minSupportedBuild,
+                String maxAffectedVersion,
+                int maxAffectedBuild,
+                List<String> affectedVersions,
+                List<String> excludeVersions,
+                String expiresAt,
+                String title,
+                String message,
+                String primaryActionLabel,
+                String primaryActionType,
+                String primaryActionUrl,
+                String secondaryActionLabel,
+                String secondaryActionUrl,
+                String dismissLabel,
+                boolean allowRetryCheck,
+                boolean cacheOffline) {
             this.id = safeTrim(id);
             this.enabled = enabled;
             this.blocking = blocking;
             this.kind = safeTrim(kind);
-            this.platforms = platforms == null
-                ? Collections.<String>emptyList()
-                : Collections.unmodifiableList(new ArrayList<String>(platforms));
+            this.platforms =
+                    platforms == null
+                            ? Collections.<String>emptyList()
+                            : Collections.unmodifiableList(new ArrayList<String>(platforms));
             this.minSupportedVersion = safeTrim(minSupportedVersion);
             this.minSupportedBuild = Math.max(0, minSupportedBuild);
             this.maxAffectedVersion = safeTrim(maxAffectedVersion);
             this.maxAffectedBuild = Math.max(0, maxAffectedBuild);
-            this.affectedVersions = affectedVersions == null
-                ? Collections.<String>emptyList()
-                : Collections.unmodifiableList(new ArrayList<String>(affectedVersions));
-            this.excludeVersions = excludeVersions == null
-                ? Collections.<String>emptyList()
-                : Collections.unmodifiableList(new ArrayList<String>(excludeVersions));
+            this.affectedVersions =
+                    affectedVersions == null
+                            ? Collections.<String>emptyList()
+                            : Collections.unmodifiableList(new ArrayList<String>(affectedVersions));
+            this.excludeVersions =
+                    excludeVersions == null
+                            ? Collections.<String>emptyList()
+                            : Collections.unmodifiableList(new ArrayList<String>(excludeVersions));
             this.expiresAt = safeTrim(expiresAt);
             this.title = safeTrim(title);
             this.message = safeTrim(message);
@@ -130,10 +131,10 @@ public final class RemoteNoticePolicy {
 
         public boolean hasVersionConstraint() {
             return minSupportedVersion.length() > 0
-                || minSupportedBuild > 0
-                || maxAffectedVersion.length() > 0
-                || maxAffectedBuild > 0
-                || !affectedVersions.isEmpty();
+                    || minSupportedBuild > 0
+                    || maxAffectedVersion.length() > 0
+                    || maxAffectedBuild > 0
+                    || !affectedVersions.isEmpty();
         }
 
         public String effectiveTitle() {
@@ -147,7 +148,8 @@ public final class RemoteNoticePolicy {
             return DEFAULT_OFFICIAL_URL;
         }
 
-        public boolean matches(String platform, String currentVersion, int currentBuild, long nowEpochMs) {
+        public boolean matches(
+                String platform, String currentVersion, int currentBuild, long nowEpochMs) {
             if (!enabled) return false;
             if (id.length() == 0) return false;
             if (title.length() == 0 && message.length() == 0) return false;
@@ -177,11 +179,16 @@ public final class RemoteNoticePolicy {
                 if (cleanCur.length() > 0) {
                     int cmp = compareSemver(cleanCur, minSupportedVersion);
                     if (cmp < 0) return true;
-                    if (cmp == 0 && minSupportedBuild > 0 && currentBuild > 0 && currentBuild < minSupportedBuild) {
+                    if (cmp == 0
+                            && minSupportedBuild > 0
+                            && currentBuild > 0
+                            && currentBuild < minSupportedBuild) {
                         return true;
                     }
                 }
-            } else if (minSupportedBuild > 0 && currentBuild > 0 && currentBuild < minSupportedBuild) {
+            } else if (minSupportedBuild > 0
+                    && currentBuild > 0
+                    && currentBuild < minSupportedBuild) {
                 return true;
             }
 
@@ -190,12 +197,16 @@ public final class RemoteNoticePolicy {
                     int cmp = compareSemver(cleanCur, maxAffectedVersion);
                     if (cmp < 0) return true;
                     if (cmp == 0) {
-                        if (maxAffectedBuild <= 0 || currentBuild <= 0 || currentBuild <= maxAffectedBuild) {
+                        if (maxAffectedBuild <= 0
+                                || currentBuild <= 0
+                                || currentBuild <= maxAffectedBuild) {
                             return true;
                         }
                     }
                 }
-            } else if (maxAffectedBuild > 0 && currentBuild > 0 && currentBuild <= maxAffectedBuild) {
+            } else if (maxAffectedBuild > 0
+                    && currentBuild > 0
+                    && currentBuild <= maxAffectedBuild) {
                 return true;
             }
             return false;
@@ -236,22 +247,18 @@ public final class RemoteNoticePolicy {
             boolean blocking = obj.optBoolean("blocking", false);
             String kind = optCleanString(obj, "kind");
             List<String> platforms = readStringList(obj, "platforms", "platform");
-            String minVer = firstNonEmpty(
-                optCleanString(obj, "minSupportedVersion"),
-                optCleanString(obj, "minVersion")
-            );
-            int minBuild = firstPositiveInt(
-                obj.optInt("minSupportedBuild", 0),
-                obj.optInt("minBuild", 0)
-            );
-            String maxVer = firstNonEmpty(
-                optCleanString(obj, "maxAffectedVersion"),
-                optCleanString(obj, "maxVersion")
-            );
-            int maxBuild = firstPositiveInt(
-                obj.optInt("maxAffectedBuild", 0),
-                obj.optInt("maxBuild", 0)
-            );
+            String minVer =
+                    firstNonEmpty(
+                            optCleanString(obj, "minSupportedVersion"),
+                            optCleanString(obj, "minVersion"));
+            int minBuild =
+                    firstPositiveInt(obj.optInt("minSupportedBuild", 0), obj.optInt("minBuild", 0));
+            String maxVer =
+                    firstNonEmpty(
+                            optCleanString(obj, "maxAffectedVersion"),
+                            optCleanString(obj, "maxVersion"));
+            int maxBuild =
+                    firstPositiveInt(obj.optInt("maxAffectedBuild", 0), obj.optInt("maxBuild", 0));
             List<String> affected = readStringList(obj, "affectedVersions", null);
             List<String> excluded = readStringList(obj, "excludeVersions", null);
             String expiresAt = optCleanString(obj, "expiresAt");
@@ -269,29 +276,43 @@ public final class RemoteNoticePolicy {
             boolean cacheOffline = obj.optBoolean("cacheOffline", true);
 
             return new Notice(
-                id, enabled, blocking, kind, platforms,
-                minVer, minBuild, maxVer, maxBuild,
-                affected, excluded, expiresAt,
-                title, message,
-                primaryLabel, primaryType, primaryUrl,
-                secondaryLabel, secondaryUrl,
-                dismissLabel, allowRetry, cacheOffline
-            );
+                    id,
+                    enabled,
+                    blocking,
+                    kind,
+                    platforms,
+                    minVer,
+                    minBuild,
+                    maxVer,
+                    maxBuild,
+                    affected,
+                    excluded,
+                    expiresAt,
+                    title,
+                    message,
+                    primaryLabel,
+                    primaryType,
+                    primaryUrl,
+                    secondaryLabel,
+                    secondaryUrl,
+                    dismissLabel,
+                    allowRetry,
+                    cacheOffline);
         }
 
         public boolean sameVisualContent(Notice other) {
             if (other == null) return false;
             return id.equals(other.id)
-                && blocking == other.blocking
-                && title.equals(other.title)
-                && message.equals(other.message)
-                && primaryActionLabel.equals(other.primaryActionLabel)
-                && primaryActionType.equals(other.primaryActionType)
-                && primaryActionUrl.equals(other.primaryActionUrl)
-                && secondaryActionLabel.equals(other.secondaryActionLabel)
-                && secondaryActionUrl.equals(other.secondaryActionUrl)
-                && dismissLabel.equals(other.dismissLabel)
-                && allowRetryCheck == other.allowRetryCheck;
+                    && blocking == other.blocking
+                    && title.equals(other.title)
+                    && message.equals(other.message)
+                    && primaryActionLabel.equals(other.primaryActionLabel)
+                    && primaryActionType.equals(other.primaryActionType)
+                    && primaryActionUrl.equals(other.primaryActionUrl)
+                    && secondaryActionLabel.equals(other.secondaryActionLabel)
+                    && secondaryActionUrl.equals(other.secondaryActionUrl)
+                    && dismissLabel.equals(other.dismissLabel)
+                    && allowRetryCheck == other.allowRetryCheck;
         }
     }
 
@@ -306,19 +327,18 @@ public final class RemoteNoticePolicy {
     }
 
     /**
-     * Parses a remote {@code notice.json} payload and selects the active blocking notice
-     * (highest priority) and dismissible announcement (if not yet dismissed).
+     * Parses a remote {@code notice.json} payload and selects the active blocking notice (highest
+     * priority) and dismissible announcement (if not yet dismissed).
      *
      * @throws IllegalArgumentException if the payload is not a valid {@code schema == 1} manifest.
      */
     public static Evaluation evaluateManifest(
-        String rawJson,
-        String platform,
-        String currentVersion,
-        int currentBuild,
-        Set<String> dismissedIds,
-        long nowEpochMs
-    ) {
+            String rawJson,
+            String platform,
+            String currentVersion,
+            int currentBuild,
+            Set<String> dismissedIds,
+            long nowEpochMs) {
         if (rawJson == null || rawJson.trim().length() == 0) {
             throw new IllegalArgumentException("empty notice manifest");
         }
@@ -354,7 +374,8 @@ public final class RemoteNoticePolicy {
             if (notice.blocking) {
                 if (blocking == null) blocking = notice;
             } else {
-                if (dismissible == null && (dismissedIds == null || !dismissedIds.contains(notice.id))) {
+                if (dismissible == null
+                        && (dismissedIds == null || !dismissedIds.contains(notice.id))) {
                     dismissible = notice;
                 }
             }
@@ -363,11 +384,7 @@ public final class RemoteNoticePolicy {
     }
 
     public static String encodeCachedBlocking(
-        Notice notice,
-        String cachedVersion,
-        int cachedBuild,
-        long cachedAtMs
-    ) {
+            Notice notice, String cachedVersion, int cachedBuild, long cachedAtMs) {
         if (notice == null || !notice.blocking || !notice.cacheOffline) return "";
         try {
             JSONObject wrap = new JSONObject();
@@ -384,17 +401,16 @@ public final class RemoteNoticePolicy {
 
     /**
      * Resolves a locally persisted blocking notice against the currently installed version.
-     * Automatically unlocks (returns {@code null}) if the user has upgraded past the rule
-     * or (for universal notices without version constraints) installed a newer version than
-     * the one that originally cached the directive.
+     * Automatically unlocks (returns {@code null}) if the user has upgraded past the rule or (for
+     * universal notices without version constraints) installed a newer version than the one that
+     * originally cached the directive.
      */
     public static Notice resolveCachedBlocking(
-        String rawCachedJson,
-        String platform,
-        String currentVersion,
-        int currentBuild,
-        long nowEpochMs
-    ) {
+            String rawCachedJson,
+            String platform,
+            String currentVersion,
+            int currentBuild,
+            long nowEpochMs) {
         if (rawCachedJson == null || rawCachedJson.trim().length() == 0) return null;
         try {
             JSONObject wrap = new JSONObject(rawCachedJson);
@@ -509,11 +525,7 @@ public final class RemoteNoticePolicy {
     }
 
     public static boolean isNewerInstalled(
-        String previousVersion,
-        int previousBuild,
-        String currentVersion,
-        int currentBuild
-    ) {
+            String previousVersion, int previousBuild, String currentVersion, int currentBuild) {
         String prev = stripVersion(previousVersion);
         String cur = stripVersion(currentVersion);
         if (prev.length() > 0 && cur.length() > 0) {
@@ -525,8 +537,8 @@ public final class RemoteNoticePolicy {
     }
 
     /**
-     * Strictly allows only public {@code https://} URLs with no userinfo, control chars,
-     * loopback, or private/link-local IP addresses.
+     * Strictly allows only public {@code https} URLs with no userinfo, control chars, loopback, or
+     * private/link-local IP addresses.
      */
     public static String sanitizeActionUrl(String rawUrl) {
         String trimmed = safeTrim(rawUrl);
@@ -564,13 +576,14 @@ public final class RemoteNoticePolicy {
             h = h.substring(1, h.length() - 1);
         }
         if ("localhost".equals(h)
-            || h.endsWith(".localhost")
-            || h.endsWith(".local")
-            || h.endsWith(".internal")) {
+                || h.endsWith(".localhost")
+                || h.endsWith(".local")
+                || h.endsWith(".internal")) {
             return true;
         }
         if (h.indexOf(':') >= 0) {
-            // Public HTTPS user-facing download links always use DNS hostnames; reject raw IPv6 literals.
+            // Public HTTPS user-facing download links always use DNS hostnames; reject raw IPv6
+            // literals.
             return true;
         }
         Long ipv4 = parseIpv4Numeric(h);
@@ -676,18 +689,18 @@ public final class RemoteNoticePolicy {
                 }
             }
             if (allDigits) {
-                String ms = frac.length() >= 3
-                    ? frac.substring(0, 3)
-                    : (frac + "000").substring(0, 3);
+                String ms =
+                        frac.length() >= 3 ? frac.substring(0, 3) : (frac + "000").substring(0, 3);
                 base = base.substring(0, dotIdx + 1) + ms + "Z";
             }
         }
-        String[] patterns = new String[] {
-            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-            "yyyy-MM-dd'T'HH:mm:ss'Z'",
-            "yyyy-MM-dd HH:mm:ss'Z'",
-            "yyyy-MM-dd"
-        };
+        String[] patterns =
+                new String[] {
+                    "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                    "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                    "yyyy-MM-dd HH:mm:ss'Z'",
+                    "yyyy-MM-dd"
+                };
         for (int i = 0; i < patterns.length; i++) {
             SimpleDateFormat fmt = new SimpleDateFormat(patterns[i], Locale.US);
             fmt.setLenient(false);
@@ -706,9 +719,12 @@ public final class RemoteNoticePolicy {
         char signChar = tzPart.charAt(0);
         if (signChar != '+' && signChar != '-') return null;
         int sign = signChar == '-' ? -1 : 1;
-        String digits = tzPart.length() == 6
-            ? (tzPart.charAt(3) == ':' ? tzPart.substring(1, 3) + tzPart.substring(4, 6) : null)
-            : tzPart.substring(1, 5);
+        String digits =
+                tzPart.length() == 6
+                        ? (tzPart.charAt(3) == ':'
+                                ? tzPart.substring(1, 3) + tzPart.substring(4, 6)
+                                : null)
+                        : tzPart.substring(1, 5);
         if (digits == null) return null;
         try {
             int hh = Integer.parseInt(digits.substring(0, 2));
@@ -755,7 +771,8 @@ public final class RemoteNoticePolicy {
         return value;
     }
 
-    private static List<String> readStringList(JSONObject obj, String arrayKey, String singleAliasKey) {
+    private static List<String> readStringList(
+            JSONObject obj, String arrayKey, String singleAliasKey) {
         ArrayList<String> out = new ArrayList<String>();
         Object raw = obj.opt(arrayKey);
         if (raw instanceof JSONArray) {
