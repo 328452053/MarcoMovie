@@ -504,9 +504,7 @@ class _RemoteNoticeGateState extends State<RemoteNoticeGate>
   }
 
   Widget _buildWindowsModalTitleStrip(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final iconColor =
-        isDark ? const Color(0xFFFAF6F0) : const Color(0xFF1E1A17);
+    const iconColor = Color(0xFFFAF6F0);
     return Material(
       type: MaterialType.transparency,
       child: Row(
@@ -519,7 +517,7 @@ class _RemoteNoticeGateState extends State<RemoteNoticeGate>
             message: '最小化',
             child: InkWell(
               onTap: () => unawaited(WindowsImmersiveFrame.minimizeWindow()),
-              child: SizedBox(
+              child: const SizedBox(
                 width: 46,
                 height: WindowsImmersiveFrame.titleBarHeight,
                 child: Center(
@@ -533,7 +531,7 @@ class _RemoteNoticeGateState extends State<RemoteNoticeGate>
             child: InkWell(
               hoverColor: const Color(0xFFE81123),
               onTap: () => unawaited(_exitWindowsApp()),
-              child: SizedBox(
+              child: const SizedBox(
                 width: 46,
                 height: WindowsImmersiveFrame.titleBarHeight,
                 child: Center(
@@ -549,7 +547,7 @@ class _RemoteNoticeGateState extends State<RemoteNoticeGate>
 
   Future<void> _exitWindowsApp() async {
     try {
-      await WindowsImmersiveFrame.closeWindow();
+      await windowManager.close();
     } catch (_) {
       exit(0);
     }

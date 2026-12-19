@@ -455,16 +455,23 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
             left: 0,
             right: 0,
             height: WindowsImmersiveFrame.titleBarHeight,
-            child: ValueListenableBuilder<bool>(
-              valueListenable: WindowsImmersiveFrame.interactionLocked,
-              builder: (context, locked, titleBar) => IgnorePointer(
-                ignoring: locked,
-                child: AnimatedOpacity(
-                  opacity: locked ? 0.0 : 1.0,
-                  duration: const Duration(milliseconds: 140),
-                  child: titleBar,
-                ),
-              ),
+            child: ListenableBuilder(
+              listenable: Listenable.merge([
+                WindowsImmersiveFrame.interactionLocked,
+                WindowsImmersiveFrame.modalOverlayActive,
+              ]),
+              builder: (context, titleBar) {
+                final hidden = WindowsImmersiveFrame.interactionLocked.value ||
+                    WindowsImmersiveFrame.modalOverlayActive.value;
+                return IgnorePointer(
+                  ignoring: hidden,
+                  child: AnimatedOpacity(
+                    opacity: hidden ? 0.0 : 1.0,
+                    duration: const Duration(milliseconds: 140),
+                    child: titleBar,
+                  ),
+                );
+              },
               child: ValueListenableBuilder<WindowsTitleBarConfig>(
                 valueListenable: WindowsImmersiveFrame.titleBarConfig,
                 builder: (context, cfg, _) => WindowsTitleBar(
