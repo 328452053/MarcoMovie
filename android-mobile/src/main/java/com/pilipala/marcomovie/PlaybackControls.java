@@ -5123,6 +5123,37 @@ final class PlaybackControls {
                             if (dlgRef[0] != null) dlgRef[0].dismiss();
                             showMobileCastAndModeSubSheet();
                         }));
+        if (!live) {
+            boolean adStripOn = a.prefs.getBoolean(Prefs.HLS_AD_STRIP, false);
+            utilRows.add(
+                    buildMobileMoreToggleRow(
+                            MobileIcons.IC_FILTER,
+                            "自动跳过广告",
+                            adStripOn,
+                            on -> {
+                                a.prefs.edit().putBoolean(Prefs.HLS_AD_STRIP, on).apply();
+                                MediaDiskCache.hlsAdStripEnabled = on;
+                                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                                boolean isActiveHls = false;
+                                if (a.player != null && resolved != null) {
+                                    String rawUrl = resolved.url == null ? "" : resolved.url;
+                                    String activeUri =
+                                            a.player.decoderDiagnostics().optString("media_uri", "");
+                                    String lowUri = activeUri == null ? "" : activeUri.toLowerCase(Locale.ROOT);
+                                    isActiveHls =
+                                            HlsStreamProxy.looksLikeHls(rawUrl, "")
+                                                    || lowUri.contains("/hls?")
+                                                    || lowUri.contains(".m3u8")
+                                                    || HlsStreamProxy.adStripStatsForLocalUrl(activeUri) != null;
+                                }
+                                if (isActiveHls) {
+                                    a.toast(on ? "已开启自动跳过广告，正在重载视频流…" : "已关闭自动跳过广告，正在重载视频流…");
+                                    reload(true);
+                                } else {
+                                    a.toast(on ? "已开启自动跳过广告（将在播放 HLS 流时生效）" : "已关闭自动跳过广告");
+                                }
+                            }));
+        }
         utilRows.add(
                 buildMobileMoreToolRow(
                         MobileIcons.IC_INFO,
@@ -5130,21 +5161,48 @@ final class PlaybackControls {
                         a.player != null ? a.player.activeEngineShortLabel() : "",
                         () -> {
                             if (dlgRef[0] != null) dlgRef[0].dismiss();
-                            String extraTrack =
-                                    lastVideoTrackSelectionRecord.isEmpty()
-                                            ? ""
-                                            : ("\n" + lastVideoTrackSelectionRecord);
-                            message(
-                                    a.player == null
-                                            ? "播放器尚未准备好。"
-                                            : a.player.playbackInfo()
-                                                    + "\n"
-                                                    + surface.outputName()
-                                                    + extraTrack);
+                            openPlaybackDetailsSheet();
                         }));
         addMoreGroupCard(body, utilRows);
 
         dlgRef[0] = openMobilePlayerSheet(live ? "直播更多工具" : "更多工具", body);
+    }
+
+    void openPlaybackDetailsSheet() {
+        if (a == null || a.isFinishing()) return;
+        if (activeDialog != null) {
+            try {
+                activeDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+            activeDialog = null;
+        }
+        a.ui.removeCallbacks(a.hideControls);
+        dialogOpen = true;
+        if (a.touchPlayerGesture != null) a.touchPlayerGesture.onDialogOpened();
+        if (skipCountdownPill != null) skipCountdownPill.dismissSilently();
+        final Dialog[] dlgHolder = new Dialog[1];
+        Dialog dlg =
+                MobilePlaybackDetailsSheet.show(
+                        a,
+                        site,
+                        video,
+                        resolved != null ? resolved : a.activeEpisode,
+                        a.player,
+                        surface,
+                        lastVideoTrackSelectionRecord,
+                        () -> {
+                            if (activeDialog == dlgHolder[0]) activeDialog = null;
+                            dialogOpen = false;
+                            a.scheduleHide();
+                        });
+        dlgHolder[0] = dlg;
+        if (dlg != null) {
+            activeDialog = dlg;
+        } else {
+            dialogOpen = false;
+            a.scheduleHide();
+        }
     }
 
     void showBubble(
@@ -6050,13 +6108,16 @@ final class PlaybackControls {
                         DanmuSettingsPanel.PREFS_FILE, android.content.Context.MODE_PRIVATE);
         if (mainPrefs.contains(DanmuSettingsPanel.KEY_OPACITY)
                 || mainPrefs.contains(DanmuSettingsPanel.KEY_DISPLAY_AREA)
-                || mainPrefs.contains(DanmuSettingsPanel.KEY_FONT_SIZE)) {
+                || mainPrefs.contains(DanmuSettingsPanel.KEY_FONT_SIZE)
+                || mainPrefs.contains(DanmuSettingsPanel.KEY_FONT_STYLE)
+                || mainPrefs.contains(DanmuSettingsPanel.KEY_FONT_WEIGHT)
+                || mainPrefs.contains(DanmuSettingsPanel.KEY_COLOR_MODE)
+                || mainPrefs.contains(DanmuSettingsPanel.KEY_COLORS)
+                || mainPrefs.contains(DanmuSettingsPanel.KEY_SPEED_MULTIPLIER)
+                || mainPrefs.contains(DanmuSettingsPanel.KEY_MAX_ROWS)
+                || mainPrefs.contains(DanmuSettingsPanel.KEY_TIME_OFFSET_MS)) {
             DanmuSettingsPanel.DanmuConfig cfg = DanmuSettingsPanel.loadConfig(a, false);
-            danmaku.opacity = cfg.opacity;
-            danmaku.area = cfg.displayArea;
-            danmaku.textSize = cfg.fontSizeSp;
-            danmaku.speedMultiplier = cfg.speedMultiplier;
-            danmaku.invalidate();
+            danmaku.applyStyleOnly(cfg);
             return;
         }
         int areaIdx = a.mobilePrefs().getInt(Prefs.DANMAKU_AREA, 1);
@@ -6252,6 +6313,9 @@ final class PlaybackControls {
         subtitle.setSubtitleSizeValue(size);
         subtitle.setSubtitleBottomDp(bottomDp);
         subtitle.setHorizontalOffsetPercent(offsetX);
+        if (a.player != null) {
+            a.player.applySubtitleStyle(size, bottomDp, stylePreset, weight, offsetX);
+        }
         if (danmaku != null) {
             danmaku.setSubtitleBottomClearanceDp(bottomDp + 28f);
         }
@@ -6425,8 +6489,18 @@ final class PlaybackControls {
                             WindowManager.LayoutParams.MATCH_PARENT,
                             WindowManager.LayoutParams.MATCH_PARENT);
         }
+        final boolean liveImageSub =
+                liveSub != null
+                        && ((a.player != null && a.player.isCurrentSubtitleImageBased())
+                                || liveSub.hasActiveBitmapCues());
         if (liveSub != null) {
-            liveSub.setVisibility(View.INVISIBLE);
+            // Keep Media3 live Blu-ray PGS bitmaps visible during interactive adjustment so users
+            // see the actual PGS subtitle resize/move/tint live beneath the center-axis guides.
+            if (!liveImageSub || a.player instanceof MpvPlayer) {
+                liveSub.setVisibility(View.INVISIBLE);
+            } else {
+                liveSub.setVisibility(View.VISIBLE);
+            }
             if (a.controlsVisible) a.showControls(false);
         }
 
@@ -6439,6 +6513,7 @@ final class PlaybackControls {
 
         final SubtitleOverlayView previewCanvas = new SubtitleOverlayView(a);
         previewCanvas.setPreviewActive(true);
+        previewCanvas.setPreviewTextSuppressed(liveImageSub);
         previewCanvas.setShowAxisGuides(true);
         fullRoot.addView(previewCanvas, new FrameLayout.LayoutParams(-1, -1));
 
@@ -6528,9 +6603,11 @@ final class PlaybackControls {
             final float[] pinchSize = {
                 Prefs.clampSubtitleSize(a.prefs.getInt(Prefs.SUBTITLE_SIZE, 45))
             };
+            final int[] lastPinchSz = {Math.round(pinchSize[0])};
             final boolean[] isScaling = {false};
             final float[] downXY = new float[2];
             final int[] startPos = new int[2];
+            final int[] lastDragPos = {Integer.MIN_VALUE, Integer.MIN_VALUE};
 
             final ScaleGestureDetector scaleDetector =
                     new ScaleGestureDetector(
@@ -6539,9 +6616,11 @@ final class PlaybackControls {
                                 @Override
                                 public boolean onScaleBegin(ScaleGestureDetector detector) {
                                     isScaling[0] = true;
-                                    pinchSize[0] =
+                                    int cur =
                                             Prefs.clampSubtitleSize(
                                                     a.prefs.getInt(Prefs.SUBTITLE_SIZE, 45));
+                                    pinchSize[0] = cur;
+                                    lastPinchSz[0] = cur;
                                     return true;
                                 }
 
@@ -6555,8 +6634,11 @@ final class PlaybackControls {
                                                             pinchSize[0]
                                                                     * detector.getScaleFactor()));
                                     int nextSz = Prefs.clampSubtitleSize(Math.round(pinchSize[0]));
-                                    a.prefs.edit().putInt(Prefs.SUBTITLE_SIZE, nextSz).apply();
-                                    syncState.run();
+                                    if (nextSz != lastPinchSz[0]) {
+                                        lastPinchSz[0] = nextSz;
+                                        a.prefs.edit().putInt(Prefs.SUBTITLE_SIZE, nextSz).apply();
+                                        syncState.run();
+                                    }
                                     return true;
                                 }
 
@@ -6579,6 +6661,8 @@ final class PlaybackControls {
                             startPos[1] =
                                     Prefs.clampSubtitleBottom(
                                             a.prefs.getInt(Prefs.SUBTITLE_BOTTOM, 24));
+                            lastDragPos[0] = startPos[0];
+                            lastDragPos[1] = startPos[1];
                             previewCanvas.setShowAxisGuides(true);
                             return true;
                         }
@@ -6604,12 +6688,16 @@ final class PlaybackControls {
                             if (Math.abs(nextBt - 24) <= 2) {
                                 nextBt = 24;
                             }
-                            a.prefs
-                                    .edit()
-                                    .putInt(Prefs.SUBTITLE_OFFSET_X, nextOx)
-                                    .putInt(Prefs.SUBTITLE_BOTTOM, nextBt)
-                                    .apply();
-                            syncState.run();
+                            if (nextOx != lastDragPos[0] || nextBt != lastDragPos[1]) {
+                                lastDragPos[0] = nextOx;
+                                lastDragPos[1] = nextBt;
+                                a.prefs
+                                        .edit()
+                                        .putInt(Prefs.SUBTITLE_OFFSET_X, nextOx)
+                                        .putInt(Prefs.SUBTITLE_BOTTOM, nextBt)
+                                        .apply();
+                                syncState.run();
+                            }
                             return true;
                         }
                         return true;
@@ -6680,6 +6768,16 @@ final class PlaybackControls {
             hintTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
             hintTv.setPadding(0, a.dp(3), 0, a.dp(8));
             ctrlCard.addView(hintTv, new LinearLayout.LayoutParams(-1, -2));
+            if (a.player != null && a.player.isCurrentSubtitleImageBased()) {
+                String pgsHint =
+                        (a.player instanceof MpvPlayer)
+                                ? "蓝光图形字幕(PGS)：字号缩放与高度已实时生效；颜色/粗细仅对外挂或文字字幕生效"
+                                : "蓝光图形字幕(PGS)：字号缩放、高度、偏移与配色滤镜已实时生效";
+                TextView pgsTv = a.text(pgsHint, 10f, 0xFFFCD34D);
+                pgsTv.setMaxLines(2);
+                pgsTv.setPadding(0, 0, 0, a.dp(6));
+                ctrlCard.addView(pgsTv, new LinearLayout.LayoutParams(-1, -2));
+            }
 
             // Size slider row
             LinearLayout szRow = a.row();
@@ -6831,6 +6929,15 @@ final class PlaybackControls {
             posValRef[0] = posStatus;
             headerRow.addView(posStatus);
             tvPanel.addView(headerRow, new LinearLayout.LayoutParams(-1, -2));
+            if (liveImageSub) {
+                String pgsHint =
+                        (a.player instanceof MpvPlayer)
+                                ? "蓝光图形字幕(PGS)：字号缩放与高度已实时生效；颜色/粗细仅对外挂或文字字幕生效"
+                                : "蓝光图形字幕(PGS)：字号缩放、高度、偏移与配色滤镜已实时生效";
+                TextView tvPgsHint = a.text(pgsHint, 11.5f, 0xFFFCD34D);
+                tvPgsHint.setPadding(0, a.dp(6), 0, 0);
+                tvPanel.addView(tvPgsHint, new LinearLayout.LayoutParams(-1, -2));
+            }
             a.gap(tvPanel, 10);
 
             // 1. D-Pad Position Control Row (Interactive 2D D-Pad Mode + Quick Step Buttons)
@@ -8300,12 +8407,7 @@ final class PlaybackControls {
                                 if (a.playerChrome != null) a.playerChrome.syncClockViews();
                                 break;
                             case 7:
-                                message(
-                                        a.player == null
-                                                ? "播放器尚未准备好。"
-                                                : a.player.playbackInfo()
-                                                        + "\n"
-                                                        + surface.outputName());
+                                openPlaybackDetailsSheet();
                                 break;
                             case 8:
                                 clearSleepTimerOnLeave();
@@ -8439,12 +8541,7 @@ final class PlaybackControls {
                             a.toast(nextSlim ? "已开启播放中底部细进度条" : "已关闭播放中底部细进度条");
                             break;
                         case 15:
-                            message(
-                                    a.player == null
-                                            ? "播放器尚未准备好。"
-                                            : a.player.playbackInfo()
-                                                    + "\n"
-                                                    + surface.outputName());
+                            openPlaybackDetailsSheet();
                             break;
                         case 16:
                             clearSleepTimerOnLeave();
@@ -9199,8 +9296,17 @@ final class PlaybackControls {
         syncModernActionVisibility();
         refreshPlayPauseGlyph();
         syncMobileDanmakuCapsule();
+        applySubtitleStyle();
         applyRememberedSubtitleIfNeeded();
         applyPreferredAudioIfNeeded();
+        try {
+            if (a.player != null) {
+                String activeUri = a.player.decoderDiagnostics().optString("media_uri", "");
+                String adNotice = HlsStreamProxy.consumeAdStripNoticeForLocalUrl(activeUri);
+                if (!adNotice.isEmpty()) a.toast(adNotice);
+            }
+        } catch (Throwable ignored) {
+        }
         if ((!subtitlePrefAppliedForEpisode || !audioPrefAppliedForEpisode) && a.ui != null) {
             final MoviePlayer owner = a.player;
             a.ui.postDelayed(
@@ -9396,6 +9502,11 @@ final class PlaybackControls {
             surface.setLayoutParams(
                     new FrameLayout.LayoutParams(plan.viewWidth, plan.viewHeight, Gravity.CENTER));
         }
+        if (subtitle != null) {
+            int vpLeft = (stageW - plan.viewWidth) / 2;
+            int vpTop = (stageH - plan.viewHeight) / 2;
+            subtitle.setVideoViewport(vpLeft, vpTop, plan.viewWidth, plan.viewHeight);
+        }
     }
 
     private void syncTimelineView(int position, int duration) {
@@ -9450,11 +9561,16 @@ final class PlaybackControls {
         lastControlsVisibleForSkip = visible;
         int bottomDp = Prefs.clampSubtitleBottom(a.prefs.getInt(Prefs.SUBTITLE_BOTTOM, 24));
         int basePx = a.dp(bottomDp);
+        boolean bitmapActive =
+                subtitle.hasActiveBitmapCues()
+                        || (a.player != null && a.player.isCurrentSubtitleImageBased());
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) subtitle.getLayoutParams();
-        if (lp.bottomMargin != basePx) {
-            lp.bottomMargin = basePx;
+        int containerMargin = bitmapActive ? 0 : basePx;
+        if (lp.bottomMargin != containerMargin) {
+            lp.bottomMargin = containerMargin;
             subtitle.setLayoutParams(lp);
         }
+        subtitle.setDelegateBottomMarginPx(bitmapActive ? basePx : 0);
         boolean progressOnly = a.playerChrome != null && a.playerChrome.progressOnlyMode;
         if (a.isTvDevice()) {
             if (!visible || progressOnly || dialogOpen || a.miniMode) {
