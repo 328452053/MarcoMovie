@@ -355,6 +355,16 @@ final class CloudMediaProxy implements Closeable {
         leases.remove(lease.id);
     }
 
+    static void releaseLeaseByIdIfRunning(String leaseId) {
+        if (leaseId == null || leaseId.trim().isEmpty()) return;
+        CloudMediaProxy inst = sharedInstance;
+        if (inst == null || inst.closed) return;
+        Lease removed = inst.leases.remove(leaseId.trim());
+        if (removed != null) {
+            removed.revoke();
+        }
+    }
+
     void revokeAll() {
         for (Lease l : leases.values()) {
             l.revoke();

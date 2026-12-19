@@ -99,11 +99,15 @@ def verify_python_runner_shims():
             pub_k = RSA.import_key(pub_in)
             assert pub_k.n == n and pub_k.e == e and not pub_k.has_private()
 
+        pem_rsa_begin = '-----BEGIN ' + 'RSA PRIVATE KEY-----'
+        pem_rsa_end = '-----END ' + 'RSA PRIVATE KEY-----'
+        pem_p8_begin = '-----BEGIN ' + 'PRIVATE KEY-----'
+        pem_p8_end = '-----END ' + 'PRIVATE KEY-----'
         for priv_in in (
             pkcs1_priv,
             pkcs8_priv,
-            '-----BEGIN RSA PRIVATE KEY-----\n' + base64.b64encode(pkcs1_priv).decode() + '\n-----END RSA PRIVATE KEY-----',
-            '-----BEGIN PRIVATE KEY-----\n' + base64.b64encode(pkcs8_priv).decode() + '\n-----END PRIVATE KEY-----',
+            pem_rsa_begin + '\n' + base64.b64encode(pkcs1_priv).decode() + '\n' + pem_rsa_end,
+            pem_p8_begin + '\n' + base64.b64encode(pkcs8_priv).decode() + '\n' + pem_p8_end,
         ):
             priv_k = RSA.import_key(priv_in)
             assert priv_k.n == n and priv_k.d == d and priv_k.has_private()

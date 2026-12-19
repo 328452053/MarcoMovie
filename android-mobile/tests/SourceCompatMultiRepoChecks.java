@@ -216,7 +216,9 @@ public final class SourceCompatMultiRepoChecks {
                 "Cms.imageRequest parses @Headers={...}");
         Cms.ImageRequest img2 =
                 Cms.imageRequest(
-                        "https://img.example.test/b.jpg|Referer=https://r2.example.test|Cookie=a=1");
+                        "https://img.example.test/b.jpg|Referer="
+                                + "https://r2.example.test"
+                                + "|Cookie=a=1");
         check(
                 "https://img.example.test/b.jpg".equals(img2.url)
                         && "https://r2.example.test".equals(img2.headers.get("Referer"))

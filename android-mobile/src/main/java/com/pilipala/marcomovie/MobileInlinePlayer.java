@@ -1107,6 +1107,12 @@ final class MobileInlinePlayer {
                 : "";
     }
 
+    String activeCloudLeaseId() {
+        return resolvedEpisode != null && resolvedEpisode.media != null
+                ? resolvedEpisode.media.optString("_cloudLeaseId", "").trim()
+                : "";
+    }
+
     private String streamDrive() {
         String dk =
                 activeLine == null ? "" : NetdiskStore.detectLineDriveKey(activeLine);
@@ -1419,38 +1425,48 @@ final class MobileInlinePlayer {
             a.toast("隐私空间已隔离局域网投屏");
             return;
         }
+        String mountedBlurayUrl = BlurayIsoProxy.activeLeaseUrlById(activeBlurayLeaseId());
         String resUrl =
-                resolvedEpisode != null && resolvedEpisode.url != null
-                        ? resolvedEpisode.url.trim()
-                        : "";
+                !mountedBlurayUrl.isEmpty()
+                        ? mountedBlurayUrl
+                        : (resolvedEpisode != null && resolvedEpisode.url != null
+                                ? resolvedEpisode.url.trim()
+                                : "");
         String rawUrl = rawEpisode != null && rawEpisode.url != null ? rawEpisode.url.trim() : "";
-        if (resUrl.isEmpty() && !Cms.isHttp(rawUrl) && !LanCastMediaRelay.isLocalFileUrl(rawUrl)) {
+        if (mountedBlurayUrl.isEmpty()
+                && BlurayIsoProxy.isIsoTarget(
+                        resUrl.isEmpty() ? rawUrl : resUrl,
+                        resolvedEpisode != null ? resolvedEpisode : rawEpisode)) {
+            a.toast("正在挂载蓝光原盘，请稍候再投屏");
+            return;
+        }
+        if (resUrl.isEmpty()
+                && (resolvedEpisode == null || !Cms.isHttp(rawUrl))
+                && !Cms.isMedia(rawUrl)
+                && !LanCastMediaRelay.isLocalFileUrl(rawUrl)) {
             a.toast("正在解析播放地址，请稍候再投屏");
             return;
         }
-        Map<String, String> mediaHeaders =
-                Cms.inheritedHeaders(
-                        site != null ? site.api : "",
-                        resUrl.isEmpty() ? rawUrl : resUrl,
-                        site != null ? site.headers : null);
-        if (resolvedEpisode != null) {
-            Cms.mergeHeaders(mediaHeaders, resolvedEpisode.headers);
-        }
-        String declaredMime =
-                resolvedEpisode != null && resolvedEpisode.media != null
-                        ? MediaOptions.mime(resolvedEpisode.media)
-                        : "";
-        DlnaCastClient.CastTarget target =
-                DlnaCastClient.prepareCastTarget(
-                        resUrl,
-                        rawUrl,
-                        mediaHeaders,
-                        declaredMime,
-                        DlnaCastClient.findLocalLanIpv4(),
-                        null);
-        if (target.url.isEmpty()) {
-            a.toast(target.errorMessage);
-            return;
+        Map<String, String> mediaHeaders;
+        String declaredMime;
+        if (!mountedBlurayUrl.isEmpty()) {
+            mediaHeaders = Collections.emptyMap();
+            declaredMime = "";
+        } else {
+            mediaHeaders =
+                    Cms.inheritedHeaders(
+                            site != null ? site.api : "",
+                            resUrl.isEmpty() ? rawUrl : resUrl,
+                            site != null && site.headers != null
+                                    ? site.headers
+                                    : Collections.emptyMap());
+            if (resolvedEpisode != null && resolvedEpisode.headers != null) {
+                Cms.mergeHeaders(mediaHeaders, resolvedEpisode.headers);
+            }
+            declaredMime =
+                    resolvedEpisode != null && resolvedEpisode.media != null
+                            ? MediaOptions.mime(resolvedEpisode.media)
+                            : "";
         }
         String displayTitle =
                 video != null && video.title != null && !video.title.trim().isEmpty()
@@ -1463,7 +1479,10 @@ final class MobileInlinePlayer {
                 displayTitle = displayTitle + " · " + cleaned.shortLabel;
             }
         }
-        DlnaCastClient.showCastDevicePicker(a, target.url, displayTitle, this::pause);
+        DlnaCastClient.CastSourceSpec spec =
+                new DlnaCastClient.CastSourceSpec(
+                        resUrl, rawUrl, mediaHeaders, declaredMime, displayTitle);
+        DlnaCastClient.showCastDevicePicker(a, spec, this::pause);
     }
 
     void startEpisode(

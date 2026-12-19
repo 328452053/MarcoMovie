@@ -8286,32 +8286,52 @@ final class PlaybackControls {
             a.toast("隐私空间已隔离局域网投屏");
             return;
         }
-        String castUrl = resolved == null || resolved.url == null ? "" : resolved.url.trim();
+        String blurayLeaseId =
+                resolved != null && resolved.media != null
+                        ? resolved.media.optString("_blurayLeaseId", "").trim()
+                        : "";
+        String mountedBlurayUrl = BlurayIsoProxy.activeLeaseUrlById(blurayLeaseId);
+        String castUrl =
+                !mountedBlurayUrl.isEmpty()
+                        ? mountedBlurayUrl
+                        : (resolved == null || resolved.url == null ? "" : resolved.url.trim());
         String rawUrl =
                 a.activeEpisode != null && a.activeEpisode.url != null
                         ? a.activeEpisode.url.trim()
                         : "";
-        Map<String, String> mediaHeaders =
-                Cms.inheritedHeaders(
-                        site != null ? site.api : "",
-                        castUrl.isEmpty() ? rawUrl : castUrl,
-                        site != null ? site.headers : null);
-        if (resolved != null) {
-            Cms.mergeHeaders(mediaHeaders, resolved.headers);
-        }
-        String declaredMime =
-                resolved != null && resolved.media != null ? MediaOptions.mime(resolved.media) : "";
-        DlnaCastClient.CastTarget target =
-                DlnaCastClient.prepareCastTarget(
-                        castUrl,
-                        rawUrl,
-                        mediaHeaders,
-                        declaredMime,
-                        DlnaCastClient.findLocalLanIpv4(),
-                        null);
-        if (target.url.isEmpty()) {
-            a.toast(target.errorMessage);
+        if (mountedBlurayUrl.isEmpty()
+                && BlurayIsoProxy.isIsoTarget(
+                        castUrl.isEmpty() ? rawUrl : castUrl, resolved != null ? resolved : a.activeEpisode)) {
+            a.toast("正在挂载蓝光原盘，请稍候再投屏");
             return;
+        }
+        if (castUrl.isEmpty()
+                && (resolved == null || !Cms.isHttp(rawUrl))
+                && !Cms.isMedia(rawUrl)
+                && !LanCastMediaRelay.isLocalFileUrl(rawUrl)) {
+            a.toast("正在解析播放地址，请稍候再投屏");
+            return;
+        }
+        Map<String, String> mediaHeaders;
+        String declaredMime;
+        if (!mountedBlurayUrl.isEmpty()) {
+            mediaHeaders = Collections.emptyMap();
+            declaredMime = "";
+        } else {
+            mediaHeaders =
+                    Cms.inheritedHeaders(
+                            site != null ? site.api : "",
+                            castUrl.isEmpty() ? rawUrl : castUrl,
+                            site != null && site.headers != null
+                                    ? site.headers
+                                    : Collections.emptyMap());
+            if (resolved != null && resolved.headers != null) {
+                Cms.mergeHeaders(mediaHeaders, resolved.headers);
+            }
+            declaredMime =
+                    resolved != null && resolved.media != null
+                            ? MediaOptions.mime(resolved.media)
+                            : "";
         }
         String displayTitle =
                 video != null && video.title != null && !video.title.trim().isEmpty()
@@ -8325,19 +8345,24 @@ final class PlaybackControls {
                 && !displayTitle.contains(a.activeEpisode.name.trim())) {
             displayTitle = displayTitle + " · " + a.activeEpisode.name.trim();
         }
+        DlnaCastClient.CastSourceSpec spec =
+                new DlnaCastClient.CastSourceSpec(
+                        castUrl, rawUrl, mediaHeaders, declaredMime, displayTitle);
         DlnaCastClient.showCastDevicePicker(
                 a,
-                target.url,
-                displayTitle,
+                spec,
                 () -> {
-                    if (a.player != null && a.prepared && a.playing) {
+                    a.playing = false;
+                    if (a.player != null) {
                         try {
                             a.player.pause();
-                            a.playing = false;
-                            a.syncAutoPip();
-                            if (a.playerChrome != null) a.playerChrome.update();
                         } catch (Throwable ignored) {
                         }
+                    }
+                    try {
+                        a.syncAutoPip();
+                        if (a.playerChrome != null) a.playerChrome.update();
+                    } catch (Throwable ignored) {
                     }
                 });
     }

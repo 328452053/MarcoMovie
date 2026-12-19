@@ -5279,6 +5279,7 @@ public final class MainActivity extends Activity {
         stopWeb();
         stopMagnet();
         generation++;
+        LanCastMediaRelay.revokeActive();
         releasePlayer();
         if (!privateMode && !switchingPrivacy && (isFinishing() || activeActivity == null)) {
             CloudSyncDialog.pushOnExit(this);

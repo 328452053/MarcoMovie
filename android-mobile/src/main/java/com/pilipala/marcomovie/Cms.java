@@ -677,6 +677,7 @@ public final class Cms {
     static Map<String, String> inheritedHeaders(
             String origin, String target, Map<String, String> input) {
         Map<String, String> out = new LinkedHashMap<>();
+        if (input == null || input.isEmpty()) return out;
         boolean same = sameOrigin(origin, target);
         for (Map.Entry<String, String> entry : input.entrySet()) {
             String key = entry.getKey();

@@ -6089,7 +6089,7 @@ final class PlaybackController {
                     if (ep.media != null) {
                         String prevLeaseId = ep.media.optString("_blurayLeaseId", "").trim();
                         if (!prevLeaseId.isEmpty() && !prevLeaseId.equals(isoLease.id)) {
-                            isoProxy.releaseLease(prevLeaseId);
+                            BlurayIsoProxy.releaseLeaseIfActive(prevLeaseId);
                         }
                         try {
                             ep.media.put("_blurayLeaseId", isoLease.id);

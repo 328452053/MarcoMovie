@@ -62,7 +62,7 @@ public final class MobileEightFeaturesChecks {
 
     private static void testNetdiskCookieSync(Path mobileSrc) throws Exception {
         String validWithAvatar =
-                "{\"avatar\":\"https://cdn.example.com/u/avatar.png\","
+                "{\"avatar\":\"https://cdn.example.test/u/avatar.png\","
                         + "\"cookie\":\"__pus=valid_token_abc; __puus=valid_puus_xyz\"}";
         check(
                 !NetdiskCookieSync.isPoisonedPgContent(NetdiskStore.DRIVE_QUARK, validWithAvatar),
@@ -133,16 +133,16 @@ public final class MobileEightFeaturesChecks {
     }
 
     private static void testAutoAdSkip(Path mobileSrc) throws Exception {
-        String base = "https://cdn.example.com/vod/ep1/index.m3u8";
+        String base = "https://cdn.example.test/vod/ep1/index.m3u8";
         List<String> m3u8 =
                 Arrays.asList(
                         "#EXTM3U",
                         "#EXT-X-VERSION:3",
                         "#EXT-X-TARGETDURATION:60",
                         "#EXTINF:5.0,",
-                        "https://promo.other-cdn.net/intro/p0.ts",
+                        "https://promo.other-cdn.test/intro/p0.ts",
                         "#EXT-X-DISCONTINUITY",
-                        "#EXT-X-KEY:METHOD=AES-128,URI=\"https://cdn.example.com/vod/ep1/enc.key\"",
+                        "#EXT-X-KEY:METHOD=AES-128,URI=\"https://cdn.example.test/vod/ep1/enc.key\"",
                         "#EXTINF:60.0,",
                         "seg001.ts",
                         "#EXTINF:60.0,",
@@ -152,11 +152,11 @@ public final class MobileEightFeaturesChecks {
                         "#EXT-X-DISCONTINUITY",
                         "#EXT-X-KEY:METHOD=NONE",
                         "#EXTINF:6.0,",
-                        "https://ads.promo.net/mid/ad1.ts",
+                        "https://ads.promo.test/mid/ad1.ts",
                         "#EXTINF:6.0,",
-                        "https://ads.promo.net/mid/ad2.ts",
+                        "https://ads.promo.test/mid/ad2.ts",
                         "#EXT-X-DISCONTINUITY",
-                        "#EXT-X-KEY:METHOD=AES-128,URI=\"https://cdn.example.com/vod/ep1/enc.key\"",
+                        "#EXT-X-KEY:METHOD=AES-128,URI=\"https://cdn.example.test/vod/ep1/enc.key\"",
                         "#EXTINF:60.0,",
                         "seg004.ts",
                         "#EXTINF:60.0,",
@@ -175,7 +175,7 @@ public final class MobileEightFeaturesChecks {
                 Math.abs(res.stats.strippedDurationSec - 17.0) < 0.2,
                 "#2 tracks skipped ad duration accurately (" + res.stats.strippedDurationSec + "s)");
         check(
-                !joined.contains("ads.promo.net")
+                !joined.contains("ads.promo.test")
                         && joined.contains("seg001.ts")
                         && joined.contains("seg004.ts")
                         && joined.contains("enc.key"),
@@ -211,13 +211,13 @@ public final class MobileEightFeaturesChecks {
                         "#EXTM3U",
                         "#EXT-X-TARGETDURATION:10",
                         "#EXTINF:10.0,",
-                        "https://s1.cdn.com/a/p1.ts",
+                        "https://s1.cdn.test/a/p1.ts",
                         "#EXT-X-DISCONTINUITY",
                         "#EXTINF:10.0,",
-                        "https://s2.cdn.com/b/p2.ts",
+                        "https://s2.cdn.test/b/p2.ts",
                         "#EXT-X-DISCONTINUITY",
                         "#EXTINF:10.0,",
-                        "https://s3.cdn.com/c/p3.ts",
+                        "https://s3.cdn.test/c/p3.ts",
                         "#EXT-X-ENDLIST");
         HlsStreamProxy.StripResult shardRes =
                 HlsStreamProxy.stripDiscontinuityAdsDetailed(multiShard, base);
@@ -235,7 +235,7 @@ public final class MobileEightFeaturesChecks {
         MobilePlaybackTelemetry.HostContext host = new MobilePlaybackTelemetry.HostContext();
         host.mediaTitle = "测试电影";
         host.mediaSubtitle = "夸克原画 · 第1集";
-        host.streamUrl = "https://stream.example.com/movie.mkv";
+        host.streamUrl = "https://stream.example.test/movie.mkv";
         host.deviceModel = "HUAWEI NOH-AN00";
         host.deviceSoC = "Kirin 9000";
         host.primaryAbi = "arm64-v8a";
@@ -445,10 +445,10 @@ public final class MobileEightFeaturesChecks {
                         + "  \"schema\": \"marco-movie-backup\",\n"
                         + "  \"version\": 2,\n"
                         + "  \"deviceScope\": \"mobile\",\n"
-                        + "  \"origin\": \"https://example.com/tv.json\",\n"
+                        + "  \"origin\": \"https://site.example.test/tv.json\",\n"
                         + "  \"config\": {\"sites\": [{\"key\": \"s1\", \"name\": \"Demo\", \"type\": 3, \"api\": \"csp_Demo\"}]},\n"
                         + "  \"settings\": {\n"
-                        + "    \"saved_subscriptions\": [{\"id\": \"sub1\", \"name\": \"仓库A\", \"url\": \"https://example.com/a.json\", \"rawContent\": \"{\\\"sites\\\":[{\\\"key\\\":\\\"a\\\",\\\"name\\\":\\\"A\\\",\\\"type\\\":3,\\\"api\\\":\\\"csp_A\\\"}]}\"}]\n"
+                        + "    \"saved_subscriptions\": [{\"id\": \"sub1\", \"name\": \"仓库A\", \"url\": \"https://site.example.test/a.json\", \"rawContent\": \"{\\\"sites\\\":[{\\\"key\\\":\\\"a\\\",\\\"name\\\":\\\"A\\\",\\\"type\\\":3,\\\"api\\\":\\\"csp_A\\\"}]}\"}]\n"
                         + "  },\n"
                         + "  \"mobileSettings\": {}\n"
                         + "}";
@@ -720,7 +720,7 @@ public final class MobileEightFeaturesChecks {
         site.name = "夸克源";
         Cms.Episode epPrimaryMpv = new Cms.Episode();
         epPrimaryMpv.name = "第1集";
-        epPrimaryMpv.url = "https://dl.quark.cn/video.mkv";
+        epPrimaryMpv.url = "https://drive.quark.cn/video.mkv";
         epPrimaryMpv.media = new JSONObject();
         int mpvFallback =
                 MobileInlinePlayer.decideNetdiskStreamRecovery(
@@ -772,7 +772,7 @@ public final class MobileEightFeaturesChecks {
                 "RT-#1 per-site observed-pref auth, drpy-state logout cleanup, and no dead shared_cookies.json writes");
 
         // ---- Red-Team #2: HLS Ad-Skip AES-128 implicit-IV, EXT-X-MAP, CUE-OUT/CONT, interstitial, BYTERANGE ----
-        String base = "https://cdn.example.com/vod/ep1/index.m3u8";
+        String base = "https://cdn.example.test/vod/ep1/index.m3u8";
         List<String> aesMidRoll =
                 Arrays.asList(
                         "#EXTM3U",
@@ -955,12 +955,12 @@ public final class MobileEightFeaturesChecks {
 
         // ---- Red-Team #5: WebDAV root-mounted URL, cross-origin href rejection, collection path & XML entities ----
         check(
-                "https://nas.local:5006/backups/"
-                        .equals(CloudSync.resolveWebdavBackupDirUrl("https://nas.local:5006/")),
+                "https://nas.local.test:5006/backups/"
+                        .equals(CloudSync.resolveWebdavBackupDirUrl("https://nas.local.test:5006/")),
                 "RT-#5 root-mounted WebDAV URL resolves /backups/ without NPE");
         String advPropfind =
                 "<?xml version=\"1.0\" encoding=\"utf-8\"?><d:multistatus xmlns:d=\"DAV:\">"
-                        + "<d:response><d:href>https://evil.attacker/steal.json</d:href>"
+                        + "<d:response><d:href>https://evil.attacker.invalid/steal.json</d:href>"
                         + "<d:propstat><d:prop><d:getcontentlength>100</d:getcontentlength></d:prop></d:propstat></d:response>"
                         + "<d:response><d:href>/my_collection/a+b&amp;c.json</d:href>"
                         + "<d:propstat><d:prop><d:resourcetype/><d:getcontentlength>256</d:getcontentlength></d:prop></d:propstat></d:response>"
@@ -969,11 +969,11 @@ public final class MobileEightFeaturesChecks {
                         + "</d:multistatus>";
         List<CloudSync.RemoteBackupFile> advFiles =
                 CloudSync.parseWebdavPropfindBackups(
-                        "https://nas.local:5006/my_collection/", advPropfind);
+                        "https://nas.local.test:5006/my_collection/", advPropfind);
         check(
                 advFiles.size() == 1
                         && "a+b&c.json".equals(advFiles.get(0).name)
-                        && advFiles.get(0).url.startsWith("https://nas.local:5006/"),
+                        && advFiles.get(0).url.startsWith("https://nas.local.test:5006/"),
                 "RT-#5 WebDAV PROPFIND rejects cross-origin href, keeps 'collection' path, decodes + and &amp;");
 
         // ---- Red-Team #6: Danmu CJK italic/condensed, single weight pill, SOLID mode truncation ----
