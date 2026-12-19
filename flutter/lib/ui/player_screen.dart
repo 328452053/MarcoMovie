@@ -5203,7 +5203,11 @@ class _PlayerScreenState extends State<PlayerScreen>
         pendingOfflineHlsLease = await OfflineHlsLease.open(safePlayUrl);
       }
       final forceProxyForWindowsHttps =
-          Platform.isWindows && parsedTargetUri?.scheme.toLowerCase() == 'https';
+          !OhosRuntime.isOhos &&
+          widget.debugPlayer == null &&
+          !bypassLocalProxy &&
+          Platform.isWindows &&
+          parsedTargetUri?.scheme.toLowerCase() == 'https';
       // Live streams on iOS/macOS/Android (and HTTP everywhere) play directly
       // through libmpv first to eliminate extra loopback proxy copying & delay,
       // falling back to LocalMediaLease automatically only if direct fails.
