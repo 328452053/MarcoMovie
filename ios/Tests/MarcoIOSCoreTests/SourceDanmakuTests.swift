@@ -485,7 +485,7 @@ final class SourceDanmakuTests: XCTestCase {
         XCTAssertEqual(dplayerComments[2].text, "底部固定弹幕")
 
         // 3c. Legacy Marco 5-tuple JSON (both decimal and hex color) — zero regression!
-        let legacyJson = #"{"danmuku":[[3.0,1,16777215,"第一条","c1"],[6.2,4,"#00ff00","底部字幕","c2"]]}"#
+        let legacyJson = ##"{"danmuku":[[3.0,1,16777215,"第一条","c1"],[6.2,4,"#00ff00","底部字幕","c2"]]}"##
         let legacyComments = try DanmuService.parseCommentsPayload(Data(legacyJson.utf8))
         XCTAssertEqual(legacyComments.count, 2)
         XCTAssertEqual(legacyComments[0].text, "第一条")
@@ -662,7 +662,7 @@ final class SourceDanmakuTests: XCTestCase {
                 SourceDanmakuStubRouter.ResponseSpec(
                     status: 200,
                     headers: [:],
-                    body: Data(#"{"danmuku":[[7.5,"right","#ffffff","","重试后成功"]]}"#.utf8)
+                    body: Data(##"{"danmuku":[[7.5,"right","#ffffff","","重试后成功"]]}"##.utf8)
                 ),
             ]
         )
@@ -677,7 +677,7 @@ final class SourceDanmakuTests: XCTestCase {
         XCTAssertEqual(inlineXmlComments.map(\.text), ["内联XML成功"])
 
         let inlineJsonComments = try await service.fetchDirectDanmaku(
-            candidate: #"{"danmuku":[[2.0,"top","#ff0000","","内联JSON成功"]]}"#
+            candidate: ##"{"danmuku":[[2.0,"top","#ff0000","","内联JSON成功"]]}"##
         )
         XCTAssertEqual(inlineJsonComments.map(\.text), ["内联JSON成功"])
 
