@@ -7423,7 +7423,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     }
 
     private var hasDownloadableRelease: Bool {
-        guard let release = fetchedRelease else { return false }
+        guard let release = fetchedRelease, fetchedRelation != .aheadOfChannel else { return false }
         return !release.downloadUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -7761,12 +7761,25 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
                 self.fetchedRelation = outcome.relation
                 self.isChecking = false
                 self.statusTone = .normal
+                let hasUrl = !outcome.release.downloadUrl
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .isEmpty
                 switch outcome.relation {
                 case .updateAvailable:
                     let versionLabel = self.formattedRemoteVersion(outcome.release)
-                    self.statusText = "发现新版本 \(versionLabel)，可直接下载并导入巨魔或轻松签。"
-                case .upToDate, .aheadOfChannel:
-                    self.statusText = "您的 Marco Movie 已是最新版本，也可随时重新下载安装包备份或覆盖安装。"
+                    if hasUrl {
+                        self.statusText = "发现新版本 \(versionLabel)，可直接下载并导入巨魔或轻松签。"
+                    } else {
+                        self.statusText = "发现新版本 \(versionLabel)，请前往官方下载站手动下载并覆盖安装（本地配置与收藏完整保留）。"
+                    }
+                case .upToDate:
+                    if hasUrl {
+                        self.statusText = "您的 Marco Movie 已是最新版本，也可随时重新下载安装包备份或覆盖安装。"
+                    } else {
+                        self.statusText = "您的 Marco Movie 已是最新版本。"
+                    }
+                case .aheadOfChannel:
+                    self.statusText = "您的 Marco Movie 已是最新版本（高于当前在线通道版本）。"
                 }
                 self.tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
             } catch is CancellationError {

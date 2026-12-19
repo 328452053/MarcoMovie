@@ -5782,6 +5782,28 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(test_fn, quark_tests_src, f"QuarkAndCloudShareUrlUnwrapTests.swift missing {test_fn}")
 
+        # Dedicated iOS OTA channel (marcotv.wlj9919.top/movie/updates/ios-ota.json) & aheadOfChannel guard
+        update_svc_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AppUpdateService.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            'mirrorManifestUrl = "https://marcotv.wlj9919.top/movie/updates/ios-ota.json"',
+            update_svc_src,
+        )
+        self.assertIn(
+            'officialDownloadPageUrl = "https://marcotv.wlj9919.top/movie/"',
+            update_svc_src,
+        )
+        settings_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("fetchedRelation != .aheadOfChannel", settings_src)
+        self.assertIn("手动下载并覆盖安装", settings_src)
+        update_tests_src = (
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "PadAdaptationLineSelectionAndUpdateTests.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("testAppUpdateServiceUsesDedicatedOtaChannelAndTrustsOtaProxyPath", update_tests_src)
+
 
 if __name__ == "__main__":
     unittest.main()
