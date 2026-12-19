@@ -178,6 +178,7 @@ CLOUD_SHARE_HOSTS = {
     # Android TV's optional public episode metadata, official image host and attribution.
     'android-tv/src/main/java/com/pilipala/marcomovie/TvEpisodeMaze.java': {'api.tvmaze.com', 'static.tvmaze.com'},
     'android-mobile/src/main/java/com/pilipala/marcomovie/MobileScrapeDialog.java': {'api.tvmaze.com'},
+    'android-tv/src/main/java/com/pilipala/marcomovie/TvOnlineSuggest.java': {'suggest.video.iqiyi.com'},
     'android-tv/src/main/java/com/pilipala/marcomovie/SettingsScreen.java': {'www.tvmaze.com'},
     'android-tv/tests/TvEpisodeMetadataChecks.java': {'api.tvmaze.com', 'static.tvmaze.com'},
     # Public Bilibili login, watch and short links selected in the mobile player.
