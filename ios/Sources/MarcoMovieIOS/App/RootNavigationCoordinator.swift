@@ -276,6 +276,7 @@ public final class RootNavigationCoordinator: UIViewController,
     // Presented Settings modal state (iPad `.formSheet`)
     private weak var presentedSettingsNav: UINavigationController?
     private weak var presentedSettingsController: SettingsSplitViewController?
+    private weak var activeFloatingSearchController: MarcoFloatingSearchOverlayController?
 
     // Shared chrome visibility, scroll collapse, posture tracking & prewarm state
     private var dockHideReasons = Set<String>()
@@ -644,7 +645,7 @@ public final class RootNavigationCoordinator: UIViewController,
         ]
     }
 
-    @objc private func shortcutSearch() { openSearch(withQuery: nil) }
+    @objc private func shortcutSearch() { presentFloatingSearchOverlay() }
     @objc private func shortcutSettings() { selectSection(.settings) }
     @objc private func shortcutTab1() { selectSection(.home) }
     @objc private func shortcutTab2() { selectSection(.live) }
@@ -652,7 +653,9 @@ public final class RootNavigationCoordinator: UIViewController,
     @objc private func shortcutTab4() { selectSection(.settings) }
 
     @objc private func shortcutEscape() {
-        if let presented = presentedViewController {
+        if let floating = activeFloatingSearchController, floating.presentingViewController != nil {
+            floating.dismissOverlay(animated: true)
+        } else if let presented = presentedViewController {
             presented.dismiss(animated: true)
         } else if AppStateStore.shared.isPrivacySpaceUnlocked {
             AppStateStore.shared.lockPrivacySpace()
@@ -660,6 +663,22 @@ public final class RootNavigationCoordinator: UIViewController,
     }
 
     // MARK: - Public Navigation API
+
+    public var isFloatingSearchPresentedForTesting: Bool {
+        activeFloatingSearchController?.presentingViewController != nil
+    }
+
+    public var floatingSearchOverlayForTesting: MarcoFloatingSearchOverlayController? {
+        activeFloatingSearchController
+    }
+
+    public func presentFloatingSearchForTesting(initialQuery: String = "", animated: Bool = false) {
+        presentFloatingSearchOverlay(
+            initialQuery: initialQuery,
+            animated: animated,
+            autoFocusKeyboard: false
+        )
+    }
 
     /// Backwards-compatible alias forwarding to `selectSection(_:)`.
     public func navigate(to section: AppSection) {
@@ -698,12 +717,65 @@ public final class RootNavigationCoordinator: UIViewController,
         )
     }
 
+    /// Single-tap Search entry point: presents the floating search overlay with upward pull handle (`拉手`).
+    /// Dragging upward or submitting seamlessly promotes into the full `SearchViewController`.
+    public func presentFloatingSearchOverlay(
+        initialQuery: String = "",
+        animated: Bool = true,
+        autoFocusKeyboard: Bool = true
+    ) {
+        if let active = activeFloatingSearchController, active.presentingViewController != nil {
+            return
+        }
+        // If user is already inside the full SearchViewController, avoid stacking a redundant overlay.
+        if let nav = currentActiveNavigationController(), nav.topViewController is SearchViewController {
+            return
+        }
+
+        let presentBlock: () -> Void = { [weak self] in
+            guard let self = self else { return }
+            guard self.presentedViewController == nil else { return }
+            let overlay = MarcoFloatingSearchOverlayController(
+                store: AppStateStore.shared,
+                initialQuery: initialQuery,
+                initialScope: nil,
+                autoFocusKeyboard: autoFocusKeyboard,
+                animateEntrance: animated
+            )
+            overlay.onExpandToFullSearch = { [weak self] payload in
+                guard let self = self else { return }
+                self.activeFloatingSearchController = nil
+                self.pushSearch(
+                    query: payload.shouldExecuteImmediately ? payload.query : nil,
+                    prefillQuery: payload.shouldExecuteImmediately ? nil : payload.query,
+                    scope: payload.scope,
+                    animated: animated
+                )
+            }
+            overlay.onDismissed = { [weak self] in
+                self?.activeFloatingSearchController = nil
+            }
+            self.activeFloatingSearchController = overlay
+            self.present(overlay, animated: false)
+        }
+
+        if let settingsNav = presentedSettingsNav, settingsNav.presentingViewController != nil {
+            settingsNav.dismiss(animated: false, completion: presentBlock)
+        } else {
+            presentBlock()
+        }
+    }
+
     public func openSearch(withQuery query: String? = nil) {
         let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let settingsNav = presentedSettingsNav, settingsNav.presentingViewController != nil {
-            settingsNav.dismiss(animated: false)
+        if let nonEmpty = trimmed, !nonEmpty.isEmpty {
+            if let settingsNav = presentedSettingsNav, settingsNav.presentingViewController != nil {
+                settingsNav.dismiss(animated: false)
+            }
+            pushSearch(query: nonEmpty, animated: true)
+            return
         }
-        pushSearch(query: (trimmed?.isEmpty == false) ? trimmed : nil, animated: true)
+        presentFloatingSearchOverlay()
     }
 
     public func setDockHidden(_ hidden: Bool, reason: String) {
@@ -1768,16 +1840,31 @@ public final class RootNavigationCoordinator: UIViewController,
         setNeedsStatusBarAppearanceUpdate()
     }
 
-    private func pushSearch(query: String?, animated: Bool) {
+    private func pushSearch(
+        query: String?,
+        prefillQuery: String? = nil,
+        scope: SearchSourceSelectionMode? = nil,
+        animated: Bool
+    ) {
         guard let nav = currentActiveNavigationController() else { return }
         if let existing = nav.topViewController as? SearchViewController {
+            if let scope {
+                existing.applySearchScope(scope, triggerSearchIfQueryPresent: false)
+            }
             if let q = query, !q.isEmpty {
                 existing.applySearchQuery(q)
+            } else if let prefill = prefillQuery, !prefill.isEmpty {
+                existing.prefillSearchText(prefill)
             }
             reconcileNavigationChrome(for: nav, animated: animated)
             return
         }
-        let searchVC = SearchViewController(store: AppStateStore.shared, initialQuery: query)
+        let searchVC = SearchViewController(
+            store: AppStateStore.shared,
+            initialQuery: query,
+            prefillQuery: prefillQuery,
+            initialScope: scope
+        )
         nav.setNavigationBarHidden(false, animated: animated)
         nav.pushViewController(searchVC, animated: animated)
         reconcileNavigationChrome(for: nav, animated: animated)
@@ -2220,7 +2307,7 @@ public final class RootNavigationCoordinator: UIViewController,
             openSettingsCategory(.aiLab)
 
         case .searchAggregate:
-            openSearch(withQuery: nil)
+            pushSearch(query: nil, scope: .all, animated: true)
 
         case .searchSwitchSource:
             selectSection(.home)

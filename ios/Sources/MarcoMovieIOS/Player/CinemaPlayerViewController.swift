@@ -7327,6 +7327,14 @@ public final class CinemaPlayerViewController: UIViewController,
         if !context.isLive {
             subActions.append(
                 UIAction(
+                    title: "在线搜索字幕…",
+                    image: MarcoSymbols.image("magnifyingglass.circle", pointSize: 14)
+                ) { [weak self] _ in
+                    self?.presentOnlineSubtitleSearchSheet()
+                }
+            )
+            subActions.append(
+                UIAction(
                     title: "导入本地字幕…",
                     image: MarcoSymbols.image("doc.badge.plus", pointSize: 14)
                 ) { [weak self] _ in
@@ -9215,6 +9223,44 @@ public final class CinemaPlayerViewController: UIViewController,
         }
     }
 
+    private func presentOnlineSubtitleSearchSheet() {
+        guard !context.isLive else { return }
+        cancelHudAutoHide()
+        let epName = currentEpisode()?.name ?? ""
+        let epBadges = EpisodeScraperService.parseEpisodeBadges(name: epName)
+        let isSeries = (currentLine()?.episodes.count ?? 0) > 1
+        let resolvedEpisode: Int? = epBadges.episodeNumber ?? (isSeries ? (currentEpisodeIndex + 1) : nil)
+        let sheet = OnlineSubtitleSearchSheetViewController(
+            store: AppStateStore.shared,
+            rawTitle: context.video.title,
+            year: context.video.year,
+            seasonNumber: epBadges.seasonNumber,
+            episodeIndex: resolvedEpisode,
+            isPrivateSpace: context.isPrivate
+        ) { [weak self] result in
+            guard let self = self, !self.isDismissing else { return }
+            let key = Self.externalSubtitleKey(for: result.track)
+            self.parsedExternalCuesByKey[key] = result.cues
+            self.rawExternalTextByKey[key] = result.rawUtf8Text
+            self.localUtf8FileUrlByKey[key] = result.localUtf8FileUrl
+            self.locallyImportedExternalSubtitles.removeAll { Self.externalSubtitleKey(for: $0) == key }
+            self.locallyImportedExternalSubtitles.insert(result.track, at: 0)
+            self.availableExternalSubtitles = self.resolvedExternalSubtitlesForCurrentEpisode()
+            self.selectExternalSubtitleTrack(result.track, displayIndex: 0, showBannerToast: false)
+            self.showToast("已挂载在线字幕（\(result.summaryText)）")
+        }
+        sheet.onDismiss = { [weak self] in
+            self?.handlePresentedModalDidDismiss()
+        }
+        let options = makePostureAwareModalOptions(
+            detents: [.medium, .large],
+            preferredFormSheetSize: CGSize(width: 480, height: 560),
+            sourceView: nil,
+            wrapInNavigationController: true
+        )
+        MarcoModalPresenter.present(sheet, from: self, options: options)
+    }
+
     private func presentLocalSubtitleDocumentPicker() {
         let subtitleTypes: [UTType] = [
             UTType(filenameExtension: "srt"),
@@ -10336,6 +10382,8 @@ public final class CinemaPlayerViewController: UIViewController,
             ? .overwriteIncomplete
             : aiCfg.subtitleRefinementMode
         let isPrivate = context.isPrivate
+        let assrtToken = storage.assrtApiToken(isPrivateSpace: isPrivate)
+        let openSubtitlesApiKey = storage.openSubtitlesApiKey(isPrivateSpace: isPrivate)
         let hunter = AiSmartSubtitleHunterService(
             aiService: AppStateStore.shared.aiService,
             refinementService: aiSubtitleRefiner
@@ -10353,6 +10401,8 @@ public final class CinemaPlayerViewController: UIViewController,
                     enableBilingualRefinement: true,
                     displayStyle: displayStyle,
                     refinementMode: refinementMode,
+                    assrtToken: assrtToken,
+                    openSubtitlesApiKey: openSubtitlesApiKey,
                     isPrivateSpace: isPrivate
                 )
                 guard !Task.isCancelled else { return }
