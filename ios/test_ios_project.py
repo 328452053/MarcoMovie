@@ -5954,6 +5954,83 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(test_fn, new_core_tests_src, f"SearchSourceGroupsAndOnlineSubtitleTests.swift missing {test_fn}")
 
+    def test_source_danmaku_guardrails(self) -> None:
+        models_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public var danmakuUrl: String",
+            "public var danmakuUrls: [String]",
+            "public var danmakuUrlsBySubscription: [String: [String]]",
+            "public func effectiveDanmakuUrls(for site: CmsSite?, isPrivate: Bool = false) -> [String]",
+        ):
+            self.assertIn(token, models_src, f"MarcoModels.swift missing {token}")
+
+        parser_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Parser" / "CmsParser.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("collectConfigDanmakuUrls", parser_src)
+
+        danmu_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "DanmuService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public static func extractSourceDanmakuCandidates(",
+            "public static func resolveSubscriptionDanmakuCandidate(",
+            "public static func extractSubscriptionDanmuServerOrigins(",
+            "public static func sanitizeSourceDanmakuHeaders(",
+            "public static func rewriteProxySchemeUrl(",
+            "public static func decodeResponseData(",
+            "public func fetchDirectDanmaku(",
+            "public func loadSourceDanmakuChain(",
+            "DanmuNoRedirectDelegate",
+            "COMPRESSION_ZLIB",
+        ):
+            self.assertIn(token, danmu_src, f"DanmuService.swift missing {token}")
+
+        cms_client_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "CmsClient.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "var spiderDanmakuUrls: [String] = []",
+            "func absorbSpiderDanmaku(",
+            "extraDanmakuUrls: spiderDanmakuUrls",
+            "danmakuUrls: effectiveDanmakuUrls",
+            "appGetClient.resolvePlayStream(",
+            "cspBridge.resolvePlayStream(",
+        ):
+            self.assertIn(token, cms_client_src, f"CmsClient.swift missing {token}")
+
+        player_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "CinemaPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "private var currentResolvedDanmakuUrls: [String] = []",
+            "private func collectSourceDanmakuCandidates() -> [String]",
+            "self.danmuService.loadSourceDanmakuChain(",
+            "已加载源自带弹幕",
+            "danmakuView.clear()",
+            "danmakuView.isHidden = context.isLive || !danmakuView.isDanmakuEnabled",
+        ):
+            self.assertIn(token, player_src, f"CinemaPlayerViewController.swift missing {token}")
+        self.assertNotIn(
+            "guard settings.enabled, !settings.serverUrls.isEmpty else { return }",
+            player_src,
+            "CinemaPlayerViewController must not skip source-provided danmaku when serverUrls is empty",
+        )
+
+        source_danmaku_tests = (
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "SourceDanmakuTests.swift"
+        ).read_text(encoding="utf-8")
+        for test_fn in (
+            "testCmsParserAndPrivacyIsolatedEffectiveDanmakuUrls",
+            "testExtractSourceDanmakuCandidatesAndProxySchemeRewriting",
+            "testMultiFormatDanmakuParserXmlDPlayerLegacyAndDecompression",
+            "testDirectDanmakuFetchSecurityRedirectsRetryFallbackAndLocalFile",
+            "testEndToEndPlayResolutionPropagatesDanmakuAcrossSpidersAndParsers",
+        ):
+            self.assertIn(test_fn, source_danmaku_tests, f"SourceDanmakuTests.swift missing {test_fn}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -416,6 +416,16 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
         return (token, urlString)
     }
 
+    public func proxyBaseURL(forToken token: String, doKind: String = "py") -> String? {
+        lock.lock()
+        let activePort = port
+        let registered = handlersByToken[token] != nil
+        lock.unlock()
+        guard registered, activePort > 0 else { return nil }
+        let safeDo = doKind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "py" : doKind
+        return "http://127.0.0.1:\(activePort)/_spider/\(token)/proxy?do=\(safeDo)&siteKey=\(token)"
+    }
+
     public func unregister(token: String) {
         lock.lock()
         handlersByToken.removeValue(forKey: token)
@@ -2078,7 +2088,21 @@ public actor PythonSourceHost {
             storage: .shared
         )
         let raw = try await invokeUnlocked(sessionId: sid, method: "play", arguments: [flag, id, vipFlags])
-        return JsSourceHost.parsePlayerContentResponse(raw, fallbackUrl: id)
+        var resolved = JsSourceHost.parsePlayerContentResponse(raw, fallbackUrl: id)
+        if !resolved.danmakuUrls.isEmpty,
+           let token = proxyTokensBySessionId[sid],
+           let liveProxyBase = proxyServer.proxyBaseURL(forToken: token, doKind: "py")
+        {
+            let expanded = DanmuService.expandProxySchemeDanmakuCandidates(
+                resolved.danmakuUrls,
+                proxyBaseURL: liveProxyBase
+            )
+            resolved.danmakuUrls = expanded
+            if let first = expanded.first {
+                resolved.danmaku = first
+            }
+        }
+        return resolved
     }
 
     public func liveContent(site: CmsSite, scriptSource: String, url: String) async throws -> String {

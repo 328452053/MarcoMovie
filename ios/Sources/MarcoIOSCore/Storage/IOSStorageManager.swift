@@ -1789,6 +1789,8 @@ public final class IOSStorageManager: @unchecked Sendable {
         var allParses: [CmsParse] = []
         var allRules: [CmsSniffRule] = []
         var allAds: [String] = []
+        var allPublicDanmakuUrls: [String] = []
+        var danmakuUrlsBySub: [String: [String]] = [:]
         var allOwners: [SiteOwnershipRecord] = []
         var privateSubIds = knownPrivateSubscriptionIds
         var publicSubIds = Set<String>()
@@ -1797,6 +1799,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         var seenDepotUrls = Set<String>()
         var seenParseUrls = Set<String>()
         var seenAds = Set<String>()
+        var seenPublicDanmaku = Set<String>()
 
         for live in standaloneLives where live.enabled {
             allLives.append(live.toLiveSource())
@@ -1909,6 +1912,21 @@ public final class IOSStorageManager: @unchecked Sendable {
             for ad in cfg.ads where seenAds.insert(ad.lowercased()).inserted {
                 allAds.append(ad)
             }
+            if !cfg.danmakuUrls.isEmpty {
+                if !sub.id.isEmpty {
+                    var existing = danmakuUrlsBySub[sub.id] ?? []
+                    var seenSubDm = Set(existing)
+                    for dm in cfg.danmakuUrls where seenSubDm.insert(dm).inserted {
+                        existing.append(dm)
+                    }
+                    danmakuUrlsBySub[sub.id] = existing
+                }
+                if !subPriv {
+                    for dm in cfg.danmakuUrls where seenPublicDanmaku.insert(dm).inserted {
+                        allPublicDanmakuUrls.append(dm)
+                    }
+                }
+            }
             allSites.append(contentsOf: scopedSites)
             for var live in cfg.lives {
                 live.isPrivate = subPriv || live.isEffectivelyPrivate
@@ -1930,6 +1948,8 @@ public final class IOSStorageManager: @unchecked Sendable {
             rules: allRules,
             ads: allAds,
             spider: primarySpider,
+            danmakuUrls: allPublicDanmakuUrls,
+            danmakuUrlsBySubscription: danmakuUrlsBySub,
             siteOwners: allOwners,
             privateSubscriptionIds: privateSubIds,
             publicSubscriptionIds: publicSubIds,
@@ -2114,6 +2134,8 @@ public final class IOSStorageManager: @unchecked Sendable {
                 rules: rawConfig.rules,
                 ads: rawConfig.ads,
                 spider: rawConfig.spider,
+                danmakuUrls: rawConfig.danmakuUrls,
+                danmakuUrlsBySubscription: rawConfig.danmakuUrlsBySubscription,
                 siteOwners: mergedOwners,
                 privateSubscriptionIds: rawConfig.privateSubscriptionIds,
                 publicSubscriptionIds: rawConfig.publicSubscriptionIds,
@@ -2535,6 +2557,8 @@ public final class IOSStorageManager: @unchecked Sendable {
             rules: config.rules,
             ads: config.ads,
             spider: config.spider,
+            danmakuUrls: config.danmakuUrls,
+            danmakuUrlsBySubscription: config.danmakuUrlsBySubscription,
             siteOwners: updatedOwners,
             privateSubscriptionIds: config.privateSubscriptionIds,
             publicSubscriptionIds: config.publicSubscriptionIds,

@@ -574,6 +574,7 @@ public final class DrpySourceHost: @unchecked Sendable {
     private var initialized = false
     private var closed = false
     private var lastHomeProbedFirstCategory = false
+    private var proxyBaseUrl: String?
     private var proxyCleanup: (@Sendable () -> Void)?
 
     public var isClosed: Bool {
@@ -648,6 +649,7 @@ public final class DrpySourceHost: @unchecked Sendable {
         } else {
             previousCleanup = proxyCleanup
             proxyCleanup = onClose
+            self.proxyBaseUrl = proxyBaseUrl
         }
         stateLock.unlock()
         previousCleanup?()
@@ -690,6 +692,7 @@ public final class DrpySourceHost: @unchecked Sendable {
         stateLock.lock()
         let alreadyClosed = closed
         closed = true
+        proxyBaseUrl = nil
         let cleanup = proxyCleanup
         proxyCleanup = nil
         stateLock.unlock()
@@ -1032,7 +1035,18 @@ public final class DrpySourceHost: @unchecked Sendable {
                 hdrs[k] = String(describing: v)
             }
         }
-        let danmaku = ((obj["danmaku"] ?? obj["danmu"]) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawDanmakuUrls = DanmuService.extractSourceDanmakuCandidates(from: obj)
+        let danmakuUrls: [String] = {
+            guard !rawDanmakuUrls.isEmpty else { return [] }
+            stateLock.lock()
+            let activeProxyBase = proxyBaseUrl
+            stateLock.unlock()
+            return DanmuService.expandProxySchemeDanmakuCandidates(
+                rawDanmakuUrls,
+                proxyBaseURL: activeProxyBase
+            )
+        }()
+        let danmaku = danmakuUrls.first ?? ""
         let format = ((obj["format"] ?? obj["mime"] ?? obj["type"]) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let playUrl = (obj["playUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         var subs: [[String: String]] = []
@@ -1054,6 +1068,7 @@ public final class DrpySourceHost: @unchecked Sendable {
             parse: parseFlag,
             jx: rawJx,
             danmaku: danmaku,
+            danmakuUrls: danmakuUrls,
             subs: subs,
             format: format,
             playUrl: playUrl
