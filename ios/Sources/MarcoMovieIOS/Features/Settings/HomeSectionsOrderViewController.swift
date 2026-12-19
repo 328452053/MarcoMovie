@@ -122,6 +122,7 @@ private final class HomeSectionOrderCell: UITableViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         onToggle = nil
+        showsReorderControl = false
         titleLabel.alpha = 1.0
         subtitleLabel.alpha = 1.0
         iconBadge.alpha = 1.0
@@ -188,6 +189,12 @@ private final class HomeSectionOrderCell: UITableViewCell {
         let minHeightConstraint = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 56)
         minHeightConstraint.priority = UILayoutPriority(999)
 
+        let stackBottomConstraint = textStack.bottomAnchor.constraint(
+            lessThanOrEqualTo: contentView.bottomAnchor,
+            constant: -10
+        )
+        stackBottomConstraint.priority = UILayoutPriority(999)
+
         NSLayoutConstraint.activate([
             minHeightConstraint,
 
@@ -207,7 +214,7 @@ private final class HomeSectionOrderCell: UITableViewCell {
             textStack.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 12),
             textStack.trailingAnchor.constraint(equalTo: toggleSwitch.leadingAnchor, constant: -12),
             textStack.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 10),
-            textStack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -10),
+            stackBottomConstraint,
             textStack.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
         ])
     }
@@ -219,6 +226,7 @@ private final class HomeSectionOrderCell: UITableViewCell {
         onToggle: @escaping (Bool) -> Void
     ) {
         self.onToggle = onToggle
+        showsReorderControl = isReorderable
         switchTrailingConstraint?.constant = isReorderable ? -12 : -16
         iconBadge.backgroundColor = descriptor.badgeColor
         iconView.image = MarcoSymbols.image(
@@ -255,6 +263,7 @@ public final class HomeSectionsOrderViewController: UITableViewController {
     private var hiddenSet: Set<String> = []
     private var showHeroBanner: Bool = true
     private var lastHeaderLayoutWidth: CGFloat = 0
+    private var isPersistingLocalChange: Bool = false
 
     public init(store: AppStateStore = .shared) {
         self.store = store
@@ -310,8 +319,8 @@ public final class HomeSectionsOrderViewController: UITableViewController {
         )
 
         let nc = NotificationCenter.default
-        nc.addObserver(self, selector: #selector(handleSpaceOrStateChanged), name: .marcoPrivacyDidChange, object: nil)
-        nc.addObserver(self, selector: #selector(handleSpaceOrStateChanged), name: .marcoStateDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleSpaceOrStateChanged(_:)), name: .marcoPrivacyDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleSpaceOrStateChanged(_:)), name: .marcoStateDidChange, object: nil)
 
         loadFromPreferences()
         updatePrivacyImportBanner(force: true)
@@ -329,7 +338,10 @@ public final class HomeSectionsOrderViewController: UITableViewController {
         dismiss(animated: true)
     }
 
-    @objc private func handleSpaceOrStateChanged() {
+    @objc private func handleSpaceOrStateChanged(_ note: Notification) {
+        if note.name == .marcoStateDidChange && isPersistingLocalChange {
+            return
+        }
         loadFromPreferences()
         updatePrivacyImportBanner(force: true)
     }
@@ -477,6 +489,8 @@ public final class HomeSectionsOrderViewController: UITableViewController {
             prefs.showCuratedDiscovery = anyDiscoveryVisible
             prefs.showMountedLibraries = mountedLibrariesVisible
         }
+        isPersistingLocalChange = true
+        defer { isPersistingLocalChange = false }
         NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
     }
 

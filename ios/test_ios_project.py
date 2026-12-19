@@ -6045,6 +6045,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "textStack.trailingAnchor.constraint(equalTo: toggleSwitch.leadingAnchor, constant: -12)",
             "isReorderable: false",
             "isReorderable: true",
+            "showsReorderControl = isReorderable",
+            "isPersistingLocalChange",
             "override func prepareForReuse()",
         ):
             self.assertIn(token, order_src, f"HomeSectionsOrderViewController.swift missing {token}")
