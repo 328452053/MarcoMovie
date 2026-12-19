@@ -177,6 +177,7 @@ EXPERIMENT_HOSTS = {
 CLOUD_SHARE_HOSTS = {
     # Android TV's optional public episode metadata, official image host and attribution.
     'android-tv/src/main/java/com/pilipala/marcomovie/TvEpisodeMaze.java': {'api.tvmaze.com', 'static.tvmaze.com'},
+    'android-mobile/src/main/java/com/pilipala/marcomovie/MobileScrapeDialog.java': {'api.tvmaze.com'},
     'android-tv/src/main/java/com/pilipala/marcomovie/SettingsScreen.java': {'www.tvmaze.com'},
     'android-tv/tests/TvEpisodeMetadataChecks.java': {'api.tvmaze.com', 'static.tvmaze.com'},
     # Public Bilibili login, watch and short links selected in the mobile player.
@@ -190,7 +191,7 @@ CLOUD_SHARE_HOSTS = {
     'android-mobile/src/main/java/com/pilipala/marcomovie/ExtendedQrLogin.java': {'www.123pan.com'},
     'android-tv/src/main/java/com/pilipala/marcomovie/TvCloudShareResolver.java': {'pc-api.uc.cn'},
     'android-tv/src/main/java/com/pilipala/marcomovie/TvUcTvOpenApi.java': {'open-api-drive.uc.cn', 'api.extscreen.com'},
-    'android-mobile/src/main/java/com/pilipala/marcomovie/PersonalNetdiskLibrary.java': {'pc-api.uc.cn', 'open-api-drive.uc.cn', 'api.extscreen.com', 'd.pcs.baidu.com', 'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
+    'android-mobile/src/main/java/com/pilipala/marcomovie/PersonalNetdiskLibrary.java': {'pc-api.uc.cn', 'open-api-drive.uc.cn', 'api.extscreen.com', 'd.pcs.baidu.com', 'c.pcs.baidu.com', 'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
     'flutter/lib/core/ali_share.dart': {'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
     'flutter/lib/core/ai_service.dart': {
         'auth.openai.com',
