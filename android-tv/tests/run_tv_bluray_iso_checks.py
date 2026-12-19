@@ -47,9 +47,35 @@ if not GENERATED_ROOT.exists():
             """\
             package com.pilipala.marcomovie;
             public final class R {
-                public static final class drawable { public static final int logo_mark = 1; }
-                public static final class id { public static final int focus_motion = 2; }
-                public static final class mipmap { public static final int ic_launcher = 3; }
+                public static final class color {
+                    public static final int window_background = 1;
+                }
+                public static final class dimen {
+                    public static final int tv_start_brand_width = 2;
+                    public static final int tv_start_brand_height = 3;
+                }
+                public static final class drawable {
+                    public static final int logo_mark = 4;
+                    public static final int tv_start_brand = 5;
+                    public static final int mm_brand_horizontal = 6;
+                    public static final int tv_setup_brand_lockup = 7;
+                    public static final int tv_setup_cinema_source = 8;
+                    public static final int tv_setup_cinema_welcome = 9;
+                    public static final int tmdb_attribution = 10;
+                    public static final int official_donate_wechat = 11;
+                    public static final int official_donate_alipay = 12;
+                }
+                public static final class id {
+                    public static final int focus_motion = 13;
+                    public static final int marco_owned_tv_window = 14;
+                }
+                public static final class mipmap {
+                    public static final int ic_launcher = 15;
+                }
+                public static final class style {
+                    public static final int AppTheme = 16;
+                    public static final int MarcoAlertDialogTheme = 17;
+                }
             }
             """
         ),

@@ -4693,7 +4693,9 @@ public final class MainActivity extends Activity {
             if (markerHost != null) markerHost.abort();
             if (playerChrome != null) playerChrome.cancelEpisodeHoldSwitch();
             finishSeek(false);
-            PluginDialogStyler.watch(this);
+            if (!RemoteNoticeManager.get(this).isDialogShowing()) {
+                PluginDialogStyler.watch(this);
+            }
         }
         SourceController.onActivityFocusChanged(this, focus);
     }

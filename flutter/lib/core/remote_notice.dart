@@ -4,6 +4,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'resilient_http_client.dart';
+import 'windows_system_proxy.dart';
+
 class RemoteNotice {
   const RemoteNotice({
     required this.id,
@@ -668,8 +671,30 @@ class RemoteNoticeService {
   }
 
   static Future<String> _defaultFetchHttps(String initialUrl) async {
+    try {
+      return await _fetchHttpsWithProxyMode(initialUrl, forceDirect: false);
+    } catch (err) {
+      final uri = Uri.tryParse(initialUrl);
+      if (HttpOverrides.current == null &&
+          uri != null &&
+          ResilientHttpClient.isDeadLocalSystemProxyError(uri, err)) {
+        return _fetchHttpsWithProxyMode(initialUrl, forceDirect: true);
+      }
+      rethrow;
+    }
+  }
+
+  static Future<String> _fetchHttpsWithProxyMode(
+    String initialUrl, {
+    required bool forceDirect,
+  }) async {
     final client = HttpClient();
     client.connectionTimeout = const Duration(seconds: 8);
+    if (HttpOverrides.current == null) {
+      client.findProxy = forceDirect
+          ? (_) => 'DIRECT'
+          : WindowsSystemProxy.findProxy;
+    }
     try {
       var currentUrl = initialUrl;
       for (var hop = 0; hop <= 3; hop++) {
@@ -677,7 +702,9 @@ class RemoteNoticeService {
         if (safe.isEmpty) {
           throw const FormatException('unsafe remote notice URL');
         }
-        final req = await client.getUrl(Uri.parse(safe)).timeout(const Duration(seconds: 8));
+        final req = await client
+            .getUrl(Uri.parse(safe))
+            .timeout(const Duration(seconds: 8));
         req.followRedirects = false;
         req.headers.set(HttpHeaders.acceptHeader, 'application/json');
         req.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');

@@ -617,9 +617,10 @@ public final class R6NavLiveChecks {
         String drawerSrc = readSrc("TvLiveChannelDrawer.java");
         String adapterSrc = readSrc("TvLiveChannelAdapter.java");
         String liveScreenSrc = readSrc("TvV17LiveScreen.java");
+        String osdCompact = osdSrc.replaceAll("\\s+", "");
         check(
-                osdSrc.contains(
-                                "LiveController.tuneLive(a, index, LiveController.AUTO_QUALITY, \"\")")
+                osdCompact.contains(
+                                "LiveController.tuneLive(a,index,LiveController.AUTO_QUALITY,\"\")")
                         && osdSrc.contains("void refreshActiveGroup()")
                         && osdSrc.contains("preferredGroupFor("),
                 "TvLiveOsd clears favorites context on numeric tune and refreshes banner group");
@@ -1041,9 +1042,10 @@ public final class R6NavLiveChecks {
                         && !drawerSrc.contains("auroraFocusRibbon(")
                         && !drawerSrc.contains("TvV17Surface.focusPill("),
                 "TvLiveChannelDrawer keeps the frameless fade scrim and uses shared white focus");
+        String drawerCompact = drawerSrc.replaceAll("\\s+", "");
         check(
                 drawerSrc.contains("private void renderChannelList(boolean moveFocus)")
-                        && drawerSrc.contains("new TvLiveChannelAdapter(a, true,")
+                        && drawerCompact.contains("newTvLiveChannelAdapter(a,true,")
                         && liveAdapterSrc.contains("new TvLiveChannelRowView(a, compact)")
                         && drawerSrc.contains("else onGroupFocused(index);")
                         && focusListenerBody.contains("if (opening) return;")

@@ -119,6 +119,10 @@ final class RemoteNoticeManager {
         return activeBlockingNotice != null;
     }
 
+    boolean isDialogShowing() {
+        return activeDialog != null && activeDialog.isShowing();
+    }
+
     boolean handleBackPressed(MainActivity activity) {
         if (activeBlockingNotice == null) return false;
         if (allowingUpdateScreen && activity != null && activity.updateScreen != null) {

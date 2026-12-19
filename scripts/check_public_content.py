@@ -89,6 +89,8 @@ TEST_AUTHORITIES = {
     'android-tv/tests/LaneEChecks.java': {'user:secret@127.0.0.1:'},
     'android-tv/tests/LiveNetworkChecks.java': {'127.0.0.2', '127.0.0.2:'},
     'android-tv/tests/TvPlaybackMultiSourceChecks.java': {'api.example.com', 'cdn.example.com', 'valid-', 'big-', '...'},
+    'android-tv/tests/TvBlurayIsoChecks.java': {'cdn.example.com'},
+    'android-tv/tests/TvPlaybackDetailsChecks.java': {'cdn.example.com'},
     'android-mobile/tests/LaneEChecks.java': {'user:secret@127.0.0.1:'},
     'android-mobile/tests/LiveNetworkChecks.java': {'127.0.0.2', '127.0.0.2:'},
     'flutter/test/security_hardening_test.dart': {'192.168.1.10:5005'},
@@ -112,6 +114,15 @@ TEST_AUTHORITIES = {
         'pic0.iqiyipic.com',
         'img9.doubanio.com',
         'img-proxy.example.com',
+    },
+    'flutter/test/windows_optimization_20261219_test.dart': {
+        '10.0.0.1',
+        '169.254.169.254',
+        '192.168.1.1',
+        '192.168.1.20',
+        'myserver',
+        'user:pass@public.example',
+        'user:pass@evil.invalid:8080',
     },
 }
 
@@ -143,6 +154,7 @@ CONFORMANCE_INPUT_SHA256 = {
 LAN_IP_TEST_FILES = {
     'flutter/test/adversarial_f8_test.dart',
     'flutter/test/security_hardening_test.dart',
+    'flutter/test/windows_optimization_20261219_test.dart',
     'macos/test/adversarial_f8_test.dart',
     'macos/test/security_hardening_test.dart',
     'lite/tests/AdversarialConfigServerTest.java',
