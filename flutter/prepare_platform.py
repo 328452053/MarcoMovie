@@ -4219,6 +4219,54 @@ def _upgrade_macos_media_kit_mpv_v073() -> None:
         return
 
 
+def _patch_flutter_catpaw_host(host_cjs: Path) -> None:
+    """Apply Flutter/Windows multi-repo credential & ali_token patches to staged CatPaw host.cjs.
+
+    Keep shared/catpaw/host.cjs untouched so ios/prepare_ios.py patch anchors remain intact.
+    """
+    src = host_cjs.read_text(encoding="utf-8")
+    sync_old = "      fs.writeFileSync(dstFile, JSON.stringify(existing, null, 2) + '\\n', 'utf8');\n"
+    sync_new = (
+        "      if (Array.isArray(incoming?.order)) existing.order = incoming.order;\n"
+        "      if (typeof incoming?.panOrder === 'string') existing.panOrder = incoming.panOrder;\n"
+        "      const serialized = JSON.stringify(existing, null, 2) + '\\n';\n"
+        "      fs.writeFileSync(dstFile, serialized, 'utf8');\n"
+        "      try { fs.writeFileSync(path.join(stateDir, 'config_center.json'), serialized, 'utf8'); } catch (_) {}\n"
+        "      for (const extra of ['tokenm.json', 'peizhi.json']) {\n"
+        "        const extraSrc = path.join(root, extra);\n"
+        "        if (fs.existsSync(extraSrc)) {\n"
+        "          try { fs.copyFileSync(extraSrc, path.join(stateDir, extra)); } catch (_) {}\n"
+        "        }\n"
+        "      }\n"
+    )
+    if sync_new not in src:
+        if src.count(sync_old) != 1:
+            raise RuntimeError(
+                f"Flutter CatPaw host.cjs sync anchor matched {src.count(sync_old)} time(s); expected 1"
+            )
+        src = src.replace(sync_old, sync_new, 1)
+
+    ali_old = (
+        "                const ck = String(pan[p]?.cookie || '');\n"
+        "                await requestBackend(backend, 'PUT', `/website/api/credential/${p}/cookie`, { value: ck }).catch(() => {});\n"
+        "              }\n"
+    )
+    ali_new = (
+        ali_old
+        + "              const aliRaw = String(pan.ali?.token || pan.ali?.cookie || '').replace(/^ali_token=/i, '').trim();\n"
+        + "              await requestBackend(backend, 'PUT', '/website/api/credential/ali/token', { value: aliRaw }).catch(() => {});\n"
+        + "              await requestBackend(backend, 'PUT', '/website/api/credential/ali/cookie', { value: aliRaw }).catch(() => {});\n"
+    )
+    if ali_new not in src:
+        if src.count(ali_old) != 1:
+            raise RuntimeError(
+                f"Flutter CatPaw host.cjs ali credential anchor matched {src.count(ali_old)} time(s); expected 1"
+            )
+        src = src.replace(ali_old, ali_new, 1)
+
+    host_cjs.write_text(src, encoding="utf-8")
+
+
 def main() -> None:
     subprocess.run([sys.executable, str(REPO_ROOT / 'scripts/prepare_python_html.py'), '--check'], check=True)
     subprocess.run([sys.executable, str(REPO_ROOT / 'scripts/prepare_python_modules.py'), '--check'], check=True)
@@ -4232,6 +4280,7 @@ def main() -> None:
     assets_dir = ROOT / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
     shutil.copytree(REPO_ROOT / 'shared/catpaw', assets_dir / 'catpaw', dirs_exist_ok=True)
+    _patch_flutter_catpaw_host(assets_dir / 'catpaw' / 'host.cjs')
     python_host = REPO_ROOT / "shared/script-host/python-host"
     shutil.copytree(python_host, assets_dir / "python-host", dirs_exist_ok=True)
     (assets_dir / 'js-host').mkdir(parents=True, exist_ok=True)

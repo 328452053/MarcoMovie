@@ -5310,7 +5310,7 @@ public final class MainActivity extends Activity {
                 || (appDialog != null && appDialog.isShowing())
                 || (accountDialog != null && accountDialog.isShowing())
                 || NetdiskQrBubble.isBubblePopupShowing()
-                || RemoteNoticeManager.get(this).isDialogShowing();
+                || RemoteNoticeManager.isAnyDialogShowing();
     }
 
     @Override

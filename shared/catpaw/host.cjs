@@ -393,17 +393,7 @@ if (!isMainThread) {
           existing.pan[k] = { ...(existing.pan[k] || {}), ...v };
         }
       }
-      if (Array.isArray(incoming?.order)) existing.order = incoming.order;
-      if (typeof incoming?.panOrder === 'string') existing.panOrder = incoming.panOrder;
-      const serialized = JSON.stringify(existing, null, 2) + '\n';
-      fs.writeFileSync(dstFile, serialized, 'utf8');
-      try { fs.writeFileSync(path.join(stateDir, 'config_center.json'), serialized, 'utf8'); } catch (_) {}
-      for (const extra of ['tokenm.json', 'peizhi.json']) {
-        const extraSrc = path.join(root, extra);
-        if (fs.existsSync(extraSrc)) {
-          try { fs.copyFileSync(extraSrc, path.join(stateDir, extra)); } catch (_) {}
-        }
-      }
+      fs.writeFileSync(dstFile, JSON.stringify(existing, null, 2) + '\n', 'utf8');
       return pan;
     } catch (_) {
       return null;
@@ -712,9 +702,6 @@ if (!isMainThread) {
                 const ck = String(pan[p]?.cookie || '');
                 await requestBackend(backend, 'PUT', `/website/api/credential/${p}/cookie`, { value: ck }).catch(() => {});
               }
-              const aliRaw = String(pan.ali?.token || pan.ali?.cookie || '').replace(/^ali_token=/i, '').trim();
-              await requestBackend(backend, 'PUT', '/website/api/credential/ali/token', { value: aliRaw }).catch(() => {});
-              await requestBackend(backend, 'PUT', '/website/api/credential/ali/cookie', { value: aliRaw }).catch(() => {});
             }
           }
         } catch (_) {}

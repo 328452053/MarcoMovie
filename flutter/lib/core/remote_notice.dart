@@ -674,11 +674,12 @@ class RemoteNoticeService {
     try {
       return await _fetchHttpsWithProxyMode(initialUrl, forceDirect: false);
     } catch (err) {
-      final uri = Uri.tryParse(initialUrl);
+      final safeInitial = sanitizeActionUrl(initialUrl);
+      final uri = safeInitial.isEmpty ? null : Uri.tryParse(safeInitial);
       if (HttpOverrides.current == null &&
           uri != null &&
           ResilientHttpClient.isDeadLocalSystemProxyError(uri, err)) {
-        return _fetchHttpsWithProxyMode(initialUrl, forceDirect: true);
+        return _fetchHttpsWithProxyMode(safeInitial, forceDirect: true);
       }
       rethrow;
     }

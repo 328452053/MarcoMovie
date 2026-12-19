@@ -3,18 +3,22 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:qr/qr.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../core/app_update.dart';
 import '../core/ohos_runtime.dart';
 import '../core/remote_notice.dart';
 import '../core/storage_service.dart';
+import '../core/windows_chrome_bridge.dart';
 import 'apple_theme.dart';
 import 'official_channel_notice.dart';
+import 'windows_title_bar.dart';
 import 'windows_update_sheet.dart';
 
 /// Coordinates system-back interception from an outer [WidgetsBindingObserver]
@@ -73,6 +77,7 @@ class _RemoteNoticeGateState extends State<RemoteNoticeGate>
   bool _inlineStatusIsError = false;
   bool _checking = false;
   bool _showingUpdateSheet = false;
+  bool _ownsModalOverlayLock = false;
   DateTime? _lastSuccessfulFetch;
   bool _initialFetchStarted = false;
 
@@ -80,13 +85,33 @@ class _RemoteNoticeGateState extends State<RemoteNoticeGate>
   int _installedBuild = 0;
 
   String get _platformId => OhosRuntime.isOhos ? 'harmonyos' : 'windows';
+  bool get _hasActiveModal =>
+      _blockingNotice != null || _dismissibleNotice != null || _showingUpdateSheet;
+
+  void _syncWindowsModalChromeLock() {
+    final shouldLock = _hasActiveModal;
+    if (_ownsModalOverlayLock == shouldLock) return;
+    _ownsModalOverlayLock = shouldLock;
+    WindowsImmersiveFrame.modalOverlayActive.value = shouldLock;
+    if (!kIsWeb && !OhosRuntime.isOhos && Platform.isWindows && shouldLock) {
+      unawaited(
+        WindowsChromeBridge.setTitleBarHitZones(
+          titleBarHeight: WindowsImmersiveFrame.titleBarHeight,
+          maximizeButtonRect: Rect.zero,
+          locked: true,
+        ),
+      );
+    }
+  }
 
   void _updateState(VoidCallback fn) {
     if (!mounted) {
       fn();
+      _syncWindowsModalChromeLock();
       return;
     }
     setState(fn);
+    _syncWindowsModalChromeLock();
     _overlayRevision.value++;
   }
 
@@ -112,6 +137,10 @@ class _RemoteNoticeGateState extends State<RemoteNoticeGate>
 
   @override
   void dispose() {
+    if (_ownsModalOverlayLock) {
+      _ownsModalOverlayLock = false;
+      WindowsImmersiveFrame.modalOverlayActive.value = false;
+    }
     if (widget.controller?._onPopRoute == _handleBackPopRoute) {
       widget.controller?._onPopRoute = null;
     }
@@ -444,6 +473,8 @@ class _RemoteNoticeGateState extends State<RemoteNoticeGate>
 
   Widget _buildModalLayers(BuildContext context) {
     final activeNotice = _blockingNotice ?? _dismissibleNotice;
+    final showWinStrip =
+        !kIsWeb && !OhosRuntime.isOhos && Platform.isWindows;
     return Stack(
       children: [
         if (activeNotice != null)
@@ -460,8 +491,68 @@ class _RemoteNoticeGateState extends State<RemoteNoticeGate>
           Positioned.fill(
             child: _buildWindowsUpdateOverlay(context),
           ),
+        if (showWinStrip)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: WindowsImmersiveFrame.titleBarHeight,
+            child: _buildWindowsModalTitleStrip(context),
+          ),
       ],
     );
+  }
+
+  Widget _buildWindowsModalTitleStrip(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final iconColor =
+        isDark ? const Color(0xFFFAF6F0) : const Color(0xFF1E1A17);
+    return Material(
+      type: MaterialType.transparency,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Expanded(
+            child: DragToMoveArea(child: SizedBox.expand()),
+          ),
+          Tooltip(
+            message: '最小化',
+            child: InkWell(
+              onTap: () => unawaited(WindowsImmersiveFrame.minimizeWindow()),
+              child: SizedBox(
+                width: 46,
+                height: WindowsImmersiveFrame.titleBarHeight,
+                child: Center(
+                  child: Icon(Icons.remove_rounded, size: 15, color: iconColor),
+                ),
+              ),
+            ),
+          ),
+          Tooltip(
+            message: '关闭',
+            child: InkWell(
+              hoverColor: const Color(0xFFE81123),
+              onTap: () => unawaited(_exitWindowsApp()),
+              child: SizedBox(
+                width: 46,
+                height: WindowsImmersiveFrame.titleBarHeight,
+                child: Center(
+                  child: Icon(Icons.close_rounded, size: 15, color: iconColor),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _exitWindowsApp() async {
+    try {
+      await WindowsImmersiveFrame.closeWindow();
+    } catch (_) {
+      exit(0);
+    }
   }
 
   Widget _buildWindowsUpdateOverlay(BuildContext context) {
@@ -496,7 +587,9 @@ class _RemoteNoticeGateState extends State<RemoteNoticeGate>
                       maxHeight: 700,
                     ),
                     child: Container(
-                      margin: const EdgeInsets.all(24),
+                      margin: (!kIsWeb && !OhosRuntime.isOhos && Platform.isWindows)
+                          ? const EdgeInsets.fromLTRB(24, 46, 24, 24)
+                          : const EdgeInsets.all(24),
                       decoration: BoxDecoration(
                         color: palette.groupedPrimary,
                         borderRadius: BorderRadius.circular(20),
@@ -771,7 +864,7 @@ class _RemoteNoticeGateState extends State<RemoteNoticeGate>
                               ),
                             if (notice.blocking && !OhosRuntime.isOhos && Platform.isWindows)
                               TextButton(
-                                onPressed: () => exit(0),
+                                onPressed: () => unawaited(_exitWindowsApp()),
                                 child: const Text('退出应用'),
                               ),
                           ],

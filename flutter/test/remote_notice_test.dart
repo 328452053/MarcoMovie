@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marco_movie/core/remote_notice.dart';
 import 'package:marco_movie/core/storage_service.dart';
 import 'package:marco_movie/ui/remote_notice_gate.dart';
+import 'package:marco_movie/ui/windows_title_bar.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -257,6 +258,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('系统公告'), findsOneWidget);
+      expect(WindowsImmersiveFrame.modalOverlayActive.value, isTrue);
 
       // Push a detail route underneath, then simulate outer Back observer firing first.
       navKey.currentState!.push(
@@ -270,6 +272,7 @@ void main() {
       expect(await controller.handlePopRoute(), isTrue);
       await tester.pumpAndSettle();
       expect(find.text('系统公告'), findsNothing);
+      expect(WindowsImmersiveFrame.modalOverlayActive.value, isFalse);
       // Underlying detail route remains mounted (was NOT popped behind the announcement).
       expect(find.text('DETAIL_ROUTE'), findsOneWidget);
       // Subsequent Back is not consumed by RemoteNoticeGateController.

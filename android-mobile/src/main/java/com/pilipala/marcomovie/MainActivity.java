@@ -4693,7 +4693,7 @@ public final class MainActivity extends Activity {
             if (markerHost != null) markerHost.abort();
             if (playerChrome != null) playerChrome.cancelEpisodeHoldSwitch();
             finishSeek(false);
-            if (!RemoteNoticeManager.get(this).isDialogShowing()) {
+            if (!RemoteNoticeManager.isAnyDialogShowing()) {
                 PluginDialogStyler.watch(this);
             }
         }
@@ -4818,7 +4818,8 @@ public final class MainActivity extends Activity {
         if (!isTvDevice()
                 && current != null
                 && current.home
-                && MobileRootShell.activeTab == MobileRootShell.TAB_LIVE) {
+                && MobileRootShell.activeTab == MobileRootShell.TAB_LIVE
+                && !RemoteNoticeManager.get(this).isBlockingActive()) {
             MobileLivePage.onPageEnter();
         }
         if (foldableTabletop != null) foldableTabletop.onResume();

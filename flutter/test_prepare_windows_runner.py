@@ -435,6 +435,24 @@ class PrepareWindowsRunnerTests(unittest.TestCase):
             prepare_platform.LOGO_MARK = orig_logo
             prepare_platform.REPO_ROOT = orig_repo
 
+    def test_catpaw_host_patch_idempotent_without_mutating_shared(self) -> None:
+        shared_host = Path(__file__).resolve().parent.parent / "shared" / "catpaw" / "host.cjs"
+        original_shared = shared_host.read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = Path(tmp) / "host.cjs"
+            staged.write_text(original_shared, encoding="utf-8")
+            prepare_platform._patch_flutter_catpaw_host(staged)
+            first_pass = staged.read_text(encoding="utf-8")
+            self.assertIn("config_center.json", first_pass)
+            self.assertIn("['tokenm.json', 'peizhi.json']", first_pass)
+            self.assertIn("/website/api/credential/ali/token", first_pass)
+            self.assertIn("/website/api/credential/ali/cookie", first_pass)
+            # Re-running must be strictly idempotent.
+            prepare_platform._patch_flutter_catpaw_host(staged)
+            self.assertEqual(staged.read_text(encoding="utf-8"), first_pass)
+        # shared/catpaw/host.cjs must stay untouched for ios/prepare_ios.py anchors.
+        self.assertEqual(shared_host.read_text(encoding="utf-8"), original_shared)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -123,6 +123,11 @@ final class RemoteNoticeManager {
         return activeDialog != null && activeDialog.isShowing();
     }
 
+    static boolean isAnyDialogShowing() {
+        RemoteNoticeManager inst = instance;
+        return inst != null && inst.isDialogShowing();
+    }
+
     boolean handleBackPressed(MainActivity activity) {
         if (activeBlockingNotice == null) return false;
         if (allowingUpdateScreen && activity != null && activity.updateScreen != null) {
@@ -157,7 +162,40 @@ final class RemoteNoticeManager {
         if (allowingUpdateScreen && activity.updateScreen != null) return;
         allowingUpdateScreen = false;
         activity.releasePlayer();
+        dismissPreexistingDialogsForBlock(activity);
         showNoticeDialog(activity, activeBlockingNotice);
+    }
+
+    private void dismissPreexistingDialogsForBlock(MainActivity activity) {
+        try {
+            NetdiskQrBubble.dismissActive(false);
+        } catch (Throwable ignored) {
+        }
+        try {
+            TvQrInputHelper.dismissActive();
+        } catch (Throwable ignored) {
+        }
+        if (activity.accountDialog != null) {
+            try {
+                if (activity.accountDialog.isShowing()) activity.accountDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+            activity.accountDialog = null;
+        }
+        if (activity.sourceDialog != null) {
+            try {
+                if (activity.sourceDialog.isShowing()) activity.sourceDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+            activity.sourceDialog = null;
+        }
+        if (activity.appDialog != null && activity.appDialog != activeDialog) {
+            try {
+                if (activity.appDialog.isShowing()) activity.appDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+            activity.appDialog = null;
+        }
     }
 
     private void restoreCachedBlockingIfNeeded(MainActivity activity) {

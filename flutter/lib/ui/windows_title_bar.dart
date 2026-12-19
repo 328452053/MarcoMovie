@@ -69,6 +69,13 @@ class WindowsImmersiveFrame extends StatefulWidget {
     false,
   );
 
+  /// True while a root modal overlay (such as [RemoteNoticeGate]) covers the
+  /// underlying app chrome, locking native Win32 `HTMAXBUTTON` Snap Layouts
+  /// without mutating [interactionLocked].
+  static final ValueNotifier<bool> modalOverlayActive = ValueNotifier<bool>(
+    false,
+  );
+
   /// Reference count of mounted dark immersive pages (e.g. Player) so caption
   /// icons stay high-contrast light even when a light desktop theme is active.
   static final ValueNotifier<int> darkSurfaceDepth = ValueNotifier<int>(0);
@@ -517,21 +524,45 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> {
   final GlobalKey _maximizeKey = GlobalKey();
   bool _hitZoneScheduled = false;
 
+  @override
+  void initState() {
+    super.initState();
+    WindowsImmersiveFrame.interactionLocked.addListener(_scheduleHitZoneSync);
+    WindowsImmersiveFrame.modalOverlayActive.addListener(_scheduleHitZoneSync);
+  }
+
+  @override
+  void dispose() {
+    WindowsImmersiveFrame.interactionLocked.removeListener(_scheduleHitZoneSync);
+    WindowsImmersiveFrame.modalOverlayActive.removeListener(_scheduleHitZoneSync);
+    super.dispose();
+  }
+
   void _scheduleHitZoneSync() {
     if (_hitZoneScheduled) return;
     _hitZoneScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _hitZoneScheduled = false;
       if (!mounted) return;
+      final locked = WindowsImmersiveFrame.interactionLocked.value ||
+          WindowsImmersiveFrame.modalOverlayActive.value;
       final ro = _maximizeKey.currentContext?.findRenderObject();
       if (ro is RenderBox && ro.hasSize && ro.attached) {
         final topLeft = ro.localToGlobal(Offset.zero);
-        final rect = topLeft & ro.size;
+        final rect = locked ? Rect.zero : (topLeft & ro.size);
         unawaited(
           WindowsChromeBridge.setTitleBarHitZones(
             titleBarHeight: WindowsImmersiveFrame.titleBarHeight,
             maximizeButtonRect: rect,
-            locked: WindowsImmersiveFrame.interactionLocked.value,
+            locked: locked,
+          ),
+        );
+      } else if (locked) {
+        unawaited(
+          WindowsChromeBridge.setTitleBarHitZones(
+            titleBarHeight: WindowsImmersiveFrame.titleBarHeight,
+            maximizeButtonRect: Rect.zero,
+            locked: true,
           ),
         );
       }
