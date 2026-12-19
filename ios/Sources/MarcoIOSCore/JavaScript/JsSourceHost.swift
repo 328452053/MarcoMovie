@@ -19,6 +19,7 @@ public struct JsResolvedPlayStream: Equatable, Hashable, Sendable {
     public var parse: Int
     public var jx: Int
     public var danmaku: String
+    public var danmakuUrls: [String]
     public var subs: [[String: String]]
     public var format: String
     public var playUrl: String
@@ -30,6 +31,7 @@ public struct JsResolvedPlayStream: Equatable, Hashable, Sendable {
         parse: Int = 0,
         jx: Int = 0,
         danmaku: String = "",
+        danmakuUrls: [String] = [],
         subs: [[String: String]] = [],
         format: String = "",
         playUrl: String = "",
@@ -39,7 +41,16 @@ public struct JsResolvedPlayStream: Equatable, Hashable, Sendable {
         self.headers = headers
         self.parse = parse
         self.jx = jx
-        self.danmaku = danmaku
+        let normalizedUrls: [String]
+        if !danmakuUrls.isEmpty {
+            normalizedUrls = danmakuUrls
+        } else {
+            let trimmed = danmaku.trimmingCharacters(in: .whitespacesAndNewlines)
+            normalizedUrls = trimmed.isEmpty ? [] : [trimmed]
+        }
+        self.danmakuUrls = normalizedUrls
+        let trimmedPrimary = danmaku.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.danmaku = trimmedPrimary.isEmpty ? (normalizedUrls.first ?? "") : trimmedPrimary
         self.subs = subs
         self.format = format
         self.playUrl = playUrl
@@ -185,6 +196,7 @@ public final class JsSourceHost: @unchecked Sendable {
     private var initialized = false
     private var closed = false
     private var lastHomeProbedFirstCategory = false
+    private var proxyBaseUrl: String?
     private var proxyCleanup: (@Sendable () -> Void)?
 
     public var isClosed: Bool {
@@ -292,6 +304,7 @@ public final class JsSourceHost: @unchecked Sendable {
         } else {
             previousCleanup = proxyCleanup
             proxyCleanup = onClose
+            self.proxyBaseUrl = proxyBaseUrl
         }
         stateLock.unlock()
         previousCleanup?()
@@ -327,6 +340,7 @@ public final class JsSourceHost: @unchecked Sendable {
         stateLock.lock()
         let alreadyClosed = closed
         closed = true
+        proxyBaseUrl = nil
         let cleanup = proxyCleanup
         proxyCleanup = nil
         stateLock.unlock()
@@ -550,7 +564,23 @@ public final class JsSourceHost: @unchecked Sendable {
             arguments: ["playerContent", [flag, id, vipFlags]],
             timeoutSeconds: 12.0
         )
-        return Self.parsePlayerContentResponse(raw, fallbackUrl: id)
+        var resolved = Self.parsePlayerContentResponse(raw, fallbackUrl: id)
+        if !resolved.danmakuUrls.isEmpty {
+            stateLock.lock()
+            let activeProxyBase = proxyBaseUrl
+            stateLock.unlock()
+            if let activeProxyBase {
+                let expanded = DanmuService.expandProxySchemeDanmakuCandidates(
+                    resolved.danmakuUrls,
+                    proxyBaseURL: activeProxyBase
+                )
+                resolved.danmakuUrls = expanded
+                if let first = expanded.first {
+                    resolved.danmaku = first
+                }
+            }
+        }
+        return resolved
     }
 
     // MARK: - Player Content Normalization
@@ -626,7 +656,8 @@ public final class JsSourceHost: @unchecked Sendable {
             }
         }
 
-        let danmaku = stringValue(obj["danmaku"] ?? obj["danmu"])
+        let danmakuUrls = DanmuService.extractSourceDanmakuCandidates(from: obj)
+        let danmaku = danmakuUrls.first ?? stringValue(obj["danmaku"] ?? obj["danmu"])
         let format = stringValue(obj["format"] ?? obj["mime"] ?? obj["type"])
         let playUrl = stringValue(obj["playUrl"])
 
@@ -650,6 +681,7 @@ public final class JsSourceHost: @unchecked Sendable {
             parse: parseFlag,
             jx: rawJx,
             danmaku: danmaku,
+            danmakuUrls: danmakuUrls,
             subs: subs,
             format: format,
             playUrl: playUrl,

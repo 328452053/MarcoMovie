@@ -1093,12 +1093,34 @@ public final class CspBridge: @unchecked Sendable {
         return try await fetchConfiguredDetail(site: site, fallback: fallback)
     }
 
+    public struct ResolvedCspPlay: Equatable, Sendable {
+        public let url: String
+        public let headers: [String: String]
+        public let danmakuUrls: [String]
+
+        public init(url: String, headers: [String: String] = [:], danmakuUrls: [String] = []) {
+            self.url = url
+            self.headers = headers
+            self.danmakuUrls = danmakuUrls
+        }
+    }
+
     /// Resolves wrapper episode URLs (Bilibili playurl JSON, FirstAid Youlai HTML,
     /// Tuxiaobei HTML, Huya room JSON, or CspRuleEngines play page) into direct stream URLs.
     public func resolvePlayUrl(
         site: CmsSite,
         episodeUrl: String
     ) async throws -> (url: String, headers: [String: String])? {
+        guard let resolved = try await resolvePlayStream(site: site, episodeUrl: episodeUrl) else {
+            return nil
+        }
+        return (resolved.url, resolved.headers)
+    }
+
+    public func resolvePlayStream(
+        site: CmsSite,
+        episodeUrl: String
+    ) async throws -> ResolvedCspPlay? {
         if CspRuleEngines.supports(site) {
             let resolved = try await CspRuleEngines.resolvePlayUrl(
                 site: site,
@@ -1106,7 +1128,7 @@ public final class CspBridge: @unchecked Sendable {
                 jarBytesFetcher: makeBytesFetcher(),
                 fetchText: makeFetcher()
             )
-            return resolved
+            return ResolvedCspPlay(url: resolved.url, headers: resolved.headers)
         }
 
         let rawUrl = episodeUrl.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1161,16 +1183,17 @@ public final class CspBridge: @unchecked Sendable {
                     {
                         outHeaders["User-Agent"] = ua
                     }
+                    let danmakuUrls = DanmuService.extractSourceDanmakuCandidates(from: obj, baseOrigin: requestUrl)
                     if cand.lowercased().hasPrefix("http://")
                         || cand.lowercased().hasPrefix("https://")
                         || cand.lowercased().hasPrefix("data:")
                     {
-                        return (cand, outHeaders)
+                        return ResolvedCspPlay(url: cand, headers: outHeaders, danmakuUrls: danmakuUrls)
                     }
                 }
             }
             if rawId.lowercased().hasPrefix("http://") || rawId.lowercased().hasPrefix("https://") {
-                return (rawId, [:])
+                return ResolvedCspPlay(url: rawId, headers: [:])
             }
             return nil
         }
@@ -1188,7 +1211,7 @@ public final class CspBridge: @unchecked Sendable {
                 let rawMp4 = String(html[r1]).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !rawMp4.isEmpty {
                     let finalMp4 = rawMp4.hasPrefix("//") ? "https:\(rawMp4)" : rawMp4
-                    return (finalMp4, ["User-Agent": Self.mobileSafariUa])
+                    return ResolvedCspPlay(url: finalMp4, headers: ["User-Agent": Self.mobileSafariUa])
                 }
             }
             return nil
@@ -1206,19 +1229,30 @@ public final class CspBridge: @unchecked Sendable {
             {
                 let mp4 = String(html[r0]).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !mp4.isEmpty {
-                    return (mp4, ["User-Agent": Self.mobileSafariUa])
+                    return ResolvedCspPlay(url: mp4, headers: ["User-Agent": Self.mobileSafariUa])
                 }
             }
             return nil
         }
 
-        // 3. Bilibili `api.bilibili.com/x/player/playurl` -> `data.durl[0].url`
+        // 3. Bilibili `api.bilibili.com/x/player/playurl` -> `data.durl[0].url` + native `api.bilibili.com/x/v1/dm/list.so?oid=<cid>`
         if lowerUrl.contains("api.bilibili.com/x/player/playurl") {
             let biliHeaders: [String: String] = [
                 "User-Agent": Self.desktopSafariUa,
                 "Referer": "https://www.bilibili.com/",
                 "Cookie": ResilientHttpClient.bilibiliVisitorCookieHeader(),
             ]
+            let biliDanmakuUrls: [String] = {
+                if let comps = URLComponents(string: rawUrl),
+                   let cid = comps.queryItems?.first(where: { $0.name.lowercased() == "cid" })?.value?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   !cid.isEmpty,
+                   cid.allSatisfy({ $0.isNumber })
+                {
+                    return ["https://api.bilibili.com/x/v1/dm/list.so?oid=\(cid)"]
+                }
+                return []
+            }()
             let jsonStr = try await fetchText(url: rawUrl, headers: biliHeaders)
             if let data = jsonStr.data(using: .utf8),
                let decoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -1230,7 +1264,7 @@ public final class CspBridge: @unchecked Sendable {
                 {
                     let trimmed = streamUrl.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty {
-                        return (trimmed, biliHeaders)
+                        return ResolvedCspPlay(url: trimmed, headers: biliHeaders, danmakuUrls: biliDanmakuUrls)
                     }
                 }
                 if let dash = innerData["dash"] as? [String: Any],
@@ -1240,7 +1274,7 @@ public final class CspBridge: @unchecked Sendable {
                 {
                     let trimmed = streamUrl.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty {
-                        return (trimmed, biliHeaders)
+                        return ResolvedCspPlay(url: trimmed, headers: biliHeaders, danmakuUrls: biliDanmakuUrls)
                     }
                 }
             }
@@ -1267,7 +1301,7 @@ public final class CspBridge: @unchecked Sendable {
                 {
                     let trimmed = streamUrl.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty {
-                        return (trimmed, ["User-Agent": Self.mobileSafariUa])
+                        return ResolvedCspPlay(url: trimmed, headers: ["User-Agent": Self.mobileSafariUa])
                     }
                 }
             }
