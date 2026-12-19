@@ -8,10 +8,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'core/app_log.dart';
 import 'core/artwork/hero_artwork_coordinator.dart';
+import 'core/catpaw_host.dart';
 import 'core/cms_client.dart';
 import 'core/curated_discovery.dart';
 import 'core/download_service.dart';
 import 'core/launch_diagnostics.dart';
+import 'core/local_media_proxy.dart';
 import 'core/macos_window_bounds.dart';
 import 'core/mdk_platform_player.dart';
 import 'core/ohos_runtime.dart';
@@ -23,6 +25,7 @@ import 'ui/adaptive_shell.dart';
 import 'ui/apple_theme.dart';
 import 'ui/ios_launch_splash.dart';
 import 'ui/ios_liquid_glass.dart';
+import 'ui/poster_image.dart';
 import 'ui/remote_notice_gate.dart';
 import 'ui/tv/tv_living_room_shell.dart';
 import 'ui/windows_title_bar.dart';
@@ -76,12 +79,42 @@ void _applyWinningBootstrapSideEffects(MarcoAppBootstrapResult result) {
     final boundsController = WindowsWindowBoundsController.installShared(storage);
     unawaited(boundsController.restoreOnStartup());
     HeroArtworkCoordinator.instance.updateTmdbConfig(storage.tmdbConfig);
-    unawaited(
-      HeroArtworkCoordinator.instance
-          .configureStorage(storage.dataDirectory)
-          .catchError((Object _) {}),
-    );
+    final customCachePath = storage.customCacheDir;
+    final Directory? customCacheDir =
+        customCachePath.isNotEmpty ? Directory(customCachePath) : null;
+    if (customCacheDir != null) {
+      unawaited(
+        DiskBlockCache.instance
+            .setBaseCacheDirectory(customCacheDir)
+            .catchError((Object _) => customCacheDir),
+      );
+      unawaited(
+        PosterLoader.setCustomCacheDirectory(customCacheDir)
+            .catchError((Object _) => null),
+      );
+      unawaited(
+        HeroArtworkCoordinator.instance
+            .configureStorage(
+              customCacheDir,
+              fallbackRoot: storage.dataDirectory,
+            )
+            .catchError((Object _) {}),
+      );
+    } else {
+      unawaited(
+        HeroArtworkCoordinator.instance
+            .configureStorage(storage.dataDirectory)
+            .catchError((Object _) {}),
+      );
+    }
   }
+  CatPawHost.instance.bindStorage(storage);
+  unawaited(
+    CatPawHost.instance
+        .syncNetdiskConfigWithStorage(storage)
+        .catchError((_) => 0),
+  );
+  DownloadService.instance.configureCustomRootPath(storage.customDownloadDir);
   AppLog.instance.setLogDirectory(
     Directory('${storage.dataDirectory.path}/logs'),
   );
@@ -141,7 +174,10 @@ Future<void> main(List<String> args) async {
         TitleBarStyle.hidden,
         windowButtonVisibility: false,
       );
-      await windowManager.setBackgroundColor(AppleColors.background);
+      // Do NOT call `windowManager.setBackgroundColor(...)` on Windows:
+      // `window_manager` implements it via `SetWindowCompositionAttribute`
+      // (`ACCENT_ENABLE_GRADIENT`), which paints the invisible DWM resize
+      // frame on the left, right, and bottom edges solid black.
     }
   }
   // On desktop platforms libmpv is the primary player; on iOS AVPlayer is

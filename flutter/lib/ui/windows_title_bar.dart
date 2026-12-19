@@ -290,10 +290,10 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
     final appearance = _appearance;
     final dark = WindowsImmersiveFrame.darkSurfaceDepth.value > 0 ||
         (appearance?.dark ?? true);
-    final opaque = GlassworkBackdrop.reduceTransparency.value ||
-        (appearance?.hasImage ?? false);
-    // Use solid DWM frame (1) or native Win11 Mica (2) when appearance allows.
-    final backdrop = opaque ? 1 : 2;
+    // Keep DWM system backdrop solid (`1` = DWMSBT_NONE) because Flutter paints
+    // the full opaque canvas backdrop itself; enabling Mica (`2`) without full
+    // glass DWM margins can trigger dark border artifacts on some Win11 GPUs.
+    const backdrop = 1;
     unawaited(
       WindowsChromeBridge.syncAppearance(
         dark: dark,
