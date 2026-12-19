@@ -6046,6 +6046,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "isReorderable: false",
             "isReorderable: true",
             "showsReorderControl = isReorderable",
+            "stackTopConstraint.priority = UILayoutPriority(999)",
+            "stackBottomConstraint.priority = UILayoutPriority(999)",
             "isPersistingLocalChange",
             "override func prepareForReuse()",
         ):

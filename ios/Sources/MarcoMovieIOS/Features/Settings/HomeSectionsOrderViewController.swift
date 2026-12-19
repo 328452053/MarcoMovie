@@ -189,6 +189,12 @@ private final class HomeSectionOrderCell: UITableViewCell {
         let minHeightConstraint = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 56)
         minHeightConstraint.priority = UILayoutPriority(999)
 
+        let stackTopConstraint = textStack.topAnchor.constraint(
+            greaterThanOrEqualTo: contentView.topAnchor,
+            constant: 10
+        )
+        stackTopConstraint.priority = UILayoutPriority(999)
+
         let stackBottomConstraint = textStack.bottomAnchor.constraint(
             lessThanOrEqualTo: contentView.bottomAnchor,
             constant: -10
@@ -213,7 +219,7 @@ private final class HomeSectionOrderCell: UITableViewCell {
 
             textStack.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 12),
             textStack.trailingAnchor.constraint(equalTo: toggleSwitch.leadingAnchor, constant: -12),
-            textStack.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 10),
+            stackTopConstraint,
             stackBottomConstraint,
             textStack.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
         ])
