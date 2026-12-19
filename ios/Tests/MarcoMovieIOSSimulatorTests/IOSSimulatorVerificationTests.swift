@@ -7762,5 +7762,75 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let dockRow = appearanceVC.tableView(appearanceVC.tableView, cellForRowAt: IndexPath(row: 5, section: 1))
         XCTAssertEqual(dockRow.accessibilityIdentifier, "marco.settings.appearance.bottom_dock_style")
     }
+
+    func testSim22_FloatingSearchSourceGroupsAndOnlineSubtitles() async throws {
+        let env = simEnvironment()
+        guard !env.isPad else { return }
+
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+        let originalRoot = window.rootViewController
+        let coordinator = RootNavigationCoordinator()
+        _ = await mountInWindow(
+            coordinator,
+            window: window,
+            scene: scene,
+            isPad: false,
+            wantLandscape: env.wantLandscape
+        )
+        defer {
+            window.rootViewController = originalRoot
+        }
+
+        // 1. Single-tap search presents floating search overlay with grab handle and expands cleanly to SearchViewController
+        coordinator.presentFloatingSearchForTesting(initialQuery: "沙丘", animated: false)
+        await settle(seconds: 0.20)
+        XCTAssertTrue(coordinator.isFloatingSearchPresentedForTesting, "Floating search overlay must be presented")
+        let overlay = try XCTUnwrap(coordinator.floatingSearchOverlayForTesting)
+        XCTAssertEqual(overlay.inputTextFieldForTesting.text, "沙丘")
+        XCTAssertEqual(overlay.grabHandleViewForTesting.accessibilityIdentifier, "marco.floating_search.grab_handle")
+
+        overlay.triggerExpandToFullSearchForTesting()
+        await settle(seconds: 0.35)
+        XCTAssertFalse(coordinator.isFloatingSearchPresentedForTesting, "Floating search overlay must dismiss on expansion")
+        let searchVC = try XCTUnwrap(
+            findDescendant(ofType: SearchViewController.self, in: coordinator),
+            "Expanding floating search overlay must push full SearchViewController"
+        )
+        searchVC.applySearchScope(.adHoc(siteKeys: [SimulatorDemoFixtures.demoSite.key]), triggerSearchIfQueryPresent: false)
+        XCTAssertEqual(
+            searchVC.activeSourceScopeForTesting,
+            .adHoc(siteKeys: [SimulatorDemoFixtures.demoSite.key]),
+            "SearchViewController must support one-time ad-hoc single/multi source scope"
+        )
+
+        // 2. DanmuSettingsViewController exposes the Online Subtitle API Configuration section
+        let danmuSettingsVC = DanmuSettingsViewController(store: AppStateStore.shared)
+        danmuSettingsVC.loadViewIfNeeded()
+        danmuSettingsVC.tableView.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        danmuSettingsVC.tableView.reloadData()
+        XCTAssertEqual(danmuSettingsVC.numberOfSections(in: danmuSettingsVC.tableView), 6)
+        let apiRow = danmuSettingsVC.tableView(danmuSettingsVC.tableView, cellForRowAt: IndexPath(row: 0, section: 4))
+        XCTAssertEqual(apiRow.accessibilityIdentifier, "marco.settings.danmu.online_subtitle_api")
+
+        // 3. OnlineSubtitleApiConfigViewController & OnlineSubtitleSearchSheetViewController load cleanly without AutoLayout errors
+        let apiConfigVC = OnlineSubtitleApiConfigViewController(store: AppStateStore.shared, isPrivateSpace: false)
+        apiConfigVC.loadViewIfNeeded()
+        apiConfigVC.tableView.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        apiConfigVC.tableView.reloadData()
+        XCTAssertEqual(apiConfigVC.numberOfSections(in: apiConfigVC.tableView), 4)
+
+        let subtitleSheet = OnlineSubtitleSearchSheetViewController(
+            store: AppStateStore.shared,
+            rawTitle: "Inception (2010)",
+            year: "2010",
+            isPrivateSpace: false
+        ) { _ in }
+        subtitleSheet.loadViewIfNeeded()
+        subtitleSheet.view.frame = CGRect(x: 0, y: 0, width: 390, height: 640)
+        subtitleSheet.view.layoutIfNeeded()
+        XCTAssertEqual(subtitleSheet.view.accessibilityIdentifier, "marco.online_subtitle.sheet")
+        XCTAssertEqual(subtitleSheet.navigationItem.rightBarButtonItem?.accessibilityIdentifier, "marco.online_subtitle.api_config_button")
+    }
 }
 #endif

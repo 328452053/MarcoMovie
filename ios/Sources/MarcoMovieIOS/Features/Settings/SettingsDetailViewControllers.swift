@@ -2193,7 +2193,7 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
         NotificationCenter.default.post(name: .marcoStateDidChange, object: nil)
     }
 
-    public override func numberOfSections(in tableView: UITableView) -> Int { 5 }
+    public override func numberOfSections(in tableView: UITableView) -> Int { 6 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
@@ -2201,7 +2201,8 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
         case 1: return "三轨道过滤开关"
         case 2: return "屏蔽词与正则规则（\(store.storage.danmuSettings().blockRules.count) 条）"
         case 3: return "弹幕显示与排版参数"
-        case 4: return "AI 字幕精译与残缺覆盖"
+        case 4: return "在线字幕搜索与 API 配置"
+        case 5: return "AI 字幕精译与残缺覆盖"
         default: return nil
         }
     }
@@ -2211,6 +2212,9 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
             return "不内置任何默认地址，请自行添加兼容 DandanPlay 协议的自有服务器。"
         }
         if section == 4 {
+            return "配置射手网 (ASSRT) Token、OpenSubtitles API Key 或自定义字幕搜索接口后，可在播放器「字幕/弹幕 → 在线搜索字幕…」中直接检索并挂载外挂字幕。"
+        }
+        if section == 5 {
             return "播放已有匹配字幕时可一键替换为 AI 精译版本；检测到未译、乱码或截断类残缺字幕时支持直接覆盖修正。"
         }
         return nil
@@ -2222,7 +2226,8 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
         case 1: return 3
         case 2: return 1
         case 3: return 6
-        case 4: return 4
+        case 4: return 1
+        case 5: return 4
         default: return 0
         }
     }
@@ -2303,6 +2308,26 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
                 cell.accessoryView = stepper
                 return cell
             }
+
+        case 4:
+            let creds = OnlineSubtitleCredentials.load(
+                from: store.storage,
+                isPrivateSpace: store.isPrivacySpaceUnlocked
+            )
+            let summary: String = {
+                if creds.configuredProviders.isEmpty {
+                    return "未配置 · 点击配置射手网 / OpenSubtitles / 自定义 API"
+                }
+                let names = creds.configuredProviders.map(\.shortLabel).joined(separator: " · ")
+                return "已配置：\(names)"
+            }()
+            let cell = makeSubtitleCell(
+                title: "在线字幕站 API 配置",
+                subtitle: summary,
+                accessory: .disclosureIndicator
+            )
+            cell.accessibilityIdentifier = "marco.settings.danmu.online_subtitle_api"
+            return cell
 
         default:
             let aiCfg = store.storage.aiConfig()
@@ -2395,27 +2420,36 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
         } else if indexPath.section == 2 {
             let rulesVC = DanmuBlockRulesViewController(store: store)
             navigationController?.pushViewController(rulesVC, animated: true)
-        } else if indexPath.section == 4 && indexPath.row == 1 {
+        } else if indexPath.section == 4 {
+            let apiConfigVC = OnlineSubtitleApiConfigViewController(
+                store: store,
+                isPrivateSpace: store.isPrivacySpaceUnlocked
+            )
+            apiConfigVC.onCredentialsChanged = { [weak self] in
+                self?.tableView.reloadSections(IndexSet(integer: 4), with: .none)
+            }
+            navigationController?.pushViewController(apiConfigVC, animated: true)
+        } else if indexPath.section == 5 && indexPath.row == 1 {
             let current = store.storage.aiConfig().subtitleRefinementMode
             let sheet = UIAlertController(title: "AI 字幕精译策略", message: "选择匹配字幕与残缺字幕的精译覆盖方式", preferredStyle: .actionSheet)
             for mode in AiSubtitleRefinementMode.allCases {
                 let mark = mode == current ? " ✓" : ""
                 sheet.addAction(UIAlertAction(title: "\(mode.title)\(mark)", style: .default) { [weak self] _ in
                     self?.updateAiSubtitleConfig { $0.subtitleRefinementMode = mode }
-                    self?.tableView.reloadSections(IndexSet(integer: 4), with: .none)
+                    self?.tableView.reloadSections(IndexSet(integer: 5), with: .none)
                 })
             }
             sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
             anchorActionSheet(sheet, to: tableView.cellForRow(at: indexPath))
             present(sheet, animated: true)
-        } else if indexPath.section == 4 && indexPath.row == 3 {
+        } else if indexPath.section == 5 && indexPath.row == 3 {
             let current = store.storage.aiConfig().subtitleDisplayStyle
             let sheet = UIAlertController(title: "精译字幕显示样式", message: nil, preferredStyle: .actionSheet)
             for style in AiSubtitleDisplayStyle.allCases {
                 let mark = style == current ? " ✓" : ""
                 sheet.addAction(UIAlertAction(title: "\(style.title)\(mark)", style: .default) { [weak self] _ in
                     self?.updateAiSubtitleConfig { $0.subtitleDisplayStyle = style }
-                    self?.tableView.reloadSections(IndexSet(integer: 4), with: .none)
+                    self?.tableView.reloadSections(IndexSet(integer: 5), with: .none)
                 })
             }
             sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
@@ -5709,6 +5743,8 @@ public final class AiFeaturesSubpageViewController: MarcoBaseSettingsTableContro
         )
         let cfg = store.storage.aiConfig()
         let isPriv = store.isPrivacySpaceUnlocked
+        let assrtToken = store.storage.assrtApiToken(isPrivateSpace: isPriv)
+        let openSubtitlesApiKey = store.storage.openSubtitlesApiKey(isPrivateSpace: isPriv)
         subtitleHuntTask = Task { [weak self] in
             guard let self = self else { return }
             defer {
@@ -5724,6 +5760,8 @@ public final class AiFeaturesSubpageViewController: MarcoBaseSettingsTableContro
                     enableBilingualRefinement: true,
                     displayStyle: cfg.subtitleDisplayStyle,
                     refinementMode: cfg.subtitleRefinementMode == .off ? .overwriteIncomplete : cfg.subtitleRefinementMode,
+                    assrtToken: assrtToken,
+                    openSubtitlesApiKey: openSubtitlesApiKey,
                     isPrivateSpace: isPriv
                 )
                 guard !Task.isCancelled else { return }
@@ -7408,14 +7446,14 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     }
 
     private var currentVersionString: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.17"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.18"
     }
 
     private var currentBuildNumber: Int {
         if let raw = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, let n = Int(raw) {
             return n
         }
-        return 124
+        return 125
     }
 
     private var isBusy: Bool {
