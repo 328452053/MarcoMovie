@@ -5495,10 +5495,10 @@ function findWexRemoteHelper(dex, preferredCls) {
         const allCls = dex.classNames();
         const lowerCls = targetCls.toLowerCase();
         const suffix = lowerCls.slice(lowerCls.lastIndexOf('/'));
-        const stem = suffix.replace(/^\//, '').replace(/;$/, '').replace(/^(?:wex|sport|anime|duanju|music|so|ai|new)+/, '');
+        const stem = suffix.replace(/^\//, '').replace(/;$/, '').replace(/guard$/, '').replace(/^(?:wex|sport|anime|duanju|music|so|ai|new)+/, '').replace(/(?:4k|mkv)$/, '');
         targetCls = allCls.find(c => c.toLowerCase() === lowerCls)
           || allCls.find(c => c.startsWith('Lcom/github/catvod/spider/') && c.toLowerCase().endsWith(suffix))
-          || (stem.length >= 4 ? allCls.find(c => c.startsWith('Lcom/github/catvod/spider/') && !c.startsWith('Lcom/github/catvod/spider/merge/') && c.toLowerCase().includes(stem)) : null)
+          || (stem.length >= 3 ? allCls.find(c => c.startsWith('Lcom/github/catvod/spider/') && !c.startsWith('Lcom/github/catvod/spider/merge/') && c.toLowerCase().includes(stem)) : null)
           || (adapter === 'wexkanqiu-v1' ? allCls.find(c => c.startsWith('Lcom/github/catvod/spider/') && !c.startsWith('Lcom/github/catvod/spider/merge/') && /kanqiu/i.test(c)) : null)
           || null;
       }

@@ -185,6 +185,7 @@ public final class JsSourceHost: @unchecked Sendable {
     private var initialized = false
     private var closed = false
     private var lastHomeProbedFirstCategory = false
+    private var proxyCleanup: (@Sendable () -> Void)?
 
     public var isClosed: Bool {
         stateLock.lock()
@@ -279,6 +280,33 @@ public final class JsSourceHost: @unchecked Sendable {
         close()
     }
 
+    public func configureProxyBaseURL(
+        _ proxyBaseUrl: String,
+        onClose: (@Sendable () -> Void)? = nil
+    ) {
+        var shouldRunCleanupImmediately = false
+        var previousCleanup: (@Sendable () -> Void)?
+        stateLock.lock()
+        if closed {
+            shouldRunCleanupImmediately = true
+        } else {
+            previousCleanup = proxyCleanup
+            proxyCleanup = onClose
+        }
+        stateLock.unlock()
+        previousCleanup?()
+        if shouldRunCleanupImmediately {
+            onClose?()
+            return
+        }
+        let encoded = Self.jsonEncodedString(proxyBaseUrl)
+        _ = try? bridge.evaluate(
+            "globalThis.__proxyAddress = \(encoded); globalThis.__drpyProxy = \(encoded);",
+            filename: "marco-js-proxy-config.js",
+            timeoutSeconds: 2.0
+        )
+    }
+
     public func signalImmediateAbort() {
         bridge.signalImmediateAbort()
     }
@@ -299,7 +327,10 @@ public final class JsSourceHost: @unchecked Sendable {
         stateLock.lock()
         let alreadyClosed = closed
         closed = true
+        let cleanup = proxyCleanup
+        proxyCleanup = nil
         stateLock.unlock()
+        cleanup?()
         bridge.signalImmediateAbort()
         guard !alreadyClosed else { return }
         let bridgeRef = self.bridge
@@ -623,6 +654,15 @@ public final class JsSourceHost: @unchecked Sendable {
             format: format,
             playUrl: playUrl,
             qualities: qualities
+        )
+    }
+
+    public func proxyContent(params: [String: String]) async throws -> String {
+        try await initialize()
+        return try await bridge.callGlobalFunctionAsync(
+            "__marcoCallSpider",
+            arguments: ["proxy", [params]],
+            timeoutSeconds: 15.0
         )
     }
 
@@ -976,13 +1016,15 @@ public final class JsSourceHost: @unchecked Sendable {
                 proxyUrl: function(params) {
                     var base = globalThis.__proxyAddress || "http://127.0.0.1:0/proxy";
                     var sep = base.indexOf("?") >= 0 ? "&" : "?";
-                    var pairs = ["do=js", "siteKey=" + encodeURIComponent(siteKey)];
+                    var pairs = [];
+                    if (base.indexOf("do=") < 0) pairs.push("do=js");
+                    if (base.indexOf("siteKey=") < 0) pairs.push("siteKey=" + encodeURIComponent(siteKey));
                     if (params && typeof params === "object") {
                         Object.keys(params).forEach(function(k) {
                             pairs.push(encodeURIComponent(k) + "=" + encodeURIComponent(String(params[k])));
                         });
                     }
-                    return base + sep + pairs.join("&");
+                    return pairs.length ? (base + sep + pairs.join("&")) : base;
                 }
             });
         })();
@@ -1170,6 +1212,24 @@ public final class JsSourceHost: @unchecked Sendable {
                 var fnPlay = typeof sp.play === "function" ? sp.play : sp.playerContent;
                 if (typeof fnPlay !== "function") return JSON.stringify({});
                 out = await fnPlay.apply(sp, args);
+            } else if (methodName === "proxy" || methodName === "localProxy") {
+                var fnProxy = typeof sp.proxy === "function" ? sp.proxy : sp.localProxy;
+                if (typeof fnProxy !== "function") return JSON.stringify([404, "text/plain", "proxy unavailable"]);
+                out = await fnProxy.apply(sp, args);
+                var normBody = function(v) {
+                    if (v instanceof Uint8Array) return Array.from(v);
+                    if (v instanceof ArrayBuffer) return Array.from(new Uint8Array(v));
+                    if (ArrayBuffer.isView(v)) return Array.from(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+                    return v;
+                };
+                if (Array.isArray(out) && out.length >= 3) {
+                    out = [out[0], out[1], normBody(out[2])].concat(out.slice(3));
+                } else if (out && typeof out === "object" && !Array.isArray(out) && ("code" in out || "content" in out || "body" in out)) {
+                    var hdrs = (out.headers && typeof out.headers === "object") ? out.headers : {};
+                    var ct = out.contentType || out.mime || hdrs["Content-Type"] || hdrs["content-type"] || "application/octet-stream";
+                    var bodyVal = ("content" in out) ? out.content : out.body;
+                    out = [out.code || out.status || 200, ct, normBody(bodyVal == null ? "" : bodyVal), hdrs];
+                }
             } else {
                 var directFn = sp[methodName];
                 if (typeof directFn !== "function") return JSON.stringify({});

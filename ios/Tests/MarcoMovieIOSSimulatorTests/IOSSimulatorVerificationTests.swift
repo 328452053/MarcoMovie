@@ -6355,6 +6355,112 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Duo Inner Landscape -> Inner Portrait must preserve exact same UITabBarController instance"
         )
 
+        // 4c-ii. Duo Inner Portrait + Dynamic Pill (`灵动丸` mode):
+        // Editorial Top Bar (`发现 · 直播 · 我的` + Brand Logo) MUST align to status Row-1 (`centerY == 48pt`, trailing avoidance >= 148pt)
+        // with ZERO ghost `电视直播` title overlap on Live and ZERO double safe-area top gap on Library.
+        duoCoordinator.setBottomDockStyleOverrideForTesting(.dynamicPill)
+        UIView.performWithoutAnimation {
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+        }
+        await settle(seconds: 0.25)
+        do {
+            let duoEditorialBar = try XCTUnwrap(
+                duoCoordinator.editorialTopBarViewForTesting,
+                "Duo Inner Portrait Dynamic Pill must mount MarcoEditorialTopBarView"
+            )
+            XCTAssertFalse(duoEditorialBar.isHidden, "Duo Inner Portrait Editorial Top Bar must be visible in Dynamic Pill mode")
+            XCTAssertTrue(
+                duoEditorialBar.isDuoHeaderLayoutActiveForTesting,
+                "Duo Inner Portrait Editorial Top Bar must activate status-row Duo header layout"
+            )
+            let firstTabBtn = try XCTUnwrap(duoEditorialBar.tabButtonsForTesting.first)
+            let firstTabFrame = firstTabBtn.convert(firstTabBtn.bounds, to: window)
+            let brandFrame = duoEditorialBar.brandHubContainerForTesting.convert(
+                duoEditorialBar.brandHubContainerForTesting.bounds,
+                to: window
+            )
+            XCTAssertEqual(
+                firstTabFrame.midY,
+                48.0,
+                accuracy: 2.5,
+                "Duo Inner Portrait Editorial Top Bar tabs must align vertically with Row-1 clock/Wi-Fi cluster (48pt, got \(firstTabFrame.midY))"
+            )
+            XCTAssertEqual(
+                brandFrame.midY,
+                48.0,
+                accuracy: 2.5,
+                "Duo Inner Portrait Editorial Top Bar logo must align vertically with Row-1 clock/Wi-Fi cluster (48pt, got \(brandFrame.midY))"
+            )
+            XCTAssertLessThanOrEqual(
+                brandFrame.maxX,
+                window.bounds.width - 147.0,
+                "Duo Inner Portrait Editorial Top Bar logo (\(brandFrame.maxX)) must clear right 148pt clock/Wi-Fi/battery ring cluster"
+            )
+
+            // Switch to Live tab in Duo Inner Portrait + Dynamic Pill: inline "电视直播" header MUST stay hidden and search bar must sit below Row-1
+            duoCoordinator.selectSection(.live)
+            UIView.performWithoutAnimation {
+                window.setNeedsLayout()
+                window.layoutIfNeeded()
+            }
+            await settle(seconds: 0.20)
+            let duoLiveVC = try XCTUnwrap(
+                findDescendant(ofType: LiveTvViewController.self, in: duoCoordinator),
+                "Expected LiveTvViewController in Duo Inner Portrait"
+            )
+            duoLiveVC.view.setNeedsLayout()
+            duoLiveVC.view.layoutIfNeeded()
+            XCTAssertTrue(
+                duoLiveVC.isInlineHeaderHiddenForTesting,
+                "Duo Inner Portrait Live tab in Dynamic Pill mode must hide inline '电视直播' header so it never collides with Editorial Top Bar"
+            )
+            let searchFrame = duoLiveVC.inlineSearchBarForTesting.convert(
+                duoLiveVC.inlineSearchBarForTesting.bounds,
+                to: window
+            )
+            XCTAssertGreaterThanOrEqual(
+                searchFrame.minY,
+                74.0,
+                "Duo Inner Portrait Live search bar (\(searchFrame.minY)) must sit cleanly below Row-1 Editorial Top Bar"
+            )
+            XCTAssertLessThanOrEqual(
+                searchFrame.minY,
+                110.0,
+                "Duo Inner Portrait Live search bar (\(searchFrame.minY)) must not suffer double safe-area top inset"
+            )
+
+            // Switch to Library tab in Duo Inner Portrait + Dynamic Pill: verify effective safeAreaInsets.top is single-counted (~78pt, never >= 130pt)
+            duoCoordinator.selectSection(.library)
+            UIView.performWithoutAnimation {
+                window.setNeedsLayout()
+                window.layoutIfNeeded()
+            }
+            await settle(seconds: 0.20)
+            if let duoLibVC = findDescendant(ofType: LibraryViewController.self, in: duoCoordinator) {
+                duoLibVC.view.setNeedsLayout()
+                duoLibVC.view.layoutIfNeeded()
+                XCTAssertGreaterThanOrEqual(
+                    duoLibVC.view.safeAreaInsets.top,
+                    74.0,
+                    "Duo Inner Portrait Library safeAreaInsets.top must clear Row-1 Editorial Top Bar"
+                )
+                XCTAssertLessThanOrEqual(
+                    duoLibVC.view.safeAreaInsets.top,
+                    104.0,
+                    "Duo Inner Portrait Library safeAreaInsets.top (\(duoLibVC.view.safeAreaInsets.top)) must NEVER double-count hardware + additional top inset"
+                )
+            }
+        }
+        // Restore Home + default bottom dock style before proceeding to 4d (Duo Book)
+        duoCoordinator.selectSection(.home)
+        duoCoordinator.setBottomDockStyleOverrideForTesting(nil)
+        UIView.performWithoutAnimation {
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+        }
+        await settle(seconds: 0.15)
+
         // 4d. Duo Book Folded (820 × 678) — V22 Left Hero + 40pt vertical crease + Right scrollable list + Retained right 84pt vertical dock
         NSLog("[SIM16] 4d-duoBook")
         MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.duoBookFolded)

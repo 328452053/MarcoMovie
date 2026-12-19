@@ -179,6 +179,8 @@ public final class CinemaPlayerViewController: UIViewController,
     private var currentResolvedHeaders: [String: String] = [:]
     private var currentResolutionBadge: String = ""
     private var hasSniffedFallbackForCurrentLoad = false
+    private var hasRetriedNetdiskTranscodeForCurrentLoad = false
+    private var hasSeenUnknownFormatForCurrentLoad = false
     private var isEscalatingSilently = false
 
     // MARK: Playback & Settings State
@@ -4494,7 +4496,8 @@ public final class CinemaPlayerViewController: UIViewController,
     private func openCurrentEpisode(
         startPositionMs: Int64,
         bypassPrewarmer: Bool = false,
-        ensureProxiesHealthy: Bool = false
+        ensureProxiesHealthy: Bool = false,
+        qualityPreferenceOverride: String? = nil
     ) {
         foregroundStallWatchdogWorkItem?.cancel()
         foregroundStallWatchdogWorkItem = nil
@@ -4514,6 +4517,8 @@ public final class CinemaPlayerViewController: UIViewController,
         introHandledForEpisode = false
         outroHandledForEpisode = false
         hasSniffedFallbackForCurrentLoad = false
+        hasRetriedNetdiskTranscodeForCurrentLoad = (qualityPreferenceOverride?.lowercased() == "transcode")
+        hasSeenUnknownFormatForCurrentLoad = false
         isEscalatingSilently = false
         fallbackEscalator = nil
         playbackSession.isStreamLoaded = false
@@ -4608,7 +4613,7 @@ public final class CinemaPlayerViewController: UIViewController,
                     badge = self.context.isLive ? "LIVE" : ""
                 } else if let site = self.context.site, let ep = episode {
                     let prewarmed: ResolvedPlayback?
-                    if bypassPrewarmer {
+                    if bypassPrewarmer || qualityPreferenceOverride != nil {
                         prewarmed = nil
                     } else {
                         prewarmed = await PlaybackStreamPrewarmer.shared.takeOrAwaitPrewarmed(
@@ -4633,7 +4638,8 @@ public final class CinemaPlayerViewController: UIViewController,
                             parses: configParses,
                             storage: self.storage,
                             headerProxy: self.headerProxy,
-                            rangeProxy: self.rangeProxy
+                            rangeProxy: self.rangeProxy,
+                            qualityPreferenceOverride: qualityPreferenceOverride
                         )
                     }
                     try Task.checkCancellation()
@@ -4822,12 +4828,28 @@ public final class CinemaPlayerViewController: UIViewController,
         return false
     }
 
+    private var shouldRetainActiveHeaderProxySession: Bool {
+        guard activeHeaderProxySessionId != nil else { return false }
+        let hint = playbackSession.currentResolvedPlayback?.containerHint ?? currentEpisode()?.containerHint ?? ""
+        let allowCert = playbackSession.currentResolvedPlayback?.allowInvalidCert ?? currentEpisode()?.allowInvalidCert ?? false
+        return CmsClient.shouldRetainHeaderProxyForDirectOrMpv(
+            originalUrlString: currentOriginalStreamURL,
+            containerHint: hint,
+            allowInvalidCert: allowCert,
+            headers: currentResolvedHeaders
+        )
+    }
+
     /// Unified unwrap helper for Tier 1 (AVPlayer direct), Tier 3 (libmpv Metal hardware),
     /// and Tier 4 (libmpv multi-core software): preserves active netdisk range proxy, offline
-    /// HLS leases, and netdisk header-proxied HLS sessions, otherwise always unwraps back to
-    /// `currentOriginalStreamURL` + original headers and revokes any stale `LocalHeaderProxyServer` `<SID>`.
+    /// HLS leases, netdisk header-proxied HLS sessions, and HLS/disguised-TS header-proxy sessions;
+    /// only unwraps explicit direct byte-range containers back to `currentOriginalStreamURL`.
     private func unwrappedTargetForDirectOrMpv() -> (url: URL, headers: [String: String])? {
-        if activeRangeProxyResourceId != nil || activeOfflineHlsLease != nil || isActiveNetdiskHeaderProxySession {
+        if activeRangeProxyResourceId != nil
+            || activeOfflineHlsLease != nil
+            || isActiveNetdiskHeaderProxySession
+            || shouldRetainActiveHeaderProxySession
+        {
             guard let retained = currentResolvedURL else { return nil }
             return (retained, currentResolvedHeaders)
         }
@@ -4924,6 +4946,20 @@ public final class CinemaPlayerViewController: UIViewController,
             mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable
         )
 
+        let probedNeedsHlsWash = probeResult?.magicKind == .m3u8Playlist
+            || probeResult?.magicKind == .m3u8WithDisguisedSegments
+            || probeResult?.magicKind == .disguisedImageTs
+            || (!context.isLive && streamProfile.isHls)
+        var effectiveResolvedPlayback = resolvedPlayback
+        if probedNeedsHlsWash, var updatedPlayback = effectiveResolvedPlayback, updatedPlayback.containerHint.isEmpty {
+            updatedPlayback.containerHint = "m3u8"
+            effectiveResolvedPlayback = updatedPlayback
+        }
+        let effectiveHint = probedNeedsHlsWash
+            ? "m3u8"
+            : (effectiveResolvedPlayback?.containerHint ?? streamProfile.containerHint)
+
+        self.playbackSession.currentResolvedPlayback = effectiveResolvedPlayback
         self.currentOriginalStreamURL = effectiveOriginal
         self.currentResolvedHeaders = headers
         self.currentResolvedURL = resolvedURL
@@ -4933,10 +4969,17 @@ public final class CinemaPlayerViewController: UIViewController,
         var effectivePlan = decision.adaptivePlan
         var finalPlayableURL = resolvedURL
 
-        if decision.requiresProxyWash {
+        let shouldRetainResolvedHeaderProxy = CmsClient.shouldRetainHeaderProxyForDirectOrMpv(
+            originalUrlString: effectiveOriginal,
+            containerHint: effectiveHint,
+            allowInvalidCert: allowInvalidCert,
+            headers: headers
+        )
+
+        if decision.requiresProxyWash || (probedNeedsHlsWash && !Self.isLoopbackHost(resolvedURL.host)) {
             if activeRangeProxyResourceId != nil
                 || activeOfflineHlsLease != nil
-                || (resolvedPlayback?.isProxied == true && Self.isLoopbackHost(resolvedURL.host))
+                || ((resolvedPlayback?.isProxied == true || activeHeaderProxySessionId != nil) && Self.isLoopbackHost(resolvedURL.host))
             {
                 finalPlayableURL = resolvedURL
             } else if let rawUpstream = URL(string: effectiveOriginal) ?? (Self.isLoopbackHost(resolvedURL.host) ? nil : resolvedURL),
@@ -4954,11 +4997,12 @@ public final class CinemaPlayerViewController: UIViewController,
                 // Clean fallback instead of stalling silently if proxy registration fails.
                 finalPlayableURL = unwrapped.url
             }
-        } else if resolvedPlayback?.isProxied == true,
+        } else if (resolvedPlayback?.isProxied == true || activeHeaderProxySessionId != nil),
                   Self.isLoopbackHost(resolvedURL.host),
                   activeRangeProxyResourceId != nil
                       || activeOfflineHlsLease != nil
                       || isActiveNetdiskHeaderProxySession
+                      || shouldRetainResolvedHeaderProxy
                       || ((resolvedPlayback?.headerProxySessionId != nil)
                           && (currentLine()?.isNetdiskLine == true
                               || NetdiskShareResolver.detectDriveKey(for: effectiveOriginal, lineName: currentLine()?.name ?? "") != nil))
@@ -4966,8 +5010,7 @@ public final class CinemaPlayerViewController: UIViewController,
         {
             finalPlayableURL = resolvedURL
         } else if let unwrapped = unwrappedTargetForDirectOrMpv() {
-            // Tier 1 (without wash), Tier 3 (.mpvMetalHardware), and Tier 4 (.mpvMultiCoreSoftware)
-            // ALWAYS unwrap back to direct upstream URL + headers and revoke any stale Tier-2 proxy session.
+            // Only explicit direct byte-range containers (.mp4/.mkv/.mov/etc.) unwrap back to direct upstream URL.
             finalPlayableURL = unwrapped.url
         }
 
@@ -4979,7 +5022,7 @@ public final class CinemaPlayerViewController: UIViewController,
         let chosenURL = finalPlayableURL
 
         await MainActor.run {
-            self.playbackSession.currentResolvedPlayback = resolvedPlayback
+            self.playbackSession.currentResolvedPlayback = effectiveResolvedPlayback
             self.currentResolvedURL = chosenURL
             self.currentOriginalStreamURL = effectiveOriginal
             self.currentResolvedHeaders = headers
@@ -5130,6 +5173,28 @@ public final class CinemaPlayerViewController: UIViewController,
         if let authIssue = MarcoError.inferNetdiskAuthIssue(from: reason) {
             setBufferingOverlay(visible: false, text: nil)
             showNetdiskAuthError(authIssue)
+            return
+        }
+        let lowerReason = reason.lowercased()
+        let isUnknownFormat = hasSeenUnknownFormatForCurrentLoad
+            || lowerReason.contains("unrecognized file format")
+            || lowerReason.contains("unknown format")
+        let isNetdiskContext = activeRangeProxyResourceId != nil
+            || currentLine()?.isNetdiskLine == true
+            || (currentEpisode().flatMap { NetdiskShareResolver.detectDriveKey(for: $0.url, lineName: currentLine()?.name ?? "") } != nil)
+        if isUnknownFormat,
+           isNetdiskContext,
+           !hasRetriedNetdiskTranscodeForCurrentLoad,
+           !context.demoPreviewMode,
+           !context.isLive
+        {
+            hasRetriedNetdiskTranscodeForCurrentLoad = true
+            openCurrentEpisode(
+                startPositionMs: currentPositionMs,
+                bypassPrewarmer: true,
+                ensureProxiesHealthy: false,
+                qualityPreferenceOverride: "transcode"
+            )
             return
         }
         let candidateUrl = currentOriginalStreamURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5774,6 +5839,10 @@ public final class CinemaPlayerViewController: UIViewController,
     /// Silent zero-toast escalation along the 4-tier ladder (< 80ms transition, NEVER emits user toast).
     private func attemptSilentTierEscalation(fromPositionMs: Int64, failureReason: String) -> Bool {
         guard !isDismissing, !context.demoPreviewMode, !isEscalatingSilently else { return false }
+        let lowerEscReason = failureReason.lowercased()
+        if lowerEscReason.contains("unrecognized file format") || lowerEscReason.contains("unknown format") {
+            hasSeenUnknownFormatForCurrentLoad = true
+        }
 
         if fallbackEscalator == nil {
             fallbackEscalator = SilentFallbackEscalator(initialTier: activeDecoderTier)
@@ -9171,7 +9240,12 @@ public final class CinemaPlayerViewController: UIViewController,
                 pickedUrl.stopAccessingSecurityScopedResource()
             }
         }
-        guard let rawData = try? Data(contentsOf: pickedUrl), !rawData.isEmpty else {
+        var coordinatedData: Data?
+        var coordErr: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: pickedUrl, options: [], error: &coordErr) { coordUrl in
+            coordinatedData = try? Data(contentsOf: coordUrl)
+        }
+        guard let rawData = coordinatedData ?? (try? Data(contentsOf: pickedUrl)), !rawData.isEmpty else {
             showToast("无法读取所选字幕文件")
             return
         }
@@ -11924,7 +11998,11 @@ public final class CinemaPlayerViewController: UIViewController,
         pendingNetdiskAuthIssue = nil
         pendingNetdiskAuthPriorCredential = ""
         errorTitleLabel.text = "播放暂时遇到问题"
-        errorDetailLabel.text = detail
+        errorDetailLabel.text = MarcoError.friendlyPlaybackDiagnostic(
+            detail,
+            site: context.site,
+            lineName: currentLine()?.name ?? ""
+        )
         errorAuthActionButton.isHidden = true
         let canSwitchLine = lines.count > 1 || (context.isLive && (lines.first?.episodes.count ?? 0) > 1)
         errorSwitchLineButton.isHidden = !canSwitchLine

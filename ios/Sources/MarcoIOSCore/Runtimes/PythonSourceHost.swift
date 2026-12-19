@@ -391,11 +391,12 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
             .replacingOccurrences(of: "=", with: "")
     }
 
-    /// Registers a per-session Python proxy callback and returns `(token, proxyBaseURL)`
-    /// matching `MMPythonNativeBridge.mm` (`MMValidateProxyURL`) and `host.py` (`_validate_proxy`).
+    /// Registers a per-session Python or JS/DRPY proxy callback and returns `(token, proxyBaseURL)`
+    /// matching `MMPythonNativeBridge.mm` (`MMValidateProxyURL`), `host.py` (`_validate_proxy`), and `getProxy()`.
     public func register(
         isPrivate: Bool = false,
         storage: IOSStorageManager = .shared,
+        doKind: String = "py",
         handler: @escaping ProxyRequestHandler
     ) async throws -> (token: String, proxyBaseURL: String) {
         let boundPort = try await startIfNeeded()
@@ -410,7 +411,8 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
         }
         storageByToken[token] = storage
         lock.unlock()
-        let urlString = "http://127.0.0.1:\(boundPort)/_spider/\(token)/proxy?do=py&siteKey=\(token)"
+        let safeDo = doKind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "py" : doKind
+        let urlString = "http://127.0.0.1:\(boundPort)/_spider/\(token)/proxy?do=\(safeDo)&siteKey=\(token)"
         return (token, urlString)
     }
 
