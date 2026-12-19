@@ -6031,6 +6031,49 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(test_fn, source_danmaku_tests, f"SourceDanmakuTests.swift missing {test_fn}")
 
+    def test_remote_notice_and_home_sections_order_alignment_guardrails(self) -> None:
+        order_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "HomeSectionsOrderViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "static let staticReuseIdentifier",
+            "private let textStack = UIStackView()",
+            "private var switchTrailingConstraint: NSLayoutConstraint?",
+            "toggleSwitch.setContentCompressionResistancePriority(UILayoutPriority(999), for: .horizontal)",
+            "toggleSwitch.setContentHuggingPriority(UILayoutPriority(999), for: .horizontal)",
+            "subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)",
+            "textStack.trailingAnchor.constraint(equalTo: toggleSwitch.leadingAnchor, constant: -12)",
+            "isReorderable: false",
+            "isReorderable: true",
+            "showsReorderControl = isReorderable",
+            "stackTopConstraint.priority = UILayoutPriority(999)",
+            "stackBottomConstraint.priority = UILayoutPriority(999)",
+            "isPersistingLocalChange",
+            "override func prepareForReuse()",
+        ):
+            self.assertIn(token, order_src, f"HomeSectionsOrderViewController.swift missing {token}")
+
+        remote_svc = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "RemoteNoticeService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "https://marcotv.wlj9919.top/movie/updates/notice.json",
+            "resolveCachedBlocking(",
+            "private final class CallState: @unchecked Sendable",
+            "sanitizeActionUrl(",
+        ):
+            self.assertIn(token, remote_svc, f"RemoteNoticeService.swift missing {token}")
+
+        remote_presenter = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "App" / "RemoteNoticePresenter.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "private var blockingWindows:",
+            "private var fetchGeneration: UInt64 = 0",
+            "func detach(windowScene: UIWindowScene?)",
+        ):
+            self.assertIn(token, remote_presenter, f"RemoteNoticePresenter.swift missing {token}")
+
 
 if __name__ == "__main__":
     unittest.main()
