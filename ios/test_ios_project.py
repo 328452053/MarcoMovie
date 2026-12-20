@@ -6268,9 +6268,137 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             sim_tests_src,
         )
 
+    def test_ios_wallet_redesign_multi_ratings_and_fluid_search_guardrails(self):
+        # 1. Apple Wallet Stacked Card Deck component & Unified Netdisk + Source Config Center
+        wallet_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoWalletCardStackView.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public struct MarcoWalletCardSpec",
+            "public final class MarcoWalletCardView",
+            "public final class MarcoWalletCardStackView",
+            "public func setFanned(",
+        ):
+            self.assertIn(token, wallet_src, f"MarcoWalletCardStackView.swift missing {token}")
+
+        cfg_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "ConfigCenterViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "private let sourceCentersWalletDeck = MarcoWalletCardStackView()",
+            "private let netdiskWalletDeck = MarcoWalletCardStackView()",
+            "private final class NetdiskDriveActionSheetViewController",
+            "private func presentDriveActionPopup(for provider: NetdiskProvider)",
+            "private func executeSourceConfigOption(",
+            "private func presentInteractiveActionDialog(",
+        ):
+            self.assertIn(token, cfg_src, f"ConfigCenterViewController.swift missing {token}")
+
+        # 2. Home Hero startup flicker guard & per-site disk Hero cache
+        home_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "HomeViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "marco_home_site_hero_cache_v1.json",
+            "private var enrichedHeroVideoById: [String: CmsVideo]",
+            "static func rtPopcornEmblem(",
+            "static func imdbEmblem(",
+            "static func metacriticEmblem(",
+            "static func traktEmblem(",
+            "static func letterboxdEmblem(",
+        ):
+            self.assertIn(token, home_src, f"HomeViewController.swift missing {token}")
+
+        # 3. Fluid full-screen morph expansion for floating search
+        floating_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Search" / "MarcoFloatingSearchOverlayController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public var onPrepareFullSearchForMorph",
+            "public var onCompleteFullSearchMorph",
+            "if shouldUseFullScreenMorph, let prepareMorph = onPrepareFullSearchForMorph",
+        ):
+            self.assertIn(token, floating_src, f"MarcoFloatingSearchOverlayController.swift missing {token}")
+
+        search_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Search" / "SearchViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public func resolvedSearchBarFrameInWindow() -> CGRect?",
+            "public func prepareForFloatingMorphReveal()",
+            "public func completeFloatingMorphReveal(animated: Bool)",
+        ):
+            self.assertIn(token, search_src, f"SearchViewController.swift missing {token}")
+
+        # 4. Redesigned SourcesSettingsViewController (Top-Right Add Library, Sub & Live Wallet Decks, Spider Gateway Subpage, Runtime Mini-Cards)
+        sources_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SourcesSettingsViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public final class SourcesSettingsViewController:",
+            "public final class SpiderGatewaySettingsViewController:",
+            "marco.settings.sources.add_resource_library",
+            "marco.settings.sources.batch_site_manager",
+            "marco.settings.sources.spider_gateway_entry",
+            "marco.settings.sources.subscriptions_wallet",
+            "marco.settings.sources.live_wallet",
+            "marco.settings.sources.runtimes_section",
+            "private final class SourcesRuntimeMiniCardView",
+            "private final class SubscriptionCardDetailSheetController",
+            "private final class LiveSourceCardDetailSheetController",
+        ):
+            self.assertIn(token, sources_src, f"SourcesSettingsViewController.swift missing {token}")
+
+        # 5. Expanded Multi-Rating APIs & Settings Layout + Redone Software Update Page
+        split_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsSplitViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "case .netdisk: return ConfigCenterViewController(store: store)",
+            "case ratings = 10",
+            "case .ratings: return HeroRatingsSettingsViewController(store: store)",
+            "marco.settings.dashboard.sources",
+            "marco.settings.dashboard.netdisk",
+            "marco.settings.dashboard.ratings",
+        ):
+            self.assertIn(token, split_src, f"SettingsSplitViewController.swift missing {token}")
+
+        detail_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "marco.settings.hero.toggle.rt_audience",
+            "marco.settings.hero.toggle.imdb",
+            "marco.settings.hero.toggle.metacritic",
+            "marco.settings.hero.toggle.trakt",
+            "marco.settings.hero.toggle.letterboxd",
+            "marco.settings.hero.route_priority",
+            "marco.settings.hero.omdb_key",
+            "marco.settings.hero.trakt_key",
+            "private final class SoftwareUpdateMiniActionTile",
+            "private final class AboutUtilityTilesCell",
+            "marco.settings.software_update.check_or_cancel",
+        ):
+            self.assertIn(token, detail_src, f"SettingsDetailViewControllers.swift missing {token}")
+
+        logo_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "StylizedTitleLogoService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public struct OmdbRatingResult",
+            "public static func parseOmdbJson(",
+            "public static func testOmdbConnectivity(",
+            "public struct TraktRatingResult",
+            "public static func parseTraktSearchJson(",
+            "public static func testTraktConnectivity(",
+            "public static func normalizeRatingMirrorBaseUrl(",
+        ):
+            self.assertIn(token, logo_src, f"StylizedTitleLogoService.swift missing {token}")
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

@@ -2237,6 +2237,11 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
     public var doubanScore: Double?
     public var tmdbScore: Double?
     public var rtScore: Int?
+    public var rtAudienceScore: Int?
+    public var imdbScore: Double?
+    public var metacriticScore: Int?
+    public var traktScore: Double?
+    public var letterboxdScore: Double?
     public var mediaCategory: String
     public var lines: [CmsLine]
     public var sourceWarnings: [String]
@@ -2245,8 +2250,9 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, poster, remarks, year, area, actor, director
-        case description, tag, doubanScore, tmdbScore, rtScore, mediaCategory
-        case lines, sourceWarnings, backdropUrl, logoUrl
+        case description, tag, doubanScore, tmdbScore, rtScore
+        case rtAudienceScore, imdbScore, metacriticScore, traktScore, letterboxdScore
+        case mediaCategory, lines, sourceWarnings, backdropUrl, logoUrl
     }
 
     public init(
@@ -2267,7 +2273,12 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
         lines: [CmsLine] = [],
         sourceWarnings: [String] = [],
         backdropUrl: String = "",
-        logoUrl: String = ""
+        logoUrl: String = "",
+        rtAudienceScore: Int? = nil,
+        imdbScore: Double? = nil,
+        metacriticScore: Int? = nil,
+        traktScore: Double? = nil,
+        letterboxdScore: Double? = nil
     ) {
         self.id = id
         self.title = title
@@ -2282,6 +2293,11 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
         self.doubanScore = doubanScore
         self.tmdbScore = tmdbScore
         self.rtScore = rtScore
+        self.rtAudienceScore = rtAudienceScore
+        self.imdbScore = imdbScore
+        self.metacriticScore = metacriticScore
+        self.traktScore = traktScore
+        self.letterboxdScore = letterboxdScore
         self.mediaCategory = mediaCategory
         self.lines = lines
         self.sourceWarnings = sourceWarnings
@@ -2304,6 +2320,11 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
         self.doubanScore = try c.decodeIfPresent(Double.self, forKey: .doubanScore)
         self.tmdbScore = try c.decodeIfPresent(Double.self, forKey: .tmdbScore)
         self.rtScore = try c.decodeIfPresent(Int.self, forKey: .rtScore)
+        self.rtAudienceScore = try c.decodeIfPresent(Int.self, forKey: .rtAudienceScore)
+        self.imdbScore = try c.decodeIfPresent(Double.self, forKey: .imdbScore)
+        self.metacriticScore = try c.decodeIfPresent(Int.self, forKey: .metacriticScore)
+        self.traktScore = try c.decodeIfPresent(Double.self, forKey: .traktScore)
+        self.letterboxdScore = try c.decodeIfPresent(Double.self, forKey: .letterboxdScore)
         self.mediaCategory = try c.decodeIfPresent(String.self, forKey: .mediaCategory) ?? ""
         self.lines = try c.decodeIfPresent([CmsLine].self, forKey: .lines) ?? []
         self.sourceWarnings = try c.decodeIfPresent([String].self, forKey: .sourceWarnings) ?? []
@@ -4855,6 +4876,11 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public var heroShowDoubanRating: Bool
     public var heroShowTmdbRating: Bool
     public var heroShowRottenTomatoesRating: Bool
+    public var heroShowRtAudienceRating: Bool
+    public var heroShowImdbRating: Bool
+    public var heroShowMetacriticRating: Bool
+    public var heroShowTraktRating: Bool
+    public var heroShowLetterboxdRating: Bool
     public var heroShowMediaCategory: Bool
     public var heroShowCountryArea: Bool
     public var heroShowGenres: Bool
@@ -4871,6 +4897,10 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public var doubleTapRightAction: DoubleTapZoneAction
     public var tmdbApiMirror: String
     public var tmdbImageMirror: String
+    public var ratingApiRoutePriority: String
+    public var mdblistApiMirror: String
+    public var omdbApiMirror: String
+    public var traktApiMirror: String
     public var duoPosturePreviewMode: String
     public var playerClearLogoPosition: PlayerClearLogoPosition
     public var playerClearLogoVisibilityMode: PlayerClearLogoVisibilityMode
@@ -4881,6 +4911,20 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public var subtitleBottomOffsetPt: Double
     public var iosBottomDockStyle: IosBottomDockStyle
 
+    public static let supportedRatingApiRoutePriorities: [String] = [
+        "auto",
+        "mdblist_first",
+        "omdb_first",
+    ]
+
+    public static func normalizeRatingApiRoutePriority(_ raw: String) -> String {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if supportedRatingApiRoutePriorities.contains(lower) {
+            return lower
+        }
+        return "auto"
+    }
+
     /// Aggregated visibility configuration for Home immersive Hero brand emblems & metadata tags.
     public var heroMetadataDisplayOptions: HeroMetadataDisplayOptions {
         HeroMetadataDisplayOptions(
@@ -4890,7 +4934,12 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
             showMediaCategory: heroShowMediaCategory,
             showCountryArea: heroShowCountryArea,
             showGenres: heroShowGenres,
-            showYear: heroShowYear
+            showYear: heroShowYear,
+            showRtAudienceRating: heroShowRtAudienceRating,
+            showImdbRating: heroShowImdbRating,
+            showMetacriticRating: heroShowMetacriticRating,
+            showTraktRating: heroShowTraktRating,
+            showLetterboxdRating: heroShowLetterboxdRating
         )
     }
 
@@ -4964,11 +5013,14 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         case gridDensity, cardSubtitleMode
         case showHeroBanner, showContinueWatching, showCuratedDiscovery, showMountedLibraries
         case heroShowDoubanRating, heroShowTmdbRating, heroShowRottenTomatoesRating
+        case heroShowRtAudienceRating, heroShowImdbRating, heroShowMetacriticRating
+        case heroShowTraktRating, heroShowLetterboxdRating
         case heroShowMediaCategory, heroShowCountryArea, heroShowGenres, heroShowYear
         case homeSectionOrder, homeSectionHidden, iosPlayerToolbarItems
         case netdiskDriveOrder, prioritizeLoggedInDrives, liveAutoCategorize, liveHideUnreachable
         case doubleTapLeftAction, doubleTapCenterAction, doubleTapRightAction
         case tmdbApiMirror, tmdbImageMirror, duoPosturePreviewMode
+        case ratingApiRoutePriority, mdblistApiMirror, omdbApiMirror, traktApiMirror
         case playerClearLogoPosition, playerClearLogoVisibilityMode
         case playerClearLogoScale, playerClearLogoOffsetX, playerClearLogoOffsetY
         case subtitleFontSize, subtitleBottomOffsetPt, iosBottomDockStyle
@@ -5133,7 +5185,16 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         playerClearLogoOffsetY: Double = 0.0,
         subtitleFontSize: Double = PlaybackPreferences.subtitleDefaultFontSize,
         subtitleBottomOffsetPt: Double = 0.0,
-        iosBottomDockStyle: IosBottomDockStyle = .dynamicPill
+        iosBottomDockStyle: IosBottomDockStyle = .dynamicPill,
+        heroShowRtAudienceRating: Bool = true,
+        heroShowImdbRating: Bool = true,
+        heroShowMetacriticRating: Bool = true,
+        heroShowTraktRating: Bool = true,
+        heroShowLetterboxdRating: Bool = true,
+        ratingApiRoutePriority: String = "auto",
+        mdblistApiMirror: String = "",
+        omdbApiMirror: String = "",
+        traktApiMirror: String = ""
     ) {
         self.skipIntroSec = min(max(skipIntroSec, 0), 600)
         self.skipOutroSec = min(max(skipOutroSec, 0), 600)
@@ -5185,6 +5246,11 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         self.heroShowDoubanRating = heroShowDoubanRating
         self.heroShowTmdbRating = heroShowTmdbRating
         self.heroShowRottenTomatoesRating = heroShowRottenTomatoesRating
+        self.heroShowRtAudienceRating = heroShowRtAudienceRating
+        self.heroShowImdbRating = heroShowImdbRating
+        self.heroShowMetacriticRating = heroShowMetacriticRating
+        self.heroShowTraktRating = heroShowTraktRating
+        self.heroShowLetterboxdRating = heroShowLetterboxdRating
         self.heroShowMediaCategory = heroShowMediaCategory
         self.heroShowCountryArea = heroShowCountryArea
         self.heroShowGenres = heroShowGenres
@@ -5201,6 +5267,10 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         self.doubleTapRightAction = doubleTapRightAction
         self.tmdbApiMirror = tmdbApiMirror.trimmingCharacters(in: .whitespacesAndNewlines)
         self.tmdbImageMirror = tmdbImageMirror.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.ratingApiRoutePriority = Self.normalizeRatingApiRoutePriority(ratingApiRoutePriority)
+        self.mdblistApiMirror = mdblistApiMirror.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.omdbApiMirror = omdbApiMirror.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.traktApiMirror = traktApiMirror.trimmingCharacters(in: .whitespacesAndNewlines)
         self.duoPosturePreviewMode = Self.normalizeDuoPosturePreviewMode(duoPosturePreviewMode)
         self.playerClearLogoPosition = playerClearLogoPosition
         self.playerClearLogoVisibilityMode = playerClearLogoVisibilityMode
@@ -5223,6 +5293,10 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         let decodedRight = (try? c.decodeIfPresent(DoubleTapZoneAction.self, forKey: .doubleTapRightAction)) ?? .seekForward10
         let decodedTmdbApiMirror = try c.decodeIfPresent(String.self, forKey: .tmdbApiMirror) ?? ""
         let decodedTmdbImageMirror = try c.decodeIfPresent(String.self, forKey: .tmdbImageMirror) ?? ""
+        let decodedRatingRoutePriority = try c.decodeIfPresent(String.self, forKey: .ratingApiRoutePriority) ?? "auto"
+        let decodedMdblistMirror = try c.decodeIfPresent(String.self, forKey: .mdblistApiMirror) ?? ""
+        let decodedOmdbMirror = try c.decodeIfPresent(String.self, forKey: .omdbApiMirror) ?? ""
+        let decodedTraktMirror = try c.decodeIfPresent(String.self, forKey: .traktApiMirror) ?? ""
         let decodedDuoPosturePreviewMode = try c.decodeIfPresent(String.self, forKey: .duoPosturePreviewMode) ?? "auto"
         let decodedClearLogoPosRaw = try? c.decodeIfPresent(String.self, forKey: .playerClearLogoPosition)
         let decodedClearLogoPos = PlayerClearLogoPosition.fromId(decodedClearLogoPosRaw)
@@ -5297,7 +5371,16 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
             playerClearLogoOffsetY: decodedClearLogoOffsetY,
             subtitleFontSize: decodedSubtitleFontSize,
             subtitleBottomOffsetPt: decodedSubtitleBottomOffset,
-            iosBottomDockStyle: decodedDockStyle
+            iosBottomDockStyle: decodedDockStyle,
+            heroShowRtAudienceRating: try c.decodeIfPresent(Bool.self, forKey: .heroShowRtAudienceRating) ?? true,
+            heroShowImdbRating: try c.decodeIfPresent(Bool.self, forKey: .heroShowImdbRating) ?? true,
+            heroShowMetacriticRating: try c.decodeIfPresent(Bool.self, forKey: .heroShowMetacriticRating) ?? true,
+            heroShowTraktRating: try c.decodeIfPresent(Bool.self, forKey: .heroShowTraktRating) ?? true,
+            heroShowLetterboxdRating: try c.decodeIfPresent(Bool.self, forKey: .heroShowLetterboxdRating) ?? true,
+            ratingApiRoutePriority: decodedRatingRoutePriority,
+            mdblistApiMirror: decodedMdblistMirror,
+            omdbApiMirror: decodedOmdbMirror,
+            traktApiMirror: decodedTraktMirror
         )
     }
 }
@@ -5307,6 +5390,11 @@ public struct HeroMetadataDisplayOptions: Equatable, Hashable, Sendable {
     public var showDoubanRating: Bool
     public var showTmdbRating: Bool
     public var showRottenTomatoesRating: Bool
+    public var showRtAudienceRating: Bool
+    public var showImdbRating: Bool
+    public var showMetacriticRating: Bool
+    public var showTraktRating: Bool
+    public var showLetterboxdRating: Bool
     public var showMediaCategory: Bool
     public var showCountryArea: Bool
     public var showGenres: Bool
@@ -5319,11 +5407,21 @@ public struct HeroMetadataDisplayOptions: Equatable, Hashable, Sendable {
         showMediaCategory: Bool = true,
         showCountryArea: Bool = true,
         showGenres: Bool = true,
-        showYear: Bool = true
+        showYear: Bool = true,
+        showRtAudienceRating: Bool = true,
+        showImdbRating: Bool = true,
+        showMetacriticRating: Bool = true,
+        showTraktRating: Bool = true,
+        showLetterboxdRating: Bool = true
     ) {
         self.showDoubanRating = showDoubanRating
         self.showTmdbRating = showTmdbRating
         self.showRottenTomatoesRating = showRottenTomatoesRating
+        self.showRtAudienceRating = showRtAudienceRating
+        self.showImdbRating = showImdbRating
+        self.showMetacriticRating = showMetacriticRating
+        self.showTraktRating = showTraktRating
+        self.showLetterboxdRating = showLetterboxdRating
         self.showMediaCategory = showMediaCategory
         self.showCountryArea = showCountryArea
         self.showGenres = showGenres
@@ -5333,7 +5431,23 @@ public struct HeroMetadataDisplayOptions: Equatable, Hashable, Sendable {
     public static let allEnabled = HeroMetadataDisplayOptions()
 
     public var anyRatingEnabled: Bool {
-        showDoubanRating || showTmdbRating || showRottenTomatoesRating
+        showDoubanRating
+            || showTmdbRating
+            || showRottenTomatoesRating
+            || showRtAudienceRating
+            || showImdbRating
+            || showMetacriticRating
+            || showTraktRating
+            || showLetterboxdRating
+    }
+
+    public var anyExternalApiRatingEnabled: Bool {
+        showRottenTomatoesRating
+            || showRtAudienceRating
+            || showImdbRating
+            || showMetacriticRating
+            || showTraktRating
+            || showLetterboxdRating
     }
 
     public var anyTaxonomyEnabled: Bool {

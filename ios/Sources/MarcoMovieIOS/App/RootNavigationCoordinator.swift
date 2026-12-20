@@ -742,6 +742,29 @@ public final class RootNavigationCoordinator: UIViewController,
                 autoFocusKeyboard: autoFocusKeyboard,
                 animateEntrance: animated
             )
+            weak var morphedSearchVC: SearchViewController?
+            overlay.onPrepareFullSearchForMorph = { [weak self] payload in
+                guard let self = self else { return nil }
+                let pushed = self.pushSearch(
+                    query: payload.shouldExecuteImmediately ? payload.query : nil,
+                    prefillQuery: payload.shouldExecuteImmediately ? nil : payload.query,
+                    scope: payload.scope,
+                    animated: false
+                )
+                morphedSearchVC = pushed
+                if let nav = self.currentActiveNavigationController() {
+                    nav.view.layoutIfNeeded()
+                }
+                pushed?.view.layoutIfNeeded()
+                if animated && !UIAccessibility.isReduceMotionEnabled {
+                    pushed?.prepareForFloatingMorphReveal()
+                }
+                return pushed?.resolvedSearchBarFrameInWindow()
+            }
+            overlay.onCompleteFullSearchMorph = { [weak self] in
+                self?.activeFloatingSearchController = nil
+                morphedSearchVC?.completeFloatingMorphReveal(animated: animated)
+            }
             overlay.onExpandToFullSearch = { [weak self] payload in
                 guard let self = self else { return }
                 self.activeFloatingSearchController = nil
@@ -1840,13 +1863,14 @@ public final class RootNavigationCoordinator: UIViewController,
         setNeedsStatusBarAppearanceUpdate()
     }
 
+    @discardableResult
     private func pushSearch(
         query: String?,
         prefillQuery: String? = nil,
         scope: SearchSourceSelectionMode? = nil,
         animated: Bool
-    ) {
-        guard let nav = currentActiveNavigationController() else { return }
+    ) -> SearchViewController? {
+        guard let nav = currentActiveNavigationController() else { return nil }
         if let existing = nav.topViewController as? SearchViewController {
             if let scope {
                 existing.applySearchScope(scope, triggerSearchIfQueryPresent: false)
@@ -1857,7 +1881,7 @@ public final class RootNavigationCoordinator: UIViewController,
                 existing.prefillSearchText(prefill)
             }
             reconcileNavigationChrome(for: nav, animated: animated)
-            return
+            return existing
         }
         let searchVC = SearchViewController(
             store: AppStateStore.shared,
@@ -1868,6 +1892,7 @@ public final class RootNavigationCoordinator: UIViewController,
         nav.setNavigationBarHidden(false, animated: animated)
         nav.pushViewController(searchVC, animated: animated)
         reconcileNavigationChrome(for: nav, animated: animated)
+        return searchVC
     }
 
     private func isPushedOrImmersiveContent(in nav: UINavigationController) -> Bool {

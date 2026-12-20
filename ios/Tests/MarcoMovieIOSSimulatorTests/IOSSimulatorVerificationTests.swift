@@ -3243,26 +3243,35 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             )
         }
 
-        // 3B. Dedicated HeroRatingsSettingsViewController (3 rating toggles + 4 taxonomy toggles + 7 data-source/guide rows)
+        // 3B. Dedicated HeroRatingsSettingsViewController (8 rating toggles + 4 taxonomy toggles + 7 API route/guide rows)
         let heroRatingsEntryCell = appearanceVC.tableView(appearanceVC.tableView, cellForRowAt: IndexPath(row: 1, section: 1))
         XCTAssertEqual(heroRatingsEntryCell.accessibilityIdentifier, "marco.settings.home.hero_ratings")
         let heroRatingsVC = HeroRatingsSettingsViewController(store: AppStateStore.shared)
         heroRatingsVC.loadViewIfNeeded()
         heroRatingsVC.view.layoutIfNeeded()
         XCTAssertEqual(heroRatingsVC.numberOfSections(in: heroRatingsVC.tableView), 3)
-        XCTAssertEqual(heroRatingsVC.tableView(heroRatingsVC.tableView, numberOfRowsInSection: 0), 3)
+        XCTAssertEqual(heroRatingsVC.tableView(heroRatingsVC.tableView, numberOfRowsInSection: 0), 8)
         XCTAssertEqual(heroRatingsVC.tableView(heroRatingsVC.tableView, numberOfRowsInSection: 1), 4)
         XCTAssertEqual(heroRatingsVC.tableView(heroRatingsVC.tableView, numberOfRowsInSection: 2), 7)
         let expectedHeroToggleIds = [
             (0, 0, "marco.settings.hero.toggle.douban"),
             (0, 1, "marco.settings.hero.toggle.tmdb"),
             (0, 2, "marco.settings.hero.toggle.rt"),
+            (0, 3, "marco.settings.hero.toggle.rt_audience"),
+            (0, 4, "marco.settings.hero.toggle.imdb"),
+            (0, 5, "marco.settings.hero.toggle.metacritic"),
+            (0, 6, "marco.settings.hero.toggle.trakt"),
+            (0, 7, "marco.settings.hero.toggle.letterboxd"),
             (1, 0, "marco.settings.hero.toggle.category"),
             (1, 1, "marco.settings.hero.toggle.area"),
             (1, 2, "marco.settings.hero.toggle.genres"),
             (1, 3, "marco.settings.hero.toggle.year"),
+            (2, 0, "marco.settings.hero.route_priority"),
             (2, 1, "marco.settings.hero.tmdb_key"),
-            (2, 4, "marco.settings.hero.mdblist_key"),
+            (2, 2, "marco.settings.hero.mdblist_key"),
+            (2, 3, "marco.settings.hero.omdb_key"),
+            (2, 4, "marco.settings.hero.trakt_key"),
+            (2, 5, "marco.settings.hero.douban_status"),
             (2, 6, "marco.settings.hero.datasource_guide"),
         ]
         for (sec, row, expectedId) in expectedHeroToggleIds {

@@ -825,6 +825,51 @@ public final class SearchViewController: UIViewController,
         }
     }
 
+    /// Returns the live frame of the search input field in window coordinates so the floating
+    /// search overlay can morph seamlessly into the exact full-screen search bar slot.
+    public func resolvedSearchBarFrameInWindow() -> CGRect? {
+        guard isViewLoaded else { return nil }
+        view.layoutIfNeeded()
+        let anchorView: UIView = searchBar.searchTextField.bounds.width > 10 ? searchBar.searchTextField : searchBar
+        let frame = anchorView.convert(anchorView.bounds, to: view.window)
+        guard frame.width > 20, frame.height > 16 else { return nil }
+        return frame
+    }
+
+    /// Prepares body content beneath the search bar for a subtle upward reveal synced with the floating-search morph.
+    public func prepareForFloatingMorphReveal() {
+        guard isViewLoaded, !UIAccessibility.isReduceMotionEnabled else { return }
+        collectionView?.alpha = 0.0
+        collectionView?.transform = CGAffineTransform(translationX: 0, y: 18)
+        sourceScopeScroll.alpha = 0.0
+        modeAndAiRow.alpha = 0.0
+        emptyStateView.alpha = 0.0
+    }
+
+    /// Smoothly reveals the full SearchViewController body as the floating search morph finishes expanding.
+    public func completeFloatingMorphReveal(animated: Bool) {
+        guard isViewLoaded else { return }
+        let apply = {
+            self.collectionView?.alpha = 1.0
+            self.collectionView?.transform = .identity
+            self.sourceScopeScroll.alpha = 1.0
+            self.modeAndAiRow.alpha = 1.0
+            self.emptyStateView.alpha = 1.0
+        }
+        guard animated && !UIAccessibility.isReduceMotionEnabled else {
+            apply()
+            return
+        }
+        UIView.animate(
+            withDuration: 0.24,
+            delay: 0,
+            usingSpringWithDamping: 0.90,
+            initialSpringVelocity: 0.35,
+            options: [.allowUserInteraction, .beginFromCurrentState],
+            animations: apply
+        )
+    }
+
     /// Updates the active source scope (`.all`, `.fixedGroup`, or one-time `.adHoc`) and optionally re-runs an active query.
     public func applySearchScope(_ mode: SearchSourceSelectionMode, triggerSearchIfQueryPresent: Bool = true) {
         let prev = sourceSelectionMode

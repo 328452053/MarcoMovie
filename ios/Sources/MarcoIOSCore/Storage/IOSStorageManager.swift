@@ -1012,6 +1012,10 @@ public final class IOSStorageManager: @unchecked Sendable {
     private static let privateTmdbApiKeyAccount = "private_marco_tmdb_api_key_v1"
     private static let mdblistApiKeyAccount = "marco_mdblist_api_key_v1"
     private static let privateMdblistApiKeyAccount = "private_marco_mdblist_api_key_v1"
+    private static let omdbApiKeyAccount = "marco_omdb_api_key_v1"
+    private static let privateOmdbApiKeyAccount = "private_marco_omdb_api_key_v1"
+    private static let traktClientIdAccount = "marco_trakt_client_id_v1"
+    private static let privateTraktClientIdAccount = "private_marco_trakt_client_id_v1"
     private static let assrtApiTokenAccount = "marco_assrt_api_token_v1"
     private static let privateAssrtApiTokenAccount = "private_marco_assrt_api_token_v1"
     private static let openSubtitlesApiKeyAccount = "marco_opensubtitles_api_key_v1"
@@ -4253,6 +4257,114 @@ public final class IOSStorageManager: @unchecked Sendable {
         !mdblistApiKey().isEmpty
     }
 
+    public func publicOmdbApiKey() -> String {
+        guard let raw = cachedKeychainString(forAccount: Self.omdbApiKeyAccount) else {
+            return ""
+        }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func savePublicOmdbApiKey(_ rawKey: String) {
+        let trimmed = StylizedTitleLogoService.normalizeOmdbApiKey(rawKey)
+        if trimmed.isEmpty {
+            try? deleteCachedKeychain(forAccount: Self.omdbApiKeyAccount)
+        } else {
+            try? setCachedKeychainString(trimmed, forAccount: Self.omdbApiKeyAccount)
+        }
+        if self === Self.shared {
+            StylizedTitleLogoService.shared.clearOmdbCache()
+        }
+    }
+
+    public func privateOmdbApiKey() -> String {
+        guard let raw = cachedKeychainString(forAccount: Self.privateOmdbApiKeyAccount) else {
+            return ""
+        }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func savePrivateOmdbApiKey(_ rawKey: String) {
+        let trimmed = StylizedTitleLogoService.normalizeOmdbApiKey(rawKey)
+        if trimmed.isEmpty {
+            try? deleteCachedKeychain(forAccount: Self.privateOmdbApiKeyAccount)
+        } else {
+            try? setCachedKeychainString(trimmed, forAccount: Self.privateOmdbApiKeyAccount)
+        }
+        if self === Self.shared {
+            StylizedTitleLogoService.shared.clearOmdbCache()
+        }
+    }
+
+    public func omdbApiKey() -> String {
+        isPrivateSpaceActive ? privateOmdbApiKey() : publicOmdbApiKey()
+    }
+
+    public func saveOmdbApiKey(_ rawKey: String) {
+        if isPrivateSpaceActive {
+            savePrivateOmdbApiKey(rawKey)
+        } else {
+            savePublicOmdbApiKey(rawKey)
+        }
+    }
+
+    public var hasOmdbApiKey: Bool {
+        !omdbApiKey().isEmpty
+    }
+
+    public func publicTraktClientId() -> String {
+        guard let raw = cachedKeychainString(forAccount: Self.traktClientIdAccount) else {
+            return ""
+        }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func savePublicTraktClientId(_ rawKey: String) {
+        let trimmed = StylizedTitleLogoService.normalizeTraktClientId(rawKey)
+        if trimmed.isEmpty {
+            try? deleteCachedKeychain(forAccount: Self.traktClientIdAccount)
+        } else {
+            try? setCachedKeychainString(trimmed, forAccount: Self.traktClientIdAccount)
+        }
+        if self === Self.shared {
+            StylizedTitleLogoService.shared.clearTraktCache()
+        }
+    }
+
+    public func privateTraktClientId() -> String {
+        guard let raw = cachedKeychainString(forAccount: Self.privateTraktClientIdAccount) else {
+            return ""
+        }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func savePrivateTraktClientId(_ rawKey: String) {
+        let trimmed = StylizedTitleLogoService.normalizeTraktClientId(rawKey)
+        if trimmed.isEmpty {
+            try? deleteCachedKeychain(forAccount: Self.privateTraktClientIdAccount)
+        } else {
+            try? setCachedKeychainString(trimmed, forAccount: Self.privateTraktClientIdAccount)
+        }
+        if self === Self.shared {
+            StylizedTitleLogoService.shared.clearTraktCache()
+        }
+    }
+
+    public func traktClientId() -> String {
+        isPrivateSpaceActive ? privateTraktClientId() : publicTraktClientId()
+    }
+
+    public func saveTraktClientId(_ rawKey: String) {
+        if isPrivateSpaceActive {
+            savePrivateTraktClientId(rawKey)
+        } else {
+            savePublicTraktClientId(rawKey)
+        }
+    }
+
+    public var hasTraktClientId: Bool {
+        !traktClientId().isEmpty
+    }
+
     // MARK: - Online Subtitle Search API Credentials (Keychain-backed, Public / Private Isolated)
 
     public func assrtApiToken(isPrivateSpace: Bool? = nil) -> String {
@@ -4346,6 +4458,59 @@ public final class IOSStorageManager: @unchecked Sendable {
             DohResolver.shared.clearCache()
             TmdbNetworkCoordinator.shared.resetCircuitBreakers()
             StylizedTitleLogoService.shared.clearAllCaches()
+        }
+    }
+
+    public func mdblistApiMirror() -> String {
+        preferences().mdblistApiMirror.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func setMdblistApiMirror(_ rawMirror: String) {
+        let clean = rawMirror.trimmingCharacters(in: .whitespacesAndNewlines)
+        updatePreferences { prefs in
+            prefs.mdblistApiMirror = clean
+        }
+        if self === Self.shared {
+            StylizedTitleLogoService.shared.clearMdblistCache()
+        }
+    }
+
+    public func omdbApiMirror() -> String {
+        preferences().omdbApiMirror.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func setOmdbApiMirror(_ rawMirror: String) {
+        let clean = rawMirror.trimmingCharacters(in: .whitespacesAndNewlines)
+        updatePreferences { prefs in
+            prefs.omdbApiMirror = clean
+        }
+        if self === Self.shared {
+            StylizedTitleLogoService.shared.clearOmdbCache()
+        }
+    }
+
+    public func traktApiMirror() -> String {
+        preferences().traktApiMirror.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func setTraktApiMirror(_ rawMirror: String) {
+        let clean = rawMirror.trimmingCharacters(in: .whitespacesAndNewlines)
+        updatePreferences { prefs in
+            prefs.traktApiMirror = clean
+        }
+        if self === Self.shared {
+            StylizedTitleLogoService.shared.clearTraktCache()
+        }
+    }
+
+    public func ratingApiRoutePriority() -> String {
+        PlaybackPreferences.normalizeRatingApiRoutePriority(preferences().ratingApiRoutePriority)
+    }
+
+    public func setRatingApiRoutePriority(_ rawPriority: String) {
+        let norm = PlaybackPreferences.normalizeRatingApiRoutePriority(rawPriority)
+        updatePreferences { prefs in
+            prefs.ratingApiRoutePriority = norm
         }
     }
 
@@ -4976,6 +5141,10 @@ public final class IOSStorageManager: @unchecked Sendable {
             _ = self.cachedKeychainData(forAccount: Self.privateTmdbApiKeyAccount)
             _ = self.cachedKeychainData(forAccount: Self.mdblistApiKeyAccount)
             _ = self.cachedKeychainData(forAccount: Self.privateMdblistApiKeyAccount)
+            _ = self.cachedKeychainData(forAccount: Self.omdbApiKeyAccount)
+            _ = self.cachedKeychainData(forAccount: Self.privateOmdbApiKeyAccount)
+            _ = self.cachedKeychainData(forAccount: Self.traktClientIdAccount)
+            _ = self.cachedKeychainData(forAccount: Self.privateTraktClientIdAccount)
             _ = self.cachedKeychainData(forAccount: Self.assrtApiTokenAccount)
             _ = self.cachedKeychainData(forAccount: Self.privateAssrtApiTokenAccount)
             _ = self.cachedKeychainData(forAccount: Self.openSubtitlesApiKeyAccount)
@@ -5328,6 +5497,10 @@ public final class IOSStorageManager: @unchecked Sendable {
         mergedPrefs.iosMpvLargeBuffer = preferencesCache.iosMpvLargeBuffer
         mergedPrefs.tmdbApiMirror = preferencesCache.tmdbApiMirror
         mergedPrefs.tmdbImageMirror = preferencesCache.tmdbImageMirror
+        mergedPrefs.ratingApiRoutePriority = preferencesCache.ratingApiRoutePriority
+        mergedPrefs.mdblistApiMirror = preferencesCache.mdblistApiMirror
+        mergedPrefs.omdbApiMirror = preferencesCache.omdbApiMirror
+        mergedPrefs.traktApiMirror = preferencesCache.traktApiMirror
         preferencesCache = mergedPrefs
         bumpConfigVersionLocked()
         persistAllFilesLocked()
@@ -5388,6 +5561,17 @@ public final class IOSStorageManager: @unchecked Sendable {
             try setCachedKeychainString(pubKey, forAccount: Self.privateMdblistApiKeyAccount)
         }
 
+        func copyPublicOmdbAndTraktKeysToPrivateLocked() throws {
+            let pubOmdb = publicOmdbApiKey()
+            if !pubOmdb.isEmpty {
+                try setCachedKeychainString(pubOmdb, forAccount: Self.privateOmdbApiKeyAccount)
+            }
+            let pubTrakt = publicTraktClientId()
+            if !pubTrakt.isEmpty {
+                try setCachedKeychainString(pubTrakt, forAccount: Self.privateTraktClientIdAccount)
+            }
+        }
+
         func copyPublicNetdiskCredentialsToPrivateLocked() throws -> Int {
             var copiedCount = 0
             for provider in NetdiskProvider.allCases {
@@ -5420,6 +5604,7 @@ public final class IOSStorageManager: @unchecked Sendable {
             try copyPublicSpiderGatewayToPrivateLocked()
             copiedTmdbKey = try copyPublicTmdbKeyToPrivateLocked()
             try copyPublicMdblistKeyToPrivateLocked()
+            try copyPublicOmdbAndTraktKeysToPrivateLocked()
             copiedNetdiskCount = try copyPublicNetdiskCredentialsToPrivateLocked()
 
             if scope == .allSettingsAndCloneSources {
@@ -5566,10 +5751,19 @@ public final class IOSStorageManager: @unchecked Sendable {
             next.heroShowDoubanRating = preferencesCache.heroShowDoubanRating
             next.heroShowTmdbRating = preferencesCache.heroShowTmdbRating
             next.heroShowRottenTomatoesRating = preferencesCache.heroShowRottenTomatoesRating
+            next.heroShowRtAudienceRating = preferencesCache.heroShowRtAudienceRating
+            next.heroShowImdbRating = preferencesCache.heroShowImdbRating
+            next.heroShowMetacriticRating = preferencesCache.heroShowMetacriticRating
+            next.heroShowTraktRating = preferencesCache.heroShowTraktRating
+            next.heroShowLetterboxdRating = preferencesCache.heroShowLetterboxdRating
             next.heroShowMediaCategory = preferencesCache.heroShowMediaCategory
             next.heroShowCountryArea = preferencesCache.heroShowCountryArea
             next.heroShowGenres = preferencesCache.heroShowGenres
             next.heroShowYear = preferencesCache.heroShowYear
+            next.ratingApiRoutePriority = preferencesCache.ratingApiRoutePriority
+            next.mdblistApiMirror = preferencesCache.mdblistApiMirror
+            next.omdbApiMirror = preferencesCache.omdbApiMirror
+            next.traktApiMirror = preferencesCache.traktApiMirror
             next.homeSectionOrder = preferencesCache.homeSectionOrder
             next.homeSectionHidden = preferencesCache.homeSectionHidden
             privatePreferencesCache = next
@@ -5623,6 +5817,8 @@ public final class IOSStorageManager: @unchecked Sendable {
             try? deleteCachedKeychain(forAccount: Self.accountPrivateSpiderGatewaySecret)
             try? deleteCachedKeychain(forAccount: Self.privateTmdbApiKeyAccount)
             try? deleteCachedKeychain(forAccount: Self.privateMdblistApiKeyAccount)
+            try? deleteCachedKeychain(forAccount: Self.privateOmdbApiKeyAccount)
+            try? deleteCachedKeychain(forAccount: Self.privateTraktClientIdAccount)
             try? deleteCachedKeychain(forAccount: Self.privateAssrtApiTokenAccount)
             try? deleteCachedKeychain(forAccount: Self.privateOpenSubtitlesApiKeyAccount)
             try? deleteCachedKeychain(forAccount: Self.privateCustomSubtitleApiUrlAccount)
@@ -5723,6 +5919,10 @@ public final class IOSStorageManager: @unchecked Sendable {
         try? deleteCachedKeychain(forAccount: Self.privateTmdbApiKeyAccount)
         try? deleteCachedKeychain(forAccount: Self.mdblistApiKeyAccount)
         try? deleteCachedKeychain(forAccount: Self.privateMdblistApiKeyAccount)
+        try? deleteCachedKeychain(forAccount: Self.omdbApiKeyAccount)
+        try? deleteCachedKeychain(forAccount: Self.privateOmdbApiKeyAccount)
+        try? deleteCachedKeychain(forAccount: Self.traktClientIdAccount)
+        try? deleteCachedKeychain(forAccount: Self.privateTraktClientIdAccount)
         try? deleteCachedKeychain(forAccount: Self.assrtApiTokenAccount)
         try? deleteCachedKeychain(forAccount: Self.privateAssrtApiTokenAccount)
         try? deleteCachedKeychain(forAccount: Self.openSubtitlesApiKeyAccount)

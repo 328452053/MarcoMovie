@@ -87,6 +87,124 @@ public class MarcoBaseSettingsTableController: UITableViewController {
         return cell
     }
 
+    /// Renders a crisp 28x28 rounded squircle SF Symbol badge image for settings rows.
+    func makeIconBadgeImage(symbol: String, color: UIColor, side: CGFloat = 28) -> UIImage {
+        let size = CGSize(width: side, height: side)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { ctx in
+            let rect = CGRect(origin: .zero, size: size)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: side * 0.27)
+            color.setFill()
+            path.fill()
+
+            let cg = ctx.cgContext
+            cg.saveGState()
+            path.addClip()
+            if let grad = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [
+                    UIColor.white.withAlphaComponent(0.22).cgColor,
+                    UIColor.clear.cgColor,
+                    UIColor.black.withAlphaComponent(0.12).cgColor,
+                ] as CFArray,
+                locations: [0.0, 0.5, 1.0]
+            ) {
+                cg.drawLinearGradient(
+                    grad,
+                    start: CGPoint(x: size.width * 0.5, y: 0),
+                    end: CGPoint(x: size.width * 0.5, y: size.height),
+                    options: []
+                )
+            }
+            cg.restoreGState()
+
+            if let sym = MarcoSymbols.image(
+                symbol,
+                pointSize: side * 0.48,
+                weight: .semibold,
+                hierarchicalColor: .white
+            ) {
+                let symSize = sym.size
+                let drawRect = CGRect(
+                    x: (size.width - symSize.width) * 0.5,
+                    y: (size.height - symSize.height) * 0.5,
+                    width: symSize.width,
+                    height: symSize.height
+                )
+                sym.draw(in: drawRect)
+            }
+        }
+    }
+
+    /// Renders a crisp 28x28 colored brand monogram tile (e.g. 豆 / TM / RT / IM / MC / TK / LB) for rating metrics.
+    func makeMetricBadgeImage(
+        monogram: String,
+        background: UIColor,
+        foreground: UIColor = .white,
+        side: CGFloat = 28
+    ) -> UIImage {
+        let size = CGSize(width: side, height: side)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { _ in
+            let rect = CGRect(origin: .zero, size: size)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: side * 0.27)
+            background.setFill()
+            path.fill()
+
+            let fontSize: CGFloat = monogram.count <= 1 ? side * 0.50 : side * 0.40
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: fontSize, weight: .heavy),
+                .foregroundColor: foreground,
+            ]
+            let attr = NSAttributedString(string: monogram, attributes: attrs)
+            let textSize = attr.size()
+            let textRect = CGRect(
+                x: (size.width - textSize.width) * 0.5,
+                y: (size.height - textSize.height) * 0.5,
+                width: textSize.width,
+                height: textSize.height
+            )
+            attr.draw(in: textRect)
+        }
+    }
+
+    func makeIconValueCell(
+        title: String,
+        detail: String? = nil,
+        symbol: String,
+        tint: UIColor,
+        accessory: UITableViewCell.AccessoryType = .none
+    ) -> UITableViewCell {
+        let cell = makeValueCell(title: title, detail: detail, accessory: accessory)
+        cell.imageView?.image = makeIconBadgeImage(symbol: symbol, color: tint)
+        return cell
+    }
+
+    func makeIconSubtitleCell(
+        title: String,
+        subtitle: String,
+        symbol: String,
+        tint: UIColor,
+        accessory: UITableViewCell.AccessoryType = .none
+    ) -> UITableViewCell {
+        let cell = makeSubtitleCell(title: title, subtitle: subtitle, accessory: accessory)
+        cell.imageView?.image = makeIconBadgeImage(symbol: symbol, color: tint)
+        return cell
+    }
+
+    func makeIconToggleCell(
+        title: String,
+        subtitle: String? = nil,
+        symbol: String,
+        tint: UIColor,
+        isOn: Bool,
+        onChange: @escaping (Bool) -> Void
+    ) -> UITableViewCell {
+        let cell = makeToggleCell(title: title, subtitle: subtitle, isOn: isOn, onChange: onChange)
+        cell.imageView?.image = makeIconBadgeImage(symbol: symbol, color: tint)
+        return cell
+    }
+
     func showMessage(title: String, message: String) {
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "好的", style: .default))
@@ -337,423 +455,7 @@ public class MarcoBaseSettingsTableController: UITableViewController {
     }
 }
 
-// MARK: - 1. 片源与订阅管理
-
-public final class SourcesSettingsViewController: MarcoBaseSettingsTableController {
-    private var subscriptions: [SubscriptionEntry] = []
-    private var gatewayHealthNote: String = "点击检测与自建蜘蛛网关的连通性及延迟"
-    private var isCheckingGateway = false
-
-    public init(store: AppStateStore = .shared) {
-        super.init(pageTitle: "订阅与片源管理", store: store)
-    }
-
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
-
-    public override func viewDidLoad() {
-        super.viewDidLoad()
-        let nc = NotificationCenter.default
-        nc.addObserver(self, selector: #selector(handlePrivacyOrStateChanged), name: .marcoPrivacyDidChange, object: nil)
-        nc.addObserver(self, selector: #selector(handlePrivacyOrStateChanged), name: .marcoStateDidChange, object: nil)
-        reloadList()
-    }
-
-    public override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        reloadList()
-    }
-
-    @objc private func handlePrivacyOrStateChanged() {
-        reloadList()
-    }
-
-    private func reloadList() {
-        subscriptions = store.storage.subscriptions().filter {
-            $0.isEffectivelyPrivate == store.isPrivacySpaceUnlocked
-        }
-        tableView.reloadData()
-    }
-
-    public override func numberOfSections(in tableView: UITableView) -> Int { 5 }
-
-    public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        switch section {
-        case 0: return "资源库与片源管理"
-        case 1: return "导入订阅源"
-        case 2: return "已配置订阅（\(subscriptions.count)）"
-        case 3: return "蜘蛛网关（BYO Spider Gateway）"
-        case 4: return "本机内置脚本与解码运行时状态"
-        default: return nil
-        }
-    }
-
-    public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        switch section {
-        case 0: return "网盘账号授权请在「网盘账号」或首页右上角云盘入口管理。"
-        case 3: return "启用后可将 Android JAR 类型的片源转发至您自建的蜘蛛网关节点。"
-        default: return nil
-        }
-    }
-
-    public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        switch section {
-        case 0: return 2
-        case 1: return 2
-        case 2: return max(subscriptions.count, 1)
-        case 3: return 3
-        case 4: return 4
-        default: return 0
-        }
-    }
-
-    public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        switch indexPath.section {
-        case 0:
-            if indexPath.row == 0 {
-                return makeSubtitleCell(
-                    title: "添加资源库向导",
-                    subtitle: "一键添加 Emby / Jellyfin / Plex / WebDAV / SMB / AList / 本地文件",
-                    accessory: .disclosureIndicator
-                )
-            }
-            let cell = makeSubtitleCell(
-                title: "片源与线路批量管理",
-                subtitle: "多选批量开启/停用、置顶、删除与恢复已删线路",
-                accessory: .disclosureIndicator
-            )
-            cell.imageView?.image = MarcoSymbols.image(
-                "slider.horizontal.3",
-                pointSize: 18,
-                weight: .medium,
-                hierarchicalColor: MarcoColors.accentTint
-            )
-            cell.imageView?.tintColor = MarcoColors.accentTint
-            cell.accessibilityIdentifier = "marco.settings.sources.batch_site_manager"
-            return cell
-
-        case 1:
-            if indexPath.row == 0 {
-                return makeSubtitleCell(
-                    title: "添加远程 URL 订阅",
-                    subtitle: "支持 TVBox / CatVod JSON、多仓地址与 Base64/隐写配置",
-                    accessory: .disclosureIndicator
-                )
-            }
-            return makeSubtitleCell(
-                title: "粘贴本地 JSON 配置",
-                subtitle: "直接导入文本格式的片源配置",
-                accessory: .disclosureIndicator
-            )
-
-        case 2:
-            if subscriptions.isEmpty {
-                let cell = makeValueCell(title: "暂未导入任何订阅源")
-                cell.selectionStyle = .none
-                cell.textLabel?.textColor = MarcoColors.secondaryText
-                return cell
-            }
-            let sub = subscriptions[indexPath.row]
-            let depotNote: String = {
-                if !sub.depots.isEmpty {
-                    let activePart = sub.activeDepotName.isEmpty ? "" : " · 当前：\(sub.activeDepotName)"
-                    return " · 多仓(\(sub.depots.count))\(activePart)"
-                }
-                return sub.activeDepotName.isEmpty ? "" : " · 仓：\(sub.activeDepotName)"
-            }()
-            let privNote = sub.isEffectivelyPrivate ? " · 隐私" : ""
-            return makeSubtitleCell(
-                title: sub.name,
-                subtitle: "\(sub.siteCount) 站点 / \(sub.liveCount) 直播\(depotNote)\(privNote)",
-                accessory: .disclosureIndicator
-            )
-
-        case 3:
-            let gw = store.storage.spiderGatewayConfig()
-            if indexPath.row == 0 {
-                return makeToggleCell(title: "启用蜘蛛网关", isOn: gw.enabled) { [weak self] on in
-                    guard let self = self else { return }
-                    var next = self.store.storage.spiderGatewayConfig()
-                    next.enabled = on
-                    try? self.store.storage.saveSpiderGatewayConfig(next)
-                    self.tableView.reloadSections(IndexSet(integer: 3), with: .none)
-                }
-            }
-            if indexPath.row == 1 {
-                return makeValueCell(
-                    title: "网关地址与密钥",
-                    detail: gw.baseUrl.isEmpty ? "未配置" : gw.baseUrl,
-                    accessory: .disclosureIndicator
-                )
-            }
-            return makeSubtitleCell(
-                title: isCheckingGateway ? "正在检测网关连通性…" : "连通性检测",
-                subtitle: gatewayHealthNote,
-                accessory: .disclosureIndicator
-            )
-
-        default:
-            let runtimes: [(String, Bool, String)] = [
-                ("QuickJS 引擎（DRPY2 / JS 源）", MarcoBuildCapabilities.hasQuickJS, "已内置"),
-                ("CatPaw Node.js 运行时", MarcoBuildCapabilities.hasCatpaw, MarcoBuildCapabilities.hasCatpaw ? "完整版已嵌入" : "轻量模拟器模式"),
-                ("CPython 3 原生运行时", MarcoBuildCapabilities.hasCPython, MarcoBuildCapabilities.hasCPython ? "完整版已嵌入" : "轻量模拟器模式"),
-                ("libmpv 全能播放内核", MarcoBuildCapabilities.hasMpv, MarcoBuildCapabilities.hasMpv ? "完整版已嵌入" : "轻量模拟器模式"),
-            ]
-            let info = runtimes[indexPath.row]
-            let cell = makeValueCell(title: info.0, detail: info.2)
-            cell.detailTextLabel?.textColor = info.1 ? MarcoColors.success : MarcoColors.secondaryText
-            cell.selectionStyle = .none
-            return cell
-        }
-    }
-
-    public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        let tappedCell = tableView.cellForRow(at: indexPath)
-        switch indexPath.section {
-        case 0:
-            if indexPath.row == 0 {
-                AddResourceLibraryViewController.presentSheet(from: self, store: store)
-            } else {
-                let picker = SitePickerViewController(store: store)
-                if let nav = navigationController {
-                    nav.pushViewController(picker, animated: true)
-                } else {
-                    SitePickerViewController.presentSheet(from: self, store: store)
-                }
-            }
-        case 1:
-            indexPath.row == 0 ? promptAddUrlSubscription() : promptAddJsonSubscription()
-        case 2:
-            guard indexPath.row < subscriptions.count else { return }
-            presentSubscriptionActions(subscriptions[indexPath.row], sourceView: tappedCell)
-        case 3 where indexPath.row == 1:
-            promptConfigureGateway()
-        case 3 where indexPath.row == 2:
-            checkSpiderGatewayHealth()
-        default:
-            break
-        }
-    }
-
-    public override func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
-        indexPath.section == 2 && !subscriptions.isEmpty
-    }
-
-    public override func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {
-        guard editingStyle == .delete, indexPath.section == 2, indexPath.row < subscriptions.count else { return }
-        let target = subscriptions[indexPath.row]
-        store.storage.removeSubscription(id: target.id)
-        store.reloadConfig()
-        if !target.isEffectivelyPrivate {
-            store.scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
-        }
-        reloadList()
-    }
-
-    private func promptAddUrlSubscription() {
-        let baseMessage = "输入您的自有合规订阅 URL（支持单仓、多仓 /dc 与 Base64/隐写配置）。"
-        let message = store.isPrivacySpaceUnlocked
-            ? "当前处于隐私空间 · 新增片源仅保存在隐私空间内，退出后自动隐藏且绝不云同步。\n\n\(baseMessage)"
-            : baseMessage
-        let alert = UIAlertController(
-            title: "添加远程订阅源",
-            message: message,
-            preferredStyle: .alert
-        )
-        alert.addTextField { $0.placeholder = "名称（选填）" }
-        alert.addTextField {
-            $0.placeholder = "https://source.example/config.json"
-            $0.keyboardType = .URL
-            $0.autocapitalizationType = .none
-        }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "导入", style: .default) { [weak self, weak alert] _ in
-            guard let self = self else { return }
-            let name = alert?.textFields?.first?.text ?? ""
-            let url = alert?.textFields?.last?.text ?? ""
-            guard !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            Task { [weak self] in
-                guard let self = self else { return }
-                do {
-                    let saved = try await self.store.addSubscriptionFromUrl(
-                        url,
-                        name: name,
-                        isPrivate: self.store.isPrivacySpaceUnlocked
-                    )
-                    self.reloadList()
-                    if !saved.depots.isEmpty {
-                        let active = saved.activeDepotName.isEmpty ? "默认仓" : saved.activeDepotName
-                        self.showMessage(
-                            title: "多仓导入成功",
-                            message: "已解析 \(saved.depots.count) 个子仓库，当前默认：\(active)（\(saved.siteCount) 站点 / \(saved.liveCount) 直播）。"
-                        )
-                    }
-                } catch {
-                    self.showMessage(title: "导入失败", message: error.localizedDescription)
-                }
-            }
-        })
-        present(alert, animated: true)
-    }
-
-    private func promptAddJsonSubscription() {
-        let baseMessage = "粘贴完整单仓或多仓 JSON 文本内容。"
-        let message = store.isPrivacySpaceUnlocked
-            ? "当前处于隐私空间 · 新增片源仅保存在隐私空间内，退出后自动隐藏且绝不云同步。\n\n\(baseMessage)"
-            : baseMessage
-        let alert = UIAlertController(title: "导入本地 JSON 配置", message: message, preferredStyle: .alert)
-        alert.addTextField { $0.placeholder = "订阅名称" }
-        alert.addTextField { $0.placeholder = "粘贴 JSON 文本" }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
-            guard let self = self else { return }
-            let name = alert?.textFields?.first?.text ?? "本地订阅"
-            let raw = alert?.textFields?.last?.text ?? ""
-            guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            Task { [weak self] in
-                guard let self = self else { return }
-                do {
-                    let saved = try await self.store.addSubscriptionFromRawInput(
-                        raw,
-                        name: name,
-                        isPrivate: self.store.isPrivacySpaceUnlocked
-                    )
-                    self.reloadList()
-                    if !saved.depots.isEmpty {
-                        let active = saved.activeDepotName.isEmpty ? "默认仓" : saved.activeDepotName
-                        self.showMessage(title: "多仓导入成功", message: "已解析 \(saved.depots.count) 个子仓库，当前默认：\(active)。")
-                    }
-                } catch {
-                    self.showMessage(title: "解析失败", message: error.localizedDescription)
-                }
-            }
-        })
-        present(alert, animated: true)
-    }
-
-    private func presentSubscriptionActions(_ sub: SubscriptionEntry, sourceView: UIView?) {
-        let detailMsg: String = {
-            if !sub.warehouseUrl.isEmpty {
-                let active = sub.activeDepotName.isEmpty ? "默认仓" : sub.activeDepotName
-                return "多仓（\(sub.depots.count) 仓）· 当前：\(active)\n\(sub.warehouseUrl)"
-            }
-            return sub.url.isEmpty ? "本地 JSON 配置" : sub.url
-        }()
-        let sheet = UIAlertController(title: sub.name, message: detailMsg, preferredStyle: .actionSheet)
-        anchorActionSheet(sheet, to: sourceView)
-
-        if !sub.depots.isEmpty {
-            sheet.addAction(UIAlertAction(title: "切换 / 合并子仓库（共 \(sub.depots.count) 个）…", style: .default) { [weak self] _ in
-                guard let self = self else { return }
-                let picker = MultiDepotPickerViewController(subscription: sub) { [weak self] _ in
-                    self?.reloadList()
-                }
-                if let nav = self.navigationController {
-                    nav.pushViewController(picker, animated: true)
-                } else {
-                    MultiDepotPickerViewController.presentSheet(from: self, subscription: sub) { [weak self] _ in
-                        self?.reloadList()
-                    }
-                }
-            })
-        }
-
-        if !sub.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !sub.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
-            sheet.addAction(UIAlertAction(title: "刷新更新", style: .default) { [weak self] _ in
-                Task { [weak self] in
-                    guard let self = self else { return }
-                    do {
-                        let updated = try await self.store.refreshSubscription(sub)
-                        self.reloadList()
-                        let depotInfo = updated.depots.isEmpty ? "" : " · 共 \(updated.depots.count) 仓"
-                        self.showMessage(
-                            title: "订阅已刷新",
-                            message: "「\(updated.name)」已更新（\(updated.siteCount) 站点 / \(updated.liveCount) 直播\(depotInfo)）。"
-                        )
-                    } catch {
-                        self.showMessage(title: "刷新失败", message: error.localizedDescription)
-                    }
-                }
-            })
-        }
-
-        sheet.addAction(UIAlertAction(title: sub.enabled ? "禁用此订阅" : "启用此订阅", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            var all = self.store.storage.subscriptions()
-            if let idx = all.firstIndex(where: { $0.id == sub.id }) {
-                all[idx].enabled.toggle()
-                self.store.storage.saveSubscriptions(all)
-                self.store.reloadConfig()
-                if !sub.isEffectivelyPrivate {
-                    self.store.scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
-                }
-                self.reloadList()
-            }
-        })
-        sheet.addAction(UIAlertAction(title: "删除订阅", style: .destructive) { [weak self] _ in
-            guard let self = self else { return }
-            self.store.storage.removeSubscription(id: sub.id)
-            self.store.reloadConfig()
-            if !sub.isEffectivelyPrivate {
-                self.store.scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
-            }
-            self.reloadList()
-        })
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-        present(sheet, animated: true)
-    }
-
-    private func promptConfigureGateway() {
-        let gw = store.storage.spiderGatewayConfig()
-        let alert = UIAlertController(title: "配置蜘蛛网关", message: "输入您自建的网关地址与鉴权 Token。", preferredStyle: .alert)
-        alert.addTextField {
-            $0.placeholder = "https://gateway.example"
-            $0.text = gw.baseUrl
-            $0.keyboardType = .URL
-            $0.autocapitalizationType = .none
-        }
-        alert.addTextField {
-            $0.placeholder = "网关密钥 Token（存入钥匙串）"
-            $0.text = gw.token
-            $0.isSecureTextEntry = true
-        }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
-            guard let self = self else { return }
-            var next = gw
-            next.baseUrl = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            next.token = alert?.textFields?.last?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            try? self.store.storage.saveSpiderGatewayConfig(next)
-            self.tableView.reloadSections(IndexSet(integer: 3), with: .none)
-        })
-        present(alert, animated: true)
-    }
-
-    private func checkSpiderGatewayHealth() {
-        guard !isCheckingGateway else { return }
-        let gw = store.storage.spiderGatewayConfig()
-        isCheckingGateway = true
-        gatewayHealthNote = "正在连接 \(gw.normalizedBaseUrl.isEmpty ? "蜘蛛网关" : gw.normalizedBaseUrl)…"
-        tableView.reloadSections(IndexSet(integer: 3), with: .none)
-
-        Task { [weak self] in
-            guard let self = self else { return }
-            let client = SpiderGatewayClient()
-            let health = await client.checkHealth(config: gw)
-            self.isCheckingGateway = false
-            self.gatewayHealthNote = health.message
-            self.tableView.reloadSections(IndexSet(integer: 3), with: .none)
-            self.showMessage(
-                title: health.ok ? "蜘蛛网关连接正常" : "蜘蛛网关不可用",
-                message: health.message
-            )
-        }
-    }
-}
+// MARK: - 1. 订阅与片源管理 -> See SourcesSettingsViewController.swift
 
 // MARK: - 2. 网盘账号（11 大网盘）
 
@@ -1228,32 +930,50 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
         case 0:
             if indexPath.row == 0 {
                 let count = PlayerToolbarItemDescriptor.normalize(prefs.iosPlayerToolbarItems).count
-                return makeValueCell(title: "自定义播放器工具栏", detail: "已启用 \(count) 项", accessory: .disclosureIndicator)
+                return makeIconValueCell(
+                    title: "自定义播放器工具栏",
+                    detail: "已启用 \(count) 项",
+                    symbol: "slider.horizontal.below.rectangle",
+                    tint: UIColor(red: 0.14, green: 0.54, blue: 0.92, alpha: 1.0),
+                    accessory: .disclosureIndicator
+                )
             }
-            return makeValueCell(title: "网盘线路与来源优先级", detail: "排序与偏好", accessory: .disclosureIndicator)
+            return makeIconValueCell(
+                title: "网盘线路与来源优先级",
+                detail: "排序与偏好",
+                symbol: "arrow.up.arrow.down",
+                tint: UIColor(red: 0.20, green: 0.64, blue: 0.86, alpha: 1.0),
+                accessory: .disclosureIndicator
+            )
 
         case 1:
             switch indexPath.row {
             case 0:
-                let cell = makeValueCell(
+                let cell = makeIconValueCell(
                     title: "左区双击（< 33%）",
                     detail: prefs.doubleTapLeftAction.title,
+                    symbol: "gobackward.10",
+                    tint: UIColor(red: 0.90, green: 0.50, blue: 0.14, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
                 cell.accessibilityIdentifier = "marco.settings.double_tap.left"
                 return cell
             case 1:
-                let cell = makeValueCell(
+                let cell = makeIconValueCell(
                     title: "中区双击（33%–67%）",
                     detail: prefs.doubleTapCenterAction.title,
+                    symbol: "playpause.fill",
+                    tint: UIColor(red: 0.84, green: 0.28, blue: 0.36, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
                 cell.accessibilityIdentifier = "marco.settings.double_tap.center"
                 return cell
             default:
-                let cell = makeValueCell(
+                let cell = makeIconValueCell(
                     title: "右区双击（> 67%）",
                     detail: prefs.doubleTapRightAction.title,
+                    symbol: "goforward.10",
+                    tint: UIColor(red: 0.16, green: 0.66, blue: 0.46, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
                 cell.accessibilityIdentifier = "marco.settings.double_tap.right"
@@ -1264,31 +984,59 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
             switch indexPath.row {
             case 0:
                 let mpvHint = MarcoBuildCapabilities.hasMpv ? "" : "（仅 AVPlayer 可用）"
-                return makeValueCell(title: "默认播放内核", detail: "\(prefs.iosEngineMode.shortLabel)\(mpvHint)", accessory: .disclosureIndicator)
+                return makeIconValueCell(
+                    title: "默认播放内核",
+                    detail: "\(prefs.iosEngineMode.shortLabel)\(mpvHint)",
+                    symbol: "cpu",
+                    tint: UIColor(red: 0.54, green: 0.34, blue: 0.88, alpha: 1.0),
+                    accessory: .disclosureIndicator
+                )
             case 1:
-                return makeValueCell(title: "HDR 色调映射", detail: prefs.hdrToneMapping.labelZh, accessory: .disclosureIndicator)
+                return makeIconValueCell(
+                    title: "HDR 色调映射",
+                    detail: prefs.hdrToneMapping.labelZh,
+                    symbol: "sun.max.fill",
+                    tint: UIColor(red: 0.92, green: 0.60, blue: 0.14, alpha: 1.0),
+                    accessory: .disclosureIndicator
+                )
             case 2:
-                return makeToggleCell(
+                return makeIconToggleCell(
                     title: "HDR10 原生 EDR 输出（实验）",
                     subtitle: "默认关闭（BT.2390 色彩直通）；开启后在 XDR/OLED 屏尝试实验性原生 EDR",
+                    symbol: "tv.fill",
+                    tint: UIColor(red: 0.86, green: 0.36, blue: 0.26, alpha: 1.0),
                     isOn: prefs.experimentalHdr10NativeEdr
                 ) { [weak self] on in
                     self?.updatePlaybackPreference { $0.experimentalHdr10NativeEdr = on }
                 }
             case 3:
-                return makeToggleCell(title: "Anime4K 轻量化超分", subtitle: "在 libmpv 模式下启用低功耗动漫锐化着色器", isOn: prefs.anime4kLightweight) { [weak self] on in
+                return makeIconToggleCell(
+                    title: "Anime4K 轻量化超分",
+                    subtitle: "在 libmpv 模式下启用低功耗动漫锐化着色器",
+                    symbol: "wand.and.stars",
+                    tint: UIColor(red: 0.34, green: 0.42, blue: 0.90, alpha: 1.0),
+                    isOn: prefs.anime4kLightweight
+                ) { [weak self] on in
                     self?.updatePlaybackPreference { $0.anime4kLightweight = on }
                 }
             case 4:
-                return makeToggleCell(
+                return makeIconToggleCell(
                     title: "libmpv 高内存大缓冲 (256 MiB)",
                     subtitle: "在 6 GB 及以上内存设备的 libmpv 模式下增大预读缓存，减少 4K 卡顿",
+                    symbol: "memorychip",
+                    tint: UIColor(red: 0.14, green: 0.62, blue: 0.52, alpha: 1.0),
                     isOn: prefs.iosMpvLargeBuffer
                 ) { [weak self] on in
                     self?.updatePlaybackPreference { $0.iosMpvLargeBuffer = on }
                 }
             default:
-                return makeValueCell(title: "人声增强预设", detail: prefs.vocalLoudness.labelZh, accessory: .disclosureIndicator)
+                return makeIconValueCell(
+                    title: "人声增强预设",
+                    detail: prefs.vocalLoudness.labelZh,
+                    symbol: "waveform",
+                    tint: UIColor(red: 0.18, green: 0.54, blue: 0.88, alpha: 1.0),
+                    accessory: .disclosureIndicator
+                )
             }
 
         case 3:
@@ -2251,35 +1999,73 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
         switch indexPath.section {
         case 0:
             if indexPath.row == 0 {
-                return makeToggleCell(title: "启用弹幕渲染", isOn: ds.enabled) { [weak self] on in
+                return makeIconToggleCell(
+                    title: "启用弹幕渲染",
+                    symbol: "text.bubble.fill",
+                    tint: UIColor(red: 0.90, green: 0.52, blue: 0.14, alpha: 1.0),
+                    isOn: ds.enabled
+                ) { [weak self] on in
                     self?.updateDanmuSettings { $0.enabled = on }
                 }
             }
             if indexPath.row == 1 {
                 let count = DanmuService.parseConfiguredOrigins(ds.serverUrls).count
-                return makeValueCell(title: "自定义弹弹服务器", detail: count == 0 ? "未配置" : "\(count) 个来源", accessory: .disclosureIndicator)
+                return makeIconValueCell(
+                    title: "自定义弹弹服务器",
+                    detail: count == 0 ? "未配置" : "\(count) 个来源",
+                    symbol: "server.rack",
+                    tint: UIColor(red: 0.14, green: 0.54, blue: 0.92, alpha: 1.0),
+                    accessory: .disclosureIndicator
+                )
             }
-            return makeValueCell(title: "AppId / AppSecret（选填）", detail: ds.appId.isEmpty ? "未填写" : ds.appId, accessory: .disclosureIndicator)
+            return makeIconValueCell(
+                title: "AppId / AppSecret（选填）",
+                detail: ds.appId.isEmpty ? "未填写" : ds.appId,
+                symbol: "key.fill",
+                tint: UIColor(red: 0.34, green: 0.42, blue: 0.88, alpha: 1.0),
+                accessory: .disclosureIndicator
+            )
 
         case 1:
             switch indexPath.row {
             case 0:
-                return makeToggleCell(title: "滚动弹幕轨道", isOn: ds.showScroll) { [weak self] on in
+                return makeIconToggleCell(
+                    title: "滚动弹幕轨道",
+                    symbol: "arrow.left.arrow.right",
+                    tint: UIColor(red: 0.16, green: 0.64, blue: 0.48, alpha: 1.0),
+                    isOn: ds.showScroll
+                ) { [weak self] on in
                     self?.updateDanmuSettings { $0.showScroll = on }
                 }
             case 1:
-                return makeToggleCell(title: "顶部固定弹幕轨道", isOn: ds.showTop) { [weak self] on in
+                return makeIconToggleCell(
+                    title: "顶部固定弹幕轨道",
+                    symbol: "arrow.up.to.line",
+                    tint: UIColor(red: 0.22, green: 0.52, blue: 0.90, alpha: 1.0),
+                    isOn: ds.showTop
+                ) { [weak self] on in
                     self?.updateDanmuSettings { $0.showTop = on }
                 }
             default:
-                return makeToggleCell(title: "底部固定弹幕轨道", isOn: ds.showBottom) { [weak self] on in
+                return makeIconToggleCell(
+                    title: "底部固定弹幕轨道",
+                    symbol: "arrow.down.to.line",
+                    tint: UIColor(red: 0.56, green: 0.36, blue: 0.88, alpha: 1.0),
+                    isOn: ds.showBottom
+                ) { [weak self] on in
                     self?.updateDanmuSettings { $0.showBottom = on }
                 }
             }
 
         case 2:
             let preview = ds.blockRules.isEmpty ? "暂无屏蔽规则 · 轻点添加关键词或 /正则/" : ds.blockRules.prefix(4).joined(separator: "、")
-            return makeSubtitleCell(title: "管理屏蔽关键词与正则（\(ds.blockRules.count) 条）", subtitle: preview, accessory: .disclosureIndicator)
+            return makeIconSubtitleCell(
+                title: "管理屏蔽关键词与正则（\(ds.blockRules.count) 条）",
+                subtitle: preview,
+                symbol: "nosign",
+                tint: UIColor(red: 0.86, green: 0.30, blue: 0.32, alpha: 1.0),
+                accessory: .disclosureIndicator
+            )
 
         case 3:
             switch indexPath.row {
@@ -2305,7 +2091,12 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
                 }
             default:
                 let secOffset = Double(ds.timeOffsetMs) / 1000.0
-                let cell = makeValueCell(title: "默认弹幕时间轴偏移", detail: String(format: "%+.1f 秒", secOffset))
+                let cell = makeIconValueCell(
+                    title: "默认弹幕时间轴偏移",
+                    detail: String(format: "%+.1f 秒", secOffset),
+                    symbol: "clock.arrow.2.circlepath",
+                    tint: UIColor(red: 0.44, green: 0.48, blue: 0.56, alpha: 1.0)
+                )
                 cell.selectionStyle = .none
                 let stepper = UIStepper()
                 stepper.minimumValue = -30.0
@@ -2335,9 +2126,11 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
                 let names = creds.configuredProviders.map(\.shortLabel).joined(separator: " · ")
                 return "已配置：\(names)"
             }()
-            let cell = makeSubtitleCell(
+            let cell = makeIconSubtitleCell(
                 title: "在线字幕站 API 配置",
                 subtitle: summary,
+                symbol: "captions.bubble.fill",
+                tint: UIColor(red: 0.10, green: 0.58, blue: 0.86, alpha: 1.0),
                 accessory: .disclosureIndicator
             )
             cell.accessibilityIdentifier = "marco.settings.danmu.online_subtitle_api"
@@ -2347,31 +2140,39 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
             let aiCfg = store.storage.aiConfig()
             switch indexPath.row {
             case 0:
-                return makeToggleCell(
+                return makeIconToggleCell(
                     title: "启用 AI 字幕精译",
                     subtitle: "将原匹配字幕润色精译为地道中文字幕",
+                    symbol: "sparkles",
+                    tint: UIColor(red: 0.54, green: 0.34, blue: 0.86, alpha: 1.0),
                     isOn: aiCfg.subtitleTranslateEnabled
                 ) { [weak self] on in
                     self?.updateAiSubtitleConfig { $0.subtitleTranslateEnabled = on }
                 }
             case 1:
-                return makeValueCell(
+                return makeIconValueCell(
                     title: "精译替换策略",
                     detail: aiCfg.subtitleRefinementMode.title,
+                    symbol: "arrow.triangle.swap",
+                    tint: UIColor(red: 0.22, green: 0.54, blue: 0.88, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
             case 2:
-                return makeToggleCell(
+                return makeIconToggleCell(
                     title: "残缺字幕自动直接覆盖",
                     subtitle: "检测到未译/乱码/中途截断字幕时直接覆盖修正",
+                    symbol: "wand.and.rays",
+                    tint: UIColor(red: 0.16, green: 0.64, blue: 0.46, alpha: 1.0),
                     isOn: aiCfg.autoOverwriteIncompleteSubtitles
                 ) { [weak self] on in
                     self?.updateAiSubtitleConfig { $0.autoOverwriteIncompleteSubtitles = on }
                 }
             default:
-                return makeValueCell(
+                return makeIconValueCell(
                     title: "精译字幕显示样式",
                     detail: aiCfg.subtitleDisplayStyle.title,
+                    symbol: "textformat.size",
+                    tint: UIColor(red: 0.90, green: 0.54, blue: 0.14, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
             }
@@ -5884,13 +5685,18 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
 
         switch indexPath.section {
         case 0:
-            let modes: [(AppThemeMode, String)] = [
-                (.system, "跟随系统"),
-                (.light, "浅色外观（纯白卡片）"),
-                (.dark, "深色影院（曜石黑）"),
+            let modes: [(AppThemeMode, String, String, UIColor)] = [
+                (.system, "跟随系统", "circle.lefthalf.fill", UIColor(red: 0.34, green: 0.44, blue: 0.86, alpha: 1.0)),
+                (.light, "浅色外观（纯白卡片）", "sun.max.fill", UIColor(red: 0.94, green: 0.62, blue: 0.12, alpha: 1.0)),
+                (.dark, "深色影院（曜石黑）", "moon.stars.fill", UIColor(red: 0.24, green: 0.28, blue: 0.44, alpha: 1.0)),
             ]
             let entry = modes[indexPath.row]
-            return makeValueCell(title: entry.1, accessory: prefs.appThemeMode == entry.0 ? .checkmark : .none)
+            return makeIconValueCell(
+                title: entry.1,
+                symbol: entry.2,
+                tint: entry.3,
+                accessory: prefs.appThemeMode == entry.0 ? .checkmark : .none
+            )
 
         case 1:
             switch indexPath.row {
@@ -5901,22 +5707,41 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                     if key == "mounted_libraries" && !prefs.isMountedLibrariesVisibleOnHome { return false }
                     return true
                 }.count
-                return makeValueCell(title: "首页板块开关与顺序", detail: "已显示 \(visibleCount) 项", accessory: .disclosureIndicator)
+                return makeIconValueCell(
+                    title: "首页板块开关与顺序",
+                    detail: "已显示 \(visibleCount) 项",
+                    symbol: "square.grid.2x2.fill",
+                    tint: UIColor(red: 0.14, green: 0.54, blue: 0.92, alpha: 1.0),
+                    accessory: .disclosureIndicator
+                )
             case 1:
                 let opts = prefs.heroMetadataDisplayOptions
-                let ratingsOn = [opts.showDoubanRating, opts.showTmdbRating, opts.showRottenTomatoesRating].filter { $0 }.count
+                let ratingsOn = [
+                    opts.showDoubanRating,
+                    opts.showTmdbRating,
+                    opts.showRottenTomatoesRating,
+                    opts.showRtAudienceRating,
+                    opts.showImdbRating,
+                    opts.showMetacriticRating,
+                    opts.showTraktRating,
+                    opts.showLetterboxdRating,
+                ].filter { $0 }.count
                 let metaOn = [opts.showMediaCategory, opts.showCountryArea, opts.showGenres, opts.showYear].filter { $0 }.count
-                let cell = makeValueCell(
+                let cell = makeIconValueCell(
                     title: "首页推荐铭牌与评分数据源",
-                    detail: "评分 \(ratingsOn)/3 · 信息 \(metaOn)/4",
+                    detail: "评分 \(ratingsOn)/8 · 信息 \(metaOn)/4",
+                    symbol: "star.bubble.fill",
+                    tint: UIColor(red: 0.90, green: 0.58, blue: 0.12, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
                 cell.accessibilityIdentifier = "marco.settings.home.hero_ratings"
                 return cell
             case 2:
-                let cell = makeToggleCell(
+                let cell = makeIconToggleCell(
                     title: "首页显示「我的资源库」",
                     subtitle: "关闭后仍可在底部「我的」标签访问已挂载媒体库",
+                    symbol: "folder.fill",
+                    tint: UIColor(red: 0.34, green: 0.38, blue: 0.84, alpha: 1.0),
                     isOn: prefs.isMountedLibrariesVisibleOnHome
                 ) { [weak self] isOn in
                     guard let self = self else { return }
@@ -5931,14 +5756,28 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                 return cell
             case 3:
                 let label = Self.gridDensityLabels.first(where: { $0.id == prefs.gridDensity })?.title ?? "标准（推荐）"
-                return makeValueCell(title: "海报网格密度", detail: label, accessory: .disclosureIndicator)
+                return makeIconValueCell(
+                    title: "海报网格密度",
+                    detail: label,
+                    symbol: "rectangle.grid.3x2.fill",
+                    tint: UIColor(red: 0.16, green: 0.66, blue: 0.48, alpha: 1.0),
+                    accessory: .disclosureIndicator
+                )
             case 4:
                 let label = Self.cardSubtitleLabels.first(where: { $0.id == prefs.cardSubtitleMode })?.title ?? "更新状态 / 集数"
-                return makeValueCell(title: "卡片副标题模式", detail: label, accessory: .disclosureIndicator)
+                return makeIconValueCell(
+                    title: "卡片副标题模式",
+                    detail: label,
+                    symbol: "text.below.photo.fill",
+                    tint: UIColor(red: 0.56, green: 0.36, blue: 0.88, alpha: 1.0),
+                    accessory: .disclosureIndicator
+                )
             default:
-                let cell = makeValueCell(
+                let cell = makeIconValueCell(
                     title: "底部导航栏样式",
                     detail: prefs.iosBottomDockStyle.displayTitle,
+                    symbol: "dock.rectangle",
+                    tint: UIColor(red: 0.18, green: 0.56, blue: 0.86, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
                 cell.accessibilityIdentifier = "marco.settings.appearance.bottom_dock_style"
@@ -5949,9 +5788,11 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             switch indexPath.row {
             case 0:
                 let configured = store.storage.hasTmdbApiKey
-                let cell = makeValueCell(
+                let cell = makeIconValueCell(
                     title: "个人 TMDB API Key（可选）",
                     detail: configured ? "已配置" : "未填写（免 Key 模式）",
+                    symbol: "key.fill",
+                    tint: UIColor(red: 0.08, green: 0.62, blue: 0.72, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
                 cell.detailTextLabel?.textColor = configured ? MarcoColors.success : MarcoColors.secondaryText
@@ -5959,9 +5800,11 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
 
             case 1:
                 let apiMirror = store.storage.tmdbApiMirror()
-                let cell = makeValueCell(
+                let cell = makeIconValueCell(
                     title: "TMDB API 镜像（可选）",
                     detail: apiMirror.isEmpty ? "官方直连（3.2s / 连续 3 次失败熔断）" : apiMirror,
+                    symbol: "network",
+                    tint: UIColor(red: 0.14, green: 0.52, blue: 0.88, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
                 cell.detailTextLabel?.lineBreakMode = .byTruncatingMiddle
@@ -5970,9 +5813,11 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
 
             case 2:
                 let imageMirror = store.storage.tmdbImageMirror()
-                let cell = makeValueCell(
+                let cell = makeIconValueCell(
                     title: "TMDB 图片镜像（可选）",
                     detail: imageMirror.isEmpty ? "官方直连（w1280/w500）" : imageMirror,
+                    symbol: "photo.on.rectangle.angled",
+                    tint: UIColor(red: 0.44, green: 0.36, blue: 0.86, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
                 cell.detailTextLabel?.lineBreakMode = .byTruncatingMiddle
@@ -5980,9 +5825,11 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                 return cell
 
             default:
-                let cell = makeValueCell(
+                let cell = makeIconValueCell(
                     title: "测试 TMDB 连通性（API / 反代 / 图床）",
                     detail: isTestingTmdbConnectivity ? "检测中…" : tmdbConnectivitySummary,
+                    symbol: "waveform.path.ecg",
+                    tint: UIColor(red: 0.16, green: 0.64, blue: 0.44, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
                 cell.accessibilityIdentifier = "marco.settings.tmdb.test_connectivity"
@@ -5998,7 +5845,13 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             }
 
         default:
-            return makeValueCell(title: "清理海报与广告拦截缓存", detail: cacheSizeText, accessory: .disclosureIndicator)
+            return makeIconValueCell(
+                title: "清理海报与广告拦截缓存",
+                detail: cacheSizeText,
+                symbol: "trash.fill",
+                tint: UIColor(red: 0.86, green: 0.32, blue: 0.30, alpha: 1.0),
+                accessory: .disclosureIndicator
+            )
         }
     }
 
@@ -6333,24 +6186,40 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
     }
 }
 
-// MARK: - 8B. 首页推荐铭牌与评分数据源（豆瓣 / TMDB / 烂番茄开关 + 剧集元数据开关 + 免费配置通道与指引）
+// MARK: - 8B. 评分铭牌与多源 API 线路（8 项权威评分 + 剧集元数据 + TMDB / MDBList / OMDb / Trakt 自配 API 与反代镜像）
 
 public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableController {
-    private var tmdbConnectivitySummary = "点击检测"
+    private static let routePriorityOptions: [(id: String, title: String, subtitle: String)] = [
+        ("auto", "自动均衡（推荐）", "MDBList 聚合为主，缺失字段自动由 OMDb 与 Trakt 补全"),
+        ("mdblist_first", "MDBList 优先", "优先通过 MDBList 单次拉取烂番茄 / IMDb / Metacritic / Trakt / Letterboxd"),
+        ("omdb_first", "OMDb 优先", "优先直连 OMDb 获取 IMDb / 烂番茄 / Metacritic，再由 MDBList 与 Trakt 补充"),
+    ]
+
+    private var tmdbConnectivitySummary = ""
     private var isTestingTmdbConnectivity = false
     private var tmdbConnectivityTask: Task<Void, Never>?
 
-    private var mdblistConnectivitySummary = "点击检测"
+    private var mdblistConnectivitySummary = ""
     private var isTestingMdblistConnectivity = false
     private var mdblistConnectivityTask: Task<Void, Never>?
 
+    private var omdbConnectivitySummary = ""
+    private var isTestingOmdbConnectivity = false
+    private var omdbConnectivityTask: Task<Void, Never>?
+
+    private var traktConnectivitySummary = ""
+    private var isTestingTraktConnectivity = false
+    private var traktConnectivityTask: Task<Void, Never>?
+
     public init(store: AppStateStore = .shared) {
-        super.init(pageTitle: "首页铭牌与评分数据源", store: store)
+        super.init(pageTitle: "评分铭牌与 API 线路", store: store)
     }
 
     deinit {
         tmdbConnectivityTask?.cancel()
         mdblistConnectivityTask?.cancel()
+        omdbConnectivityTask?.cancel()
+        traktConnectivityTask?.cancel()
     }
 
     public override func viewWillAppear(_ animated: Bool) {
@@ -6362,9 +6231,9 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
-        case 0: return "首页评分铭牌显示（专属小图标 + 指数）"
+        case 0: return "首页评分铭牌显示（8 项权威指数）"
         case 1: return "首页剧集信息展示"
-        case 2: return "评分数据源配置通道与获取指引"
+        case 2: return "评分 API 线路与自配密钥"
         default: return nil
         }
     }
@@ -6372,11 +6241,11 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
     public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch section {
         case 0:
-            return "首页沉浸式推荐海报以无边框专属铭牌图标直接呈现评分指数；关闭任意开关后立即隐藏对应铭牌，且不再发起多余联网查询。"
+            return "关闭任意开关后立即隐藏对应无框铭牌，并跳过冗余接口查询。"
         case 1:
-            return "可按个人偏好自由开关剧集类别、国家地区、剧集类型与上映年份。"
+            return "自由组合首页大海报底部的剧集类别、地区、类型与上映年份。"
         case 2:
-            return "豆瓣免登录开箱即用；TMDB 与烂番茄均内置免 Key 兜底，如遇网络受限或希望获得 100% 稳定官方指数，可在上方填写个人免费 Key（仅加密保存于 Apple Keychain，绝不上传第三方）。"
+            return "点击任意数据源即可弹窗配置个人免费 API Key、自定义反代镜像与一键测通。所有密钥仅加密存于本机 Apple Keychain，绝不上传第三方。"
         default:
             return nil
         }
@@ -6384,7 +6253,7 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 3
+        case 0: return 8
         case 1: return 4
         case 2: return 7
         default: return 0
@@ -6396,232 +6265,572 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
 
         switch indexPath.section {
         case 0:
-            switch indexPath.row {
-            case 0:
-                let cell = makeToggleCell(
-                    title: "豆瓣评分铭牌",
-                    subtitle: "免登录免 Key · 自动直连豆瓣公开元数据",
-                    isOn: prefs.heroShowDoubanRating
-                ) { [weak self] isOn in
-                    self?.store.savePlaybackPreferences { $0.heroShowDoubanRating = isOn }
-                }
-                cell.accessibilityIdentifier = "marco.settings.hero.toggle.douban"
-                return cell
-
-            case 1:
-                let subtitle = store.storage.hasTmdbApiKey
-                    ? "已配置个人 TMDB API Key（官方高速直连）"
-                    : "已启用免 Key 网页兜底；下方可填写免费 API Key 提升命中率"
-                let cell = makeToggleCell(
-                    title: "TMDB 评分铭牌",
-                    subtitle: subtitle,
-                    isOn: prefs.heroShowTmdbRating
-                ) { [weak self] isOn in
-                    self?.store.savePlaybackPreferences { $0.heroShowTmdbRating = isOn }
-                }
-                cell.accessibilityIdentifier = "marco.settings.hero.toggle.tmdb"
-                return cell
-
-            default:
-                let subtitle = store.storage.hasMdblistApiKey
-                    ? "已配置 MDBList 免费 Key（官方 Tomatometer 稳定直连）"
-                    : "默认免 Key 联网匹配；建议在下方填写免费 MDBList Key 提升稳定度"
-                let cell = makeToggleCell(
-                    title: "烂番茄新鲜度铭牌",
-                    subtitle: subtitle,
-                    isOn: prefs.heroShowRottenTomatoesRating
-                ) { [weak self] isOn in
-                    self?.store.savePlaybackPreferences { $0.heroShowRottenTomatoesRating = isOn }
-                }
-                cell.accessibilityIdentifier = "marco.settings.hero.toggle.rt"
-                return cell
-            }
+            return makeRatingToggleRow(indexPath.row, prefs: prefs)
 
         case 1:
-            switch indexPath.row {
-            case 0:
-                let cell = makeToggleCell(
-                    title: "剧集类别",
-                    subtitle: "电影 / 剧集 / 动漫 / 综艺 / 纪录片 / 短剧",
-                    isOn: prefs.heroShowMediaCategory
-                ) { [weak self] isOn in
-                    self?.store.savePlaybackPreferences { $0.heroShowMediaCategory = isOn }
-                }
-                cell.accessibilityIdentifier = "marco.settings.hero.toggle.category"
-                return cell
-
-            case 1:
-                let cell = makeToggleCell(
-                    title: "国家地区",
-                    subtitle: "如：中国大陆 / 美国 / 日本 / 韩国 / 英国",
-                    isOn: prefs.heroShowCountryArea
-                ) { [weak self] isOn in
-                    self?.store.savePlaybackPreferences { $0.heroShowCountryArea = isOn }
-                }
-                cell.accessibilityIdentifier = "marco.settings.hero.toggle.area"
-                return cell
-
-            case 2:
-                let cell = makeToggleCell(
-                    title: "剧集类型",
-                    subtitle: "如：科幻 · 悬疑 · 动作 · 喜剧",
-                    isOn: prefs.heroShowGenres
-                ) { [weak self] isOn in
-                    self?.store.savePlaybackPreferences { $0.heroShowGenres = isOn }
-                }
-                cell.accessibilityIdentifier = "marco.settings.hero.toggle.genres"
-                return cell
-
-            default:
-                let cell = makeToggleCell(
-                    title: "上映年份",
-                    subtitle: "如：2026",
-                    isOn: prefs.heroShowYear
-                ) { [weak self] isOn in
-                    self?.store.savePlaybackPreferences { $0.heroShowYear = isOn }
-                }
-                cell.accessibilityIdentifier = "marco.settings.hero.toggle.year"
-                return cell
-            }
+            return makeTaxonomyToggleRow(indexPath.row, prefs: prefs)
 
         default:
-            switch indexPath.row {
-            case 0:
-                let cell = makeValueCell(
-                    title: "豆瓣评分通道",
-                    detail: "免登录 / 免 Key 已就绪",
-                    accessory: .disclosureIndicator
-                )
-                cell.detailTextLabel?.textColor = MarcoColors.success
-                cell.accessibilityIdentifier = "marco.settings.hero.douban_status"
-                return cell
-
-            case 1:
-                let configured = store.storage.hasTmdbApiKey
-                let cell = makeValueCell(
-                    title: "TMDB API Key（官方免费）",
-                    detail: configured ? "已配置" : "未填写（免 Key 兜底）",
-                    accessory: .disclosureIndicator
-                )
-                cell.detailTextLabel?.textColor = configured ? MarcoColors.success : MarcoColors.secondaryText
-                cell.accessibilityIdentifier = "marco.settings.hero.tmdb_key"
-                return cell
-
-            case 2:
-                let apiMirror = store.storage.tmdbApiMirror()
-                let cell = makeValueCell(
-                    title: "TMDB API 反代镜像（可选）",
-                    detail: apiMirror.isEmpty ? "官方直连" : apiMirror,
-                    accessory: .disclosureIndicator
-                )
-                cell.detailTextLabel?.lineBreakMode = .byTruncatingMiddle
-                cell.detailTextLabel?.textColor = apiMirror.isEmpty ? MarcoColors.secondaryText : MarcoColors.success
-                cell.accessibilityIdentifier = "marco.settings.hero.tmdb_mirror"
-                return cell
-
-            case 3:
-                let cell = makeValueCell(
-                    title: "测试 TMDB 数据源连通性",
-                    detail: isTestingTmdbConnectivity ? "检测中…" : tmdbConnectivitySummary,
-                    accessory: .disclosureIndicator
-                )
-                cell.detailTextLabel?.lineBreakMode = .byTruncatingMiddle
-                if tmdbConnectivitySummary.contains("✕") {
-                    cell.detailTextLabel?.textColor = MarcoColors.destructive
-                } else if tmdbConnectivitySummary.contains("✓") {
-                    cell.detailTextLabel?.textColor = MarcoColors.success
-                } else {
-                    cell.detailTextLabel?.textColor = MarcoColors.secondaryText
-                }
-                cell.accessibilityIdentifier = "marco.settings.hero.tmdb_test"
-                return cell
-
-            case 4:
-                let configured = store.storage.hasMdblistApiKey
-                let cell = makeValueCell(
-                    title: "烂番茄 · MDBList Key（官方免费）",
-                    detail: configured ? "已配置" : "未填写（免 Key 兜底）",
-                    accessory: .disclosureIndicator
-                )
-                cell.detailTextLabel?.textColor = configured ? MarcoColors.success : MarcoColors.secondaryText
-                cell.accessibilityIdentifier = "marco.settings.hero.mdblist_key"
-                return cell
-
-            case 5:
-                let cell = makeValueCell(
-                    title: "测试烂番茄（MDBList）接口连通性",
-                    detail: isTestingMdblistConnectivity ? "检测中…" : mdblistConnectivitySummary,
-                    accessory: .disclosureIndicator
-                )
-                cell.detailTextLabel?.lineBreakMode = .byTruncatingMiddle
-                if mdblistConnectivitySummary.contains("✕") {
-                    cell.detailTextLabel?.textColor = MarcoColors.destructive
-                } else if mdblistConnectivitySummary.contains("✓") {
-                    cell.detailTextLabel?.textColor = MarcoColors.success
-                } else {
-                    cell.detailTextLabel?.textColor = MarcoColors.secondaryText
-                }
-                cell.accessibilityIdentifier = "marco.settings.hero.mdblist_test"
-                return cell
-
-            default:
-                let cell = makeValueCell(
-                    title: "免费 API Key 获取与网络指引",
-                    detail: "查看步骤",
-                    accessory: .disclosureIndicator
-                )
-                cell.accessibilityIdentifier = "marco.settings.hero.datasource_guide"
-                return cell
-            }
+            return makeApiRouteRow(indexPath.row)
         }
+    }
+
+    private func makeRatingToggleRow(_ row: Int, prefs: PlaybackPreferences) -> UITableViewCell {
+        switch row {
+        case 0:
+            let cell = makeToggleCell(
+                title: "豆瓣评分",
+                subtitle: "免登录免 Key · 自动直连豆瓣公开元数据",
+                isOn: prefs.heroShowDoubanRating
+            ) { [weak self] isOn in
+                self?.store.savePlaybackPreferences { $0.heroShowDoubanRating = isOn }
+            }
+            cell.imageView?.image = makeMetricBadgeImage(
+                monogram: "豆",
+                background: UIColor(red: 0.00, green: 0.68, blue: 0.28, alpha: 1.0)
+            )
+            cell.accessibilityIdentifier = "marco.settings.hero.toggle.douban"
+            return cell
+
+        case 1:
+            let cell = makeToggleCell(
+                title: "TMDB 评分",
+                subtitle: store.storage.hasTmdbApiKey ? "官方高速直连 · 已配 API Key" : "内置免 Key 兜底 · 可配个人 Key 提速",
+                isOn: prefs.heroShowTmdbRating
+            ) { [weak self] isOn in
+                self?.store.savePlaybackPreferences { $0.heroShowTmdbRating = isOn }
+            }
+            cell.imageView?.image = makeMetricBadgeImage(
+                monogram: "TM",
+                background: UIColor(red: 0.01, green: 0.62, blue: 0.78, alpha: 1.0)
+            )
+            cell.accessibilityIdentifier = "marco.settings.hero.toggle.tmdb"
+            return cell
+
+        case 2:
+            let hasRoute = store.storage.hasMdblistApiKey || store.storage.hasOmdbApiKey
+            let cell = makeToggleCell(
+                title: "烂番茄新鲜度（Tomatometer）",
+                subtitle: hasRoute ? "专业影评指数 · MDBList / OMDb 已就绪" : "默认免 Key 匹配 · 建议下方配置 MDBList 或 OMDb Key",
+                isOn: prefs.heroShowRottenTomatoesRating
+            ) { [weak self] isOn in
+                self?.store.savePlaybackPreferences { $0.heroShowRottenTomatoesRating = isOn }
+            }
+            cell.imageView?.image = makeMetricBadgeImage(
+                monogram: "RT",
+                background: UIColor(red: 0.88, green: 0.16, blue: 0.18, alpha: 1.0)
+            )
+            cell.accessibilityIdentifier = "marco.settings.hero.toggle.rt"
+            return cell
+
+        case 3:
+            let cell = makeToggleCell(
+                title: "烂番茄爆米花（Popcornmeter）",
+                subtitle: store.storage.hasMdblistApiKey ? "观众好评度 · MDBList 稳定直连" : "需在下方配置免费 MDBList API Key",
+                isOn: prefs.heroShowRtAudienceRating
+            ) { [weak self] isOn in
+                self?.store.savePlaybackPreferences { $0.heroShowRtAudienceRating = isOn }
+            }
+            cell.imageView?.image = makeMetricBadgeImage(
+                monogram: "爆",
+                background: UIColor(red: 0.94, green: 0.66, blue: 0.10, alpha: 1.0),
+                foreground: UIColor(red: 0.16, green: 0.11, blue: 0.02, alpha: 1.0)
+            )
+            cell.accessibilityIdentifier = "marco.settings.hero.toggle.rt_audience"
+            return cell
+
+        case 4:
+            let hasRoute = store.storage.hasMdblistApiKey || store.storage.hasOmdbApiKey
+            let cell = makeToggleCell(
+                title: "IMDb 评分",
+                subtitle: hasRoute ? "全球影库均分 · MDBList / OMDb 已就绪" : "支持 MDBList 或 OMDb 免费 Key 稳定获取",
+                isOn: prefs.heroShowImdbRating
+            ) { [weak self] isOn in
+                self?.store.savePlaybackPreferences { $0.heroShowImdbRating = isOn }
+            }
+            cell.imageView?.image = makeMetricBadgeImage(
+                monogram: "IM",
+                background: UIColor(red: 0.96, green: 0.77, blue: 0.09, alpha: 1.0),
+                foreground: .black
+            )
+            cell.accessibilityIdentifier = "marco.settings.hero.toggle.imdb"
+            return cell
+
+        case 5:
+            let hasRoute = store.storage.hasMdblistApiKey || store.storage.hasOmdbApiKey
+            let cell = makeToggleCell(
+                title: "Metacritic 媒体均分",
+                subtitle: hasRoute ? "权威媒体百分制 · MDBList / OMDb 已就绪" : "支持 MDBList 或 OMDb 免费 Key 获取",
+                isOn: prefs.heroShowMetacriticRating
+            ) { [weak self] isOn in
+                self?.store.savePlaybackPreferences { $0.heroShowMetacriticRating = isOn }
+            }
+            cell.imageView?.image = makeMetricBadgeImage(
+                monogram: "MC",
+                background: UIColor(red: 0.24, green: 0.66, blue: 0.26, alpha: 1.0)
+            )
+            cell.accessibilityIdentifier = "marco.settings.hero.toggle.metacritic"
+            return cell
+
+        case 6:
+            let hasRoute = store.storage.hasTraktClientId || store.storage.hasMdblistApiKey
+            let cell = makeToggleCell(
+                title: "Trakt 观众指数",
+                subtitle: hasRoute ? "剧迷社区好评率 · Trakt / MDBList 已就绪" : "支持配置 Trakt Client ID 或 MDBList Key",
+                isOn: prefs.heroShowTraktRating
+            ) { [weak self] isOn in
+                self?.store.savePlaybackPreferences { $0.heroShowTraktRating = isOn }
+            }
+            cell.imageView?.image = makeMetricBadgeImage(
+                monogram: "TK",
+                background: UIColor(red: 0.90, green: 0.20, blue: 0.24, alpha: 1.0)
+            )
+            cell.accessibilityIdentifier = "marco.settings.hero.toggle.trakt"
+            return cell
+
+        default:
+            let cell = makeToggleCell(
+                title: "Letterboxd 影迷评分",
+                subtitle: store.storage.hasMdblistApiKey ? "5 分制影迷口碑 · MDBList 已就绪" : "配置免费 MDBList API Key 后自动显示",
+                isOn: prefs.heroShowLetterboxdRating
+            ) { [weak self] isOn in
+                self?.store.savePlaybackPreferences { $0.heroShowLetterboxdRating = isOn }
+            }
+            cell.imageView?.image = makeMetricBadgeImage(
+                monogram: "LB",
+                background: UIColor(red: 0.16, green: 0.56, blue: 0.72, alpha: 1.0)
+            )
+            cell.accessibilityIdentifier = "marco.settings.hero.toggle.letterboxd"
+            return cell
+        }
+    }
+
+    private func makeTaxonomyToggleRow(_ row: Int, prefs: PlaybackPreferences) -> UITableViewCell {
+        switch row {
+        case 0:
+            let cell = makeIconToggleCell(
+                title: "剧集类别",
+                subtitle: "电影 / 剧集 / 动漫 / 综艺 / 纪录片",
+                symbol: "film.fill",
+                tint: UIColor(red: 0.20, green: 0.52, blue: 0.92, alpha: 1.0),
+                isOn: prefs.heroShowMediaCategory
+            ) { [weak self] isOn in
+                self?.store.savePlaybackPreferences { $0.heroShowMediaCategory = isOn }
+            }
+            cell.accessibilityIdentifier = "marco.settings.hero.toggle.category"
+            return cell
+
+        case 1:
+            let cell = makeIconToggleCell(
+                title: "国家地区",
+                subtitle: "中国大陆 / 美国 / 日本 / 韩国 / 英国",
+                symbol: "globe",
+                tint: UIColor(red: 0.14, green: 0.66, blue: 0.50, alpha: 1.0),
+                isOn: prefs.heroShowCountryArea
+            ) { [weak self] isOn in
+                self?.store.savePlaybackPreferences { $0.heroShowCountryArea = isOn }
+            }
+            cell.accessibilityIdentifier = "marco.settings.hero.toggle.area"
+            return cell
+
+        case 2:
+            let cell = makeIconToggleCell(
+                title: "剧集类型",
+                subtitle: "科幻 · 悬疑 · 动作 · 喜剧",
+                symbol: "tag.fill",
+                tint: UIColor(red: 0.56, green: 0.36, blue: 0.88, alpha: 1.0),
+                isOn: prefs.heroShowGenres
+            ) { [weak self] isOn in
+                self?.store.savePlaybackPreferences { $0.heroShowGenres = isOn }
+            }
+            cell.accessibilityIdentifier = "marco.settings.hero.toggle.genres"
+            return cell
+
+        default:
+            let cell = makeIconToggleCell(
+                title: "上映年份",
+                subtitle: "如：2026",
+                symbol: "calendar",
+                tint: UIColor(red: 0.90, green: 0.50, blue: 0.14, alpha: 1.0),
+                isOn: prefs.heroShowYear
+            ) { [weak self] isOn in
+                self?.store.savePlaybackPreferences { $0.heroShowYear = isOn }
+            }
+            cell.accessibilityIdentifier = "marco.settings.hero.toggle.year"
+            return cell
+        }
+    }
+
+    private func makeApiRouteRow(_ row: Int) -> UITableViewCell {
+        switch row {
+        case 0:
+            let currentId = store.storage.ratingApiRoutePriority()
+            let currentTitle = Self.routePriorityOptions.first(where: { $0.id == currentId })?.title ?? "自动均衡（推荐）"
+            let cell = makeIconValueCell(
+                title: "评分聚合路由优先级",
+                detail: currentTitle,
+                symbol: "arrow.triangle.branch",
+                tint: UIColor(red: 0.34, green: 0.42, blue: 0.90, alpha: 1.0),
+                accessory: .disclosureIndicator
+            )
+            cell.accessibilityIdentifier = "marco.settings.hero.route_priority"
+            return cell
+
+        case 1:
+            let hasKey = store.storage.hasTmdbApiKey
+            let hasMirror = !store.storage.tmdbApiMirror().isEmpty
+            let status: String = {
+                if isTestingTmdbConnectivity { return "检测中…" }
+                if !tmdbConnectivitySummary.isEmpty { return tmdbConnectivitySummary }
+                if hasKey && hasMirror { return "已配 Key · 自建镜像" }
+                if hasKey { return "已配 Key" }
+                if hasMirror { return "免 Key · 自建镜像" }
+                return "免 Key 兜底"
+            }()
+            let cell = makeIconValueCell(
+                title: "TMDB 线路（Key / 反代 / 测通）",
+                detail: status,
+                symbol: "tv.fill",
+                tint: UIColor(red: 0.01, green: 0.62, blue: 0.78, alpha: 1.0),
+                accessory: .disclosureIndicator
+            )
+            cell.detailTextLabel?.textColor = statusColor(for: status, isConfigured: hasKey || hasMirror)
+            cell.accessibilityIdentifier = "marco.settings.hero.tmdb_key"
+            return cell
+
+        case 2:
+            let hasKey = store.storage.hasMdblistApiKey
+            let hasMirror = !store.storage.mdblistApiMirror().isEmpty
+            let status: String = {
+                if isTestingMdblistConnectivity { return "检测中…" }
+                if !mdblistConnectivitySummary.isEmpty { return mdblistConnectivitySummary }
+                if hasKey && hasMirror { return "已配 Key · 自建镜像" }
+                if hasKey { return "已配 Key" }
+                return "未填写（点击配置）"
+            }()
+            let cell = makeIconValueCell(
+                title: "MDBList 聚合线路（烂番茄/IMDb/MC/LB）",
+                detail: status,
+                symbol: "flame.fill",
+                tint: UIColor(red: 0.88, green: 0.18, blue: 0.22, alpha: 1.0),
+                accessory: .disclosureIndicator
+            )
+            cell.detailTextLabel?.textColor = statusColor(for: status, isConfigured: hasKey)
+            cell.accessibilityIdentifier = "marco.settings.hero.mdblist_key"
+            return cell
+
+        case 3:
+            let hasKey = store.storage.hasOmdbApiKey
+            let hasMirror = !store.storage.omdbApiMirror().isEmpty
+            let status: String = {
+                if isTestingOmdbConnectivity { return "检测中…" }
+                if !omdbConnectivitySummary.isEmpty { return omdbConnectivitySummary }
+                if hasKey && hasMirror { return "已配 Key · 自建镜像" }
+                if hasKey { return "已配 Key" }
+                return "未填写（点击配置）"
+            }()
+            let cell = makeIconValueCell(
+                title: "OMDb 独立线路（IMDb/烂番茄/MC）",
+                detail: status,
+                symbol: "film.fill",
+                tint: UIColor(red: 0.90, green: 0.62, blue: 0.10, alpha: 1.0),
+                accessory: .disclosureIndicator
+            )
+            cell.detailTextLabel?.textColor = statusColor(for: status, isConfigured: hasKey)
+            cell.accessibilityIdentifier = "marco.settings.hero.omdb_key"
+            return cell
+
+        case 4:
+            let hasClient = store.storage.hasTraktClientId
+            let hasMirror = !store.storage.traktApiMirror().isEmpty
+            let status: String = {
+                if isTestingTraktConnectivity { return "检测中…" }
+                if !traktConnectivitySummary.isEmpty { return traktConnectivitySummary }
+                if hasClient && hasMirror { return "已配 ID · 自建镜像" }
+                if hasClient { return "已配 Client ID" }
+                return "未填写（点击配置）"
+            }()
+            let cell = makeIconValueCell(
+                title: "Trakt 独立线路（Trakt 评分）",
+                detail: status,
+                symbol: "chart.bar.fill",
+                tint: UIColor(red: 0.86, green: 0.22, blue: 0.30, alpha: 1.0),
+                accessory: .disclosureIndicator
+            )
+            cell.detailTextLabel?.textColor = statusColor(for: status, isConfigured: hasClient)
+            cell.accessibilityIdentifier = "marco.settings.hero.trakt_key"
+            return cell
+
+        case 5:
+            let cell = makeIconValueCell(
+                title: "豆瓣公开评分通道",
+                detail: "免 Key 已就绪",
+                symbol: "leaf.fill",
+                tint: UIColor(red: 0.00, green: 0.68, blue: 0.28, alpha: 1.0),
+                accessory: .disclosureIndicator
+            )
+            cell.detailTextLabel?.textColor = MarcoColors.success
+            cell.accessibilityIdentifier = "marco.settings.hero.douban_status"
+            return cell
+
+        default:
+            let cell = makeIconValueCell(
+                title: "免费 API Key 申请与线路指引",
+                detail: "查看步骤",
+                symbol: "book.closed.fill",
+                tint: UIColor(red: 0.14, green: 0.50, blue: 0.92, alpha: 1.0),
+                accessory: .disclosureIndicator
+            )
+            cell.accessibilityIdentifier = "marco.settings.hero.datasource_guide"
+            return cell
+        }
+    }
+
+    private func statusColor(for text: String, isConfigured: Bool) -> UIColor {
+        if text.contains("✕") { return MarcoColors.destructive }
+        if text.contains("✓") || isConfigured { return MarcoColors.success }
+        return MarcoColors.secondaryText
     }
 
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         guard indexPath.section == 2 else { return }
+        let tappedCell = tableView.cellForRow(at: indexPath)
 
         switch indexPath.row {
         case 0:
+            presentRoutePrioritySheet(sourceView: tappedCell)
+        case 1:
+            presentTmdbRouteSheet(sourceView: tappedCell)
+        case 2:
+            presentMdblistRouteSheet(sourceView: tappedCell)
+        case 3:
+            presentOmdbRouteSheet(sourceView: tappedCell)
+        case 4:
+            presentTraktRouteSheet(sourceView: tappedCell)
+        case 5:
             showMessage(
                 title: "豆瓣评分（免登录免 Key）",
                 message: "豆瓣评分通道已内置公开元数据直连，无需登录豆瓣账号也无需填写 API Key，会自动识别译名别名并补全豆瓣评分、国家地区、剧集类别与剧集类型。"
             )
-        case 1:
-            promptTmdbApiKey()
-        case 2:
-            promptTmdbApiMirror()
-        case 3:
-            runTmdbConnectivityTest()
-        case 4:
-            promptMdblistApiKey()
-        case 5:
-            runMdblistConnectivityTest()
         default:
             showDataSourceGuide()
         }
+    }
+
+    // MARK: - Route Priority & Per-Provider Action Sheets
+
+    private func presentRoutePrioritySheet(sourceView: UIView?) {
+        let current = store.storage.ratingApiRoutePriority()
+        let sheet = UIAlertController(
+            title: "选择评分聚合路由优先级",
+            message: "决定首页大海报多评分指标（烂番茄、IMDb、Metacritic、Trakt、Letterboxd）的优先查询顺序。",
+            preferredStyle: .actionSheet
+        )
+        anchorActionSheet(sheet, to: sourceView)
+        for opt in Self.routePriorityOptions {
+            let prefix = (opt.id == current) ? "✓ " : ""
+            sheet.addAction(UIAlertAction(title: "\(prefix)\(opt.title)", style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                self.store.storage.setRatingApiRoutePriority(opt.id)
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    private func presentTmdbRouteSheet(sourceView: UIView?) {
+        let hasKey = store.storage.hasTmdbApiKey
+        let mirror = store.storage.tmdbApiMirror()
+        let sheet = UIAlertController(
+            title: "TMDB 线路配置",
+            message: "Key：\(hasKey ? "已配置" : "免 Key 兜底") · 反代：\(mirror.isEmpty ? "官方直连" : mirror)",
+            preferredStyle: .actionSheet
+        )
+        anchorActionSheet(sheet, to: sourceView)
+        sheet.addAction(UIAlertAction(title: hasKey ? "修改 / 清除 TMDB API Key" : "填写 TMDB API Key（官方免费）", style: .default) { [weak self] _ in
+            self?.promptTmdbApiKey()
+        })
+        sheet.addAction(UIAlertAction(title: mirror.isEmpty ? "配置 TMDB API 反代镜像" : "修改 / 恢复官方直连镜像", style: .default) { [weak self] _ in
+            self?.promptTmdbApiMirror()
+        })
+        sheet.addAction(UIAlertAction(title: "立即测试 TMDB 连通性", style: .default) { [weak self] _ in
+            self?.runTmdbConnectivityTest()
+        })
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    private func presentMdblistRouteSheet(sourceView: UIView?) {
+        let hasKey = store.storage.hasMdblistApiKey
+        let mirror = store.storage.mdblistApiMirror()
+        let sheet = UIAlertController(
+            title: "MDBList 聚合线路",
+            message: "单接口聚合烂番茄新鲜度/爆米花、IMDb、Metacritic、Trakt 与 Letterboxd。\nKey：\(hasKey ? "已配置" : "未填写") · 镜像：\(mirror.isEmpty ? "官方直连" : mirror)",
+            preferredStyle: .actionSheet
+        )
+        anchorActionSheet(sheet, to: sourceView)
+        sheet.addAction(UIAlertAction(title: hasKey ? "修改 / 清除 MDBList API Key" : "填写 MDBList API Key（免费）", style: .default) { [weak self] _ in
+            self?.promptMdblistApiKey()
+        })
+        sheet.addAction(UIAlertAction(title: mirror.isEmpty ? "配置自定义反代镜像" : "修改 / 恢复官方直连", style: .default) { [weak self] _ in
+            self?.promptRatingMirror(
+                title: "MDBList 自定义反代镜像",
+                placeholder: "https://mdblist-mirror.example",
+                current: mirror
+            ) { [weak self] normalized in
+                guard let self = self else { return }
+                self.store.storage.setMdblistApiMirror(normalized)
+                self.mdblistConnectivitySummary = ""
+                StylizedTitleLogoService.clearMdblistCache()
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                self.tableView.reloadData()
+            }
+        })
+        sheet.addAction(UIAlertAction(title: "立即测试 MDBList 连通性", style: .default) { [weak self] _ in
+            self?.runMdblistConnectivityTest()
+        })
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    private func presentOmdbRouteSheet(sourceView: UIView?) {
+        let hasKey = store.storage.hasOmdbApiKey
+        let mirror = store.storage.omdbApiMirror()
+        let sheet = UIAlertController(
+            title: "OMDb 独立线路",
+            message: "直连获取 IMDb、烂番茄新鲜度与 Metacritic 评分。\nKey：\(hasKey ? "已配置" : "未填写") · 镜像：\(mirror.isEmpty ? "官方直连" : mirror)",
+            preferredStyle: .actionSheet
+        )
+        anchorActionSheet(sheet, to: sourceView)
+        sheet.addAction(UIAlertAction(title: hasKey ? "修改 / 清除 OMDb API Key" : "填写 OMDb API Key（免费）", style: .default) { [weak self] _ in
+            self?.promptOmdbApiKey()
+        })
+        sheet.addAction(UIAlertAction(title: mirror.isEmpty ? "配置自定义反代镜像" : "修改 / 恢复官方直连", style: .default) { [weak self] _ in
+            self?.promptRatingMirror(
+                title: "OMDb 自定义反代镜像",
+                placeholder: "https://omdb-mirror.example",
+                current: mirror
+            ) { [weak self] normalized in
+                guard let self = self else { return }
+                self.store.storage.setOmdbApiMirror(normalized)
+                self.omdbConnectivitySummary = ""
+                StylizedTitleLogoService.clearOmdbCache()
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                self.tableView.reloadData()
+            }
+        })
+        sheet.addAction(UIAlertAction(title: "立即测试 OMDb 连通性", style: .default) { [weak self] _ in
+            self?.runOmdbConnectivityTest()
+        })
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    private func presentTraktRouteSheet(sourceView: UIView?) {
+        let hasClient = store.storage.hasTraktClientId
+        let mirror = store.storage.traktApiMirror()
+        let sheet = UIAlertController(
+            title: "Trakt 独立线路",
+            message: "直连获取 Trakt 剧迷社区评分指数与 IMDb 映射。\nClient ID：\(hasClient ? "已配置" : "未填写") · 镜像：\(mirror.isEmpty ? "官方直连" : mirror)",
+            preferredStyle: .actionSheet
+        )
+        anchorActionSheet(sheet, to: sourceView)
+        sheet.addAction(UIAlertAction(title: hasClient ? "修改 / 清除 Trakt Client ID" : "填写 Trakt Client ID（免费）", style: .default) { [weak self] _ in
+            self?.promptTraktClientId()
+        })
+        sheet.addAction(UIAlertAction(title: mirror.isEmpty ? "配置自定义反代镜像" : "修改 / 恢复官方直连", style: .default) { [weak self] _ in
+            self?.promptRatingMirror(
+                title: "Trakt 自定义反代镜像",
+                placeholder: "https://trakt-mirror.example",
+                current: mirror
+            ) { [weak self] normalized in
+                guard let self = self else { return }
+                self.store.storage.setTraktApiMirror(normalized)
+                self.traktConnectivitySummary = ""
+                StylizedTitleLogoService.clearTraktCache()
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                self.tableView.reloadData()
+            }
+        })
+        sheet.addAction(UIAlertAction(title: "立即测试 Trakt 连通性", style: .default) { [weak self] _ in
+            self?.runTraktConnectivityTest()
+        })
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(sheet, animated: true)
     }
 
     private func showDataSourceGuide() {
         let guide = """
         1. 豆瓣评分：完全免登录、免 API Key，开箱即用。
 
-        2. TMDB 评分与类型：
-        • 默认已内置免 Key 网页兜底与加密 DoH 解析。
-        • 若需更高命中率、更完整的中文字段与高清透明片名，可在浏览器访问 themoviedb.org 注册免费账号，依次进入「设置 → API → 创建 Developer Key」，复制 v3 API Key 填入本页。
-        • 如当前网络直连 TMDB 受限，可在「TMDB API 反代镜像」填入个人反代域名。
+        2. TMDB（剧照 / 艺术字标 / TMDB 评分）：
+        • 前往 themoviedb.org 注册免费账号 → 设置 → API → 创建 Developer Key，复制 v3 API Key 填入。
 
-        3. 烂番茄（Rotten Tomatoes）新鲜度：
-        • 烂番茄官方未向个人用户开放免费公开 API；应用默认内置免 Key 联网匹配兜底。
-        • 若需 100% 稳定获取官方 Tomatometer 专业新鲜度指数，推荐前往 mdblist.com 登录免费账号，进入「Preferences → API Key」新建免费密钥（每日 1000 次免费额度），复制粘贴至本页「烂番茄 · MDBList Key」并点击测通即可。
+        3. MDBList（一站式聚合 5 项评分，最推荐）：
+        • 一次查询即可同时返回「烂番茄新鲜度 + 烂番茄爆米花 + IMDb + Metacritic + Trakt + Letterboxd」。
+        • 前往 mdblist.com 免费登录 → Preferences → API Key 新建免费密钥（每日 1000 次额度）。
+
+        4. OMDb（IMDb / 烂番茄 / Metacritic 独立线路）：
+        • 前往 omdbapi.com 申请免费 API Key（每日 1000 次额度），作为独立线路或 MDBList 互补兜底。
+
+        5. Trakt（Trakt 观众指数独立线路）：
+        • 前往 trakt.tv 登录后进入 Settings → Your API Apps → New Application，创建应用后复制 Client ID 填入即可。
+
+        提示：每个接口均支持填入个人自建反代镜像域名，留空即使用官方直连。
         """
-        showMessage(title: "三大评分数据源配置指引", message: guide)
+        showMessage(title: "多评分 API Key 获取与线路指引", message: guide)
     }
+
+    private func promptRatingMirror(
+        title: String,
+        placeholder: String,
+        current: String,
+        onSave: @escaping (String) -> Void
+    ) {
+        let alert = UIAlertController(
+            title: title,
+            message: "可选填入您的自建反向代理域名或完整 https:// 地址，留空即恢复官方直连。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.placeholder = placeholder
+            field.text = current
+            field.keyboardType = .URL
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if !current.isEmpty {
+            alert.addAction(UIAlertAction(title: "恢复官方直连", style: .destructive) { _ in
+                onSave("")
+            })
+        }
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if raw.isEmpty {
+                onSave("")
+                return
+            }
+            guard let normalized = StylizedTitleLogoService.normalizeRatingMirrorBaseUrl(raw)?.absoluteString else {
+                self?.showMessage(title: "镜像地址格式无效", message: "请输入有效的反代域名或 http(s):// 地址，或留空恢复官方直连。")
+                return
+            }
+            onSave(normalized)
+        })
+        present(alert, animated: true)
+    }
+
+    // MARK: - Key Prompts & Connectivity Tests
 
     private func promptTmdbApiKey() {
         let hasKey = store.storage.hasTmdbApiKey
         let alert = UIAlertController(
             title: "TMDB API Key（官方免费）",
-            message: "获取步骤：前往 themoviedb.org 注册免费账号 → 设置 → API → 申请 Developer Key 并复制 v3 API Key。留空将使用内置免 Key 兜底模式，密钥仅加密存储于本机 Keychain。",
+            message: "前往 themoviedb.org 注册免费账号 → 设置 → API → 申请 Developer Key 并复制 v3 API Key。留空将使用内置免 Key 兜底模式。",
             preferredStyle: .alert
         )
         alert.addTextField { field in
@@ -6636,7 +6845,7 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
             alert.addAction(UIAlertAction(title: "清除", style: .destructive) { [weak self] _ in
                 guard let self = self else { return }
                 self.store.storage.saveTmdbApiKey("")
-                self.tmdbConnectivitySummary = "点击检测"
+                self.tmdbConnectivitySummary = ""
                 DohResolver.shared.clearCache()
                 TmdbNetworkCoordinator.shared.resetCircuitBreakers()
                 TmdbNetworkCoordinator.clearTmdbFastMetadataCache()
@@ -6649,7 +6858,7 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
             guard let self = self else { return }
             let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             self.store.storage.saveTmdbApiKey(raw)
-            self.tmdbConnectivitySummary = "点击检测"
+            self.tmdbConnectivitySummary = ""
             DohResolver.shared.clearCache()
             TmdbNetworkCoordinator.shared.resetCircuitBreakers()
             TmdbNetworkCoordinator.clearTmdbFastMetadataCache()
@@ -6664,7 +6873,7 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
         let current = store.storage.tmdbApiMirror()
         let alert = UIAlertController(
             title: "TMDB API 反代镜像（可选）",
-            message: "当所在网络无法直连 TMDB 时，可填写自建 TMDB API 反代域名（自动补全 https:// 并剔除多余 /3）；留空恢复官方直连。",
+            message: "填写自建 TMDB API 反代域名（自动补全 https:// 并剔除多余 /3）；留空恢复官方直连。",
             preferredStyle: .alert
         )
         alert.addTextField { field in
@@ -6683,7 +6892,7 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
                     apiMirror: "",
                     imageMirror: self.store.storage.tmdbImageMirror()
                 )
-                self.tmdbConnectivitySummary = "点击检测"
+                self.tmdbConnectivitySummary = ""
                 TmdbNetworkCoordinator.clearTmdbFastMetadataCache()
                 NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
                 self.tableView.reloadData()
@@ -6715,7 +6924,7 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
                     imageMirror: self.store.storage.tmdbImageMirror()
                 )
             }
-            self.tmdbConnectivitySummary = "点击检测"
+            self.tmdbConnectivitySummary = ""
             TmdbNetworkCoordinator.clearTmdbFastMetadataCache()
             NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
             self.tableView.reloadData()
@@ -6726,7 +6935,6 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
     private func runTmdbConnectivityTest() {
         guard !isTestingTmdbConnectivity else { return }
         isTestingTmdbConnectivity = true
-        tmdbConnectivitySummary = "检测中…"
         tableView.reloadSections(IndexSet(integer: 2), with: .none)
 
         let apiKey = store.storage.tmdbApiKey()
@@ -6763,8 +6971,8 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
     private func promptMdblistApiKey() {
         let hasKey = store.storage.hasMdblistApiKey
         let alert = UIAlertController(
-            title: "烂番茄 · MDBList Key（官方免费）",
-            message: "烂番茄官方无免费直连接口。推荐前往 mdblist.com 注册/登录免费账号 → Preferences → API Key 新建密钥（每日 1000 次免费额度），粘贴后即可稳定获取官方烂番茄新鲜度指数。密钥仅存于本机 Keychain。",
+            title: "MDBList API Key（聚合多评分）",
+            message: "前往 mdblist.com 免费登录 → Preferences → API Key 新建免费密钥（每日 1000 次免费额度），即可一站获取烂番茄新鲜度/爆米花、IMDb、Metacritic、Trakt 与 Letterboxd 评分。",
             preferredStyle: .alert
         )
         alert.addTextField { field in
@@ -6779,7 +6987,7 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
             alert.addAction(UIAlertAction(title: "清除", style: .destructive) { [weak self] _ in
                 guard let self = self else { return }
                 self.store.storage.saveMdblistApiKey("")
-                self.mdblistConnectivitySummary = "点击检测"
+                self.mdblistConnectivitySummary = ""
                 StylizedTitleLogoService.clearMdblistCache()
                 NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
                 self.tableView.reloadData()
@@ -6789,7 +6997,7 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
             guard let self = self else { return }
             let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             self.store.storage.saveMdblistApiKey(raw)
-            self.mdblistConnectivitySummary = "点击检测"
+            self.mdblistConnectivitySummary = ""
             StylizedTitleLogoService.clearMdblistCache()
             NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
             self.tableView.reloadData()
@@ -6800,15 +7008,15 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
     private func runMdblistConnectivityTest() {
         guard !isTestingMdblistConnectivity else { return }
         let key = store.storage.mdblistApiKey()
+        let mirror = store.storage.mdblistApiMirror()
         guard !key.isEmpty else {
             showMessage(
                 title: "尚未填写 MDBList Key",
-                message: "请先点击上方「烂番茄 · MDBList Key（官方免费）」填入从 mdblist.com 申请的免费 Key，再点击连通性检测。留空时首页仍会使用内置免 Key 联网匹配兜底。"
+                message: "请先填写从 mdblist.com 申请的免费 API Key，再点击连通性检测。"
             )
             return
         }
         isTestingMdblistConnectivity = true
-        mdblistConnectivitySummary = "检测中…"
         tableView.reloadSections(IndexSet(integer: 2), with: .none)
 
         mdblistConnectivityTask?.cancel()
@@ -6821,7 +7029,8 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
 
             let result = await StylizedTitleLogoService.testMdblistConnectivity(
                 apiKey: key,
-                session: probeSession
+                session: probeSession,
+                mirrorBaseUrl: mirror
             )
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
@@ -6830,7 +7039,163 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
                 self.mdblistConnectivitySummary = result.ok ? "✓ 接口可用" : "✕ 检测失败"
                 self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
                 self.showMessage(
-                    title: result.ok ? "烂番茄（MDBList）连通正常" : "烂番茄（MDBList）检测失败",
+                    title: result.ok ? "MDBList 连通正常" : "MDBList 检测失败",
+                    message: result.message
+                )
+            }
+        }
+    }
+
+    private func promptOmdbApiKey() {
+        let hasKey = store.storage.hasOmdbApiKey
+        let alert = UIAlertController(
+            title: "OMDb API Key（官方免费）",
+            message: "前往 omdbapi.com 申请免费 API Key（每日 1000 次免费额度），支持直连获取 IMDb、烂番茄新鲜度与 Metacritic 媒体评分。密钥仅加密存储于本机 Keychain。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.placeholder = hasKey ? "已配置（重新输入以覆盖）" : "粘贴 OMDb API Key"
+            field.isSecureTextEntry = true
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if hasKey {
+            alert.addAction(UIAlertAction(title: "清除", style: .destructive) { [weak self] _ in
+                guard let self = self else { return }
+                self.store.storage.saveOmdbApiKey("")
+                self.omdbConnectivitySummary = ""
+                StylizedTitleLogoService.clearOmdbCache()
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                self.tableView.reloadData()
+            })
+        }
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            self.store.storage.saveOmdbApiKey(raw)
+            self.omdbConnectivitySummary = ""
+            StylizedTitleLogoService.clearOmdbCache()
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+            self.tableView.reloadData()
+        })
+        present(alert, animated: true)
+    }
+
+    private func runOmdbConnectivityTest() {
+        guard !isTestingOmdbConnectivity else { return }
+        let key = store.storage.omdbApiKey()
+        let mirror = store.storage.omdbApiMirror()
+        guard !key.isEmpty else {
+            showMessage(
+                title: "尚未填写 OMDb Key",
+                message: "请先填写从 omdbapi.com 申请的免费 API Key，再点击连通性检测。"
+            )
+            return
+        }
+        isTestingOmdbConnectivity = true
+        tableView.reloadSections(IndexSet(integer: 2), with: .none)
+
+        omdbConnectivityTask?.cancel()
+        omdbConnectivityTask = Task { [weak self] in
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 8
+            cfg.timeoutIntervalForResource = 12
+            let probeSession = URLSession(configuration: cfg)
+            defer { probeSession.finishTasksAndInvalidate() }
+
+            let result = await StylizedTitleLogoService.testOmdbConnectivity(
+                apiKey: key,
+                mirrorBaseUrl: mirror,
+                session: probeSession
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self = self else { return }
+                self.isTestingOmdbConnectivity = false
+                self.omdbConnectivitySummary = result.ok ? "✓ 接口可用" : "✕ 检测失败"
+                self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                self.showMessage(
+                    title: result.ok ? "OMDb 连通正常" : "OMDb 检测失败",
+                    message: result.message
+                )
+            }
+        }
+    }
+
+    private func promptTraktClientId() {
+        let hasClient = store.storage.hasTraktClientId
+        let alert = UIAlertController(
+            title: "Trakt Client ID（官方免费）",
+            message: "前往 trakt.tv 登录后进入 Settings → Your API Apps → New Application 创建应用，复制 Client ID 粘贴至此处即可直连拉取 Trakt 观众指数。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.placeholder = hasClient ? "已配置（重新输入以覆盖）" : "粘贴 Trakt Client ID"
+            field.isSecureTextEntry = true
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if hasClient {
+            alert.addAction(UIAlertAction(title: "清除", style: .destructive) { [weak self] _ in
+                guard let self = self else { return }
+                self.store.storage.saveTraktClientId("")
+                self.traktConnectivitySummary = ""
+                StylizedTitleLogoService.clearTraktCache()
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                self.tableView.reloadData()
+            })
+        }
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            self.store.storage.saveTraktClientId(raw)
+            self.traktConnectivitySummary = ""
+            StylizedTitleLogoService.clearTraktCache()
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+            self.tableView.reloadData()
+        })
+        present(alert, animated: true)
+    }
+
+    private func runTraktConnectivityTest() {
+        guard !isTestingTraktConnectivity else { return }
+        let clientId = store.storage.traktClientId()
+        let mirror = store.storage.traktApiMirror()
+        guard !clientId.isEmpty else {
+            showMessage(
+                title: "尚未填写 Trakt Client ID",
+                message: "请先在 trakt.tv 创建免费 API App 并填入 Client ID，再点击连通性检测。"
+            )
+            return
+        }
+        isTestingTraktConnectivity = true
+        tableView.reloadSections(IndexSet(integer: 2), with: .none)
+
+        traktConnectivityTask?.cancel()
+        traktConnectivityTask = Task { [weak self] in
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 8
+            cfg.timeoutIntervalForResource = 12
+            let probeSession = URLSession(configuration: cfg)
+            defer { probeSession.finishTasksAndInvalidate() }
+
+            let result = await StylizedTitleLogoService.testTraktConnectivity(
+                clientId: clientId,
+                mirrorBaseUrl: mirror,
+                session: probeSession
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self = self else { return }
+                self.isTestingTraktConnectivity = false
+                self.traktConnectivitySummary = result.ok ? "✓ 接口可用" : "✕ 检测失败"
+                self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                self.showMessage(
+                    title: result.ok ? "Trakt 连通正常" : "Trakt 检测失败",
                     message: result.message
                 )
             }
@@ -7051,7 +7416,7 @@ public final class PrivacySpaceSettingsViewController: MarcoBaseSettingsTableCon
     }
 }
 
-// MARK: - 10. 检查更新与关于（原生 iOS「软件更新」设置样式 + 一键巨魔 / 轻松签导入 + 一键导出备份）
+// MARK: - 10. 软件更新与关于（紧凑图形卡片 + 主 CTA + 三图标工具栏 + 实用工具三格卡片）
 
 private final class SoftwareUpdateSummaryCell: UITableViewCell {
     static let reuseIdentifier = "SoftwareUpdateSummaryCell"
@@ -7087,6 +7452,18 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         light: UIColor(red: 0.000, green: 0.000, blue: 0.000, alpha: 0.10),
         dark: UIColor(red: 1.000, green: 1.000, blue: 1.000, alpha: 0.16)
     )
+    private static let dockTileSurfaceColor: UIColor = MarcoColors.dynamic(
+        light: UIColor(red: 0.945, green: 0.955, blue: 0.976, alpha: 1.0),
+        dark: UIColor(red: 0.133, green: 0.149, blue: 0.196, alpha: 1.0)
+    )
+
+    var onPrimaryTrollStoreTap: ((UIView) -> Void)?
+    var onEsignShareTap: ((UIView) -> Void)?
+    var onSaveLocalTap: ((UIView) -> Void)?
+    var onBrowserDownloadTap: (() -> Void)?
+    var onCheckUpdatesTap: (() -> Void)?
+    var onCancelTap: (() -> Void)?
+    var onViewFullNotesTap: (() -> Void)?
 
     private let appIconContainer = UIView()
     private let appIconImageView = UIImageView()
@@ -7099,7 +7476,18 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
     private let statusLabel = UILabel()
     private let notesContainer = UIView()
     private let notesHeaderLabel = UILabel()
+    private let notesExpandButton = UIButton(type: .system)
     private let notesBodyLabel = UILabel()
+
+    // Compact Graphic Action Controls (replaces bloated text button rows)
+    private let primaryCtaButton = UIButton(type: .system)
+    private let cancelButton = UIButton(type: .system)
+    private let checkButton = UIButton(type: .system)
+    private let iconDockRow = UIStackView()
+    private let esignTile = SoftwareUpdateMiniActionTile()
+    private let saveLocalTile = SoftwareUpdateMiniActionTile()
+    private let browserTile = SoftwareUpdateMiniActionTile()
+
     private let mainStack = UIStackView()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -7123,6 +7511,9 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         let resolvedBorder = MarcoColors.hairlineBorder.resolvedColor(with: traitCollection)
         appIconContainer.applyHairlineBorder(color: resolvedBorder)
         notesContainer.applyHairlineBorder(color: resolvedBorder)
+        esignTile.applyHairlineBorder(color: resolvedBorder)
+        saveLocalTile.applyHairlineBorder(color: resolvedBorder)
+        browserTile.applyHairlineBorder(color: resolvedBorder)
     }
 
     private static func loadBundleAppIcon() -> UIImage? {
@@ -7145,7 +7536,7 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
 
         appIconContainer.translatesAutoresizingMaskIntoConstraints = false
         appIconContainer.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
-        appIconContainer.applyContinuousCorners(12, clipsToBounds: true)
+        appIconContainer.applyContinuousCorners(14, clipsToBounds: true)
 
         appIconImageView.translatesAutoresizingMaskIntoConstraints = false
         if let icon = Self.loadBundleAppIcon() {
@@ -7159,11 +7550,11 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         }
         appIconContainer.addSubview(appIconImageView)
 
-        titleLabel.font = UIFont.systemFont(ofSize: 17, weight: .semibold)
+        titleLabel.font = UIFont.systemFont(ofSize: 17.5, weight: .bold)
         titleLabel.textColor = MarcoColors.primaryText
         titleLabel.numberOfLines = 2
 
-        metaLabel.font = MarcoTypography.monospacedDigits(size: 12.5, weight: .regular)
+        metaLabel.font = MarcoTypography.monospacedDigits(size: 12.5, weight: .medium)
         metaLabel.textColor = Self.metaTextColor
         metaLabel.numberOfLines = 2
 
@@ -7197,34 +7588,124 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         progressView.translatesAutoresizingMaskIntoConstraints = false
         progressView.trackTintColor = Self.progressTrackColor
         progressView.progressTintColor = MarcoColors.accentTint
-        progressView.layer.cornerRadius = 2
+        progressView.layer.cornerRadius = 2.5
         progressView.clipsToBounds = true
         progressView.isHidden = true
 
-        statusLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .regular)
+        statusLabel.font = UIFont.systemFont(ofSize: 13, weight: .regular)
         statusLabel.textColor = Self.metaTextColor
         statusLabel.numberOfLines = 0
         statusLabel.accessibilityIdentifier = "marco.settings.software_update.status"
 
+        // Condensed Release Notes Box with "完整日志" popup trigger
         notesContainer.backgroundColor = Self.notesSurfaceColor
         notesContainer.applyContinuousCorners(12, clipsToBounds: true)
         notesContainer.isHidden = true
 
-        notesHeaderLabel.text = "更新摘要"
-        notesHeaderLabel.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        notesHeaderLabel.text = "更新亮点"
+        notesHeaderLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
         notesHeaderLabel.textColor = MarcoColors.primaryText
 
-        notesBodyLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .regular)
+        notesExpandButton.setTitle("完整日志 ▸", for: .normal)
+        notesExpandButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+        notesExpandButton.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        notesExpandButton.setContentHuggingPriority(.required, for: .horizontal)
+        notesExpandButton.addTarget(self, action: #selector(handleViewFullNotes), for: .touchUpInside)
+
+        let notesHeaderRow = UIStackView(arrangedSubviews: [notesHeaderLabel, notesExpandButton])
+        notesHeaderRow.axis = .horizontal
+        notesHeaderRow.alignment = .center
+
+        notesBodyLabel.font = UIFont.systemFont(ofSize: 13, weight: .regular)
         notesBodyLabel.textColor = Self.notesBodyTextColor
-        notesBodyLabel.numberOfLines = 6
+        notesBodyLabel.numberOfLines = 4
         notesBodyLabel.lineBreakMode = .byTruncatingTail
         notesBodyLabel.accessibilityIdentifier = "marco.settings.software_update.notes"
 
-        let notesStack = UIStackView(arrangedSubviews: [notesHeaderLabel, notesBodyLabel])
+        let notesStack = UIStackView(arrangedSubviews: [notesHeaderRow, notesBodyLabel])
         notesStack.translatesAutoresizingMaskIntoConstraints = false
         notesStack.axis = .vertical
         notesStack.spacing = 6
         notesContainer.addSubview(notesStack)
+
+        // Primary Pill CTA (TrollStore)
+        primaryCtaButton.accessibilityIdentifier = "marco.settings.software_update.trollstore"
+        primaryCtaButton.setTitle(" 巨魔一键更新", for: .normal)
+        primaryCtaButton.setTitleColor(.white, for: .normal)
+        primaryCtaButton.tintColor = .white
+        primaryCtaButton.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+        primaryCtaButton.setImage(
+            MarcoSymbols.image("arrow.down.app.fill", pointSize: 15, weight: .semibold, hierarchicalColor: .white),
+            for: .normal
+        )
+        primaryCtaButton.backgroundColor = MarcoColors.accentTint
+        primaryCtaButton.applyContinuousCorners(13)
+        primaryCtaButton.addTarget(self, action: #selector(handlePrimaryTrollStore), for: .touchUpInside)
+        primaryCtaButton.isHidden = true
+
+        // Compact 3-Icon Horizontal Dock (轻松签 / 存本地 / 浏览器)
+        esignTile.accessibilityIdentifier = "marco.settings.software_update.esign_share"
+        esignTile.backgroundColor = Self.dockTileSurfaceColor
+        esignTile.configure(
+            symbol: "square.and.arrow.up",
+            title: "轻松签",
+            tint: MarcoColors.accentTint
+        )
+        esignTile.addTarget(self, action: #selector(handleEsignShare), for: .touchUpInside)
+
+        saveLocalTile.accessibilityIdentifier = "marco.settings.software_update.save_local"
+        saveLocalTile.backgroundColor = Self.dockTileSurfaceColor
+        saveLocalTile.configure(
+            symbol: "arrow.down.doc",
+            title: "存本地",
+            tint: UIColor(red: 0.16, green: 0.64, blue: 0.46, alpha: 1.0)
+        )
+        saveLocalTile.addTarget(self, action: #selector(handleSaveLocal), for: .touchUpInside)
+
+        browserTile.accessibilityIdentifier = "marco.settings.software_update.browser"
+        browserTile.backgroundColor = Self.dockTileSurfaceColor
+        browserTile.configure(
+            symbol: "safari",
+            title: "浏览器",
+            tint: UIColor(red: 0.44, green: 0.40, blue: 0.88, alpha: 1.0)
+        )
+        browserTile.addTarget(self, action: #selector(handleBrowserDownload), for: .touchUpInside)
+
+        iconDockRow.axis = .horizontal
+        iconDockRow.spacing = 10
+        iconDockRow.distribution = .fillEqually
+        iconDockRow.addArrangedSubview(esignTile)
+        iconDockRow.addArrangedSubview(saveLocalTile)
+        iconDockRow.addArrangedSubview(browserTile)
+        iconDockRow.isHidden = true
+
+        // Cancel Pill Button (when checking / downloading)
+        cancelButton.setTitle(" 取消操作", for: .normal)
+        cancelButton.setTitleColor(MarcoColors.destructive, for: .normal)
+        cancelButton.tintColor = MarcoColors.destructive
+        cancelButton.titleLabel?.font = UIFont.systemFont(ofSize: 14.5, weight: .semibold)
+        cancelButton.setImage(
+            MarcoSymbols.image("xmark.circle.fill", pointSize: 15, weight: .semibold, hierarchicalColor: MarcoColors.destructive),
+            for: .normal
+        )
+        cancelButton.backgroundColor = MarcoColors.destructive.withAlphaComponent(0.12)
+        cancelButton.applyContinuousCorners(13)
+        cancelButton.addTarget(self, action: #selector(handleCancel), for: .touchUpInside)
+        cancelButton.isHidden = true
+
+        // Check Updates Pill Button (when idle without downloadable package)
+        checkButton.setTitle(" 检查版本更新", for: .normal)
+        checkButton.setTitleColor(.white, for: .normal)
+        checkButton.tintColor = .white
+        checkButton.titleLabel?.font = UIFont.systemFont(ofSize: 14.5, weight: .semibold)
+        checkButton.setImage(
+            MarcoSymbols.image("arrow.clockwise", pointSize: 14, weight: .semibold, hierarchicalColor: .white),
+            for: .normal
+        )
+        checkButton.backgroundColor = MarcoColors.accentTint
+        checkButton.applyContinuousCorners(13)
+        checkButton.addTarget(self, action: #selector(handleCheckUpdates), for: .touchUpInside)
+        checkButton.isHidden = true
 
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         mainStack.axis = .vertical
@@ -7233,20 +7714,24 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         mainStack.addArrangedSubview(progressView)
         mainStack.addArrangedSubview(statusLabel)
         mainStack.addArrangedSubview(notesContainer)
+        mainStack.addArrangedSubview(primaryCtaButton)
+        mainStack.addArrangedSubview(iconDockRow)
+        mainStack.addArrangedSubview(cancelButton)
+        mainStack.addArrangedSubview(checkButton)
         contentView.addSubview(mainStack)
 
         refreshDynamicBorders()
 
         NSLayoutConstraint.activate([
-            appIconContainer.widthAnchor.constraint(equalToConstant: 52),
-            appIconContainer.heightAnchor.constraint(equalToConstant: 52),
+            appIconContainer.widthAnchor.constraint(equalToConstant: 56),
+            appIconContainer.heightAnchor.constraint(equalToConstant: 56),
             appIconImageView.topAnchor.constraint(equalTo: appIconContainer.topAnchor),
             appIconImageView.leadingAnchor.constraint(equalTo: appIconContainer.leadingAnchor),
             appIconImageView.trailingAnchor.constraint(equalTo: appIconContainer.trailingAnchor),
             appIconImageView.bottomAnchor.constraint(equalTo: appIconContainer.bottomAnchor),
 
-            trailingStatusBox.widthAnchor.constraint(equalToConstant: 24),
-            trailingStatusBox.heightAnchor.constraint(equalToConstant: 24),
+            trailingStatusBox.widthAnchor.constraint(equalToConstant: 26),
+            trailingStatusBox.heightAnchor.constraint(equalToConstant: 26),
             statusIconView.centerXAnchor.constraint(equalTo: trailingStatusBox.centerXAnchor),
             statusIconView.centerYAnchor.constraint(equalTo: trailingStatusBox.centerYAnchor),
             statusIconView.widthAnchor.constraint(equalToConstant: 22),
@@ -7254,12 +7739,15 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
             spinner.centerXAnchor.constraint(equalTo: trailingStatusBox.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: trailingStatusBox.centerYAnchor),
 
-            progressView.heightAnchor.constraint(equalToConstant: 4),
+            progressView.heightAnchor.constraint(equalToConstant: 5),
+            primaryCtaButton.heightAnchor.constraint(equalToConstant: 44),
+            cancelButton.heightAnchor.constraint(equalToConstant: 42),
+            checkButton.heightAnchor.constraint(equalToConstant: 42),
 
-            notesStack.topAnchor.constraint(equalTo: notesContainer.topAnchor, constant: 12),
+            notesStack.topAnchor.constraint(equalTo: notesContainer.topAnchor, constant: 10),
             notesStack.leadingAnchor.constraint(equalTo: notesContainer.leadingAnchor, constant: 12),
             notesStack.trailingAnchor.constraint(equalTo: notesContainer.trailingAnchor, constant: -12),
-            notesStack.bottomAnchor.constraint(equalTo: notesContainer.bottomAnchor, constant: -12),
+            notesStack.bottomAnchor.constraint(equalTo: notesContainer.bottomAnchor, constant: -10),
 
             mainStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
             mainStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
@@ -7267,6 +7755,14 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
             mainStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16),
         ])
     }
+
+    @objc private func handlePrimaryTrollStore() { onPrimaryTrollStoreTap?(primaryCtaButton) }
+    @objc private func handleEsignShare() { onEsignShareTap?(esignTile) }
+    @objc private func handleSaveLocal() { onSaveLocalTap?(saveLocalTile) }
+    @objc private func handleBrowserDownload() { onBrowserDownloadTap?() }
+    @objc private func handleCheckUpdates() { onCheckUpdatesTap?() }
+    @objc private func handleCancel() { onCancelTap?() }
+    @objc private func handleViewFullNotes() { onViewFullNotesTap?() }
 
     private func applyStatusTone(_ tone: StatusTone) {
         switch tone {
@@ -7286,6 +7782,8 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         isBusy: Bool,
         isUpdateAvailable: Bool,
         isUpToDate: Bool,
+        hasDownloadableRelease: Bool,
+        hasSavedLocalIpa: Bool,
         progress: Float?,
         statusText: String,
         statusTone: StatusTone = .normal,
@@ -7307,17 +7805,17 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         } else {
             spinner.stopAnimating()
             if isUpdateAvailable {
-                statusIconView.image = MarcoSymbols.image("arrow.down.circle.fill", pointSize: 20, weight: .semibold)?
+                statusIconView.image = MarcoSymbols.image("arrow.down.circle.fill", pointSize: 21, weight: .semibold)?
                     .withRenderingMode(.alwaysTemplate)
                 statusIconView.tintColor = MarcoColors.accentTint
                 statusIconView.isHidden = false
             } else if isUpToDate {
-                statusIconView.image = MarcoSymbols.image("checkmark.seal.fill", pointSize: 20, weight: .semibold)?
+                statusIconView.image = MarcoSymbols.image("checkmark.seal.fill", pointSize: 21, weight: .semibold)?
                     .withRenderingMode(.alwaysTemplate)
                 statusIconView.tintColor = MarcoColors.success
                 statusIconView.isHidden = false
             } else {
-                statusIconView.image = MarcoSymbols.image("info.circle.fill", pointSize: 20, weight: .medium)?
+                statusIconView.image = MarcoSymbols.image("info.circle.fill", pointSize: 21, weight: .medium)?
                     .withRenderingMode(.alwaysTemplate)
                 statusIconView.tintColor = Self.metaTextColor
                 statusIconView.isHidden = false
@@ -7335,16 +7833,16 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         statusLabel.text = statusText
         statusLabel.isHidden = statusText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
-        let condensedNotes = AppUpdateService.summarizeReleaseNotes(releaseNotes, maxItems: 4, maxLineLength: 44)
+        let condensedNotes = AppUpdateService.summarizeReleaseNotes(releaseNotes, maxItems: 3, maxLineLength: 42)
         if !condensedNotes.isEmpty {
             let paragraph = NSMutableParagraphStyle()
-            paragraph.lineSpacing = 4
-            paragraph.paragraphSpacing = 3
+            paragraph.lineSpacing = 3.5
+            paragraph.paragraphSpacing = 2.5
             paragraph.lineBreakMode = .byTruncatingTail
             notesBodyLabel.attributedText = NSAttributedString(
                 string: condensedNotes,
                 attributes: [
-                    .font: UIFont.systemFont(ofSize: 13.5, weight: .regular),
+                    .font: UIFont.systemFont(ofSize: 13, weight: .regular),
                     .foregroundColor: Self.notesBodyTextColor,
                     .paragraphStyle: paragraph,
                 ]
@@ -7354,6 +7852,19 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
             notesBodyLabel.attributedText = nil
             notesContainer.isHidden = true
         }
+
+        // Compact graphic action buttons visibility
+        primaryCtaButton.setTitle(
+            hasSavedLocalIpa ? " 立即用巨魔安装" : " 巨魔一键更新",
+            for: .normal
+        )
+        saveLocalTile.updateTitle(hasSavedLocalIpa ? "校验 IPA" : "存本地")
+
+        let showDownloadControls = hasDownloadableRelease && !isBusy
+        primaryCtaButton.isHidden = !showDownloadControls
+        iconDockRow.isHidden = !showDownloadControls
+        cancelButton.isHidden = !isBusy
+        checkButton.isHidden = isBusy || showDownloadControls
     }
 
     func updateLiveDownloadProgress(_ progress: Float, statusText: String, statusTone: StatusTone = .normal) {
@@ -7365,18 +7876,216 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
     }
 }
 
-public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableController {
-    private enum UpdateActionRow {
-        case summaryCard
-        case installTrollStore
-        case importSigningTool
-        case downloadOnly
-        case openBrowserDownload
-        case cancelOperation
-        case checkForUpdates
-        case openOfficialSite
+private final class SoftwareUpdateMiniActionTile: UIControl {
+    private let iconView = UIImageView()
+    private let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        applyContinuousCorners(12)
+
+        let stack = UIStackView()
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 4
+        stack.isUserInteractionEnabled = false
+        addSubview(stack)
+
+        iconView.contentMode = .scaleAspectFit
+        label.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        label.textColor = MarcoColors.primaryText
+        label.numberOfLines = 1
+
+        stack.addArrangedSubview(iconView)
+        stack.addArrangedSubview(label)
+
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+        ])
     }
 
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(symbol: String, title: String, tint: UIColor) {
+        iconView.image = MarcoSymbols.image(symbol, pointSize: 17, weight: .semibold, hierarchicalColor: tint)
+        label.text = title
+    }
+
+    func updateTitle(_ title: String) {
+        label.text = title
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            UIView.animate(withDuration: 0.14) {
+                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.96, y: 0.96) : .identity
+                self.alpha = self.isHighlighted ? 0.78 : 1.0
+            }
+        }
+    }
+}
+
+private final class AboutUtilityTilesCell: UITableViewCell {
+    static let reuseIdentifier = "AboutUtilityTilesCell"
+
+    var onExportBackup: ((UIView) -> Void)?
+    var onOpenOfficialSite: (() -> Void)?
+    var onShowMigrationReport: (() -> Void)?
+
+    private let backupTile = AboutUtilityTileControl()
+    private let officialTile = AboutUtilityTileControl()
+    private let migrationTile = AboutUtilityTileControl()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        backgroundColor = MarcoColors.cardSurface
+        contentView.backgroundColor = .clear
+        selectionStyle = .none
+
+        backupTile.accessibilityIdentifier = "marco.settings.about.export_backup"
+        backupTile.configure(
+            symbol: "square.and.arrow.up.fill",
+            tint: MarcoColors.accentTint,
+            title: "导出备份",
+            subtitle: "本地 .json"
+        )
+        backupTile.addTarget(self, action: #selector(backupTapped), for: .touchUpInside)
+
+        officialTile.accessibilityIdentifier = "marco.settings.about.official_site"
+        officialTile.configure(
+            symbol: "globe",
+            tint: UIColor(red: 0.36, green: 0.42, blue: 0.90, alpha: 1.0),
+            title: "官方下载",
+            subtitle: "Releases"
+        )
+        officialTile.addTarget(self, action: #selector(officialTapped), for: .touchUpInside)
+
+        migrationTile.accessibilityIdentifier = "marco.settings.about.migration_report"
+        migrationTile.configure(
+            symbol: "checkmark.shield.fill",
+            tint: MarcoColors.success,
+            title: "覆盖迁移",
+            subtitle: "无损保留"
+        )
+        migrationTile.addTarget(self, action: #selector(migrationTapped), for: .touchUpInside)
+
+        let row = UIStackView(arrangedSubviews: [backupTile, officialTile, migrationTile])
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.axis = .horizontal
+        row.spacing = 10
+        row.distribution = .fillEqually
+        contentView.addSubview(row)
+
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
+            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12),
+            row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12),
+        ])
+    }
+
+    func updateMigrationSubtitle(_ subtitle: String) {
+        migrationTile.updateSubtitle(subtitle)
+    }
+
+    @objc private func backupTapped() { onExportBackup?(backupTile) }
+    @objc private func officialTapped() { onOpenOfficialSite?() }
+    @objc private func migrationTapped() { onShowMigrationReport?() }
+}
+
+private final class AboutUtilityTileControl: UIControl {
+    private let iconWrap = UIView()
+    private let iconView = UIImageView()
+    private let titleLabel = UILabel()
+    private let subtitleLabel = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = MarcoColors.subtleFill
+        applyContinuousCorners(13)
+
+        let stack = UIStackView()
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 4
+        stack.isUserInteractionEnabled = false
+        addSubview(stack)
+
+        iconWrap.translatesAutoresizingMaskIntoConstraints = false
+        iconWrap.applyContinuousCorners(10)
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        iconWrap.addSubview(iconView)
+
+        titleLabel.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.textColor = MarcoColors.primaryText
+        titleLabel.numberOfLines = 1
+
+        subtitleLabel.font = UIFont.systemFont(ofSize: 11, weight: .regular)
+        subtitleLabel.textColor = MarcoColors.secondaryText
+        subtitleLabel.numberOfLines = 1
+
+        stack.addArrangedSubview(iconWrap)
+        stack.addArrangedSubview(titleLabel)
+        stack.addArrangedSubview(subtitleLabel)
+
+        NSLayoutConstraint.activate([
+            iconWrap.widthAnchor.constraint(equalToConstant: 34),
+            iconWrap.heightAnchor.constraint(equalToConstant: 34),
+            iconView.centerXAnchor.constraint(equalTo: iconWrap.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: iconWrap.centerYAnchor),
+
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 11),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -11),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(symbol: String, tint: UIColor, title: String, subtitle: String) {
+        iconWrap.backgroundColor = tint.withAlphaComponent(0.15)
+        iconView.image = MarcoSymbols.image(symbol, pointSize: 16, weight: .semibold, hierarchicalColor: tint)
+        titleLabel.text = title
+        subtitleLabel.text = subtitle
+    }
+
+    func updateSubtitle(_ subtitle: String) {
+        subtitleLabel.text = subtitle
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            UIView.animate(withDuration: 0.14) {
+                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.96, y: 0.96) : .identity
+                self.alpha = self.isHighlighted ? 0.80 : 1.0
+            }
+        }
+    }
+}
+
+public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableController {
     private enum PostDownloadTarget {
         case none
         case trollStore
@@ -7390,7 +8099,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     private var isChecking = false
     private var isDownloading = false
     private var downloadProgress: Float?
-    private var statusText = "自动匹配国内镜像与 GitHub Releases，支持断点续传与校验后一键导入巨魔或轻松签。"
+    private var statusText = "自动匹配国内镜像与 GitHub Releases，校验后支持巨魔 / 轻松签一键导入。"
     private var statusTone: SoftwareUpdateSummaryCell.StatusTone = .normal
     private var hasAutoCheckedOnAppear = false
     private var lastProgressPaintTime: TimeInterval = 0
@@ -7408,6 +8117,8 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     public override func viewDidLoad() {
         super.viewDidLoad()
         tableView.register(SoftwareUpdateSummaryCell.self, forCellReuseIdentifier: SoftwareUpdateSummaryCell.reuseIdentifier)
+        tableView.register(AboutUtilityTilesCell.self, forCellReuseIdentifier: AboutUtilityTilesCell.reuseIdentifier)
+        updateNavigationRefreshButton()
     }
 
     public override func viewDidAppear(_ animated: Bool) {
@@ -7424,6 +8135,29 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             activeTask?.cancel()
             activeTask = nil
             endDownloadProtection()
+        }
+    }
+
+    private func updateNavigationRefreshButton() {
+        let symbol = isBusy ? "xmark.circle" : "arrow.clockwise"
+        let item = UIBarButtonItem(
+            image: MarcoSymbols.image(symbol, pointSize: 15, weight: .semibold),
+            style: .plain,
+            target: self,
+            action: #selector(navActionTapped)
+        )
+        item.tintColor = isBusy ? MarcoColors.destructive : MarcoColors.accentTint
+        item.accessibilityIdentifier = "marco.settings.software_update.check_or_cancel"
+        navigationItem.rightBarButtonItem = item
+    }
+
+    @objc private func navActionTapped() {
+        if isBusy {
+            MarcoHaptics.light()
+            cancelActiveOperation()
+        } else {
+            MarcoHaptics.selection()
+            checkUpdatesNow()
         }
     }
 
@@ -7479,23 +8213,6 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         return !release.downloadUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var softwareUpdateRows: [UpdateActionRow] {
-        var rows: [UpdateActionRow] = [.summaryCard]
-        if hasDownloadableRelease && !isBusy {
-            rows.append(.installTrollStore)
-            rows.append(.importSigningTool)
-            rows.append(.downloadOnly)
-            rows.append(.openBrowserDownload)
-        }
-        if isBusy {
-            rows.append(.cancelOperation)
-        } else {
-            rows.append(.checkForUpdates)
-        }
-        rows.append(.openOfficialSite)
-        return rows
-    }
-
     private func formattedRemoteVersion(_ release: AppUpdateRelease) -> String {
         if release.buildNumber > 0 {
             return "v\(release.version) (\(release.buildNumber))"
@@ -7529,141 +8246,100 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
         case 0: return "软件更新"
-        case 1: return "数据备份与覆盖升级迁移"
+        case 1: return "工具与数据保障"
         default: return nil
         }
     }
 
     public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         if section == 0 {
-            return "已下载并校验的 IPA 保存在「文件 → 我的 iPhone / iPad → Marco Movie → Updates」，支持断点续传并可随时导入 TrollStore 巨魔商店、轻松签（ESign）或其他自签工具。"
+            return "安装包保存于「文件 → Marco Movie → Updates」，支持断点续传与 SHA-256 校验。"
         }
-        return "免责与合规工具声明（GPL-3.0）：本应用为纯原生 UIKit 本地播放器与媒体库客户端，不内置、不提供、不托管任何影视内容或片源。"
+        return "GPL-3.0 开源本地客户端声明：本应用不内置、不提供、不托管任何影视内容或片源。"
     }
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return softwareUpdateRows.count
-        case 1: return 2
+        case 0: return 1
+        case 1: return 1
         default: return 0
         }
     }
 
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         if indexPath.section == 0 {
-            let row = softwareUpdateRows[indexPath.row]
-            switch row {
-            case .summaryCard:
-                let cell = tableView.dequeueReusableCell(
-                    withIdentifier: SoftwareUpdateSummaryCell.reuseIdentifier,
-                    for: indexPath
-                ) as! SoftwareUpdateSummaryCell
-                configureSummaryCell(cell)
-                return cell
-
-            case .installTrollStore:
-                let title = savedIpaUrl != nil ? "用巨魔（TrollStore）安装更新" : "下载并用巨魔（TrollStore）更新"
-                let cell = makeActionRowCell(
-                    title: title,
-                    symbolName: "arrow.down.app.fill",
-                    tintColor: MarcoColors.accentTint,
-                    accessory: .none
-                )
-                cell.accessibilityIdentifier = "marco.settings.software_update.trollstore"
-                return cell
-
-            case .importSigningTool:
-                let title = savedIpaUrl != nil ? "导入轻松签 / 用其他应用打开" : "下载并导入轻松签 / 自签工具"
-                let cell = makeActionRowCell(
-                    title: title,
-                    symbolName: "square.and.arrow.up",
-                    tintColor: MarcoColors.accentTint,
-                    accessory: .none
-                )
-                cell.accessibilityIdentifier = "marco.settings.software_update.esign_share"
-                return cell
-
-            case .downloadOnly:
-                let title = savedIpaUrl != nil ? "校验已下载 IPA" : "仅下载 IPA 到本地"
-                return makeActionRowCell(
-                    title: title,
-                    symbolName: "arrow.down.doc",
-                    tintColor: MarcoColors.primaryText,
-                    accessory: .none
-                )
-
-            case .openBrowserDownload:
-                return makeActionRowCell(
-                    title: "浏览器下载安装包",
-                    symbolName: "safari",
-                    tintColor: MarcoColors.primaryText,
-                    accessory: .disclosureIndicator
-                )
-
-            case .cancelOperation:
-                return makeActionRowCell(
-                    title: "取消",
-                    symbolName: "xmark.circle",
-                    tintColor: MarcoColors.destructive,
-                    accessory: .none
-                )
-
-            case .checkForUpdates:
-                let title = fetchedRelease == nil ? "检查版本更新" : "重新检查更新"
-                return makeActionRowCell(
-                    title: title,
-                    symbolName: "arrow.clockwise",
-                    tintColor: MarcoColors.accentTint,
-                    accessory: .none
-                )
-
-            case .openOfficialSite:
-                return makeActionRowCell(
-                    title: "打开官方下载站",
-                    symbolName: "globe",
-                    tintColor: MarcoColors.primaryText,
-                    accessory: .disclosureIndicator
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: SoftwareUpdateSummaryCell.reuseIdentifier,
+                for: indexPath
+            ) as! SoftwareUpdateSummaryCell
+            configureSummaryCell(cell)
+            cell.onPrimaryTrollStoreTap = { [weak self] src in
+                MarcoHaptics.selection()
+                self?.handleInstallWithTrollStore(sourceView: src)
+            }
+            cell.onEsignShareTap = { [weak self] src in
+                MarcoHaptics.selection()
+                self?.handleImportIntoSigningTool(sourceView: src)
+            }
+            cell.onSaveLocalTap = { [weak self] src in
+                MarcoHaptics.selection()
+                self?.startVerifiedIpaDownload(postAction: .none, sourceView: src)
+            }
+            cell.onBrowserDownloadTap = { [weak self] in
+                MarcoHaptics.selection()
+                if let raw = self?.fetchedRelease?.downloadUrl, let url = URL(string: raw) {
+                    self?.openExternalUrlOrCopy(url)
+                }
+            }
+            cell.onCheckUpdatesTap = { [weak self] in
+                MarcoHaptics.selection()
+                self?.checkUpdatesNow()
+            }
+            cell.onCancelTap = { [weak self] in
+                MarcoHaptics.light()
+                self?.cancelActiveOperation()
+            }
+            cell.onViewFullNotesTap = { [weak self] in
+                guard let self = self, let release = self.fetchedRelease else { return }
+                let fullNotes = release.releaseNotes.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.showMessage(
+                    title: "Marco Movie \(self.formattedRemoteVersion(release)) 更新日志",
+                    message: fullNotes.isEmpty ? "暂无详细更新说明。" : fullNotes
                 )
             }
-        }
-
-        if indexPath.row == 0 {
-            let cell = makeSubtitleCell(
-                title: "一键导出备份文件（.json）",
-                subtitle: "更新前推荐先导出配置、收藏与观影记录备份，支持保存至「文件」或隔空投送",
-                accessory: .disclosureIndicator
-            )
-            cell.textLabel?.textColor = MarcoColors.accentTint
-            cell.imageView?.image = MarcoSymbols.image("square.and.arrow.up", pointSize: 16, weight: .semibold)?
-                .withRenderingMode(.alwaysTemplate)
-            cell.imageView?.tintColor = MarcoColors.accentTint
-            cell.accessibilityIdentifier = "marco.settings.about.export_backup"
             return cell
         }
 
-        let report = store.lastMigrationReport
-        let summary: String
-        if let r = report, r.performed {
-            summary = "已自动迁移：\(r.subscriptionsMigrated) 订阅 · \(r.watchHistoryMigrated) 历史 · \(r.favoritesMigrated) 收藏 · \(r.credentialsMigrated) 密钥凭证 · \(r.downloadsMigrated) 离线记录"
+        let cell = tableView.dequeueReusableCell(
+            withIdentifier: AboutUtilityTilesCell.reuseIdentifier,
+            for: indexPath
+        ) as! AboutUtilityTilesCell
+        if let r = store.lastMigrationReport, r.performed {
+            cell.updateMigrationSubtitle("已迁移 \(r.subscriptionsMigrated) 订阅")
         } else {
-            summary = "已完成首次启动检测，老版本订阅、收藏、网盘及 WebDAV 凭证均无缝保留。"
+            cell.updateMigrationSubtitle("无损保留")
         }
-        let c = makeSubtitleCell(title: "覆盖升级无损迁移引擎", subtitle: summary)
-        c.selectionStyle = .none
-        return c
-    }
-
-    private func makeActionRowCell(
-        title: String,
-        symbolName: String,
-        tintColor: UIColor,
-        accessory: UITableViewCell.AccessoryType
-    ) -> UITableViewCell {
-        let cell = makeValueCell(title: title, detail: nil, accessory: accessory)
-        cell.textLabel?.textColor = tintColor
-        cell.imageView?.image = MarcoSymbols.image(symbolName, pointSize: 15, weight: .semibold)?
-            .withRenderingMode(.alwaysTemplate)
-        cell.imageView?.tintColor = tintColor
+        cell.onExportBackup = { [weak self] src in
+            MarcoHaptics.selection()
+            self?.exportBackupFileNow(sourceView: src)
+        }
+        cell.onOpenOfficialSite = { [weak self] in
+            MarcoHaptics.selection()
+            if let url = URL(string: AppUpdateService.officialDownloadPageUrl) {
+                self?.openExternalUrlOrCopy(url)
+            }
+        }
+        cell.onShowMigrationReport = { [weak self] in
+            guard let self = self else { return }
+            MarcoHaptics.selection()
+            let summary: String
+            if let r = self.store.lastMigrationReport, r.performed {
+                summary = "已自动完成覆盖升级迁移：\n• 订阅源：\(r.subscriptionsMigrated)\n• 观影历史：\(r.watchHistoryMigrated)\n• 收藏记录：\(r.favoritesMigrated)\n• 密钥凭证：\(r.credentialsMigrated)\n• 离线下载记录：\(r.downloadsMigrated)"
+            } else {
+                summary = "已完成覆盖升级无损迁移检查，所有本地订阅、收藏、网盘授权及 WebDAV 凭证均无缝保留。"
+            }
+            self.showMessage(title: "覆盖升级无损迁移引擎", message: summary)
+        }
         return cell
     }
 
@@ -7681,19 +8357,19 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
 
         if isChecking {
             title = "正在检查软件更新…"
-            meta = "当前版本 v\(curVer) (\(curBuild))"
+            meta = "当前 v\(curVer) (\(curBuild))"
         } else if let release = fetchedRelease {
             let remoteLabel = formattedRemoteVersion(release)
             if isUpdateAvail {
                 title = "Marco Movie v\(release.version)"
                 let datePart = release.publishedAt.isEmpty ? "" : " · \(String(release.publishedAt.prefix(10)))"
-                meta = "当前 v\(curVer) (\(curBuild)) → 新版 \(remoteLabel)\(datePart)"
+                meta = "v\(curVer) (\(curBuild)) → \(remoteLabel)\(datePart)"
             } else {
-                title = "Marco Movie 已是最新版本"
-                meta = "当前版本 v\(curVer) (\(curBuild)) · 通道最新 \(remoteLabel)"
+                title = "已是最新版本"
+                meta = "当前 v\(curVer) (\(curBuild)) · 通道最新 \(remoteLabel)"
             }
         } else {
-            title = "Marco Movie iOS / iPadOS"
+            title = "Marco Movie iOS"
             meta = "当前版本 v\(curVer) (\(curBuild))"
         }
 
@@ -7704,53 +8380,13 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             isBusy: isBusy,
             isUpdateAvailable: isUpdateAvail,
             isUpToDate: isUpToDate,
+            hasDownloadableRelease: hasDownloadableRelease,
+            hasSavedLocalIpa: savedIpaUrl != nil,
             progress: isDownloading ? (downloadProgress ?? 0.05) : nil,
             statusText: statusText,
             statusTone: statusTone,
             releaseNotes: fetchedRelease?.releaseNotes ?? ""
         )
-    }
-
-    public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        let tappedCell = tableView.cellForRow(at: indexPath)
-
-        if indexPath.section == 1 {
-            if indexPath.row == 0 {
-                MarcoHaptics.selection()
-                exportBackupFileNow(sourceView: tappedCell)
-            }
-            return
-        }
-
-        let row = softwareUpdateRows[indexPath.row]
-        switch row {
-        case .summaryCard:
-            break
-        case .installTrollStore:
-            MarcoHaptics.selection()
-            handleInstallWithTrollStore(sourceView: tappedCell)
-        case .importSigningTool:
-            MarcoHaptics.selection()
-            handleImportIntoSigningTool(sourceView: tappedCell)
-        case .downloadOnly:
-            MarcoHaptics.selection()
-            startVerifiedIpaDownload(postAction: .none, sourceView: tappedCell)
-        case .openBrowserDownload:
-            if let raw = fetchedRelease?.downloadUrl, let url = URL(string: raw) {
-                openExternalUrlOrCopy(url)
-            }
-        case .cancelOperation:
-            MarcoHaptics.light()
-            cancelActiveOperation()
-        case .checkForUpdates:
-            MarcoHaptics.selection()
-            checkUpdatesNow()
-        case .openOfficialSite:
-            if let url = URL(string: AppUpdateService.officialDownloadPageUrl) {
-                openExternalUrlOrCopy(url)
-            }
-        }
     }
 
     private func updatesStorageDirectory() throws -> URL {
@@ -7769,6 +8405,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         isDownloading = false
         downloadProgress = nil
         endDownloadProtection()
+        updateNavigationRefreshButton()
         statusTone = .normal
         if wasDownloading,
            let release = fetchedRelease,
@@ -7777,12 +8414,12 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             let partial = AppUpdateService.partialDownloadBytes(for: release, in: dir)
             if partial > 0 {
                 let mb = Double(partial) / 1_048_576.0
-                statusText = String(format: "已暂停下载（已保留 %.1f MB 进度），再次点击可继续断点续传。", mb)
+                statusText = String(format: "已暂停下载（保留 %.1f MB），再次点击可断点续传。", mb)
             } else {
-                statusText = "已取消当前操作，可重新检查或下载。"
+                statusText = "已取消当前操作。"
             }
         } else {
-            statusText = "已取消当前操作，可重新检查或下载。"
+            statusText = "已取消当前操作。"
         }
         tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
     }
@@ -7795,6 +8432,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         savedIpaUrl = nil
         statusTone = .normal
         statusText = "正在连接国内镜像与 GitHub Releases 检查更新…"
+        updateNavigationRefreshButton()
         tableView.reloadSections(IndexSet(integer: 0), with: .none)
 
         let ver = currentVersionString
@@ -7813,25 +8451,22 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
                 self.fetchedRelation = outcome.relation
                 self.isChecking = false
                 self.statusTone = .normal
+                self.updateNavigationRefreshButton()
                 let hasUrl = !outcome.release.downloadUrl
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                     .isEmpty
                 switch outcome.relation {
                 case .updateAvailable:
                     let versionLabel = self.formattedRemoteVersion(outcome.release)
-                    if hasUrl {
-                        self.statusText = "发现新版本 \(versionLabel)，可直接下载并导入巨魔或轻松签。"
-                    } else {
-                        self.statusText = "发现新版本 \(versionLabel)，请前往官方下载站手动下载并覆盖安装（本地配置与收藏完整保留）。"
-                    }
+                    self.statusText = hasUrl
+                        ? "发现新版本 \(versionLabel)，可一键用巨魔更新或导入轻松签。"
+                        : "发现新版本 \(versionLabel)，请前往官方下载站手动下载并覆盖安装（本地配置与收藏完整保留）。"
                 case .upToDate:
-                    if hasUrl {
-                        self.statusText = "您的 Marco Movie 已是最新版本，也可随时重新下载安装包备份或覆盖安装。"
-                    } else {
-                        self.statusText = "您的 Marco Movie 已是最新版本。"
-                    }
+                    self.statusText = hasUrl
+                        ? "当前已是最新版本，也可随时重新下载安装包覆盖或备份。"
+                        : "当前已是最新版本。"
                 case .aheadOfChannel:
-                    self.statusText = "您的 Marco Movie 已是最新版本（高于当前在线通道版本）。"
+                    self.statusText = "当前版本高于在线通道版本。"
                 }
                 self.tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
             } catch is CancellationError {
@@ -7840,7 +8475,8 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
                 guard !Task.isCancelled else { return }
                 self.isChecking = false
                 self.statusTone = .error
-                self.statusText = "暂时无法取得更新信息：\(self.friendlyNetworkErrorDescription(error))。请重试或前往官方下载站。"
+                self.updateNavigationRefreshButton()
+                self.statusText = "检查更新失败：\(self.friendlyNetworkErrorDescription(error))。"
                 self.tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
             }
         }
@@ -7881,6 +8517,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             statusText = "正在连接已发布的 IPA 安装包…"
         }
         beginDownloadProtection()
+        updateNavigationRefreshButton()
         tableView.reloadSections(IndexSet(integer: 0), with: .none)
 
         let service = store.appUpdateService
@@ -7903,7 +8540,8 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
                 self.downloadProgress = nil
                 self.savedIpaUrl = verifiedUrl
                 self.statusTone = .success
-                self.statusText = "IPA 已下载并通过 SHA-256 完整性校验，可一键导入巨魔（TrollStore）或轻松签等签名工具。"
+                self.updateNavigationRefreshButton()
+                self.statusText = "IPA 已通过 SHA-256 完整性校验，可直接导入巨魔或轻松签。"
                 self.tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
 
                 switch postAction {
@@ -7921,15 +8559,16 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
                 self.isDownloading = false
                 self.downloadProgress = nil
                 self.statusTone = .error
+                self.updateNavigationRefreshButton()
                 let reason = self.friendlyNetworkErrorDescription(error)
                 let savedBytes = (try? self.updatesStorageDirectory()).map {
                     AppUpdateService.partialDownloadBytes(for: release, in: $0)
                 } ?? 0
                 if savedBytes > 0 {
                     let savedMbText = String(format: "%.1f", Double(savedBytes) / 1_048_576.0)
-                    self.statusText = "下载未完成（已保留 \(savedMbText) MB 进度）：\(reason)。点击上方按钮可继续断点续传，或使用浏览器下载。"
+                    self.statusText = "下载未完成（已保留 \(savedMbText) MB）：\(reason)。可继续断点续传或用浏览器下载。"
                 } else {
-                    self.statusText = "下载未完成：\(reason)。请重试或使用浏览器下载。"
+                    self.statusText = "下载未完成：\(reason)。请重试或用浏览器下载。"
                 }
                 self.tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
             }
@@ -7951,14 +8590,14 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         downloadProgress = prog.isVerifyingSha256 ? 1.0 : fraction
         statusTone = .normal
         if prog.isVerifyingSha256 {
-            statusText = "下载完成，正在校验安装包 SHA-256 完整性…"
+            statusText = "下载完成，正在校验 SHA-256 完整性…"
         } else if prog.retryAttempt > 0 {
             let recMb = Double(prog.bytesWritten) / 1_048_576.0
             let totalRetries = max(1, prog.maxRetries)
             if prog.totalBytesExpected > 0 {
                 let totMb = Double(prog.totalBytesExpected) / 1_048_576.0
                 statusText = String(
-                    format: "网络波动，正在自动断点续传（第 %d/%d 次 · %.1f / %.1f MB）…",
+                    format: "网络波动，断点续传中（第 %d/%d 次 · %.1f / %.1f MB）…",
                     prog.retryAttempt,
                     totalRetries,
                     recMb,
@@ -7966,13 +8605,13 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
                 )
             } else if prog.bytesWritten > 0 {
                 statusText = String(
-                    format: "网络波动，正在自动断点续传（第 %d/%d 次 · 已下 %.1f MB）…",
+                    format: "网络波动，断点续传中（第 %d/%d 次 · %.1f MB）…",
                     prog.retryAttempt,
                     totalRetries,
                     recMb
                 )
             } else {
-                statusText = "连接超时，正在自动重连（第 \(prog.retryAttempt)/\(totalRetries) 次）…"
+                statusText = "连接超时，正在重连（第 \(prog.retryAttempt)/\(totalRetries) 次）…"
             }
         } else if prog.totalBytesExpected > 0 {
             let recMb = Double(prog.bytesWritten) / 1_048_576.0
@@ -8028,8 +8667,8 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
 
     private func shareLocalIpaFile(_ fileUrl: URL, forTrollStore: Bool, sourceView: UIView?) {
         statusText = forTrollStore
-            ? "请在系统菜单中选择 TrollStore（巨魔），使用本地已校验 IPA 完成更新。"
-            : "请在系统菜单中选择轻松签（ESign）或其他签名工具，导入本地 IPA 后签名安装。"
+            ? "请在系统菜单中选择 TrollStore（巨魔）完成更新。"
+            : "请在系统菜单中选择轻松签（ESign）或其他签名工具导入 IPA。"
         tableView.reloadRows(at: [IndexPath(row: 0, section: 0)], with: .none)
 
         let activityVC = UIActivityViewController(activityItems: [fileUrl], applicationActivities: nil)
@@ -8041,7 +8680,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         UIApplication.shared.open(url, options: [:]) { [weak self] opened in
             guard let self = self, !opened else { return }
             UIPasteboard.general.string = url.absoluteString
-            self.statusText = "已复制下载地址到剪贴板，请粘贴到 Safari 浏览器打开。"
+            self.statusText = "已复制下载地址到剪贴板，请粘贴到 Safari 打开。"
             self.tableView.reloadRows(at: [IndexPath(row: 0, section: 0)], with: .none)
         }
     }
