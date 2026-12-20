@@ -300,9 +300,9 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
         hintLabel.numberOfLines = 0
 
         subscriptionsWalletDeck.accessibilityIdentifier = "marco.settings.sources.subscriptions_wallet"
-        subscriptionsWalletDeck.exposedStripHeight = 56
-        subscriptionsWalletDeck.frontCardBodyHeight = 104
-        subscriptionsWalletDeck.fannedSpacing = 12
+        subscriptionsWalletDeck.collapsedPeekHeight = 56
+        subscriptionsWalletDeck.frontCardHeight = 104
+        subscriptionsWalletDeck.fannedCardSpacing = 12
 
         outer.addArrangedSubview(headerRow)
         outer.addArrangedSubview(hintLabel)
@@ -352,9 +352,9 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
         hintLabel.numberOfLines = 0
 
         liveSourcesWalletDeck.accessibilityIdentifier = "marco.settings.sources.live_wallet"
-        liveSourcesWalletDeck.exposedStripHeight = 56
-        liveSourcesWalletDeck.frontCardBodyHeight = 104
-        liveSourcesWalletDeck.fannedSpacing = 12
+        liveSourcesWalletDeck.collapsedPeekHeight = 56
+        liveSourcesWalletDeck.frontCardHeight = 104
+        liveSourcesWalletDeck.fannedCardSpacing = 12
 
         outer.addArrangedSubview(headerRow)
         outer.addArrangedSubview(hintLabel)
@@ -740,14 +740,17 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
             }
         }
 
-        subscriptionsWalletDeck.configure(
-            cards: specs,
-            emptyTitle: "暂未导入任何订阅源",
-            emptySubtitle: "支持 TVBox / CatVod 单仓、多仓 URL 与本地 JSON 配置，轻点此处立即导入",
-            onEmptyTap: { [weak self] in
-                guard let self = self else { return }
-                self.importSubscriptionTapped(self.subscriptionsImportButton)
-            }
+        subscriptionsWalletDeck.setCards(
+            specs,
+            emptyState: (
+                icon: "rectangle.stack.fill",
+                title: "暂未导入任何订阅源",
+                subtitle: "支持 TVBox / CatVod 单仓、多仓 URL 与本地 JSON 配置，轻点此处立即导入",
+                onTap: { [weak self] in
+                    guard let self = self else { return }
+                    self.importSubscriptionTapped(self.subscriptionsImportButton)
+                }
+            )
         )
     }
 
@@ -827,14 +830,17 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
             )
         }
 
-        liveSourcesWalletDeck.configure(
-            cards: specs,
-            emptyTitle: "暂无直播源",
-            emptySubtitle: "支持导入远程 M3U / M3U8 / TXT 地址或本地直播文件，订阅自带直播源也会自动汇聚于此",
-            onEmptyTap: { [weak self] in
-                guard let self = self else { return }
-                self.addLiveSourceTapped(self.liveSourcesAddButton)
-            }
+        liveSourcesWalletDeck.setCards(
+            specs,
+            emptyState: (
+                icon: "tv.fill",
+                title: "暂无直播源",
+                subtitle: "支持导入远程 M3U / M3U8 / TXT 地址或本地直播文件，订阅自带直播源也会自动汇聚于此",
+                onTap: { [weak self] in
+                    guard let self = self else { return }
+                    self.addLiveSourceTapped(self.liveSourcesAddButton)
+                }
+            )
         )
     }
 
@@ -1161,7 +1167,7 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
                 var err: Error?
                 for url in urls {
                     do {
-                        let data = try MarcoBaseSettingsTableController.readSecurityScopedData(
+                        let data = try AddResourceLibraryViewController.readSecurityScopedData(
                             from: url,
                             maxBytes: 24 * 1024 * 1024
                         )

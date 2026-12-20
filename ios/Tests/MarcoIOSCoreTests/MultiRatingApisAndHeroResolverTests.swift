@@ -23,7 +23,7 @@ final class MultiRatingApisAndHeroResolverTests: XCTestCase {
         }
         """
         let parsed = try XCTUnwrap(StylizedTitleLogoService.parseMdblistJson(Data(json.utf8)))
-        XCTAssertEqual(parsed.rtCriticScore, 92)
+        XCTAssertEqual(parsed.rtScore, 92)
         XCTAssertEqual(parsed.rtAudienceScore, 95)
         XCTAssertEqual(parsed.imdbScore ?? 0, 8.5, accuracy: 0.01)
         XCTAssertEqual(parsed.metacriticScore, 79)
@@ -72,7 +72,7 @@ final class MultiRatingApisAndHeroResolverTests: XCTestCase {
         """
         let parsed = try XCTUnwrap(StylizedTitleLogoService.parseOmdbJson(Data(json.utf8)))
         XCTAssertEqual(parsed.imdbScore ?? 0, 8.7, accuracy: 0.01)
-        XCTAssertEqual(parsed.rtCriticScore, 73)
+        XCTAssertEqual(parsed.rtScore, 73)
         XCTAssertEqual(parsed.metacriticScore, 74)
         XCTAssertEqual(parsed.imdbId, "tt0816692")
 
@@ -126,13 +126,13 @@ final class MultiRatingApisAndHeroResolverTests: XCTestCase {
         let video = CmsVideo(
             id: "v1",
             title: "沙丘2",
-            siteKey: "demo",
             remarks: "豆瓣 8.3",
             year: "2024",
             area: "美国",
-            typeName: "科幻片",
+            tag: "科幻",
             doubanScore: 8.3,
-            tmdbScore: 8.2
+            tmdbScore: 8.2,
+            mediaCategory: "电影"
         )
         let extra = HeroExtraRatings(
             rtScore: 92,
