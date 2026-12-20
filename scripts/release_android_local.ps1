@@ -27,22 +27,89 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $RepoRoot
 
+function Invoke-NativeCapture {
+  param(
+    [Parameter(Mandatory = $true)][string]$Exe,
+    [Parameter(Mandatory = $true)][string[]]$CmdArgs
+  )
+  # Windows PowerShell 5.1 turns redirected native stderr into a terminating
+  # NativeCommandError when $ErrorActionPreference is "Stop". Temporarily switch
+  # to "Continue" and rely strictly on $LASTEXITCODE.
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    $global:LASTEXITCODE = 0
+    $raw = & $Exe @CmdArgs 2>&1
+    $code = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+  $lines = @()
+  foreach ($item in @($raw)) {
+    if ($null -ne $item) { $lines += $item.ToString() }
+  }
+  return [pscustomobject]@{
+    ExitCode = $code
+    Output   = ($lines -join "`n").Trim()
+  }
+}
+
 function Invoke-Checked {
   param(
     [Parameter(Mandatory = $true)][string]$Exe,
     [Parameter(Mandatory = $true)][string[]]$CmdArgs
   )
   Write-Host ">> $Exe $($CmdArgs -join ' ')" -ForegroundColor Cyan
-  & $Exe @CmdArgs
-  if ($LASTEXITCODE -ne 0) {
-    throw "Command failed with exit code ${LASTEXITCODE}: $Exe $($CmdArgs -join ' ')"
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    $global:LASTEXITCODE = 0
+    & $Exe @CmdArgs
+    $code = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $prevEap
   }
+  if ($code -ne 0) {
+    throw "Command failed with exit code ${code}: $Exe $($CmdArgs -join ' ')"
+  }
+}
+
+function Test-GhReleaseExists {
+  param(
+    [Parameter(Mandatory = $true)][string]$Tag,
+    [Parameter(Mandatory = $true)][string]$Repo
+  )
+  $res = Invoke-NativeCapture -Exe "gh" -CmdArgs @("release", "view", $Tag, "-R", $Repo, "--json", "tagName")
+  if ($res.ExitCode -eq 0) {
+    return $true
+  }
+  if ($res.Output -match "not found|404") {
+    return $false
+  }
+  throw "Failed to check existing GitHub release $Tag on ${Repo}: $($res.Output)"
+}
+
+function Resolve-PythonCommand {
+  if (Get-Command "python" -ErrorAction SilentlyContinue) {
+    $probe = Invoke-NativeCapture -Exe "python" -CmdArgs @("--version")
+    if ($probe.ExitCode -eq 0) {
+      return @{ Exe = "python"; PrefixArgs = @("-X", "utf8") }
+    }
+  }
+  if (Get-Command "py" -ErrorAction SilentlyContinue) {
+    $probe = Invoke-NativeCapture -Exe "py" -CmdArgs @("-3", "--version")
+    if ($probe.ExitCode -eq 0) {
+      return @{ Exe = "py"; PrefixArgs = @("-3", "-X", "utf8") }
+    }
+  }
+  throw "Python 3 not found on PATH (tried 'python' and 'py -3')."
 }
 
 function Write-Utf8NoBom {
   param([string]$Path, [string]$Content)
+  $normalized = $Content -replace "`r`n", "`n"
   $utf8 = New-Object System.Text.UTF8Encoding($false)
-  [System.IO.File]::WriteAllText($Path, $Content, $utf8)
+  [System.IO.File]::WriteAllText($Path, $normalized, $utf8)
 }
 
 function Write-Sha256File {
@@ -69,15 +136,17 @@ foreach ($p in $Selected) {
 }
 
 # Preflight tools
+$Py = Resolve-PythonCommand
 Invoke-Checked -Exe "gh" -CmdArgs @("auth", "status")
 if (-not $SkipPull) {
   Invoke-Checked -Exe "git" -CmdArgs @("pull", "--ff-only", "origin", "main")
 }
 
 $env:MARCOMOVIE_RELEASE = "1"
-$Sha = (& git rev-parse HEAD).Trim()
-if ($LASTEXITCODE -ne 0 -or $Sha.Length -ne 40) {
-  throw "Failed to resolve 40-char git HEAD commit."
+$shaRes = Invoke-NativeCapture -Exe "git" -CmdArgs @("rev-parse", "HEAD")
+$Sha = $shaRes.Output
+if ($shaRes.ExitCode -ne 0 -or $Sha.Length -ne 40) {
+  throw "Failed to resolve 40-char git HEAD commit: $Sha"
 }
 
 $DueUtc = (Get-Date).ToUniversalTime().AddHours($DelayHours).ToString("yyyy-MM-ddTHH:mm:ssZ")
@@ -94,7 +163,8 @@ $Configs = @{
     TitlePrefix  = "Marco Movie Android 手机 / 平板"
     PrimaryFmt   = "MarcoMovie-{0}-android-mobile.apk"
     AliasFmt     = "MarcoMovie-{0}-mobile.apk"
-    HasIdsig     = $true
+    RequireIdsig = $true
+    IncludeIdsig = $true
   }
   tv = @{
     ManifestPath = "android-tv/edition-versions.json"
@@ -104,7 +174,8 @@ $Configs = @{
     TitlePrefix  = "Marco Movie Android TV"
     PrimaryFmt   = "MarcoMovie-{0}-android-tv.apk"
     AliasFmt     = "MarcoMovie-{0}-preview.apk"
-    HasIdsig     = $true
+    RequireIdsig = $false
+    IncludeIdsig = $true
   }
   lite = @{
     ManifestPath = "lite/edition-versions.json"
@@ -114,7 +185,8 @@ $Configs = @{
     TitlePrefix  = "Marco Movie Android Lite"
     PrimaryFmt   = "MarcoMovie-{0}-android-lite.apk"
     AliasFmt     = "MarcoMovie-{0}-lite.apk"
-    HasIdsig     = $false
+    RequireIdsig = $false
+    IncludeIdsig = $false
   }
 }
 
@@ -133,14 +205,13 @@ foreach ($p in $Selected) {
     throw "Missing release notes file: $notesDoc"
   }
 
-  # Refuse to overwrite an existing tag
-  & gh release view $tag -R Pilipala9919/MarcoMovie *> $null
-  if ($LASTEXITCODE -eq 0) {
-    throw "Release $tag already exists on GitHub; refusing to overwrite."
+  # Refuse to overwrite an existing release
+  if (Test-GhReleaseExists -Tag $tag -Repo "Pilipala9919/MarcoMovie") {
+    throw "Release $tag already exists on GitHub; refusing to overwrite. To build only remaining editions, pass e.g. -Platforms tv,lite."
   }
 
   Write-Host "`n=== Building officially signed $title ($tag) ===" -ForegroundColor Green
-  Invoke-Checked -Exe "python" -CmdArgs @("-X", "utf8", $cfg.BuildScript)
+  Invoke-Checked -Exe $Py.Exe -CmdArgs ($Py.PrefixArgs + @($cfg.BuildScript))
 
   $primaryApk = Join-Path $DistDir ($cfg.PrimaryFmt -f $version)
   $aliasApk   = Join-Path $DistDir ($cfg.AliasFmt -f $version)
@@ -154,14 +225,20 @@ foreach ($p in $Selected) {
     (Write-Sha256File -TargetPath $aliasApk)
   )
 
-  if ($cfg.HasIdsig) {
+  if ($cfg.IncludeIdsig) {
     $idsigPath = "$primaryApk.idsig"
-    if (-not (Test-Path $idsigPath)) { throw "Missing required v4 signature (.idsig): $idsigPath" }
-    $assets += $idsigPath
-    $assets += (Write-Sha256File -TargetPath $idsigPath)
+    if (Test-Path $idsigPath) {
+      $assets += $idsigPath
+      $assets += (Write-Sha256File -TargetPath $idsigPath)
+    } elseif ($cfg.RequireIdsig) {
+      throw "Missing required v4 signature (.idsig): $idsigPath"
+    }
   }
 
   $srcZip = Join-Path $DistDir "MarcoMovie-$tag-source.zip"
+  if (Test-Path -LiteralPath $srcZip) {
+    Remove-Item -LiteralPath $srcZip -Force
+  }
   Invoke-Checked -Exe "git" -CmdArgs @("archive", "--format=zip", "--prefix=MarcoMovie-$tag/", $Sha, "-o", $srcZip)
   $assets += $srcZip
   $assets += (Write-Sha256File -TargetPath $srcZip)
@@ -186,10 +263,14 @@ foreach ($p in $Selected) {
 
   # Remove superseded unpublished draft android-tv-v0.7.25 once a newer TV draft exists
   if ($p -eq "tv" -and $tag -ne "android-tv-v0.7.25") {
-    $oldDraft = & gh release view android-tv-v0.7.25 -R Pilipala9919/MarcoMovie --json isDraft --jq ".isDraft" 2>$null
-    if ($LASTEXITCODE -eq 0 -and $oldDraft.Trim() -eq "true") {
+    $oldRes = Invoke-NativeCapture -Exe "gh" -CmdArgs @(
+      "release", "view", "android-tv-v0.7.25",
+      "-R", "Pilipala9919/MarcoMovie",
+      "--json", "isDraft", "--jq", ".isDraft"
+    )
+    if ($oldRes.ExitCode -eq 0 -and $oldRes.Output -eq "true") {
       Write-Host "Removing superseded unpublished draft android-tv-v0.7.25..." -ForegroundColor Yellow
-      & gh release delete android-tv-v0.7.25 -R Pilipala9919/MarcoMovie -y
+      Invoke-Checked -Exe "gh" -CmdArgs @("release", "delete", "android-tv-v0.7.25", "-R", "Pilipala9919/MarcoMovie", "-y")
     }
   }
 }
