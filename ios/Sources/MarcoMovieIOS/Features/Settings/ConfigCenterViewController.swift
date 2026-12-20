@@ -158,38 +158,38 @@ private final class ExpandableNetdiskCardView: UIView {
     private let statusPill = UILabel()
     private let chevronView = UIImageView()
 
-    private let detailStack = UIStackView()
-    private let divider = UIView()
-    private let ucDualQrRow = UIStackView()
-    private let actionRowPrimary = UIStackView()
-    private let openAppAuthButton = UIButton(type: .system)
-    private let qrAuthButton = UIButton(type: .system)
-    private let ucTvQrAuthButton = UIButton(type: .system)
-    private let webAuthButton = UIButton(type: .system)
+    private lazy var detailStack = UIStackView()
+    private lazy var divider = UIView()
+    private lazy var ucDualQrRow = UIStackView()
+    private lazy var actionRowPrimary = UIStackView()
+    private lazy var openAppAuthButton = UIButton(type: .system)
+    private lazy var qrAuthButton = UIButton(type: .system)
+    private lazy var ucTvQrAuthButton = UIButton(type: .system)
+    private lazy var webAuthButton = UIButton(type: .system)
 
-    private let actionRowSecondary = UIStackView()
-    private let browseButton = UIButton(type: .system)
-    private let logoutButton = UIButton(type: .system)
+    private lazy var actionRowSecondary = UIStackView()
+    private lazy var browseButton = UIButton(type: .system)
+    private lazy var logoutButton = UIButton(type: .system)
 
     // Inline QR Container
-    private let qrContainer = UIView()
-    private let qrImageView = UIImageView()
-    private let qrSpinner = UIActivityIndicatorView(style: .medium)
-    private let qrStatusLabel = UILabel()
-    private let qrActionsStack = UIStackView()
-    private let qrOpenAppButton = UIButton(type: .system)
-    private let qrShareButton = UIButton(type: .system)
-    private let qrRefreshButton = UIButton(type: .system)
-    private let qrCancelButton = UIButton(type: .system)
+    private lazy var qrContainer = UIView()
+    private lazy var qrImageView = UIImageView()
+    private lazy var qrSpinner = UIActivityIndicatorView(style: .medium)
+    private lazy var qrStatusLabel = UILabel()
+    private lazy var qrActionsStack = UIStackView()
+    private lazy var qrOpenAppButton = UIButton(type: .system)
+    private lazy var qrShareButton = UIButton(type: .system)
+    private lazy var qrRefreshButton = UIButton(type: .system)
+    private lazy var qrCancelButton = UIButton(type: .system)
 
-    // Inline Manual Cookie/Token Box
-    private let manualContainer = UIView()
-    private let manualHeaderLabel = UILabel()
-    private let manualTextView = UITextView()
-    private let manualFeedbackLabel = UILabel()
-    private let manualButtonsStack = UIStackView()
-    private let pasteButton = UIButton(type: .system)
-    private let verifySaveButton = UIButton(type: .system)
+    // Inline Manual Cookie/Token Box (lazy so collapsed cards never allocate TextKit 2 UITextView on open)
+    private lazy var manualContainer = UIView()
+    private lazy var manualHeaderLabel = UILabel()
+    private lazy var manualTextView = UITextView()
+    private lazy var manualFeedbackLabel = UILabel()
+    private lazy var manualButtonsStack = UIStackView()
+    private lazy var pasteButton = UIButton(type: .system)
+    private lazy var verifySaveButton = UIButton(type: .system)
 
     var onToggleExpand: (() -> Void)?
     var onOpenAppAuth: (() -> Void)?
@@ -206,6 +206,9 @@ private final class ExpandableNetdiskCardView: UIView {
     var onSaveManual: ((String) -> Void)?
 
     private var isExpandedState = false
+    private var isDetailBodyBuilt = false
+    private var lastAppliedCredential: String = ""
+    var isDetailBodyBuiltForTesting: Bool { isDetailBodyBuilt }
 
     init(provider: NetdiskProvider) {
         self.provider = provider
@@ -238,7 +241,6 @@ private final class ExpandableNetdiskCardView: UIView {
         ])
 
         setupHeader()
-        setupDetailBody()
     }
 
     private func setupHeader() {
@@ -328,17 +330,25 @@ private final class ExpandableNetdiskCardView: UIView {
         ])
     }
 
+    private func ensureDetailBodyBuiltIfNeeded() {
+        guard !isDetailBodyBuilt else { return }
+        isDetailBodyBuilt = true
+        setupDetailBody()
+    }
+
     private func setupDetailBody() {
         detailStack.axis = .vertical
         detailStack.spacing = 12
         detailStack.isLayoutMarginsRelativeArrangement = true
         detailStack.layoutMargins = UIEdgeInsets(top: 0, left: 14, bottom: 14, right: 14)
-        detailStack.isHidden = true
+        detailStack.isHidden = !isExpandedState
         mainStack.addArrangedSubview(detailStack)
 
         divider.backgroundColor = MarcoColors.separator
         divider.translatesAutoresizingMaskIntoConstraints = false
-        divider.heightAnchor.constraint(equalToConstant: 1.0 / max(UIScreen.main.scale, 1.0)).isActive = true
+        let dividerH = divider.heightAnchor.constraint(equalToConstant: 1.0 / max(UIScreen.main.scale, 1.0))
+        dividerH.priority = UILayoutPriority(999)
+        dividerH.isActive = true
         detailStack.addArrangedSubview(divider)
 
         // Row 1: Open Native App Auth (when supported) + QR Login (when supported) + Web Auth
@@ -353,7 +363,7 @@ private final class ExpandableNetdiskCardView: UIView {
         )
         openAppAuthButton.accessibilityIdentifier = "marco.config_center.open_app.\(provider.rawValue)"
         openAppAuthButton.titleLabel?.minimumScaleFactor = 0.72
-        openAppAuthButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
+        openAppAuthButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 4, bottom: 6, right: 4)
         openAppAuthButton.addTarget(self, action: #selector(handleOpenAppAuth), for: .touchUpInside)
         openAppAuthButton.isHidden = !supportsNativeApp
 
@@ -368,7 +378,7 @@ private final class ExpandableNetdiskCardView: UIView {
             ? "marco.config.uc.qr_cookie"
             : "marco.config_center.qr_auth.\(provider.rawValue)"
         qrAuthButton.titleLabel?.minimumScaleFactor = 0.75
-        qrAuthButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
+        qrAuthButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 4, bottom: 6, right: 4)
         qrAuthButton.addTarget(self, action: #selector(handleStartQr), for: .touchUpInside)
         qrAuthButton.isHidden = !brand.supportsNativeQr
 
@@ -394,11 +404,12 @@ private final class ExpandableNetdiskCardView: UIView {
         )
         webAuthButton.accessibilityIdentifier = "marco.config_center.web_auth.\(provider.rawValue)"
         webAuthButton.titleLabel?.minimumScaleFactor = 0.75
-        webAuthButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
+        webAuthButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 4, bottom: 6, right: 4)
         webAuthButton.addTarget(self, action: #selector(handleWebAuth), for: .touchUpInside)
 
         actionRowPrimary.axis = .horizontal
         actionRowPrimary.spacing = 8
+        actionRowPrimary.distribution = .fillEqually
         if provider == .uc {
             ucDualQrRow.axis = .horizontal
             ucDualQrRow.spacing = 8
@@ -407,26 +418,21 @@ private final class ExpandableNetdiskCardView: UIView {
             ucDualQrRow.addArrangedSubview(ucTvQrAuthButton)
             detailStack.addArrangedSubview(ucDualQrRow)
 
-            actionRowPrimary.distribution = .fillEqually
             if supportsNativeApp {
                 actionRowPrimary.addArrangedSubview(openAppAuthButton)
             }
             actionRowPrimary.addArrangedSubview(webAuthButton)
         } else if supportsNativeApp && brand.supportsNativeQr {
-            actionRowPrimary.distribution = .fillProportionally
             actionRowPrimary.addArrangedSubview(openAppAuthButton)
             actionRowPrimary.addArrangedSubview(qrAuthButton)
             actionRowPrimary.addArrangedSubview(webAuthButton)
         } else if supportsNativeApp {
-            actionRowPrimary.distribution = .fillEqually
             actionRowPrimary.addArrangedSubview(openAppAuthButton)
             actionRowPrimary.addArrangedSubview(webAuthButton)
         } else if brand.supportsNativeQr {
-            actionRowPrimary.distribution = .fillEqually
             actionRowPrimary.addArrangedSubview(qrAuthButton)
             actionRowPrimary.addArrangedSubview(webAuthButton)
         } else {
-            actionRowPrimary.distribution = .fillEqually
             actionRowPrimary.addArrangedSubview(webAuthButton)
         }
         detailStack.addArrangedSubview(actionRowPrimary)
@@ -474,8 +480,12 @@ private final class ExpandableNetdiskCardView: UIView {
         qrImageWrap.translatesAutoresizingMaskIntoConstraints = false
         qrImageWrap.backgroundColor = .white
         qrImageWrap.applyContinuousCorners(12)
-        qrImageWrap.widthAnchor.constraint(equalToConstant: 172).isActive = true
-        qrImageWrap.heightAnchor.constraint(equalToConstant: 172).isActive = true
+        let qrWrapW = qrImageWrap.widthAnchor.constraint(equalToConstant: 172)
+        let qrWrapH = qrImageWrap.heightAnchor.constraint(equalToConstant: 172)
+        qrWrapW.priority = UILayoutPriority(999)
+        qrWrapH.priority = UILayoutPriority(999)
+        qrWrapW.isActive = true
+        qrWrapH.isActive = true
 
         qrImageView.translatesAutoresizingMaskIntoConstraints = false
         qrImageView.contentMode = .scaleAspectFit
@@ -531,11 +541,13 @@ private final class ExpandableNetdiskCardView: UIView {
         qrVStack.addArrangedSubview(qrStatusLabel)
         qrVStack.addArrangedSubview(qrActionsStack)
 
+        let qrBottom = qrVStack.bottomAnchor.constraint(equalTo: qrContainer.bottomAnchor, constant: -14)
+        qrBottom.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             qrVStack.topAnchor.constraint(equalTo: qrContainer.topAnchor, constant: 14),
             qrVStack.leadingAnchor.constraint(equalTo: qrContainer.leadingAnchor, constant: 12),
             qrVStack.trailingAnchor.constraint(equalTo: qrContainer.trailingAnchor, constant: -12),
-            qrVStack.bottomAnchor.constraint(equalTo: qrContainer.bottomAnchor, constant: -14),
+            qrBottom,
             qrActionsStack.widthAnchor.constraint(equalTo: qrVStack.widthAnchor),
         ])
         detailStack.addArrangedSubview(qrContainer)
@@ -565,7 +577,9 @@ private final class ExpandableNetdiskCardView: UIView {
         manualTextView.applyContinuousCorners(9)
         manualTextView.applyHairlineBorder()
         manualTextView.textContainerInset = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
-        manualTextView.heightAnchor.constraint(equalToConstant: 66).isActive = true
+        let textHeight = manualTextView.heightAnchor.constraint(equalToConstant: 66)
+        textHeight.priority = UILayoutPriority(999)
+        textHeight.isActive = true
 
         manualFeedbackLabel.font = MarcoTypography.caption
         manualFeedbackLabel.numberOfLines = 0
@@ -595,11 +609,13 @@ private final class ExpandableNetdiskCardView: UIView {
         manualVStack.addArrangedSubview(manualFeedbackLabel)
         manualVStack.addArrangedSubview(manualButtonsStack)
 
+        let manualBottom = manualVStack.bottomAnchor.constraint(equalTo: manualContainer.bottomAnchor, constant: -10)
+        manualBottom.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             manualVStack.topAnchor.constraint(equalTo: manualContainer.topAnchor, constant: 10),
             manualVStack.leadingAnchor.constraint(equalTo: manualContainer.leadingAnchor, constant: 10),
             manualVStack.trailingAnchor.constraint(equalTo: manualContainer.trailingAnchor, constant: -10),
-            manualVStack.bottomAnchor.constraint(equalTo: manualContainer.bottomAnchor, constant: -10),
+            manualBottom,
         ])
         detailStack.addArrangedSubview(manualContainer)
     }
@@ -624,7 +640,9 @@ private final class ExpandableNetdiskCardView: UIView {
         button.backgroundColor = fillColor
         button.applyContinuousCorners(10)
         button.contentEdgeInsets = UIEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
-        button.heightAnchor.constraint(equalToConstant: height).isActive = true
+        let h = button.heightAnchor.constraint(equalToConstant: height)
+        h.priority = UILayoutPriority(999)
+        h.isActive = true
     }
 
     private func styleCompactPill(_ button: UIButton, title: String, symbol: String) {
@@ -640,7 +658,9 @@ private final class ExpandableNetdiskCardView: UIView {
         button.backgroundColor = MarcoColors.subtleFill
         button.applyContinuousCorners(9)
         button.contentEdgeInsets = UIEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
-        button.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        let h = button.heightAnchor.constraint(equalToConstant: 32)
+        h.priority = UILayoutPriority(999)
+        h.isActive = true
     }
 
     func update(
@@ -652,11 +672,12 @@ private final class ExpandableNetdiskCardView: UIView {
         validationNote: (text: String, isError: Bool)?
     ) {
         isExpandedState = expanded
-        detailStack.isHidden = !expanded
         chevronView.transform = expanded ? CGAffineTransform(rotationAngle: .pi) : .identity
 
+        let ucDual: NetdiskService.UcDualCredential?
         if provider == .uc {
             let dual = NetdiskService.parseUcDualCredential(existingCredential)
+            ucDual = dual
             if dual.isDualReady {
                 statusPill.text = "  双凭据原画  "
                 statusPill.textColor = MarcoColors.success
@@ -678,8 +699,8 @@ private final class ExpandableNetdiskCardView: UIView {
                 statusPill.backgroundColor = MarcoColors.subtleFill
                 subtitleLabel.text = "支持扫码①（网页 Cookie）+ 扫码②（TV 原画 Token）免会员满速"
             }
-            actionRowSecondary.isHidden = !(isLoggedIn || dual.hasPcCookie || dual.hasTvToken)
         } else {
+            ucDual = nil
             if isLoggedIn && isUsable {
                 statusPill.text = "  已授权  "
                 statusPill.textColor = MarcoColors.success
@@ -694,23 +715,51 @@ private final class ExpandableNetdiskCardView: UIView {
                 statusPill.backgroundColor = MarcoColors.subtleFill
             }
             subtitleLabel.text = accountSummary
+        }
+
+        if !expanded {
+            if isDetailBodyBuilt {
+                detailStack.isHidden = true
+            }
+            return
+        }
+
+        ensureDetailBodyBuiltIfNeeded()
+        detailStack.isHidden = false
+
+        if let dual = ucDual {
+            actionRowSecondary.isHidden = !(isLoggedIn || dual.hasPcCookie || dual.hasTvToken)
+        } else {
             actionRowSecondary.isHidden = !isLoggedIn
         }
 
         if !manualTextView.isFirstResponder {
-            if provider == .uc {
-                let dual = NetdiskService.parseUcDualCredential(existingCredential)
-                manualTextView.text = dual.hasPcCookie ? dual.pcCookie : ""
-                manualTextView.textColor = MarcoColors.primaryText
+            if let dual = ucDual {
+                let targetText = dual.hasPcCookie ? dual.pcCookie : ""
+                if !targetText.isEmpty {
+                    if manualTextView.text != targetText {
+                        manualTextView.text = targetText
+                    }
+                    manualTextView.textColor = MarcoColors.primaryText
+                } else if !lastAppliedCredential.isEmpty && !manualTextView.text.isEmpty {
+                    manualTextView.text = ""
+                }
+                lastAppliedCredential = targetText
             } else if !existingCredential.isEmpty {
                 let extracted = NetdiskSessionValidator.extractCookieHeader(
                     driveKey: provider.rawValue,
                     credential: existingCredential
                 )
-                manualTextView.text = extracted
+                if manualTextView.text != extracted {
+                    manualTextView.text = extracted
+                }
                 manualTextView.textColor = MarcoColors.primaryText
-            } else if manualTextView.text.isEmpty {
-                manualTextView.text = ""
+                lastAppliedCredential = existingCredential
+            } else {
+                if !lastAppliedCredential.isEmpty && !manualTextView.text.isEmpty {
+                    manualTextView.text = ""
+                }
+                lastAppliedCredential = ""
             }
         }
         manualHeaderLabel.text = brand.manualPlaceholder
@@ -725,6 +774,12 @@ private final class ExpandableNetdiskCardView: UIView {
     }
 
     func updateQrState(active: Bool, loading: Bool, qrImage: UIImage?, statusText: String, canOpenApp: Bool) {
+        if !active && !isDetailBodyBuilt {
+            return
+        }
+        if active {
+            ensureDetailBodyBuiltIfNeeded()
+        }
         qrContainer.isHidden = !active
         if loading {
             qrSpinner.startAnimating()
@@ -738,6 +793,7 @@ private final class ExpandableNetdiskCardView: UIView {
     }
 
     func setSavingManual(_ saving: Bool) {
+        guard isDetailBodyBuilt else { return }
         verifySaveButton.isEnabled = !saving
         let title = saving ? " 正在验证…" : (provider == .quark ? " 验证并保存" : " 立即验证保存")
         verifySaveButton.setTitle(title, for: .normal)
@@ -840,6 +896,11 @@ public final class ConfigCenterViewController: UIViewController {
     /// Exposed for layout verification tests to assert full-width non-shrunk card stacking.
     public var mainContentStackForTesting: UIStackView { contentStack }
 
+    /// Exposed for performance regression tests verifying collapsed cards do not eagerly construct UITextView detail bodies on load.
+    public var builtDetailCardCountForTesting: Int {
+        driveCards.values.filter(\.isDetailBodyBuiltForTesting).count
+    }
+
     // Privacy Space One-Click Outer Settings Import Banner (shown only when unlocked)
     private let privacyImportBanner = UIView()
     private let privacyImportButton = UIButton(type: .system)
@@ -863,6 +924,9 @@ public final class ConfigCenterViewController: UIViewController {
     private let sourceCentersSubtitleLabel = UILabel()
     private let sourceCentersListStack = UIStackView()
     private var sourceCenterStatuses: [SourceConfigCenterStatus] = []
+    private var sourceCentersLoadTask: Task<Void, Never>?
+    private var sourceCentersLoadGeneration: UInt64 = 0
+    private var needsFullRefreshWhenVisible = false
 
     // Horizontal Scrollable Filter Pill Strip ("全部" + 11 Drives)
     private let filterScrollView = UIScrollView()
@@ -921,6 +985,7 @@ public final class ConfigCenterViewController: UIViewController {
     }
 
     deinit {
+        sourceCentersLoadTask?.cancel()
         qrPollTask?.cancel()
         immediateQrPollTask?.cancel()
         NotificationCenter.default.removeObserver(self)
@@ -971,7 +1036,7 @@ public final class ConfigCenterViewController: UIViewController {
         buildSummaryCard()
         buildSourceConfigCentersSection()
         buildFilterAndDriveCards()
-        refreshAllUI()
+        refreshAllUI(refreshSourceCenters: true)
 
         let nc = NotificationCenter.default
         nc.addObserver(
@@ -1012,6 +1077,14 @@ public final class ConfigCenterViewController: UIViewController {
         )
     }
 
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if needsFullRefreshWhenVisible {
+            needsFullRefreshWhenVisible = false
+            refreshAllUI(refreshSourceCenters: true)
+        }
+    }
+
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         updateContentHorizontalMargins()
@@ -1033,7 +1106,7 @@ public final class ConfigCenterViewController: UIViewController {
             syncReceiptBanner.applyHairlineBorder(color: MarcoColors.success.withAlphaComponent(0.36))
             privacyImportBanner.applyHairlineBorder(color: MarcoColors.ratingGold.withAlphaComponent(0.45))
             sourceCentersContainer.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-            refreshSourceConfigCentersUI()
+            renderSourceConfigCenterRows()
         }
     }
 
@@ -1053,19 +1126,26 @@ public final class ConfigCenterViewController: UIViewController {
     }
 
     @objc private func closeSheetTapped() {
+        sourceCentersLoadTask?.cancel()
         qrPollTask?.cancel()
         immediateQrPollTask?.cancel()
         dismiss(animated: true)
     }
 
     @objc private func handleStateChanged() {
-        refreshAllUI()
+        guard viewIfLoaded?.window != nil else {
+            needsFullRefreshWhenVisible = true
+            return
+        }
+        needsFullRefreshWhenVisible = false
+        refreshAllUI(refreshSourceCenters: true)
     }
 
     @objc private func handlePrivacyDidChange() {
         cancelActiveQr()
         feedbackByProvider.removeAll()
-        refreshAllUI()
+        needsFullRefreshWhenVisible = false
+        refreshAllUI(refreshSourceCenters: true)
     }
 
     @objc private func importOuterSettingsTapped(_ sender: UIButton) {
@@ -1469,9 +1549,38 @@ public final class ConfigCenterViewController: UIViewController {
         contentStack.addArrangedSubview(sourceCentersContainer)
     }
 
-    private func refreshSourceConfigCentersUI() {
-        let statuses = store.visibleSourceConfigCenterStatuses()
-        sourceCenterStatuses = statuses
+    private func scheduleSourceConfigCentersRefresh() {
+        sourceCentersLoadTask?.cancel()
+        sourceCentersLoadGeneration &+= 1
+        let generation = sourceCentersLoadGeneration
+
+        if store.visibleConfigCenterSites().isEmpty {
+            sourceCenterStatuses = []
+            renderSourceConfigCenterRows()
+            return
+        }
+
+        sourceCentersLoadTask = Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            let statuses = await self.store.loadVisibleSourceConfigCenterStatuses(includeMaskedExtPreview: false)
+            guard !Task.isCancelled, self.sourceCentersLoadGeneration == generation else { return }
+            self.sourceCenterStatuses = statuses
+            self.renderSourceConfigCenterRows()
+            if self.focusSourceConfigCenters,
+               !self.didScrollToSourceCenters,
+               !self.sourceCentersContainer.isHidden,
+               self.viewIfLoaded?.window != nil
+            {
+                self.didScrollToSourceCenters = true
+                self.view.layoutIfNeeded()
+                let rect = self.sourceCentersContainer.convert(self.sourceCentersContainer.bounds, to: self.scrollView)
+                self.scrollView.scrollRectToVisible(rect.insetBy(dx: 0, dy: -14), animated: true)
+            }
+        }
+    }
+
+    private func renderSourceConfigCenterRows() {
+        let statuses = sourceCenterStatuses
         sourceCentersContainer.isHidden = statuses.isEmpty
 
         for sub in sourceCentersListStack.arrangedSubviews {
@@ -1813,7 +1922,7 @@ public final class ConfigCenterViewController: UIViewController {
 
     // MARK: - Refresh UI
 
-    private func refreshAllUI() {
+    private func refreshAllUI(refreshSourceCenters: Bool = true) {
         privacyImportBanner.isHidden = !store.isPrivacySpaceUnlocked
         let providers = Self.displayProviders
         let snapshots = snapshotDriveCredentials(for: providers)
@@ -1836,7 +1945,9 @@ public final class ConfigCenterViewController: UIViewController {
         prioritySummaryLabel.text = "当前网盘优先序：\(orderText)"
 
         updateFilterPillStyles(snapshots: snapshots)
-        refreshSourceConfigCentersUI()
+        if refreshSourceCenters {
+            scheduleSourceConfigCentersRefresh()
+        }
 
         for provider in providers {
             let visible = (selectedFilterProvider == nil) || (selectedFilterProvider == provider)
@@ -1955,7 +2066,17 @@ public final class ConfigCenterViewController: UIViewController {
         if let target = provider {
             expandedProviders.insert(target)
         }
-        refreshAllUI()
+        let snapshots = lastDriveSnapshots.isEmpty
+            ? snapshotDriveCredentials(for: Self.displayProviders)
+            : lastDriveSnapshots
+        updateFilterPillStyles(snapshots: snapshots)
+        for item in Self.displayProviders {
+            let visible = (selectedFilterProvider == nil) || (selectedFilterProvider == item)
+            driveCards[item]?.isHidden = !visible
+            if visible {
+                refreshCard(for: item, snapshot: snapshots[item])
+            }
+        }
         if let btn = sourceButton {
             filterScrollView.layoutIfNeeded()
             filterScrollView.scrollRectToVisible(btn.frame.insetBy(dx: -16, dy: 0), animated: true)
@@ -2587,6 +2708,9 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
     private var currentStatus: SourceConfigCenterStatus?
     private var liveItems: [CmsVideo] = []
     private var liveLoadTask: Task<Void, Never>?
+    private var auditLoadTask: Task<Void, Never>?
+    private var auditLoadGeneration: UInt64 = 0
+    private var hasAppearedOnce = false
 
     public init(store: AppStateStore = .shared, site: CmsSite) {
         self.store = store
@@ -2600,6 +2724,7 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
     }
 
     deinit {
+        auditLoadTask?.cancel()
         liveLoadTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
@@ -2648,6 +2773,8 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
         buildCookieMatrixCard()
         buildLiveItemsCard()
         buildDiagnosticsCard()
+        titleLabel.text = site.name.isEmpty ? "源配置中心" : site.name
+        apiLabel.text = "API：\(site.api.isEmpty ? site.key : site.api)"
         refreshAuditUI()
         loadLiveSourceConfigItems()
 
@@ -2661,7 +2788,11 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        refreshAuditUI()
+        if hasAppearedOnce {
+            refreshAuditUI()
+        } else {
+            hasAppearedOnce = true
+        }
     }
 
     public override func viewDidLayoutSubviews() {
@@ -2682,12 +2813,15 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
             liveItemsCard.applyHairlineBorder(color: MarcoColors.hairlineBorder)
             diagnosticsCard.applyHairlineBorder(color: MarcoColors.hairlineBorder)
             syncReceiptBanner.applyHairlineBorder(color: MarcoColors.success.withAlphaComponent(0.36))
-            refreshAuditUI()
+            if let status = currentStatus {
+                applyAuditStatus(status)
+            }
             renderLiveItems()
         }
     }
 
     @objc private func closeSheetTapped() {
+        auditLoadTask?.cancel()
         liveLoadTask?.cancel()
         dismiss(animated: true)
     }
@@ -3038,15 +3172,63 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
     // MARK: - Refresh Audit & Live Items
 
     private func refreshAuditUI() {
+        auditLoadTask?.cancel()
+        auditLoadGeneration &+= 1
+        let generation = auditLoadGeneration
+
         // Re-resolve latest site definition from merged config so injected `ext` reflects recent syncs
         if let latest = store.config.sites.first(where: { $0.key == site.key }) {
             site = latest
         }
-        let status = NetdiskCredentialSyncBridge.inspectSourceConfigCenter(
-            site,
-            subscriptions: store.storage.subscriptions(),
-            storage: store.storage
-        )
+        let targetSite = site
+        let subs = store.storage.subscriptions()
+        let storageRef = store.storage
+
+        auditLoadTask = Task { @MainActor [weak self] in
+            let status = await Task.detached(priority: .userInitiated) {
+                NetdiskCredentialSyncBridge.inspectSourceConfigCenter(
+                    targetSite,
+                    subscriptions: subs,
+                    storage: storageRef
+                )
+            }.value
+            guard let self = self, !Task.isCancelled, self.auditLoadGeneration == generation else { return }
+            self.applyAuditStatus(status)
+        }
+    }
+
+    @discardableResult
+    private func refreshAuditUIAndWait() async -> SourceConfigCenterStatus? {
+        auditLoadTask?.cancel()
+        auditLoadGeneration &+= 1
+        let generation = auditLoadGeneration
+
+        if let latest = store.config.sites.first(where: { $0.key == site.key }) {
+            site = latest
+        }
+        let targetSite = site
+        let subs = store.storage.subscriptions()
+        let storageRef = store.storage
+
+        let status = await Task.detached(priority: .userInitiated) {
+            NetdiskCredentialSyncBridge.inspectSourceConfigCenter(
+                targetSite,
+                subscriptions: subs,
+                storage: storageRef
+            )
+        }.value
+        guard !Task.isCancelled else { return nil }
+        if auditLoadGeneration == generation {
+            applyAuditStatus(status)
+            return status
+        }
+        if let latestTask = auditLoadTask {
+            await latestTask.value
+        }
+        return currentStatus ?? status
+    }
+
+    private func applyAuditStatus(_ status: SourceConfigCenterStatus) {
         currentStatus = status
 
         titleLabel.text = status.site.name.isEmpty ? status.kind.displayTitle : status.site.name
@@ -3348,9 +3530,9 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
             }
             let report = await self.store.syncAllNetdiskCredentialsAndWait()
             MarcoHaptics.success()
-            self.refreshAuditUI()
+            let latestStatus = await self.refreshAuditUIAndWait() ?? self.currentStatus
             self.renderLiveItems()
-            if let status = self.currentStatus {
+            if let status = latestStatus {
                 self.syncReceiptLabel.text = "同步完成：\(status.syncedDriveCount)/\(status.loggedInDriveCount) 个已登录网盘已核验同步至此源（共写入 \(report.syncedFileCount) 份本地配置）。"
                 self.syncReceiptBanner.isHidden = false
             }

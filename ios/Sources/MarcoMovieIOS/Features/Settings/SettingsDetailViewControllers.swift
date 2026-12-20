@@ -855,8 +855,7 @@ public final class NetdiskAccountsSettingsViewController: MarcoBaseSettingsTable
         tableView.deselectRow(at: indexPath, animated: true)
         if indexPath.section == 0 {
             if indexPath.row == 0 {
-                let center = ConfigCenterViewController(store: store)
-                navigationController?.pushViewController(center, animated: true)
+                openConfigCenter(initialDriveFilter: nil)
             } else {
                 IOSDrivePrioritySheetViewController.presentSheet(from: self, store: store) { [weak self] in
                     self?.loadDriveOrder()
@@ -864,8 +863,23 @@ public final class NetdiskAccountsSettingsViewController: MarcoBaseSettingsTable
             }
         } else if indexPath.section == 1 {
             let provider = orderedDrives[indexPath.row]
-            let center = ConfigCenterViewController(store: store, initialDriveFilter: provider)
-            navigationController?.pushViewController(center, animated: true)
+            openConfigCenter(initialDriveFilter: provider)
+        }
+    }
+
+    private func openConfigCenter(initialDriveFilter: NetdiskProvider?) {
+        if let nav = navigationController {
+            guard nav.topViewController === self, nav.transitionCoordinator == nil else {
+                return
+            }
+            let center = ConfigCenterViewController(store: store, initialDriveFilter: initialDriveFilter)
+            nav.pushViewController(center, animated: true)
+        } else {
+            ConfigCenterViewController.presentSheet(
+                from: self,
+                store: store,
+                initialDriveFilter: initialDriveFilter
+            )
         }
     }
 }
@@ -7446,14 +7460,14 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     }
 
     private var currentVersionString: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.19"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.20"
     }
 
     private var currentBuildNumber: Int {
         if let raw = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, let n = Int(raw) {
             return n
         }
-        return 126
+        return 127
     }
 
     private var isBusy: Bool {

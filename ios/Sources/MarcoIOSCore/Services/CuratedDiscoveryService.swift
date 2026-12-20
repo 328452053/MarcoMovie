@@ -947,6 +947,43 @@ public enum CuratedDiscoveryService {
         return video.poster
     }
 
+    /// Returns `true` when `rawUrl` matches well-known vertical portrait poster URL patterns
+    /// (such as Douban `/ratio_poster/`, Tencent `vcover_vt_pic`, or portrait aspect suffixes).
+    public static func isLikelyVerticalPosterUrl(_ rawUrl: String) -> Bool {
+        let lower = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        let verticalMarkers = [
+            "ratio_poster",
+            "/view/subject/",
+            "vcover_vt_pic",
+            "/vertical/",
+            "_260_360",
+            "_2_3.",
+            "_2_3_",
+            "_3_4.",
+            "_3_4_",
+        ]
+        return verticalMarkers.contains { lower.contains($0) }
+    }
+
+    /// Returns an explicit, non-poster backdrop URL for `video` (`video.backdropUrl` or cached
+    /// curated `backdropById`), or `""` when no distinct landscape backdrop exists.
+    /// Unlike `backdropFor(_:)`, this never falls back to a vertical `video.poster` URL.
+    public static func explicitBackdropFor(_ video: CmsVideo) -> String {
+        let poster = video.poster.trimmingCharacters(in: .whitespacesAndNewlines)
+        let direct = video.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !direct.isEmpty && direct != poster && !isLikelyVerticalPosterUrl(direct) {
+            return direct
+        }
+        state.lock.lock()
+        let hit = state.backdropById[video.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        state.lock.unlock()
+        if !hit.isEmpty && hit != poster && !isLikelyVerticalPosterUrl(hit) {
+            return hit
+        }
+        return ""
+    }
+
     public static func genreFor(_ video: CmsVideo) -> String {
         state.lock.lock()
         defer { state.lock.unlock() }

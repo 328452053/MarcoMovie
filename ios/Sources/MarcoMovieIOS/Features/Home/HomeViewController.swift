@@ -3913,9 +3913,17 @@ private final class HomeBentoFeatureCell: UICollectionViewCell, UIPointerInterac
     private var progressFillWidthConstraint: NSLayoutConstraint?
 
     private var imageToken: PosterImageLoadToken?
+    private var landscapeToken: PosterImageLoadToken?
     private var currentModelID: String?
+    private var lastConfiguredModel: PosterCardModel?
+    private var lastShowPlayGlyph: Bool = false
     private var rawArtwork: UIImage?
     private var hasLoadedRealArtwork = false
+    private var hasLoadedLandscapeArtwork = false
+    private var isLoadingArtwork = false
+    private var isLoadingLandscapeArtwork = false
+    private var artworkGeneration: UInt64 = 0
+    private var needsArtworkReload = false
 
     var zoomSourceView: UIView { cardContainer }
 
@@ -3931,6 +3939,7 @@ private final class HomeBentoFeatureCell: UICollectionViewCell, UIPointerInterac
 
     deinit {
         imageToken?.cancel()
+        landscapeToken?.cancel()
     }
 
     private func setup() {
@@ -4077,11 +4086,20 @@ private final class HomeBentoFeatureCell: UICollectionViewCell, UIPointerInterac
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        artworkGeneration &+= 1
         imageToken?.cancel()
         imageToken = nil
+        landscapeToken?.cancel()
+        landscapeToken = nil
         currentModelID = nil
+        lastConfiguredModel = nil
+        lastShowPlayGlyph = false
         rawArtwork = nil
         hasLoadedRealArtwork = false
+        hasLoadedLandscapeArtwork = false
+        isLoadingArtwork = false
+        isLoadingLandscapeArtwork = false
+        needsArtworkReload = false
         artworkImageView.image = nil
         artworkImageView.layer.contentsRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
         badgeLabel.isHidden = true
@@ -4089,11 +4107,50 @@ private final class HomeBentoFeatureCell: UICollectionViewCell, UIPointerInterac
         progressTrack.isHidden = true
     }
 
+    private struct BentoQueryParams {
+        let queryTitle: String
+        let effectiveYear: String?
+        let effectiveMotionComic: Bool
+        let effectiveAnime: Bool
+    }
+
+    private static func resolvedQuery(for model: PosterCardModel) -> BentoQueryParams {
+        let trimmedLookup = (model.lookupTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let queryTitle = trimmedLookup.isEmpty ? model.title : trimmedLookup
+        let animeDecision = AnimeContextResolver.resolve(
+            title: queryTitle,
+            tag: model.subtitle,
+            remarks: model.badge,
+            wantMotionComic: model.wantMotionComic ? true : nil
+        )
+        let effectiveMotionComic = model.wantMotionComic || animeDecision.isMotionComic
+        let effectiveAnime = !effectiveMotionComic && (model.isAnime || animeDecision.isAnime)
+        let effectiveYear = CanonicalTitleCleaner.extractYear(from: queryTitle, fallbackYear: model.year)
+        return BentoQueryParams(
+            queryTitle: queryTitle,
+            effectiveYear: effectiveYear,
+            effectiveMotionComic: effectiveMotionComic,
+            effectiveAnime: effectiveAnime
+        )
+    }
+
     func configure(with model: PosterCardModel, showPlayGlyph: Bool) {
+        let previousModel = lastConfiguredModel
+        let isSameModel = (currentModelID == model.id)
+        let preserveExistingArtwork = isSameModel && hasLoadedRealArtwork && artworkImageView.image != nil
+        let preserveExistingLandscape = isSameModel && hasLoadedLandscapeArtwork && artworkImageView.image != nil
+
+        artworkGeneration &+= 1
+        let expectedGen = artworkGeneration
         imageToken?.cancel()
         imageToken = nil
+        landscapeToken?.cancel()
+        landscapeToken = nil
+        isLoadingArtwork = false
+        isLoadingLandscapeArtwork = false
         currentModelID = model.id
-        hasLoadedRealArtwork = false
+        lastConfiguredModel = model
+        lastShowPlayGlyph = showPlayGlyph
 
         titleLabel.text = CanonicalTitleCleaner.clean(model.title)
         if let sub = model.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty {
@@ -4124,33 +4181,95 @@ private final class HomeBentoFeatureCell: UICollectionViewCell, UIPointerInterac
             progressTrack.isHidden = true
         }
 
-        let animeDecision = AnimeContextResolver.resolve(
-            title: model.title,
-            tag: model.subtitle,
-            remarks: model.badge,
-            wantMotionComic: model.wantMotionComic ? true : nil
-        )
-        let effectiveMotionComic = model.wantMotionComic || animeDecision.isMotionComic
-        let effectiveAnime = !effectiveMotionComic && (model.isAnime || animeDecision.isAnime)
-
+        let query = Self.resolvedQuery(for: model)
         let stageSize = cardContainer.bounds.width > 1 ? cardContainer.bounds.size : CGSize(width: 360, height: 202)
+
+        if let cachedLandscape = PosterImageLoader.shared.cachedLandscapeCardArtwork(
+            urlString: model.posterURL,
+            backdropUrl: model.backdropURL,
+            headers: model.headers,
+            isPrivate: model.isPrivate,
+            title: query.queryTitle,
+            year: query.effectiveYear,
+            maxPixelDimension: 1280,
+            wantMotionComic: query.effectiveMotionComic,
+            isAnime: query.effectiveAnime
+        ) {
+            rawArtwork = cachedLandscape
+            hasLoadedRealArtwork = true
+            hasLoadedLandscapeArtwork = true
+            needsArtworkReload = false
+            PosterImageLoader.applyUpperThirdCinematicCrop(to: artworkImageView, image: cachedLandscape, stageSize: stageSize)
+            artworkImageView.image = cachedLandscape
+            return
+        }
+
         if let cached = PosterImageLoader.shared.cachedImage(
             urlString: model.posterURL,
             headers: model.headers,
             isPrivate: model.isPrivate,
-            title: model.title,
-            year: model.year,
+            title: query.queryTitle,
+            year: query.effectiveYear,
             preferHighRes: false,
             maxPixelDimension: 960,
-            wantMotionComic: effectiveMotionComic,
-            isAnime: effectiveAnime
+            preferPortrait: false,
+            wantMotionComic: query.effectiveMotionComic,
+            isAnime: query.effectiveAnime
         ) {
             rawArtwork = cached
             hasLoadedRealArtwork = true
+            let isLandscape = PosterImageLoader.isLandscapeCardImage(cached)
+            hasLoadedLandscapeArtwork = isLandscape
+            needsArtworkReload = false
             PosterImageLoader.applyUpperThirdCinematicCrop(to: artworkImageView, image: cached, stageSize: stageSize)
             artworkImageView.image = cached
+            if !isLandscape && !model.isPrivate {
+                startBackgroundLandscapeUpgrade(for: model, query: query, expectedGen: expectedGen)
+            }
             return
         }
+
+        if preserveExistingArtwork {
+            hasLoadedLandscapeArtwork = preserveExistingLandscape
+            needsArtworkReload = false
+            if !preserveExistingLandscape && !model.isPrivate {
+                startBackgroundLandscapeUpgrade(for: model, query: query, expectedGen: expectedGen)
+            }
+            let prevUrl = (previousModel?.posterURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let nextUrl = (model.posterURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !preserveExistingLandscape, !nextUrl.isEmpty, nextUrl != prevUrl {
+                let expectedID = model.id
+                imageToken = PosterImageLoader.shared.loadImage(
+                    urlString: model.posterURL,
+                    headers: model.headers,
+                    isPrivate: model.isPrivate,
+                    title: query.queryTitle,
+                    year: query.effectiveYear,
+                    preferHighRes: false,
+                    maxPixelDimension: 960,
+                    priority: .visibleCard,
+                    preferPortrait: false,
+                    wantMotionComic: query.effectiveMotionComic,
+                    isAnime: query.effectiveAnime
+                ) { [weak self] loaded in
+                    guard let self = self,
+                          self.artworkGeneration == expectedGen,
+                          self.currentModelID == expectedID,
+                          !self.hasLoadedLandscapeArtwork,
+                          let loaded = loaded
+                    else { return }
+                    self.hasLoadedRealArtwork = true
+                    self.hasLoadedLandscapeArtwork = PosterImageLoader.isLandscapeCardImage(loaded)
+                    self.needsArtworkReload = false
+                    self.applyLoadedArtwork(loaded)
+                }
+            }
+            return
+        }
+
+        hasLoadedRealArtwork = false
+        hasLoadedLandscapeArtwork = false
+        needsArtworkReload = true
 
         let placeholder = PosterImageLoader.makeStudioPlaceholder(
             title: model.title,
@@ -4159,41 +4278,221 @@ private final class HomeBentoFeatureCell: UICollectionViewCell, UIPointerInterac
             aspectRatio: 16.0 / 9.0,
             includeText: false
         )
-        rawArtwork = placeholder
+        rawArtwork = nil
         artworkImageView.layer.contentsRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
         artworkImageView.image = placeholder
 
         let expectedID = model.id
-        imageToken = PosterImageLoader.shared.loadImage(
-            urlString: model.posterURL,
-            headers: model.headers,
-            isPrivate: model.isPrivate,
-            title: model.title,
-            year: model.year,
-            preferHighRes: false,
-            maxPixelDimension: 960,
-            priority: .visibleCard,
-            preferPortrait: false,
-            wantMotionComic: effectiveMotionComic,
-            isAnime: effectiveAnime
-        ) { [weak self] loaded in
-            guard let self = self, self.currentModelID == expectedID, let loaded = loaded else { return }
-            self.rawArtwork = loaded
-            self.hasLoadedRealArtwork = true
-            let currentSize = self.cardContainer.bounds.width > 1 ? self.cardContainer.bounds.size : stageSize
-            PosterImageLoader.applyUpperThirdCinematicCrop(to: self.artworkImageView, image: loaded, stageSize: currentSize)
-            if UIAccessibility.isReduceMotionEnabled {
-                self.artworkImageView.image = loaded
-            } else {
-                UIView.transition(
-                    with: self.artworkImageView,
-                    duration: 0.20,
-                    options: [.transitionCrossDissolve, .allowUserInteraction]
-                ) {
-                    self.artworkImageView.image = loaded
+        let fallbackToStandardPoster: @MainActor () -> Void = { [weak self] in
+            guard let self = self,
+                  self.artworkGeneration == expectedGen,
+                  self.currentModelID == expectedID,
+                  !self.hasLoadedLandscapeArtwork
+            else { return }
+            self.isLoadingArtwork = true
+            self.imageToken = PosterImageLoader.shared.loadImage(
+                urlString: model.posterURL,
+                headers: model.headers,
+                isPrivate: model.isPrivate,
+                title: query.queryTitle,
+                year: query.effectiveYear,
+                preferHighRes: false,
+                maxPixelDimension: 960,
+                priority: .visibleCard,
+                preferPortrait: false,
+                wantMotionComic: query.effectiveMotionComic,
+                isAnime: query.effectiveAnime
+            ) { [weak self] loaded in
+                guard let self = self,
+                      self.artworkGeneration == expectedGen,
+                      self.currentModelID == expectedID
+                else { return }
+                self.isLoadingArtwork = false
+                self.imageToken = nil
+                guard let loaded = loaded else {
+                    if !self.hasLoadedRealArtwork {
+                        self.needsArtworkReload = true
+                    }
+                    return
                 }
+                if self.hasLoadedLandscapeArtwork { return }
+                self.hasLoadedRealArtwork = true
+                self.hasLoadedLandscapeArtwork = PosterImageLoader.isLandscapeCardImage(loaded)
+                self.needsArtworkReload = false
+                self.applyLoadedArtwork(loaded)
             }
         }
+
+        let hasLandscapeSource = !(model.backdropURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || (!model.isPrivate && !query.queryTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            || PosterImageLoader.isLikelyDirectLandscapeOrLocalUrl(model.posterURL ?? "")
+        if hasLandscapeSource {
+            isLoadingLandscapeArtwork = true
+            landscapeToken = PosterImageLoader.shared.loadLandscapeCardArtwork(
+                urlString: model.posterURL,
+                backdropUrl: model.backdropURL,
+                headers: model.headers,
+                isPrivate: model.isPrivate,
+                title: query.queryTitle,
+                year: query.effectiveYear,
+                tmdbApiKey: model.tmdbApiKey,
+                videoId: model.videoId,
+                maxPixelDimension: 1280,
+                priority: .visibleCard,
+                wantMotionComic: query.effectiveMotionComic,
+                isAnime: query.effectiveAnime
+            ) { [weak self] landscapeImage in
+                guard let self = self,
+                      self.artworkGeneration == expectedGen,
+                      self.currentModelID == expectedID
+                else { return }
+                self.isLoadingLandscapeArtwork = false
+                self.landscapeToken = nil
+                if let landscapeImage = landscapeImage {
+                    self.imageToken?.cancel()
+                    self.imageToken = nil
+                    self.isLoadingArtwork = false
+                    self.hasLoadedRealArtwork = true
+                    self.hasLoadedLandscapeArtwork = true
+                    self.needsArtworkReload = false
+                    self.applyLoadedArtwork(landscapeImage)
+                } else if !self.hasLoadedRealArtwork {
+                    fallbackToStandardPoster()
+                }
+            }
+        } else {
+            fallbackToStandardPoster()
+        }
+    }
+
+    private func startBackgroundLandscapeUpgrade(
+        for model: PosterCardModel,
+        query: BentoQueryParams,
+        expectedGen: UInt64
+    ) {
+        guard !model.isPrivate else { return }
+        let expectedID = model.id
+        landscapeToken?.cancel()
+        isLoadingLandscapeArtwork = true
+        landscapeToken = PosterImageLoader.shared.loadLandscapeCardArtwork(
+            urlString: model.posterURL,
+            backdropUrl: model.backdropURL,
+            headers: model.headers,
+            isPrivate: false,
+            title: query.queryTitle,
+            year: query.effectiveYear,
+            tmdbApiKey: model.tmdbApiKey,
+            videoId: model.videoId,
+            maxPixelDimension: 1280,
+            priority: .visibleCard,
+            wantMotionComic: query.effectiveMotionComic,
+            isAnime: query.effectiveAnime
+        ) { [weak self] landscapeImage in
+            guard let self = self,
+                  self.artworkGeneration == expectedGen,
+                  self.currentModelID == expectedID
+            else { return }
+            self.isLoadingLandscapeArtwork = false
+            self.landscapeToken = nil
+            guard let landscapeImage = landscapeImage else { return }
+            self.imageToken?.cancel()
+            self.imageToken = nil
+            self.isLoadingArtwork = false
+            self.hasLoadedRealArtwork = true
+            self.hasLoadedLandscapeArtwork = true
+            self.needsArtworkReload = false
+            self.applyLoadedArtwork(landscapeImage)
+        }
+    }
+
+    private func applyLoadedArtwork(_ loaded: UIImage) {
+        rawArtwork = loaded
+        let currentSize = cardContainer.bounds.width > 1 ? cardContainer.bounds.size : CGSize(width: 360, height: 202)
+        PosterImageLoader.applyUpperThirdCinematicCrop(to: artworkImageView, image: loaded, stageSize: currentSize)
+        if UIAccessibility.isReduceMotionEnabled {
+            artworkImageView.image = loaded
+        } else {
+            UIView.transition(
+                with: artworkImageView,
+                duration: 0.20,
+                options: [.transitionCrossDissolve, .allowUserInteraction]
+            ) {
+                self.artworkImageView.image = loaded
+            }
+        }
+    }
+
+    func reloadArtworkIfNeeded(force: Bool = false) {
+        guard let model = lastConfiguredModel,
+              currentModelID == model.id
+        else {
+            return
+        }
+        if hasLoadedRealArtwork && hasLoadedLandscapeArtwork && !force {
+            return
+        }
+        let query = Self.resolvedQuery(for: model)
+        if !hasLoadedLandscapeArtwork,
+           let cachedLandscape = PosterImageLoader.shared.cachedLandscapeCardArtwork(
+               urlString: model.posterURL,
+               backdropUrl: model.backdropURL,
+               headers: model.headers,
+               isPrivate: model.isPrivate,
+               title: query.queryTitle,
+               year: query.effectiveYear,
+               maxPixelDimension: 1280,
+               wantMotionComic: query.effectiveMotionComic,
+               isAnime: query.effectiveAnime
+           ) {
+            imageToken?.cancel()
+            imageToken = nil
+            landscapeToken?.cancel()
+            landscapeToken = nil
+            isLoadingArtwork = false
+            isLoadingLandscapeArtwork = false
+            hasLoadedRealArtwork = true
+            hasLoadedLandscapeArtwork = true
+            needsArtworkReload = false
+            applyLoadedArtwork(cachedLandscape)
+            return
+        }
+        if !hasLoadedRealArtwork,
+           let cached = PosterImageLoader.shared.cachedImage(
+               urlString: model.posterURL,
+               headers: model.headers,
+               isPrivate: model.isPrivate,
+               title: query.queryTitle,
+               year: query.effectiveYear,
+               preferHighRes: false,
+               maxPixelDimension: 960,
+               preferPortrait: false,
+               wantMotionComic: query.effectiveMotionComic,
+               isAnime: query.effectiveAnime
+           ) {
+            imageToken?.cancel()
+            imageToken = nil
+            isLoadingArtwork = false
+            hasLoadedRealArtwork = true
+            let isLandscape = PosterImageLoader.isLandscapeCardImage(cached)
+            hasLoadedLandscapeArtwork = isLandscape
+            needsArtworkReload = false
+            applyLoadedArtwork(cached)
+            if !isLandscape && !model.isPrivate && !isLoadingLandscapeArtwork {
+                artworkGeneration &+= 1
+                startBackgroundLandscapeUpgrade(for: model, query: query, expectedGen: artworkGeneration)
+            }
+            return
+        }
+        if hasLoadedRealArtwork && !hasLoadedLandscapeArtwork {
+            guard force, !model.isPrivate, !isLoadingLandscapeArtwork else { return }
+            artworkGeneration &+= 1
+            startBackgroundLandscapeUpgrade(for: model, query: query, expectedGen: artworkGeneration)
+            return
+        }
+        guard needsArtworkReload, (force || (!isLoadingArtwork && !isLoadingLandscapeArtwork)) else {
+            return
+        }
+        configure(with: model, showPlayGlyph: lastShowPlayGlyph)
     }
 
     override var isHighlighted: Bool {
@@ -8515,19 +8814,7 @@ public final class HomeViewController: UIViewController,
                 return cell
 
             case .history(let hist):
-                let histDecision = AnimeContextResolver.resolve(title: hist.title)
-                let model = PosterCardModel(
-                    id: hist.key,
-                    title: hist.title,
-                    subtitle: hist.episode.isEmpty ? "继续观看" : "续播 · \(hist.episode)",
-                    badge: hist.line.isEmpty ? nil : hist.line,
-                    posterURL: hist.poster,
-                    headers: self.store.headers(forSiteKey: hist.site),
-                    isPrivate: self.store.config.isPrivateSiteKey(hist.site),
-                    progressFraction: hist.progressFraction > 0.01 ? hist.progressFraction : 0.08,
-                    wantMotionComic: histDecision.isMotionComic,
-                    isAnime: histDecision.isAnime
-                )
+                let model = self.makeHistoryLandscapeCardModel(for: hist)
                 if self.currentHomePostureSnapshot().isPad {
                     let cell = collectionView.dequeueReusableCell(
                         withReuseIdentifier: HomeBentoFeatureCell.reuseIdentifier,
@@ -8545,7 +8832,7 @@ public final class HomeViewController: UIViewController,
 
             case .radarVideo(let video):
                 let sub = self.formattedCardSubtitle(for: video, siteName: "精选发现", mode: subtitleMode)
-                let backdrop = CuratedDiscoveryService.backdropFor(video)
+                let explicitBackdrop = CuratedDiscoveryService.explicitBackdropFor(video)
                 let radarDecision = AnimeContextResolver.resolve(video: video)
                 let radarRemarks = video.sanitizedRemarks
                 let model = PosterCardModel(
@@ -8553,11 +8840,14 @@ public final class HomeViewController: UIViewController,
                     title: video.title,
                     subtitle: sub,
                     badge: video.doubanScore.flatMap { $0 > 0 ? String(format: "★ %.1f", $0) : nil } ?? (radarRemarks.isEmpty ? nil : radarRemarks),
-                    posterURL: backdrop.isEmpty ? video.poster : backdrop,
+                    posterURL: video.poster,
                     isPrivate: false,
                     year: video.year,
                     wantMotionComic: radarDecision.isMotionComic,
-                    isAnime: radarDecision.isAnime
+                    isAnime: radarDecision.isAnime,
+                    backdropURL: explicitBackdrop.isEmpty ? nil : explicitBackdrop,
+                    videoId: video.id,
+                    tmdbApiKey: self.cachedTmdbApiKey
                 )
                 let radarSnapshot = self.currentHomePostureSnapshot()
                 let radarMargin = MarcoSpacing.horizontalMargin(for: self.traitCollection)
@@ -8886,6 +9176,67 @@ public final class HomeViewController: UIViewController,
         }
     }
 
+    private func makeHistoryLandscapeCardModel(for hist: WatchHistoryItem) -> PosterCardModel {
+        let isHistPrivate = store.config.isPrivateSiteKey(hist.site)
+        let matchedOverride: SeriesScrapeOverride?
+        if !isHistPrivate {
+            let overrides = store.storage.seriesScrapeOverrides()
+            let rawSiteKey = CmsSite.parseScopedKey(hist.site)?.rawKey
+            matchedOverride = overrides["\(hist.site)\n\(hist.id)"]
+                ?? rawSiteKey.flatMap { overrides["\($0)\n\(hist.id)"] }
+        } else {
+            matchedOverride = nil
+        }
+
+        let trimmedOverrideTitle = (matchedOverride?.matchedTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let lookupTitle = trimmedOverrideTitle.isEmpty ? hist.title : trimmedOverrideTitle
+        let trimmedOverrideYear = (matchedOverride?.matchedYear ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveYear = trimmedOverrideYear.isEmpty
+            ? CanonicalTitleCleaner.extractYear(from: lookupTitle, fallbackYear: nil)
+            : trimmedOverrideYear
+        let rawOverrideBackdrop = (matchedOverride?.backdropUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveBackdrop: String? = (!rawOverrideBackdrop.isEmpty && !CuratedDiscoveryService.isLikelyVerticalPosterUrl(rawOverrideBackdrop))
+            ? rawOverrideBackdrop
+            : nil
+
+        let overrideSubjectId = (matchedOverride?.subjectId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let overrideSource = (matchedOverride?.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let effectiveVideoId: String
+        if !isHistPrivate && overrideSource == "douban" && !overrideSubjectId.isEmpty {
+            effectiveVideoId = "curated:douban:\(overrideSubjectId)"
+        } else {
+            effectiveVideoId = hist.id
+        }
+
+        let overrideMotionComic: Bool? = matchedOverride.map(\.isMotionComic)
+        let cardSubtitle = hist.episode.isEmpty ? "继续观看" : "续播 · \(hist.episode)"
+        let cardBadge = hist.line.isEmpty ? nil : hist.line
+        let histDecision = AnimeContextResolver.resolve(
+            title: lookupTitle,
+            tag: cardSubtitle,
+            remarks: cardBadge ?? hist.episode,
+            wantMotionComic: overrideMotionComic
+        )
+
+        return PosterCardModel(
+            id: hist.key,
+            title: hist.title,
+            subtitle: cardSubtitle,
+            badge: cardBadge,
+            posterURL: hist.poster,
+            headers: store.headers(forSiteKey: hist.site),
+            isPrivate: isHistPrivate,
+            progressFraction: hist.progressFraction > 0.01 ? hist.progressFraction : 0.08,
+            year: effectiveYear,
+            wantMotionComic: histDecision.isMotionComic,
+            isAnime: histDecision.isAnime,
+            backdropURL: effectiveBackdrop,
+            videoId: effectiveVideoId,
+            lookupTitle: trimmedOverrideTitle.isEmpty ? nil : trimmedOverrideTitle,
+            tmdbApiKey: isHistPrivate ? "" : cachedTmdbApiKey
+        )
+    }
+
     // MARK: - UICollectionViewDataSourcePrefetching
 
     public func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
@@ -8911,26 +9262,45 @@ public final class HomeViewController: UIViewController,
                     isAnime: decision.isAnime
                 )
             case .history(let hist):
-                let decision = AnimeContextResolver.resolve(title: hist.title)
-                PosterImageLoader.shared.prefetch(
-                    urlString: hist.poster,
-                    headers: store.headers(forSiteKey: hist.site),
-                    isPrivate: store.config.isPrivateSiteKey(hist.site),
-                    title: hist.title,
-                    maxPixelDimension: 960,
-                    wantMotionComic: decision.isMotionComic,
-                    isAnime: decision.isAnime
-                )
+                let model = makeHistoryLandscapeCardModel(for: hist)
+                if model.isPrivate && (model.backdropURL ?? "").isEmpty {
+                    PosterImageLoader.shared.prefetch(
+                        urlString: model.posterURL,
+                        headers: model.headers,
+                        isPrivate: true,
+                        title: model.title,
+                        maxPixelDimension: 960,
+                        preferPortrait: false,
+                        wantMotionComic: model.wantMotionComic,
+                        isAnime: model.isAnime
+                    )
+                } else {
+                    PosterImageLoader.shared.prefetchLandscapeCardArtwork(
+                        urlString: model.posterURL,
+                        backdropUrl: model.backdropURL,
+                        headers: model.headers,
+                        isPrivate: model.isPrivate,
+                        title: model.lookupTitle ?? model.title,
+                        year: model.year,
+                        tmdbApiKey: model.tmdbApiKey,
+                        videoId: model.videoId,
+                        maxPixelDimension: 1280,
+                        wantMotionComic: model.wantMotionComic,
+                        isAnime: model.isAnime
+                    )
+                }
             case .radarVideo(let video):
-                let backdrop = CuratedDiscoveryService.backdropFor(video)
+                let explicitBackdrop = CuratedDiscoveryService.explicitBackdropFor(video)
                 let decision = AnimeContextResolver.resolve(video: video)
-                PosterImageLoader.shared.prefetch(
-                    urlString: backdrop.isEmpty ? video.poster : backdrop,
+                PosterImageLoader.shared.prefetchLandscapeCardArtwork(
+                    urlString: video.poster,
+                    backdropUrl: explicitBackdrop.isEmpty ? nil : explicitBackdrop,
                     isPrivate: false,
                     title: video.title,
                     year: video.year,
-                    maxPixelDimension: 960,
-                    preferPortrait: false,
+                    tmdbApiKey: cachedTmdbApiKey,
+                    videoId: video.id,
+                    maxPixelDimension: 1280,
                     wantMotionComic: decision.isMotionComic,
                     isAnime: decision.isAnime
                 )
@@ -9019,16 +9389,37 @@ public final class HomeViewController: UIViewController,
                     maxPixelDimension: heroPrefetchDim
                 )
             case .history(let hist):
-                PosterImageLoader.shared.cancelPrefetch(
-                    urlString: hist.poster,
-                    headers: store.headers(forSiteKey: hist.site),
-                    isPrivate: store.config.isPrivateSiteKey(hist.site)
+                let model = makeHistoryLandscapeCardModel(for: hist)
+                PosterImageLoader.shared.cancelLandscapeCardPrefetch(
+                    urlString: model.posterURL,
+                    backdropUrl: model.backdropURL,
+                    isPrivate: model.isPrivate,
+                    title: model.lookupTitle ?? model.title,
+                    year: model.year,
+                    wantMotionComic: model.wantMotionComic,
+                    isAnime: model.isAnime
                 )
+                if model.isPrivate {
+                    PosterImageLoader.shared.cancelPrefetch(
+                        urlString: model.posterURL,
+                        headers: model.headers,
+                        isPrivate: true,
+                        preferHighRes: false,
+                        maxPixelDimension: 960,
+                        preferPortrait: false
+                    )
+                }
             case .radarVideo(let video):
-                let backdrop = CuratedDiscoveryService.backdropFor(video)
-                PosterImageLoader.shared.cancelPrefetch(
-                    urlString: backdrop.isEmpty ? video.poster : backdrop,
-                    isPrivate: false
+                let explicitBackdrop = CuratedDiscoveryService.explicitBackdropFor(video)
+                let decision = AnimeContextResolver.resolve(video: video)
+                PosterImageLoader.shared.cancelLandscapeCardPrefetch(
+                    urlString: video.poster,
+                    backdropUrl: explicitBackdrop.isEmpty ? nil : explicitBackdrop,
+                    isPrivate: false,
+                    title: video.title,
+                    year: video.year,
+                    wantMotionComic: decision.isMotionComic,
+                    isAnime: decision.isAnime
                 )
             case .hotStreamVideo(_, let video):
                 PosterImageLoader.shared.cancelPrefetch(urlString: video.poster, isPrivate: false)
@@ -9731,7 +10122,9 @@ public final class HomeViewController: UIViewController,
             if let posterCell = cell as? PosterCardCell {
                 posterCell.reloadArtworkIfNeeded()
             } else if let landscapeCell = cell as? LandscapeCardCell {
-                landscapeCell.reloadArtworkIfNeeded()
+                landscapeCell.reloadArtworkIfNeeded(force: forceRestartInFlight)
+            } else if let bentoCell = cell as? HomeBentoFeatureCell {
+                bentoCell.reloadArtworkIfNeeded(force: forceRestartInFlight)
             } else if let heroCell = cell as? HomeHeroSlideCell {
                 heroCell.reloadArtworkIfNeeded(forceRestartInFlight: forceRestartInFlight)
             }

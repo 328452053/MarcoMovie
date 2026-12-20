@@ -7832,5 +7832,218 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertEqual(subtitleSheet.view.accessibilityIdentifier, "marco.online_subtitle.sheet")
         XCTAssertEqual(subtitleSheet.navigationItem.rightBarButtonItem?.accessibilityIdentifier, "marco.online_subtitle.api_config_button")
     }
+
+    func testSim23_LandscapeCardPrefersAuthenticHorizontalArtworkOverPortraitPoster() async throws {
+        func makeSyntheticImage(color: UIColor, size: CGSize) -> UIImage {
+            let fmt = UIGraphicsImageRendererFormat.default()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                color.setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+            }
+        }
+
+        AppStateStore.shared.isSimulatorDemoMode = true
+
+        let portraitImg = makeSyntheticImage(color: .systemOrange, size: CGSize(width: 240, height: 360))
+        let squareImg = makeSyntheticImage(color: .systemTeal, size: CGSize(width: 500, height: 500))
+        let tinyWideImg = makeSyntheticImage(color: .systemGray, size: CGSize(width: 480, height: 270))
+        let landscapeImg = makeSyntheticImage(color: .systemBlue, size: CGSize(width: 960, height: 540))
+
+        XCTAssertFalse(PosterImageLoader.isLandscapeCardImage(portraitImg))
+        XCTAssertFalse(PosterImageLoader.isLandscapeCardImage(squareImg))
+        XCTAssertTrue(PosterImageLoader.isLandscapeCardImage(landscapeImg))
+
+        XCTAssertFalse(PosterImageLoader.isAcceptableLandscapeCardImage(portraitImg))
+        XCTAssertFalse(PosterImageLoader.isAcceptableLandscapeCardImage(tinyWideImg))
+        XCTAssertTrue(PosterImageLoader.isAcceptableLandscapeCardImage(landscapeImg))
+        XCTAssertTrue(PosterImageLoader.isAcceptableLandscapeCardDimensions(width: 640, height: 360))
+        XCTAssertFalse(PosterImageLoader.isAcceptableLandscapeCardDimensions(width: 639, height: 360))
+        XCTAssertFalse(PosterImageLoader.isAcceptableLandscapeCardDimensions(width: 720, height: 720))
+
+        XCTAssertFalse(
+            PosterImageLoader.isLikelyDirectLandscapeOrLocalUrl(
+                "https://img3.doubanio.com/view/photo/l_ratio_poster/public/p2910000001.jpg"
+            )
+        )
+        XCTAssertTrue(
+            PosterImageLoader.isLikelyDirectLandscapeOrLocalUrl(
+                "https://emby.marco.test/Items/42/Images/Backdrop/0"
+            )
+        )
+        XCTAssertTrue(
+            PosterImageLoader.isLikelyDirectLandscapeOrLocalUrl(
+                "https://vcover.marco.test/vcover_hz_pic/0/sample.jpg"
+            )
+        )
+
+        XCTAssertEqual(
+            PosterImageLoader.extractDoubanSubjectId(fromVideoId: "curated:weekly_trending:36123456"),
+            "36123456"
+        )
+        XCTAssertNil(PosterImageLoader.extractDoubanSubjectId(fromVideoId: "curated:tmdb:550"))
+        XCTAssertNil(PosterImageLoader.extractDoubanSubjectId(fromVideoId: "curated:bili:28228367"))
+
+        let uniqueTitle = "光影横版回归片_\(UUID().uuidString.prefix(6))"
+        let portraitUrl = "https://img3.doubanio.com/view/photo/l_ratio_poster/public/p_\(UUID().uuidString).jpg"
+        PosterImageLoader.shared.storeMemoryImageForTesting(
+            portraitImg,
+            urlString: portraitUrl,
+            isPrivate: false,
+            preferHighRes: false,
+            maxPixelDimension: 780
+        )
+
+        let cardModel = PosterCardModel(
+            id: "radar|curated:weekly_trending:36123456",
+            title: uniqueTitle,
+            subtitle: "2024 · 悬疑",
+            badge: "★ 8.5",
+            posterURL: portraitUrl,
+            isPrivate: false,
+            year: "2024",
+            videoId: "curated:weekly_trending:36123456"
+        )
+
+        // 1. Before landscape artwork resolves, cached portrait renders immediately with hasLoadedLandscapeArtwork == false
+        let cell = LandscapeCardCell(frame: CGRect(x: 0, y: 0, width: 256, height: 184))
+        cell.layoutIfNeeded()
+        cell.configure(with: cardModel, showPlayGlyph: false)
+        XCTAssertTrue(cell.hasLoadedRealArtworkForTesting)
+        XCTAssertFalse(cell.hasLoadedLandscapeArtworkForTesting)
+        XCTAssertTrue(cell.displayedPosterImageForTesting === portraitImg)
+
+        // 2. Once landscape artwork mirrors into cache, reloadArtworkIfNeeded upgrades the card immediately
+        PosterImageLoader.shared.mirrorScrapedLandscapeArtwork(
+            landscapeImg,
+            resolvedUrl: "https://image.tmdb.org/t/p/w1280/sim23_landscape.jpg",
+            title: uniqueTitle,
+            year: "2024",
+            isPrivate: false
+        )
+        XCTAssertTrue(
+            PosterImageLoader.shared.cachedLandscapeCardArtwork(
+                urlString: portraitUrl,
+                isPrivate: false,
+                title: uniqueTitle,
+                year: "2024"
+            ) === landscapeImg,
+            "cachedLandscapeCardArtwork must prefer mirrored 16:9 landscape artwork over vertical posterURL"
+        )
+        XCTAssertNil(
+            PosterImageLoader.shared.cachedLandscapeCardArtwork(
+                urlString: portraitUrl,
+                isPrivate: true,
+                title: uniqueTitle,
+                year: "2024"
+            ),
+            "Privacy Space cards must never read public mirrored landscape caches"
+        )
+
+        cell.reloadArtworkIfNeeded()
+        XCTAssertTrue(cell.hasLoadedLandscapeArtworkForTesting)
+        XCTAssertTrue(
+            cell.displayedPosterImageForTesting === landscapeImg,
+            "LandscapeCardCell.reloadArtworkIfNeeded must upgrade temporary portrait fallback to verified 16:9 artwork"
+        )
+
+        // 3. A newly configured LandscapeCardCell hits the verified landscape image in 0ms instead of cropping portraitUrl
+        let freshCell = LandscapeCardCell(frame: CGRect(x: 0, y: 0, width: 256, height: 184))
+        freshCell.layoutIfNeeded()
+        freshCell.configure(with: cardModel, showPlayGlyph: true)
+        XCTAssertTrue(freshCell.hasLoadedRealArtworkForTesting)
+        XCTAssertTrue(freshCell.hasLoadedLandscapeArtworkForTesting)
+        XCTAssertTrue(
+            freshCell.displayedPosterImageForTesting === landscapeImg,
+            "Fresh LandscapeCardCell must display verified 16:9 landscape artwork synchronously over cached vertical poster"
+        )
+    }
+
+    @MainActor
+    func testSim24_AlwaysClockZeroRootRelayoutAndConfigCenterLazyPush() async throws {
+        // 1. Pushing ConfigCenterViewController from NetdiskAccountsSettingsViewController must NOT eagerly build
+        //    collapsed UITextView detail bodies (0 built detail cards on default open, 11 brand squircles intact).
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+        let originalRoot = window.rootViewController
+        let origDemo = AppStateStore.shared.isSimulatorDemoMode
+        AppStateStore.shared.isSimulatorDemoMode = true
+        defer {
+            AppStateStore.shared.isSimulatorDemoMode = origDemo
+            if let originalRoot = originalRoot {
+                window.rootViewController = originalRoot
+                window.makeKeyAndVisible()
+            }
+        }
+        let netdiskSettings = NetdiskAccountsSettingsViewController(store: AppStateStore.shared)
+        let nav = UINavigationController(rootViewController: netdiskSettings)
+        _ = await mountInWindow(nav, window: window, scene: scene, isPad: false, wantLandscape: false)
+        await settle(seconds: 0.25)
+
+        let cfgVC = ConfigCenterViewController(store: AppStateStore.shared)
+        nav.pushViewController(cfgVC, animated: false)
+        cfgVC.view.layoutIfNeeded()
+        XCTAssertEqual(
+            cfgVC.builtDetailCardCountForTesting,
+            0,
+            "Collapsed netdisk cards must lazily defer UITextView detail construction on initial Config Center push"
+        )
+        let squircles = findAllSubviews(ofType: MarcoGradientSquircleView.self, in: cfgVC.view)
+        XCTAssertGreaterThanOrEqual(squircles.count, 11)
+
+        let filteredVC = ConfigCenterViewController(store: AppStateStore.shared, initialDriveFilter: .quark)
+        filteredVC.loadViewIfNeeded()
+        XCTAssertEqual(
+            filteredVC.builtDetailCardCountForTesting,
+            1,
+            "Opening Config Center focused on one drive must build only that expanded card's detail body"
+        )
+
+        // 2. CinemaPlayerViewController always-visible top-right progress & clock overlay must NEVER trigger
+        //    root viewDidLayoutSubviews() during steady-state 1Hz playback ticks when HUD is hidden.
+        let origAlwaysClock = AppStateStore.shared.storage.preferences().playerAlwaysShowClock
+        AppStateStore.shared.storage.updatePreferences { $0.playerAlwaysShowClock = true }
+        defer {
+            AppStateStore.shared.storage.updatePreferences { $0.playerAlwaysShowClock = origAlwaysClock }
+        }
+
+        let vodCtx = CinemaPlayerLaunchContext(
+            video: CmsVideo(
+                id: "sim24_clock_perf",
+                title: "时钟防卡顿回归测试",
+                lines: [CmsLine(id: "l1", name: "测试线路", episodes: [CmsEpisode(name: "第1集", url: "https://media.marco.test/demo.m3u8")])]
+            ),
+            isLive: false,
+            demoPreviewMode: true
+        )
+        let player = CinemaPlayerViewController(
+            context: vodCtx,
+            cmsClient: AppStateStore.shared.cmsClient,
+            storage: AppStateStore.shared.storage,
+            danmuService: AppStateStore.shared.danmuService,
+            castService: AppStateStore.shared.castService
+        )
+        _ = await mountInWindow(player, window: window, scene: scene, isPad: false, wantLandscape: true)
+        player.setHudVisibleForTesting(false)
+        player.simulatePlaybackPositionTickForTesting(positionMs: 120_000, durationMs: 2_700_000)
+        player.view.layoutIfNeeded()
+
+        let baselineLayoutCount = player.viewDidLayoutCountForTesting
+        for sec in 121...135 {
+            player.simulatePlaybackPositionTickForTesting(positionMs: Int64(sec) * 1000, durationMs: 2_700_000)
+            player.view.layoutIfNeeded()
+        }
+        XCTAssertEqual(
+            player.viewDidLayoutCountForTesting,
+            baselineLayoutCount,
+            "Steady-state 1Hz always-clock ticks must trigger ZERO CinemaPlayerViewController.viewDidLayoutSubviews() passes"
+        )
+        XCTAssertTrue(
+            player.alwaysClockDisplayTextForTesting.contains("02:15 / 45:00"),
+            "Always-clock overlay must still display up-to-date playback timecode, got \(player.alwaysClockDisplayTextForTesting)"
+        )
+    }
 }
 #endif
+

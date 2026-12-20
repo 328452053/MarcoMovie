@@ -711,6 +711,25 @@ public final class AppStateStore {
         )
     }
 
+    /// Asynchronously audits all detected source Config Centers off the main thread so opening
+    /// `ConfigCenterViewController` never blocks UIKit navigation transitions on disk I/O or JSON parsing.
+    public func loadVisibleSourceConfigCenterStatuses(
+        includeMaskedExtPreview: Bool = false
+    ) async -> [SourceConfigCenterStatus] {
+        let sites = visibleConfigCenterSites()
+        guard !sites.isEmpty else { return [] }
+        let subs = storage.subscriptions()
+        let storageRef = storage
+        return await Task.detached(priority: .userInitiated) {
+            NetdiskCredentialSyncBridge.inspectAllSourceConfigCenters(
+                in: sites,
+                subscriptions: subs,
+                storage: storageRef,
+                includeMaskedExtPreview: includeMaskedExtPreview
+            )
+        }.value
+    }
+
     public func visibleWatchHistory() -> [WatchHistoryItem] {
         #if DEBUG || targetEnvironment(simulator)
         if isSimulatorDemoMode {
