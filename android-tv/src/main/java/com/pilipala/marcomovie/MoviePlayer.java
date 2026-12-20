@@ -363,6 +363,28 @@ public class MoviePlayer {
                 || lower.startsWith("omx.google.");
     }
 
+    static final int TRACK_AUTO_HIGHEST = -1;
+    static final int TRACK_DISABLED = -2;
+    static final int TRACK_ADAPTIVE_ABR = -3;
+    private volatile boolean adaptiveVideoBitrateMode;
+    private volatile boolean manualVideoTrackOverride;
+
+    public boolean isAdaptiveVideoBitrateMode() {
+        return adaptiveVideoBitrateMode;
+    }
+
+    public boolean hasManualVideoTrackOverride() {
+        return manualVideoTrackOverride;
+    }
+
+    protected void setManualVideoTrackOverride(boolean manual) {
+        this.manualVideoTrackOverride = manual;
+    }
+
+    public boolean supportsAdaptiveVideoBitrate() {
+        return true;
+    }
+
     private int lastHttpStatus, lastErrorTrack;
     private volatile boolean lastTlsError;
     private volatile Surface currentSurface;
@@ -1846,7 +1868,13 @@ public class MoviePlayer {
                                             startupRate != null ? 4 * 1024 * 1024 : 2 * 1024 * 1024)
                             : null;
             subtitleDataSourceFactory = data;
-            boolean forceHighest = liveStream && options.optBoolean("livePreferHighQuality", true);
+            boolean forceHighest =
+                    shouldForceHighestSupportedBitrate(
+                            liveStream,
+                            options.optBoolean("livePreferHighQuality", true),
+                            options.optBoolean("vodPreferHighQuality", true));
+            adaptiveVideoBitrateMode = !forceHighest;
+            manualVideoTrackOverride = false;
             androidx.media3.common.TrackSelectionParameters.Builder paramBuilder =
                     exo.getTrackSelectionParameters()
                             .buildUpon()
@@ -1874,6 +1902,11 @@ public class MoviePlayer {
                 errorListener.onError(
                         MoviePlayer.this, PlaybackException.ERROR_CODE_UNSPECIFIED, 0);
         }
+    }
+
+    static boolean shouldForceHighestSupportedBitrate(
+            boolean liveStream, boolean livePreferHighQuality, boolean vodPreferHighQuality) {
+        return liveStream ? livePreferHighQuality : vodPreferHighQuality;
     }
 
     static boolean retryUnverifiedManifest(
@@ -3092,6 +3125,31 @@ public class MoviePlayer {
                                     .buildUpon()
                                     .clearOverridesOfType(type)
                                     .setTrackTypeDisabled(type, index == -2);
+                    if (type == C.TRACK_TYPE_VIDEO) {
+                        if (index == TRACK_ADAPTIVE_ABR) {
+                            adaptiveVideoBitrateMode = true;
+                            manualVideoTrackOverride = false;
+                            p.setForceHighestSupportedBitrate(false);
+                        } else if (index == TRACK_AUTO_HIGHEST) {
+                            boolean liveStream = options != null && options.optBoolean("live", false);
+                            boolean forceHighest =
+                                    shouldForceHighestSupportedBitrate(
+                                            liveStream,
+                                            options == null
+                                                    || options.optBoolean(
+                                                            "livePreferHighQuality", true),
+                                            options == null
+                                                    || options.optBoolean(
+                                                            "vodPreferHighQuality", true));
+                            adaptiveVideoBitrateMode = !forceHighest;
+                            manualVideoTrackOverride = false;
+                            p.setForceHighestSupportedBitrate(forceHighest);
+                        } else {
+                            adaptiveVideoBitrateMode = false;
+                            manualVideoTrackOverride = true;
+                            p.setForceHighestSupportedBitrate(false);
+                        }
+                    }
                     if (index >= 0) {
                         int count = 0;
                         for (androidx.media3.common.Tracks.Group group :

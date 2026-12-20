@@ -110,6 +110,7 @@ final class SourceController {
         String api = s.api == null ? "" : s.api;
         return api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX)
                 || api.startsWith(AlistEngine.PREFIX)
+                || api.startsWith(TvNetdiskDriveClient.ENGINE_PREFIX)
                 || api.startsWith("catpaw://")
                 || HttpT4Engine.eligible(s)
                 || s.supported()
@@ -246,6 +247,8 @@ final class SourceController {
                     if (api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX))
                         raw = new EmbyEngine(a, s);
                     else if (api.startsWith(AlistEngine.PREFIX)) raw = new AlistEngine(a, s);
+                    else if (api.startsWith(TvNetdiskDriveClient.ENGINE_PREFIX))
+                        raw = new TvNetdiskDriveClient.Engine(a, s);
                     else if (api.startsWith("catpaw://")) raw = new CatPawEngine(a, snapshot, s);
                     else if (HttpT4Engine.eligible(s)) raw = new HttpT4Engine(s);
                     else if (s.supported()) raw = new JsonCmsEngine(s);

@@ -2511,6 +2511,11 @@ public final class MpvPlayer extends MoviePlayer {
     }
 
     @Override
+    public boolean supportsAdaptiveVideoBitrate() {
+        return false;
+    }
+
+    @Override
     public void selectTrack(int type, int index) {
         if (released || !initialized) return;
         String property =
@@ -2523,10 +2528,12 @@ public final class MpvPlayer extends MoviePlayer {
         final String selection;
         if (index < 0) {
             selection = index == -2 ? "no" : "auto";
+            if (type == C.TRACK_TYPE_VIDEO) setManualVideoTrackOverride(index == -2);
         } else {
             List<JSONObject> tracks = mpvTracks(type);
             if (index >= tracks.size()) return;
             selection = String.valueOf(tracks.get(index).optInt("id"));
+            if (type == C.TRACK_TYPE_VIDEO) setManualVideoTrackOverride(true);
         }
         final int generation = trackGeneration;
         LIFECYCLE.enqueueCommand(

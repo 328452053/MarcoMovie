@@ -141,7 +141,7 @@ final class TvDetailSourceDrawer extends TvRemoteDialog {
         }
         if (siteName.length() > 10) siteName = siteName.substring(0, 10);
         if (lineName.length() > 10) lineName = lineName.substring(0, 10);
-        StringBuilder sb = new StringBuilder("⇄ ");
+        StringBuilder sb = new StringBuilder();
         sb.append(siteName);
         if (!lineName.isEmpty() && !lineName.equalsIgnoreCase(siteName)) {
             sb.append(" · ").append(lineName);
@@ -149,7 +149,6 @@ final class TvDetailSourceDrawer extends TvRemoteDialog {
         if (matchedSourceCount > 1) {
             sb.append(" (").append(matchedSourceCount).append("源)");
         }
-        sb.append(" ▾");
         return sb.toString();
     }
 
@@ -218,7 +217,8 @@ final class TvDetailSourceDrawer extends TvRemoteDialog {
         View spacer = new View(a);
         header.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
-        closeBtn = makePillButton(a, "✕ 关闭", "drawer-close", false, this::dismiss);
+        closeBtn = makePillButton(a, "关闭", "drawer-close", false, this::dismiss);
+        TvUiIcon.attach(a, closeBtn, TvUiIcon.Kind.CLOSE, 11, 5);
         header.addView(closeBtn, new LinearLayout.LayoutParams(-2, a.dp(34)));
         root.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
@@ -252,13 +252,15 @@ final class TvDetailSourceDrawer extends TvRemoteDialog {
         warehouseBtn =
                 makePillButton(
                         a,
-                        "⌂ " + truncate(this.warehouseLabel, 8) + " ▾",
+                        truncate(this.warehouseLabel, 8),
                         "drawer-warehouse-switch",
                         false,
                         () -> {
                             dismiss();
                             if (callback != null) callback.onWarehouseSwitch();
                         });
+        TvUiIcon.attach(
+                a, warehouseBtn, TvUiIcon.Kind.WAREHOUSE, TvUiIcon.Kind.CHEVRON_DOWN, 11, 5);
         leftHeader.addView(warehouseBtn, new LinearLayout.LayoutParams(-2, a.dp(32)));
         leftPane.addView(leftHeader, new LinearLayout.LayoutParams(-1, -2));
 
@@ -278,13 +280,14 @@ final class TvDetailSourceDrawer extends TvRemoteDialog {
         allSearchBtn =
                 makePillButton(
                         a,
-                        "🔍 全源聚合搜索更多片源…",
+                        "全源聚合搜索更多片源…",
                         "drawer-all-source-search",
                         false,
                         () -> {
                             dismiss();
                             if (callback != null) callback.onAllSourceSearch();
                         });
+        TvUiIcon.attach(a, allSearchBtn, TvUiIcon.Kind.SEARCH, 13, 6);
         LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(-1, a.dp(38));
         searchLp.topMargin = a.dp(8);
         leftPane.addView(allSearchBtn, searchLp);
@@ -512,8 +515,9 @@ final class TvDetailSourceDrawer extends TvRemoteDialog {
             UiCompat.setDefaultFocusHighlightEnabled(loadCard, false);
             loadCard.setPadding(host.dp(16), host.dp(16), host.dp(16), host.dp(16));
 
-            TextView title = host.text("⚡ 确认切换到「" + siteName + "」并加载线路", 14.5f, 0xfff5f5f7);
+            TextView title = host.text("确认切换到「" + siteName + "」并加载线路", 14.5f, 0xfff5f5f7);
             title.setTypeface(null, Typeface.BOLD);
+            TvUiIcon.attach(host, title, TvUiIcon.Kind.BOLT, 14, 6);
             loadCard.addView(title, new LinearLayout.LayoutParams(-1, -2));
 
             String sub = buildSourceSubtitle(cand);
@@ -567,21 +571,30 @@ final class TvDetailSourceDrawer extends TvRemoteDialog {
             top.setGravity(Gravity.CENTER_VERTICAL);
             String cleanName = TvSeriesScraper.cleanLineDisplayName(line.name);
             if (cleanName.isEmpty()) cleanName = "线路 " + (lineIdx + 1);
-            if (isPreferred) cleanName = "★ " + cleanName;
             TextView nameTv = host.text(cleanName, 14.5f, 0xfff5f5f7);
             nameTv.setTypeface(null, Typeface.BOLD);
             nameTv.setSingleLine(true);
             nameTv.setEllipsize(TextUtils.TruncateAt.END);
+            if (isPreferred) {
+                TvUiIcon.attach(host, nameTv, TvUiIcon.Kind.STAR, 13, 6);
+            }
             top.addView(nameTv, new LinearLayout.LayoutParams(0, -2, 1f));
 
             TextView actionPill =
                     host.text(
-                            isActiveLine ? "✓ 使用中" : "确认切换 ›",
+                            isActiveLine ? "使用中" : "确认切换",
                             11f,
                             isActiveLine ? 0xff7cc4ff : 0xcce2eaf8);
             actionPill.setTypeface(null, Typeface.BOLD);
             actionPill.setSingleLine(true);
             actionPill.setPadding(host.dp(9), host.dp(3), host.dp(9), host.dp(3));
+            TvUiIcon.attach(
+                    host,
+                    actionPill,
+                    isActiveLine ? TvUiIcon.Kind.CHECK : null,
+                    isActiveLine ? null : TvUiIcon.Kind.CHEVRON_RIGHT,
+                    10,
+                    4);
             GradientDrawable apBg = new GradientDrawable();
             apBg.setColor(isActiveLine ? 0x320a84ff : 0x1effffff);
             apBg.setCornerRadius(host.dp(999));

@@ -107,6 +107,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
     java.util.concurrent.Future<?> onlineSuggestWork;
     Runnable pendingOnlineSuggest;
     int suggestionSerial;
+    int onlineSuggestSerial;
     int renderedSuggestionTicket = -1;
     String suggestedQuery;
     List<String> lastRenderedSuggestionValues = Collections.emptyList();
@@ -1608,7 +1609,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         rightHeader.addView(tvHeaderTitle, new LinearLayout.LayoutParams(0, -2, 1));
 
         groupScopeBtn =
-                makeTvActionPill("全部分组 ▾", "search-group-scope", false, this::chooseSearchGroup);
+                makeTvActionPill("全部分组", "search-group-scope", false, this::chooseSearchGroup);
+        TvUiIcon.attach(a, groupScopeBtn, null, TvUiIcon.Kind.CHEVRON_DOWN, 10, 4);
         groupScopeBtn.setTextSize(11.5f);
         groupScopeBtn.setMinWidth(a.dp(74));
         groupScopeBtn.setMinimumWidth(a.dp(74));
@@ -2721,6 +2723,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         if (!a.isTvDevice() || tvLeftPanel == null || tvRightPanel == null) return;
         if (tvLeftCollapsed) {
             tvLeftCollapsed = false;
+            userMovedRightPaneFocus = false;
             animatePanes();
             if (tvTopHint != null) {
                 tvTopHint.setText("↑↓←→ 移动  ·  确认选择  ·  返回退出");
@@ -4015,6 +4018,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             return;
         }
         resultBody.setVisibility(View.VISIBLE);
+        userMovedRightPaneFocus = false;
         composition.setText(
                 keyboard.composition().isEmpty()
                         ? (keyboard.mode() == PinyinKeyboardModel.Mode.PINYIN
@@ -4218,11 +4222,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
     }
 
-    private void cancelPendingSuggestionWork() {
-        suggestionSerial++;
-        renderedSuggestionTicket = -1;
-        suggestedQuery = null;
-        suggestionUiCallbackPending = false;
+    private void cancelOnlineSuggestionWork() {
+        onlineSuggestSerial++;
         if (pendingOnlineSuggest != null) {
             a.ui.removeCallbacks(pendingOnlineSuggest);
             pendingOnlineSuggest = null;
@@ -4231,6 +4232,14 @@ public final class GlobalSearchScreen implements AutoCloseable {
             onlineSuggestWork.cancel(true);
             onlineSuggestWork = null;
         }
+    }
+
+    private void cancelPendingSuggestionWork() {
+        suggestionSerial++;
+        renderedSuggestionTicket = -1;
+        suggestedQuery = null;
+        suggestionUiCallbackPending = false;
+        cancelOnlineSuggestionWork();
         if (suggestionWork != null) {
             suggestionWork.cancel(true);
             suggestionWork = null;
@@ -4340,14 +4349,14 @@ public final class GlobalSearchScreen implements AutoCloseable {
                                                 ? Collections.emptyList()
                                                 : index.suggestTitles(
                                                         query, 8, pinyinInput, recentTitles);
-                                final List<String> cachedOnline =
+                                final TvOnlineSuggest.Result cachedOnline =
                                         a.privateMode
-                                                ? Collections.emptyList()
-                                                : TvOnlineSuggest.peekCached(query, false);
+                                                ? TvOnlineSuggest.Result.EMPTY
+                                                : TvOnlineSuggest.peekCachedDetailed(query, false);
                                 final boolean usedCachedOnline = !cachedOnline.isEmpty();
                                 final List<String> initialValues =
                                         usedCachedOnline
-                                                ? TvOnlineSuggest.mergeSuggestions(
+                                                ? TvOnlineSuggest.mergeDetailedSuggestions(
                                                         cachedOnline, localValues, query, index, 8)
                                                 : localValues;
                                 final String strongInitialPrediction =
@@ -4397,40 +4406,34 @@ public final class GlobalSearchScreen implements AutoCloseable {
             final boolean numericInitialsAuto,
             final boolean suppressAutoSearch) {
         if (a.privateMode || !acceptsTitleSuggestions(ticket, query)) return;
-        if (pendingOnlineSuggest != null) {
-            a.ui.removeCallbacks(pendingOnlineSuggest);
-            pendingOnlineSuggest = null;
-        }
-        if (onlineSuggestWork != null) {
-            onlineSuggestWork.cancel(true);
-            onlineSuggestWork = null;
-        }
+        cancelOnlineSuggestionWork();
+        final int onlineTicket = onlineSuggestSerial;
         final Runnable dispatch =
                 () -> {
                     pendingOnlineSuggest = null;
                     final boolean isPrivate = a.privateMode;
                     if (isPrivate
-                            || !acceptsTitleSuggestions(ticket, query)
+                            || !acceptsOnlineTitleSuggestions(ticket, onlineTicket, query)
                             || (userMovedRightPaneFocus && !submitted.isEmpty())
                             || tvLeftCollapsed) return;
                     try {
                         onlineSuggestWork =
-                                a.worker.submit(
+                                TvOnlineSuggest.submit(
                                         () -> {
                                             if (isPrivate
                                                     || a.privateMode
                                                     || Thread.currentThread().isInterrupted()) {
                                                 return;
                                             }
-                                            final List<String> online =
-                                                    TvOnlineSuggest.fetch(
+                                            final TvOnlineSuggest.Result online =
+                                                    TvOnlineSuggest.fetchDetailed(
                                                             query, isPrivate, index, 8);
                                             if (online.isEmpty()
                                                     || Thread.currentThread().isInterrupted()) {
                                                 return;
                                             }
                                             final List<String> merged =
-                                                    TvOnlineSuggest.mergeSuggestions(
+                                                    TvOnlineSuggest.mergeDetailedSuggestions(
                                                             online, localValues, query, index, 8);
                                             final String strongMerged =
                                                     TvOnlineSuggest.selectAutoPrediction(
@@ -4442,8 +4445,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
                                             a.ui.post(
                                                     () -> {
                                                         if (a.privateMode
-                                                                || !acceptsTitleSuggestions(
-                                                                        ticket, query)
+                                                                || !acceptsOnlineTitleSuggestions(
+                                                                        ticket, onlineTicket, query)
                                                                 || (userMovedRightPaneFocus
                                                                         && !submitted.isEmpty())
                                                                 || tvLeftCollapsed) return;
@@ -4640,6 +4643,10 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 && !imeDraft.composing()
                 && keyboard != null
                 && query.equals(keyboard.query().trim());
+    }
+
+    boolean acceptsOnlineTitleSuggestions(int ticket, int onlineTicket, String query) {
+        return onlineTicket == onlineSuggestSerial && acceptsTitleSuggestions(ticket, query);
     }
 
     private Button addTvCandidateButton(
@@ -4957,11 +4964,48 @@ public final class GlobalSearchScreen implements AutoCloseable {
         return true;
     }
 
+    static boolean isAsciiInitialsToken(String text) {
+        if (text == null) return false;
+        String s = text.trim();
+        int len = s.length();
+        if (len < 2 || len > 16) return false;
+        boolean hasLetter = false;
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+                hasLetter = true;
+            } else if (c >= '0' && c <= '9') {
+                if (!hasLetter) return false;
+            } else {
+                return false;
+            }
+        }
+        return hasLetter;
+    }
+
+    static boolean shouldResolveOnlineBeforeExplicitSubmit(
+            boolean isTv,
+            boolean remember,
+            boolean privateMode,
+            String composition,
+            String committed,
+            boolean hasSingleCharCandidates,
+            boolean hasPrediction,
+            boolean hasOnlineCache) {
+        if (!isTv || !remember || privateMode || hasSingleCharCandidates || hasPrediction
+                || hasOnlineCache) {
+            return false;
+        }
+        if (composition == null || composition.trim().isEmpty()) return false;
+        if (committed != null && !committed.trim().isEmpty()) return false;
+        return isAsciiInitialsToken(composition);
+    }
+
     private String effectiveSearchTerm() {
         return effectiveSearchTerm(false);
     }
 
-    private String effectiveSearchTerm(boolean allowSyncNumericLookup) {
+    private String effectiveSearchTerm(boolean allowSyncLookup) {
         if (keyboard == null) return "";
         String typed = keyboard.query().trim();
         if (!a.isTvDevice()) return typed;
@@ -4970,14 +5014,24 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 if (!predictedTitle.isEmpty() && typed.equals(predictedFor)) {
                     return predictedTitle;
                 }
-                if (allowSyncNumericLookup && a.phonetic != null && !typed.equals(predictedFor)) {
-                    List<String> syncVals = a.phonetic.suggestTitles(typed, 4, true, history());
-                    for (String cand : syncVals) {
-                        if (a.phonetic.isStrongNumericInitialsMatch(cand, typed)) {
-                            predictedFor = typed;
-                            predictedTitle = cand;
-                            return cand;
-                        }
+                if (allowSyncLookup && a.phonetic != null && !typed.equals(predictedFor)) {
+                    List<String> syncVals = a.phonetic.suggestTitles(typed, 8, true, history());
+                    TvOnlineSuggest.Result cached =
+                            a.privateMode
+                                    ? TvOnlineSuggest.Result.EMPTY
+                                    : TvOnlineSuggest.peekCachedDetailed(typed, false);
+                    List<String> merged =
+                            cached.isEmpty()
+                                    ? syncVals
+                                    : TvOnlineSuggest.mergeDetailedSuggestions(
+                                            cached, syncVals, typed, a.phonetic, 8);
+                    String picked =
+                            TvOnlineSuggest.selectAutoPrediction(
+                                    merged, typed, a.phonetic, true, !cached.isEmpty());
+                    if (!picked.isEmpty()) {
+                        predictedFor = typed;
+                        predictedTitle = picked;
+                        return picked;
                     }
                 }
                 return typed;
@@ -4991,9 +5045,31 @@ public final class GlobalSearchScreen implements AutoCloseable {
             return typed;
         }
         if (!predictedTitle.isEmpty() && typed.equals(predictedFor)) return predictedTitle;
+        if (allowSyncLookup && a.phonetic != null && !typed.isEmpty() && !typed.equals(predictedFor)) {
+            List<String> syncVals = a.phonetic.suggestTitles(typed, 8, true, history());
+            TvOnlineSuggest.Result cached =
+                    a.privateMode
+                            ? TvOnlineSuggest.Result.EMPTY
+                            : TvOnlineSuggest.peekCachedDetailed(typed, false);
+            List<String> merged =
+                    cached.isEmpty()
+                            ? syncVals
+                            : TvOnlineSuggest.mergeDetailedSuggestions(
+                                    cached, syncVals, typed, a.phonetic, 8);
+            String picked =
+                    TvOnlineSuggest.selectAutoPrediction(
+                            merged, typed, a.phonetic, false, !cached.isEmpty());
+            if (!picked.isEmpty()) {
+                predictedFor = typed;
+                predictedTitle = picked;
+                return picked;
+            }
+        }
         List<PinyinKeyboardModel.Candidate> choices = keyboard.candidates();
         if (!choices.isEmpty()) return keyboard.committed() + choices.get(0).text;
-        return keyboard.committed().trim();
+        String committed = keyboard.committed().trim();
+        if (!committed.isEmpty()) return committed;
+        return allowSyncLookup ? typed : "";
     }
 
     void scheduleSearch() {
@@ -5385,10 +5461,11 @@ public final class GlobalSearchScreen implements AutoCloseable {
         groupScopeBtn.setVisibility(View.VISIBLE);
         groupScopeBtn.setText(
                 allDepotsSelected
-                        ? ("全部子仓(" + depotCount(a.config) + ") ▾")
+                        ? ("全部子仓(" + depotCount(a.config) + ")")
                         : (activeSearchGroup.isEmpty()
-                                ? "全部分组 ▾"
-                                : ("分组：" + activeSearchGroup + " ▾")));
+                                ? "全部分组"
+                                : ("分组：" + activeSearchGroup)));
+        TvUiIcon.attach(a, groupScopeBtn, null, TvUiIcon.Kind.CHEVRON_DOWN, 10, 4);
         if (groupScopeSpring != null) {
             groupScopeSpring.refresh();
         } else if (!groupScopeBtn.hasFocus()
@@ -5481,18 +5558,99 @@ public final class GlobalSearchScreen implements AutoCloseable {
             a.ui.removeCallbacks(pendingSearch);
             pendingSearch = null;
         }
-        if (remember) {
-            suggestionSerial++;
-            if (pendingOnlineSuggest != null) {
-                a.ui.removeCallbacks(pendingOnlineSuggest);
-                pendingOnlineSuggest = null;
-            }
-            if (onlineSuggestWork != null) {
-                onlineSuggestWork.cancel(true);
+        final String typed = keyboard.query().trim();
+        final String rawQuery = effectiveSearchTerm(remember);
+        boolean hasPrediction = !predictedTitle.isEmpty() && typed.equals(predictedFor);
+        boolean hasOnlineCache =
+                !a.privateMode && !TvOnlineSuggest.peekCachedDetailed(typed, false).isEmpty();
+        if (shouldResolveOnlineBeforeExplicitSubmit(
+                a.isTvDevice(),
+                remember,
+                a.privateMode,
+                keyboard.composition(),
+                keyboard.committed(),
+                !keyboard.candidates().isEmpty(),
+                hasPrediction,
+                hasOnlineCache)) {
+            cancelOnlineSuggestionWork();
+            final int sugTicket = suggestionSerial;
+            final int onlineTicket = onlineSuggestSerial;
+            final int serial = ++searchSerial;
+            cancelWork();
+            if (status != null) status.setText("正在联想片名「" + typed + "」…");
+            if (tvHeaderTitle != null) tvHeaderTitle.setText("正在联想「" + typed + "」");
+            final PhoneticSearchIndex index = a.phonetic;
+            final List<String> recentTitles = history();
+            try {
+                onlineSuggestWork =
+                        TvOnlineSuggest.submit(
+                                () -> {
+                                    if (a.privateMode || Thread.currentThread().isInterrupted()) {
+                                        return;
+                                    }
+                                    final TvOnlineSuggest.Result online =
+                                            TvOnlineSuggest.fetchDetailed(typed, false, index, 8);
+                                    final List<String> localValues =
+                                            index == null
+                                                    ? Collections.<String>emptyList()
+                                                    : index.suggestTitles(
+                                                            typed, 8, true, recentTitles);
+                                    final List<String> merged =
+                                            online.isEmpty()
+                                                    ? localValues
+                                                    : TvOnlineSuggest.mergeDetailedSuggestions(
+                                                            online, localValues, typed, index, 8);
+                                    final String strongMerged =
+                                            TvOnlineSuggest.selectAutoPrediction(
+                                                    merged,
+                                                    typed,
+                                                    index,
+                                                    false,
+                                                    !online.isEmpty());
+                                    a.ui.post(
+                                            () -> {
+                                                if (!current()
+                                                        || serial != searchSerial
+                                                        || a.privateMode
+                                                        || keyboard == null
+                                                        || !typed.equals(
+                                                                keyboard.query().trim())) {
+                                                    return;
+                                                }
+                                                if (!merged.isEmpty()
+                                                        && acceptsOnlineTitleSuggestions(
+                                                                sugTicket, onlineTicket, typed)) {
+                                                    applyTitleSuggestionResults(
+                                                            sugTicket,
+                                                            typed,
+                                                            merged,
+                                                            strongMerged,
+                                                            true,
+                                                            true);
+                                                }
+                                                predictedFor = typed;
+                                                predictedTitle = strongMerged;
+                                                String resolved =
+                                                        strongMerged.isEmpty()
+                                                                ? typed
+                                                                : strongMerged;
+                                                executeSubmitSearch(
+                                                        resolved,
+                                                        remember,
+                                                        preserveFilter,
+                                                        focusFirstOnResult,
+                                                        a.multiSourceRevision(),
+                                                        serial);
+                                            });
+                                });
+                return;
+            } catch (java.util.concurrent.RejectedExecutionException ignored) {
                 onlineSuggestWork = null;
             }
         }
-        final String rawQuery = effectiveSearchTerm(remember);
+        if (remember) {
+            cancelOnlineSuggestionWork();
+        }
         if (TvSearchMatcher.isBlankQuery(rawQuery)) {
             submitted = "";
             pendingPaginationFocus = false;
@@ -5502,8 +5660,20 @@ public final class GlobalSearchScreen implements AutoCloseable {
             if (tvLeftCollapsed) expandLeftPanel(true);
             return;
         }
-        final String query = rawQuery.trim();
-        if (a.isTvDevice()
+        executeSubmitSearch(
+                rawQuery.trim(), remember, preserveFilter, focusFirstOnResult, revision, -1);
+    }
+
+    private void executeSubmitSearch(
+            String query,
+            boolean remember,
+            String preserveFilter,
+            boolean focusFirstOnResult,
+            long revision,
+            int existingSerial) {
+        if (!current() || keyboard == null) return;
+        if (existingSerial < 0
+                && a.isTvDevice()
                 && remember
                 && coordinator != null
                 && query.equals(submitted)
@@ -5572,7 +5742,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         sourceScrollPos.clear();
         sourceScrollOffset.clear();
 
-        final int serial = ++searchSerial;
+        final int serial = existingSerial >= 0 ? existingSerial : ++searchSerial;
         List<Cms.Site> allAvailable = collectAvailableSearchSites();
         refreshGroupScopeButton(allAvailable);
         if (SEARCH_SCOPE_ALL_DEPOTS.equals(activeSearchGroup) && hasMultipleDepots(a.config)) {
@@ -6481,15 +6651,6 @@ public final class GlobalSearchScreen implements AutoCloseable {
             a.ui.removeCallbacks(pendingRender);
             pendingRender = null;
         }
-        if (pendingOnlineSuggest != null) {
-            a.ui.removeCallbacks(pendingOnlineSuggest);
-            pendingOnlineSuggest = null;
-        }
-        if (onlineSuggestWork != null) {
-            onlineSuggestWork.cancel(true);
-            onlineSuggestWork = null;
-        }
-        suggestionSerial++;
     }
 
     void clearCards() {
@@ -6655,11 +6816,12 @@ public final class GlobalSearchScreen implements AutoCloseable {
             if (sourcePicker != null) {
                 if (count == 0) sourcePicker.setVisibility(View.GONE);
                 if (count > 0) {
-                    String label = "选源 " + count + " ▾";
+                    String label = "选源 " + count;
                     if (!label.contentEquals(sourcePicker.getText())) {
                         sourcePicker.setText(label);
                         sourcePicker.setContentDescription("选择来源，共 " + count + " 个");
                     }
+                    TvUiIcon.attach(a, sourcePicker, null, TvUiIcon.Kind.CHEVRON_DOWN, 10, 4);
                     sourcePicker.setVisibility(View.VISIBLE);
                 }
             }
@@ -6796,7 +6958,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 cell.setVisibility(View.VISIBLE);
                 SourceResult result = choices.get(start + i);
                 cell.setSelected(activeFilter.equals(result.site.key));
-                cell.setText((cell.isSelected() ? "✓ " : "") + sourceLabel(result.site));
+                cell.setText(sourceLabel(result.site));
+                TvUiIcon.attach(
+                        a, cell, cell.isSelected() ? TvUiIcon.Kind.CHECK : null, 11, 5);
                 style(i);
             }
         }

@@ -592,7 +592,7 @@ public final class TvP0FluencyChecks {
                         && homeSrc.contains("a.tryClaimColdStartupTaskSlot(")
                         && homeSrc.contains("void refreshCuratedHistoryInPlaceIfIdle()")
                         && homeSrc.contains("boolean hasPendingVideoFocus(")
-                        && homeSrc.contains("enqueuePostNavigationUi(applyLoadedPage)")
+                        && homeSrc.contains("pendingLoadedPageTask = applyLoadedPage;")
                         && mainSrc.contains("void applyBackgroundHomeDataSync(")
                         && mainSrc.contains("s.retainedHome.hasPendingVideoFocus(s.focus)"),
                 "Round7 serializes all TV startup background jobs, prevents mid-scroll Home teardown/focus-drop from passive syncs, and defers mid-scroll background pagination");
@@ -644,6 +644,184 @@ public final class TvP0FluencyChecks {
                         && homeSrc.contains("shouldTriggerAutoLoadMoreOnSettle(")
                         && homeSrc.contains("a.logHomePerfBg(\"load_more\", \"start\""),
                 "Round8 moves UpdateManager and FrameMetrics logging to background priority threads and logs start/end/ui_us for all Home background jobs");
+
+        // 11. Library focus spring smoothness (normal taps animate on API <= 28; only rapid hold/mash
+        // bursts snap) and settled poster ambient follow in library grid.
+        int navStreak0 = HomeScreen.nextRapidNavKeyStreak(0, 600L, 0);
+        int navStreak1 = HomeScreen.nextRapidNavKeyStreak(0, 90L, navStreak0);
+        int navStreak2 = HomeScreen.nextRapidNavKeyStreak(0, 90L, navStreak1);
+        int navStreakReset = HomeScreen.nextRapidNavKeyStreak(0, 220L, navStreak2);
+        int navStreakRepeat = HomeScreen.nextRapidNavKeyStreak(1, 500L, 0);
+        check(
+                navStreak0 == 0
+                        && !HomeScreen.isRapidNavKeyBurst(0, navStreak0)
+                        && navStreak1 == 1
+                        && !HomeScreen.isRapidNavKeyBurst(0, navStreak1)
+                        && navStreak2 == HomeScreen.RAPID_NAV_KEY_STREAK_THRESHOLD
+                        && HomeScreen.isRapidNavKeyBurst(0, navStreak2)
+                        && navStreakReset == 0
+                        && !HomeScreen.isRapidNavKeyBurst(0, navStreakReset)
+                        && HomeScreen.isRapidNavKeyBurst(1, navStreakRepeat),
+                "HomeScreen rapid-key detector preserves spring animation for single/double/normal taps and only enters burst mode on key repeat or sustained <=125ms mashing");
+
+        check(
+                !TvV17PosterCard.shouldSnapPosterLift(28, false, false)
+                        && TvV17PosterCard.shouldSnapPosterLift(28, false, true)
+                        && !TvV17PosterCard.shouldSnapPosterLift(29, false, true)
+                        && TvV17PosterCard.shouldSnapPosterLift(33, true, false),
+                "TvV17PosterCard keeps smooth MotionSpring lift for normal library moves on API <= 28 and snaps only during rapid bursts or reduced motion");
+
+        check(
+                !HomeScreen.shouldSyncFocusedPosterAmbientOnSettle(true, 0, 988, true)
+                        && !HomeScreen.shouldSyncFocusedPosterAmbientOnSettle(true, 600, 988, true)
+                        && HomeScreen.shouldSyncFocusedPosterAmbientOnSettle(true, 800, 988, true)
+                        && !HomeScreen.shouldSyncFocusedPosterAmbientOnSettle(true, 800, 988, false)
+                        && HomeScreen.shouldSyncFocusedPosterAmbientOnSettle(false, 0, 988, true),
+                "HomeScreen settleNavigation syncs focused library poster ambient once scrolled past hero zone while preserving hero single-source color truth");
+
+        check(
+                homeSrc.contains("home.recordNavKeyDown(event.getRepeatCount());")
+                        && homeSrc.contains("shouldSyncFocusedPosterAmbientOnSettle(")
+                        && homeSrc.contains("ambient.follow(focusedPoster);")
+                        && cardSrc.contains("shouldSnapPosterLift(Build.VERSION.SDK_INT,")
+                        && cardSrc.contains("isRapidKeyNavigating()"),
+                "HomeScreen and TvV17PosterCard wire rapid-key lift snapping and settled poster ambient follow");
+
+        // 12. Library continuous auto-pagination without swallowing items, detail title software
+        // bitmap rasterization + finite scroll-cue hint, and VOD highest-bitrate preservation.
+        check(
+                HomeScreen.computeNextWindowStart(0, 360, 116, 136, false) == 0
+                        && HomeScreen.computeNextWindowStart(0, 360, 350, 370, true) == 0
+                        && HomeScreen.computeNextWindowStart(0, 360, 360, 380, false) == 0
+                        && HomeScreen.computeNextWindowStart(0, 360, 360, 380, true) == 360
+                        && HomeScreen.computeNextWindowStart(0, 360, 380, 400, true) == 360
+                        && HomeScreen.computeNextWindowStart(360, 360, 720, 720, true) == 360,
+                "HomeScreen.computeNextWindowStart never auto-wipes an in-progress window or skips buffered items across page boundaries");
+
+        check(
+                !HomeScreen.shouldProactivelyPrefetchNextPage(true, 0, 4, 200, 260)
+                        && !HomeScreen.shouldProactivelyPrefetchNextPage(true, -1, 4, 200, 260)
+                        && HomeScreen.shouldProactivelyPrefetchNextPage(true, 1, 4, -1, 260)
+                        && !HomeScreen.shouldProactivelyPrefetchNextPage(true, 7, 12, -1, 260)
+                        && HomeScreen.shouldProactivelyPrefetchNextPage(true, 8, 12, -1, 260)
+                        && HomeScreen.shouldProactivelyPrefetchNextPage(false, -1, 12, 200, 260)
+                        && !HomeScreen.shouldProactivelyPrefetchNextPage(false, -1, 12, 400, 260)
+                        && !HomeScreen.shouldProactivelyPrefetchNextPage(true, 0, 0, 0, 260),
+                "HomeScreen.shouldProactivelyPrefetchNextPage starts background fetch 4 rows ahead on TV only when focused inside library rows >= 1 (never on category tab / shelf / row 0)");
+
+        Cms.Listing omittedPc =
+                Cms.listing(
+                        "{\"page\":1,\"list\":[{\"vod_id\":\"1\",\"vod_name\":\"A\"}]}");
+        Cms.Listing explicitPc =
+                Cms.listing(
+                        "{\"page\":1,\"pagecount\":1,\"list\":[{\"vod_id\":\"1\",\"vod_name\":\"A\"}]}");
+        check(
+                !omittedPc.pageCountExplicit
+                        && explicitPc.pageCountExplicit
+                        && HomeScreen.MIN_IMPLICIT_PAGE_PROBE_ITEMS == 8
+                        && HomeScreen.resolveEffectivePageCount(1, 1, false, 12, HomeScreen.MIN_IMPLICIT_PAGE_PROBE_ITEMS) == 2
+                        && HomeScreen.resolveEffectivePageCount(1, 1, true, 20, HomeScreen.MIN_IMPLICIT_PAGE_PROBE_ITEMS) == 1
+                        && HomeScreen.resolveEffectivePageCount(1, 1, false, 3, HomeScreen.MIN_IMPLICIT_PAGE_PROBE_ITEMS) == 1
+                        && HomeScreen.resolveEffectivePageCount(2, 5, true, 0, HomeScreen.MIN_IMPLICIT_PAGE_PROBE_ITEMS) == 2,
+                "Cms.listing pageCountExplicit and HomeScreen.resolveEffectivePageCount use column-independent threshold so 10/12/15-item spiders paginate on 6-8 column TV grids");
+
+        check(
+                HomeScreen.resolveWindowCap(true, true) == HomeScreen.LOW_RAM_TV_RETAINED_CARDS
+                        && HomeScreen.resolveWindowCap(true, false) == HomeScreen.MAX_RETAINED_CARDS
+                        && HomeScreen.resolveWindowCap(false, true) == HomeScreen.MAX_RETAINED_CARDS
+                        && homeSrc.contains("resolveWindowCap(a != null && a.isTvDevice(), a != null && a.isLowRamTv())")
+                        && homeSrc.contains("int column = (index - state.windowStart) % COLUMNS;")
+                        && homeSrc.contains("wireNavigation(wireStartRow);")
+                        && homeSrc.contains("pendingLoadedPageTask")
+                        && homeSrc.contains("cancelPendingLoadedPageTask(true);")
+                        && homeSrc.contains("flushPendingLoadedPageTask();")
+                        && homeSrc.contains("|| pendingGrid != null")
+                        && homeSrc.contains("maybePrefetchNextPage();"),
+                "HomeScreen enforces low-RAM window cap, offscreen poster unbinding, single-slot pendingLoadedPageTask lifecycle safety, rendered-window gate, window-relative columns, and full previous-row focus re-wiring");
+
+        String keyA =
+                TvArtisticTitleView.buildCalligraphyRasterKey(
+                        "功夫", "2004", 400, 90, TvArtisticTitleView.STYLE_GILDED, false, false, 0, 42f, 2.0f, 2.0f);
+        String keyB =
+                TvArtisticTitleView.buildCalligraphyRasterKey(
+                        "功夫", "2004", 400, 90, TvArtisticTitleView.STYLE_WARM_JADE, false, false, 0, 42f, 2.0f, 2.0f);
+        String keyCol1 =
+                TvArtisticTitleView.buildCalligraphyRasterKey(
+                        "A|B", "C", 400, 90, TvArtisticTitleView.STYLE_GILDED, false, false, 0, 42f, 2.0f, 2.0f);
+        String keyCol2 =
+                TvArtisticTitleView.buildCalligraphyRasterKey(
+                        "A", "B|C", 400, 90, TvArtisticTitleView.STYLE_GILDED, false, false, 0, 42f, 2.0f, 2.0f);
+        String keyScale =
+                TvArtisticTitleView.buildCalligraphyRasterKey(
+                        "功夫", "2004", 400, 90, TvArtisticTitleView.STYLE_GILDED, false, false, 0, 42f, 2.0f, 2.4f);
+        String titleSrc = readTvSrc("TvArtisticTitleView.java");
+        String detailSrc = readTvSrc("TvV17DetailScreen.java");
+        check(
+                TvArtisticTitleView.canRasterizeCalligraphyToBitmap(400, 90)
+                        && TvArtisticTitleView.canRasterizeCalligraphyToBitmap(1600, 220)
+                        && !TvArtisticTitleView.canRasterizeCalligraphyToBitmap(0, 90)
+                        && !TvArtisticTitleView.canRasterizeCalligraphyToBitmap(2000, 90)
+                        && !TvArtisticTitleView.canRasterizeCalligraphyToBitmap(1920, 400)
+                        && !keyA.equals(keyB)
+                        && !keyCol1.equals(keyCol2)
+                        && !keyA.equals(keyScale)
+                        && titleSrc.contains("Bitmap.createBitmap(rasterW, rasterH, Bitmap.Config.ARGB_8888)")
+                        && !titleSrc.contains("rasterBitmap.recycle()")
+                        && !titleSrc.contains("rasterBitmap.eraseColor(")
+                        && titleSrc.contains("releaseRasterBitmap()")
+                        && TvV17DetailScreen.SCROLL_CUE_BOB_REPEAT_COUNT > 0
+                        && TvV17DetailScreen.SCROLL_CUE_BOB_REPEAT_COUNT <= 6
+                        && !detailSrc.contains("ValueAnimator.INFINITE"),
+                "TvArtisticTitleView uses tight bleed-padded immutable ARGB_8888 bitmaps (no sync recycle/in-place mutation, collision-free scaledDensity key) and TvV17DetailScreen stops idle 60fps infinite bobbing");
+
+        String playerSrc = readTvSrc("MoviePlayer.java");
+        String controlsSrc = readTvSrc("PlaybackControls.java");
+        String switcherSrc = readTvSrc("TvInPlayerSourceSwitcher.java");
+        String cloudSrc2 = readTvSrc("TvCloudShareResolver.java");
+        check(
+                MoviePlayer.shouldForceHighestSupportedBitrate(false, false, true)
+                        && !MoviePlayer.shouldForceHighestSupportedBitrate(false, true, false)
+                        && MoviePlayer.shouldForceHighestSupportedBitrate(true, true, false)
+                        && !MoviePlayer.shouldForceHighestSupportedBitrate(true, false, true)
+                        && MoviePlayer.TRACK_ADAPTIVE_ABR == -3
+                        && TvCloudShareResolver.LOCAL_PROXY_PROBE_CONNECT_TIMEOUT_MS == 1500
+                        && TvCloudShareResolver.LOCAL_PROXY_PROBE_READ_TIMEOUT_MS == 6500
+                        && TvCloudShareResolver.LOCAL_PROXY_PROBE_DEADLINE_MS == 6500
+                        && playerSrc.contains("shouldForceHighestSupportedBitrate(")
+                        && playerSrc.contains("hasManualVideoTrackOverride()")
+                        && controlsSrc.contains("TRACK_ADAPTIVE_ABR")
+                        && controlsSrc.contains("hasManualVideoTrackOverride()")
+                        && switcherSrc.contains("TRACK_ADAPTIVE_ABR")
+                        && switcherSrc.contains("hasManualVideoTrackOverride()")
+                        && cloudSrc2.contains("LOCAL_PROXY_PROBE_CLIENT")
+                        && cloudSrc2.contains("callTimeout(remMs")
+                        && cloudSrc2.contains("ProxyAddress.isLoopbackHost(host)")
+                        && homeSrc.contains("if ((curatedHost != null || a.isTvDevice()) && scrolling)"),
+                "MoviePlayer defaults VOD multi-variant streams to highest supported bitrate with explicit ABR menu escape hatch and accurate manual-override checkmarks, and TvCloudShareResolver uses OkHttp callTimeout + IPv6-safe loopback check");
+
+        check(
+                HomeAmbient.tvPosterFollowDelayMs(true, false, false) == 0L
+                        && HomeAmbient.tvPosterFollowDelayMs(false, true, false) == 0L
+                        && HomeAmbient.tvPosterFollowDelayMs(false, false, true) == 0L
+                        && HomeAmbient.tvPosterFollowDelayMs(false, false, false) == 24L
+                        && "https://img.example/a.jpg"
+                                .equals(
+                                        HomeAmbient.resolvePosterColorCacheKey(
+                                                " https://img.example/a.jpg ", 123))
+                        && "bmp:123".equals(HomeAmbient.resolvePosterColorCacheKey(null, 123))
+                        && "bmp:456".equals(HomeAmbient.resolvePosterColorCacheKey("   ", 456))
+                        && !HomeScreen.shouldPauseAmbientForNavigation(true, false, true, 800, 988)
+                        && HomeScreen.shouldPauseAmbientForNavigation(true, true, true, 800, 988)
+                        && HomeScreen.shouldPauseAmbientForNavigation(true, false, true, 200, 988)
+                        && !HomeScreen.shouldPauseAmbientForNavigation(true, false, false, 0, 0)
+                        && !HomeScreen.shouldPauseAmbientForNavigation(false, true, true, 0, 988)
+                        && ambientSrc.contains("a.isTvDevice() ? TV_FIELD_POOL : a.artwork")
+                        && !ambientSrc.contains("oldPrev.recycle()")
+                        && ambientSrc.contains("tvSampleSerial.get() == sampleToken")
+                        && ambientSrc.contains("void clearDeferredColors()")
+                        && homeSrc.contains("shouldPauseAmbientForNavigation(")
+                        && homeSrc.contains("ambient.clearDeferredColors();"),
+                "HomeAmbient responds immediately on normal library focus moves (0ms cached/settled, 24ms uncached on dedicated TV_FIELD_POOL) without RenderThread recycle races, Hero saveLayer FBOs, stale Hero flashes, or burst-to-steady freezes");
 
         System.out.println("OK " + checks + " TV P0 fluency checks passed");
     }

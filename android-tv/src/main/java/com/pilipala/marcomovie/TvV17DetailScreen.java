@@ -397,8 +397,10 @@ final class TvV17DetailScreen {
     private final Button synopsisMoreBtn;
     private final LinearLayout buttonsRow;
     private final LinearLayout scrollCueView;
+    static final int SCROLL_CUE_BOB_REPEAT_COUNT = 3;
     private final View scrollCueArrow;
     private android.animation.ObjectAnimator scrollCueBobAnim;
+    private boolean scrollCueHintPlayed;
 
     private final LinearLayout workbenchHost;
     private final LinearLayout tier1Section;
@@ -457,6 +459,7 @@ final class TvV17DetailScreen {
     private int activeInlineLineIdx = 0;
     private int activeInlinePage = 0;
     private int episodeViewModeOverride = -1; // -1 = auto, 0 = 2-col horizontal, 1 = compact grid
+    private Button episodesSourceDrawerBtn;
     private int pendingDrawerLineIdx = -1;
     private boolean activeTier3CompactGrid;
     private long lastTier2HorizontalDpadTime = 0L;
@@ -513,6 +516,9 @@ final class TvV17DetailScreen {
         this.detailActions = actions;
         this.site = site;
         this.video = video;
+        this.episodeViewModeOverride =
+                normalizeEpisodeViewMode(
+                        a.prefs != null ? a.prefs.getInt(Prefs.TV_DETAIL_EPISODE_VIEW, -1) : -1);
 
         boolean showArtwork =
                 TvHardwareCapability.isEffectiveEnabled(a, a.prefs, Prefs.TV_DETAIL_ARTWORK, true);
@@ -575,6 +581,7 @@ final class TvV17DetailScreen {
                         if (vto != null && vto.isAlive()) {
                             vto.removeOnScrollChangedListener(backdropScrollSync);
                         }
+                        scrollCueHintPlayed = false;
                         stopScrollCueBob();
                     }
                 });
@@ -618,7 +625,8 @@ final class TvV17DetailScreen {
         topBarContainer.setClipChildren(false);
         topBarContainer.setClipToPadding(false);
         topBarContainer.setPadding(a.dp(sidePadDp), a.dp(18), a.dp(sidePadDp), a.dp(10));
-        back = DetailScreen.glassNavButton(a, "‹ 返回", "detail-back", false, actions::back);
+        back = DetailScreen.glassNavButton(a, "返回", "detail-back", false, actions::back);
+        TvUiIcon.attach(a, back, TvUiIcon.Kind.CHEVRON_LEFT, 13, 5);
         back.setId(View.generateViewId());
         topBarContainer.addView(
                 back,
@@ -693,7 +701,7 @@ final class TvV17DetailScreen {
         fallbackTitleView.setEllipsize(TextUtils.TruncateAt.END);
         fallbackTitleView.setMaxWidth(heroWidthPx);
         fallbackTitleView.setLineSpacing(a.dp(2), 1.05f);
-        UiCompat.setShadowLayer(fallbackTitleView, a.dp(14), 0, a.dp(3), 0xb8000000);
+        UiCompat.setShadowLayer(fallbackTitleView, a.dp(6), 0, a.dp(2), 0xb0000000);
         titleSlot.addView(
                 fallbackTitleView,
                 new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
@@ -760,8 +768,8 @@ final class TvV17DetailScreen {
         moreLp.topMargin = a.dp(6);
         heroColumn.addView(synopsisMoreBtn, moreLp);
 
-        // 4. Streamlined 4-Button Hero Primary Action Row:
-        //    [► 续播/播放] [⇄ 源与线路 ▾] [♡ 收藏] [⋯ 更多]
+        // 4. Streamlined Hero Primary Action Row (source switching lives once in Episode Toolbar):
+        //    [开始播放] [收藏] [更多]
         buttonsRow = a.row();
         buttonsRow.setTag("detail-primary-actions");
         buttonsRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -771,14 +779,16 @@ final class TvV17DetailScreen {
         buttonsLp.topMargin = a.dp(14);
         heroColumn.addView(buttonsRow, buttonsLp);
 
+        String cleanPlayLabel = TvUiIcon.stripSymbolGlyphs(playLabel);
+        if (cleanPlayLabel.isEmpty()) cleanPlayLabel = "开始播放";
         play =
                 DetailScreen.heroPlayButton(
                         a,
-                        playLabel,
+                        cleanPlayLabel,
                         "detail-play",
                         () -> {
                             if (heroLoadingSource) {
-                                host.toast("正在加载上次片源线路，请稍候；向右可切换备用来源");
+                                host.toast("正在加载上次片源线路，请稍候；可在下方切换备用来源");
                             } else if (heroRetriesSource) {
                                 retryPendingSource();
                             } else {
@@ -791,8 +801,9 @@ final class TvV17DetailScreen {
         play.setEllipsize(TextUtils.TruncateAt.END);
         play.setMinWidth(a.dp(146));
         play.setMinimumWidth(a.dp(146));
-        play.setMaxWidth(a.dp(226));
-        play.setPadding(a.dp(22), 0, a.dp(22), 0);
+        play.setMaxWidth(a.dp(236));
+        play.setPadding(a.dp(20), 0, a.dp(22), 0);
+        TvUiIcon.attach(a, play, TvUiIcon.Kind.PLAY, 14, 7);
         DetailScreen.styleHeroPlayButton(a, play, false);
         play.setOnFocusChangeListener(
                 (v, focused) -> {
@@ -806,6 +817,8 @@ final class TvV17DetailScreen {
                 });
         buttonsRow.addView(play, new LinearLayout.LayoutParams(-2, a.dp(46)));
 
+        // Legacy hidden field kept non-null for compatibility; single visible source switcher lives
+        // in the Episode Toolbar below (episodes-source-drawer) to avoid duplicate controls.
         sourceDrawerBtn =
                 DetailScreen.glassNavButton(
                         a,
@@ -814,27 +827,9 @@ final class TvV17DetailScreen {
                         false,
                         () -> openSourceDrawer(null));
         sourceDrawerBtn.setId(View.generateViewId());
-        sourceDrawerBtn.setSingleLine(true);
-        sourceDrawerBtn.setEllipsize(TextUtils.TruncateAt.END);
-        sourceDrawerBtn.setMaxWidth(a.dp(290));
-        sourceDrawerBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        sourceDrawerBtn.setPadding(a.dp(16), a.dp(10), a.dp(16), a.dp(10));
-        DetailScreen.styleGlassButton(a, sourceDrawerBtn, false, false);
-        sourceDrawerBtn.setOnFocusChangeListener(
-                (v, focused) -> {
-                    if (focused) {
-                        lastFocusedPrimaryId = sourceDrawerBtn.getId();
-                        if (scroll.getScrollY() > 0 && scroll.isAttachedToWindow()) {
-                            scroll.moveTo(0);
-                        }
-                    }
-                    DetailScreen.styleGlassButton(a, sourceDrawerBtn, focused, false);
-                });
-        LinearLayout.LayoutParams sourceDrawerLp = new LinearLayout.LayoutParams(-2, a.dp(46));
-        sourceDrawerLp.leftMargin = a.dp(10);
-        buttonsRow.addView(sourceDrawerBtn, sourceDrawerLp);
+        sourceDrawerBtn.setVisibility(View.GONE);
 
-        favorite = a.button("♡ 收藏", "detail-favorite", actions::favorite);
+        favorite = a.button("收藏", "detail-favorite", actions::favorite);
         favorite.setId(View.generateViewId());
         favorite.setSingleLine(true);
         favorite.setEllipsize(TextUtils.TruncateAt.END);
@@ -860,12 +855,13 @@ final class TvV17DetailScreen {
 
         moreBtn =
                 DetailScreen.glassNavButton(
-                        a, "⋯ 更多", "detail-more-trigger", false, () -> openDetailMoreMenu(null));
+                        a, "更多", "detail-more-trigger", false, () -> openDetailMoreMenu(null));
         moreBtn.setId(View.generateViewId());
         moreBtn.setSingleLine(true);
         moreBtn.setEllipsize(TextUtils.TruncateAt.END);
         moreBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         moreBtn.setPadding(a.dp(16), a.dp(10), a.dp(16), a.dp(10));
+        TvUiIcon.attach(a, moreBtn, TvUiIcon.Kind.MORE_DOTS, 14, 6);
         DetailScreen.styleGlassButton(a, moreBtn, false, false);
         moreBtn.setOnFocusChangeListener(
                 (v, focused) -> {
@@ -886,7 +882,7 @@ final class TvV17DetailScreen {
         allSourceSearchBtn =
                 DetailScreen.glassNavButton(
                         a,
-                        "🔍 全源搜索",
+                        "全源搜索",
                         "detail-all-source-search",
                         false,
                         () -> {
@@ -920,7 +916,7 @@ final class TvV17DetailScreen {
         scrapeBtn =
                 DetailScreen.glassNavButton(
                         a,
-                        "🔍 手动刮削",
+                        "手动刮削",
                         "detail-scrape-trigger",
                         false,
                         () -> {
@@ -947,7 +943,7 @@ final class TvV17DetailScreen {
         seasonsBtn =
                 DetailScreen.glassNavButton(
                         a,
-                        "☰ 选季",
+                        "选季",
                         "detail-seasons-trigger",
                         false,
                         () -> {
@@ -986,7 +982,7 @@ final class TvV17DetailScreen {
         switchSourceBtn =
                 DetailScreen.glassNavButton(
                         a,
-                        "⇄ 切换来源",
+                        "切换来源",
                         "detail-switch-source",
                         false,
                         () -> {
@@ -1164,11 +1160,13 @@ final class TvV17DetailScreen {
 
         warehousePill =
                 a.button(
-                        "⌂ 换仓 · 默认片库 ▾",
+                        "换仓 · 默认片库",
                         "detail-warehouse-switch",
                         () -> {
                             if (warehouseSwitchAction != null) warehouseSwitchAction.run();
                         });
+        TvUiIcon.attach(
+                a, warehousePill, TvUiIcon.Kind.WAREHOUSE, TvUiIcon.Kind.CHEVRON_DOWN, 13, 5);
         warehousePill.setId(View.generateViewId());
         warehousePill.setSingleLine(true);
         warehousePill.setEllipsize(TextUtils.TruncateAt.END);
@@ -1210,7 +1208,7 @@ final class TvV17DetailScreen {
         preferredLineBtn =
                 DetailScreen.makeCompactShelfAction(
                         a,
-                        "★ 默认线路",
+                        "默认线路",
                         "line-preferred",
                         false,
                         () -> {
@@ -1226,6 +1224,7 @@ final class TvV17DetailScreen {
                                                 targetIdx, 0, true, "detail-line:" + targetIdx);
                                     });
                         });
+        TvUiIcon.attach(a, preferredLineBtn, TvUiIcon.Kind.STAR, 12, 5);
         preferredLineBtn.setId(View.generateViewId());
         tier2Header.addView(preferredLineBtn);
         tier2Section.addView(tier2Header, new LinearLayout.LayoutParams(-1, -2));
@@ -1601,7 +1600,7 @@ final class TvV17DetailScreen {
                         : warehouseLabel.trim();
         workbenchState.warehouseLabel = clean;
         this.warehouseSwitchAction = onWarehouseSwitch;
-        warehousePill.setText("⌂ 换仓 · " + clean + " ▾");
+        warehousePill.setText("换仓 · " + clean);
     }
 
     void setPreSearchStatus(String message) {
@@ -1671,18 +1670,54 @@ final class TvV17DetailScreen {
         return true;
     }
 
-    private void updateSourceDrawerTriggerLabel() {
-        if (sourceDrawerBtn == null) return;
-        int count = Math.max(1, sourceCandidates.size());
-        sourceDrawerBtn.setText(
+    static int normalizeEpisodeViewMode(int rawMode) {
+        if (rawMode == 0 || rawMode == 1) return rawMode;
+        return -1;
+    }
+
+    static boolean resolveUseCompactEpisodeGrid(
+            boolean hwCardsAllowed, int savedViewMode, boolean autoCompactDefault) {
+        if (!hwCardsAllowed) return true;
+        int normalized = normalizeEpisodeViewMode(savedViewMode);
+        if (normalized == 1) return true;
+        if (normalized == 0) return false;
+        return autoCompactDefault;
+    }
+
+    static String formatEpisodesSourceDrawerLabel(
+            Cms.Site site, Cms.Video video, int activeLineIdx, int matchedSourceCount) {
+        String summary =
                 TvDetailSourceDrawer.formatHeroTriggerLabel(
-                        site, video, activeInlineLineIdx, count));
+                        site, video, activeLineIdx, matchedSourceCount);
+        if (summary == null || summary.isEmpty() || "切换片源".equals(summary)) {
+            return "切源 / 线路";
+        }
+        return "切源 · " + summary;
+    }
+
+    private void updateSourceDrawerTriggerLabel() {
+        int count = Math.max(1, sourceCandidates.size());
+        if (sourceDrawerBtn != null) {
+            sourceDrawerBtn.setText(
+                    TvDetailSourceDrawer.formatHeroTriggerLabel(
+                            site, video, activeInlineLineIdx, count));
+        }
+        if (episodesSourceDrawerBtn != null) {
+            episodesSourceDrawerBtn.setText(
+                    formatEpisodesSourceDrawerLabel(site, video, activeInlineLineIdx, count));
+        }
     }
 
     private void openSourceDrawer(View anchor) {
+        View targetAnchor =
+                anchor != null
+                        ? anchor
+                        : (episodesSourceDrawerBtn != null && episodesSourceDrawerBtn.isShown()
+                                ? episodesSourceDrawerBtn
+                                : moreBtn);
         TvDetailSourceDrawer.show(
                 host,
-                anchor != null ? anchor : sourceDrawerBtn,
+                targetAnchor,
                 site,
                 video,
                 activeInlineLineIdx,
@@ -1726,7 +1761,12 @@ final class TvV17DetailScreen {
         final List<String> labels = new ArrayList<>();
         final List<Runnable> actionsList = new ArrayList<>();
 
-        labels.add("🔍 手动搜索刮削");
+        if (tier3Section == null || tier3Section.getVisibility() != View.VISIBLE) {
+            labels.add("切换片源 / 线路");
+            actionsList.add(() -> openSourceDrawer(anchor != null ? anchor : moreBtn));
+        }
+
+        labels.add("手动搜索刮削");
         actionsList.add(
                 () -> {
                     if (scrapeAction != null) {
@@ -1748,7 +1788,7 @@ final class TvV17DetailScreen {
                     }
                 });
 
-        labels.add("🌐 全源聚合搜索");
+        labels.add("全源聚合搜索");
         actionsList.add(
                 () -> {
                     if (allSourceSearchAction != null) {
@@ -1762,14 +1802,14 @@ final class TvV17DetailScreen {
                 });
 
         if (warehouseSwitchAction != null) {
-            labels.add("⌂ 切换片源仓库（" + workbenchState.warehouseLabel + "）");
+            labels.add("切换片源仓库（" + workbenchState.warehouseLabel + "）");
             actionsList.add(warehouseSwitchAction);
         }
         if (seasonsAction != null) {
-            labels.add("☰ 切换季 / 关联季");
+            labels.add("切换季 / 关联季");
             actionsList.add(seasonsAction);
         }
-        labels.add("📄 查看完整简介");
+        labels.add("查看完整简介");
         actionsList.add(detailActions::synopsis);
 
         new AppDialog.Builder(host)
@@ -2268,17 +2308,22 @@ final class TvV17DetailScreen {
         // Single unified Episode Toolbar:
         // [☰ 选季] [1-50] [51-100] ... [⇄ 切源/线路] [↑ 正序 / ↓ 倒序] [⊞ 紧凑格/图文横卡] [🔍 手动刮削]
         if (seasonsAction != null) {
+            String rawSeasonLabel =
+                    seasonsBtn != null && seasonsBtn.getText().length() > 0
+                            ? TvUiIcon.stripSymbolGlyphs(seasonsBtn.getText().toString())
+                            : "";
+            if (rawSeasonLabel.isEmpty()) rawSeasonLabel = "选季";
             Button seasonPill =
                     DetailScreen.makeCompactShelfAction(
                             host,
-                            seasonsBtn != null && seasonsBtn.getText().length() > 0
-                                    ? seasonsBtn.getText().toString()
-                                    : "☰ 选季 ▾",
+                            rawSeasonLabel,
                             "episodes-seasons",
                             false,
                             () -> {
                                 if (seasonsAction != null) seasonsAction.run();
                             });
+            TvUiIcon.attach(
+                    host, seasonPill, TvUiIcon.Kind.SEASONS, TvUiIcon.Kind.CHEVRON_DOWN, 12, 5);
             seasonPill.setId(View.generateViewId());
             seasonPill.setOnFocusChangeListener(
                     (v, focus) -> {
@@ -2326,9 +2371,20 @@ final class TvV17DetailScreen {
             }
         }
 
+        int matchedCount = Math.max(1, sourceCandidates.size());
         final Button drawerInlineBtn =
                 DetailScreen.makeCompactShelfAction(
-                        host, "⇄ 切源 / 线路", "episodes-source-drawer", false, null);
+                        host,
+                        formatEpisodesSourceDrawerLabel(
+                                site, video, activeInlineLineIdx, matchedCount),
+                        "episodes-source-drawer",
+                        false,
+                        null);
+        episodesSourceDrawerBtn = drawerInlineBtn;
+        drawerInlineBtn.setMaxWidth(aDp(320));
+        drawerInlineBtn.setEllipsize(TextUtils.TruncateAt.END);
+        TvUiIcon.attach(
+                host, drawerInlineBtn, TvUiIcon.Kind.SWAP, TvUiIcon.Kind.CHEVRON_DOWN, 12, 5);
         drawerInlineBtn.setOnClickListener(v -> openSourceDrawer(drawerInlineBtn));
         drawerInlineBtn.setId(View.generateViewId());
         drawerInlineBtn.setOnFocusChangeListener(
@@ -2344,7 +2400,7 @@ final class TvV17DetailScreen {
         Button orderBtn =
                 DetailScreen.makeCompactShelfAction(
                         host,
-                        descending ? "↓ 倒序" : "↑ 正序",
+                        descending ? "倒序" : "正序",
                         "episodes-order",
                         descending,
                         () -> {
@@ -2357,6 +2413,12 @@ final class TvV17DetailScreen {
                             }
                             selectInlineLine(activeInlineLineIdx, 0, false, "episodes-order");
                         });
+        TvUiIcon.attach(
+                host,
+                orderBtn,
+                descending ? TvUiIcon.Kind.SORT_DESC : TvUiIcon.Kind.SORT_ASC,
+                12,
+                5);
         orderBtn.setId(View.generateViewId());
         orderBtn.setOnFocusChangeListener(
                 (v, focus) -> {
@@ -2372,29 +2434,47 @@ final class TvV17DetailScreen {
                 TvHardwareCapability.isEffectiveEnabled(
                         host, host.prefs, Prefs.TV_EPISODE_CARDS, true);
         final boolean useCompactGrid =
-                !hwCardsAllowed
-                        || (episodeViewModeOverride == 1)
-                        || (episodeViewModeOverride == -1
-                                && shouldDefaultToCompactGrid(scrapedLine, line, totalEpisodes));
+                resolveUseCompactEpisodeGrid(
+                        hwCardsAllowed,
+                        episodeViewModeOverride,
+                        shouldDefaultToCompactGrid(scrapedLine, line, totalEpisodes));
 
         Button viewModeBtn =
                 DetailScreen.makeCompactShelfAction(
                         host,
-                        useCompactGrid ? "▤ 视图：紧凑格" : "⊞ 视图：图文横卡",
+                        useCompactGrid ? "视图：紧凑格" : "视图：图文横卡",
                         "episodes-view-mode",
                         false,
                         () -> {
                             if (!hwCardsAllowed) {
-                                host.toast("当前设备内存受限，选集图文详情卡已自动保护关闭");
+                                host.toast("当前设备内存受限，可在「设置 → 进阶解锁」中自担风险开启选集图文卡");
                                 return;
                             }
                             episodeViewModeOverride = useCompactGrid ? 0 : 1;
+                            if (host.prefs != null) {
+                                host.prefs
+                                        .edit()
+                                        .putInt(
+                                                Prefs.TV_DETAIL_EPISODE_VIEW,
+                                                episodeViewModeOverride)
+                                        .apply();
+                            }
+                            host.toast(
+                                    episodeViewModeOverride == 1
+                                            ? "已设为全局默认：紧凑格视图"
+                                            : "已设为全局默认：图文横卡视图");
                             selectInlineLine(
                                     activeInlineLineIdx,
                                     activeInlinePage,
                                     false,
                                     "episodes-view-mode");
                         });
+        TvUiIcon.attach(
+                host,
+                viewModeBtn,
+                useCompactGrid ? TvUiIcon.Kind.GRID_COMPACT : TvUiIcon.Kind.GRID_CARDS,
+                12,
+                5);
         viewModeBtn.setId(View.generateViewId());
         viewModeBtn.setOnFocusChangeListener(
                 (v, focus) -> {
@@ -2409,7 +2489,7 @@ final class TvV17DetailScreen {
         Button scrapeEpBtn =
                 DetailScreen.makeCompactShelfAction(
                         host,
-                        "🔍 手动刮削",
+                        "手动刮削",
                         "episodes-scrape",
                         scrapeOverride != null,
                         () ->
@@ -2437,6 +2517,7 @@ final class TvV17DetailScreen {
                                                     false,
                                                     "episodes-scrape");
                                         }));
+        TvUiIcon.attach(host, scrapeEpBtn, TvUiIcon.Kind.SEARCH, 12, 5);
         scrapeEpBtn.setId(View.generateViewId());
         scrapeEpBtn.setOnFocusChangeListener(
                 (v, focus) -> {
@@ -2610,9 +2691,9 @@ final class TvV17DetailScreen {
                 (lastFocusedPrimaryId != View.NO_ID
                                 && isVisibleButton(primaryButtons, lastFocusedPrimaryId))
                         ? lastFocusedPrimaryId
-                        : (play.isEnabled() && play.getVisibility() == View.VISIBLE
-                                ? play.getId()
-                                : sourceDrawerBtn.getId());
+                        : (!primaryButtons.isEmpty()
+                                ? primaryButtons.get(0).getId()
+                                : favorite.getId());
         int tier1EntryId =
                 tier1Section.getVisibility() != View.VISIBLE
                         ? View.NO_ID
@@ -2875,7 +2956,13 @@ final class TvV17DetailScreen {
         // Keep the primary button focusable (non-destructive) while loading so default TV focus
         // stays safely on detail-play instead of falling onto detail-favorite.
         play.setEnabled(heroRetriesSource || heroLoadingSource);
-        play.setText(action.label);
+        play.setText(TvUiIcon.stripSymbolGlyphs(action.label));
+        TvUiIcon.attach(
+                host,
+                play,
+                heroRetriesSource ? TvUiIcon.Kind.REFRESH : TvUiIcon.Kind.PLAY,
+                14,
+                7);
         DetailScreen.styleHeroPlayButton(host, play, play.hasFocus());
         wireWorkbenchFocusLinks();
     }
@@ -2890,9 +2977,10 @@ final class TvV17DetailScreen {
         String focusTag = focusTagAfterRefresh(site, video);
         this.seasonsAction = action;
         if (action == null || label == null || label.trim().isEmpty()) {
-            seasonsBtn.setText("☰ 选季 ▾");
+            seasonsBtn.setText("选季");
         } else {
-            seasonsBtn.setText(label.trim());
+            String clean = TvUiIcon.stripSymbolGlyphs(label);
+            seasonsBtn.setText(clean.isEmpty() ? "选季" : clean);
         }
         seasonsBtn.setVisibility(View.GONE);
         boolean prevSuppress = suppressBackScrollOnFocus;
@@ -2919,8 +3007,8 @@ final class TvV17DetailScreen {
 
     void setAllSourceSearchLabel(String label) {
         if (allSourceSearchBtn == null) return;
-        String text = label == null || label.trim().isEmpty() ? "🔍 全源搜索" : label.trim();
-        allSourceSearchBtn.setText(text);
+        String clean = TvUiIcon.stripSymbolGlyphs(label);
+        allSourceSearchBtn.setText(clean.isEmpty() ? "全源搜索" : clean);
     }
 
     void setSourceSwitchAction(String label, Runnable action) {
@@ -2971,7 +3059,9 @@ final class TvV17DetailScreen {
         heroRetriesSource = false;
         heroLoadingSource = false;
         play.setEnabled(playable);
-        play.setText(playLabel != null && !playLabel.isEmpty() ? playLabel : "► 开始播放");
+        String resolvedPlayText = TvUiIcon.stripSymbolGlyphs(playLabel);
+        play.setText(resolvedPlayText.isEmpty() ? "开始播放" : resolvedPlayText);
+        TvUiIcon.attach(host, play, TvUiIcon.Kind.PLAY, 14, 7);
         DetailScreen.styleHeroPlayButton(host, play, play.hasFocus());
         episodesBtn.setEnabled(playable);
         episodesBtn.setVisibility(View.GONE);
@@ -3417,7 +3507,13 @@ final class TvV17DetailScreen {
     }
 
     void setFavorite(boolean selected) {
-        favorite.setText(selected ? "♥ 已收藏" : "♡ 收藏");
+        favorite.setText(selected ? "已收藏" : "收藏");
+        TvUiIcon.attach(
+                host,
+                favorite,
+                selected ? TvUiIcon.Kind.HEART_FILLED : TvUiIcon.Kind.HEART_OUTLINE,
+                14,
+                6);
         favorite.setSelected(selected);
         favorite.setContentDescription(selected ? "已收藏，点击取消收藏" : "收藏");
         styleHeartFavorite(favorite.hasFocus(), selected);
@@ -3432,6 +3528,7 @@ final class TvV17DetailScreen {
             }
             scrollCueView.setAlpha(0f);
             scrollCueView.setTranslationY(host.dp(10));
+            scrollCueHintPlayed = false;
             stopScrollCueBob();
             return;
         }
@@ -3441,24 +3538,39 @@ final class TvV17DetailScreen {
         scrollCueView.setAlpha(alpha);
         scrollCueView.setTranslationY(host.dp(10) * (1f - alpha));
         if (alpha >= 0.95f) {
-            startScrollCueBob();
+            if (!scrollCueHintPlayed) {
+                startScrollCueBob();
+            }
         } else {
             stopScrollCueBob();
         }
     }
 
     private void startScrollCueBob() {
-        if (scrollCueArrow == null || host.reduced) return;
+        if (scrollCueArrow == null || host.reduced || scrollCueHintPlayed) return;
         if (scrollCueBobAnim != null && scrollCueBobAnim.isRunning()) return;
-        scrollCueBobAnim =
+        scrollCueHintPlayed = true;
+        final android.animation.ObjectAnimator anim =
                 android.animation.ObjectAnimator.ofFloat(
-                        scrollCueArrow, View.TRANSLATION_Y, -host.dp(1.5f), host.dp(2.5f));
-        scrollCueBobAnim.setDuration(900L);
-        scrollCueBobAnim.setRepeatMode(android.animation.ValueAnimator.REVERSE);
-        scrollCueBobAnim.setRepeatCount(android.animation.ValueAnimator.INFINITE);
-        scrollCueBobAnim.setInterpolator(
-                new android.view.animation.AccelerateDecelerateInterpolator());
-        scrollCueBobAnim.start();
+                        scrollCueArrow, View.TRANSLATION_Y, 0f, host.dp(3f));
+        anim.setDuration(750L);
+        anim.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+        anim.setRepeatCount(SCROLL_CUE_BOB_REPEAT_COUNT);
+        anim.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+        anim.addListener(
+                new android.animation.AnimatorListenerAdapter() {
+                    @Override
+                    public void onAnimationEnd(android.animation.Animator animation) {
+                        if (scrollCueBobAnim == anim) {
+                            scrollCueBobAnim = null;
+                        }
+                        if (scrollCueArrow != null) {
+                            scrollCueArrow.setTranslationY(0f);
+                        }
+                    }
+                });
+        scrollCueBobAnim = anim;
+        anim.start();
     }
 
     private void stopScrollCueBob() {

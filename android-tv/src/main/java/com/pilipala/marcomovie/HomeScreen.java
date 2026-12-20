@@ -19,6 +19,8 @@ import java.util.*;
 /** Recent history above one category-based, vertically browsed library. */
 final class HomeScreen {
     static final int MAX_RETAINED_CARDS = 360;
+    static final int LOW_RAM_TV_RETAINED_CARDS = 240;
+    static final int MIN_IMPLICIT_PAGE_PROBE_ITEMS = 8;
     static final long HERO_CROSSFADE_DURATION_MS = 360L;
     static final long HERO_FOCUS_DEBOUNCE_MS = 180L;
     static final long LIBRARY_HOME_BUDGET_MS = 14_000L;
@@ -33,14 +35,21 @@ final class HomeScreen {
                         return t;
                     });
     static final long NAVIGATION_QUIET_MS = 300L;
+    static final long RAPID_NAV_KEY_INTERVAL_MS = 125L;
+    static final int RAPID_NAV_KEY_STREAK_THRESHOLD = 2;
     private long navigationUntil;
+    private long lastNavKeyDownMs;
+    private int rapidNavKeyStreak;
     private volatile boolean navigationBusy;
+    private volatile boolean rapidNavBurstActive;
     private boolean viewportPostersDeferred;
     private Runnable deferredFocusWork;
     private final List<Runnable> postNavigationUiTasks = new ArrayList<>();
     private boolean pendingGridPausedForNav;
     private boolean forceGridRowAppend;
     private boolean pendingAutoLoadMoreOnSettle;
+    private Runnable pendingLoadedPageTask;
+    private boolean nextLoadExplicitWindowAdvance;
     private int autoLoadMoreThresholdPx;
     private int perfKeySeq;
     private int lastPerfKeySeq;
@@ -595,15 +604,49 @@ final class HomeScreen {
         int scrollY = a.scroll == null ? 0 : a.scroll.getScrollY();
         int viewportH = a.scroll == null ? 0 : a.scroll.getHeight();
         if (!isShelfVerticallyVisible(content, scrollY, viewportH)) return;
-        for (int i = 0, n = content.getChildCount(); i < n; i++) {
+        int childCount = content.getChildCount();
+        int firstVisibleRow = -1;
+        int lastVisibleRow = -1;
+        for (int i = 0; i < childCount; i++) {
             View row = content.getChildAt(i);
             if (!isShelfVerticallyVisible(row, scrollY, viewportH)) continue;
+            if (firstVisibleRow < 0) firstVisibleRow = i;
+            lastVisibleRow = i;
             if (row instanceof android.view.ViewGroup) {
                 android.view.ViewGroup rg = (android.view.ViewGroup) row;
                 for (int j = 0, m = rg.getChildCount(); j < m; j++) {
                     ImageView poster = TvV17PosterCard.findPosterView(rg.getChildAt(j));
                     enqueueMissingPoster(poster);
                 }
+            }
+        }
+        if (a.isTvDevice() && childCount > 16 && firstVisibleRow >= 0) {
+            int keepStart = Math.max(0, firstVisibleRow - 6);
+            int keepEnd = Math.min(childCount - 1, lastVisibleRow + 6);
+            View focused = a.getCurrentFocus();
+            boolean unboundAny = false;
+            for (int i = 0; i < childCount; i++) {
+                if (i >= keepStart && i <= keepEnd) continue;
+                View row = content.getChildAt(i);
+                if (row instanceof android.view.ViewGroup) {
+                    android.view.ViewGroup rg = (android.view.ViewGroup) row;
+                    for (int j = 0, m = rg.getChildCount(); j < m; j++) {
+                        View cell = rg.getChildAt(j);
+                        if (cell == null || cell == focused || cell.hasFocus()) continue;
+                        ImageView poster = TvV17PosterCard.findPosterView(cell);
+                        if (poster != null
+                                && poster.getDrawable() != null
+                                && poster.getTag() instanceof String) {
+                            poster.setImageDrawable(null);
+                            TvV17PosterCard.onPosterBitmapCleared(poster);
+                            unboundAny = true;
+                        }
+                    }
+                }
+            }
+            if (unboundAny) {
+                backfillState.markViewportChanged();
+                viewportPostersDeferred = true;
             }
         }
     }
@@ -640,6 +683,8 @@ final class HomeScreen {
                         return;
                     }
                     navigationBusy = false;
+                    rapidNavBurstActive = false;
+                    rapidNavKeyStreak = 0;
                     final Runnable work = deferredFocusWork;
                     deferredFocusWork = null;
                     final boolean scan =
@@ -657,15 +702,31 @@ final class HomeScreen {
                     int sy = a.scroll == null ? 0 : a.scroll.getScrollY();
                     syncBackdropScrollState(sy);
                     final boolean heroUpdatePending = pendingHeroLoad != null;
+                    final View focused = a.getCurrentFocus();
+                    final ImageView focusedPoster =
+                            (focused != null && focused.isAttachedToWindow())
+                                    ? TvV17PosterCard.findPosterView(focused)
+                                    : null;
+                    final boolean allowCardAmbient =
+                            shouldAllowCardAmbientFollow(
+                                    fullBleedTvHero, sy, heroBackdropStageHeightPx);
                     if (ambient != null) {
+                        if (shouldSyncFocusedPosterAmbientOnSettle(
+                                fullBleedTvHero,
+                                sy,
+                                heroBackdropStageHeightPx,
+                                focusedPoster instanceof AmbientPoster)) {
+                            ambient.follow(focusedPoster);
+                        } else if (!allowCardAmbient && fullBleedTvHero && heroUpdatePending) {
+                            ambient.wanted = null;
+                        }
                         ambient.setNavigationPaused(false);
                         ambient.setScrollReveal(
                                 HomeAmbient.computeScrollReveal(sy, curatedHeroHeightPx));
                         if (!heroUpdatePending
                                 && fullBleedTvHero
                                 && lastHeroAmbientC0 != 0
-                                && !shouldAllowCardAmbientFollow(
-                                        true, sy, heroBackdropStageHeightPx)) {
+                                && !allowCardAmbient) {
                             ambient.followHeroColors(lastHeroAmbientC0, lastHeroAmbientC1);
                         }
                     }
@@ -674,16 +735,12 @@ final class HomeScreen {
 
                     // Priority 1: ensure currently focused poster card starts immediately before
                     // any visible-shelf batching or neighbor prewarm.
-                    View focused = a.getCurrentFocus();
-                    if (focused != null && focused.isAttachedToWindow()) {
-                        ImageView focusedPoster = TvV17PosterCard.findPosterView(focused);
-                        if (focusedPoster != null && posterNeedsFocusedLoad(focusedPoster)) {
-                            if (focusedPoster instanceof AmbientPoster
-                                    && ((AmbientPoster) focusedPoster).curatedItem != null) {
-                                ((AmbientPoster) focusedPoster).requestFocusedCuratedArt();
-                            } else {
-                                triggerPosterLoad(focusedPoster);
-                            }
+                    if (focusedPoster != null && posterNeedsFocusedLoad(focusedPoster)) {
+                        if (focusedPoster instanceof AmbientPoster
+                                && ((AmbientPoster) focusedPoster).curatedItem != null) {
+                            ((AmbientPoster) focusedPoster).requestFocusedCuratedArt();
+                        } else {
+                            triggerPosterLoad(focusedPoster);
                         }
                     }
 
@@ -715,6 +772,7 @@ final class HomeScreen {
                     }
 
                     flushPostNavigationUiTasks();
+                    flushPendingLoadedPageTask();
                     resumePausedGridIfNeeded();
                     if (pendingAutoLoadMoreOnSettle) {
                         pendingAutoLoadMoreOnSettle = false;
@@ -728,10 +786,10 @@ final class HomeScreen {
                         }
                         if (shouldTriggerAutoLoadMoreOnSettle(
                                 focusedLibraryRowIndex(),
-                                rows.size(),
+                                totalWindowRows(),
                                 distToBottom,
                                 autoLoadMoreThresholdPx)) {
-                            maybeAutoLoadMore();
+                            maybePrefetchNextPage();
                         }
                     }
 
@@ -760,6 +818,48 @@ final class HomeScreen {
 
     boolean isNavigating() {
         return navigationBusy;
+    }
+
+    static int nextRapidNavKeyStreak(int repeatCount, long deltaMs, int prevStreak) {
+        if (repeatCount > 0) return RAPID_NAV_KEY_STREAK_THRESHOLD;
+        if (deltaMs >= 0L && deltaMs <= RAPID_NAV_KEY_INTERVAL_MS) {
+            return Math.min(RAPID_NAV_KEY_STREAK_THRESHOLD, Math.max(0, prevStreak) + 1);
+        }
+        return 0;
+    }
+
+    static boolean isRapidNavKeyBurst(int repeatCount, int streak) {
+        return repeatCount > 0 || streak >= RAPID_NAV_KEY_STREAK_THRESHOLD;
+    }
+
+    boolean isRapidKeyNavigating() {
+        return navigationBusy && rapidNavBurstActive;
+    }
+
+    private void recordNavKeyDown(int repeatCount) {
+        long now = android.os.SystemClock.uptimeMillis();
+        long delta = lastNavKeyDownMs > 0L ? (now - lastNavKeyDownMs) : Long.MAX_VALUE;
+        lastNavKeyDownMs = now;
+        rapidNavKeyStreak = nextRapidNavKeyStreak(repeatCount, delta, rapidNavKeyStreak);
+        rapidNavBurstActive = isRapidNavKeyBurst(repeatCount, rapidNavKeyStreak);
+        if (ambient != null && a.isTvDevice()) {
+            int sy = a.scroll == null ? 0 : a.scroll.getScrollY();
+            if (shouldPauseAmbientForNavigation(
+                    true, rapidNavBurstActive, fullBleedTvHero, sy, heroBackdropStageHeightPx)) {
+                ambient.setNavigationPaused(true);
+            }
+        }
+    }
+
+    static boolean shouldPauseAmbientForNavigation(
+            boolean tvDevice,
+            boolean rapidBurst,
+            boolean fullBleedHero,
+            int scrollY,
+            int heroStageHeightPx) {
+        if (!tvDevice) return false;
+        if (rapidBurst) return true;
+        return !shouldAllowCardAmbientFollow(fullBleedHero, scrollY, heroStageHeightPx);
     }
 
     boolean isBackdropAnimating() {
@@ -792,6 +892,21 @@ final class HomeScreen {
         postNavigationUiTasks.clear();
         for (int i = 0; i < pendingTasks.size(); i++) {
             pendingTasks.get(i).run();
+        }
+    }
+
+    private void flushPendingLoadedPageTask() {
+        Runnable task = pendingLoadedPageTask;
+        if (task == null) return;
+        pendingLoadedPageTask = null;
+        task.run();
+    }
+
+    private void cancelPendingLoadedPageTask(boolean clearBusy) {
+        if (pendingLoadedPageTask != null) {
+            pendingLoadedPageTask = null;
+            request++;
+            if (clearBusy) busy = false;
         }
     }
 
@@ -932,7 +1047,16 @@ final class HomeScreen {
             heroArt.setNavigationBusy(true);
             heroArt.stopCrossfade();
         }
-        if (ambient != null) ambient.setNavigationPaused(true);
+        int navSy = a.scroll == null ? 0 : a.scroll.getScrollY();
+        if (ambient != null
+                && shouldPauseAmbientForNavigation(
+                        a.isTvDevice(),
+                        rapidNavBurstActive,
+                        fullBleedTvHero,
+                        navSy,
+                        heroBackdropStageHeightPx)) {
+            ambient.setNavigationPaused(true);
+        }
         a.ui.postDelayed(settleNavigation, NAVIGATION_QUIET_MS);
     }
 
@@ -1306,7 +1430,9 @@ final class HomeScreen {
                                 showWindow(state.windowStart + windowSize());
                                 return;
                             }
+                            nextLoadExplicitWindowAdvance = state.ready;
                             loadCategory(!state.ready);
+                            nextLoadExplicitWindowAdvance = false;
                         });
         LinearLayout footer = a.row();
         footer.setClipChildren(false);
@@ -1328,18 +1454,37 @@ final class HomeScreen {
                     if (scrolling) beginNavigation();
                     if (a.homeDock != null) a.homeDock.onScrollY(sy);
                     syncBackdropScrollState(sy);
-                    if (ambient != null && !navigationBusy) {
+                    if (ambient != null && !isRapidKeyNavigating()) {
+                        if (shouldAllowCardAmbientFollow(
+                                fullBleedTvHero, sy, heroBackdropStageHeightPx)) {
+                            ambient.clearDeferredColors();
+                            View focused = a.getCurrentFocus();
+                            ImageView focusedPoster =
+                                    (focused != null && focused.isAttachedToWindow())
+                                            ? TvV17PosterCard.findPosterView(focused)
+                                            : null;
+                            if (focusedPoster instanceof AmbientPoster
+                                    && ambient.wanted != focusedPoster) {
+                                ambient.follow(focusedPoster);
+                            }
+                            ambient.setNavigationPaused(false);
+                        } else {
+                            // Entering/scrolling inside Hero zone on TV: pause ambient first so
+                            // any active dual-bitmap morph snaps before scrollReveal reduces alpha
+                            // (avoiding an 8.3 MB HWUI saveLayer FBO and Hero pacer collisions).
+                            if (a.isTvDevice() && navigationBusy) {
+                                ambient.setNavigationPaused(true);
+                            }
+                            if (fullBleedTvHero
+                                    && lastHeroAmbientC0 != 0
+                                    && ambient.wanted != null) {
+                                ambient.followHeroColors(lastHeroAmbientC0, lastHeroAmbientC1);
+                            }
+                        }
                         ambient.setScrollReveal(
                                 HomeAmbient.computeScrollReveal(sy, curatedHeroHeightPx));
-                        if (fullBleedTvHero
-                                && lastHeroAmbientC0 != 0
-                                && !shouldAllowCardAmbientFollow(
-                                        true, sy, heroBackdropStageHeightPx)
-                                && ambient.wanted != null) {
-                            ambient.followHeroColors(lastHeroAmbientC0, lastHeroAmbientC1);
-                        }
                     }
-                    if (curatedHost != null && scrolling) {
+                    if ((curatedHost != null || a.isTvDevice()) && scrolling) {
                         backfillState.markViewportChanged();
                         viewportPostersDeferred = true;
                     }
@@ -1351,10 +1496,19 @@ final class HomeScreen {
                     if (child == null) return;
                     int diff = child.getBottom() - (a.scroll.getHeight() + sy);
                     if (diff <= autoLoadMoreThresholdPx) {
-                        if (navigationBusy && a.isTvDevice()) {
-                            pendingAutoLoadMoreOnSettle = true;
-                        } else {
+                        int focusedRow = focusedLibraryRowIndex();
+                        if (!a.isTvDevice()) {
                             maybeAutoLoadMore();
+                        } else if (shouldProactivelyPrefetchNextPage(
+                                true,
+                                focusedRow,
+                                totalWindowRows(),
+                                diff,
+                                autoLoadMoreThresholdPx)) {
+                            maybePrefetchNextPage();
+                            if ((navigationBusy || busy)) {
+                                pendingAutoLoadMoreOnSettle = true;
+                            }
                         }
                     }
                 };
@@ -1407,10 +1561,14 @@ final class HomeScreen {
                         }
                         detachFrameMetricsHook();
                         postNavigationUiTasks.clear();
+                        cancelPendingLoadedPageTask(true);
                         cancelPosterBackfill(false);
                         backfillState.reset();
                         deferredFocusWork = null;
                         navigationBusy = viewportPostersDeferred = false;
+                        rapidNavBurstActive = false;
+                        rapidNavKeyStreak = 0;
+                        lastNavKeyDownMs = 0L;
                         if (ambient != null) ambient.setNavigationPaused(false);
                         lastHomeScrollY[0] = Integer.MIN_VALUE;
                         android.view.ViewTreeObserver scrollVto = v.getViewTreeObserver();
@@ -2055,8 +2213,17 @@ final class HomeScreen {
                         }
                         if (list.videos.isEmpty() && categories.isEmpty()) return;
                         RequestScope.checkCurrent();
+                        int freshPages =
+                                skip.isEmpty()
+                                        ? list.pageCount
+                                        : resolveEffectivePageCount(
+                                                1,
+                                                list.pageCount,
+                                                list.pageCountExplicit,
+                                                list.videos.size(),
+                                                MIN_IMPLICIT_PAGE_PROBE_ITEMS);
                         final Snapshot fresh =
-                                new Snapshot(list.videos, categories, skip, list.pageCount);
+                                new Snapshot(list.videos, categories, skip, freshPages);
                         fresh.filterSchema = raw;
                         writeDiskSnapshot(a, reqSite.key, fresh);
                         a.ui.post(
@@ -2221,6 +2388,8 @@ final class HomeScreen {
                     Prefs.REDUCED_TRANSPARENCY,
                     Prefs.UI_SCALE_PERCENT,
                     Prefs.NAV_SCALE_PERCENT,
+                    Prefs.TV_HOME_CARD_TITLE_SIZE_SP,
+                    Prefs.TV_HOME_CARD_TITLE_WEIGHT,
                     Prefs.TV_DOCK_POSITION,
                     Prefs.TV_NAVIGATION_MODE,
                     Prefs.TV_AMBIENT_PERCENT,
@@ -2263,6 +2432,7 @@ final class HomeScreen {
         }
         a.preparePage(true);
         replaceLoadWatchdog(null);
+        cancelPendingLoadedPageTask(true);
         ticket = a.generation;
         request++;
         cancelGrid();
@@ -2439,6 +2609,10 @@ final class HomeScreen {
                 if (target != null) {
                     if (!target.hasFocus()) target.requestFocus();
                     a.autoFocus = target;
+                    ImageView targetPoster = TvV17PosterCard.findPosterView(target);
+                    if (targetPoster instanceof AmbientPoster) {
+                        maybeFollowCardAmbient(targetPoster);
+                    }
                 }
             }
         }
@@ -2681,8 +2855,17 @@ final class HomeScreen {
                                     traceSourcePhase("category_ready");
                                     clean(list.videos);
                                 }
+                                int resultPages =
+                                        skip.isEmpty()
+                                                ? list.pageCount
+                                                : resolveEffectivePageCount(
+                                                        1,
+                                                        list.pageCount,
+                                                        list.pageCountExplicit,
+                                                        list.videos.size(),
+                                                        MIN_IMPLICIT_PAGE_PROBE_ITEMS);
                                 Snapshot result =
-                                        new Snapshot(list.videos, categories, skip, list.pageCount);
+                                        new Snapshot(list.videos, categories, skip, resultPages);
                                 RequestScope.checkCurrent();
                                 result.filterSchema = raw;
                                 if ((!a.reduced
@@ -3736,8 +3919,10 @@ final class HomeScreen {
                     new FrameLayout.LayoutParams(-1, a.dp(56), Gravity.BOTTOM);
             artWrap.addView(bottomScrim, scrimLp);
 
-            TextView badge = a.text(formatCuratedHistoryBadge(entry), 10.5f, 0xfff5f5f7);
+            String histBadgeDisplay = TvUiIcon.stripSymbolGlyphs(formatCuratedHistoryBadge(entry));
+            TextView badge = a.text(histBadgeDisplay, 10.5f, 0xfff5f5f7);
             badge.setTypeface(null, Typeface.BOLD);
+            TvUiIcon.attach(a, badge, TvUiIcon.Kind.PLAY, 9, 4);
             single(badge);
             badge.setIncludeFontPadding(false);
             badge.setPadding(a.dp(7), a.dp(3), a.dp(7), a.dp(3));
@@ -3776,9 +3961,10 @@ final class HomeScreen {
             card.addView(artWrap, new LinearLayout.LayoutParams(a.dp(cardW), cardH));
 
             TextView name = a.text(entry.title == null ? "" : entry.title, 13f, 0xffd0d4df);
+            int nameHeightPx = TvV17PosterCard.applyHomeCardTitleStyle(a, name);
             single(name);
             name.setPadding(a.dp(2), a.dp(7), a.dp(2), 0);
-            card.addView(name, new LinearLayout.LayoutParams(-1, a.dp(26)));
+            card.addView(name, new LinearLayout.LayoutParams(-1, nameHeightPx));
 
             focusable(card, "home-curated-history:" + i);
             TvV17PosterCard.focus(a, card, name, false);
@@ -3946,6 +4132,12 @@ final class HomeScreen {
             boolean fullBleedTvHero, int scrollY, int stageHeightPx) {
         if (!fullBleedTvHero || stageHeightPx <= 0) return true;
         return scrollY >= Math.round(stageHeightPx * 0.72f);
+    }
+
+    static boolean shouldSyncFocusedPosterAmbientOnSettle(
+            boolean fullBleedTvHero, int scrollY, int stageHeightPx, boolean hasFocusedPoster) {
+        return hasFocusedPoster
+                && shouldAllowCardAmbientFollow(fullBleedTvHero, scrollY, stageHeightPx);
     }
 
     /** Smoothly eases backdrop stage alpha from 1.0 to 0.0 across scrollY in [0, 0.72 * stageH]. */
@@ -4118,6 +4310,9 @@ final class HomeScreen {
         int sy = a.scroll != null ? a.scroll.getScrollY() : 0;
         if (shouldAllowCardAmbientFollow(fullBleedTvHero, sy, heroBackdropStageHeightPx)) {
             ambient.follow(art);
+            if (!isRapidKeyNavigating()) {
+                ambient.setNavigationPaused(false);
+            }
         }
     }
 
@@ -4342,7 +4537,11 @@ final class HomeScreen {
     void pauseForOccludedPage() {
         a.ui.removeCallbacks(settleNavigation);
         navigationBusy = false;
+        rapidNavBurstActive = false;
+        rapidNavKeyStreak = 0;
+        lastNavKeyDownMs = 0L;
         deferredFocusWork = null;
+        cancelPendingLoadedPageTask(true);
         cancelPosterBackfill(true);
         cancelHeroPreview();
         if (pendingHeroLoad != null) {
@@ -4384,6 +4583,30 @@ final class HomeScreen {
             Cms.Listing keep = state.categoryCache.get(activeCat);
             state.categoryCache.clear();
             if (keep != null) state.categoryCache.put(activeCat, keep);
+        }
+        if (content != null
+                && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            boolean unbound = false;
+            for (int i = 0, n = content.getChildCount(); i < n; i++) {
+                View row = content.getChildAt(i);
+                if (row instanceof android.view.ViewGroup) {
+                    android.view.ViewGroup rg = (android.view.ViewGroup) row;
+                    for (int j = 0, m = rg.getChildCount(); j < m; j++) {
+                        ImageView poster = TvV17PosterCard.findPosterView(rg.getChildAt(j));
+                        if (poster != null
+                                && poster.getDrawable() != null
+                                && poster.getTag() instanceof String) {
+                            poster.setImageDrawable(null);
+                            TvV17PosterCard.onPosterBitmapCleared(poster);
+                            unbound = true;
+                        }
+                    }
+                }
+            }
+            if (unbound) {
+                backfillState.markViewportChanged();
+                viewportPostersDeferred = true;
+            }
         }
     }
 
@@ -4948,7 +5171,7 @@ final class HomeScreen {
         actionRow.addView(dotsRow, dotsLp);
 
         final FixedBoundsTextView swipeHint = new FixedBoundsTextView(a);
-        swipeHint.setText("◀ ▶ 切换热门");
+        swipeHint.setText("左右键切换热门");
         swipeHint.setTextSize(11.5f);
         swipeHint.setTextColor(0xaaebebf5);
         swipeHint.setFontFeatureSettings("kern");
@@ -4971,7 +5194,7 @@ final class HomeScreen {
                         playBtn.setNextFocusLeftId(View.NO_ID);
                     }
                     String nextHint =
-                            tvLeftDock && curatedHeroIndex <= 0 ? "◀ 导航  ·  ▶ 切换热门" : "◀ ▶ 切换热门";
+                            tvLeftDock && curatedHeroIndex <= 0 ? "左键导航 · 右键切换热门" : "左右键切换热门";
                     if (!TextUtils.equals(swipeHint.getText(), nextHint)) {
                         swipeHint.setText(nextHint);
                         swipeHint.flushLocalRelayout();
@@ -5402,9 +5625,10 @@ final class HomeScreen {
                     }
 
                     TextView name = a.text(item.title, 13f, 0xffd0d4df);
+                    int nameHeightPx = TvV17PosterCard.applyHomeCardTitleStyle(a, name);
                     single(name);
                     name.setPadding(a.dp(2), a.dp(7), a.dp(2), 0);
-                    card.addView(name, new LinearLayout.LayoutParams(-1, a.dp(26)));
+                    card.addView(name, new LinearLayout.LayoutParams(-1, nameHeightPx));
 
                     focusable(card, tagPrefix + ":" + i);
                     TvV17PosterCard.focus(a, card, name, false);
@@ -5629,7 +5853,7 @@ final class HomeScreen {
             info.setGravity(Gravity.CENTER_VERTICAL);
             card.addView(info, new LinearLayout.LayoutParams(0, -1, 1));
             TextView name = a.text(e.title, 14.5f, MainActivity.WHITE);
-            name.setTypeface(null, Typeface.BOLD);
+            TvV17PosterCard.applyHomeCardTitleStyle(a, name);
             single(name);
             info.addView(name);
             a.gap(info, 5);
@@ -5809,7 +6033,7 @@ final class HomeScreen {
         if (snapshot.categories.size() > visible) {
             TextView extra =
                     pill(
-                            "更多分类  ⌄",
+                            "更多分类",
                             "home-category-more",
                             () -> {
                                 String[] names = new String[snapshot.categories.size()];
@@ -6158,10 +6382,20 @@ final class HomeScreen {
             if (tabIds.get(b) != null) styleTab(b);
             else if ("home-filters".equals(b.getTag())) {
                 b.setText(
-                        (state.selectedFilters.isEmpty()
-                                        ? "筛选"
-                                        : "筛选 · " + state.selectedFilters.size())
-                                + (a.isTvDevice() ? state.filtersExpanded ? "  ⌃" : "  ⌄" : ""));
+                        state.selectedFilters.isEmpty()
+                                ? "筛选"
+                                : "筛选 · " + state.selectedFilters.size());
+                if (a.isTvDevice()) {
+                    TvUiIcon.attach(
+                            a,
+                            b,
+                            null,
+                            state.filtersExpanded
+                                    ? TvUiIcon.Kind.CHEVRON_UP
+                                    : TvUiIcon.Kind.CHEVRON_DOWN,
+                            11,
+                            5);
+                }
                 b.setContentDescription((state.filtersExpanded ? "收起" : "展开") + "类型、国家地区、年份筛选");
             } else {
                 boolean hidden = false;
@@ -6176,7 +6410,8 @@ final class HomeScreen {
                         name = snapshot.categories.get(i).name;
                         break;
                     }
-                b.setText(name + "  ⌄");
+                b.setText(name);
+                TvUiIcon.attach(a, b, null, TvUiIcon.Kind.CHEVRON_DOWN, 11, 5);
                 if (hidden) styleCategory(b, true);
                 else {
                     b.setSelected(false);
@@ -6239,6 +6474,7 @@ final class HomeScreen {
             a.ui.removeCallbacks(pendingTabSwitch);
             pendingTabSwitch = null;
         }
+        cancelPendingLoadedPageTask(true);
         cancelGrid();
         if (a.isTvDevice() && a.scroll != null) {
             int contentTop = content.getTop();
@@ -6309,6 +6545,8 @@ final class HomeScreen {
 
     void loadCategory(boolean first) {
         if (busy || snapshot == null) return;
+        final boolean explicitWindowAdvance = !first && nextLoadExplicitWindowAdvance;
+        nextLoadExplicitWindowAdvance = false;
         final Cms.Site reqSite = site;
         if (reqSite == null) return;
         String category = state.category.isEmpty() ? snapshot.skip : state.category;
@@ -6332,9 +6570,15 @@ final class HomeScreen {
             remoteFilters.remove(satisfiedDim);
         }
         final Cms.Listing unfilteredBaseline = first ? state.categoryCache.get(category) : null;
-        status.setVisibility(first ? View.VISIBLE : View.GONE);
-        status.setText(selections.isEmpty() ? "正在读取分类…" : "正在按筛选条件加载…");
-        more.setVisibility(View.GONE);
+        if (first) {
+            if (status.getVisibility() != View.VISIBLE) status.setVisibility(View.VISIBLE);
+            status.setText(selections.isEmpty() ? "正在读取分类…" : "正在按筛选条件加载…");
+        } else if (selections.isEmpty() && status.getVisibility() != View.GONE) {
+            status.setVisibility(View.GONE);
+        }
+        if (more.getVisibility() != View.GONE && !more.hasFocus()) {
+            more.setVisibility(View.GONE);
+        }
         final boolean traceLoadMore = !first && a.isTvDevice();
         final long loadMoreStartNs = traceLoadMore ? System.nanoTime() : 0L;
         if (traceLoadMore) a.logHomePerfBg("load_more", "start", -1L);
@@ -6368,9 +6612,9 @@ final class HomeScreen {
                                                                     / 1_000_000L),
                                                     0L);
                                         }
+                                        if (token == request) busy = false;
                                         if (!active() || token != request || reqSite != site)
                                             return;
-                                        busy = false;
                                         state.categoryFailed = true;
                                         status.setVisibility(View.VISIBLE);
                                         status.setText("分类响应超时，请重试或切换其他线路");
@@ -6443,7 +6687,12 @@ final class HomeScreen {
                                                                 satisfiedDim));
                                 int resolvedPage = page;
                                 int resolvedPageCount =
-                                        received == 0 ? page : Math.max(page, list.pageCount);
+                                        resolveEffectivePageCount(
+                                                page,
+                                                list.pageCount,
+                                                list.pageCountExplicit,
+                                                received,
+                                                MIN_IMPLICIT_PAGE_PROBE_ITEMS);
                                 boolean localScan =
                                         !selections.isEmpty()
                                                 && (remoteIgnored
@@ -6476,7 +6725,13 @@ final class HomeScreen {
                                                 VideoFilters.hasAnyFilterableMetadata(extra.videos);
                                     }
                                     resolvedPage = nextPage;
-                                    resolvedPageCount = Math.max(resolvedPage, extra.pageCount);
+                                    resolvedPageCount =
+                                            resolveEffectivePageCount(
+                                                    resolvedPage,
+                                                    extra.pageCount,
+                                                    extra.pageCountExplicit,
+                                                    extra.videos.size(),
+                                                    MIN_IMPLICIT_PAGE_PROBE_ITEMS);
                                     matching.addAll(
                                             remoteIgnored
                                                     ? VideoFilters.applyAll(
@@ -6523,8 +6778,38 @@ final class HomeScreen {
                                 if (!catSettled.compareAndSet(false, true)) return;
                                 a.ui.post(
                                         () -> {
+                                            if (token != request || reqSite != site) {
+                                                if (traceLoadMore) {
+                                                    a.logHomePerfBg(
+                                                            "load_more",
+                                                            "end",
+                                                            Math.max(
+                                                                    0L,
+                                                                    (System.nanoTime()
+                                                                                    - loadMoreStartNs)
+                                                                            / 1_000_000L),
+                                                            0L);
+                                                }
+                                                return;
+                                            }
+                                            if (!active()) {
+                                                busy = false;
+                                                if (traceLoadMore) {
+                                                    a.logHomePerfBg(
+                                                            "load_more",
+                                                            "end",
+                                                            Math.max(
+                                                                    0L,
+                                                                    (System.nanoTime()
+                                                                                    - loadMoreStartNs)
+                                                                            / 1_000_000L),
+                                                            0L);
+                                                }
+                                                return;
+                                            }
                                             final Runnable applyLoadedPage =
                                                     () -> {
+                                                        if (token == request) busy = false;
                                                         if (!active()
                                                                 || token != request
                                                                 || reqSite != site) {
@@ -6545,7 +6830,6 @@ final class HomeScreen {
                                                                 traceLoadMore
                                                                         ? System.nanoTime()
                                                                         : 0L;
-                                                        busy = false;
                                                         int previous = state.videos.size();
                                                         boolean focusMore = more.hasFocus();
                                                         Set<String> ids = new HashSet<>();
@@ -6558,14 +6842,20 @@ final class HomeScreen {
                                                                 added++;
                                                             }
                                                         int oldWindow = state.windowStart;
-                                                        int focusIndex = previous;
-                                                        if (added > 0 && previous >= windowEnd()) {
-                                                            state.windowStart =
-                                                                    (previous / windowSize())
-                                                                            * windowSize();
-                                                        }
+                                                        state.windowStart =
+                                                                computeNextWindowStart(
+                                                                        oldWindow,
+                                                                        windowSize(),
+                                                                        previous,
+                                                                        state.videos.size(),
+                                                                        explicitWindowAdvance
+                                                                                || focusMore);
                                                         boolean changedWindow =
                                                                 oldWindow != state.windowStart;
+                                                        int focusIndex =
+                                                                changedWindow
+                                                                        ? state.windowStart
+                                                                        : previous;
                                                         int changedPageCount =
                                                                 (!first
                                                                                 && added == 0
@@ -6585,18 +6875,25 @@ final class HomeScreen {
                                                             Cms.Listing cached = new Cms.Listing();
                                                             cached.videos.addAll(state.videos);
                                                             cached.pageCount = state.pages;
+                                                            cached.pageCountExplicit =
+                                                                    list.pageCountExplicit;
                                                             state.categoryCache.put(
                                                                     category, cached);
                                                         }
                                                         // Keep focus on the button until the first
-                                                        // new card
-                                                        // exists, so focus never falls back to tabs
-                                                        // at top.
+                                                        // new card exists, and restore focus to the
+                                                        // start of a flipped window so focus never
+                                                        // falls back to top tabs.
                                                         pendingFocus =
-                                                                !first && focusMore
+                                                                !first
+                                                                                && (focusMore
+                                                                                        || changedWindow)
                                                                         ? "home-video:" + focusIndex
                                                                         : null;
                                                         drawGrid(!first && !changedWindow);
+                                                        if (changedWindow) {
+                                                            a.smoothHomeScroll(0);
+                                                        }
                                                         content.postOnAnimation(timing::ready);
                                                         if (pendingSwitchAnchor != null
                                                                 && pendingSwitchAnchor
@@ -6635,12 +6932,26 @@ final class HomeScreen {
                                                                     uiUs);
                                                         }
                                                     };
+                                            boolean willChangeWindow =
+                                                    !first
+                                                            && state != null
+                                                            && state.videos.size()
+                                                                    >= state.windowStart
+                                                                            + windowSize()
+                                                            && (explicitWindowAdvance
+                                                                    || (more != null
+                                                                            && more.hasFocus()));
                                             if (!first
                                                     && a.isTvDevice()
-                                                    && navigationBusy
+                                                    && (rapidNavBurstActive
+                                                            || (willChangeWindow && navigationBusy))
                                                     && (more == null || !more.hasFocus())) {
-                                                enqueuePostNavigationUi(applyLoadedPage);
+                                                pendingLoadedPageTask = applyLoadedPage;
+                                                if (!navigationBusy) {
+                                                    flushPendingLoadedPageTask();
+                                                }
                                             } else {
+                                                pendingLoadedPageTask = null;
                                                 applyLoadedPage.run();
                                             }
                                         });
@@ -6661,9 +6972,9 @@ final class HomeScreen {
                                                                         / 1_000_000L),
                                                         0L);
                                             }
+                                            if (token == request) busy = false;
                                             if (!active() || token != request || reqSite != site)
                                                 return;
-                                            busy = false;
                                             state.categoryFailed = true;
                                             status.setVisibility(View.VISIBLE);
                                             status.setText(a.message(e));
@@ -6721,13 +7032,68 @@ final class HomeScreen {
         rows.clear();
     }
 
+    static int resolveWindowCap(boolean tvDevice, boolean lowRamTv) {
+        if (!tvDevice) return MAX_RETAINED_CARDS;
+        return lowRamTv ? LOW_RAM_TV_RETAINED_CARDS : MAX_RETAINED_CARDS;
+    }
+
     int windowSize() {
-        int cap = a != null && a.isTvDevice() ? 120 : MAX_RETAINED_CARDS;
+        int cap = resolveWindowCap(a != null && a.isTvDevice(), a != null && a.isLowRamTv());
         return Math.max(COLUMNS, (cap / COLUMNS) * COLUMNS);
     }
 
     int windowEnd() {
         return Math.min(state.videos.size(), state.windowStart + windowSize());
+    }
+
+    int totalWindowRows() {
+        if (state == null) return rows.size();
+        int count = Math.max(0, windowEnd() - state.windowStart);
+        int cols = Math.max(1, COLUMNS);
+        return Math.max(rows.size(), (count + cols - 1) / cols);
+    }
+
+    static int computeNextWindowStart(
+            int oldWindowStart,
+            int windowSize,
+            int previousSize,
+            int newSize,
+            boolean allowWindowAdvance) {
+        int safeOld = Math.max(0, oldWindowStart);
+        int safeWindow = Math.max(1, windowSize);
+        if (!allowWindowAdvance || newSize <= previousSize) return safeOld;
+        int currentWindowEnd = safeOld + safeWindow;
+        if (previousSize < currentWindowEnd) return safeOld;
+        return currentWindowEnd;
+    }
+
+    static boolean shouldProactivelyPrefetchNextPage(
+            boolean tvDevice,
+            int focusedRow,
+            int totalWindowRows,
+            int distanceToBottomPx,
+            int thresholdPx) {
+        if (totalWindowRows <= 0) return false;
+        if (focusedRow >= 1 && focusedRow >= Math.max(1, totalWindowRows - 4)) return true;
+        if (tvDevice) return false;
+        return focusedRow != 0 && distanceToBottomPx >= 0 && distanceToBottomPx <= thresholdPx;
+    }
+
+    static int resolveEffectivePageCount(
+            int page,
+            int reportedPageCount,
+            boolean pageCountExplicit,
+            int received,
+            int minFullPageItems) {
+        int safePage = Math.max(1, page);
+        if (received <= 0) return safePage;
+        int effective = Math.max(safePage, reportedPageCount);
+        if (!pageCountExplicit
+                && effective <= safePage
+                && received >= Math.max(1, minFullPageItems)) {
+            return safePage + 1;
+        }
+        return effective;
     }
 
     void showWindow(int start) {
@@ -6862,6 +7228,24 @@ final class HomeScreen {
         }
     }
 
+    void maybePrefetchNextPage() {
+        if (!active()
+                || busy
+                || state == null
+                || !state.ready
+                || state.categoryFailed
+                || snapshot == null
+                || pendingGrid != null
+                || !renderedWindowComplete()) return;
+        // Proactive background prefetch never wipes or flips the current window while browsing.
+        if (windowEnd() < state.videos.size()) return;
+        if (state.videos.size() >= state.windowStart + windowSize()) return;
+        if (state.page < state.pages) {
+            nextLoadExplicitWindowAdvance = false;
+            loadCategory(false);
+        }
+    }
+
     static boolean shouldDeferGridCardPosterLoad(
             boolean tvDevice, int localRow, boolean navigating) {
         if (!tvDevice) return false;
@@ -6890,6 +7274,19 @@ final class HomeScreen {
 
     private void resumePausedGridIfNeeded() {
         if (!pendingGridPausedForNav || pendingGrid == null || navigationBusy || !active()) return;
+        resumePausedGridNow();
+    }
+
+    private void resumePausedGridIfNearFocus(int focusedRow) {
+        if (!pendingGridPausedForNav || pendingGrid == null || !active()) return;
+        if (shouldPauseIncrementalGridAppend(
+                a.isTvDevice(), navigationBusy, focusedRow, rows.size(), 5)) {
+            return;
+        }
+        resumePausedGridNow();
+    }
+
+    private void resumePausedGridNow() {
         pendingGridPausedForNav = false;
         final Runnable nextBatch = pendingGrid;
         final int epoch = gridEpoch;
@@ -6942,7 +7339,7 @@ final class HomeScreen {
                         : (tvOffscreenInitial ? 4000000L : (start == 0 ? 12000000L : 5000000L));
         long batchStarted = System.nanoTime();
         for (int index = start; index < windowEnd() && index < start + batchCount; index++) {
-            int column = index % COLUMNS;
+            int column = (index - state.windowStart) % COLUMNS;
             LinearLayout row;
             List<View> focusRow;
             if (column == 0) {
@@ -7028,15 +7425,28 @@ final class HomeScreen {
             }
         } else {
             pendingGridPausedForNav = false;
-            wireNavigation(Math.max(0, rows.size() - 1));
+            int wireStartRow = Math.max(0, (start - state.windowStart) / Math.max(1, COLUMNS) - 1);
+            wireNavigation(wireStartRow);
             resolvePendingFocus(true);
+            boolean moreShownBefore = more.isShown();
             updateMore();
             updateFilterContinueButton();
-            wireGridRowsFrom(Math.max(0, rows.size() - 1));
+            if (more.isShown() != moreShownBefore && !rows.isEmpty()) {
+                wireGridRowsFrom(rows.size() - 1);
+            }
             if (restore
                     && a.current != null
                     && a.current.focus != null
                     && a.current.focus.startsWith("home-video:")) restoreFocus();
+            if (a.isTvDevice()
+                    && shouldProactivelyPrefetchNextPage(
+                            true,
+                            focusedLibraryRowIndex(),
+                            totalWindowRows(),
+                            -1,
+                            autoLoadMoreThresholdPx)) {
+                maybePrefetchNextPage();
+            }
         }
     }
 
@@ -7084,9 +7494,10 @@ final class HomeScreen {
             a.poster(video.poster, art);
         }
         TextView title = a.text(video.title, 13, 0xffc8c8d0);
+        int titleHeightPx = TvV17PosterCard.applyHomeCardTitleStyle(a, title);
         single(title);
         title.setPadding(a.dp(2), a.dp(7), a.dp(2), 0);
-        card.addView(title, new LinearLayout.LayoutParams(-1, a.dp(27)));
+        card.addView(title, new LinearLayout.LayoutParams(-1, titleHeightPx));
         focusable(card, "home-video:" + index);
         if (a.isTvDevice()) {
             TvV17PosterCard.focus(a, card, title, false);
@@ -7112,7 +7523,7 @@ final class HomeScreen {
                         if (posterNeedsLoad(art)) {
                             triggerFocusedPosterOnFocus(v, art);
                         }
-                        if (!(navigationBusy && a.isTvDevice())) {
+                        if (!(isRapidKeyNavigating() && a.isTvDevice())) {
                             maybeFollowCardAmbient(art);
                         }
                         collapseFiltersForBrowsing();
@@ -7130,11 +7541,16 @@ final class HomeScreen {
                                             : "片库";
                             scheduleHeroPreview(v, video, libEyebrow, true);
                         }
-                        if (cardLocalRowStatic >= Math.max(1, rows.size() - 2)) {
-                            if (navigationBusy && a.isTvDevice()) {
+                        resumePausedGridIfNearFocus(cardLocalRowStatic);
+                        if (shouldProactivelyPrefetchNextPage(
+                                a.isTvDevice(),
+                                cardLocalRowStatic,
+                                totalWindowRows(),
+                                -1,
+                                autoLoadMoreThresholdPx)) {
+                            maybePrefetchNextPage();
+                            if ((busy || pendingGrid != null) && a.isTvDevice()) {
                                 pendingAutoLoadMoreOnSettle = true;
-                            } else {
-                                maybeAutoLoadMore();
                             }
                         }
                         if (!(a.scroll instanceof TvScrollView)) {
@@ -8215,6 +8631,7 @@ final class HomeScreen {
                 // This key changes a carousel item in place. Shelf-scroll settlement is unrelated.
                 return false;
             }
+            home.recordNavKeyDown(event.getRepeatCount());
             home.beginNavigation();
             if (home.moveBetweenShelves(focus, key)) return true;
         }
@@ -8235,7 +8652,26 @@ final class HomeScreen {
                 && a.current != null
                 && a.current.retainedHome != null) {
             HomeScreen home = a.current.retainedHome;
-            if (home.pendingGrid != null && home.flushNextGridRowForFocus()) {
+            int prevWindowStart = home.state != null ? home.state.windowStart : 0;
+            boolean updatedGrid = false;
+            if (home.pendingLoadedPageTask != null) {
+                home.flushPendingLoadedPageTask();
+                updatedGrid = true;
+                if ((home.state != null && home.state.windowStart != prevWindowStart)
+                        || !focus.isAttachedToWindow()) {
+                    return true;
+                }
+            }
+            if (updatedGrid) {
+                int refreshedId = focus.getNextFocusDownId();
+                if (refreshedId != View.NO_ID && refreshedId != focus.getId()) {
+                    View refreshed = a.root.findViewById(refreshedId);
+                    if (refreshed != null && refreshed.isShown() && refreshed.isFocusable()) {
+                        target = refreshed;
+                    }
+                }
+            }
+            if (target == focus && home.pendingGrid != null && home.flushNextGridRowForFocus()) {
                 int refreshedId = focus.getNextFocusDownId();
                 if (refreshedId != View.NO_ID && refreshedId != focus.getId()) {
                     View refreshed = a.root.findViewById(refreshedId);
@@ -8245,7 +8681,9 @@ final class HomeScreen {
                 }
             }
             if (target == focus) {
+                home.nextLoadExplicitWindowAdvance = true;
                 home.maybeAutoLoadMore();
+                home.nextLoadExplicitWindowAdvance = false;
             }
         }
         final boolean tracePerf = MainActivity.isHomePerfLogEnabled();
@@ -8254,6 +8692,16 @@ final class HomeScreen {
                 tracePerf ? (a.perfKeyEntryNs > 0L ? a.perfKeyEntryNs : beforeFocusNs) : 0L;
         final String fromTag = tracePerf ? String.valueOf(focus.getTag()) : null;
         target.requestFocus();
+        if (target == focus
+                && a.isTvDevice()
+                && a.current != null
+                && a.current.retainedHome != null
+                && !a.current.retainedHome.isRapidKeyNavigating()) {
+            ImageView edgePoster = TvV17PosterCard.findPosterView(target);
+            if (edgePoster instanceof AmbientPoster) {
+                a.current.retainedHome.maybeFollowCardAmbient(edgePoster);
+            }
+        }
         final long afterFocusNs = tracePerf ? System.nanoTime() : 0L;
         String tag = String.valueOf(target.getTag());
         if (key == android.view.KeyEvent.KEYCODE_DPAD_UP
@@ -9304,6 +9752,10 @@ final class HomeScreen {
                             ambient.setScrollReveal(
                                     HomeAmbient.computeScrollReveal(
                                             a.current.scroll, curatedHeroHeightPx));
+                            ImageView savedPoster = TvV17PosterCard.findPosterView(saved);
+                            if (savedPoster instanceof AmbientPoster) {
+                                maybeFollowCardAmbient(savedPoster);
+                            }
                         }
                     }
                 });

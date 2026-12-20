@@ -284,31 +284,92 @@ final class TvCloudShareResolver {
         }
     }
 
+    static final int LOCAL_PROXY_PROBE_CONNECT_TIMEOUT_MS = 1500;
+    static final int LOCAL_PROXY_PROBE_READ_TIMEOUT_MS = 6500;
+    static final int LOCAL_PROXY_PROBE_DEADLINE_MS = 6500;
+
+    private static final okhttp3.OkHttpClient LOCAL_PROXY_PROBE_CLIENT =
+            new okhttp3.OkHttpClient.Builder()
+                    .proxy(java.net.Proxy.NO_PROXY)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .retryOnConnectionFailure(false)
+                    .build();
+
     static boolean deliversLocalProxyBytes(String url, Map<String, String> headers) {
         if (url == null || url.trim().isEmpty()) return false;
-        HttpURLConnection conn = null;
+        int totalBudgetMs = RequestScope.boundedTimeoutMs(LOCAL_PROXY_PROBE_DEADLINE_MS, 1200);
+        if (totalBudgetMs <= 0) return false;
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(totalBudgetMs);
         try {
-            conn = ProxyAddress.openHttpConnection(new URL(url));
-            conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(1500);
-            conn.setReadTimeout(3000);
-            if (headers != null) {
-                for (Map.Entry<String, String> e : headers.entrySet()) {
-                    if (e.getKey() != null && e.getValue() != null && !e.getValue().isEmpty()) {
-                        conn.setRequestProperty(e.getKey(), e.getValue());
+            String current = url.trim();
+            for (int hop = 0; hop < 3; hop++) {
+                RequestScope.checkCurrent();
+                long remMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime());
+                if (remMs <= 100L) return false;
+                long connTimeout =
+                        Math.max(100L, Math.min(LOCAL_PROXY_PROBE_CONNECT_TIMEOUT_MS, remMs));
+                long readTimeout =
+                        Math.max(100L, Math.min(LOCAL_PROXY_PROBE_READ_TIMEOUT_MS, remMs));
+                okhttp3.OkHttpClient hopClient =
+                        LOCAL_PROXY_PROBE_CLIENT
+                                .newBuilder()
+                                .connectTimeout(connTimeout, TimeUnit.MILLISECONDS)
+                                .readTimeout(readTimeout, TimeUnit.MILLISECONDS)
+                                .callTimeout(remMs, TimeUnit.MILLISECONDS)
+                                .build();
+                okhttp3.Request.Builder req = new okhttp3.Request.Builder().url(current);
+                if (headers != null) {
+                    for (Map.Entry<String, String> e : headers.entrySet()) {
+                        if (e.getKey() != null && e.getValue() != null && !e.getValue().isEmpty()) {
+                            try {
+                                req.header(e.getKey(), e.getValue());
+                            } catch (IllegalArgumentException ignored) {
+                            }
+                        }
                     }
                 }
+                req.header("Range", "bytes=0-15");
+                okhttp3.Call call = hopClient.newCall(req.build());
+                Runnable cancelHook = call::cancel;
+                RequestScope.onCancel(cancelHook);
+                try (okhttp3.Response resp = call.execute()) {
+                    int status = resp.code();
+                    if (status == 301
+                            || status == 302
+                            || status == 303
+                            || status == 307
+                            || status == 308) {
+                        String loc = resp.header("Location");
+                        if (loc == null || loc.trim().isEmpty()) return false;
+                        URL resolved = new URL(new URL(current), loc.trim());
+                        String scheme = resolved.getProtocol();
+                        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+                            return false;
+                        }
+                        String host = resolved.getHost();
+                        boolean isLoopback =
+                                ProxyAddress.isLoopbackHost(host) || "::1".equals(host);
+                        if (!isLoopback) {
+                            // Local proxy is alive and issued a valid upstream HTTP(S) redirect.
+                            return true;
+                        }
+                        current = resolved.toString();
+                        continue;
+                    }
+                    if (status != 200 && status != 206) return false;
+                    okhttp3.ResponseBody body = resp.body();
+                    if (body == null) return false;
+                    try (InputStream input = body.byteStream()) {
+                        return input.read() >= 0;
+                    }
+                } finally {
+                    RequestScope.offCancel(cancelHook);
+                }
             }
-            conn.setRequestProperty("Range", "bytes=0-15");
-            int status = conn.getResponseCode();
-            if (status != 200 && status != 206) return false;
-            try (InputStream input = conn.getInputStream()) {
-                return input.read() >= 0;
-            }
-        } catch (IOException unavailable) {
             return false;
-        } finally {
-            if (conn != null) conn.disconnect();
+        } catch (IOException | IllegalArgumentException unavailable) {
+            return false;
         }
     }
 

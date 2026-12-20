@@ -1092,7 +1092,7 @@ final class SettingsScreen {
                             true,
                             a::closeEngines);
                     TvHardwareCapability.Report srcHwReport = TvHardwareCapability.probe(a);
-                    if (srcHwReport.catpawNode.marginal) {
+                    if (srcHwReport.catpawNode.marginal || srcHwReport.nativePython.marginal) {
                         addBorderlineOverrideRowIfNeeded(
                                 srcHwReport, "setting-tv-borderline-sources");
                     }
@@ -1184,7 +1184,9 @@ final class SettingsScreen {
         TvHardwareCapability.syncDisabledPrefsIfNeeded(a, a.prefs);
         TvHardwareCapability.Report hwReport = TvHardwareCapability.probe(a);
         a.paragraph("本机硬件探测：" + hwReport.snapshot.summaryLabel() + "。不满足从容使用条件的高负载项已自动关闭并置灰。");
-        if (hwReport.hdrToneMapping.marginal) {
+        if (hwReport.hdrToneMapping.marginal
+                || hwReport.anime4k.marginal
+                || hwReport.tunneledPlayback.marginal) {
             addBorderlineOverrideRowIfNeeded(hwReport, "setting-tv-borderline-playback");
         }
         toggle(
@@ -1506,7 +1508,7 @@ final class SettingsScreen {
         toggle("选集详情卡", "显示每集剧照和小结，关闭后使用原版集数按钮", Prefs.TV_EPISODE_CARDS, true, null);
         toggle("快进预览小窗", "移动进度时在节点上方预览画面，关闭后使用原版进度提示", Prefs.TV_SEEK_PREVIEW, true, null);
         TvHardwareCapability.Report appHwReport = TvHardwareCapability.probe(a);
-        if (appHwReport.seekPreview.marginal) {
+        if (appHwReport.seekPreview.marginal || appHwReport.episodeCards.marginal) {
             addBorderlineOverrideRowIfNeeded(appHwReport, "setting-tv-borderline-appearance");
         }
         if (appHwReport.disabledFeatureCount() > 0) {
@@ -1632,6 +1634,22 @@ final class SettingsScreen {
                 new String[] {"最多 5 张 · 舒展", "最多 6 张", "最多 7 张", "最多 8 张"},
                 new int[] {5, 6, 7, 8},
                 5);
+        ints(
+                "首页剧集标题字号",
+                Prefs.TV_HOME_CARD_TITLE_SIZE_SP,
+                new String[] {"小 · 11sp", "偏小 · 12sp", "标准 · 13sp", "偏大 · 15sp", "大号 · 17sp"},
+                new int[] {11, 12, 13, 15, 17},
+                TvV17PosterCard.DEFAULT_HOME_TITLE_SIZE_SP);
+        ints(
+                "首页剧集标题粗细",
+                Prefs.TV_HOME_CARD_TITLE_WEIGHT,
+                new String[] {"常规", "适中", "加粗"},
+                new int[] {
+                    TvV17PosterCard.HOME_TITLE_WEIGHT_NORMAL,
+                    TvV17PosterCard.HOME_TITLE_WEIGHT_MEDIUM,
+                    TvV17PosterCard.HOME_TITLE_WEIGHT_BOLD
+                },
+                TvV17PosterCard.HOME_TITLE_WEIGHT_NORMAL);
         link(
                 "媒体徽章样式",
                 TvMediaBadgePacks.activePackDisplayName(a),
@@ -2457,6 +2475,22 @@ final class SettingsScreen {
                 new String[] {"最多 5 张 · 舒展", "最多 6 张", "最多 7 张", "最多 8 张"},
                 new int[] {5, 6, 7, 8},
                 5);
+        ints(
+                "首页剧集标题字号",
+                Prefs.TV_HOME_CARD_TITLE_SIZE_SP,
+                new String[] {"小 · 11sp", "偏小 · 12sp", "标准 · 13sp", "偏大 · 15sp", "大号 · 17sp"},
+                new int[] {11, 12, 13, 15, 17},
+                TvV17PosterCard.DEFAULT_HOME_TITLE_SIZE_SP);
+        ints(
+                "首页剧集标题粗细",
+                Prefs.TV_HOME_CARD_TITLE_WEIGHT,
+                new String[] {"常规", "适中", "加粗"},
+                new int[] {
+                    TvV17PosterCard.HOME_TITLE_WEIGHT_NORMAL,
+                    TvV17PosterCard.HOME_TITLE_WEIGHT_MEDIUM,
+                    TvV17PosterCard.HOME_TITLE_WEIGHT_BOLD
+                },
+                TvV17PosterCard.HOME_TITLE_WEIGHT_NORMAL);
         link(
                 "媒体徽章样式",
                 TvMediaBadgePacks.activePackDisplayName(a),
@@ -4442,15 +4476,15 @@ final class SettingsScreen {
         boolean unlocked = TvHardwareCapability.isBorderlineOverrideEnabled(a.prefs);
         int count = report.marginalFeatureCount();
         String marginalNames = report.formatMarginalNames();
-        String title = "边缘临界配置解锁（自担风险）";
+        String title = "进阶解锁（自担风险）";
         String sub =
                 unlocked
-                        ? "已确认风险并解锁 " + count + " 项临界开关（" + marginalNames + "）· 点击可恢复默认保护"
-                        : "检测到本机内存处于临界区间（"
-                                + report.snapshot.formattedRam()
-                                + "），"
+                        ? "已开启进阶解锁，放开 " + count + " 项功能开关（" + marginalNames + "）· 点击可恢复默认保护"
+                        : "当前设备默认保护了 "
                                 + count
-                                + " 项已默认锁定 · 点击查看异常说明并确认解锁";
+                                + " 项高负载开关（"
+                                + marginalNames
+                                + "）· 基础电视/盒子点此可按需解锁";
         LinearLayout row = a.row();
         row.setTag(tag);
         row.setId(View.generateViewId());
@@ -4474,7 +4508,7 @@ final class SettingsScreen {
         copy.addView(noteView);
         row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
 
-        TextView badge = a.text(unlocked ? "已解锁" : "查看风险", 11f, unlocked ? 0xfffbbf24 : 0xffe2eaf8);
+        TextView badge = a.text(unlocked ? "已解锁" : "进阶解锁", 11f, unlocked ? 0xfffbbf24 : 0xffe2eaf8);
         badge.setTypeface(null, Typeface.BOLD);
         badge.setPadding(a.dp(9), a.dp(4), a.dp(9), a.dp(4));
         badge.setBackground(
@@ -4545,7 +4579,7 @@ final class SettingsScreen {
                 hwLocked
                         ? hwGate.disabledReason
                         : (marginalUnlocked
-                                ? ("[临界自担风险] "
+                                ? ("[进阶解锁] "
                                         + (subtitleNote == null || subtitleNote.trim().isEmpty()
                                                 ? hwGate.riskNotice
                                                 : subtitleNote.trim()))
@@ -4592,7 +4626,7 @@ final class SettingsScreen {
             tagLp.leftMargin = a.dp(8);
             row.addView(lockTag, tagLp);
         } else if (marginalUnlocked) {
-            TextView riskTag = a.text("临界解锁", 11f, 0xfffbbf24);
+            TextView riskTag = a.text("进阶解锁", 11f, 0xfffbbf24);
             riskTag.setTypeface(null, Typeface.BOLD);
             riskTag.setPadding(a.dp(9), a.dp(4), a.dp(9), a.dp(4));
             riskTag.setBackground(

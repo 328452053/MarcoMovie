@@ -425,6 +425,7 @@ public final class Cms {
 
     public static final class Listing {
         public int page = 1, pageCount = 1;
+        public boolean pageCountExplicit;
         public final List<Video> videos = new ArrayList<>();
     }
 
@@ -4053,7 +4054,9 @@ public final class Cms {
                                 .matcher(attrs);
                 if (pcM.find()) {
                     try {
-                        l.pageCount = Math.max(l.page, Integer.parseInt(pcM.group(1)));
+                        int parsedPageCount = Integer.parseInt(pcM.group(1));
+                        l.pageCount = Math.max(l.page, parsedPageCount);
+                        if (parsedPageCount > 0) l.pageCountExplicit = true;
                     } catch (Exception ignored) {
                     }
                 }
@@ -4076,9 +4079,11 @@ public final class Cms {
         }
         Listing l = new Listing();
         l.page = Math.max(1, o.optInt("page", 1));
-        l.pageCount = Math.max(l.page, o.optInt("pagecount", l.page));
+        int rawPageCount = o.optInt("pagecount", -1);
+        l.pageCount = Math.max(l.page, rawPageCount > 0 ? rawPageCount : l.page);
         JSONArray a = o.optJSONArray("list");
         if (a == null) throw new IOException("来源没有返回 JSON list");
+        l.pageCountExplicit = o.has("pagecount") && (rawPageCount > 0 || a.length() == 0);
         if (a.length() > 500) throw new IOException("单页超过 500 项限制");
         for (int i = 0; i < a.length(); i++) {
             JSONObject j = a.optJSONObject(i);

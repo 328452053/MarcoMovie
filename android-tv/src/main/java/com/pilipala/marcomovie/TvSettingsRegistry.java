@@ -274,6 +274,8 @@ final class TvSettingsRegistry {
                     "setting-" + Prefs.UI_SCALE_PERCENT,
                     "setting-" + Prefs.NAV_SCALE_PERCENT,
                     "setting-" + Prefs.HOME_COLUMNS,
+                    "setting-" + Prefs.TV_HOME_CARD_TITLE_SIZE_SP,
+                    "setting-" + Prefs.TV_HOME_CARD_TITLE_WEIGHT,
                     "setting-" + Prefs.TV_MEDIA_BADGE_PACK,
                     "setting-" + Prefs.TV_GLASS_TIER,
                     "setting-" + Prefs.TV_FOCUS_SOUND,

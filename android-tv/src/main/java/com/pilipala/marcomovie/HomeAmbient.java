@@ -275,6 +275,8 @@ final class HomeAmbient extends View {
     final AsyncRenderGate tvRenderGate = new AsyncRenderGate();
     final TvTextureSyncState tvTextureState = new TvTextureSyncState();
     final TvBackdropFramePacer backdropFramePacer = new TvBackdropFramePacer();
+    private final java.util.concurrent.atomic.AtomicInteger tvSampleSerial =
+            new java.util.concurrent.atomic.AtomicInteger();
     private int tvTerminalWaitTicks = 0;
     private boolean stageNeedsFinalInvalidate = false;
 
@@ -341,12 +343,17 @@ final class HomeAmbient extends View {
 
     void followHeroColors(int first, int second) {
         wanted = null;
+        tvSampleSerial.incrementAndGet();
         if (pending != null) {
             removeCallbacks(pending);
             pending = null;
         }
         if (!adaptivePosterMode) return;
         transition(first, second);
+    }
+
+    void clearDeferredColors() {
+        hasDeferredColors = false;
     }
 
     void setScrollReveal(float reveal) {
@@ -565,25 +572,69 @@ final class HomeAmbient extends View {
         return Color.HSVToColor(hsv);
     }
 
+    static long tvPosterFollowDelayMs(
+            boolean colorCached, boolean afterSettle, boolean reducedMotion) {
+        if (reducedMotion || afterSettle || colorCached) return 0L;
+        return 24L;
+    }
+
+    static String resolvePosterColorCacheKey(Object tag, int bitmapIdentityHash) {
+        if (tag instanceof String) {
+            String trimmed = ((String) tag).trim();
+            if (!trimmed.isEmpty()) return trimmed;
+        }
+        return "bmp:" + bitmapIdentityHash;
+    }
+
     void follow(ImageView image) {
+        hasDeferredColors = false;
         if (wanted == image) return;
         wanted = image;
-        if (adaptivePosterMode) posterReady(image);
+        if (adaptivePosterMode) posterReady(image, false);
     }
 
     void posterReady(ImageView image) {
+        posterReady(image, false);
+    }
+
+    private void posterReady(final ImageView image, final boolean afterSettle) {
         if (navigationPaused || !adaptivePosterMode || image != wanted) return;
-        if (pending != null) removeCallbacks(pending);
-        pending =
+        if (pending != null) {
+            removeCallbacks(pending);
+            pending = null;
+        }
+        Bitmap instantBitmap = null;
+        if (isAttachedToWindow() && image.getDrawable() instanceof BitmapDrawable) {
+            Bitmap candidate = ((BitmapDrawable) image.getDrawable()).getBitmap();
+            if (candidate != null && !candidate.isRecycled()) {
+                instantBitmap = candidate;
+            }
+        }
+        boolean colorCached = false;
+        if (instantBitmap != null) {
+            String instantKey =
+                    resolvePosterColorCacheKey(
+                            image.getTag(), System.identityHashCode(instantBitmap));
+            colorCached = colors.get(instantKey) != null;
+        }
+        long delayMs =
+                a.isTvDevice()
+                        ? tvPosterFollowDelayMs(colorCached, afterSettle, a.reduced)
+                        : (a.reduced || colorCached ? 0L : 40L);
+        Runnable task =
                 () -> {
                     pending = null;
-                    if (!adaptivePosterMode
+                    if (navigationPaused
+                            || stagePaused
+                            || !adaptivePosterMode
                             || image != wanted
                             || !isAttachedToWindow()
                             || !(image.getDrawable() instanceof BitmapDrawable)) return;
-                    Bitmap bitmap = ((BitmapDrawable) image.getDrawable()).getBitmap();
+                    final Bitmap bitmap = ((BitmapDrawable) image.getDrawable()).getBitmap();
                     if (bitmap == null || bitmap.isRecycled()) return;
-                    String key = String.valueOf(image.getTag());
+                    final String key =
+                            resolvePosterColorCacheKey(
+                                    image.getTag(), System.identityHashCode(bitmap));
                     int[] cached = colors.get(key);
                     if (cached != null) {
                         transition(cached[0], cached[1]);
@@ -598,10 +649,14 @@ final class HomeAmbient extends View {
                         return;
                     }
                     final int revision = appearanceRevision;
-                    a.artwork.execute(
+                    final int sampleToken = tvSampleSerial.incrementAndGet();
+                    java.util.concurrent.Executor samplePool =
+                            a.isTvDevice() ? TV_FIELD_POOL : a.artwork;
+                    samplePool.execute(
                             () -> {
                                 try {
-                                    if (bitmap.isRecycled()) return;
+                                    if (tvSampleSerial.get() != sampleToken
+                                            || bitmap.isRecycled()) return;
                                     final int c0 = sample(bitmap, 0);
                                     final int c1 = harmonizeSecondary(c0, sample(bitmap, 1));
                                     final int[] target = new int[] {c0, c1};
@@ -609,6 +664,9 @@ final class HomeAmbient extends View {
                                     post(
                                             () -> {
                                                 if (adaptivePosterMode
+                                                        && tvSampleSerial.get() == sampleToken
+                                                        && !navigationPaused
+                                                        && !stagePaused
                                                         && image == wanted
                                                         && isAttachedToWindow()
                                                         && revision == appearanceRevision) {
@@ -619,7 +677,12 @@ final class HomeAmbient extends View {
                                 }
                             });
                 };
-        postDelayed(pending, a.reduced ? 0 : (a.isTvDevice() ? 260 : 80));
+        if (delayMs <= 0L) {
+            task.run();
+        } else {
+            pending = task;
+            postDelayed(pending, delayMs);
+        }
     }
 
     static int sample(Bitmap bitmap, int side) {
@@ -903,19 +966,10 @@ final class HomeAmbient extends View {
                                         ready.recycle();
                                         return;
                                     }
-                                    Bitmap oldPrev = cachedPrevBitmap;
                                     cachedPrevBitmap = cachedCurrBitmap;
                                     cachedCurrBitmap = ready;
                                     tvTextureState.markCommitted(first, second, rawStrength);
                                     cachedBitmapDirty = false;
-                                    if (oldPrev != null
-                                            && oldPrev != cachedPrevBitmap
-                                            && oldPrev != cachedCurrBitmap
-                                            && oldPrev != cachedScratchA
-                                            && oldPrev != cachedScratchB
-                                            && !oldPrev.isRecycled()) {
-                                        oldPrev.recycle();
-                                    }
                                     tvTerminalWaitTicks = 0;
                                     stageNeedsFinalInvalidate = false;
                                     morphProgress = 0f;
@@ -944,26 +998,11 @@ final class HomeAmbient extends View {
                 stageNeedsFinalInvalidate = true;
             }
         }
-        Bitmap prev = cachedPrevBitmap;
         cachedPrevBitmap = null;
-        if (prev != null
-                && prev != cachedCurrBitmap
-                && prev != cachedScratchA
-                && prev != cachedScratchB
-                && !prev.isRecycled()) {
-            prev.recycle();
-        }
         if (stagePaused && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
-            Bitmap curr = cachedCurrBitmap;
             cachedCurrBitmap = null;
             cachedBitmapDirty = true;
             tvTextureState.invalidateCommitted();
-            if (curr != null
-                    && curr != cachedScratchA
-                    && curr != cachedScratchB
-                    && !curr.isRecycled()) {
-                curr.recycle();
-            }
         }
         syncMotionLoop();
     }
@@ -1156,6 +1195,7 @@ final class HomeAmbient extends View {
         if (navigationPaused == paused) return;
         navigationPaused = paused;
         if (paused) {
+            tvSampleSerial.incrementAndGet();
             tvRenderGate.cancelAll();
             if (pending != null) removeCallbacks(pending);
             pending = null;
@@ -1173,7 +1213,7 @@ final class HomeAmbient extends View {
         } else if (!stagePaused && isAttachedToWindow()) {
             boolean deferred = hasDeferredColors;
             hasDeferredColors = false;
-            if (wanted != null) posterReady(wanted);
+            if (wanted != null) posterReady(wanted, true);
             else if (deferred) transition(deferredLeft, deferredRight);
             else syncTvTextureIfStale();
         }
@@ -1188,6 +1228,7 @@ final class HomeAmbient extends View {
         if (stagePaused == paused) return;
         stagePaused = paused;
         if (paused) {
+            tvSampleSerial.incrementAndGet();
             tvRenderGate.cancelAll();
             if (pending != null) {
                 removeCallbacks(pending);
@@ -1380,6 +1421,7 @@ final class HomeAmbient extends View {
 
     @Override
     protected void onDetachedFromWindow() {
+        tvSampleSerial.incrementAndGet();
         tvRenderGate.cancelAll();
         if (pending != null) removeCallbacks(pending);
         pending = null;

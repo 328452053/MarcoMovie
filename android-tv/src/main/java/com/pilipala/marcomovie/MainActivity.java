@@ -3670,6 +3670,9 @@ public final class MainActivity extends Activity {
         if (searchScreen != null && searchScreen.handleBackPressed()) {
             return;
         }
+        if (TvNetdiskFileBrowserScreen.handleBackPressed(this)) {
+            return;
+        }
         if (pendingPlayerTransition) {
             cancelActiveTransition();
             return;

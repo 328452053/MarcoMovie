@@ -2492,13 +2492,14 @@ final class SourcePicker {
             final Button btnQrConsole =
                     createLightweightPillButton(
                             a,
-                            "📱 手机扫码管理",
+                            "手机扫码管理",
                             "source-qr-console",
                             tv ? 13.5f : 12.5f,
                             true,
                             15,
                             6,
                             36);
+            TvUiIcon.attach(a, btnQrConsole, TvUiIcon.Kind.CLOUD, 13, 6);
             this.topQrBtn = btnQrConsole;
             btnQrConsole.setOnClickListener(
                     v ->
@@ -2526,7 +2527,8 @@ final class SourcePicker {
 
             final Button btnQuickVerify =
                     createLightweightPillButton(
-                            a, "⚡ 一键核验", "source-quick-verify", tv ? 13f : 12f, false, 13, 6, 36);
+                            a, "一键核验", "source-quick-verify", tv ? 13f : 12f, false, 13, 6, 36);
+            TvUiIcon.attach(a, btnQuickVerify, TvUiIcon.Kind.BOLT, 12, 5);
             btnQuickVerify.setOnClickListener(
                     v ->
                             TvSourceHealthTools.showVerifyDialog(
@@ -2540,7 +2542,8 @@ final class SourcePicker {
 
             final Button btnQuickClean =
                     createLightweightPillButton(
-                            a, "🧹 一键清理", "source-quick-clean", tv ? 13f : 12f, false, 13, 6, 36);
+                            a, "一键清理", "source-quick-clean", tv ? 13f : 12f, false, 13, 6, 36);
+            TvUiIcon.attach(a, btnQuickClean, TvUiIcon.Kind.REFRESH, 12, 5);
             btnQuickClean.setOnClickListener(
                     v ->
                             TvSourceHealthTools.showCleanDialog(

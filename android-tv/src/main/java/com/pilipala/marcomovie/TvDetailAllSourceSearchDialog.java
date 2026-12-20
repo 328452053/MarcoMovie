@@ -312,7 +312,8 @@ final class TvDetailAllSourceSearchDialog {
             header.setClipChildren(false);
             header.setClipToPadding(false);
 
-            TextView titleTv = a.text("🔍 全源搜索 · " + query, 17f, TEXT_PRIMARY);
+            TextView titleTv = a.text("全源搜索 · " + query, 17f, TEXT_PRIMARY);
+            TvUiIcon.attach(a, titleTv, TvUiIcon.Kind.SEARCH, 15, 7);
             titleTv.setTag("popup-search-title");
             titleTv.setTypeface(null, Typeface.BOLD);
             titleTv.setSingleLine(true);
@@ -333,7 +334,8 @@ final class TvDetailAllSourceSearchDialog {
             metaLp.rightMargin = a.dp(10);
             header.addView(headerMeta, metaLp);
 
-            groupBtn = makeHeaderPill("全部分组 ▾", "popup-search-group", this::chooseGroup);
+            groupBtn = makeHeaderPill("全部分组", "popup-search-group", this::chooseGroup);
+            TvUiIcon.attach(a, groupBtn, null, TvUiIcon.Kind.CHEVRON_DOWN, 11, 5);
             groupBtn.setMaxWidth(Math.min(a.dp(176), Math.max(a.dp(56), dialogW / 4)));
             LinearLayout.LayoutParams gpLp = new LinearLayout.LayoutParams(-2, -2);
             gpLp.rightMargin = a.dp(6);
@@ -341,11 +343,12 @@ final class TvDetailAllSourceSearchDialog {
 
             closeBtn =
                     makeHeaderPill(
-                            "✕ 关闭",
+                            "关闭",
                             "popup-search-close",
                             () -> {
                                 if (dialog != null) dialog.dismiss();
                             });
+            TvUiIcon.attach(a, closeBtn, TvUiIcon.Kind.CLOSE, 11, 5);
             header.addView(closeBtn, new LinearLayout.LayoutParams(-2, -2));
 
             root.addView(header, new LinearLayout.LayoutParams(-1, -2));
@@ -590,7 +593,8 @@ final class TvDetailAllSourceSearchDialog {
                     allDepotsSelected
                             ? ("全部子仓(" + GlobalSearchScreen.depotCount(a.config) + ")")
                             : (activeSearchGroup.isEmpty() ? "全部分组" : activeSearchGroup);
-            groupBtn.setText(groupLabel + " ▾");
+            groupBtn.setText(groupLabel);
+            TvUiIcon.attach(a, groupBtn, null, TvUiIcon.Kind.CHEVRON_DOWN, 11, 5);
             groupBtn.setContentDescription("搜索范围：" + groupLabel);
             groupBtn.setSelected(!activeSearchGroup.isEmpty());
             stylePill(groupBtn, groupBtn.hasFocus(), groupBtn.isSelected());

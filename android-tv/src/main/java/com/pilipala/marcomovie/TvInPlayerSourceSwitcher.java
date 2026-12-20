@@ -102,10 +102,11 @@ final class TvInPlayerSourceSwitcher {
         Button btn =
                 DetailScreen.glassNavButton(
                         a,
-                        "⇄ 换源/线路",
+                        "换源/线路",
                         "mini-switch-source",
                         false,
                         () -> chooseLineOrSource(a, controls, null));
+        TvUiIcon.attach(a, btn, TvUiIcon.Kind.SWAP, 13, 6);
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         btn.setPadding(a.dp(18), a.dp(10), a.dp(18), a.dp(10));
         return btn;
@@ -393,7 +394,9 @@ final class TvInPlayerSourceSwitcher {
                 (a.player != null && a.prepared)
                         ? a.player.trackLabels(2)
                         : Collections.emptyList();
-        int vTrackMenuCount = videoTracks.size() > 1 ? videoTracks.size() + 1 : 0;
+        final boolean supportsAbr = a.player != null && a.player.supportsAdaptiveVideoBitrate();
+        int vTrackMenuCount =
+                videoTracks.size() > 1 ? videoTracks.size() + (supportsAbr ? 2 : 1) : 0;
         boolean isLiveMode = site != null && "live".equals(site.key);
         int embyVerCount =
                 (!isLiveMode
@@ -518,19 +521,28 @@ final class TvInPlayerSourceSwitcher {
         }
         final int vTrackStart = nextActionIdx;
         if (vTrackMenuCount > 0) {
-            boolean anyChecked = false;
-            for (String vt : videoTracks) {
-                if (vt != null && vt.startsWith("✓")) {
-                    anyChecked = true;
-                    break;
-                }
-            }
+            boolean manualOverride = a.player != null && a.player.hasManualVideoTrackOverride();
+            boolean abrMode =
+                    supportsAbr && a.player != null && a.player.isAdaptiveVideoBitrateMode();
             rows.add(
                     PlayerBubble.Row.itemWithKey(
-                            nextActionIdx++, "vtrack:auto", "视频轨 · 自动优选画质", !anyChecked, true));
+                            nextActionIdx++,
+                            "vtrack:auto",
+                            "视频轨 · 自动最高画质",
+                            !manualOverride && !abrMode,
+                            true));
+            if (supportsAbr) {
+                rows.add(
+                        PlayerBubble.Row.itemWithKey(
+                                nextActionIdx++,
+                                "vtrack:abr",
+                                "视频轨 · 自适应网速 (流畅优先)",
+                                !manualOverride && abrMode,
+                                true));
+            }
             for (int vtIdx = 0; vtIdx < videoTracks.size(); vtIdx++) {
                 String vt = videoTracks.get(vtIdx);
-                boolean checked = vt != null && vt.startsWith("✓");
+                boolean checked = manualOverride && vt != null && vt.startsWith("✓");
                 String clean = vt == null ? "" : vt.replaceFirst("^✓\\s*", "");
                 rows.add(
                         PlayerBubble.Row.itemWithKey(
@@ -663,8 +675,16 @@ final class TvInPlayerSourceSwitcher {
                             && i < vTrackStart + finalVTrackMenuCount) {
                         int vtChoice = i - vTrackStart;
                         if (a.player != null && a.prepared) {
-                            a.player.selectTrack(2, vtChoice == 0 ? -1 : vtChoice - 1);
-                            a.toast(vtChoice == 0 ? "已切换为自动优选画质" : "已锁定所选视频画质轨道");
+                            if (vtChoice == 0) {
+                                a.player.selectTrack(2, MoviePlayer.TRACK_AUTO_HIGHEST);
+                                a.toast("已切换为自动最高画质");
+                            } else if (supportsAbr && vtChoice == 1) {
+                                a.player.selectTrack(2, MoviePlayer.TRACK_ADAPTIVE_ABR);
+                                a.toast("已切换为自适应网速 (流畅优先)");
+                            } else {
+                                a.player.selectTrack(2, vtChoice - (supportsAbr ? 2 : 1));
+                                a.toast("已锁定所选视频画质轨道");
+                            }
                         }
                         return;
                     }

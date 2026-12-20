@@ -479,6 +479,8 @@ public final class PhoneticSearchIndex {
                 }
             }
         }
+        Map<Integer, Integer> singleCharMaxWeight = new HashMap<>();
+        List<Entry> singleCharEntries = new ArrayList<>();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(phrases, "UTF-8"))) {
             String line;
             while ((line = reader.readLine()) != null) {
@@ -497,7 +499,12 @@ public final class PhoneticSearchIndex {
                     if (e.full.isEmpty() || e.text.length() > 12) continue;
                     int cpCount = e.text.codePointCount(0, e.text.length());
                     if (cpCount == 1) {
-                        addReading(e.text.codePointAt(0), e.full);
+                        int cp = e.text.codePointAt(0);
+                        Integer prevMax = singleCharMaxWeight.get(cp);
+                        if (prevMax == null || e.weight > prevMax.intValue()) {
+                            singleCharMaxWeight.put(cp, e.weight);
+                        }
+                        singleCharEntries.add(e);
                     } else if (e.weight >= 50) {
                         // This loop runs for tens of thousands of phrases on older TVs.
                         // Avoid regex compilation, split arrays and normalization per syllable.
@@ -528,6 +535,22 @@ public final class PhoneticSearchIndex {
                     }
                     wList.add(e);
                 } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        // Only merge single-character phrase readings that are either the character's first known
+        // reading or a genuinely common modern pronunciation (>= 100 and >= 2% of its primary
+        // frequency). This blocks archaic/dialect single-char readings (e.g. 戏=hu, 红=gong,
+        // 轧=ga, 见=xian, 说=yue) from hijacking initials queries like "gh" -> 轧戏/红海行动.
+        for (Entry e : singleCharEntries) {
+            int cp = e.text.codePointAt(0);
+            if (!readings.containsKey(cp)) {
+                addReading(cp, e.full);
+            } else {
+                Integer maxObj = singleCharMaxWeight.get(cp);
+                int maxW = maxObj == null ? 0 : maxObj.intValue();
+                if (e.weight >= 100 && (long) e.weight * 50L >= (long) maxW) {
+                    addReading(cp, e.full);
                 }
             }
         }

@@ -1003,6 +1003,11 @@ public final class SystemPlayer extends MoviePlayer {
     }
 
     @Override
+    public boolean supportsAdaptiveVideoBitrate() {
+        return false;
+    }
+
+    @Override
     public void selectTrack(int type, int index) {
         onMain(
                 () -> {
@@ -1029,6 +1034,9 @@ public final class SystemPlayer extends MoviePlayer {
                     if (chosen < 0 || chosen >= matching.size()) return null;
                     try {
                         nativePlayer.selectTrack(matching.get(chosen));
+                        if (type == 2) {
+                            setManualVideoTrackOverride(index >= 0);
+                        }
                     } catch (RuntimeException ignored) {
                     }
                     return null;
