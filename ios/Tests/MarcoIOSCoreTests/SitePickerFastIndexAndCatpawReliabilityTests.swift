@@ -417,12 +417,12 @@ final class SitePickerFastIndexAndCatpawReliabilityTests: XCTestCase {
         try FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
         let storage = IOSStorageManager(storageDirectory: storageDir, keychain: InMemoryKeychainStore())
         let v0 = storage.currentConfigVersion
-        storage.setSiteOverride(SiteOverride(hidden: true), forSiteKey: "site_a")
+        storage.saveSiteOverrides(["site_a": SiteOverride(hidden: true)])
         let v1 = storage.currentConfigVersion
         XCTAssertGreaterThan(v1, v0, "Mutating site overrides must monotonically increment currentConfigVersion")
-        storage.clearSiteOverride(forSiteKey: "site_a")
+        storage.savePickerRemovedSites(["site_a"])
         let v2 = storage.currentConfigVersion
-        XCTAssertGreaterThan(v2, v1, "Clearing site overrides must monotonically increment currentConfigVersion")
+        XCTAssertGreaterThan(v2, v1, "Mutating removed sites must monotonically increment currentConfigVersion")
     }
 
     // MARK: - 4. CatPaw 9280 Reliability: Timeouts, 503 Reason Formatting & Single Retry on bundle_timeout
