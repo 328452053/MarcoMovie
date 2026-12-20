@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Pilipala
+﻿# Copyright (C) 2026 Pilipala
 # SPDX-License-Identifier: GPL-3.0-only
 <#
 .SYNOPSIS
@@ -30,12 +30,12 @@ Set-Location $RepoRoot
 function Invoke-Checked {
   param(
     [Parameter(Mandatory = $true)][string]$Exe,
-    [Parameter(Mandatory = $true)][string[]]$Args
+    [Parameter(Mandatory = $true)][string[]]$CmdArgs
   )
-  Write-Host ">> $Exe $($Args -join ' ')" -ForegroundColor Cyan
-  & $Exe @Args
+  Write-Host ">> $Exe $($CmdArgs -join ' ')" -ForegroundColor Cyan
+  & $Exe @CmdArgs
   if ($LASTEXITCODE -ne 0) {
-    throw "Command failed with exit code ${LASTEXITCODE}: $Exe $($Args -join ' ')"
+    throw "Command failed with exit code ${LASTEXITCODE}: $Exe $($CmdArgs -join ' ')"
   }
 }
 
@@ -69,9 +69,9 @@ foreach ($p in $Selected) {
 }
 
 # Preflight tools
-Invoke-Checked -Exe "gh" -Args @("auth", "status")
+Invoke-Checked -Exe "gh" -CmdArgs @("auth", "status")
 if (-not $SkipPull) {
-  Invoke-Checked -Exe "git" -Args @("pull", "--ff-only", "origin", "main")
+  Invoke-Checked -Exe "git" -CmdArgs @("pull", "--ff-only", "origin", "main")
 }
 
 $env:MARCOMOVIE_RELEASE = "1"
@@ -140,7 +140,7 @@ foreach ($p in $Selected) {
   }
 
   Write-Host "`n=== Building officially signed $title ($tag) ===" -ForegroundColor Green
-  Invoke-Checked -Exe "python" -Args @("-X", "utf8", $cfg.BuildScript)
+  Invoke-Checked -Exe "python" -CmdArgs @("-X", "utf8", $cfg.BuildScript)
 
   $primaryApk = Join-Path $DistDir ($cfg.PrimaryFmt -f $version)
   $aliasApk   = Join-Path $DistDir ($cfg.AliasFmt -f $version)
@@ -162,7 +162,7 @@ foreach ($p in $Selected) {
   }
 
   $srcZip = Join-Path $DistDir "MarcoMovie-$tag-source.zip"
-  Invoke-Checked -Exe "git" -Args @("archive", "--format=zip", "--prefix=MarcoMovie-$tag/", $Sha, "-o", $srcZip)
+  Invoke-Checked -Exe "git" -CmdArgs @("archive", "--format=zip", "--prefix=MarcoMovie-$tag/", $Sha, "-o", $srcZip)
   $assets += $srcZip
   $assets += (Write-Sha256File -TargetPath $srcZip)
 
@@ -181,7 +181,7 @@ foreach ($p in $Selected) {
     "--title", $title,
     "--notes-file", $notesOut
   ) + $assets
-  Invoke-Checked -Exe "gh" -Args $createArgs
+  Invoke-Checked -Exe "gh" -CmdArgs $createArgs
   $CreatedTags += $tag
 
   # Remove superseded unpublished draft android-tv-v0.7.25 once a newer TV draft exists
@@ -196,7 +196,7 @@ foreach ($p in $Selected) {
 
 if (-not $SkipSync) {
   Write-Host "`n=== Triggering mtv sync-movie.yml ===" -ForegroundColor Green
-  Invoke-Checked -Exe "gh" -Args @("workflow", "run", "sync-movie.yml", "-R", "Pilipala9919/mtv", "--ref", "main")
+  Invoke-Checked -Exe "gh" -CmdArgs @("workflow", "run", "sync-movie.yml", "-R", "Pilipala9919/mtv", "--ref", "main")
 }
 
 Write-Host "`nDONE! Created 72h Draft Releases: $($CreatedTags -join ', ')" -ForegroundColor Green
