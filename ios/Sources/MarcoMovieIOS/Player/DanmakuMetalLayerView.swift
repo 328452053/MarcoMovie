@@ -25,11 +25,12 @@ private final class DanmakuDisplayLinkProxy: NSObject {
 // MARK: - 120Hz Hardware-Accelerated Danmaku Overlay View
 
 /// Hardware-composited danmaku layer view driven at up to 120Hz by `CADisplayLink`.
-/// Recycles `CATextLayer` nodes directly on the layer tree so scrolling bullet comments remain
-/// razor-sharp and stutter-free across iPhone ProMotion displays and iPad Split View.
+/// Pre-rasterizes each bullet comment with a two-pass outer-only stroke + solid fill bitmap onto
+/// recycled `CALayer` nodes so CJK PingFang SC glyphs stay solid and crisp at 120fps without
+/// CoreText single-pass negative-stroke hollow artifacts.
 public final class DanmakuMetalLayerView: UIView {
     private struct ActiveDanmakuNode {
-        let layer: CATextLayer
+        let layer: CALayer
         let mode: DanmuMode
         let laneIndex: Int
         let width: CGFloat
@@ -69,7 +70,7 @@ public final class DanmakuMetalLayerView: UIView {
     private var blockFilter = DanmuBlockFilter(rules: [])
 
     private var activeNodes: [ActiveDanmakuNode] = []
-    private var recycledLayers: [CATextLayer] = []
+    private var recycledLayers: [CALayer] = []
 
     private var displayLink: CADisplayLink?
     private var lastFrameTimestamp: CFTimeInterval = 0
@@ -413,14 +414,15 @@ public final class DanmakuMetalLayerView: UIView {
         }
 
         let fontSize = CGFloat(settings.fontSize)
-        let attributed = makeAttributedText(for: comment, fontSize: fontSize)
-        let measured = attributed.boundingRect(
-            with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: fontSize * 1.6),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            context: nil
+        let screenScale = window?.screen.scale ?? UIScreen.main.scale
+        let rendered = Self.renderOutlinedCommentImage(
+            text: comment.text,
+            colorRgb: comment.colorRgb,
+            fontSize: fontSize,
+            scale: screenScale
         )
-        let itemWidth = ceil(measured.width) + 12.0
-        let itemHeight = ceil(max(measured.height, fontSize * 1.32)) + 4.0
+        let itemWidth = rendered.size.width
+        let itemHeight = rendered.size.height
         let laneHeight = ceil(fontSize * 1.42) + 6.0
 
         let usableHeight = max(laneHeight, bounds.height * CGFloat(settings.displayArea) - Self.topSafeInset)
@@ -442,17 +444,17 @@ public final class DanmakuMetalLayerView: UIView {
                 return
             }
             let y = Self.topSafeInset + CGFloat(lane) * laneHeight
-            let textLayer = dequeueLayer()
-            configure(layer: textLayer, attributedString: attributed, alignment: .left)
+            let bitmapLayer = dequeueLayer()
+            configure(layer: bitmapLayer, image: rendered, scale: screenScale)
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            textLayer.frame = CGRect(x: viewWidth + 8.0, y: y, width: itemWidth, height: itemHeight)
+            bitmapLayer.frame = CGRect(x: viewWidth + 8.0, y: y, width: itemWidth, height: itemHeight)
             CATransaction.commit()
 
             activeNodes.append(
                 ActiveDanmakuNode(
-                    layer: textLayer,
+                    layer: bitmapLayer,
                     mode: .scroll,
                     laneIndex: lane,
                     width: itemWidth,
@@ -471,17 +473,17 @@ public final class DanmakuMetalLayerView: UIView {
             let x = floor((viewWidth - itemWidth) * 0.5)
             let holdSec = min(5.5, max(2.6, 4.0 / max(0.5, settings.speedMultiplier)))
 
-            let textLayer = dequeueLayer()
-            configure(layer: textLayer, attributedString: attributed, alignment: .center)
+            let bitmapLayer = dequeueLayer()
+            configure(layer: bitmapLayer, image: rendered, scale: screenScale)
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            textLayer.frame = CGRect(x: x, y: y, width: itemWidth, height: itemHeight)
+            bitmapLayer.frame = CGRect(x: x, y: y, width: itemWidth, height: itemHeight)
             CATransaction.commit()
 
             activeNodes.append(
                 ActiveDanmakuNode(
-                    layer: textLayer,
+                    layer: bitmapLayer,
                     mode: .top,
                     laneIndex: lane,
                     width: itemWidth,
@@ -503,17 +505,17 @@ public final class DanmakuMetalLayerView: UIView {
             let x = floor((viewWidth - itemWidth) * 0.5)
             let holdSec = min(5.5, max(2.6, 4.0 / max(0.5, settings.speedMultiplier)))
 
-            let textLayer = dequeueLayer()
-            configure(layer: textLayer, attributedString: attributed, alignment: .center)
+            let bitmapLayer = dequeueLayer()
+            configure(layer: bitmapLayer, image: rendered, scale: screenScale)
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            textLayer.frame = CGRect(x: x, y: y, width: itemWidth, height: itemHeight)
+            bitmapLayer.frame = CGRect(x: x, y: y, width: itemWidth, height: itemHeight)
             CATransaction.commit()
 
             activeNodes.append(
                 ActiveDanmakuNode(
-                    layer: textLayer,
+                    layer: bitmapLayer,
                     mode: .bottom,
                     laneIndex: lane,
                     width: itemWidth,
@@ -579,47 +581,42 @@ public final class DanmakuMetalLayerView: UIView {
         return nil
     }
 
-    // MARK: - Layer Pool & Styling
+    // MARK: - Layer Pool & Two-Pass Outer-Stroke Rasterization
 
-    private func dequeueLayer() -> CATextLayer {
+    private func dequeueLayer() -> CALayer {
         if let reused = recycledLayers.popLast() {
             reused.isHidden = false
             return reused
         }
-        let textLayer = CATextLayer()
-        textLayer.contentsScale = window?.screen.scale ?? UIScreen.main.scale
-        textLayer.isWrapped = false
-        textLayer.truncationMode = .none
-        textLayer.shadowColor = UIColor.black.cgColor
-        textLayer.shadowOpacity = 0.85
-        textLayer.shadowRadius = 1.6
-        textLayer.shadowOffset = CGSize(width: 0, height: 1.0)
-        layer.addSublayer(textLayer)
-        return textLayer
+        let bitmapLayer = CALayer()
+        bitmapLayer.contentsScale = window?.screen.scale ?? UIScreen.main.scale
+        bitmapLayer.contentsGravity = .resize
+        bitmapLayer.drawsAsynchronously = false
+        layer.addSublayer(bitmapLayer)
+        return bitmapLayer
     }
 
     private func configure(
-        layer textLayer: CATextLayer,
-        attributedString: NSAttributedString,
-        alignment: CATextLayerAlignmentMode
+        layer bitmapLayer: CALayer,
+        image: UIImage,
+        scale: CGFloat
     ) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        textLayer.string = attributedString
-        textLayer.alignmentMode = alignment
-        textLayer.opacity = Float(settings.opacity)
-        textLayer.contentsScale = window?.screen.scale ?? UIScreen.main.scale
-        textLayer.isHidden = false
+        bitmapLayer.contents = image.cgImage
+        bitmapLayer.contentsScale = scale
+        bitmapLayer.opacity = Float(settings.opacity)
+        bitmapLayer.isHidden = false
         CATransaction.commit()
     }
 
-    private func recycleLayer(_ textLayer: CATextLayer) {
-        textLayer.isHidden = true
-        textLayer.string = nil
+    private func recycleLayer(_ bitmapLayer: CALayer) {
+        bitmapLayer.isHidden = true
+        bitmapLayer.contents = nil
         if recycledLayers.count < Self.maxPoolSize {
-            recycledLayers.append(textLayer)
+            recycledLayers.append(bitmapLayer)
         } else {
-            textLayer.removeFromSuperlayer()
+            bitmapLayer.removeFromSuperlayer()
         }
     }
 
@@ -654,19 +651,79 @@ public final class DanmakuMetalLayerView: UIView {
         CATransaction.commit()
     }
 
-    private func makeAttributedText(for comment: DanmuComment, fontSize: CGFloat) -> NSAttributedString {
-        let r = CGFloat((comment.colorRgb >> 16) & 0xFF) / 255.0
-        let g = CGFloat((comment.colorRgb >> 8) & 0xFF) / 255.0
-        let b = CGFloat(comment.colorRgb & 0xFF) / 255.0
+    /// Renders a single bullet comment using true two-pass outer-only stroke compositing:
+    /// Pass 1 strokes the outer rounded contour in black (+ drop shadow), and Pass 2 paints
+    /// 100% opaque solid RGB fill on top so PingFang SC variable-font component seams never
+    /// appear inside glyphs on iOS 17–26.
+    public static func renderOutlinedCommentImage(
+        text: String,
+        colorRgb: UInt32,
+        fontSize: CGFloat,
+        scale: CGFloat
+    ) -> UIImage {
+        let r = CGFloat((colorRgb >> 16) & 0xFF) / 255.0
+        let g = CGFloat((colorRgb >> 8) & 0xFF) / 255.0
+        let b = CGFloat(colorRgb & 0xFF) / 255.0
         let fgColor = UIColor(red: r, green: g, blue: b, alpha: 1.0)
         let font = UIFont.systemFont(ofSize: fontSize, weight: .semibold)
-        let attrs: [NSAttributedString.Key: Any] = [
+
+        let fillAttrs: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: fgColor,
-            .strokeColor: UIColor.black.withAlphaComponent(0.76),
-            .strokeWidth: -2.6,
         ]
-        return NSAttributedString(string: comment.text, attributes: attrs)
+        let outlineAttrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .strokeColor: UIColor.black.withAlphaComponent(0.92),
+            .strokeWidth: 11.0, // Positive = kCGTextStroke only (drawn strictly behind Pass 2 solid fill)
+        ]
+
+        let fillAttr = NSAttributedString(string: text, attributes: fillAttrs)
+        let outlineAttr = NSAttributedString(string: text, attributes: outlineAttrs)
+        let measured = fillAttr.boundingRect(
+            with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: fontSize * 1.8),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            context: nil
+        )
+        let padX: CGFloat = 6.0
+        let padY: CGFloat = 4.0
+        let textW = max(1.0, ceil(measured.width))
+        let textH = max(ceil(fontSize * 1.28), ceil(measured.height))
+        let canvasSize = CGSize(width: textW + padX * 2.0, height: textH + padY * 2.0)
+        let drawRect = CGRect(x: padX, y: padY, width: textW, height: textH)
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(1.0, scale)
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: canvasSize, format: format)
+        return renderer.image { rendererCtx in
+            let ctx = rendererCtx.cgContext
+
+            // Pass 1: Back — rounded black outer outline + subtle drop shadow
+            ctx.saveGState()
+            ctx.setLineJoin(.round)
+            ctx.setLineCap(.round)
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: 1.0),
+                blur: 2.2,
+                color: UIColor.black.withAlphaComponent(0.76).cgColor
+            )
+            outlineAttr.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+            ctx.restoreGState()
+
+            // Pass 2: Front — 100% solid vibrant glyph fill completely covering internal stroke seams
+            ctx.saveGState()
+            fillAttr.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+            ctx.restoreGState()
+        }
+    }
+
+    public static func renderOutlinedDanmakuImageForTesting(
+        text: String,
+        colorRgb: UInt32 = 0xFFFFFF,
+        fontSize: CGFloat = 20.0,
+        scale: CGFloat = 2.0
+    ) -> UIImage {
+        renderOutlinedCommentImage(text: text, colorRgb: colorRgb, fontSize: fontSize, scale: scale)
     }
 
     // MARK: - Clock & Binary Search Cursor

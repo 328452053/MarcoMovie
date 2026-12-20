@@ -1475,7 +1475,6 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoFormFactorPostureCoordinator.swift",
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoVerticalSideDockView.swift",
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoPadTopTabBarView.swift",
-            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "SourceResourceTitleBarView.swift",
             IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "CanonicalTitleCleanerTests.swift",
             IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "DuoPostureAndVerticalDockTests.swift",
             IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "FranchiseAttributionAndTmdbClearLogoTests.swift",
@@ -6395,9 +6394,107 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(token, logo_src, f"StylizedTitleLogoService.swift missing {token}")
 
+    def test_brand_hub_instant_menu_fast_site_picker_two_pass_text_and_catpaw_9280_guardrails(self) -> None:
+        pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
+        pbx = plistlib.loads(pbx_path.read_bytes())
+        referenced_paths = {
+            obj.get("path")
+            for obj in pbx["objects"].values()
+            if isinstance(obj, dict) and obj.get("isa") == "PBXFileReference"
+        }
+
+        # 1. O(1) SitePickerFastLookupIndex + Core tests registered in Xcode project
+        for rel in (
+            "Sources/MarcoIOSCore/Storage/SitePickerFastLookupIndex.swift",
+            "Tests/MarcoIOSCoreTests/SitePickerFastIndexAndCatpawReliabilityTests.swift",
+        ):
+            self.assertTrue((IOS_DIR / rel).is_file(), f"Missing {rel}")
+            self.assertIn(f"../{rel}", referenced_paths, f"{rel} must be registered in project.pbxproj")
+
+        # 2. Zero negative .strokeWidth in subtitle & danmaku renderers (two-pass outer-only compositing)
+        cinema_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "CinemaPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("public final class MarcoOutlinedSubtitleLabel: UILabel", cinema_src)
+        self.assertIn("private let subtitleLabel = MarcoOutlinedSubtitleLabel()", cinema_src)
+        self.assertNotIn(".strokeWidth: -", cinema_src, "CinemaPlayerViewController must NEVER use negative .strokeWidth")
+
+        danmaku_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "DanmakuMetalLayerView.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("public static func renderOutlinedCommentImage(", danmaku_src)
+        self.assertIn("public static func renderOutlinedDanmakuImageForTesting(", danmaku_src)
+        self.assertNotIn(".strokeWidth: -", danmaku_src, "DanmakuMetalLayerView must NEVER use negative .strokeWidth")
+
+        # 3. Dynamic Pill Brand Hub instant non-blocking popover (zero blocking UIAlertController)
+        top_bar_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoEditorialTopBarView.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("public final class MarcoEditorialBrandHubMenuOverlayView: UIView", top_bar_src)
+        coord_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "App" / "RootNavigationCoordinator.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("MarcoEditorialBrandHubMenuOverlayView(", coord_src)
+        self.assertIn("private func ensureHomeRootForBrandHubAction()", coord_src)
+        self.assertNotIn('UIAlertController(\n            title: "Marco Movie"', coord_src)
+
+        # 4. SitePicker O(1) index, pool cache & IME composition guard + MultiDepot IME guard
+        picker_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "SitePickerViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "SitePickerRemovedIndex",
+            "SitePickerHiddenIndex",
+            "SitePickerSearchMatcher",
+            "markedTextRange",
+            "ensureCachedPoolSnapshot",
+            "rebuildData(filterOnly:",
+            "poolResolutionCountForTesting",
+        ):
+            self.assertIn(token, picker_src, f"SitePickerViewController.swift missing {token}")
+
+        depot_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "MultiDepotPickerViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("markedTextRange", depot_src)
+        self.assertIn("UIView.performWithoutAnimation", depot_src)
+
+        # 5. CatPaw 9280 HTTP 503 reliability: 65s install timeout, 60s worker budget, ES2023 shims & allowlisted 503 reasons
+        cms_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "CmsClient.swift").read_text(encoding="utf-8")
+        self.assertIn("catpawInstallTimeoutSeconds: TimeInterval = 65.0", cms_src)
+        catpaw_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Runtimes" / "CatpawSourceHost.swift").read_text(encoding="utf-8")
+        self.assertIn("companionConfigProbeTimeoutSeconds: TimeInterval = 6.0", catpaw_src)
+        self.assertIn("public static func formatHttpStatusError(", catpaw_src)
+        prep_src = (IOS_DIR / "prepare_ios.py").read_text(encoding="utf-8")
+        for token in ("Array.prototype.toSorted", "Array.prototype.toReversed", "kind === 'catpaw' ? 60000 : 25000", "reason"):
+            self.assertIn(token, prep_src, f"prepare_ios.py missing {token}")
+
+        # 6. Simulator testSim25 coverage
+        sim_src = (
+            IOS_DIR / "Tests" / "MarcoMovieIOSSimulatorTests" / "IOSSimulatorVerificationTests.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "func testSim25_BrandHubInstantMenuSitePickerZeroLagAndTwoPassSubtitleDanmakuPixels()",
+            sim_src,
+        )
+
+        # 7. Detail copyable source-name bar removed from Stage 1 & Stage 2
+        self.assertFalse(
+            (IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "SourceResourceTitleBarView.swift").exists(),
+            "Removed SourceResourceTitleBarView.swift must not remain in Detail features",
+        )
+        for detail_rel in (
+            "Sources/MarcoMovieIOS/Features/Detail/VideoDetailViewController.swift",
+            "Sources/MarcoMovieIOS/Features/Detail/SplitMiniPlayerViewController.swift",
+        ):
+            detail_src = (IOS_DIR / detail_rel).read_text(encoding="utf-8")
+            self.assertNotIn("SourceResourceTitleBarView", detail_src, f"{detail_rel} must not mount SourceResourceTitleBarView")
+            self.assertNotIn("source_resource_title_bar", detail_src, f"{detail_rel} must not mount source_resource_title_bar")
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

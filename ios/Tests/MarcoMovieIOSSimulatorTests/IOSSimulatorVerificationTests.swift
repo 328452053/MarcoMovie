@@ -5774,22 +5774,17 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             )
         }
 
-        // Stage 1 SourceResourceTitleBarView strictly between routeControlCard and episodesSection
-        let stage1SourceBar = detailVC.sourceResourceTitleBarForTesting
-        XCTAssertEqual(stage1SourceBar.accessibilityIdentifier, "marco.detail.source_resource_title_bar")
-        XCTAssertFalse(stage1SourceBar.displayedResourceTextForTesting.isEmpty, "Stage 1 SourceResourceTitleBarView must display raw resource title")
+        // Stage 1: Copyable SourceResourceTitleBarView removed; episodes sit directly below routeControlCard
+        XCTAssertNil(
+            findView(accessibilityIdentifier: "marco.detail.source_resource_title_bar", in: detailVC.view),
+            "Stage 1 Detail must NOT mount removed copyable source_resource_title_bar"
+        )
         let stage1RouteFrame = detailVC.routeControlCardForTesting.convert(detailVC.routeControlCardForTesting.bounds, to: detailVC.view)
-        let stage1SourceBarFrame = stage1SourceBar.convert(stage1SourceBar.bounds, to: detailVC.view)
         let stage1PillsFrame = pillsCV.convert(pillsCV.bounds, to: detailVC.view)
         XCTAssertGreaterThanOrEqual(
-            stage1SourceBarFrame.minY,
+            stage1PillsFrame.minY,
             stage1RouteFrame.maxY - 2.0,
-            "Stage 1 SourceResourceTitleBarView (\(stage1SourceBarFrame)) must sit below routeControlCard (\(stage1RouteFrame))"
-        )
-        XCTAssertLessThanOrEqual(
-            stage1SourceBarFrame.maxY,
-            stage1PillsFrame.minY + 4.0,
-            "Stage 1 SourceResourceTitleBarView (\(stage1SourceBarFrame)) must sit above episodes section (\(stage1PillsFrame))"
+            "Stage 1 episodes section (\(stage1PillsFrame)) must sit cleanly below routeControlCard (\(stage1RouteFrame))"
         )
 
         // Separated Tap Interaction (Stage 1): tapping pill #1 focuses ONLY and NEVER pushes Stage 2
@@ -5827,9 +5822,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 "Stage 2 SplitMiniPlayerViewController must activate native 60%/40% dual-column cinema split on iPad Landscape"
             )
         }
-        let stage2SourceBar = miniVC.sourceResourceTitleBarForTesting
-        XCTAssertEqual(stage2SourceBar.accessibilityIdentifier, "marco.stage2.source_resource_title_bar")
-        XCTAssertFalse(stage2SourceBar.displayedResourceTextForTesting.isEmpty, "Stage 2 SourceResourceTitleBarView must display raw resource title")
+        XCTAssertNil(
+            findView(accessibilityIdentifier: "marco.stage2.source_resource_title_bar", in: miniVC.view),
+            "Stage 2 Detail must NOT mount removed copyable source_resource_title_bar"
+        )
 
         miniVC.pillsCollectionViewForTesting.reloadData()
         miniVC.pillsCollectionViewForTesting.layoutIfNeeded()
@@ -8053,6 +8049,206 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Always-clock overlay must still display up-to-date playback timecode, got \(player.alwaysClockDisplayTextForTesting)"
         )
     }
+
+    @MainActor
+    func testSim25_BrandHubInstantMenuSitePickerZeroLagAndTwoPassSubtitleDanmakuPixels() async throws {
+        // 1. Pixel-level verification on real iOS Simulator CoreText / PingFang SC:
+        //    Two-pass compositing (Pass 1 black rounded outline + Pass 2 solid fill on top) must produce
+        //    dense opaque fill pixels AND dense dark outer outline pixels, with ZERO negative .strokeWidth.
+        func countRgbaPixels(
+            in image: UIImage,
+            predicate: (_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8) -> Bool
+        ) throws -> Int {
+            let cg = try XCTUnwrap(image.cgImage, "Expected CGImage backing rendered text snapshot")
+            let width = cg.width
+            let height = cg.height
+            XCTAssertGreaterThan(width, 20)
+            XCTAssertGreaterThan(height, 16)
+            var buffer = [UInt8](repeating: 0, count: width * height * 4)
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            let ctx = try XCTUnwrap(
+                CGContext(
+                    data: &buffer,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                )
+            )
+            ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            var count = 0
+            for idx in stride(from: 0, to: buffer.count, by: 4) {
+                if predicate(buffer[idx], buffer[idx + 1], buffer[idx + 2], buffer[idx + 3]) {
+                    count += 1
+                }
+            }
+            return count
+        }
+
+        let subtitleImg = MarcoOutlinedSubtitleLabel.renderTwoPassSnapshotForTesting(
+            text: "即便告别尘世\n你们还都是灭霸大人的子民",
+            fontSize: 22.0,
+            maxWidth: 380.0,
+            scale: 2.0
+        )
+        let subtitleWhitePixels = try countRgbaPixels(in: subtitleImg) { r, g, b, a in
+            a >= 230 && r >= 220 && g >= 220 && b >= 220
+        }
+        let subtitleDarkOutlinePixels = try countRgbaPixels(in: subtitleImg) { r, g, b, a in
+            a >= 150 && r <= 45 && g <= 45 && b <= 45
+        }
+        XCTAssertGreaterThanOrEqual(
+            subtitleWhitePixels,
+            1500,
+            "Two-pass subtitle rendering must produce dense solid white PingFang SC glyph interiors (got \(subtitleWhitePixels))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            subtitleDarkOutlinePixels,
+            1500,
+            "Two-pass subtitle rendering must produce crisp dark outer outline halos (got \(subtitleDarkOutlinePixels))"
+        )
+
+        let yellowDanmakuImg = DanmakuMetalLayerView.renderOutlinedDanmakuImageForTesting(
+            text: "灭霸大人太帅了 666",
+            colorRgb: 0xFFE600,
+            fontSize: 20.0,
+            scale: 2.0
+        )
+        let yellowFillPixels = try countRgbaPixels(in: yellowDanmakuImg) { r, g, b, a in
+            a >= 230 && r >= 210 && g >= 180 && b <= 60
+        }
+        let yellowOutlinePixels = try countRgbaPixels(in: yellowDanmakuImg) { r, g, b, a in
+            a >= 150 && r <= 45 && g <= 45 && b <= 45
+        }
+        XCTAssertGreaterThanOrEqual(
+            yellowFillPixels,
+            400,
+            "Two-pass colored danmaku must produce solid vibrant yellow glyph interiors (got \(yellowFillPixels))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            yellowOutlinePixels,
+            400,
+            "Two-pass colored danmaku must produce crisp dark outer outline halos (got \(yellowOutlinePixels))"
+        )
+
+        let whiteDanmakuImg = DanmakuMetalLayerView.renderOutlinedDanmakuImageForTesting(
+            text: "即便告别尘世",
+            colorRgb: 0xFFFFFF,
+            fontSize: 20.0,
+            scale: 2.0
+        )
+        let whiteDanmakuFillPixels = try countRgbaPixels(in: whiteDanmakuImg) { r, g, b, a in
+            a >= 230 && r >= 220 && g >= 220 && b >= 220
+        }
+        XCTAssertGreaterThanOrEqual(
+            whiteDanmakuFillPixels,
+            300,
+            "Two-pass white danmaku must produce dense solid white glyph interiors (got \(whiteDanmakuFillPixels))"
+        )
+
+        // Verify CinemaPlayerViewController subtitle attributed text contains ZERO negative .strokeWidth
+        let vodCtx = CinemaPlayerLaunchContext(
+            video: CmsVideo(
+                id: "sim25_subtitle_check",
+                title: "双通道字幕描边验证",
+                lines: [CmsLine(id: "l1", name: "测试线路", episodes: [CmsEpisode(name: "第1集", url: "https://media.marco.test/demo.m3u8")])]
+            ),
+            isLive: false,
+            demoPreviewMode: true
+        )
+        let playerProbe = CinemaPlayerViewController(
+            context: vodCtx,
+            cmsClient: AppStateStore.shared.cmsClient,
+            storage: AppStateStore.shared.storage,
+            danmuService: AppStateStore.shared.danmuService,
+            castService: AppStateStore.shared.castService
+        )
+        let styledSub = playerProbe.styledSubtitleAttributedTextForTesting("即便告别尘世\n你们还都是灭霸大人的子民")
+        styledSub.enumerateAttributes(in: NSRange(location: 0, length: styledSub.length), options: []) { attrs, _, _ in
+            XCTAssertNil(attrs[.strokeWidth], "Subtitle NSAttributedString must NEVER set .strokeWidth (two-pass label handles outer stroke)")
+            XCTAssertNil(attrs[.strokeColor], "Subtitle NSAttributedString must NEVER set .strokeColor directly")
+        }
+
+        // 2. Dynamic Pill Top-Right Brand Hub Instant Non-Blocking Popover & Same-Frame Handoff
+        let (_, isPad, _) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+        let originalRoot = window.rootViewController
+        let origDemo = AppStateStore.shared.isSimulatorDemoMode
+        AppStateStore.shared.isSimulatorDemoMode = true
+        defer {
+            AppStateStore.shared.isSimulatorDemoMode = origDemo
+            if let originalRoot = originalRoot {
+                window.rootViewController = originalRoot
+                window.makeKeyAndVisible()
+            }
+        }
+
+        if !isPad {
+            let coordinator = RootNavigationCoordinator()
+            _ = await mountInWindow(coordinator, window: window, scene: scene, isPad: false, wantLandscape: false)
+            defer {
+                coordinator.dismiss(animated: false)
+                coordinator.setBottomDockStyleOverrideForTesting(nil)
+            }
+            coordinator.setBottomDockStyleOverrideForTesting(.dynamicPill)
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+            await settle(seconds: 0.30)
+
+            coordinator.presentEditorialBrandHubMenuForTesting()
+            XCTAssertTrue(
+                coordinator.isEditorialBrandHubMenuVisibleForTesting,
+                "Dynamic Pill top-right brand hub must present lightweight non-blocking overlay immediately"
+            )
+            XCTAssertNil(
+                coordinator.presentedViewController,
+                "Brand hub popover must NOT occupy presentedViewController like a blocking UIAlertController"
+            )
+
+            coordinator.triggerEditorialBrandHubActionForTesting(.switchSource)
+            XCTAssertFalse(
+                coordinator.isEditorialBrandHubMenuVisibleForTesting,
+                "Triggering a brand hub action must immediately release overlay state on the same frame"
+            )
+            await settle(seconds: 0.35)
+            XCTAssertNotNil(
+                findDescendant(ofType: SitePickerViewController.self, in: coordinator),
+                "Selecting .switchSource from brand hub popover must present SitePickerViewController directly"
+            )
+            coordinator.dismiss(animated: false)
+            await settle(seconds: 0.20)
+        }
+
+        // 3. SitePickerViewController Zero Redundant Pool Resolution During Typing
+        let sitePicker = SitePickerViewController(store: AppStateStore.shared)
+        let nav = UINavigationController(rootViewController: sitePicker)
+        _ = await mountInWindow(nav, window: window, scene: scene, isPad: isPad, wantLandscape: false)
+        await settle(seconds: 0.20)
+
+        let baselineResolutions = sitePicker.poolResolutionCountForTesting
+        XCTAssertEqual(
+            baselineResolutions,
+            1,
+            "Opening SitePickerViewController must resolve enabled/disabled pools exactly once (got \(baselineResolutions))"
+        )
+
+        let rapidQueries = ["豆", "豆瓣", "4k", "网", "网盘", "影视", "not_found_xyz", "a", "b", ""]
+        for query in rapidQueries {
+            sitePicker.setSearchQueryForTesting(query)
+        }
+        await settle(seconds: 0.15)
+        XCTAssertEqual(
+            sitePicker.poolResolutionCountForTesting,
+            baselineResolutions,
+            "Typing 10 rapid search queries in SitePickerViewController must trigger ZERO redundant pool/JSON resolutions"
+        )
+    }
 }
 #endif
+
 

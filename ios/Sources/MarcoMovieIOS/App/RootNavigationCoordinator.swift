@@ -277,6 +277,7 @@ public final class RootNavigationCoordinator: UIViewController,
     private weak var presentedSettingsNav: UINavigationController?
     private weak var presentedSettingsController: SettingsSplitViewController?
     private weak var activeFloatingSearchController: MarcoFloatingSearchOverlayController?
+    private weak var activeEditorialBrandHubMenu: MarcoEditorialBrandHubMenuOverlayView?
 
     // Shared chrome visibility, scroll collapse, posture tracking & prewarm state
     private var dockHideReasons = Set<String>()
@@ -653,7 +654,9 @@ public final class RootNavigationCoordinator: UIViewController,
     @objc private func shortcutTab4() { selectSection(.settings) }
 
     @objc private func shortcutEscape() {
-        if let floating = activeFloatingSearchController, floating.presentingViewController != nil {
+        if let hubMenu = activeEditorialBrandHubMenu {
+            hubMenu.dismiss(animated: true)
+        } else if let floating = activeFloatingSearchController, floating.presentingViewController != nil {
             floating.dismissOverlay(animated: true)
         } else if let presented = presentedViewController {
             presented.dismiss(animated: true)
@@ -672,6 +675,22 @@ public final class RootNavigationCoordinator: UIViewController,
         activeFloatingSearchController
     }
 
+    public var isEditorialBrandHubMenuVisibleForTesting: Bool {
+        activeEditorialBrandHubMenu?.superview != nil
+    }
+
+    public func presentEditorialBrandHubMenuForTesting() {
+        presentEditorialBrandHubSheet()
+    }
+
+    public func triggerEditorialBrandHubActionForTesting(_ action: MarcoEditorialBrandHubAction) {
+        if let menu = activeEditorialBrandHubMenu {
+            menu.triggerAction(action)
+        } else {
+            executeEditorialBrandHubAction(action)
+        }
+    }
+
     public func presentFloatingSearchForTesting(initialQuery: String = "", animated: Bool = false) {
         presentFloatingSearchOverlay(
             initialQuery: initialQuery,
@@ -686,6 +705,7 @@ public final class RootNavigationCoordinator: UIViewController,
     }
 
     public func selectSection(_ section: AppSection) {
+        dismissEditorialBrandHubMenu(animated: false)
         if section == .discover {
             pushCuratedPosterWall(initialPresetId: nil, animated: true)
             return
@@ -2504,43 +2524,58 @@ public final class RootNavigationCoordinator: UIViewController,
         }
     }
 
-    private func presentEditorialBrandHubSheet() {
-        let store = AppStateStore.shared
-        let activeSiteName = store.activeSite?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let subtitle = activeSiteName.isEmpty
-            ? "选择数据源、多仓或网盘配置"
-            : "当前片源：\(activeSiteName)"
-        let sheet = UIAlertController(title: "Marco Movie", message: subtitle, preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "切换片源", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            self.selectSection(.home)
-            self.homeNavigationController()?.popToRootViewController(animated: false)
-            (self.cachedControllers[.home] as? HomeViewController)?.presentSitePicker()
-        })
-        sheet.addAction(UIAlertAction(title: "切换多仓子源", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            self.selectSection(.home)
-            self.homeNavigationController()?.popToRootViewController(animated: false)
-            (self.cachedControllers[.home] as? HomeViewController)?.presentMultiDepotPicker()
-        })
-        sheet.addAction(UIAlertAction(title: "配置中心", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            ConfigCenterViewController.presentSheet(from: self, store: AppStateStore.shared)
-        })
-        sheet.addAction(UIAlertAction(title: "刷新首页内容", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            self.selectSection(.home)
-            self.homeNavigationController()?.popToRootViewController(animated: false)
-            (self.cachedControllers[.home] as? HomeViewController)?.refreshHomeContent()
-        })
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+    private func dismissEditorialBrandHubMenu(animated: Bool) {
+        guard let existing = activeEditorialBrandHubMenu else { return }
+        activeEditorialBrandHubMenu = nil
+        existing.dismiss(animated: animated)
+    }
 
-        if let popover = sheet.popoverPresentationController, let anchor = editorialTopBarView?.brandHubContainerForTesting {
-            popover.sourceView = anchor
-            popover.sourceRect = anchor.bounds
-            popover.permittedArrowDirections = .up
+    private func presentEditorialBrandHubSheet() {
+        if let existing = activeEditorialBrandHubMenu {
+            existing.dismiss(animated: true)
+            activeEditorialBrandHubMenu = nil
+            return
         }
-        MarcoModalPresenter.topPresenter(from: self).present(sheet, animated: true)
+        guard let hostView = rootTabBarController?.view ?? view else { return }
+        let activeSiteName = AppStateStore.shared.activeSite?.name ?? ""
+        let menu = MarcoEditorialBrandHubMenuOverlayView(
+            activeSiteName: activeSiteName,
+            onSelectAction: { [weak self] action in
+                self?.executeEditorialBrandHubAction(action)
+            },
+            onDismissed: { [weak self] in
+                self?.activeEditorialBrandHubMenu = nil
+            }
+        )
+        activeEditorialBrandHubMenu = menu
+        menu.present(
+            in: hostView,
+            anchoredTo: editorialTopBarView?.brandHubContainerForTesting,
+            animated: true
+        )
+    }
+
+    private func ensureHomeRootForBrandHubAction() -> HomeViewController? {
+        if activeSection != .home {
+            selectSection(.home)
+        }
+        if let nav = homeNavigationController(), nav.viewControllers.count > 1 {
+            nav.popToRootViewController(animated: false)
+        }
+        return cachedControllers[.home] as? HomeViewController
+    }
+
+    private func executeEditorialBrandHubAction(_ action: MarcoEditorialBrandHubAction) {
+        switch action {
+        case .switchSource:
+            ensureHomeRootForBrandHubAction()?.presentSitePicker()
+        case .switchDepot:
+            ensureHomeRootForBrandHubAction()?.presentMultiDepotPicker()
+        case .openConfigCenter:
+            ConfigCenterViewController.presentSheet(from: self, store: AppStateStore.shared)
+        case .refreshHome:
+            ensureHomeRootForBrandHubAction()?.refreshHomeContent()
+        }
     }
 
     // MARK: - Native Liquid Glass Dynamic Pill Live Data & Actions

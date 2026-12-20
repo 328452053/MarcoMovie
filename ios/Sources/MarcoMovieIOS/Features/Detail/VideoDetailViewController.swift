@@ -1249,13 +1249,7 @@ public final class VideoDetailViewController: UIViewController,
     private var routeSlotPinConstraints: [NSLayoutConstraint] = []
     private var routeCardWrapper: UIView?
 
-    // Section 2.5: Original Untrimmed Source Resource Title Bar (片源名称 / 原始资源信息条)
-    private let sourceResourceTitleBar = SourceResourceTitleBarView()
-    private let sourceResourceTitleSlot = UIView()
-    private var sourceTitleSlotPinConstraints: [NSLayoutConstraint] = []
-    private var sourceResourceTitleBarWrapper: UIView?
-
-    // iPadOS Compact 2-Column Control Deck (Left: Route Control Card | Right: Source Title + Notice Banner)
+    // iPadOS Compact 2-Column Control Deck (Left: Route Control Card | Right: Notice Banner)
     private var padControlDeckWrapper: UIView?
     private let padControlDeckRow = UIStackView()
     private let padControlDeckRightStack = UIStackView()
@@ -1489,10 +1483,6 @@ public final class VideoDetailViewController: UIViewController,
 
     public var routeControlCardForTesting: PlaybackRouteControlCardView {
         routeControlCard
-    }
-
-    public var sourceResourceTitleBarForTesting: SourceResourceTitleBarView {
-        sourceResourceTitleBar
     }
 
     public var selectedDepotOptionIdForTesting: String {
@@ -2698,7 +2688,7 @@ public final class VideoDetailViewController: UIViewController,
             duoTrailingScrollView.isHidden = true
         }
 
-        // 2. Reparent Route + ResourceTitleBar + Episodes for Book mode.
+        // 2. Reparent Route + Episodes for Book mode.
         if wantDuoBook != isDuoDualPaneActive {
             isDuoDualPaneActive = wantDuoBook
             if wantDuoBook {
@@ -2706,11 +2696,6 @@ public final class VideoDetailViewController: UIViewController,
                     mainStack.removeArrangedSubview(routeWrapper)
                     routeWrapper.removeFromSuperview()
                     duoTrailingStack.addArrangedSubview(routeWrapper)
-                }
-                if let titleBarWrapper = sourceResourceTitleBarWrapper {
-                    mainStack.removeArrangedSubview(titleBarWrapper)
-                    titleBarWrapper.removeFromSuperview()
-                    duoTrailingStack.addArrangedSubview(titleBarWrapper)
                 }
                 mainStack.removeArrangedSubview(episodesSection)
                 episodesSection.removeFromSuperview()
@@ -2720,11 +2705,6 @@ public final class VideoDetailViewController: UIViewController,
                     duoTrailingStack.removeArrangedSubview(routeWrapper)
                     routeWrapper.removeFromSuperview()
                     mainStack.addArrangedSubview(routeWrapper)
-                }
-                if let titleBarWrapper = sourceResourceTitleBarWrapper {
-                    duoTrailingStack.removeArrangedSubview(titleBarWrapper)
-                    titleBarWrapper.removeFromSuperview()
-                    mainStack.addArrangedSubview(titleBarWrapper)
                 }
                 duoTrailingStack.removeArrangedSubview(episodesSection)
                 episodesSection.removeFromSuperview()
@@ -2763,7 +2743,7 @@ public final class VideoDetailViewController: UIViewController,
             tabletopSynopsisWrapper?.isHidden = !wantDuoTabletop
         }
 
-        // 4. iPadOS Compact 2-Column Control Deck (Left: Route Control Card | Right: Source Title + Notice Banner)
+        // 4. iPadOS Compact 2-Column Control Deck (Left: Route Control Card | Right: Notice Banner)
         syncPadControlDeckLayout(for: snapshot)
     }
 
@@ -2799,16 +2779,12 @@ public final class VideoDetailViewController: UIViewController,
             if wantPadDeck {
                 NSLayoutConstraint.deactivate(routeSlotPinConstraints)
                 routeSlotPinConstraints.removeAll()
-                NSLayoutConstraint.deactivate(sourceTitleSlotPinConstraints)
-                sourceTitleSlotPinConstraints.removeAll()
                 NSLayoutConstraint.deactivate(noticeSlotPinConstraints)
                 noticeSlotPinConstraints.removeAll()
 
                 routeControlCard.removeFromSuperview()
-                sourceResourceTitleBar.removeFromSuperview()
                 noticeBannerCard.removeFromSuperview()
 
-                padControlDeckRightStack.addArrangedSubview(sourceResourceTitleBar)
                 padControlDeckRightStack.addArrangedSubview(noticeBannerCard)
                 padControlDeckRow.addArrangedSubview(routeControlCard)
                 padControlDeckRow.addArrangedSubview(padControlDeckRightStack)
@@ -2823,7 +2799,6 @@ public final class VideoDetailViewController: UIViewController,
                 padRouteWidthRatioConstraint = ratioC
 
                 routeCardWrapper?.isHidden = true
-                sourceResourceTitleBarWrapper?.isHidden = true
                 noticeBannerWrapper?.isHidden = true
                 padControlDeckWrapper?.isHidden = false
             } else {
@@ -2832,22 +2807,19 @@ public final class VideoDetailViewController: UIViewController,
 
                 padControlDeckRow.removeArrangedSubview(routeControlCard)
                 padControlDeckRow.removeArrangedSubview(padControlDeckRightStack)
-                padControlDeckRightStack.removeArrangedSubview(sourceResourceTitleBar)
                 padControlDeckRightStack.removeArrangedSubview(noticeBannerCard)
 
                 pinChild(routeControlCard, inside: routeCardSlot, storingIn: &routeSlotPinConstraints)
-                pinChild(sourceResourceTitleBar, inside: sourceResourceTitleSlot, storingIn: &sourceTitleSlotPinConstraints)
                 pinChild(noticeBannerCard, inside: noticeBannerSlot, storingIn: &noticeSlotPinConstraints)
 
                 padControlDeckWrapper?.isHidden = true
                 routeCardWrapper?.isHidden = false
-                sourceResourceTitleBarWrapper?.isHidden = sourceResourceTitleBar.isHidden
                 noticeBannerWrapper?.isHidden = noticeBannerCard.isHidden
             }
         }
 
         if isPadControlDeckActive {
-            padControlDeckRightStack.isHidden = sourceResourceTitleBar.isHidden && noticeBannerCard.isHidden
+            padControlDeckRightStack.isHidden = noticeBannerCard.isHidden
         }
     }
 
@@ -3305,7 +3277,6 @@ public final class VideoDetailViewController: UIViewController,
             primaryPlayButton.setAppearance(.heroWhite)
             castSectionView.overrideUserInterfaceStyle = .dark
             routeControlCard.setOverDarkBackdrop(true)
-            sourceResourceTitleBar.applyOverCinemaBackdrop(true)
             episodesSection.overrideUserInterfaceStyle = .dark
             statusBannerCard.overrideUserInterfaceStyle = .dark
             noticeBannerCard.overrideUserInterfaceStyle = .dark
@@ -4099,14 +4070,6 @@ public final class VideoDetailViewController: UIViewController,
         wrapper.accessibilityIdentifier = "marco.detail.section.route"
         routeCardWrapper = wrapper
         mainStack.addArrangedSubview(wrapper)
-        mainStack.setCustomSpacing(10, after: wrapper)
-
-        sourceResourceTitleBar.accessibilityIdentifier = "marco.detail.source_resource_title_bar"
-        sourceResourceTitleSlot.backgroundColor = .clear
-        pinChild(sourceResourceTitleBar, inside: sourceResourceTitleSlot, storingIn: &sourceTitleSlotPinConstraints)
-        let titleBarWrapper = wrapWithMargins(sourceResourceTitleSlot)
-        sourceResourceTitleBarWrapper = titleBarWrapper
-        mainStack.addArrangedSubview(titleBarWrapper)
 
         padControlDeckRow.translatesAutoresizingMaskIntoConstraints = false
         padControlDeckRow.axis = .horizontal
@@ -5949,7 +5912,7 @@ public final class VideoDetailViewController: UIViewController,
             applyBannerAtmosphereStyle(overCinemaBackdrop: isHeroOverCinemaBackdrop)
         }
         if isPadControlDeckActive {
-            padControlDeckRightStack.isHidden = sourceResourceTitleBar.isHidden && noticeBannerCard.isHidden
+            padControlDeckRightStack.isHidden = noticeBannerCard.isHidden
         }
     }
 
@@ -5962,39 +5925,6 @@ public final class VideoDetailViewController: UIViewController,
         ) { [weak self] actorName in
             self?.handleActorSelected(actorName)
         }
-    }
-
-    private func refreshSourceResourceTitleBar() {
-        // Strictly preserve the original UNTRIMMED raw resource title from the selected source/video (NEVER strip via CanonicalTitleCleaner).
-        let activeRef = aggregatedSources.first(where: { $0.id == activeSourceId })
-        let refTitle = activeRef?.video.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let detailTitle = video.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawTitle = detailTitle.count >= refTitle.count
-            ? (detailTitle.isEmpty ? refTitle : detailTitle)
-            : refTitle
-        guard !rawTitle.isEmpty else {
-            sourceResourceTitleBar.isHidden = true
-            sourceResourceTitleBarWrapper?.isHidden = true
-            if isPadControlDeckActive {
-                padControlDeckRightStack.isHidden = noticeBannerCard.isHidden
-            }
-            return
-        }
-        let rawRemarks = video.remarks.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fallbackRemarks = activeRef?.video.remarks.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let specNote = rawRemarks.isEmpty ? (fallbackRemarks.isEmpty ? nil : fallbackRemarks) : rawRemarks
-        sourceResourceTitleBar.isHidden = false
-        sourceResourceTitleBarWrapper?.isHidden = isPadControlDeckActive
-        if isPadControlDeckActive {
-            padControlDeckRightStack.isHidden = false
-        }
-        sourceResourceTitleBar.configure(
-            rawTitle: rawTitle,
-            lineName: currentActiveLine?.name,
-            sourceName: activeSite.name,
-            specNote: specNote
-        )
-        sourceResourceTitleBar.applyOverCinemaBackdrop(isHeroOverCinemaBackdrop)
     }
 
     private func trySilentFallbackToNextCandidateSourceIfNeeded() {
@@ -6061,7 +5991,6 @@ public final class VideoDetailViewController: UIViewController,
             loadingSourceName: loadingSourceName ?? activeSite.name,
             isLoadingSelectedSourceLines: isLoadingSelectedSourceLines
         )
-        refreshSourceResourceTitleBar()
     }
 
     private func rebuildMultiSeasonBar() {

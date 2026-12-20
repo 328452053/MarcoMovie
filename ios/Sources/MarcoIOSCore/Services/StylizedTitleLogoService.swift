@@ -3559,7 +3559,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 if let v = chosen, v >= 1.0, v <= 100.0 {
                     rtCritic = Int(round(v))
                 }
-            case "tomatoesaudience", "popcornmeter":
+            case "tomatoesaudience", "popcorn", "popcornmeter":
                 let chosen = rawValue ?? rawScore
                 if let v = chosen, v >= 1.0, v <= 100.0 {
                     rtAudience = Int(round(v))

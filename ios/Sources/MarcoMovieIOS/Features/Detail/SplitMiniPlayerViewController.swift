@@ -298,10 +298,6 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private let routeControlCard = PlaybackRouteControlCardView()
     private var routeCardWrapper: UIView?
 
-    // 2.5 Original Untrimmed Source Resource Title Bar (片源名称 / 原始资源信息条)
-    private let sourceResourceTitleBar = SourceResourceTitleBarView()
-    private var sourceResourceTitleBarWrapper: UIView?
-
     // 3. First-Screen Direct Episodes Section
     private let episodesSection = UIView()
     private let seasonSection = UIView()
@@ -520,10 +516,6 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     public var routeControlCardForTesting: PlaybackRouteControlCardView {
         routeControlCard
-    }
-
-    public var sourceResourceTitleBarForTesting: SourceResourceTitleBarView {
-        sourceResourceTitleBar
     }
 
     public var selectedDepotOptionIdForTesting: String {
@@ -1457,12 +1449,6 @@ public final class SplitMiniPlayerViewController: UIViewController,
             mainStack.removeArrangedSubview(routeWrapper)
             routeWrapper.removeFromSuperview()
             duoRightStack.addArrangedSubview(routeWrapper)
-            duoRightStack.setCustomSpacing(10, after: routeWrapper)
-        }
-        if let titleBarWrapper = sourceResourceTitleBarWrapper {
-            mainStack.removeArrangedSubview(titleBarWrapper)
-            titleBarWrapper.removeFromSuperview()
-            duoRightStack.addArrangedSubview(titleBarWrapper)
         }
         mainStack.removeArrangedSubview(episodesSection)
         episodesSection.removeFromSuperview()
@@ -1475,33 +1461,20 @@ public final class SplitMiniPlayerViewController: UIViewController,
             duoRightStack.removeArrangedSubview(routeWrapper)
             routeWrapper.removeFromSuperview()
         }
-        if let titleBarWrapper = sourceResourceTitleBarWrapper {
-            duoRightStack.removeArrangedSubview(titleBarWrapper)
-            titleBarWrapper.removeFromSuperview()
-        }
         duoRightStack.removeArrangedSubview(episodesSection)
         episodesSection.removeFromSuperview()
 
-        // Restore exact Stage 2 order: [header, notice, route, resourceTitleBar, episodes, cast]
+        // Restore exact Stage 2 order: [header, notice, route, episodes, cast]
         if let castIdx = mainStack.arrangedSubviews.firstIndex(of: castSectionView) {
             var cursor = castIdx
             if let routeWrapper = routeCardWrapper {
                 mainStack.insertArrangedSubview(routeWrapper, at: cursor)
-                mainStack.setCustomSpacing(10, after: routeWrapper)
-                cursor += 1
-            }
-            if let titleBarWrapper = sourceResourceTitleBarWrapper {
-                mainStack.insertArrangedSubview(titleBarWrapper, at: cursor)
                 cursor += 1
             }
             mainStack.insertArrangedSubview(episodesSection, at: cursor)
         } else {
             if let routeWrapper = routeCardWrapper {
                 mainStack.addArrangedSubview(routeWrapper)
-                mainStack.setCustomSpacing(10, after: routeWrapper)
-            }
-            if let titleBarWrapper = sourceResourceTitleBarWrapper {
-                mainStack.addArrangedSubview(titleBarWrapper)
             }
             mainStack.addArrangedSubview(episodesSection)
         }
@@ -1574,7 +1547,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
             // Native iPadOS Landscape (60/40), Duo Inner Landscape (58/42) & Duo Outer Landscape (52/48) Dual-Column Split:
             // Left: pinned 16:9 mini-player stage (flush x=0, y=0 — zero camera avoidance on outer landscape top-left camera)
             //       + scrollable title / synopsis / cast
-            // Right: independent scrollable drawer (routeControlCard -> sourceResourceTitleBar -> episodes)
+            // Right: independent scrollable drawer (routeControlCard -> episodes)
             let leftW: CGFloat
             if outerMiniSpec.usesDualColumnSplit {
                 leftW = CGFloat(outerMiniSpec.leftColumnWidth)
@@ -2709,13 +2682,6 @@ public final class SplitMiniPlayerViewController: UIViewController,
         wrapper.accessibilityIdentifier = "marco.stage2.section.route"
         routeCardWrapper = wrapper
         mainStack.addArrangedSubview(wrapper)
-        mainStack.setCustomSpacing(10, after: wrapper)
-
-        sourceResourceTitleBar.accessibilityIdentifier = "marco.stage2.source_resource_title_bar"
-        sourceResourceTitleBar.applyOverCinemaBackdrop(false)
-        let titleBarWrapper = wrapWithMargins(sourceResourceTitleBar)
-        sourceResourceTitleBarWrapper = titleBarWrapper
-        mainStack.addArrangedSubview(titleBarWrapper)
     }
 
     private func setupDirectEpisodesSection() {
@@ -5747,31 +5713,6 @@ public final class SplitMiniPlayerViewController: UIViewController,
         }
     }
 
-    private func refreshSourceResourceTitleBar() {
-        // Strictly preserve the original UNTRIMMED raw resource title from the selected source/video (NEVER strip via CanonicalTitleCleaner).
-        let activeRef = aggregatedSources.first(where: { $0.id == activeSourceId })
-        let refTitle = activeRef?.video.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let detailTitle = video.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawTitle = detailTitle.count >= refTitle.count
-            ? (detailTitle.isEmpty ? refTitle : detailTitle)
-            : refTitle
-        guard !rawTitle.isEmpty else {
-            sourceResourceTitleBarWrapper?.isHidden = true
-            return
-        }
-        let rawRemarks = video.remarks.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fallbackRemarks = activeRef?.video.remarks.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let specNote = rawRemarks.isEmpty ? (fallbackRemarks.isEmpty ? nil : fallbackRemarks) : rawRemarks
-        sourceResourceTitleBarWrapper?.isHidden = false
-        sourceResourceTitleBar.configure(
-            rawTitle: rawTitle,
-            lineName: currentActiveLine?.name,
-            sourceName: activeSite.name,
-            specNote: specNote
-        )
-        sourceResourceTitleBar.applyOverCinemaBackdrop(false)
-    }
-
     private func trySilentFallbackToNextCandidateSourceIfNeeded() {
         guard !store.isSimulatorDemoMode,
               !isLiveRoomDetail,
@@ -5835,7 +5776,6 @@ public final class SplitMiniPlayerViewController: UIViewController,
             loadingSourceName: loadingSourceName ?? activeSite.name,
             isLoadingSelectedSourceLines: isLoadingSelectedSourceLines
         )
-        refreshSourceResourceTitleBar()
     }
 
     private func renderCastSection() {

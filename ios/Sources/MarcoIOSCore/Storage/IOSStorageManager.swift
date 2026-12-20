@@ -1072,6 +1072,12 @@ public final class IOSStorageManager: @unchecked Sendable {
     private var configVersion: UInt64 = 1
     private var mergedConfigCache: (version: UInt64, isPrivate: Bool, config: CmsConfig)?
 
+    public var currentConfigVersion: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return configVersion
+    }
+
     private var subscriptionsCache: [SubscriptionEntry] = []
     private var favoritesCache: [FavoriteItem] = []
     private var privateFavoritesCache: [FavoriteItem] = []

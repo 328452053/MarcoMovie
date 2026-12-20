@@ -427,7 +427,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private let gestureOverlayView = UIView()
     private let clearLogoOverlayImageView = UIImageView()
     private let subtitleBackdropView = UIView()
-    private let subtitleLabel = UILabel()
+    private let subtitleLabel = MarcoOutlinedSubtitleLabel()
     private var subtitleBottomConstraint: NSLayoutConstraint?
 
     private let topScrimLayer = CAGradientLayer()
@@ -9112,24 +9112,23 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func makeStyledSubtitleAttributedText(_ text: String) -> NSAttributedString {
         let fontSize = CGFloat(PlaybackPreferences.clampSubtitleFontSize(subtitleFontSize))
-        let shadow = NSShadow()
-        shadow.shadowColor = UIColor.black.withAlphaComponent(0.92)
-        shadow.shadowBlurRadius = 3.5
-        shadow.shadowOffset = CGSize(width: 0, height: 1.5)
-
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.lineSpacing = max(2.0, fontSize * 0.14)
 
+        // Pure fill-only attributes: `MarcoOutlinedSubtitleLabel` draws Pass 1 (rounded outer
+        // black outline + soft drop shadow) strictly BEHIND Pass 2 (100% solid white fill),
+        // completely preventing iOS 17–26 PingFang SC variable-font hollow/wireframe stroke artifacts.
         let attributes: [NSAttributedString.Key: Any] = [
             .font: UIFont.systemFont(ofSize: fontSize, weight: .semibold),
             .foregroundColor: UIColor.white,
-            .strokeColor: UIColor.black.withAlphaComponent(0.92),
-            .strokeWidth: -3.2,
-            .shadow: shadow,
             .paragraphStyle: paragraph,
         ]
         return NSAttributedString(string: text, attributes: attributes)
+    }
+
+    public func styledSubtitleAttributedTextForTesting(_ text: String) -> NSAttributedString {
+        makeStyledSubtitleAttributedText(text)
     }
 
     private func applySubtitleBottomOffsetLayout() {
@@ -15566,5 +15565,142 @@ private final class CinemaAiCompanionSheetViewController: UIViewController, UITe
         }
     }
 }
+
+// MARK: - Two-Pass Outer-Only Outlined Cinema Subtitle Label
+
+/// Borderless cinema subtitle `UILabel` that renders a smooth rounded black outer outline
+/// (+ soft drop shadow) strictly in Pass 1 and 100% opaque solid white glyph fill ON TOP in Pass 2.
+/// Eliminates the CoreText single-pass negative-`.strokeWidth` bug on iOS 17–26 PingFang SC
+/// variable fonts where overlapping internal CJK stroke contours render as hollow black seams.
+public final class MarcoOutlinedSubtitleLabel: UILabel {
+    public var outlineColor: UIColor = UIColor.black.withAlphaComponent(0.95)
+    public var outlineStrokePercent: CGFloat = 14.0
+    public var dropShadowColor: UIColor = UIColor.black.withAlphaComponent(0.80)
+    public var dropShadowOffset: CGSize = CGSize(width: 0, height: 1.5)
+    public var dropShadowBlur: CGFloat = 3.5
+    public var contentEdgeInsets: UIEdgeInsets = UIEdgeInsets(top: 3, left: 6, bottom: 4, right: 6)
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = false
+        layer.masksToBounds = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func textRect(
+        forBounds bounds: CGRect,
+        limitedToNumberOfLines numberOfLines: Int
+    ) -> CGRect {
+        let insetBounds = bounds.inset(by: contentEdgeInsets)
+        let textRect = super.textRect(forBounds: insetBounds, limitedToNumberOfLines: numberOfLines)
+        return CGRect(
+            x: textRect.origin.x - contentEdgeInsets.left,
+            y: textRect.origin.y - contentEdgeInsets.top,
+            width: ceil(textRect.width) + contentEdgeInsets.left + contentEdgeInsets.right,
+            height: ceil(textRect.height) + contentEdgeInsets.top + contentEdgeInsets.bottom
+        )
+    }
+
+    public override var intrinsicContentSize: CGSize {
+        let base = super.intrinsicContentSize
+        guard base.width > 0 || base.height > 0 else { return base }
+        return CGSize(
+            width: ceil(base.width) + contentEdgeInsets.left + contentEdgeInsets.right,
+            height: ceil(base.height) + contentEdgeInsets.top + contentEdgeInsets.bottom
+        )
+    }
+
+    public override func drawText(in rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(),
+              let sourceAttr = attributedText,
+              sourceAttr.length > 0
+        else {
+            super.drawText(in: rect)
+            return
+        }
+
+        let insetRect = rect.inset(by: contentEdgeInsets)
+        guard insetRect.width > 1, insetRect.height > 1 else { return }
+
+        let measured = sourceAttr.boundingRect(
+            with: CGSize(width: insetRect.width, height: insetRect.height),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            context: nil
+        )
+        let drawHeight = min(insetRect.height, ceil(measured.height) + 2.0)
+        let yOffset = max(0, floor((insetRect.height - drawHeight) * 0.5))
+        let drawRect = CGRect(
+            x: insetRect.minX,
+            y: insetRect.minY + yOffset,
+            width: insetRect.width,
+            height: drawHeight
+        )
+
+        let fullRange = NSRange(location: 0, length: sourceAttr.length)
+        let outlineAttr = NSMutableAttributedString(attributedString: sourceAttr)
+        outlineAttr.removeAttribute(.foregroundColor, range: fullRange)
+        outlineAttr.removeAttribute(.shadow, range: fullRange)
+        outlineAttr.addAttributes([
+            .strokeColor: outlineColor,
+            .strokeWidth: abs(outlineStrokePercent),
+        ], range: fullRange)
+
+        let fillAttr = NSMutableAttributedString(attributedString: sourceAttr)
+        fillAttr.removeAttribute(.strokeColor, range: fullRange)
+        fillAttr.removeAttribute(.strokeWidth, range: fullRange)
+        fillAttr.removeAttribute(.shadow, range: fullRange)
+
+        // Pass 1: Back — rounded outer black halo + soft drop shadow
+        ctx.saveGState()
+        ctx.setLineJoin(.round)
+        ctx.setLineCap(.round)
+        ctx.setShadow(offset: dropShadowOffset, blur: dropShadowBlur, color: dropShadowColor.cgColor)
+        outlineAttr.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        ctx.restoreGState()
+
+        // Pass 2: Front — 100% solid opaque white fill overwriting every internal seam
+        ctx.saveGState()
+        fillAttr.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        ctx.restoreGState()
+    }
+
+    /// Renders a real CoreText/UIKit snapshot for adversarial pixel-level verification in Simulator QA.
+    public static func renderTwoPassSnapshotForTesting(
+        text: String,
+        fontSize: CGFloat = 22.0,
+        maxWidth: CGFloat = 380.0,
+        scale: CGFloat = 2.0
+    ) -> UIImage {
+        let label = MarcoOutlinedSubtitleLabel()
+        label.backgroundColor = .clear
+        label.numberOfLines = 4
+        label.textAlignment = .center
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineSpacing = max(2.0, fontSize * 0.14)
+        label.attributedText = NSAttributedString(
+            string: text,
+            attributes: [
+                .font: UIFont.systemFont(ofSize: fontSize, weight: .semibold),
+                .foregroundColor: UIColor.white,
+                .paragraphStyle: paragraph,
+            ]
+        )
+        let fitting = label.sizeThatFits(CGSize(width: maxWidth, height: 240.0))
+        let canvas = CGSize(width: max(40.0, ceil(fitting.width) + 8.0), height: max(30.0, ceil(fitting.height) + 8.0))
+        label.frame = CGRect(origin: .zero, size: canvas)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(1.0, scale)
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: canvas, format: format).image { ctx in
+            label.layer.render(in: ctx.cgContext)
+        }
+    }
+}
+
 
 

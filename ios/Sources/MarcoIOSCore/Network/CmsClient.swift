@@ -233,7 +233,7 @@ public final class CmsClient: @unchecked Sendable {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
     public static let checksumDownloadTimeoutSeconds: TimeInterval = 25.0
-    public static let catpawInstallTimeoutSeconds: TimeInterval = 30.0
+    public static let catpawInstallTimeoutSeconds: TimeInterval = 65.0
 
     private static let detailCacheTTL: TimeInterval = 300.0
     private static let detailEmptyCacheTTL: TimeInterval = 120.0

@@ -837,6 +837,35 @@ public final class SitePickerViewController: UIViewController,
     private let batchDisableButton = UIButton(type: .system)
     private let batchDeleteButton = UIButton(type: .system)
 
+    private struct IndexedEnabledSite {
+        let site: CmsSite
+        let group: String
+        let searchHaystackLower: String
+    }
+
+    private struct IndexedDisabledSite {
+        let entry: DisabledSiteEntry
+        let searchHaystackLower: String
+    }
+
+    private struct CachedPickerPoolSnapshot {
+        let cacheKey: String
+        let rawPool: [CmsSite]
+        let visibleEntries: [IndexedEnabledSite]
+        let disabledEntries: [IndexedDisabledSite]
+        let configCenters: [CmsSite]
+        let removedCount: Int
+        let hiddenUtilityCount: Int
+        let groupTitles: [(name: String, count: Int)]
+        let storedOrder: [String]
+        let orderIndex: [String: Int]
+        let pinnedKeySet: Set<String>
+    }
+
+    private var cachedPoolSnapshot: CachedPickerPoolSnapshot?
+    private var pendingSearchWorkItem: DispatchWorkItem?
+    public private(set) var poolResolutionCountForTesting: Int = 0
+
     // MARK: - Testing Hooks
 
     public var isMultiSelectModeForTesting: Bool { isMultiSelectMode }
@@ -855,6 +884,12 @@ public final class SitePickerViewController: UIViewController,
     }
     public var abnormalCountForTesting: Int {
         abnormalSitesCount()
+    }
+
+    public func setSearchQueryForTesting(_ query: String) {
+        loadViewIfNeeded()
+        searchBar.text = query
+        searchBar(searchBar, textDidChange: query)
     }
 
     public func setMultiSelectModeForTesting(_ enabled: Bool) {
@@ -1043,6 +1078,8 @@ public final class SitePickerViewController: UIViewController,
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        pendingSearchWorkItem?.cancel()
+        pendingSearchWorkItem = nil
         if isProbing || probeTask != nil {
             cancelActiveProbe(updateUI: true)
         }
@@ -1051,6 +1088,7 @@ public final class SitePickerViewController: UIViewController,
     }
 
     deinit {
+        pendingSearchWorkItem?.cancel()
         probeTask?.cancel()
         singleProbeTask?.cancel()
         toastDismissTask?.cancel()
@@ -1874,61 +1912,14 @@ public final class SitePickerViewController: UIViewController,
         }
     }
 
-    // MARK: - Removed Identity Matching
+    // MARK: - O(1) Removed / Hidden Identity Matching & Cached Pool Index
 
-    private func normalizedRemovedSet() -> Set<String> {
-        Set(
-            store.storage.pickerRemovedSites()
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-        )
-    }
-
-    private func isSiteRemoved(_ site: CmsSite, in removedSet: Set<String>) -> Bool {
-        guard !removedSet.isEmpty else { return false }
-        let identities = IOSStorageManager.sitePickerIdentities(for: site)
-        for id in identities where removedSet.contains(id) {
-            return true
-        }
-        return false
-    }
-
-    private func isOwnerRemoved(_ owner: SiteOwnershipRecord, in removedSet: Set<String>) -> Bool {
-        guard !removedSet.isEmpty else { return false }
-        if removedSet.contains(owner.canonicalKey) || removedSet.contains(owner.rawKey) {
-            return true
-        }
-        let scoped = owner.subscriptionId.isEmpty
-            ? ""
-            : CmsSite.canonicalScopedKey(rawKey: owner.rawKey, subscriptionId: owner.subscriptionId)
-        let suffixed = owner.subscriptionId.isEmpty ? "" : "\(owner.rawKey)_\(owner.subscriptionId)"
-        if !scoped.isEmpty && (removedSet.contains(scoped) || removedSet.contains(suffixed)) {
-            return true
-        }
-        for key in removedSet where key.hasPrefix("[") {
-            guard let data = key.data(using: .utf8),
-                  let arr = (try? JSONSerialization.jsonObject(with: data)) as? [String],
-                  arr.count == 3
-            else { continue }
-            let subId = arr[0]
-            let siteKey = arr[1]
-            let subOk = subId.isEmpty || subId == owner.subscriptionId
-            let keyOk = siteKey == owner.canonicalKey
-                || siteKey == owner.rawKey
-                || (!suffixed.isEmpty && siteKey == suffixed)
-            if subOk && keyOk {
-                return true
-            }
-        }
-        return false
-    }
-
-    private func computeRemovedSitesCount(inPrivacy: Bool, removedSet: Set<String>) -> Int {
-        guard !removedSet.isEmpty else { return 0 }
+    private func computeRemovedSitesCount(inPrivacy: Bool, removedIndex: SitePickerRemovedIndex) -> Int {
+        guard !removedIndex.isEmpty else { return 0 }
         #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {
             let demoMatched = SimulatorDemoFixtures.sites
-                .filter { $0.isEffectivelyPrivate == inPrivacy && isSiteRemoved($0, in: removedSet) }
+                .filter { $0.isEffectivelyPrivate == inPrivacy && removedIndex.contains(site: $0) }
                 .count
             return inPrivacy ? demoMatched : max(demoMatched, 1)
         }
@@ -1936,14 +1927,14 @@ public final class SitePickerViewController: UIViewController,
         var distinctRemovedOwners = Set<String>()
         for owner in store.config.siteOwners {
             guard owner.isEnabled, owner.isPrivate == inPrivacy else { continue }
-            if isOwnerRemoved(owner, in: removedSet) {
+            if removedIndex.contains(owner: owner) {
                 distinctRemovedOwners.insert(owner.canonicalKey)
             }
         }
         if !distinctRemovedOwners.isEmpty {
             return distinctRemovedOwners.count
         }
-        let hasSpaceMatchingKey = removedSet.contains { store.config.isPrivateSiteKey($0) == inPrivacy }
+        let hasSpaceMatchingKey = removedIndex.exactKeys.contains { store.config.isPrivateSiteKey($0) == inPrivacy }
         return hasSpaceMatchingKey ? 1 : 0
     }
 
@@ -1953,10 +1944,11 @@ public final class SitePickerViewController: UIViewController,
         inPrivacy: Bool,
         defaultGroupName: String
     ) -> (enabled: [CmsSite], disabled: [DisabledSiteEntry], removedCount: Int) {
+        poolResolutionCountForTesting += 1
         let overrides = store.storage.siteOverrides()
         let hiddenOverrides = overrides.filter { $0.value.hidden == true }
-        let removedSet = normalizedRemovedSet()
-        let removedCount = computeRemovedSitesCount(inPrivacy: inPrivacy, removedSet: removedSet)
+        let removedIndex = SitePickerRemovedIndex(removedKeys: store.storage.pickerRemovedSites())
+        let removedCount = computeRemovedSitesCount(inPrivacy: inPrivacy, removedIndex: removedIndex)
 
         #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {
@@ -1964,7 +1956,7 @@ public final class SitePickerViewController: UIViewController,
             var enabledDemo: [CmsSite] = []
             var disabledDemo: [DisabledSiteEntry] = []
             for site in demoSites {
-                if isSiteRemoved(site, in: removedSet) {
+                if removedIndex.contains(site: site) {
                     continue
                 }
                 if hiddenOverrides[site.key]?.hidden == true {
@@ -1989,13 +1981,14 @@ public final class SitePickerViewController: UIViewController,
         #endif
 
         let enabledSites = store.config.sites.filter { site in
-            (site.isEffectivelyPrivate == inPrivacy) && !isSiteRemoved(site, in: removedSet)
+            (site.isEffectivelyPrivate == inPrivacy) && !removedIndex.contains(site: site)
         }
 
         guard !hiddenOverrides.isEmpty else {
             return (enabledSites, [], removedCount)
         }
 
+        let hiddenIndex = SitePickerHiddenIndex(hiddenOverrides: hiddenOverrides)
         let enabledKeys = Set(store.config.sites.map(\.key))
         var disabledList: [DisabledSiteEntry] = []
         var seenDisabledKeys = Set<String>()
@@ -2005,10 +1998,10 @@ public final class SitePickerViewController: UIViewController,
             guard owner.isEnabled,
                   owner.isPrivate == inPrivacy,
                   !enabledKeys.contains(owner.canonicalKey),
-                  !isOwnerRemoved(owner, in: removedSet)
+                  !removedIndex.contains(owner: owner)
             else { continue }
 
-            let matchingKeys = matchingHiddenKeys(for: owner, in: hiddenOverrides)
+            let matchingKeys = hiddenIndex.matchingHiddenKeys(for: owner)
             guard !matchingKeys.isEmpty, seenDisabledKeys.insert(owner.canonicalKey).inserted else { continue }
             matchedOverrideKeys.formUnion(matchingKeys)
 
@@ -2033,7 +2026,7 @@ public final class SitePickerViewController: UIViewController,
 
         for (rawKey, ov) in hiddenOverrides where !matchedOverrideKeys.contains(rawKey) {
             let cleanKey = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !removedSet.contains(cleanKey) else { continue }
+            guard !removedIndex.exactKeys.contains(cleanKey) else { continue }
             let isPriv = (ov.isPrivate == true) || store.config.isPrivateSiteKey(rawKey)
             guard isPriv == inPrivacy else { continue }
             guard seenDisabledKeys.insert(rawKey).inserted else { continue }
@@ -2059,56 +2052,24 @@ public final class SitePickerViewController: UIViewController,
         return (enabledSites, disabledList, removedCount)
     }
 
-    private func matchingHiddenKeys(
-        for owner: SiteOwnershipRecord,
-        in hiddenOverrides: [String: SiteOverride]
-    ) -> [String] {
-        var matches: [String] = []
-        let scoped = owner.subscriptionId.isEmpty
-            ? ""
-            : CmsSite.canonicalScopedKey(rawKey: owner.rawKey, subscriptionId: owner.subscriptionId)
-        let suffixed = owner.subscriptionId.isEmpty ? "" : "\(owner.rawKey)_\(owner.subscriptionId)"
-
-        for key in hiddenOverrides.keys {
-            let clean = key.trimmingCharacters(in: .whitespacesAndNewlines)
-            if clean == owner.canonicalKey || clean == owner.rawKey {
-                matches.append(key)
-                continue
-            }
-            if !scoped.isEmpty && (clean == scoped || clean == suffixed) {
-                matches.append(key)
-                continue
-            }
-            if clean.hasPrefix("["),
-               let data = clean.data(using: .utf8),
-               let arr = (try? JSONSerialization.jsonObject(with: data)) as? [String],
-               arr.count == 3
-            {
-                let subId = arr[0]
-                let siteKey = arr[1]
-                let subOk = subId.isEmpty || subId == owner.subscriptionId
-                let keyOk = siteKey == owner.canonicalKey
-                    || siteKey == owner.rawKey
-                    || (!suffixed.isEmpty && siteKey == suffixed)
-                if subOk && keyOk {
-                    matches.append(key)
-                }
-            }
-        }
-        return matches
-    }
-
-    private func rebuildData() {
+    private func ensureCachedPoolSnapshot() -> CachedPickerPoolSnapshot {
         let inPrivacy = store.isPrivacySpaceUnlocked
-        let defaultGroupName = inPrivacy ? "隐私分组" : "默认分组"
         let activeKey = store.activeSite?.key ?? ""
+        #if DEBUG || targetEnvironment(simulator)
+        let isDemo = store.isSimulatorDemoMode
+        #else
+        let isDemo = false
+        #endif
+        let cacheKey = "\(store.storage.currentConfigVersion)|\(inPrivacy)|\(showHiddenUtilitySites)|\(isDemo)|\(store.config.sites.count)|\(store.config.siteOwners.count)|\(activeKey)"
+        if let cached = cachedPoolSnapshot, cached.cacheKey == cacheKey {
+            return cached
+        }
+
+        let defaultGroupName = inPrivacy ? "隐私分组" : "默认分组"
         let pools = resolveEnabledAndDisabledPools(inPrivacy: inPrivacy, defaultGroupName: defaultGroupName)
         let configCenters = NetdiskCredentialSyncBridge.detectConfigCenterSites(in: pools.enabled)
-        detectedConfigCenterSites = configCenters
         let rawPool = pools.enabled.filter { !$0.isConfigCenterSite }
         let allDisabled = pools.disabled
-        currentRemovedCount = pools.removedCount
-        hasNoSourcesInCurrentSpace = rawPool.isEmpty && allDisabled.isEmpty && configCenters.isEmpty
 
         let hasRegularSites = rawPool.contains { !$0.isPickerHiddenUtilitySite && !$0.isBannerNoticeSite }
         let hiddenUtilityCount = rawPool.filter { $0.isPickerHiddenUtilitySite || $0.isBannerNoticeSite }.count
@@ -2122,87 +2083,121 @@ public final class SitePickerViewController: UIViewController,
             }
         }
 
-        let disabledTitle = allDisabled.isEmpty ? "已停用" : "已停用 (\(allDisabled.count))"
-        statusSegmentedControl.setTitle("全部", forSegmentAt: StatusFilter.all.rawValue)
-        statusSegmentedControl.setTitle("已启用", forSegmentAt: StatusFilter.enabled.rawValue)
-        statusSegmentedControl.setTitle(disabledTitle, forSegmentAt: StatusFilter.disabled.rawValue)
-
-        let hideEnabledControls = (statusFilter == .disabled)
-        let hasRemovedToRestore = currentRemovedCount > 0
-        onlyAvailableLabel.isHidden = hideEnabledControls
-        onlyAvailableSwitch.isHidden = hideEnabledControls
-        restoreRemovedButton.isHidden = !hasRemovedToRestore
-        if hasRemovedToRestore {
-            restoreRemovedButton.setTitle("恢复已删 (\(currentRemovedCount))", for: .normal)
-        }
-        utilityToggleButton.isHidden = hideEnabledControls || (hiddenUtilityCount == 0)
-        utilityToggleButton.setTitle(
-            showHiddenUtilitySites ? "隐藏公告/工具源 (\(hiddenUtilityCount))" : "显示公告/工具源 (\(hiddenUtilityCount))",
-            for: .normal
-        )
-
-        let hideHealthActionBar = hideEnabledControls && !isProbing
-        healthActionBar.isHidden = hideHealthActionBar
-        healthActionBarTopConstraint.constant = hideHealthActionBar ? 0 : 6
-        healthActionBarHeightConstraint.constant = hideHealthActionBar ? 0 : 36
-
-        let hideControlBar = hideEnabledControls && !hasRemovedToRestore
-        controlBar.isHidden = hideControlBar
-        controlBarTopConstraint.constant = hideControlBar ? 0 : 6
-        controlBarHeightConstraint.constant = hideControlBar ? 0 : 34
-
-        updateConfigCenterEntryAppearance()
-
-        groupCollectionView.isHidden = hideEnabledControls
-        groupCollectionTopConstraint.constant = hideEnabledControls ? 0 : 4
-        groupCollectionHeightConstraint.constant = hideEnabledControls ? 0 : 34
-
-        // Compute groups
         var countsByGroup: [String: Int] = ["全部": visiblePool.count]
         var orderedGroups: [String] = ["全部"]
+        var indexedVisible: [IndexedEnabledSite] = []
+        indexedVisible.reserveCapacity(visiblePool.count)
+
         for site in visiblePool {
-            let grp = site.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? defaultGroupName
-                : site.group.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedGrp = site.group.trimmingCharacters(in: .whitespacesAndNewlines)
+            let grp = trimmedGrp.isEmpty ? defaultGroupName : trimmedGrp
             if countsByGroup[grp] == nil {
                 orderedGroups.append(grp)
             }
             countsByGroup[grp, default: 0] += 1
+            let badgeTitle = SiteCapabilityBadge.resolve(for: site).title
+            let haystack = SitePickerSearchMatcher.buildHaystack([site.name, grp, site.api, badgeTitle])
+            indexedVisible.append(IndexedEnabledSite(site: site, group: grp, searchHaystackLower: haystack))
         }
-        if !orderedGroups.contains(selectedGroup) {
+
+        let groupTitlesList = orderedGroups.map { ($0, countsByGroup[$0] ?? 0) }
+        let indexedDisabled: [IndexedDisabledSite] = allDisabled.map { entry in
+            let haystack = SitePickerSearchMatcher.buildHaystack([entry.name, entry.group, entry.key])
+            return IndexedDisabledSite(entry: entry, searchHaystackLower: haystack)
+        }
+
+        let storedOrder = store.storage.pickerSiteOrder()
+        let orderIndex = Dictionary(uniqueKeysWithValues: storedOrder.enumerated().map { ($1, $0) })
+        let snapshot = CachedPickerPoolSnapshot(
+            cacheKey: cacheKey,
+            rawPool: rawPool,
+            visibleEntries: indexedVisible,
+            disabledEntries: indexedDisabled,
+            configCenters: configCenters,
+            removedCount: pools.removedCount,
+            hiddenUtilityCount: hiddenUtilityCount,
+            groupTitles: groupTitlesList,
+            storedOrder: storedOrder,
+            orderIndex: orderIndex,
+            pinnedKeySet: Set(storedOrder)
+        )
+        cachedPoolSnapshot = snapshot
+        return snapshot
+    }
+
+    private func rebuildData(filterOnly: Bool = false) {
+        if !filterOnly {
+            pendingSearchWorkItem?.cancel()
+            pendingSearchWorkItem = nil
+        }
+
+        let snapshot = ensureCachedPoolSnapshot()
+        detectedConfigCenterSites = snapshot.configCenters
+        currentRemovedCount = snapshot.removedCount
+        hasNoSourcesInCurrentSpace = snapshot.rawPool.isEmpty && snapshot.disabledEntries.isEmpty && snapshot.configCenters.isEmpty
+        pinnedKeySet = snapshot.pinnedKeySet
+
+        let previousGroupTitles = groupTitles
+        if !snapshot.groupTitles.contains(where: { $0.name == selectedGroup }) {
             selectedGroup = "全部"
         }
-        groupTitles = orderedGroups.map { ($0, countsByGroup[$0] ?? 0) }
+        groupTitles = snapshot.groupTitles
 
-        // Pinned keys from storage.pickerSiteOrder()
-        let storedOrder = store.storage.pickerSiteOrder()
-        pinnedKeySet = Set(storedOrder)
+        if !filterOnly {
+            let disabledTitle = snapshot.disabledEntries.isEmpty ? "已停用" : "已停用 (\(snapshot.disabledEntries.count))"
+            statusSegmentedControl.setTitle("全部", forSegmentAt: StatusFilter.all.rawValue)
+            statusSegmentedControl.setTitle("已启用", forSegmentAt: StatusFilter.enabled.rawValue)
+            statusSegmentedControl.setTitle(disabledTitle, forSegmentAt: StatusFilter.disabled.rawValue)
 
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let hideEnabledControls = (statusFilter == .disabled)
+            let hasRemovedToRestore = currentRemovedCount > 0
+            onlyAvailableLabel.isHidden = hideEnabledControls
+            onlyAvailableSwitch.isHidden = hideEnabledControls
+            restoreRemovedButton.isHidden = !hasRemovedToRestore
+            if hasRemovedToRestore {
+                restoreRemovedButton.setTitle("恢复已删 (\(currentRemovedCount))", for: .normal)
+            }
+            utilityToggleButton.isHidden = hideEnabledControls || (snapshot.hiddenUtilityCount == 0)
+            utilityToggleButton.setTitle(
+                showHiddenUtilitySites ? "隐藏公告/工具源 (\(snapshot.hiddenUtilityCount))" : "显示公告/工具源 (\(snapshot.hiddenUtilityCount))",
+                for: .normal
+            )
+
+            let hideHealthActionBar = hideEnabledControls && !isProbing
+            healthActionBar.isHidden = hideHealthActionBar
+            healthActionBarTopConstraint.constant = hideHealthActionBar ? 0 : 6
+            healthActionBarHeightConstraint.constant = hideHealthActionBar ? 0 : 36
+
+            let hideControlBar = hideEnabledControls && !hasRemovedToRestore
+            controlBar.isHidden = hideControlBar
+            controlBarTopConstraint.constant = hideControlBar ? 0 : 6
+            controlBarHeightConstraint.constant = hideControlBar ? 0 : 34
+
+            updateConfigCenterEntryAppearance()
+
+            groupCollectionView.isHidden = hideEnabledControls
+            groupCollectionTopConstraint.constant = hideEnabledControls ? 0 : 4
+            groupCollectionHeightConstraint.constant = hideEnabledControls ? 0 : 34
+        }
+
+        let queryTokens = SitePickerSearchMatcher.normalizedTokens(for: searchQuery)
         var nextSections: [SiteSection] = []
 
         if statusFilter != .disabled {
-            let filtered = visiblePool.filter { site in
-                if onlyAbnormalFilter && !isSiteAbnormal(site) { return false }
-                if onlyAvailable && isSiteAbnormal(site) { return false }
-                let grp = site.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? defaultGroupName
-                    : site.group.trimmingCharacters(in: .whitespacesAndNewlines)
-                if selectedGroup != "全部" && grp != selectedGroup { return false }
-                guard !query.isEmpty else { return true }
-                let badgeTitle = SiteCapabilityBadge.resolve(for: site).title.lowercased()
-                return site.name.lowercased().contains(query)
-                    || grp.lowercased().contains(query)
-                    || site.api.lowercased().contains(query)
-                    || badgeTitle.contains(query)
-            }
-
             var pinnedSites: [CmsSite] = []
             var availableByGroup: [String: [CmsSite]] = [:]
             var availableGroupOrder: [String] = []
             var restrictedSites: [CmsSite] = []
 
-            for site in filtered {
+            for indexed in snapshot.visibleEntries {
+                let site = indexed.site
+                if onlyAbnormalFilter && !isSiteAbnormal(site) { continue }
+                if onlyAvailable && isSiteAbnormal(site) { continue }
+                if selectedGroup != "全部" && indexed.group != selectedGroup { continue }
+                if !queryTokens.isEmpty && !SitePickerSearchMatcher.matches(haystackLower: indexed.searchHaystackLower, tokens: queryTokens) {
+                    continue
+                }
+
                 if pinnedKeySet.contains(site.key) {
                     pinnedSites.append(site)
                     continue
@@ -2211,17 +2206,15 @@ public final class SitePickerViewController: UIViewController,
                     restrictedSites.append(site)
                     continue
                 }
-                let grp = site.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? defaultGroupName
-                    : site.group.trimmingCharacters(in: .whitespacesAndNewlines)
-                if availableByGroup[grp] == nil {
-                    availableGroupOrder.append(grp)
+                if availableByGroup[indexed.group] == nil {
+                    availableGroupOrder.append(indexed.group)
                 }
-                availableByGroup[grp, default: []].append(site)
+                availableByGroup[indexed.group, default: []].append(site)
             }
 
-            let orderIndex = Dictionary(uniqueKeysWithValues: storedOrder.enumerated().map { ($1, $0) })
-            pinnedSites.sort { (orderIndex[$0.key] ?? Int.max) < (orderIndex[$1.key] ?? Int.max) }
+            if pinnedSites.count > 1 {
+                pinnedSites.sort { (snapshot.orderIndex[$0.key] ?? Int.max) < (snapshot.orderIndex[$1.key] ?? Int.max) }
+            }
 
             if !pinnedSites.isEmpty {
                 nextSections.append(
@@ -2252,11 +2245,11 @@ public final class SitePickerViewController: UIViewController,
         }
 
         if statusFilter != .enabled && !onlyAbnormalFilter {
-            let filteredDisabled = allDisabled.filter { entry in
-                guard !query.isEmpty else { return true }
-                return entry.name.lowercased().contains(query)
-                    || entry.group.lowercased().contains(query)
-                    || entry.key.lowercased().contains(query)
+            var filteredDisabled: [DisabledSiteEntry] = []
+            for indexed in snapshot.disabledEntries {
+                if queryTokens.isEmpty || SitePickerSearchMatcher.matches(haystackLower: indexed.searchHaystackLower, tokens: queryTokens) {
+                    filteredDisabled.append(indexed.entry)
+                }
             }
             if !filteredDisabled.isEmpty {
                 nextSections.append(
@@ -2274,13 +2267,23 @@ public final class SitePickerViewController: UIViewController,
             let validIds = allVisibleRowIdentifiers()
             selectedRowIdentifiers.formIntersection(validIds)
             updateBatchBarState()
+            updateNavigationBarItems()
+        } else if !filterOnly {
+            updateNavigationBarItems()
         }
-        updateHealthActionBarState()
+        if !filterOnly {
+            updateHealthActionBarState()
+        }
         updateQuickSelectBarState()
-        updateNavigationBarItems()
 
-        groupCollectionView.reloadData()
-        tableView.reloadData()
+        let groupsChanged = previousGroupTitles.count != groupTitles.count
+            || zip(previousGroupTitles, groupTitles).contains { $0.name != $1.name || $0.count != $1.count }
+        if !filterOnly || groupsChanged {
+            groupCollectionView.reloadData()
+        }
+        UIView.performWithoutAnimation {
+            tableView.reloadData()
+        }
         updateEmptyState()
     }
 
@@ -2702,9 +2705,7 @@ public final class SitePickerViewController: UIViewController,
     // MARK: - Health Probe, Abnormal Filter, One-Click Clean & Quick-Select
 
     private func currentEnabledSitesForHealthActions() -> [CmsSite] {
-        let inPrivacy = store.isPrivacySpaceUnlocked
-        let defaultGroupName = inPrivacy ? "隐私分组" : "默认分组"
-        let pools = resolveEnabledAndDisabledPools(inPrivacy: inPrivacy, defaultGroupName: defaultGroupName)
+        let pools = (enabled: ensureCachedPoolSnapshot().rawPool, disabled: [DisabledSiteEntry]())
         return pools.enabled.filter { !$0.isConfigCenterSite }
     }
 
@@ -3457,11 +3458,41 @@ public final class SitePickerViewController: UIViewController,
     // MARK: - UISearchBarDelegate
 
     public func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+        // Never block the main thread mid-syllable during Chinese Pinyin / CJK IME composition.
+        if searchBar.searchTextField.markedTextRange != nil {
+            return
+        }
         searchQuery = searchText
-        rebuildData()
+        pendingSearchWorkItem?.cancel()
+        pendingSearchWorkItem = nil
+
+        let totalEntries = (cachedPoolSnapshot?.visibleEntries.count ?? 0)
+            + (cachedPoolSnapshot?.disabledEntries.count ?? 0)
+        let shouldCoalesce = searchBar.isFirstResponder
+            && viewIfLoaded?.window != nil
+            && !searchText.isEmpty
+            && totalEntries > 200
+        if shouldCoalesce {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                self.pendingSearchWorkItem = nil
+                self.rebuildData(filterOnly: true)
+            }
+            pendingSearchWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.045, execute: work)
+        } else {
+            rebuildData(filterOnly: true)
+        }
     }
 
     public func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+        pendingSearchWorkItem?.cancel()
+        pendingSearchWorkItem = nil
+        let latest = searchBar.text ?? ""
+        if latest != searchQuery {
+            searchQuery = latest
+        }
+        rebuildData(filterOnly: true)
         searchBar.resignFirstResponder()
     }
 
@@ -3485,7 +3516,8 @@ public final class SitePickerViewController: UIViewController,
         guard indexPath.item < groupTitles.count else { return }
         MarcoHaptics.selection()
         selectedGroup = groupTitles[indexPath.item].name
-        rebuildData()
+        groupCollectionView.reloadData()
+        rebuildData(filterOnly: true)
     }
 
     // MARK: - TableView DataSource & Delegate
