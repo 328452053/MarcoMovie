@@ -15696,8 +15696,10 @@ public final class MarcoOutlinedSubtitleLabel: UILabel {
         let format = UIGraphicsImageRendererFormat()
         format.scale = max(1.0, scale)
         format.opaque = false
-        return UIGraphicsImageRenderer(size: canvas, format: format).image { ctx in
-            label.layer.render(in: ctx.cgContext)
+        label.contentScaleFactor = format.scale
+        label.layer.contentsScale = format.scale
+        return UIGraphicsImageRenderer(size: canvas, format: format).image { _ in
+            label.draw(label.bounds)
         }
     }
 }

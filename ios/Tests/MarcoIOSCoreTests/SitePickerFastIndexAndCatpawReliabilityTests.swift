@@ -545,7 +545,7 @@ final class SitePickerFastIndexAndCatpawReliabilityTests: XCTestCase {
         )
         let t4Sites = try XCTUnwrap(t4Json["sites"] as? [[String: Any]])
         XCTAssertEqual(t4Sites.count, 1)
-        XCTAssertEqual(t4Sites.first?["key"] as? String, "k9280_demo")
+        XCTAssertEqual(t4Sites.first?["key"] as? String, "paw_k9280_demo")
         let normalizedApi = (t4Sites.first?["api"] as? String) ?? ""
         XCTAssertTrue(
             normalizedApi.hasPrefix("catpaw://") && normalizedApi.hasSuffix("/api/spider/k9280_demo/0"),
