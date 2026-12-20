@@ -47,8 +47,10 @@ import '../core/windows_video_quality.dart';
 import '../core/windows_window_bounds.dart';
 import 'player/player_artistic_title_overlay.dart';
 import 'player/player_hud_prefs.dart';
+import 'windows/windows_floating_search.dart';
 import 'windows/windows_fluent_tokens.dart';
 import 'windows/windows_hero_stage.dart';
+import 'windows/windows_live_workspace.dart';
 import 'windows/windows_nav_rail.dart';
 import 'windows/windows_source_health_panel.dart';
 import 'windows/windows_tmdb_settings_card.dart';
@@ -823,6 +825,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   int _tabIndex = 0;
   String _windowsPage = 'home';
   bool? _windowsNavExpandedOverride;
+  bool _windowsLocalFloatingSearchOpen = false;
+  final GlobalKey _windowsSearchBarAnchorKey = GlobalKey();
   LiveChannel? _windowsLiveChannel;
   int _windowsLiveLine = 0;
   int _windowsLiveRevision = 0;
@@ -3047,6 +3051,10 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     if (_liveAbort != null && !_liveAbort!.isCompleted) _liveAbort!.complete();
     if (_liveProbeAbort != null && !_liveProbeAbort!.isCompleted) {
       _liveProbeAbort!.complete();
+    }
+    WindowsImmersiveFrame.onInvokeGlobalSearch = null;
+    if (WindowsImmersiveFrame.activeFloatingSearch.value != null) {
+      WindowsImmersiveFrame.activeFloatingSearch.value = null;
     }
     _searchSubscription?.cancel();
     if (!_isClosingWindow) {
@@ -13557,13 +13565,6 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         _ => '曜石纯黑',
       };
 
-  String get _glassBlurLabel => switch (widget.storage.glassBlurLevel) {
-        'light' => '轻盈通透',
-        'deep' => '深邃毛玻璃',
-        'solid' => '减少透明度',
-        _ => '标准液态',
-      };
-
   String get _gridDensityLabel => switch (widget.storage.gridDensity) {
         'comfortable' => '舒展大卡',
         'compact' => '紧凑多列',
@@ -13839,9 +13840,6 @@ class _AdaptiveShellState extends State<AdaptiveShell>
               ],
               AppleGroupedSection(
                 header: '云盘与快捷工具',
-                footer: isWindowsDesktopUi
-                    ? '拖动滑块可实时调节全局界面面板通透度。'
-                    : null,
                 children: [
                   Builder(
                     builder: (context) {
@@ -13888,10 +13886,6 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                       },
                     ),
                   ),
-                  if (isWindowsDesktopUi)
-                    _buildLiquidGlassSliderRow(() {
-                      if (mounted) setState(() {});
-                    }),
                   _buildSettingsQuickActionRow(
                     icon: CupertinoIcons.cloud_fill,
                     iconBgColor: AppleColors.systemBlue,
@@ -13980,134 +13974,6 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildLiquidGlassSliderRow(VoidCallback refreshBoth) {
-    return RepaintBoundary(
-      child: ValueListenableBuilder<double>(
-        valueListenable: GlassworkBackdrop.intensity,
-        builder: (context, rawStrength, _) {
-          final strength = rawStrength.clamp(0.0, 1.0);
-          final pct = (strength * 100).round();
-          if (usesWindowsAppearance(context)) {
-            return Column(children: [
-              WinSettingsRow(title: '面板通透度', subtitle: '调整界面面板，背景模糊可在背景与外观中单独设置',
-                  value: '$pct%', icon: CupertinoIcons.drop),
-              Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 12), child: Slider(
-                key: const ValueKey('settings-liquid-glass-slider'), value: strength,
-                onChanged: (v) { GlassworkBackdrop.intensity.value = v; GlassworkBackdrop.reduceTransparency.value = v <= .02; },
-                onChangeEnd: (v) async { await widget.storage.setGlassBlurStrength(v); refreshBoth(); })),
-            ]);
-          }
-          final levelLabel = strength < 0.05
-              ? '关闭'
-              : strength < 0.48
-                  ? '轻柔'
-                  : strength < 0.80
-                      ? '标准'
-                      : '深邃';
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(16, 11, 16, 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    DecoratedBox(
-                      decoration: ShapeDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Color.alphaBlend(
-                              const Color(0x28FFFFFF),
-                              AppleColors.systemTeal,
-                            ),
-                            AppleColors.systemTeal,
-                          ],
-                        ),
-                        shape: RoundedSuperellipseBorder(
-                          borderRadius: BorderRadius.circular(7.5),
-                          side: const BorderSide(
-                            color: Color(0x33FFFFFF),
-                            width: 0.5,
-                          ),
-                        ),
-                      ),
-                      child: const SizedBox(
-                        width: 30,
-                        height: 30,
-                        child: Icon(
-                          CupertinoIcons.drop_fill,
-                          color: Colors.white,
-                          size: 17,
-                        ),
-                      ),
-                    ),
-                    SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        '毛玻璃通透度',
-                        style: TextStyle(
-                          color: ApplePalette.of(context).labelPrimary,
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 0.1,
-                        ),
-                      ),
-                    ),
-                    Text(
-                      '$pct% · $levelLabel',
-                      style: TextStyle(
-                        color: ApplePalette.of(context).labelSecondary,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w400,
-                        letterSpacing: 0.1,
-                      ),
-                    ),
-                  ],
-                ),
-                SizedBox(height: 6),
-                Row(
-                  children: [
-                    Icon(
-                      CupertinoIcons.drop,
-                      size: 15,
-                      color: ApplePalette.of(context).labelSecondary,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: CupertinoSlider(
-                        key: const ValueKey('settings-liquid-glass-slider'),
-                        value: strength,
-                        min: 0.0,
-                        max: 1.0,
-                        activeColor: AppleColors.systemBlue,
-                        onChanged: (v) {
-                          GlassworkBackdrop.intensity.value = v;
-                          GlassworkBackdrop.reduceTransparency.value =
-                              v <= 0.02;
-                        },
-                        onChangeEnd: (v) async {
-                          await widget.storage.setGlassBlurStrength(v);
-                          refreshBoth();
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    const Icon(
-                      CupertinoIcons.drop_fill,
-                      size: 18,
-                      color: AppleColors.systemBlue,
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          );
-        },
       ),
     );
   }
@@ -14285,39 +14151,6 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             ),
           ],
         ),
-        if (isWindowsDesktopUi) ...[
-          const SizedBox(height: 22),
-          AppleGroupedSection(
-            header: '面板通透度',
-            footer: '支持 0%–100% 连续调节，也可点击下方预设档位快速切换。',
-            children: [
-              _buildLiquidGlassSliderRow(refreshBoth),
-              _buildExpandableChoiceDrawerTile<String>(
-                settingKey: 'glass_blur',
-                icon: CupertinoIcons.drop_fill,
-                iconBgColor: AppleColors.systemBlue,
-                title: '通透效果档位',
-                subtitle: '快速切换四档磨砂与通透配置',
-                trailingText: _glassBlurLabel,
-                currentValue: widget.storage.glassBlurLevel,
-                onStateChanged: refreshBoth,
-                options: const [
-                  ('light', '轻盈通透 (35%)', '轻量高斯模糊，保留更多背景色彩细节'),
-                  ('standard', '标准液态 (68%)', '细腻边缘高光与背景折射'),
-                  ('deep', '深邃毛玻璃 (100%)', '高浓度深邃磨砂，强化前景文字对比'),
-                  ('solid', '减少透明度 (0%)', '使用实色面板，提升阅读清晰度'),
-                ],
-                onSelected: (val) async {
-                  await widget.storage.setGlassBlurLevel(val);
-                  GlassworkBackdrop.reduceTransparency.value = val == 'solid';
-                  GlassworkBackdrop.intensity.value =
-                      widget.storage.glassBlurStrength;
-                  refreshBoth();
-                },
-              ),
-            ],
-          ),
-        ],
       ],
     );
   }

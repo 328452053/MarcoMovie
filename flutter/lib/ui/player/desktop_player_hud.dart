@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart'
@@ -107,13 +108,15 @@ class DesktopScrubPreviewCapsule extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final effectiveReduce = reduceTransparency ||
+    final win = isWindowsDesktopUi;
+    final effectiveReduce = win ||
+        reduceTransparency ||
         IosLiquidGlassBridge.reduceTransparency ||
         GlassworkBackdrop.reduceTransparency.value ||
         MediaQuery.highContrastOf(context);
-    final bgColor = effectiveReduce || isWindowsDesktopUi
-        ? const Color(0xEB16161C)
-        : const Color(0xCC16161C);
+    final bgColor = win
+        ? const Color(0xF51A1B1F)
+        : (effectiveReduce ? const Color(0xEB16161C) : const Color(0xCC16161C));
     final arrow = direction >= 0 ? '⏩' : '⏪';
     final speedPart =
         isHoldPreview ? ' · ${speedSecPerSec.round()}s/s' : '';
@@ -123,17 +126,26 @@ class DesktopScrubPreviewCapsule extends StatelessWidget {
         key: const Key('desktop-scrub-preview-capsule'),
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
         decoration: BoxDecoration(
-          color: bgColor,
-          borderRadius: BorderRadius.circular(18),
+          gradient: win
+              ? const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0xF025221F), Color(0xF6181614)],
+                )
+              : null,
+          color: win ? null : bgColor,
+          borderRadius: BorderRadius.circular(win ? 12 : 18),
           border: Border.all(
-            color: Colors.white.withValues(alpha: effectiveReduce ? 0.45 : 0.22),
-            width: 0.85,
+            color: win
+                ? const Color(0x2CFFF5E6)
+                : Colors.white.withValues(alpha: effectiveReduce ? 0.45 : 0.22),
+            width: win ? 1.0 : 0.85,
           ),
           boxShadow: const [
             BoxShadow(
-              color: Color(0x52000000),
-              blurRadius: 18,
-              offset: Offset(0, 6),
+              color: Color(0x5A000000),
+              blurRadius: 20,
+              offset: Offset(0, 7),
             ),
           ],
         ),
@@ -541,6 +553,7 @@ class _DesktopPlayerHudState extends State<DesktopPlayerHud> {
       bool highlighted = false,
       Key? key,
     }) {
+      final win = isWindowsDesktopUi;
       return TextButton.icon(
         key: key,
         onPressed: action,
@@ -548,13 +561,18 @@ class _DesktopPlayerHudState extends State<DesktopPlayerHud> {
           foregroundColor:
               highlighted ? AppleColors.systemCyan : const Color(0xEEFFFFFF),
           backgroundColor: highlighted
-              ? Colors.white.withValues(alpha: 0.12)
+              ? (win
+                  ? const Color(0xFF232832)
+                  : Colors.white.withValues(alpha: 0.12))
               : Colors.transparent,
           overlayColor: Colors.white.withValues(alpha: 0.12),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           minimumSize: const Size(0, 36),
+          side: win && highlighted
+              ? const BorderSide(color: Color(0x455AC8FA), width: 1)
+              : null,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(win ? 6 : 10),
           ),
         ),
         icon: Icon(icon, size: 16),
@@ -1081,13 +1099,41 @@ class DesktopPlayerMorePopover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final win = isWindowsDesktopUi;
+    final radius = win ? 14.0 : 16.0;
+    final Widget innerContent = Material(
+      type: MaterialType.transparency,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < sections.length; i++) ...[
+              if (i > 0)
+                Divider(
+                  height: 14,
+                  indent: 14,
+                  endIndent: 14,
+                  color: Colors.white.withValues(alpha: 0.08),
+                ),
+              sections[i],
+            ],
+          ],
+        ),
+      ),
+    );
     return Container(
       key: const Key('desktop-more-menu-popover'),
       width: 312,
       decoration: BoxDecoration(
-        color: const Color(0xF2141821),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+        color: win ? null : const Color(0xF2141821),
+        borderRadius: BorderRadius.circular(radius),
+        border: win
+            ? null
+            : Border.all(
+                color: Colors.white.withValues(alpha: 0.14),
+              ),
         boxShadow: const [
           BoxShadow(
             color: Color(0x7A000000),
@@ -1097,29 +1143,24 @@ class DesktopPlayerMorePopover extends StatelessWidget {
         ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(16),
-        child: Material(
-          type: MaterialType.transparency,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(vertical: 10),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (var i = 0; i < sections.length; i++) ...[
-                  if (i > 0)
-                    Divider(
-                      height: 14,
-                      indent: 14,
-                      endIndent: 14,
-                      color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(radius),
+        child: win
+            ? BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 15, sigmaY: 15),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0xDE24211E), Color(0xEE171513)],
                     ),
-                  sections[i],
-                ],
-              ],
-            ),
-          ),
-        ),
+                    borderRadius: BorderRadius.circular(radius),
+                    border: Border.all(color: const Color(0x2EFFF5E6)),
+                  ),
+                  child: innerContent,
+                ),
+              )
+            : innerContent,
       ),
     );
   }
@@ -1397,8 +1438,9 @@ class _DesktopSegmentPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final radius = isWindowsDesktopUi ? 6.0 : 8.0;
     return InkWell(
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(radius),
       onTap: onTap,
       child: Container(
         height: 34,
@@ -1407,12 +1449,16 @@ class _DesktopSegmentPill extends StatelessWidget {
         decoration: BoxDecoration(
           color: selected
               ? const Color(0xFF2D4364)
-              : Colors.white.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(8),
+              : (isWindowsDesktopUi
+                  ? const Color(0xFF25262B)
+                  : Colors.white.withValues(alpha: 0.06)),
+          borderRadius: BorderRadius.circular(radius),
           border: Border.all(
             color: selected
                 ? const Color(0xFF4C9AFF)
-                : Colors.white.withValues(alpha: 0.08),
+                : (isWindowsDesktopUi
+                    ? const Color(0x22FFF7EB)
+                    : Colors.white.withValues(alpha: 0.08)),
           ),
         ),
         child: FittedBox(

@@ -525,6 +525,8 @@ class _MarcoMovieAppState extends State<MarcoMovieApp>
   ]);
   final IosRootTabNavigatorObserver _rootTabNavigatorObserver =
       IosRootTabNavigatorObserver();
+  final WindowsModalRouteObserver _windowsModalRouteObserver =
+      WindowsModalRouteObserver();
 
   @override
   void initState() {
@@ -534,6 +536,7 @@ class _MarcoMovieAppState extends State<MarcoMovieApp>
 
   @override
   void dispose() {
+    _windowsModalRouteObserver.reset();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -560,6 +563,7 @@ class _MarcoMovieAppState extends State<MarcoMovieApp>
           scrollBehavior: const AppScrollBehavior(),
           navigatorObservers: <NavigatorObserver>[
             _rootTabNavigatorObserver,
+            if (!kIsWeb && Platform.isWindows) _windowsModalRouteObserver,
             if (OhosRuntime.isOhos) _ohosDockObserver,
           ],
           title: 'Marco Movie',

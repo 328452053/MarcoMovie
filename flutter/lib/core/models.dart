@@ -1011,6 +1011,10 @@ class CmsEpisode {
     final uri = Uri.tryParse(url);
     if (uri == null || uri.userInfo.isNotEmpty || uri.hasPort) return null;
     if (uri.scheme == 'mmcloud' && const {'uc', 'baidu', 'ali'}.contains(uri.host)) return uri.host;
+    if (uri.scheme == 'mmcloudlib' && uri.host == 'play') {
+      final p = (uri.queryParameters['provider'] ?? '').trim().toLowerCase();
+      if (const {'uc', 'baidu', 'ali', 'quark'}.contains(p)) return p;
+    }
     if ((uri.scheme == 'mmwogg' && uri.host == 'quark') ||
         (uri.scheme == 'mmquark' && uri.host == 'owned')) return 'quark';
     return null;
