@@ -73,7 +73,8 @@ public final class MarcoWalletCardView: UIControl {
 
     // Top exposed strip (always clean and crisp in stacked mode)
     private let topStripContainer = UIView()
-    private let brandSquircle = MarcoGradientSquircleView(cornerRadius: 10, iconSize: 20)
+    private let iconSlotContainer = UIView()
+    private var brandSquircle: MarcoGradientSquircleView?
     private let symbolBadge = UIView()
     private let symbolIconView = UIImageView()
     private let titleLabel = UILabel()
@@ -134,14 +135,15 @@ public final class MarcoWalletCardView: UIControl {
         topStripContainer.isUserInteractionEnabled = false
         cardSurface.addSubview(topStripContainer)
 
-        brandSquircle.translatesAutoresizingMaskIntoConstraints = false
-        brandSquircle.isUserInteractionEnabled = false
-        topStripContainer.addSubview(brandSquircle)
+        iconSlotContainer.translatesAutoresizingMaskIntoConstraints = false
+        iconSlotContainer.isUserInteractionEnabled = false
+        iconSlotContainer.backgroundColor = .clear
+        topStripContainer.addSubview(iconSlotContainer)
 
         symbolBadge.translatesAutoresizingMaskIntoConstraints = false
         symbolBadge.isUserInteractionEnabled = false
         symbolBadge.applyContinuousCorners(10)
-        topStripContainer.addSubview(symbolBadge)
+        iconSlotContainer.addSubview(symbolBadge)
 
         symbolIconView.translatesAutoresizingMaskIntoConstraints = false
         symbolIconView.contentMode = .scaleAspectFit
@@ -216,22 +218,22 @@ public final class MarcoWalletCardView: UIControl {
             topStripContainer.trailingAnchor.constraint(equalTo: cardSurface.trailingAnchor),
             topStripContainer.heightAnchor.constraint(equalToConstant: 54),
 
-            brandSquircle.leadingAnchor.constraint(equalTo: topStripContainer.leadingAnchor, constant: 14),
-            brandSquircle.centerYAnchor.constraint(equalTo: topStripContainer.centerYAnchor),
-            brandSquircle.widthAnchor.constraint(equalToConstant: 32),
-            brandSquircle.heightAnchor.constraint(equalToConstant: 32),
+            iconSlotContainer.leadingAnchor.constraint(equalTo: topStripContainer.leadingAnchor, constant: 14),
+            iconSlotContainer.centerYAnchor.constraint(equalTo: topStripContainer.centerYAnchor),
+            iconSlotContainer.widthAnchor.constraint(equalToConstant: 36),
+            iconSlotContainer.heightAnchor.constraint(equalToConstant: 36),
 
-            symbolBadge.leadingAnchor.constraint(equalTo: topStripContainer.leadingAnchor, constant: 14),
-            symbolBadge.centerYAnchor.constraint(equalTo: topStripContainer.centerYAnchor),
-            symbolBadge.widthAnchor.constraint(equalToConstant: 32),
-            symbolBadge.heightAnchor.constraint(equalToConstant: 32),
+            symbolBadge.topAnchor.constraint(equalTo: iconSlotContainer.topAnchor),
+            symbolBadge.leadingAnchor.constraint(equalTo: iconSlotContainer.leadingAnchor),
+            symbolBadge.trailingAnchor.constraint(equalTo: iconSlotContainer.trailingAnchor),
+            symbolBadge.bottomAnchor.constraint(equalTo: iconSlotContainer.bottomAnchor),
 
             symbolIconView.centerXAnchor.constraint(equalTo: symbolBadge.centerXAnchor),
             symbolIconView.centerYAnchor.constraint(equalTo: symbolBadge.centerYAnchor),
-            symbolIconView.widthAnchor.constraint(equalToConstant: 17),
-            symbolIconView.heightAnchor.constraint(equalToConstant: 17),
+            symbolIconView.widthAnchor.constraint(equalToConstant: 18),
+            symbolIconView.heightAnchor.constraint(equalToConstant: 18),
 
-            titleLabel.leadingAnchor.constraint(equalTo: brandSquircle.trailingAnchor, constant: 10),
+            titleLabel.leadingAnchor.constraint(equalTo: iconSlotContainer.trailingAnchor, constant: 10),
             titleLabel.centerYAnchor.constraint(equalTo: topStripContainer.centerYAnchor),
 
             tagLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 6),
@@ -277,18 +279,36 @@ public final class MarcoWalletCardView: UIControl {
             : UIColor.white.withAlphaComponent(0.68)
 
         if let brandIcon = spec.brandIcon {
-            brandSquircle.isHidden = false
+            let squircle: MarcoGradientSquircleView
+            if let existing = brandSquircle {
+                squircle = existing
+            } else {
+                let created = MarcoGradientSquircleView(cornerRadius: 10, iconSize: 21)
+                created.translatesAutoresizingMaskIntoConstraints = false
+                created.isUserInteractionEnabled = false
+                iconSlotContainer.addSubview(created)
+                NSLayoutConstraint.activate([
+                    created.topAnchor.constraint(equalTo: iconSlotContainer.topAnchor),
+                    created.leadingAnchor.constraint(equalTo: iconSlotContainer.leadingAnchor),
+                    created.trailingAnchor.constraint(equalTo: iconSlotContainer.trailingAnchor),
+                    created.bottomAnchor.constraint(equalTo: iconSlotContainer.bottomAnchor),
+                ])
+                brandSquircle = created
+                squircle = created
+            }
+            squircle.isHidden = false
             symbolBadge.isHidden = true
-            brandSquircle.configure(brand: brandIcon, iconSize: 20, cornerRadius: 9)
+            squircle.configure(brand: brandIcon, iconSize: 21, cornerRadius: 10)
         } else {
-            brandSquircle.isHidden = true
+            brandSquircle?.removeFromSuperview()
+            brandSquircle = nil
             symbolBadge.isHidden = false
             symbolBadge.backgroundColor = spec.isLightCard
                 ? MarcoColors.accentTint.withAlphaComponent(0.14)
                 : UIColor.white.withAlphaComponent(0.20)
             symbolIconView.image = MarcoSymbols.image(
                 spec.symbolName,
-                pointSize: 15,
+                pointSize: 16,
                 weight: .semibold,
                 hierarchicalColor: spec.isLightCard ? MarcoColors.accentTint : .white
             )
@@ -539,6 +559,7 @@ public final class MarcoWalletCardStackView: UIView {
             let savedTransform = card.transform
             card.transform = .identity
             card.frame = CGRect(x: edgeInset, y: y, width: max(1, w - edgeInset * 2), height: cardH)
+            card.layoutIfNeeded()
             card.transform = savedTransform
             card.layer.shadowOpacity = (idx == 0 && !isFanned) ? 0.10 : 0.22
 

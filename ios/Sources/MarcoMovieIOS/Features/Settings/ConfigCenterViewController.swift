@@ -1805,9 +1805,9 @@ public final class ConfigCenterViewController: UIViewController {
 
         sourceCentersWalletDeck.translatesAutoresizingMaskIntoConstraints = false
         sourceCentersWalletDeck.accessibilityIdentifier = "marco.config_center.source_centers_wallet"
-        sourceCentersWalletDeck.exposedStripHeight = 52
-        sourceCentersWalletDeck.frontCardBodyHeight = 104
-        sourceCentersWalletDeck.fannedSpacing = 10
+        sourceCentersWalletDeck.collapsedPeekHeight = 52
+        sourceCentersWalletDeck.frontCardHeight = 104
+        sourceCentersWalletDeck.fannedCardSpacing = 10
 
         outerStack.addArrangedSubview(headerRow)
         outerStack.addArrangedSubview(sourceCentersSubtitleLabel)
@@ -1864,7 +1864,7 @@ public final class ConfigCenterViewController: UIViewController {
         let statuses = sourceCenterStatuses
         sourceCentersContainer.isHidden = statuses.isEmpty
         guard !statuses.isEmpty else {
-            sourceCentersWalletDeck.configure(cards: [])
+            sourceCentersWalletDeck.setCards([])
             return
         }
 
@@ -1926,7 +1926,7 @@ public final class ConfigCenterViewController: UIViewController {
                 }
             )
         }
-        sourceCentersWalletDeck.configure(cards: specs)
+        sourceCentersWalletDeck.setCards(specs)
     }
 
     private static func walletPalette(
@@ -2105,9 +2105,9 @@ public final class ConfigCenterViewController: UIViewController {
 
         netdiskWalletDeck.translatesAutoresizingMaskIntoConstraints = false
         netdiskWalletDeck.accessibilityIdentifier = "marco.config_center.netdisk_wallet_deck"
-        netdiskWalletDeck.exposedStripHeight = 52
-        netdiskWalletDeck.frontCardBodyHeight = 104
-        netdiskWalletDeck.fannedSpacing = 10
+        netdiskWalletDeck.collapsedPeekHeight = 52
+        netdiskWalletDeck.frontCardHeight = 104
+        netdiskWalletDeck.fannedCardSpacing = 10
 
         outer.addArrangedSubview(headerRow)
         outer.addArrangedSubview(hintLabel)
@@ -2375,7 +2375,7 @@ public final class ConfigCenterViewController: UIViewController {
                 }
             )
         }
-        netdiskWalletDeck.configure(cards: specs)
+        netdiskWalletDeck.setCards(specs)
     }
 
     private static func blendedColor(_ a: UIColor, with b: UIColor, ratio: CGFloat) -> UIColor {
@@ -4382,8 +4382,11 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
                 }
                 guard !Task.isCancelled else { return }
                 MarcoHaptics.success()
-                if let webUrl = Self.firstHttpUrl(in: [resolved.url]),
-                   resolved.url.lowercased().contains("config") || resolved.url.lowercased().contains("127.0.0.1") || resolved.url.lowercased().contains("localhost")
+                let resolvedUrlText = !resolved.originalUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? resolved.originalUrl
+                    : resolved.playableUrl.absoluteString
+                if let webUrl = Self.firstHttpUrl(in: [resolvedUrlText, resolved.playableUrl.absoluteString]),
+                   resolvedUrlText.lowercased().contains("config") || resolvedUrlText.lowercased().contains("127.0.0.1") || resolvedUrlText.lowercased().contains("localhost")
                 {
                     let alert = UIAlertController(
                         title: episode.name,
