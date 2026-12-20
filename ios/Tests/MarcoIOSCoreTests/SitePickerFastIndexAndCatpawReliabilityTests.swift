@@ -183,7 +183,7 @@ final class SitePickerFastIndexAndCatpawReliabilityTests: XCTestCase {
             let subId = "sub_\(i % 10)"
             let rawKey = "site_\(i)"
             let canonical = CmsSite.canonicalScopedKey(rawKey: rawKey, subscriptionId: subId)
-            switch i % 6 {
+            switch (i / 3) % 6 {
             case 0:
                 // JSON 3-tuple with escaped forward slashes (`\/`)
                 removedKeys.append("[\"\(subId)\",\"orig_\(i)\",\"https:\\/\\/origin.marco.test\\/s\\/\(i)\"]")
@@ -539,8 +539,18 @@ final class SitePickerFastIndexAndCatpawReliabilityTests: XCTestCase {
             installTimeoutSeconds: 65.0
         )
         XCTAssertEqual(t4AttemptsA.value, 2, "installBundle must retry /t4 exactly once after HTTP 503 bundle_timeout")
-        XCTAssertTrue(normalizedT4.contains("k9280_demo"))
-        XCTAssertTrue(normalizedT4.contains("catpaw://"))
+        let t4Json = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(normalizedT4.utf8)) as? [String: Any],
+            "Expected valid JSON object from installBundle"
+        )
+        let t4Sites = try XCTUnwrap(t4Json["sites"] as? [[String: Any]])
+        XCTAssertEqual(t4Sites.count, 1)
+        XCTAssertEqual(t4Sites.first?["key"] as? String, "k9280_demo")
+        let normalizedApi = (t4Sites.first?["api"] as? String) ?? ""
+        XCTAssertTrue(
+            normalizedApi.hasPrefix("catpaw://") && normalizedApi.hasSuffix("/api/spider/k9280_demo/0"),
+            "Expected durable catpaw:// API URL, got '\(normalizedApi)'"
+        )
 
         // Case B: Non-timeout HTTP 503 (bundle_start_failed) must fail fast without blind retry
         let t4AttemptsB = CatpawReliabilityLockedBox<Int>(0)
