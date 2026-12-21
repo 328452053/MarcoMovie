@@ -425,15 +425,12 @@ private final class WalletCardFinish {
 
     let face: UIImage
     let emblem: UIImage?
-    let rim: [CGColor]
     let ink: UIColor
 
     private init(brand: MarcoResourceBrandIcon?, pattern: MarcoWalletPosterPattern) {
         let base = brand?.colorEnd ?? MarcoWalletPosterPattern.color(pattern.colors.paper)
         let light = brand?.colorStart ?? base
         ink = brand == nil ? MarcoWalletPosterPattern.color(pattern.colors.ink) : .white
-        rim = [Self.tint(light, toward: 1, by: 0.76), light,
-               Self.tint(base, toward: 0, by: 0.24), Self.tint(base, toward: 0, by: 0.54)].map(\.cgColor)
         let format = UIGraphicsImageRendererFormat()
         format.preferredRange = .standard
         format.scale = 2
@@ -465,11 +462,10 @@ private final class WalletCardFinish {
             }
             cg.restoreGState()
 
-            // A narrow reflected edge and soft falloff meet the thicker bottom lip.
-            Self.gradient(cg, [UIColor.white.withAlphaComponent(0.40), UIColor.white.withAlphaComponent(0.09),
-                               UIColor.white.withAlphaComponent(0), UIColor.black.withAlphaComponent(0.04),
-                               UIColor.black.withAlphaComponent(0.18)],
-                          stops: [0, 0.035, 0.35, 0.94, 1], from: .zero, to: CGPoint(x: 0, y: 200))
+            // Broad lighting across the face, with no separate lower lip.
+            Self.gradient(cg, [UIColor.white.withAlphaComponent(0.14), .clear,
+                               UIColor.black.withAlphaComponent(0.06)],
+                          stops: [0, 0.42, 1], from: .zero, to: CGPoint(x: 0, y: 200))
         }
     }
 
@@ -513,12 +509,7 @@ private final class WalletCardFinish {
     }
 }
 
-private final class WalletCardRim: UIView {
-    override class var layerClass: AnyClass { CAGradientLayer.self }
-}
-
 public final class MarcoWalletCardView: UIControl {
-    private let rim = WalletCardRim()
     private let paper = UIImageView()
     private let titleLabel = UILabel()
     private let monogramLabel = UILabel()
@@ -538,20 +529,12 @@ public final class MarcoWalletCardView: UIControl {
         isAccessibilityElement = true
         accessibilityTraits = .button
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.14
-        layer.shadowRadius = 8
-        layer.shadowOffset = CGSize(width: 0, height: 5)
-        rim.isUserInteractionEnabled = false
-        rim.clipsToBounds = true
-        rim.layer.cornerCurve = .continuous
-        (rim.layer as? CAGradientLayer)?.locations = [0, 0.2, 0.92, 1]
-        addSubview(rim)
-
+        layer.shadowOpacity = 0.07
+        layer.shadowRadius = 10
+        layer.shadowOffset = CGSize(width: 0, height: 2)
         paper.clipsToBounds = true
         paper.layer.cornerCurve = .continuous
-        paper.layer.borderWidth = 0.65
-        paper.layer.borderColor = UIColor.white.withAlphaComponent(0.36).cgColor
-        rim.addSubview(paper)
+        addSubview(paper)
         for label in [titleLabel, monogramLabel, statusLabel, tagLabel] {
             label.adjustsFontSizeToFitWidth = true
             label.baselineAdjustment = .alignCenters
@@ -592,7 +575,6 @@ public final class MarcoWalletCardView: UIControl {
         guard finish !== material else { return }
         finish = material
         paper.image = material.face
-        (rim.layer as? CAGradientLayer)?.colors = material.rim
         for label in [titleLabel, monogramLabel, statusLabel, tagLabel] {
             label.textColor = material.ink
             label.shadowColor = spec.brandIcon == nil ? nil : UIColor.black.withAlphaComponent(0.22)
@@ -629,7 +611,7 @@ public final class MarcoWalletCardView: UIControl {
     private func fitExposedHeader() {
         guard paper.bounds.height > 0 else { return }
         let sy = paper.bounds.height / WalletCardFinish.size.height
-        let exposed = exposedHeightRatio * bounds.height / sy - paper.frame.minY / sy
+        let exposed = exposedHeightRatio * WalletCardFinish.size.height
         let centerY = min(35.5, exposed / 2)
         let scale = min(1, max(0.43, (exposed - 9) / 45))
         titleLabel.center = CGPoint(x: 21 * paper.bounds.width / WalletCardFinish.size.width, y: centerY * sy)
@@ -650,13 +632,10 @@ public final class MarcoWalletCardView: UIControl {
         super.layoutSubviews()
         guard bounds.width > 1, bounds.height > 1 else { return }
         let radius = bounds.width * 0.085
-        let lip = bounds.width / WalletCardFinish.size.width
-        rim.center = CGPoint(x: bounds.midX, y: bounds.midY)
-        rim.bounds = bounds
-        rim.layer.cornerRadius = radius
-        paper.frame = bounds.inset(by: UIEdgeInsets(top: 1.5 * lip, left: 1.5 * lip,
-                                                   bottom: 4.5 * lip, right: 1.5 * lip))
-        paper.layer.cornerRadius = radius - 1.5 * lip
+        // One edge for artwork, hit testing and shadow at every scale.
+        paper.bounds = bounds
+        paper.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        paper.layer.cornerRadius = radius
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath
 
         let sx = paper.bounds.width / WalletCardFinish.size.width
@@ -702,7 +681,7 @@ public final class MarcoWalletCardView: UIControl {
             let pressed = isHighlighted && !UIAccessibility.isReduceMotionEnabled
             UIView.animate(withDuration: pressed ? 0.10 : 0.18, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
-                self.rim.transform = pressed ? CGAffineTransform(scaleX: 0.98, y: 0.98) : .identity
+                self.paper.transform = pressed ? CGAffineTransform(scaleX: 0.99, y: 0.99) : .identity
             }
         }
     }
@@ -1269,8 +1248,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     }
 
     /// Smoothly returns the lifted hero card back to its resting slot in the deck.
-    /// Keeps the hero opaque throughout flight while hiding the duplicate source card,
-    /// then cross-melts during the final 130ms settle so partially covered cards never pop in Z.
+    /// The source stays hidden until the floating face reaches its exact resting position.
     public func putBackLiftedCard(animated: Bool, completion: (() -> Void)? = nil) {
         guard let overlay = activeDetailOverlay else {
             completion?()
@@ -1322,19 +1300,21 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             overlay.animateBackdropOut()
         }
         UIView.animate(
-            withDuration: 0.38, delay: 0, usingSpringWithDamping: 0.88, initialSpringVelocity: 0.24,
+            withDuration: 0.32, delay: 0, usingSpringWithDamping: 0.94, initialSpringVelocity: 0.2,
             options: [.beginFromCurrentState, .allowUserInteraction]
         ) {
             overlay.morphHeroCard(toCenter: center, size: card.bounds.size,
                                   transform3D: card.restingTransform3D, exposure: card.exposedHeightRatio)
-        } completion: { _ in
-            finish()
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self, weak overlay, weak card] in
-            guard let self, let overlay, self.activeDetailOverlay === overlay else { return }
-            card?.isHidden = false
-            UIView.animate(withDuration: 0.13, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+        } completion: { [weak self] _ in
+            guard let self, self.activeDetailOverlay === overlay else { return }
+            // Reveal the backing face only when both outlines coincide. Cross-fade
+            // the covered part under its neighbors without a second cast shadow.
+            card.isHidden = false
+            overlay.clearFlightShadow()
+            UIView.animate(withDuration: 0.09, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
                 overlay.fadeHeroForDeckSettle()
+            } completion: { _ in
+                finish()
             }
         }
     }
@@ -1825,7 +1805,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             card.restingTransform3D = transform
             card.layer.transform = transform
             card.layer.zPosition = CGFloat(pose.zPosition)
-            card.layer.shadowOpacity = Float(pose.shadowOpacity) * (isDark ? 1.65 : 1)
+            card.layer.shadowOpacity = Float(pose.shadowOpacity) * (isDark ? 0.85 : 0.65)
             card.alpha = CGFloat(pose.alpha)
         }
 
@@ -2272,6 +2252,7 @@ private final class WalletCardPopupView: UIView, UIGestureRecognizerDelegate {
 
     func animateBackdropIn() { backdrop.alpha = 1 }
     func animateBackdropOut() { backdrop.alpha = 0 }
+    func clearFlightShadow() { hero.layer.shadowOpacity = 0 }
     func fadeHeroForDeckSettle() { hero.alpha = 0 }
 
     func animateHeroToPopup() {

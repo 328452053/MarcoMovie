@@ -8485,6 +8485,11 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let quark = try XCTUnwrap(findView(
             accessibilityIdentifier: "marco.config_center.wallet_card.quark", in: netdiskDeck
         ) as? MarcoWalletCardView)
+        let face = try XCTUnwrap(quark.subviews.first as? UIImageView)
+        XCTAssertEqual(face.frame, quark.bounds, "The face must reach the lower edge without an offset duplicate rim")
+        XCTAssertEqual(face.layer.borderWidth, 0)
+        XCTAssertEqual(face.layer.cornerCurve, .continuous)
+        XCTAssertLessThanOrEqual(quark.layer.shadowOffset.height, 2)
         netdiskDeck.setSpacingMode(.tightDeck, animated: false)
         netdiskDeck.resetScrollToTop(animated: false)
         cfgVC.view.layoutIfNeeded()
