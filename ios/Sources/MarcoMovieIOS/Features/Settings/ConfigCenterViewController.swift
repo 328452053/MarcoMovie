@@ -207,6 +207,7 @@ private final class ExpandableNetdiskCardView: UIView {
 
     private var isExpandedState = false
     private var isDetailBodyBuilt = false
+    private var isFloatingEmbedMode = false
     private var lastAppliedCredential: String = ""
     var isDetailBodyBuiltForTesting: Bool { isDetailBodyBuilt }
 
@@ -340,12 +341,15 @@ private final class ExpandableNetdiskCardView: UIView {
         detailStack.axis = .vertical
         detailStack.spacing = 12
         detailStack.isLayoutMarginsRelativeArrangement = true
-        detailStack.layoutMargins = UIEdgeInsets(top: 0, left: 14, bottom: 14, right: 14)
+        detailStack.layoutMargins = isFloatingEmbedMode
+            ? UIEdgeInsets(top: 2, left: 0, bottom: 2, right: 0)
+            : UIEdgeInsets(top: 0, left: 14, bottom: 14, right: 14)
         detailStack.isHidden = !isExpandedState
         mainStack.addArrangedSubview(detailStack)
 
         divider.backgroundColor = MarcoColors.separator
         divider.translatesAutoresizingMaskIntoConstraints = false
+        divider.isHidden = isFloatingEmbedMode
         let dividerH = divider.heightAnchor.constraint(equalToConstant: 1.0 / max(UIScreen.main.scale, 1.0))
         dividerH.priority = UILayoutPriority(999)
         dividerH.isActive = true
@@ -800,6 +804,8 @@ private final class ExpandableNetdiskCardView: UIView {
     }
 
     func setModalSheetMode(_ enabled: Bool) {
+        isFloatingEmbedMode = false
+        headerControl.isHidden = false
         headerControl.isUserInteractionEnabled = !enabled
         chevronView.isHidden = enabled
         if enabled {
@@ -809,6 +815,31 @@ private final class ExpandableNetdiskCardView: UIView {
         } else {
             backgroundColor = MarcoColors.cardSurface
             applyHairlineBorder()
+        }
+        if isDetailBodyBuilt {
+            divider.isHidden = false
+            detailStack.layoutMargins = UIEdgeInsets(top: 0, left: 14, bottom: 14, right: 14)
+        }
+    }
+
+    func setFloatingEmbedMode(_ enabled: Bool) {
+        isFloatingEmbedMode = enabled
+        headerControl.isHidden = enabled
+        headerControl.isUserInteractionEnabled = !enabled
+        chevronView.isHidden = enabled
+        if enabled {
+            backgroundColor = .clear
+            layer.borderWidth = 0
+            layer.borderColor = nil
+        } else {
+            backgroundColor = MarcoColors.cardSurface
+            applyHairlineBorder()
+        }
+        if isDetailBodyBuilt {
+            divider.isHidden = enabled
+            detailStack.layoutMargins = enabled
+                ? UIEdgeInsets(top: 2, left: 0, bottom: 2, right: 0)
+                : UIEdgeInsets(top: 0, left: 14, bottom: 14, right: 14)
         }
     }
 
@@ -1097,6 +1128,10 @@ public final class ConfigCenterViewController: UIViewController {
         driveCards.values.filter(\.isDetailBodyBuiltForTesting).count
     }
 
+    /// Exposed for simulator QA verifying interactive floating Apple Wallet lift/put-back behavior.
+    public var sourceCentersWalletDeckForTesting: MarcoWalletCardStackView { sourceCentersWalletDeck }
+    public var netdiskWalletDeckForTesting: MarcoWalletCardStackView { netdiskWalletDeck }
+
     // Privacy Space One-Click Outer Settings Import Banner (shown only when unlocked)
     private let privacyImportBanner = UIView()
     private let privacyImportButton = UIButton(type: .system)
@@ -1291,16 +1326,32 @@ public final class ConfigCenterViewController: UIViewController {
         )
     }
 
+    private func syncWalletFloatingStageHost() {
+        let host = navigationController?.view ?? view
+        sourceCentersWalletDeck.floatingStageHostView = host
+        netdiskWalletDeck.floatingStageHostView = host
+    }
+
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        syncWalletFloatingStageHost()
         if needsFullRefreshWhenVisible {
             needsFullRefreshWhenVisible = false
             refreshAllUI(refreshSourceCenters: true)
         }
     }
 
+    public override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if isMovingFromParent || isBeingDismissed {
+            sourceCentersWalletDeck.putBackLiftedCard(animated: false)
+            netdiskWalletDeck.putBackLiftedCard(animated: false)
+        }
+    }
+
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        syncWalletFloatingStageHost()
         updateContentHorizontalMargins()
     }
 
@@ -1328,6 +1379,7 @@ public final class ConfigCenterViewController: UIViewController {
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        syncWalletFloatingStageHost()
         if !didScrollToInitialDrive, let target = initialDriveFilter {
             didScrollToInitialDrive = true
             presentDriveActionPopup(for: target)
@@ -1340,6 +1392,8 @@ public final class ConfigCenterViewController: UIViewController {
     }
 
     @objc private func closeSheetTapped() {
+        sourceCentersWalletDeck.putBackLiftedCard(animated: false)
+        netdiskWalletDeck.putBackLiftedCard(animated: false)
         sourceCentersLoadTask?.cancel()
         qrPollTask?.cancel()
         immediateQrPollTask?.cancel()
@@ -1801,13 +1855,14 @@ public final class ConfigCenterViewController: UIViewController {
         sourceCentersSubtitleLabel.font = MarcoTypography.caption
         sourceCentersSubtitleLabel.textColor = MarcoColors.secondaryText
         sourceCentersSubtitleLabel.numberOfLines = 2
-        sourceCentersSubtitleLabel.text = "点击任意源卡片进入专属配置中心 · 完整支持该源自带配置菜单、互动选项与 Cookie 核验"
+        sourceCentersSubtitleLabel.text = "点击任意源卡片使其上浮展开同步详情与快捷操作 · 点击空白处即可放回卡包"
 
         sourceCentersWalletDeck.translatesAutoresizingMaskIntoConstraints = false
         sourceCentersWalletDeck.accessibilityIdentifier = "marco.config_center.source_centers_wallet"
-        sourceCentersWalletDeck.collapsedPeekHeight = 52
-        sourceCentersWalletDeck.frontCardHeight = 104
-        sourceCentersWalletDeck.fannedCardSpacing = 10
+        sourceCentersWalletDeck.collapsedPeekHeight = 54
+        sourceCentersWalletDeck.frontCardHeight = 128
+        sourceCentersWalletDeck.fannedCardSpacing = 12
+        sourceCentersWalletDeck.floatingStageHostView = navigationController?.view ?? view
 
         outerStack.addArrangedSubview(headerRow)
         outerStack.addArrangedSubview(sourceCentersSubtitleLabel)
@@ -1888,7 +1943,7 @@ public final class ConfigCenterViewController: UIViewController {
                     }
                     return "已同步：\(names.joined(separator: " · "))\(suffix)"
                 }
-                return "所属订阅：\(status.subscriptionName) · 轻点进入管理该源全部配置项"
+                return "所属订阅：\(status.subscriptionName) · 轻点上浮查看配置与同步详情"
             }()
             let pillBg: UIColor = {
                 if status.loggedInDriveCount > 0 && status.pendingDriveCount == 0 {
@@ -1916,17 +1971,197 @@ public final class ConfigCenterViewController: UIViewController {
                 brandIcon: nil,
                 watermarkSymbolName: palette.symbol,
                 accessibilityIdentifier: "marco.config_center.source_center_row.\(status.site.key)",
-                onTap: { [weak self] in
-                    guard let self = self else { return }
-                    SourceConfigCenterDetailViewController.presentOrPush(
-                        from: self,
-                        store: self.store,
-                        site: status.site
-                    )
-                }
+                expandedBodyBuilder: { [weak self] in
+                    guard let self = self else { return UIView() }
+                    return self.buildFloatingSourceCenterBody(for: status)
+                },
+                onTap: {}
             )
         }
         sourceCentersWalletDeck.setCards(specs)
+    }
+
+    private func buildFloatingSourceCenterBody(for status: SourceConfigCenterStatus) -> UIView {
+        let rootStack = UIStackView()
+        rootStack.axis = .vertical
+        rootStack.spacing = 12
+        rootStack.alignment = .fill
+
+        // 1. Metadata & Sync Summary Card
+        let infoCard = UIView()
+        infoCard.backgroundColor = MarcoColors.cardSurface
+        infoCard.applyContinuousCorners(14)
+        infoCard.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+
+        let infoStack = UIStackView()
+        infoStack.translatesAutoresizingMaskIntoConstraints = false
+        infoStack.axis = .vertical
+        infoStack.spacing = 8
+        infoCard.addSubview(infoStack)
+
+        let metaRow = UIStackView()
+        metaRow.axis = .horizontal
+        metaRow.alignment = .center
+        metaRow.spacing = 8
+
+        let subLabel = UILabel()
+        subLabel.text = "所属订阅：\(status.subscriptionName)"
+        subLabel.font = MarcoTypography.bodySemibold
+        subLabel.textColor = MarcoColors.primaryText
+        subLabel.numberOfLines = 1
+        subLabel.lineBreakMode = .byTruncatingTail
+
+        let kindPill = UILabel()
+        kindPill.text = "  \(status.kind.badgeTitle)  "
+        kindPill.font = MarcoTypography.badge
+        kindPill.textColor = MarcoColors.accentTint
+        kindPill.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
+        kindPill.applyContinuousCorners(7)
+        kindPill.setContentHuggingPriority(.required, for: .horizontal)
+        kindPill.setContentCompressionResistancePriority(.required, for: .horizontal)
+        kindPill.heightAnchor.constraint(equalToConstant: 20).isActive = true
+
+        metaRow.addArrangedSubview(subLabel)
+        metaRow.addArrangedSubview(kindPill)
+
+        let mechLabel = UILabel()
+        mechLabel.text = status.syncMechanismSummary.isEmpty
+            ? "支持打开该订阅源原生配置菜单与 Cookie 同步核验"
+            : status.syncMechanismSummary
+        mechLabel.font = MarcoTypography.caption
+        mechLabel.textColor = MarcoColors.secondaryText
+        mechLabel.numberOfLines = 0
+
+        infoStack.addArrangedSubview(metaRow)
+        infoStack.addArrangedSubview(mechLabel)
+
+        // Per-drive compact sync status rows (logged-in / synced / embedded drives)
+        let activeDriveEntries = status.driveEntries.filter {
+            $0.isLoggedInGlobally || $0.isSyncedToSource || $0.channel == .extEmbedded || $0.channel == .pendingSync
+        }
+        if !activeDriveEntries.isEmpty {
+            let drivesHeader = UILabel()
+            drivesHeader.text = "网盘凭证同步明细（\(activeDriveEntries.count)）"
+            drivesHeader.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+            drivesHeader.textColor = MarcoColors.tertiaryText
+            infoStack.addArrangedSubview(drivesHeader)
+
+            let driveRowsStack = UIStackView()
+            driveRowsStack.axis = .vertical
+            driveRowsStack.spacing = 6
+            for entry in activeDriveEntries.prefix(6) {
+                let row = UIStackView()
+                row.axis = .horizontal
+                row.alignment = .center
+                row.spacing = 8
+
+                let nameLbl = UILabel()
+                nameLbl.text = entry.provider.displayName
+                nameLbl.font = MarcoTypography.caption
+                nameLbl.textColor = MarcoColors.primaryText
+
+                let spacer = UIView()
+                spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+                let badge = UILabel()
+                badge.text = "  \(entry.channel.shortLabel)  "
+                badge.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
+                badge.applyContinuousCorners(7)
+                badge.setContentHuggingPriority(.required, for: .horizontal)
+                badge.heightAnchor.constraint(equalToConstant: 20).isActive = true
+                if entry.isSyncedToSource {
+                    badge.textColor = MarcoColors.success
+                    badge.backgroundColor = MarcoColors.success.withAlphaComponent(0.14)
+                } else if entry.channel == .pendingSync {
+                    badge.textColor = UIColor.systemOrange
+                    badge.backgroundColor = UIColor.systemOrange.withAlphaComponent(0.15)
+                } else if entry.channel == .extEmbedded {
+                    badge.textColor = MarcoColors.accentTint
+                    badge.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
+                } else {
+                    badge.textColor = MarcoColors.secondaryText
+                    badge.backgroundColor = MarcoColors.subtleFill
+                }
+
+                row.addArrangedSubview(nameLbl)
+                row.addArrangedSubview(spacer)
+                row.addArrangedSubview(badge)
+                driveRowsStack.addArrangedSubview(row)
+            }
+            if activeDriveEntries.count > 6 {
+                let moreLbl = UILabel()
+                moreLbl.text = "其余 \(activeDriveEntries.count - 6) 项可在完整配置中心查看"
+                moreLbl.font = MarcoTypography.badge
+                moreLbl.textColor = MarcoColors.tertiaryText
+                driveRowsStack.addArrangedSubview(moreLbl)
+            }
+            infoStack.addArrangedSubview(driveRowsStack)
+        } else {
+            let emptyDriveHint = UILabel()
+            emptyDriveHint.text = "尚未登录本机网盘 Cookie，可点击下方「个人网盘卡包」登录或直接进入源内配置菜单。"
+            emptyDriveHint.font = MarcoTypography.caption
+            emptyDriveHint.textColor = MarcoColors.tertiaryText
+            emptyDriveHint.numberOfLines = 0
+            infoStack.addArrangedSubview(emptyDriveHint)
+        }
+
+        NSLayoutConstraint.activate([
+            infoStack.topAnchor.constraint(equalTo: infoCard.topAnchor, constant: 12),
+            infoStack.leadingAnchor.constraint(equalTo: infoCard.leadingAnchor, constant: 12),
+            infoStack.trailingAnchor.constraint(equalTo: infoCard.trailingAnchor, constant: -12),
+            infoStack.bottomAnchor.constraint(equalTo: infoCard.bottomAnchor, constant: -12),
+        ])
+        rootStack.addArrangedSubview(infoCard)
+
+        // 2. Primary CTA: Open Source's Full Native Interactive Config Center
+        let openFullBtn = UIButton(type: .system)
+        openFullBtn.accessibilityIdentifier = "marco.config_center.floating.open_source_center.\(status.site.key)"
+        openFullBtn.setTitle(" 打开源内完整配置中心（兼容全部原生功能）", for: .normal)
+        openFullBtn.setTitleColor(.white, for: .normal)
+        openFullBtn.tintColor = .white
+        openFullBtn.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+        openFullBtn.titleLabel?.adjustsFontSizeToFitWidth = true
+        openFullBtn.titleLabel?.minimumScaleFactor = 0.85
+        openFullBtn.setImage(
+            MarcoSymbols.image("slider.horizontal.3", pointSize: 14, weight: .semibold, hierarchicalColor: .white),
+            for: .normal
+        )
+        openFullBtn.backgroundColor = MarcoColors.accentTint
+        openFullBtn.applyContinuousCorners(12)
+        openFullBtn.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        openFullBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        openFullBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            MarcoHaptics.selection()
+            self.sourceCentersWalletDeck.putBackLiftedCard(animated: false)
+            SourceConfigCenterDetailViewController.presentOrPush(
+                from: self,
+                store: self.store,
+                site: status.site
+            )
+        }, for: .touchUpInside)
+        rootStack.addArrangedSubview(openFullBtn)
+
+        // 3. Secondary CTA: Sync All Netdisk Cookies Immediately
+        let syncBtn = UIButton(type: .system)
+        syncBtn.setTitle(" 一键同步本机网盘 Cookie 到此源", for: .normal)
+        syncBtn.setTitleColor(MarcoColors.primaryText, for: .normal)
+        syncBtn.tintColor = MarcoColors.accentTint
+        syncBtn.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+        syncBtn.setImage(
+            MarcoSymbols.image("arrow.triangle.2.circlepath", pointSize: 13.5, weight: .semibold, hierarchicalColor: MarcoColors.accentTint),
+            for: .normal
+        )
+        syncBtn.backgroundColor = MarcoColors.cardSurface
+        syncBtn.applyContinuousCorners(12)
+        syncBtn.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        syncBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        syncBtn.addAction(UIAction { [weak self] _ in
+            self?.syncAllNetdiskCredentialsTapped()
+        }, for: .touchUpInside)
+        rootStack.addArrangedSubview(syncBtn)
+
+        return rootStack
     }
 
     private static func walletPalette(
@@ -2065,7 +2300,7 @@ public final class ConfigCenterViewController: UIViewController {
         headerRow.addArrangedSubview(netdiskWalletFanButton)
 
         let hintLabel = UILabel()
-        hintLabel.text = "11 大网盘简洁堆叠收纳 · 轻点任意网盘卡片即可拉起小弹窗完成扫码、App / 网页授权或手动配置"
+        hintLabel.text = "11 大网盘悬浮堆叠收纳 · 点击任意卡片上浮完成扫码、App / 网页授权或手动配置，点空白处放回"
         hintLabel.font = MarcoTypography.caption
         hintLabel.textColor = MarcoColors.secondaryText
         hintLabel.numberOfLines = 2
@@ -2105,9 +2340,10 @@ public final class ConfigCenterViewController: UIViewController {
 
         netdiskWalletDeck.translatesAutoresizingMaskIntoConstraints = false
         netdiskWalletDeck.accessibilityIdentifier = "marco.config_center.netdisk_wallet_deck"
-        netdiskWalletDeck.collapsedPeekHeight = 52
-        netdiskWalletDeck.frontCardHeight = 104
-        netdiskWalletDeck.fannedCardSpacing = 10
+        netdiskWalletDeck.collapsedPeekHeight = 54
+        netdiskWalletDeck.frontCardHeight = 128
+        netdiskWalletDeck.fannedCardSpacing = 12
+        netdiskWalletDeck.floatingStageHostView = navigationController?.view ?? view
 
         outer.addArrangedSubview(headerRow)
         outer.addArrangedSubview(hintLabel)
@@ -2170,6 +2406,21 @@ public final class ConfigCenterViewController: UIViewController {
     }
 
     private func presentDriveActionPopup(for provider: NetdiskProvider) {
+        if selectedFilterProvider != nil && selectedFilterProvider != provider {
+            selectedFilterProvider = nil
+            let snapshots = lastDriveSnapshots.isEmpty
+                ? snapshotDriveCredentials(for: Self.displayProviders)
+                : lastDriveSnapshots
+            updateFilterPillStyles(snapshots: snapshots)
+            renderNetdiskWalletDeck(snapshots: snapshots)
+        }
+
+        syncWalletFloatingStageHost()
+        if netdiskWalletDeck.liftCard(withId: provider.rawValue, animated: true) {
+            return
+        }
+
+        // Fallback modal sheet if deck host bounds are not ready yet.
         if let active = activeDriveSheet, active.presentingViewController != nil {
             if activeSheetProvider == provider {
                 return
@@ -2320,12 +2571,25 @@ public final class ConfigCenterViewController: UIViewController {
         let specs: [MarcoWalletCardSpec] = visibleProviders.map { provider in
             let brand = NetdiskBrandStyle.style(for: provider)
             let snap = resolvedSnapshots[provider] ?? snapshotDriveCredential(for: provider)
-            let summary = buildAccountSummary(
-                provider: provider,
-                credential: snap.credential,
-                isLoggedIn: snap.isLoggedIn,
-                isUsable: snap.isUsable
-            )
+            let summary: String = {
+                if provider == .uc {
+                    let dual = NetdiskService.parseUcDualCredential(snap.credential)
+                    if dual.isDualReady {
+                        return "PC Cookie ✓ · TV 原画 Token ✓（免会员满速原画已就绪）"
+                    } else if dual.hasPcCookie {
+                        return "PC Cookie ✓ · 可补扫② TV 原画 Token 解锁满速原画"
+                    } else if dual.hasTvToken {
+                        return "TV Token ✓ · 可补扫① 网页 Cookie 支持分享转存"
+                    }
+                    return "支持扫码①（网页 Cookie）+ 扫码②（TV 原画 Token）"
+                }
+                return buildAccountSummary(
+                    provider: provider,
+                    credential: snap.credential,
+                    isLoggedIn: snap.isLoggedIn,
+                    isUsable: snap.isUsable
+                )
+            }()
             let (statusText, statusBg): (String, UIColor) = {
                 if provider == .uc {
                     let dual = NetdiskService.parseUcDualCredential(snap.credential)
@@ -2359,7 +2623,7 @@ public final class ConfigCenterViewController: UIViewController {
                 title: provider.displayName,
                 tag: brand.shortTag,
                 subtitle: summary,
-                footerText: snap.isLoggedIn ? "已加密存入 Apple Keychain · 点击可浏览或更新授权" : "点击卡片弹起快捷授权弹窗（App / 扫码 / 网页 / 手动）",
+                footerText: snap.isLoggedIn ? "已加密存入 Apple Keychain · 轻点上浮浏览或更新授权" : "轻点卡片上浮展开（App / 扫码 / 网页 / 手动授权）",
                 statusText: statusText,
                 statusTint: .white,
                 statusBackground: statusBg,
@@ -2370,9 +2634,24 @@ public final class ConfigCenterViewController: UIViewController {
                 brandIcon: MarcoResourceBrandIcon.from(provider: provider),
                 watermarkSymbolName: brand.symbolName,
                 accessibilityIdentifier: "marco.config_center.wallet_card.\(provider.rawValue)",
-                onTap: { [weak self] in
-                    self?.presentDriveActionPopup(for: provider)
-                }
+                expandedBodyBuilder: { [weak self] in
+                    guard let self = self else { return UIView() }
+                    self.expandedProviders.insert(provider)
+                    let card = self.ensureDriveCard(for: provider)
+                    card.removeFromSuperview()
+                    card.setFloatingEmbedMode(true)
+                    self.refreshCard(for: provider)
+                    return card
+                },
+                onPutBack: { [weak self] in
+                    guard let self = self else { return }
+                    self.expandedProviders.remove(provider)
+                    if self.activeQrProvider == provider {
+                        self.cancelActiveQr()
+                    }
+                    self.refreshAllUI(refreshSourceCenters: true)
+                },
+                onTap: {}
             )
         }
         netdiskWalletDeck.setCards(specs)
@@ -2460,6 +2739,9 @@ public final class ConfigCenterViewController: UIViewController {
 
         if activeQrProvider != provider {
             card.updateQrState(active: false, loading: false, qrImage: nil, statusText: "", canOpenApp: false)
+        }
+        if netdiskWalletDeck.liftedCardId == provider.rawValue {
+            netdiskWalletDeck.refreshFloatingCardLayout(animated: true)
         }
     }
 
@@ -2787,6 +3069,9 @@ public final class ConfigCenterViewController: UIViewController {
                         : hint,
                     canOpenApp: !deepLinks.isEmpty
                 )
+                if self.netdiskWalletDeck.liftedCardId == provider.rawValue {
+                    self.netdiskWalletDeck.refreshFloatingCardLayout(animated: true)
+                }
 
                 if autoOpenNativeApp && !deepLinks.isEmpty {
                     self.openNativeDriveAppForActiveQr()
@@ -2821,6 +3106,9 @@ public final class ConfigCenterViewController: UIViewController {
                     statusText: "二维码获取失败：\(error.localizedDescription)",
                     canOpenApp: false
                 )
+                if self.netdiskWalletDeck.liftedCardId == provider.rawValue {
+                    self.netdiskWalletDeck.refreshFloatingCardLayout(animated: true)
+                }
             }
         }
     }
@@ -2962,13 +3250,17 @@ public final class ConfigCenterViewController: UIViewController {
         immediateQrPollTask?.cancel()
         immediateQrPollTask = nil
         isImmediateQrPollInFlight = false
-        if let prev = activeQrProvider {
+        let prev = activeQrProvider
+        if let prev {
             driveCards[prev]?.updateQrState(active: false, loading: false, qrImage: nil, statusText: "", canOpenApp: false)
         }
         activeQrProvider = nil
         activeUcQrMode = .pcCookie
         activeQrSession = nil
         activeQrImage = nil
+        if let prev, netdiskWalletDeck.liftedCardId == prev.rawValue {
+            netdiskWalletDeck.refreshFloatingCardLayout(animated: true)
+        }
     }
 
     private func openNativeDriveAppForActiveQr() {
@@ -3074,6 +3366,7 @@ public final class ConfigCenterViewController: UIViewController {
     }
 
     private func openDriveBrowser(for provider: NetdiskProvider) {
+        netdiskWalletDeck.putBackLiftedCard(animated: false)
         let pushBlock = { [weak self] in
             guard let self = self else { return }
             let browser = NetdiskAndMediaBrowserViewController(

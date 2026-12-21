@@ -911,18 +911,58 @@ public actor CatpawSourceHost {
         return candidate
     }
 
-    /// Returns `true` when `code` is a packaged CatPawJS or `CatVodSpiderios` server bundle (`index.cjs` / `index.js`).
+    /// Returns `true` when `code` is a packaged CatPawJS or `CatVodSpiderios` server bundle (`index.cjs` / `index.js`),
+    /// including obfuscated server bundles that export `start` / `stop` via bracketed or plain CommonJS exports.
     public static func isBundle(_ code: String) -> Bool {
         if code.contains("catServerFactory") || code.contains("catDartServerPort") {
             return true
         }
-        return code.contains("CatVodSpider")
+        if code.contains("CatVodSpider")
             && (code.contains("/full-config")
                 || code.contains("/config")
                 || code.contains("start")
                 || code.contains("stop")
                 || code.contains("exports")
                 || code.contains("module.exports"))
+        {
+            return true
+        }
+        let hasServerStartFn = code.contains("async function start(")
+            || code.contains("function start(")
+        let hasServerStopFn = code.contains("async function stop(")
+            || code.contains("function stop(")
+        let hasCjsExport = code.contains("module.exports")
+            || code.contains("module['expor'+'ts']")
+            || code.contains("module[\"expor\"+\"ts\"]")
+            || code.contains("module['exports']")
+            || code.contains("module[\"exports\"]")
+            || code.contains("exports.start")
+        let exportsStartAndStop = hasCjsExport
+            && (code.contains("'start':start")
+                || code.contains("\"start\":start")
+                || code.contains("start:start")
+                || code.contains("start: start")
+                || code.contains("{start,stop}")
+                || code.contains("{ start, stop }")
+                || code.contains("exports.start"))
+            && (code.contains("'stop':stop")
+                || code.contains("\"stop\":stop")
+                || code.contains("stop:stop")
+                || code.contains("stop: stop")
+                || code.contains("{start,stop}")
+                || code.contains("{ start, stop }")
+                || code.contains("exports.stop"))
+        if hasServerStartFn && hasServerStopFn && exportsStartAndStop {
+            return true
+        }
+        if hasCjsExport
+            && code.contains("SITES")
+            && code.contains("HANDLERS")
+            && exportsStartAndStop
+        {
+            return true
+        }
+        return false
     }
 
     /// Validates whether `value` is a canonical 64-character lowercase SHA-256 hex digest.
@@ -2897,8 +2937,21 @@ public actor CatpawSourceHost {
         case "runtime_limit", "runtime_queue_timeout":
             return "\(base)（运行时并发已满，请稍后重试）"
         default:
-            return base
+            break
         }
+        if let rawMsg = (obj["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawMsg.isEmpty
+        {
+            let cleanMsg = rawMsg
+                .replacingOccurrences(of: "\r", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanMsg.isEmpty {
+                let capped = cleanMsg.count > 120 ? String(cleanMsg.prefix(120)) + "…" : cleanMsg
+                return "\(base)（\(capped)）"
+            }
+        }
+        return base
     }
 
     private func probeHealth(base: URL) async -> Bool {

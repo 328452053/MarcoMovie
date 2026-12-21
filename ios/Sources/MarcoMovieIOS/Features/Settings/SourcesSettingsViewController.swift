@@ -54,6 +54,10 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
     private var standaloneLives: [StandaloneLiveSource] = []
     private var bundledLives: [LiveSource] = []
 
+    /// Exposed for simulator QA verifying floating Apple Wallet lift/put-back interactions.
+    public var subscriptionsWalletDeckForTesting: MarcoWalletCardStackView { subscriptionsWalletDeck }
+    public var liveSourcesWalletDeckForTesting: MarcoWalletCardStackView { liveSourcesWalletDeck }
+
     public init(store: AppStateStore = .shared) {
         self.store = store
         super.init(nibName: nil, bundle: nil)
@@ -67,6 +71,12 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    private func syncWalletFloatingStageHost() {
+        let host = navigationController?.view ?? view
+        subscriptionsWalletDeck.floatingStageHostView = host
+        liveSourcesWalletDeck.floatingStageHostView = host
     }
 
     public override func viewDidLoad() {
@@ -93,11 +103,21 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        syncWalletFloatingStageHost()
         reloadAllData()
+    }
+
+    public override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if isMovingFromParent || isBeingDismissed {
+            subscriptionsWalletDeck.putBackLiftedCard(animated: false)
+            liveSourcesWalletDeck.putBackLiftedCard(animated: false)
+        }
     }
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        syncWalletFloatingStageHost()
         updateHorizontalMargins()
     }
 
@@ -294,15 +314,16 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
         subscriptionsDeckToggleButton.accessibilityIdentifier = "marco.settings.sources.subscriptions_deck_toggle"
 
         let hintLabel = UILabel()
-        hintLabel.text = "轻点任意订阅卡片即可切换多仓、刷新片源或管理启用状态"
+        hintLabel.text = "悬浮堆叠收纳 · 点击任意订阅卡片使其上浮管理分组、多仓、刷新与停用，点空白处放回"
         hintLabel.font = MarcoTypography.caption
         hintLabel.textColor = MarcoColors.secondaryText
         hintLabel.numberOfLines = 0
 
         subscriptionsWalletDeck.accessibilityIdentifier = "marco.settings.sources.subscriptions_wallet"
-        subscriptionsWalletDeck.collapsedPeekHeight = 56
-        subscriptionsWalletDeck.frontCardHeight = 104
+        subscriptionsWalletDeck.collapsedPeekHeight = 54
+        subscriptionsWalletDeck.frontCardHeight = 128
         subscriptionsWalletDeck.fannedCardSpacing = 12
+        subscriptionsWalletDeck.floatingStageHostView = navigationController?.view ?? view
 
         outer.addArrangedSubview(headerRow)
         outer.addArrangedSubview(hintLabel)
@@ -346,15 +367,16 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
         liveDeckToggleButton.accessibilityIdentifier = "marco.settings.sources.live_deck_toggle"
 
         let hintLabel = UILabel()
-        hintLabel.text = "统一管理独立导入与订阅内置直播源，支持远程 M3U / TXT 与本地文件"
+        hintLabel.text = "统一收纳独立与订阅内置直播源 · 点击任意卡片上浮查看详情或编辑，点空白处放回"
         hintLabel.font = MarcoTypography.caption
         hintLabel.textColor = MarcoColors.secondaryText
         hintLabel.numberOfLines = 0
 
         liveSourcesWalletDeck.accessibilityIdentifier = "marco.settings.sources.live_wallet"
-        liveSourcesWalletDeck.collapsedPeekHeight = 56
-        liveSourcesWalletDeck.frontCardHeight = 104
+        liveSourcesWalletDeck.collapsedPeekHeight = 54
+        liveSourcesWalletDeck.frontCardHeight = 128
         liveSourcesWalletDeck.fannedCardSpacing = 12
+        liveSourcesWalletDeck.floatingStageHostView = navigationController?.view ?? view
 
         outer.addArrangedSubview(headerRow)
         outer.addArrangedSubview(hintLabel)
@@ -693,11 +715,15 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
                 ? Self.subscriptionPalettes[idx % Self.subscriptionPalettes.count]
                 : (UIColor(red: 0.28, green: 0.30, blue: 0.35, alpha: 1.0), UIColor(red: 0.38, green: 0.41, blue: 0.47, alpha: 1.0))
 
+            let resolvedGroup = sub.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? (sub.isEffectivelyPrivate ? "隐私分组" : "默认分组")
+                : sub.group.trimmingCharacters(in: .whitespacesAndNewlines)
+
             let tag: String = {
                 if !sub.depots.isEmpty {
-                    return "多仓·\(sub.depots.count)"
+                    return "\(resolvedGroup) · \(sub.depots.count)仓"
                 }
-                return sub.isEffectivelyPrivate ? "隐私" : "单仓"
+                return resolvedGroup
             }()
 
             let statusText = sub.enabled
@@ -712,7 +738,7 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
                     let active = sub.activeDepotName.isEmpty ? "默认子仓" : sub.activeDepotName
                     return "当前子仓：\(active)"
                 }
-                return sub.enabled ? "已启用 · 点击管理多仓、刷新或停用" : "已停用 · 点击恢复启用或删除"
+                return sub.enabled ? "已启用 · 轻点上浮管理分组、刷新或停用" : "已停用 · 轻点上浮恢复启用或删除"
             }()
 
             let footer: String = {
@@ -734,10 +760,13 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
                 gradientEnd: palette.1,
                 symbolName: !sub.depots.isEmpty ? "shippingbox.fill" : "globe",
                 watermarkSymbolName: !sub.depots.isEmpty ? "shippingbox.fill" : "film.fill",
-                accessibilityIdentifier: "marco.settings.sources.sub_card.\(idx)"
-            ) { [weak self] in
-                self?.presentSubscriptionDetailSheet(for: sub)
-            }
+                accessibilityIdentifier: "marco.settings.sources.sub_card.\(idx)",
+                expandedBodyBuilder: { [weak self] in
+                    guard let self = self else { return UIView() }
+                    return self.buildFloatingSubscriptionBody(for: sub)
+                },
+                onTap: {}
+            )
         }
 
         subscriptionsWalletDeck.setCards(
@@ -792,10 +821,13 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
                     gradientEnd: palette.1,
                     symbolName: "antenna.radiowaves.left.and.right",
                     watermarkSymbolName: "tv.fill",
-                    accessibilityIdentifier: "marco.settings.sources.live_card.standalone.\(live.id)"
-                ) { [weak self] in
-                    self?.presentStandaloneLiveDetailSheet(for: live)
-                }
+                    accessibilityIdentifier: "marco.settings.sources.live_card.standalone.\(live.id)",
+                    expandedBodyBuilder: { [weak self] in
+                        guard let self = self else { return UIView() }
+                        return self.buildFloatingStandaloneLiveBody(for: live)
+                    },
+                    onTap: {}
+                )
             )
         }
 
@@ -823,10 +855,13 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
                     gradientEnd: palette.1,
                     symbolName: "tv.fill",
                     watermarkSymbolName: "play.tv.fill",
-                    accessibilityIdentifier: "marco.settings.sources.live_card.bundled.\(idx)"
-                ) { [weak self] in
-                    self?.presentBundledLiveDetailSheet(for: live, ownerName: ownerName)
-                }
+                    accessibilityIdentifier: "marco.settings.sources.live_card.bundled.\(idx)",
+                    expandedBodyBuilder: { [weak self] in
+                        guard let self = self else { return UIView() }
+                        return self.buildFloatingBundledLiveBody(for: live, ownerName: ownerName)
+                    },
+                    onTap: {}
+                )
             )
         }
 
@@ -842,6 +877,551 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
                 }
             )
         )
+    }
+
+    // MARK: - Floating Wallet Card Inline Bodies
+
+    private func makeFloatingStatTile(value: String, label: String) -> (container: UIView, valueLabel: UILabel) {
+        let box = UIView()
+        box.backgroundColor = MarcoColors.subtleFill
+        box.applyContinuousCorners(11)
+
+        let v = UIStackView()
+        v.translatesAutoresizingMaskIntoConstraints = false
+        v.axis = .vertical
+        v.alignment = .center
+        v.spacing = 2
+        box.addSubview(v)
+
+        let valLbl = UILabel()
+        valLbl.text = value
+        valLbl.font = MarcoTypography.monospacedDigits(size: 16, weight: .bold)
+        valLbl.textColor = MarcoColors.primaryText
+
+        let capLbl = UILabel()
+        capLbl.text = label
+        capLbl.font = UIFont.systemFont(ofSize: 11, weight: .medium)
+        capLbl.textColor = MarcoColors.secondaryText
+        capLbl.lineBreakMode = .byTruncatingTail
+
+        v.addArrangedSubview(valLbl)
+        v.addArrangedSubview(capLbl)
+
+        NSLayoutConstraint.activate([
+            v.topAnchor.constraint(equalTo: box.topAnchor, constant: 9),
+            v.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 6),
+            v.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -6),
+            v.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -9),
+        ])
+        return (box, valLbl)
+    }
+
+    private enum FloatingCardButtonStyle { case primary, secondary, destructive }
+
+    private func makeFloatingActionButton(
+        title: String,
+        symbol: String,
+        style: FloatingCardButtonStyle
+    ) -> UIButton {
+        let btn = UIButton(type: .system)
+        let fg: UIColor
+        let bg: UIColor
+        switch style {
+        case .primary:
+            fg = .white
+            bg = MarcoColors.accentTint
+        case .secondary:
+            fg = MarcoColors.primaryText
+            bg = MarcoColors.cardSurface
+        case .destructive:
+            fg = MarcoColors.destructive
+            bg = MarcoColors.destructive.withAlphaComponent(0.11)
+        }
+        btn.setTitle(" \(title)", for: .normal)
+        btn.setTitleColor(fg, for: .normal)
+        btn.tintColor = fg
+        btn.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+        btn.titleLabel?.adjustsFontSizeToFitWidth = true
+        btn.titleLabel?.minimumScaleFactor = 0.85
+        btn.setImage(MarcoSymbols.image(symbol, pointSize: 13.5, weight: .semibold, hierarchicalColor: fg), for: .normal)
+        btn.backgroundColor = bg
+        btn.applyContinuousCorners(12)
+        if style == .secondary {
+            btn.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        }
+        btn.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        return btn
+    }
+
+    private func buildFloatingSubscriptionBody(for initialSub: SubscriptionEntry) -> UIView {
+        var currentSub = initialSub
+
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 12
+        stack.alignment = .fill
+
+        // 1. Visual summary card
+        let infoCard = UIView()
+        infoCard.backgroundColor = MarcoColors.cardSurface
+        infoCard.applyContinuousCorners(14)
+        infoCard.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+
+        let infoStack = UIStackView()
+        infoStack.translatesAutoresizingMaskIntoConstraints = false
+        infoStack.axis = .vertical
+        infoStack.spacing = 9
+        infoCard.addSubview(infoStack)
+
+        let siteTile = makeFloatingStatTile(value: "\(currentSub.siteCount)", label: "影视站点")
+        let liveTile = makeFloatingStatTile(value: "\(currentSub.liveCount)", label: "内置直播")
+        let depotTile = makeFloatingStatTile(
+            value: currentSub.depots.isEmpty ? "单仓" : "\(currentSub.depots.count) 仓",
+            label: currentSub.activeDepotName.isEmpty ? "仓库模式" : currentSub.activeDepotName
+        )
+
+        let metricRow = UIStackView(arrangedSubviews: [siteTile.container, liveTile.container, depotTile.container])
+        metricRow.axis = .horizontal
+        metricRow.spacing = 8
+        metricRow.distribution = .fillEqually
+
+        let urlLabel = UILabel()
+        let displayUrl = !currentSub.warehouseUrl.isEmpty
+            ? currentSub.warehouseUrl
+            : (currentSub.url.isEmpty ? "本地 JSON 文本导入" : currentSub.url)
+        urlLabel.text = displayUrl
+        urlLabel.font = UIFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        urlLabel.textColor = MarcoColors.secondaryText
+        urlLabel.numberOfLines = 2
+        urlLabel.lineBreakMode = .byTruncatingMiddle
+
+        let toggleRow = UIStackView()
+        toggleRow.axis = .horizontal
+        toggleRow.alignment = .center
+        toggleRow.spacing = 10
+
+        let toggleTitle = UILabel()
+        toggleTitle.text = "启用此订阅源"
+        toggleTitle.font = MarcoTypography.cardTitle
+        toggleTitle.textColor = MarcoColors.primaryText
+
+        let enableSwitch = UISwitch()
+        enableSwitch.isOn = currentSub.enabled
+        enableSwitch.onTintColor = MarcoColors.accentTint
+        enableSwitch.addAction(UIAction { [weak self, weak enableSwitch] _ in
+            guard let self = self, let sw = enableSwitch else { return }
+            MarcoHaptics.selection()
+            var all = self.store.storage.subscriptions()
+            if let idx = all.firstIndex(where: { $0.id == currentSub.id }) {
+                all[idx].enabled = sw.isOn
+                currentSub.enabled = sw.isOn
+                self.store.storage.saveSubscriptions(all)
+                self.store.reloadConfig()
+                if !currentSub.isEffectivelyPrivate {
+                    self.store.scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+                }
+                self.reloadAllData()
+            }
+        }, for: .valueChanged)
+
+        toggleRow.addArrangedSubview(toggleTitle)
+        toggleRow.addArrangedSubview(enableSwitch)
+
+        infoStack.addArrangedSubview(metricRow)
+        infoStack.addArrangedSubview(urlLabel)
+        infoStack.addArrangedSubview(toggleRow)
+
+        NSLayoutConstraint.activate([
+            infoStack.topAnchor.constraint(equalTo: infoCard.topAnchor, constant: 12),
+            infoStack.leadingAnchor.constraint(equalTo: infoCard.leadingAnchor, constant: 12),
+            infoStack.trailingAnchor.constraint(equalTo: infoCard.trailingAnchor, constant: -12),
+            infoStack.bottomAnchor.constraint(equalTo: infoCard.bottomAnchor, constant: -12),
+        ])
+        stack.addArrangedSubview(infoCard)
+
+        let statusBanner = UILabel()
+        statusBanner.font = MarcoTypography.caption
+        statusBanner.textColor = MarcoColors.success
+        statusBanner.numberOfLines = 0
+        statusBanner.isHidden = true
+        stack.addArrangedSubview(statusBanner)
+
+        // 2. Multi-depot switch button
+        if !currentSub.depots.isEmpty {
+            let depotBtn = makeFloatingActionButton(
+                title: "切换 / 合并子仓库（共 \(currentSub.depots.count) 个）",
+                symbol: "shippingbox.fill",
+                style: .primary
+            )
+            depotBtn.addAction(UIAction { [weak self] _ in
+                guard let self = self else { return }
+                MarcoHaptics.selection()
+                self.subscriptionsWalletDeck.putBackLiftedCard(animated: false)
+                let picker = MultiDepotPickerViewController(subscription: currentSub) { [weak self] _ in
+                    self?.reloadAllData()
+                }
+                if let nav = self.navigationController {
+                    nav.pushViewController(picker, animated: true)
+                } else {
+                    MultiDepotPickerViewController.presentSheet(from: self, subscription: currentSub) { [weak self] _ in
+                        self?.reloadAllData()
+                    }
+                }
+            }, for: .touchUpInside)
+            stack.addArrangedSubview(depotBtn)
+        }
+
+        // 3. Remote refresh & copy URL buttons
+        let hasRemoteUrl = !currentSub.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !currentSub.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasRemoteUrl {
+            let refreshBtn = makeFloatingActionButton(
+                title: "立即刷新更新订阅",
+                symbol: "arrow.clockwise",
+                style: currentSub.depots.isEmpty ? .primary : .secondary
+            )
+            let spinner = UIActivityIndicatorView(style: .medium)
+            spinner.translatesAutoresizingMaskIntoConstraints = false
+            spinner.hidesWhenStopped = true
+            refreshBtn.addSubview(spinner)
+            NSLayoutConstraint.activate([
+                spinner.trailingAnchor.constraint(equalTo: refreshBtn.trailingAnchor, constant: -14),
+                spinner.centerYAnchor.constraint(equalTo: refreshBtn.centerYAnchor),
+            ])
+            refreshBtn.addAction(UIAction { [weak self, weak refreshBtn, weak spinner, weak statusBanner] _ in
+                guard let self = self else { return }
+                MarcoHaptics.selection()
+                refreshBtn?.isEnabled = false
+                spinner?.startAnimating()
+                let target = currentSub
+                Task { @MainActor [weak self] in
+                    guard let self = self else { return }
+                    defer {
+                        refreshBtn?.isEnabled = true
+                        spinner?.stopAnimating()
+                    }
+                    do {
+                        let updated = try await self.store.refreshSubscription(target)
+                        currentSub = updated
+                        siteTile.valueLabel.text = "\(updated.siteCount)"
+                        liveTile.valueLabel.text = "\(updated.liveCount)"
+                        MarcoHaptics.success()
+                        statusBanner?.textColor = MarcoColors.success
+                        statusBanner?.text = "✓ 已刷新：\(updated.siteCount) 个站点 / \(updated.liveCount) 个直播源"
+                        statusBanner?.isHidden = false
+                        self.reloadAllData()
+                        self.subscriptionsWalletDeck.refreshFloatingCardLayout(animated: true)
+                    } catch {
+                        MarcoHaptics.error()
+                        statusBanner?.textColor = MarcoColors.destructive
+                        statusBanner?.text = "刷新失败：\(error.localizedDescription)"
+                        statusBanner?.isHidden = false
+                        self.subscriptionsWalletDeck.refreshFloatingCardLayout(animated: true)
+                    }
+                }
+            }, for: .touchUpInside)
+            stack.addArrangedSubview(refreshBtn)
+
+            let copyBtn = makeFloatingActionButton(title: "复制订阅地址", symbol: "doc.on.doc", style: .secondary)
+            copyBtn.addAction(UIAction { [weak self, weak statusBanner] _ in
+                let value = !currentSub.warehouseUrl.isEmpty ? currentSub.warehouseUrl : currentSub.url
+                guard !value.isEmpty else { return }
+                UIPasteboard.general.string = value
+                MarcoHaptics.success()
+                statusBanner?.textColor = MarcoColors.success
+                statusBanner?.text = "✓ 已复制订阅地址到剪贴板"
+                statusBanner?.isHidden = false
+                self?.subscriptionsWalletDeck.refreshFloatingCardLayout(animated: true)
+            }, for: .touchUpInside)
+            stack.addArrangedSubview(copyBtn)
+        }
+
+        // 4. Edit subscription group button
+        let resolvedGroup = currentSub.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (currentSub.isEffectivelyPrivate ? "隐私分组" : "默认分组")
+            : currentSub.group.trimmingCharacters(in: .whitespacesAndNewlines)
+        let groupBtn = makeFloatingActionButton(
+            title: "修改所属分组（\(resolvedGroup)）",
+            symbol: "folder.fill",
+            style: .secondary
+        )
+        groupBtn.accessibilityIdentifier = "marco.settings.sources.sub_floating.edit_group"
+        groupBtn.addAction(UIAction { [weak self, weak groupBtn, weak statusBanner] _ in
+            guard let self = self else { return }
+            MarcoHaptics.selection()
+            let suggested = self.store.suggestedSubscriptionGroups().prefix(6).joined(separator: " / ")
+            let defaultGroup = currentSub.isEffectivelyPrivate ? "隐私分组" : "默认分组"
+            let alert = UIAlertController(
+                title: "修改订阅所属分组",
+                message: "输入新的分组名称（留空则归入「\(defaultGroup)」）。\n常用分组：\(suggested)",
+                preferredStyle: .alert
+            )
+            alert.addTextField { tf in
+                tf.placeholder = "例如：4K片源、网盘源、动漫番剧"
+                tf.text = currentSub.group
+                tf.clearButtonMode = .whileEditing
+            }
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+            alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+                guard let self = self else { return }
+                let raw = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let nextGroup = raw.isEmpty ? defaultGroup : raw
+                self.store.updateSubscriptionGroup(nextGroup, for: currentSub.id)
+                currentSub.group = nextGroup
+                groupBtn?.setTitle(" 修改所属分组（\(nextGroup)）", for: .normal)
+                statusBanner?.textColor = MarcoColors.success
+                statusBanner?.text = "✓ 已切换分组为「\(nextGroup)」"
+                statusBanner?.isHidden = false
+                self.reloadAllData()
+                self.subscriptionsWalletDeck.refreshFloatingCardLayout(animated: true)
+            })
+            self.present(alert, animated: true)
+        }, for: .touchUpInside)
+        stack.addArrangedSubview(groupBtn)
+
+        // 5. Delete button
+        let deleteBtn = makeFloatingActionButton(title: "删除此订阅源", symbol: "trash", style: .destructive)
+        deleteBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            let alert = UIAlertController(
+                title: "删除订阅源",
+                message: "确定删除「\(currentSub.name)」及其包含的站点配置？",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+            alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+                guard let self = self else { return }
+                self.subscriptionsWalletDeck.putBackLiftedCard(animated: false)
+                self.store.storage.removeSubscription(id: currentSub.id)
+                self.store.reloadConfig()
+                if !currentSub.isEffectivelyPrivate {
+                    self.store.scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+                }
+                self.reloadAllData()
+            })
+            self.present(alert, animated: true)
+        }, for: .touchUpInside)
+        stack.addArrangedSubview(deleteBtn)
+
+        return stack
+    }
+
+    private func buildFloatingStandaloneLiveBody(for initialLive: StandaloneLiveSource) -> UIView {
+        var currentLive = initialLive
+
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 12
+        stack.alignment = .fill
+
+        let card = UIView()
+        card.backgroundColor = MarcoColors.cardSurface
+        card.applyContinuousCorners(14)
+        card.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+
+        let cardStack = UIStackView()
+        cardStack.translatesAutoresizingMaskIntoConstraints = false
+        cardStack.axis = .vertical
+        cardStack.spacing = 9
+        card.addSubview(cardStack)
+
+        let typeLabel = UILabel()
+        typeLabel.text = currentLive.url.isEmpty ? "来源类型：本地文件导入（M3U / TXT）" : "来源类型：独立远程直播源"
+        typeLabel.font = MarcoTypography.cardTitle
+        typeLabel.textColor = MarcoColors.primaryText
+
+        let addrLabel = UILabel()
+        addrLabel.text = currentLive.url.isEmpty
+            ? "内联直播列表（约 \(max(1, currentLive.inlineContent.count / 1024)) KB）"
+            : currentLive.url
+        addrLabel.font = UIFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        addrLabel.textColor = MarcoColors.secondaryText
+        addrLabel.numberOfLines = 3
+        addrLabel.lineBreakMode = .byTruncatingMiddle
+
+        let toggleRow = UIStackView()
+        toggleRow.axis = .horizontal
+        toggleRow.alignment = .center
+        let toggleLbl = UILabel()
+        toggleLbl.text = "在直播频道中启用"
+        toggleLbl.font = MarcoTypography.body
+        toggleLbl.textColor = MarcoColors.primaryText
+        let sw = UISwitch()
+        sw.isOn = currentLive.enabled
+        sw.onTintColor = MarcoColors.accentTint
+        sw.addAction(UIAction { [weak self, weak sw] _ in
+            guard let self = self, let sw = sw else { return }
+            MarcoHaptics.selection()
+            currentLive.enabled = sw.isOn
+            currentLive.updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
+            self.store.storage.upsertStandaloneLiveSource(currentLive)
+            self.store.reloadConfig()
+            self.reloadAllData()
+        }, for: .valueChanged)
+        toggleRow.addArrangedSubview(toggleLbl)
+        toggleRow.addArrangedSubview(sw)
+
+        cardStack.addArrangedSubview(typeLabel)
+        cardStack.addArrangedSubview(addrLabel)
+        if !currentLive.logoTemplate.isEmpty {
+            let logoLbl = UILabel()
+            logoLbl.text = "台标模板：\(currentLive.logoTemplate)"
+            logoLbl.font = MarcoTypography.caption
+            logoLbl.textColor = MarcoColors.secondaryText
+            logoLbl.numberOfLines = 2
+            cardStack.addArrangedSubview(logoLbl)
+        }
+        cardStack.addArrangedSubview(toggleRow)
+
+        NSLayoutConstraint.activate([
+            cardStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            cardStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            cardStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            cardStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+        ])
+        stack.addArrangedSubview(card)
+
+        let statusBanner = UILabel()
+        statusBanner.font = MarcoTypography.caption
+        statusBanner.textColor = MarcoColors.success
+        statusBanner.numberOfLines = 0
+        statusBanner.isHidden = true
+        stack.addArrangedSubview(statusBanner)
+
+        let editBtn = makeFloatingActionButton(title: "编辑名称 / 地址 / 台标模板", symbol: "pencil", style: .primary)
+        editBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            MarcoHaptics.selection()
+            self.liveSourcesWalletDeck.putBackLiftedCard(animated: false)
+            self.promptStandaloneLiveEditor(existing: currentLive)
+        }, for: .touchUpInside)
+        stack.addArrangedSubview(editBtn)
+
+        if !currentLive.url.isEmpty {
+            let copyBtn = makeFloatingActionButton(title: "复制直播源地址", symbol: "doc.on.doc", style: .secondary)
+            copyBtn.addAction(UIAction { [weak self, weak statusBanner] _ in
+                UIPasteboard.general.string = currentLive.url
+                MarcoHaptics.success()
+                statusBanner?.text = "✓ 已复制直播源地址到剪贴板"
+                statusBanner?.isHidden = false
+                self?.liveSourcesWalletDeck.refreshFloatingCardLayout(animated: true)
+            }, for: .touchUpInside)
+            stack.addArrangedSubview(copyBtn)
+        }
+
+        let delBtn = makeFloatingActionButton(title: "删除独立直播源", symbol: "trash", style: .destructive)
+        delBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            let alert = UIAlertController(
+                title: "删除独立直播源",
+                message: "确定删除「\(currentLive.name)」？",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+            alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+                guard let self = self else { return }
+                self.liveSourcesWalletDeck.putBackLiftedCard(animated: false)
+                self.store.storage.removeStandaloneLiveSource(id: currentLive.id)
+                self.store.reloadConfig()
+                if !currentLive.isPrivate {
+                    self.store.scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+                }
+                self.reloadAllData()
+            })
+            self.present(alert, animated: true)
+        }, for: .touchUpInside)
+        stack.addArrangedSubview(delBtn)
+
+        return stack
+    }
+
+    private func buildFloatingBundledLiveBody(for live: LiveSource, ownerName: String) -> UIView {
+        let ownerSub = subscriptions.first(where: { $0.id == live.subscriptionId })
+
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 12
+        stack.alignment = .fill
+
+        let card = UIView()
+        card.backgroundColor = MarcoColors.cardSurface
+        card.applyContinuousCorners(14)
+        card.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+
+        let cardStack = UIStackView()
+        cardStack.translatesAutoresizingMaskIntoConstraints = false
+        cardStack.axis = .vertical
+        cardStack.spacing = 8
+        card.addSubview(cardStack)
+
+        let ownerLabel = UILabel()
+        ownerLabel.text = "所属订阅：\(ownerName)"
+        ownerLabel.font = MarcoTypography.cardTitle
+        ownerLabel.textColor = MarcoColors.primaryText
+
+        let addrLabel = UILabel()
+        addrLabel.text = live.url.isEmpty ? "此直播源以订阅内嵌形式提供" : live.url
+        addrLabel.font = UIFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        addrLabel.textColor = MarcoColors.secondaryText
+        addrLabel.numberOfLines = 3
+        addrLabel.lineBreakMode = .byTruncatingMiddle
+
+        let tipLabel = UILabel()
+        tipLabel.text = "订阅内置直播源随对应订阅自动更新与开关，如需独立停用或替换可在所属订阅卡片中操作。"
+        tipLabel.font = MarcoTypography.caption
+        tipLabel.textColor = MarcoColors.secondaryText
+        tipLabel.numberOfLines = 0
+
+        cardStack.addArrangedSubview(ownerLabel)
+        cardStack.addArrangedSubview(addrLabel)
+        cardStack.addArrangedSubview(tipLabel)
+
+        NSLayoutConstraint.activate([
+            cardStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            cardStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            cardStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            cardStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+        ])
+        stack.addArrangedSubview(card)
+
+        let statusBanner = UILabel()
+        statusBanner.font = MarcoTypography.caption
+        statusBanner.textColor = MarcoColors.success
+        statusBanner.numberOfLines = 0
+        statusBanner.isHidden = true
+        stack.addArrangedSubview(statusBanner)
+
+        if !live.url.isEmpty {
+            let copyBtn = makeFloatingActionButton(title: "复制直播源地址", symbol: "doc.on.doc", style: .primary)
+            copyBtn.addAction(UIAction { [weak self, weak statusBanner] _ in
+                UIPasteboard.general.string = live.url
+                MarcoHaptics.success()
+                statusBanner?.text = "✓ 已复制直播源地址到剪贴板"
+                statusBanner?.isHidden = false
+                self?.liveSourcesWalletDeck.refreshFloatingCardLayout(animated: true)
+            }, for: .touchUpInside)
+            stack.addArrangedSubview(copyBtn)
+        }
+
+        if let sub = ownerSub {
+            let manageOwnerBtn = makeFloatingActionButton(
+                title: "管理所属订阅「\(sub.name)」",
+                symbol: "rectangle.stack",
+                style: .secondary
+            )
+            manageOwnerBtn.addAction(UIAction { [weak self] _ in
+                guard let self = self else { return }
+                MarcoHaptics.selection()
+                self.liveSourcesWalletDeck.putBackLiftedCard(animated: false)
+                self.syncWalletFloatingStageHost()
+                if !self.subscriptionsWalletDeck.liftCard(withId: "sub_\(sub.id)", animated: true) {
+                    self.presentSubscriptionDetailSheet(for: sub)
+                }
+            }, for: .touchUpInside)
+            stack.addArrangedSubview(manageOwnerBtn)
+        }
+
+        return stack
     }
 
     // MARK: - Actions
@@ -998,7 +1578,9 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
     // MARK: - Subscription Import Prompts
 
     private func promptAddUrlSubscription() {
-        let baseMessage = "输入您的自有合规订阅 URL（支持单仓、多仓 /dc 与 Base64/隐写配置）。"
+        let suggested = store.suggestedSubscriptionGroups().prefix(5).joined(separator: " / ")
+        let defaultGroup = store.isPrivacySpaceUnlocked ? "隐私分组" : "默认分组"
+        let baseMessage = "输入订阅 URL（支持单仓、多仓 /dc、CatPaw 与 Base64 配置）。\n已有/常用分组：\(suggested)"
         let message = store.isPrivacySpaceUnlocked
             ? "当前处于隐私空间 · 新增片源仅保存在隐私空间内，退出后自动隐藏且绝不云同步。\n\n\(baseMessage)"
             : baseMessage
@@ -1014,11 +1596,17 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
             $0.autocapitalizationType = .none
             $0.autocorrectionType = .no
         }
+        alert.addTextField {
+            $0.placeholder = "所属分组（留空为「\(defaultGroup)」）"
+            $0.clearButtonMode = .whileEditing
+        }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "导入", style: .default) { [weak self, weak alert] _ in
-            guard let self = self else { return }
-            let name = alert?.textFields?.first?.text ?? ""
-            let url = alert?.textFields?.last?.text ?? ""
+            guard let self = self, let fields = alert?.textFields, fields.count >= 2 else { return }
+            let name = fields[0].text ?? ""
+            let url = fields[1].text ?? ""
+            let rawGroup = fields.count >= 3 ? (fields[2].text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            let resolvedGroup = rawGroup.isEmpty ? defaultGroup : rawGroup
             guard !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             Task { [weak self] in
                 guard let self = self else { return }
@@ -1026,6 +1614,7 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
                     let saved = try await self.store.addSubscriptionFromUrl(
                         url,
                         name: name,
+                        group: resolvedGroup,
                         isPrivate: self.store.isPrivacySpaceUnlocked
                     )
                     self.reloadAllData()
@@ -1033,7 +1622,7 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
                         let active = saved.activeDepotName.isEmpty ? "默认仓" : saved.activeDepotName
                         self.showMessage(
                             title: "多仓导入成功",
-                            message: "已解析 \(saved.depots.count) 个子仓库，当前默认：\(active)（\(saved.siteCount) 站点 / \(saved.liveCount) 直播）。"
+                            message: "分组：\(saved.group)\n已解析 \(saved.depots.count) 个子仓库，当前默认：\(active)（\(saved.siteCount) 站点 / \(saved.liveCount) 直播）。"
                         )
                     }
                 } catch {
@@ -1045,18 +1634,26 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
     }
 
     private func promptAddJsonSubscription() {
-        let baseMessage = "粘贴完整单仓或多仓 JSON 文本内容。"
+        let suggested = store.suggestedSubscriptionGroups().prefix(5).joined(separator: " / ")
+        let defaultGroup = store.isPrivacySpaceUnlocked ? "隐私分组" : "默认分组"
+        let baseMessage = "粘贴完整单仓或多仓 JSON 文本内容。\n已有/常用分组：\(suggested)"
         let message = store.isPrivacySpaceUnlocked
             ? "当前处于隐私空间 · 新增片源仅保存在隐私空间内，退出后自动隐藏且绝不云同步。\n\n\(baseMessage)"
             : baseMessage
         let alert = UIAlertController(title: "导入本地 JSON 配置", message: message, preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "订阅名称" }
         alert.addTextField { $0.placeholder = "粘贴 JSON 文本" }
+        alert.addTextField {
+            $0.placeholder = "所属分组（留空为「\(defaultGroup)」）"
+            $0.clearButtonMode = .whileEditing
+        }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
-            guard let self = self else { return }
-            let name = alert?.textFields?.first?.text ?? "本地订阅"
-            let raw = alert?.textFields?.last?.text ?? ""
+            guard let self = self, let fields = alert?.textFields, fields.count >= 2 else { return }
+            let name = fields[0].text ?? "本地订阅"
+            let raw = fields[1].text ?? ""
+            let rawGroup = fields.count >= 3 ? (fields[2].text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            let resolvedGroup = rawGroup.isEmpty ? defaultGroup : rawGroup
             guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             Task { [weak self] in
                 guard let self = self else { return }
@@ -1064,12 +1661,13 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
                     let saved = try await self.store.addSubscriptionFromRawInput(
                         raw,
                         name: name,
+                        group: resolvedGroup,
                         isPrivate: self.store.isPrivacySpaceUnlocked
                     )
                     self.reloadAllData()
                     if !saved.depots.isEmpty {
                         let active = saved.activeDepotName.isEmpty ? "默认仓" : saved.activeDepotName
-                        self.showMessage(title: "多仓导入成功", message: "已解析 \(saved.depots.count) 个子仓库，当前默认：\(active)。")
+                        self.showMessage(title: "多仓导入成功", message: "分组：\(saved.group)\n已解析 \(saved.depots.count) 个子仓库，当前默认：\(active)。")
                     }
                 } catch {
                     self.showMessage(title: "解析失败", message: error.localizedDescription)
@@ -1678,9 +2276,46 @@ private final class SubscriptionCardDetailSheetController: UIViewController {
             stack.addArrangedSubview(copyBtn)
         }
 
+        let currentGroup = subscription.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (subscription.isEffectivelyPrivate ? "隐私分组" : "默认分组")
+            : subscription.group.trimmingCharacters(in: .whitespacesAndNewlines)
+        let groupBtn = makeActionButton(title: "修改所属分组（\(currentGroup)）", symbol: "folder.fill", style: .secondary)
+        groupBtn.accessibilityIdentifier = "marco.settings.sources.sub_detail.edit_group"
+        groupBtn.addTarget(self, action: #selector(editGroupTapped), for: .touchUpInside)
+        stack.addArrangedSubview(groupBtn)
+
         let deleteBtn = makeActionButton(title: "删除此订阅源", symbol: "trash", style: .destructive)
         deleteBtn.addTarget(self, action: #selector(deleteTapped), for: .touchUpInside)
         stack.addArrangedSubview(deleteBtn)
+    }
+
+    @objc private func editGroupTapped() {
+        MarcoHaptics.selection()
+        let suggested = store.suggestedSubscriptionGroups().prefix(6).joined(separator: " / ")
+        let defaultGroup = subscription.isEffectivelyPrivate ? "隐私分组" : "默认分组"
+        let alert = UIAlertController(
+            title: "修改订阅所属分组",
+            message: "输入新的分组名称（留空则归入「\(defaultGroup)」）。\n常用分组：\(suggested)",
+            preferredStyle: .alert
+        )
+        alert.addTextField { [weak self] tf in
+            tf.placeholder = "例如：4K片源、网盘源、动漫番剧"
+            tf.text = self?.subscription.group
+            tf.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let raw = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolved = raw.isEmpty ? defaultGroup : raw
+            self.store.updateSubscriptionGroup(resolved, for: self.subscription.id)
+            self.subscription.group = resolved
+            self.statusBanner.text = "✓ 已切换分组为「\(resolved)」"
+            self.statusBanner.textColor = MarcoColors.success
+            self.statusBanner.isHidden = false
+            self.onMutated()
+        })
+        present(alert, animated: true)
     }
 
     private func makeMiniStatTile(value: String, label: String) -> UIView {

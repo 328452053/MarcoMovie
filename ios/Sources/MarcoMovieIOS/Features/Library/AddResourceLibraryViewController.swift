@@ -1422,6 +1422,9 @@ private final class QuickSubscriptionImportViewController: UITableViewController
     private let onImported: () -> Void
 
     private let nameField = UITextField()
+    private let groupField = UITextField()
+    private let groupChipsScroll = UIScrollView()
+    private let groupChipsStack = UIStackView()
     private let urlOrRawTextView = UITextView()
     private var isImporting = false
     private var feedbackText = ""
@@ -1453,6 +1456,31 @@ private final class QuickSubscriptionImportViewController: UITableViewController
         nameField.textColor = MarcoColors.primaryText
         nameField.clearButtonMode = .whileEditing
 
+        let defaultGroupPlaceholder = store.isPrivacySpaceUnlocked ? "所属分组（留空为隐私分组）" : "所属分组（留空为默认分组，或点下方快选）"
+        groupField.placeholder = defaultGroupPlaceholder
+        groupField.font = MarcoTypography.body
+        groupField.textColor = MarcoColors.primaryText
+        groupField.clearButtonMode = .whileEditing
+        groupField.accessibilityIdentifier = "marco.import.subscription.group_field"
+        groupField.addTarget(self, action: #selector(groupFieldEditingChanged), for: .editingChanged)
+
+        groupChipsScroll.showsHorizontalScrollIndicator = false
+        groupChipsScroll.showsVerticalScrollIndicator = false
+        groupChipsScroll.alwaysBounceHorizontal = true
+        groupChipsStack.axis = .horizontal
+        groupChipsStack.spacing = 7
+        groupChipsStack.alignment = .center
+        groupChipsStack.translatesAutoresizingMaskIntoConstraints = false
+        groupChipsScroll.addSubview(groupChipsStack)
+        NSLayoutConstraint.activate([
+            groupChipsStack.topAnchor.constraint(equalTo: groupChipsScroll.contentLayoutGuide.topAnchor),
+            groupChipsStack.bottomAnchor.constraint(equalTo: groupChipsScroll.contentLayoutGuide.bottomAnchor),
+            groupChipsStack.leadingAnchor.constraint(equalTo: groupChipsScroll.contentLayoutGuide.leadingAnchor),
+            groupChipsStack.trailingAnchor.constraint(equalTo: groupChipsScroll.contentLayoutGuide.trailingAnchor),
+            groupChipsStack.heightAnchor.constraint(equalTo: groupChipsScroll.frameLayoutGuide.heightAnchor),
+        ])
+        rebuildGroupSuggestionChips()
+
         urlOrRawTextView.font = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         urlOrRawTextView.textColor = MarcoColors.primaryText
         urlOrRawTextView.backgroundColor = .clear
@@ -1475,7 +1503,41 @@ private final class QuickSubscriptionImportViewController: UITableViewController
         )
     }
 
+    private func rebuildGroupSuggestionChips() {
+        for view in groupChipsStack.arrangedSubviews {
+            groupChipsStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        let currentText = (groupField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultName = store.isPrivacySpaceUnlocked ? "隐私分组" : "默认分组"
+        let activeName = currentText.isEmpty ? defaultName : currentText
+        for groupName in store.suggestedSubscriptionGroups() {
+            let btn = UIButton(type: .system)
+            btn.setTitle(groupName, for: .normal)
+            btn.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+            btn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+            btn.applyContinuousCorners(12)
+            let isSelected = (groupName == activeName)
+            btn.backgroundColor = isSelected ? MarcoColors.accentTint : MarcoColors.subtleFill
+            btn.setTitleColor(isSelected ? .white : MarcoColors.primaryText, for: .normal)
+            btn.accessibilityIdentifier = "marco.import.subscription.group_chip.\(groupName)"
+            btn.addAction(UIAction { [weak self] _ in
+                guard let self = self else { return }
+                MarcoHaptics.selection()
+                self.groupField.text = groupName
+                self.rebuildGroupSuggestionChips()
+            }, for: .touchUpInside)
+            groupChipsStack.addArrangedSubview(btn)
+        }
+    }
+
+    @objc private func groupFieldEditingChanged() {
+        rebuildGroupSuggestionChips()
+    }
+
     @objc private func handlePrivacyDidChange() {
+        groupField.placeholder = store.isPrivacySpaceUnlocked ? "所属分组（留空为隐私分组）" : "所属分组（留空为默认分组，或点下方快选）"
+        rebuildGroupSuggestionChips()
         tableView.reloadData()
     }
 
@@ -1489,7 +1551,7 @@ private final class QuickSubscriptionImportViewController: UITableViewController
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
-        case 0: return "订阅地址、JSON 文本或本地配置文件（支持单仓 / 多仓 / Base64）"
+        case 0: return "订阅名称、所属分组与地址 / 配置文本（支持单仓 / 多仓 / Base64）"
         case 1: return store.isPrivacySpaceUnlocked ? "隐私空间强制隔离" : nil
         default: return nil
         }
@@ -1497,14 +1559,14 @@ private final class QuickSubscriptionImportViewController: UITableViewController
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         if section == 0 {
-            return feedbackText.isEmpty ? "支持填写 https:// 订阅地址、直接粘贴配置文本，或点击「从本地文件选择导入」上传 .json / .txt / .m3u 文件。" : feedbackText
+            return feedbackText.isEmpty ? "可自定义分组名称或点选快捷分组标签；支持填写 https:// 订阅地址、粘贴 JSON/CatPaw 配置，或上传本地文件。" : feedbackText
         }
         return nil
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 3
+        case 0: return 4
         case 1: return 1
         default: return 1
         }
@@ -1512,7 +1574,7 @@ private final class QuickSubscriptionImportViewController: UITableViewController
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         if indexPath.section == 0 {
-            if indexPath.row == 2 {
+            if indexPath.row == 3 {
                 let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
                 cell.backgroundColor = MarcoColors.cardSurface
                 cell.accessoryType = .disclosureIndicator
@@ -1537,6 +1599,21 @@ private final class QuickSubscriptionImportViewController: UITableViewController
                     nameField.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -10),
                     nameField.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 16),
                     nameField.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -16),
+                ])
+            } else if indexPath.row == 1 {
+                groupField.translatesAutoresizingMaskIntoConstraints = false
+                groupChipsScroll.translatesAutoresizingMaskIntoConstraints = false
+                let groupBox = UIStackView(arrangedSubviews: [groupField, groupChipsScroll])
+                groupBox.translatesAutoresizingMaskIntoConstraints = false
+                groupBox.axis = .vertical
+                groupBox.spacing = 8
+                cell.contentView.addSubview(groupBox)
+                NSLayoutConstraint.activate([
+                    groupBox.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 10),
+                    groupBox.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -10),
+                    groupBox.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 16),
+                    groupBox.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -16),
+                    groupChipsScroll.heightAnchor.constraint(equalToConstant: 28),
                 ])
             } else {
                 urlOrRawTextView.translatesAutoresizingMaskIntoConstraints = false
@@ -1578,7 +1655,7 @@ private final class QuickSubscriptionImportViewController: UITableViewController
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        if indexPath.section == 0 && indexPath.row == 2 {
+        if indexPath.section == 0 && indexPath.row == 3 {
             presentLocalConfigFilePicker()
             return
         }
@@ -1697,9 +1774,11 @@ private final class QuickSubscriptionImportViewController: UITableViewController
         }
         let name = (nameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let isPriv = store.isPrivacySpaceUnlocked
+        let rawGroup = (groupField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedGroup = rawGroup.isEmpty ? (isPriv ? "隐私分组" : "默认分组") : rawGroup
 
         isImporting = true
-        feedbackText = "正在解析订阅配置…"
+        feedbackText = "正在解析订阅配置（分组：\(resolvedGroup)）…"
         tableView.reloadData()
 
         Task { [weak self] in
@@ -1712,9 +1791,9 @@ private final class QuickSubscriptionImportViewController: UITableViewController
                 let lower = raw.lowercased()
                 let isSingleUrl = !raw.contains("\n") && (lower.hasPrefix("http://") || lower.hasPrefix("https://"))
                 if isSingleUrl {
-                    _ = try await self.store.addSubscriptionFromUrl(raw, name: name, isPrivate: isPriv)
+                    _ = try await self.store.addSubscriptionFromUrl(raw, name: name, group: resolvedGroup, isPrivate: isPriv)
                 } else {
-                    _ = try await self.store.addSubscriptionFromRawInput(raw, name: name, isPrivate: isPriv)
+                    _ = try await self.store.addSubscriptionFromRawInput(raw, name: name, group: resolvedGroup, isPrivate: isPriv)
                 }
                 MarcoHaptics.success()
                 self.onImported()

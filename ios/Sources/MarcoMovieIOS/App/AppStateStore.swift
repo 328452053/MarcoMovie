@@ -1071,6 +1071,50 @@ public final class AppStateStore {
         }
     }
 
+    /// Returns ordered unique group suggestions for subscription import/re-grouping, combining existing
+    /// groups in the active space with concise presets.
+    public func suggestedSubscriptionGroups() -> [String] {
+        let isPriv = isPrivacySpaceUnlocked
+        let defaultName = isPriv ? "隐私分组" : "默认分组"
+        var out: [String] = [defaultName]
+        var seen = Set<String>([defaultName])
+
+        for sub in storage.subscriptions() where sub.isEffectivelyPrivate == isPriv {
+            let g = sub.group.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !g.isEmpty, seen.insert(g).inserted {
+                out.append(g)
+            }
+        }
+        for site in visibleAvailableSites() {
+            let g = site.group.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !g.isEmpty, seen.insert(g).inserted {
+                out.append(g)
+            }
+        }
+        let presets = isPriv
+            ? ["收藏精选", "备用分组"]
+            : ["4K片源", "网盘源", "剧集影视", "动漫番剧", "备用源"]
+        for preset in presets where seen.insert(preset).inserted {
+            out.append(preset)
+        }
+        return out
+    }
+
+    /// Updates a subscription's group label and reloads merged site configuration immediately.
+    public func updateSubscriptionGroup(_ rawGroup: String, for subscriptionId: String) {
+        let trimmed = rawGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+        var subs = storage.subscriptions()
+        guard let idx = subs.firstIndex(where: { $0.id == subscriptionId }) else { return }
+        let fallback = subs[idx].isEffectivelyPrivate ? "隐私分组" : "默认分组"
+        let normalized = trimmed.isEmpty ? fallback : trimmed
+        guard subs[idx].group != normalized else { return }
+        subs[idx].group = normalized
+        subs[idx].updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
+        storage.saveSubscriptions(subs)
+        reloadConfig()
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+    }
+
     public func addSubscriptionFromUrl(
         _ rawUrl: String,
         name: String = "",
@@ -1078,9 +1122,13 @@ public final class AppStateStore {
         isPrivate: Bool = false
     ) async throws -> SubscriptionEntry {
         let effectivePrivate = isPrivate || isPrivacySpaceUnlocked
+        let trimmedGroup = group.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveGroup = trimmedGroup.isEmpty
+            ? (effectivePrivate ? "隐私分组" : "默认分组")
+            : trimmedGroup
         let resolved = try await cmsClient.resolveSubscriptionInput(
             urlInput: rawUrl,
-            defaultGroup: group,
+            defaultGroup: effectiveGroup,
             isPrivate: effectivePrivate,
             defaultName: name,
             perRequestTimeoutSeconds: 5.0,
@@ -1106,7 +1154,7 @@ public final class AppStateStore {
                 name: displayName,
                 url: resolved.origin,
                 rawContent: resolved.rawContent,
-                group: group,
+                group: effectiveGroup,
                 isPrivate: effectivePrivate,
                 warehouseUrl: resolved.warehouseUrl,
                 activeDepotUrl: resolved.activeDepotUrl,
@@ -1134,9 +1182,13 @@ public final class AppStateStore {
         isPrivate: Bool = false
     ) async throws -> SubscriptionEntry {
         let effectivePrivate = isPrivate || isPrivacySpaceUnlocked
+        let trimmedGroup = group.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveGroup = trimmedGroup.isEmpty
+            ? (effectivePrivate ? "隐私分组" : "默认分组")
+            : trimmedGroup
         let resolved = try await cmsClient.resolveSubscriptionInput(
             rawTextInput: rawInput,
-            defaultGroup: group,
+            defaultGroup: effectiveGroup,
             isPrivate: effectivePrivate,
             defaultName: name,
             perRequestTimeoutSeconds: 5.0,
@@ -1158,7 +1210,7 @@ public final class AppStateStore {
                 name: displayName,
                 url: resolved.origin,
                 rawContent: resolved.rawContent,
-                group: group,
+                group: effectiveGroup,
                 isPrivate: effectivePrivate,
                 warehouseUrl: resolved.warehouseUrl,
                 activeDepotUrl: resolved.activeDepotUrl,

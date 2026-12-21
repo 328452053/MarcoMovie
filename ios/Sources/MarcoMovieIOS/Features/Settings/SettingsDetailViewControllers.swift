@@ -2706,23 +2706,31 @@ extension CloudSyncAndLanSettingsViewController: UIDocumentPickerDelegate {
                 return
             }
             let fileStem = url.deletingPathExtension().lastPathComponent
+            let defaultGroup = store.isPrivacySpaceUnlocked ? "隐私分组" : "默认分组"
             let alert = UIAlertController(
                 title: "识别为片源订阅配置",
                 message: "「\(url.lastPathComponent)」不是备份归档，是否直接作为片源订阅配置导入？",
                 preferredStyle: .alert
             )
+            alert.addTextField {
+                $0.placeholder = "所属分组（留空为「\(defaultGroup)」）"
+                $0.clearButtonMode = .whileEditing
+            }
             alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-            alert.addAction(UIAlertAction(title: "作为订阅源导入", style: .default) { [weak self] _ in
+            alert.addAction(UIAlertAction(title: "作为订阅源导入", style: .default) { [weak self, weak alert] _ in
                 guard let self = self else { return }
+                let rawGroup = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedGroup = rawGroup.isEmpty ? defaultGroup : rawGroup
                 Task { [weak self] in
                     guard let self = self else { return }
                     do {
                         _ = try await self.store.addSubscriptionFromRawInput(
                             raw,
                             name: fileStem.isEmpty ? "本地配置" : fileStem,
+                            group: resolvedGroup,
                             isPrivate: self.store.isPrivacySpaceUnlocked
                         )
-                        self.showMessage(title: "订阅导入成功", message: "已从本地文件导入「\(url.lastPathComponent)」。")
+                        self.showMessage(title: "订阅导入成功", message: "已从本地文件导入「\(url.lastPathComponent)」（分组：\(resolvedGroup)）。")
                     } catch {
                         self.showMessage(title: "导入失败", message: error.localizedDescription)
                     }

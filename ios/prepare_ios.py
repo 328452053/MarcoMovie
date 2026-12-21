@@ -1048,13 +1048,47 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
         try { existing = JSON.parse(fs.readFileSync(dstFile, 'utf8')) || {}; } catch (_) {}
       }
       if (!existing.pan || typeof existing.pan !== 'object') existing.pan = {};
-      for (const [k, v] of Object.entries(mergedPan)) {
-        if (v && typeof v === 'object') {
-          existing.pan[k] = { ...(existing.pan[k] || {}), ...v };
+      const mergeNonEmptyBucket = (bucketKey, srcObj) => {
+        if (!srcObj || typeof srcObj !== 'object') return;
+        const prev = (existing.pan[bucketKey] && typeof existing.pan[bucketKey] === 'object')
+          ? { ...existing.pan[bucketKey] }
+          : {};
+        for (const [fk, fv] of Object.entries(srcObj)) {
+          if (typeof fv === 'string') {
+            if (fv.trim() !== '') {
+              prev[fk] = fv;
+            } else if (!(fk in prev)) {
+              prev[fk] = '';
+            }
+          } else if (fv !== undefined && fv !== null) {
+            prev[fk] = fv;
+          }
         }
+        existing.pan[bucketKey] = prev;
+      };
+      for (const [k, v] of Object.entries(mergedPan)) {
+        mergeNonEmptyBucket(k, v);
+      }
+      // Mirror Marco canonical drive keys into wexfnw native pan.* bucket names without wiping in-source sessions.
+      if (mergedPan['115']) {
+        mergeNonEmptyBucket('pan115', { cookie: mergedPan['115'].cookie, token: mergedPan['115'].token });
+      }
+      if (mergedPan.tianyi) {
+        mergeNonEmptyBucket('pan189', { cookie: mergedPan.tianyi.cookie, token: mergedPan.tianyi.token });
+      }
+      if (mergedPan.yidong) {
+        mergeNonEmptyBucket('new139', { cookie: mergedPan.yidong.cookie, token: mergedPan.yidong.token, session: mergedPan.yidong.cookie || mergedPan.yidong.token });
+      }
+      if (mergedPan.xunlei) {
+        mergeNonEmptyBucket('thunder', { cookie: mergedPan.xunlei.cookie, token: mergedPan.xunlei.token, config: mergedPan.xunlei.cookie || mergedPan.xunlei.token });
+      }
+      if (mergedPan.pan123) {
+        mergeNonEmptyBucket('pan123', { auth: mergedPan.pan123.token || mergedPan.pan123.cookie });
       }
       for (const topKey of ['Wex_ucpan_token', 'Wex_ucpan_device_id', 'uc_token', 'uc_cookie']) {
-        if (typeof incoming[topKey] === 'string') {
+        if (typeof incoming[topKey] === 'string' && incoming[topKey].trim() !== '') {
+          existing[topKey] = incoming[topKey];
+        } else if (typeof incoming[topKey] === 'string' && !(topKey in existing)) {
           existing[topKey] = incoming[topKey];
         }
       }
@@ -1099,21 +1133,49 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
 
   async function pushAllPanCredentialsToBackend(backend, pan) {
     if (!backend || !pan || typeof pan !== 'object') return;
+    // Never PUT empty strings over an active in-source /website session: only push non-empty Marco credentials.
     for (const p of IOS_ALL_PAN_DRIVES) {
       const entry = pan[p] && typeof pan[p] === 'object' ? pan[p] : {};
       if (p === 'uc') {
-        const ucCk = String(entry.cookie || '');
-        await requestBackend(backend, 'PUT', `/website/api/credential/uc/cookie`, { value: ucCk }).catch(() => {});
-        const ucTk = String(entry.refreshToken || entry.token || '');
+        const ucCk = String(entry.cookie || '').trim();
+        if (ucCk) {
+          await requestBackend(backend, 'PUT', `/website/api/credential/uc/cookie`, { value: ucCk }).catch(() => {});
+        }
+        const ucTk = String(entry.token || entry.refreshToken || '').trim();
         if (ucTk) {
           await requestBackend(backend, 'PUT', `/website/api/credential/uc/token`, { value: ucTk }).catch(() => {});
         }
+        const ucRefresh = String(entry.refreshToken || '').trim();
+        if (ucRefresh) {
+          await requestBackend(backend, 'PUT', `/website/api/credential/uc/refreshtoken`, { value: ucRefresh }).catch(() => {});
+        }
         continue;
       }
-      const ck = String(entry.cookie || entry.token || '');
+      const ck = String(entry.cookie || entry.token || '').trim();
+      const tk = String(entry.token || entry.cookie || '').trim();
+      if (!ck && !tk) continue;
+      if (p === '115') {
+        await requestBackend(backend, 'PUT', `/website/api/pan115/cookie`, { value: ck, cookie: ck }).catch(() => {});
+        await requestBackend(backend, 'PUT', `/website/api/credential/115/cookie`, { value: ck }).catch(() => {});
+        continue;
+      }
+      if (p === 'tianyi') {
+        await requestBackend(backend, 'PUT', `/website/api/pan189/cookie`, { value: ck, cookie: ck }).catch(() => {});
+        await requestBackend(backend, 'PUT', `/website/api/credential/tianyi/cookie`, { value: ck }).catch(() => {});
+        continue;
+      }
+      if (p === 'yidong') {
+        await requestBackend(backend, 'PUT', `/website/api/new139/session`, { value: ck }).catch(() => {});
+        await requestBackend(backend, 'PUT', `/website/api/credential/yidong/cookie`, { value: ck }).catch(() => {});
+        continue;
+      }
+      if (p === 'guangya') {
+        await requestBackend(backend, 'PUT', `/website/api/guangya/token`, { value: tk, token: tk }).catch(() => {});
+        await requestBackend(backend, 'PUT', `/website/api/credential/guangya/cookie`, { value: ck }).catch(() => {});
+        continue;
+      }
       await requestBackend(backend, 'PUT', `/website/api/credential/${p}/cookie`, { value: ck }).catch(() => {});
       if (p === 'ali' || p === 'pikpak') {
-        const tk = String(entry.token || entry.cookie || '');
         await requestBackend(backend, 'PUT', `/website/api/credential/${p}/token`, { value: tk }).catch(() => {});
       }
     }
@@ -1208,7 +1270,25 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
   }"""
     text = _patch_replace_once(text, sync_pan_anchor, sync_pan_replacement, "host.cjs syncPanConfigToState 11-drive")
 
-    # 4b. Main thread: extend standard media proxy route whitelist for /imageProxy and /lrcproxy
+    # 4b. Main thread: extend spider & standard media proxy route whitelists (including UTF-8 spider names, /imageProxy, /lrcproxy)
+    spider_proxy_anchor = r"""  function isSpiderProxyPath(pathname) {
+    const m = /^\/spider\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/proxy(?:\/(.*))?$/.exec(pathname);
+    if (!m || m[1] === '.' || m[1] === '..' || m[2] === '.' || m[2] === '..') return false;
+    return m[3] === undefined || isSafeProxyTail(m[3]);
+  }"""
+    spider_proxy_replacement = r"""  function isSpiderProxyPath(pathname) {
+    const m = /^\/spider\/([^/]+)\/([A-Za-z0-9._-]+)\/proxy(?:\/(.*))?$/.exec(pathname);
+    if (!m || m[1] === '.' || m[1] === '..' || m[2] === '.' || m[2] === '..') return false;
+    if (!isSafeProxyTail(m[1])) return false;
+    return m[3] === undefined || isSafeProxyTail(m[3]);
+  }"""
+    text = _patch_replace_once(
+        text,
+        spider_proxy_anchor,
+        spider_proxy_replacement,
+        "host.cjs isSpiderProxyPath utf8 spider names",
+    )
+
     std_proxy_anchor = r"""  function isStandardProxyPath(pathname) {
     const m = /^\/(?:api\/)?proxy(?:\/(.*))?$/.exec(pathname);
     if (m) return m[1] === undefined || isSafeProxyTail(m[1]);
@@ -1220,8 +1300,9 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
     if (isAdminOrInternalPath(pathname)) return false;
     const m = /^\/(?:api\/)?(?:proxy|imageProxy|lrcproxy)(?:\/(.*))?$/.exec(pathname);
     if (m) return m[1] === undefined || isSafeProxyTail(m[1]);
-    const apiSpider = /^\/api\/spider\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/proxy(?:\/(.*))?$/.exec(pathname);
+    const apiSpider = /^\/api\/spider\/([^/]+)\/([A-Za-z0-9._-]+)\/proxy(?:\/(.*))?$/.exec(pathname);
     if (!apiSpider || apiSpider[1] === '.' || apiSpider[1] === '..' || apiSpider[2] === '.' || apiSpider[2] === '..') return false;
+    if (!isSafeProxyTail(apiSpider[1])) return false;
     return apiSpider[3] === undefined || isSafeProxyTail(apiSpider[3]);
   }"""
     text = _patch_replace_once(
@@ -1289,7 +1370,7 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
     )
     text = _patch_replace_once(text, whitelist_anchor, whitelist_replacement, "host.cjs direct endpoint whitelist")
 
-    # 6b. Main thread: enhance GET /t4 fallback (/config & /full-config) to aggregate video/pan/music/sites
+    # 6b. Main thread: enhance GET /t4 fallback (/config & /full-config) to trigger on 404 OR empty/non-site /t4 responses (e.g. `200 {}`)
     t4_fallback_anchor = r"""          if (t4Resp.status === 404) {
             let cfgResp = await requestBackend(backend, 'GET', '/config');
             if (cfgResp.status !== 200) cfgResp = await requestBackend(backend, 'GET', '/full-config');
@@ -1318,7 +1399,17 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
               }
             }
           }"""
-    t4_fallback_replacement = r"""          if (t4Resp.status === 404) {
+    t4_fallback_replacement = r"""          const t4NeedsFallback = (() => {
+            if (t4Resp.status !== 200) return true;
+            try {
+              const parsedT4 = JSON.parse(t4Resp.text);
+              if (!parsedT4 || typeof parsedT4 !== 'object') return true;
+              return collectConfigSites(parsedT4).length === 0;
+            } catch (_) {
+              return true;
+            }
+          })();
+          if (t4NeedsFallback) {
             const skipKeys = new Set(['nodejs_baseset', 'nodejs_gengxin', 'nodejs_mypan']);
             const extractT4Sites = (cfgText) => {
               const cfg = JSON.parse(cfgText);
@@ -1362,6 +1453,16 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
         t4_fallback_anchor,
         t4_fallback_replacement,
         "host.cjs /t4 multi-category config aggregation",
+    )
+
+    # 6c. Main thread: support safe percent-encoded UTF-8 spider keys (e.g. Chinese spider names) in GET /api/spider/<key>/<ver>
+    api_spider_get_anchor = "      if (req.method === 'GET' && /^\\/api\\/spider\\/[A-Za-z0-9_-]+\\/[0-9]+(?:\\?|$)/.test(resource)) {"
+    api_spider_get_replacement = "      if (req.method === 'GET' && /^\\/api\\/spider\\/[^/?#]+\\/[A-Za-z0-9._-]+(?:\\?|$)/.test(resource) && isSafeProxyTail(normalizedPath.slice(1))) {"
+    text = _patch_replace_once(
+        text,
+        api_spider_get_anchor,
+        api_spider_get_replacement,
+        "host.cjs GET /api/spider utf8 key support",
     )
 
     # 7. Main thread: replace 3-drive loop in GET /api/spider/... with 11-drive syncInstancePanIfNeeded

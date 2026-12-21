@@ -2630,6 +2630,205 @@ module.exports = { start };
         self.assertEqual(res["error"], "source_runtime_unavailable")
         self.assertEqual(res["reason"], "bundle_start_failed")
 
+    def test_17_catpaw_empty_t4_fallback_wexfnw_credential_preservation_and_utf8_spider_routes(self) -> None:
+        """Verify patched host.cjs: (1) falls back from HTTP 200 {} /t4 to /config, (2) preserves in-source state/wexfnwconfig.json credentials without blank overwrites & mirrors aliases, and (3) proxies safe UTF-8 Chinese spider paths."""
+        script = r"""
+const { spawn } = require('child_process');
+const http = require('http');
+
+function waitForReady(readyFile, timeoutMs = 8000) {
+  const start = Date.now();
+  return new Promise((resolve, reject) => {
+    const tick = () => {
+      try {
+        if (fs.existsSync(readyFile)) {
+          const parsed = JSON.parse(fs.readFileSync(readyFile, 'utf8'));
+          if (parsed && parsed.port > 0 && parsed.secret) return resolve(parsed);
+        }
+      } catch (_) {}
+      if (Date.now() - start > timeoutMs) return reject(new Error('ready.json timeout'));
+      setTimeout(tick, 40);
+    };
+    tick();
+  });
+}
+
+function httpReq(port, method, urlPath, bodyObj = null) {
+  return new Promise((resolve, reject) => {
+    const payload = bodyObj !== null ? JSON.stringify(bodyObj) : null;
+    const headers = payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {};
+    const req = http.request({ host: '127.0.0.1', port, method, path: urlPath, headers, timeout: 10000 }, (res) => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+(async () => {
+  const runtimeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'marco-wexfnw-e2e-'));
+  const readyFile = path.join(runtimeRoot, 'ready.json');
+
+  // Pre-seed Marco root wexfnwconfig.json with empty quark (must NOT wipe in-source quark!) + non-empty 115, tianyi, yidong, guangya, uc.
+  fs.writeFileSync(path.join(runtimeRoot, 'wexfnwconfig.json'), JSON.stringify({
+    pan: {
+      quark: { cookie: '', token: '' },
+      '115': { cookie: 'MARCO_115_COOKIE=1' },
+      tianyi: { cookie: 'MARCO_189_COOKIE=1' },
+      yidong: { cookie: 'MARCO_139_SESSION=1' },
+      guangya: { token: 'MARCO_GY_TOKEN=1' },
+      uc: { cookie: 'MARCO_UC_COOKIE=1', refreshToken: 'MARCO_UC_REFRESH=1' }
+    }
+  }), 'utf8');
+
+  const putLogPath = path.join(runtimeRoot, 'put_log.json');
+  const syntheticBundle = `'use strict';
+const fs = require('fs');
+
+let srv = null;
+const putCalls = [];
+
+async function start() {
+  srv = global.catServerFactory((req, res) => {
+    const rawUrl = req.url || '/';
+    const urlPath = rawUrl.split('?')[0];
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      if (req.method === 'PUT' && urlPath.startsWith('/website/api/')) {
+        putCalls.push({ url: urlPath, body: rawBody });
+        fs.writeFileSync(${JSON.stringify(putLogPath)}, JSON.stringify(putCalls), 'utf8');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      // Mimic bundles that return HTTP 200 {} on /t4 while serving all sites on /config
+      if (urlPath === '/t4') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{}');
+        return;
+      }
+      if (urlPath === '/config') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          video: {
+            sites: [
+              { key: '少儿教育', name: '少儿课堂', type: 3, api: '/spider/少儿教育/3' },
+              { key: 'demo_pan', name: '演示网盘', type: 3, api: '/spider/demo_pan/3' }
+            ]
+          }
+        }));
+        return;
+      }
+      let decodedPath = urlPath;
+      try { decodedPath = decodeURIComponent(urlPath); } catch (_) {}
+      if (decodedPath.includes('/spider/少儿教育/3')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ class: [{ type_id: 'kids', type_name: '少儿' }], list: [] }));
+        return;
+      }
+      if (decodedPath.includes('/spider/demo_pan/3')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ class: [{ type_id: 'movie', type_name: '电影' }], list: [] }));
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'not_found', path: urlPath }));
+    });
+  });
+  await new Promise((resolve, reject) => {
+    srv.once('error', reject);
+    srv.listen(3000, '0.0.0.0', resolve);
+  });
+}
+
+async function stop() {
+  if (srv) await new Promise(resolve => srv.close(resolve));
+}
+
+module['expor'+'ts'] = { start, stop };
+`;
+
+  const hash = crypto.createHash('sha256').update(syntheticBundle, 'utf8').digest('hex');
+  const dir = path.join(runtimeRoot, hash);
+  const stateDir = path.join(dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'index.cjs'), syntheticBundle, 'utf8');
+  // Pre-seed in-source wexfnw state logged in via /website UI
+  fs.writeFileSync(path.join(stateDir, 'wexfnwconfig.json'), JSON.stringify({
+    pan: {
+      quark: { cookie: 'IN_SOURCE_QUARK_SESSION=1' }
+    }
+  }), 'utf8');
+
+  const child = spawn(process.execPath, [path.join(catpawDir, 'host.cjs'), runtimeRoot, readyFile], {
+    stdio: ['pipe', 'pipe', 'pipe']
+  });
+  child.stdout.resume();
+  child.stderr.resume();
+  try {
+    const { port, secret } = await waitForReady(readyFile);
+
+    // 1. /t4 must fall back from HTTP 200 {} to /config and expose both sites
+    const t4Resp = await httpReq(port, 'GET', `/${secret}/${hash}/t4`);
+    assert.equal(t4Resp.status, 200, `Expected 200 on /t4, got ${t4Resp.status}: ${t4Resp.body}`);
+    const t4Json = JSON.parse(t4Resp.body);
+    assert.ok(Array.isArray(t4Json.sites) && t4Json.sites.length === 2, `Expected 2 fallback sites, got: ${t4Resp.body}`);
+
+    // 2. Percent-encoded Chinese UTF-8 spider key must route cleanly with HTTP 200
+    const zhResp = await httpReq(port, 'GET', `/${secret}/${hash}/api/spider/%E5%B0%91%E5%84%BF%E6%95%99%E8%82%B2/3?ac=home`);
+    assert.equal(zhResp.status, 200, `Expected 200 on UTF-8 Chinese spider route, got ${zhResp.status}: ${zhResp.body}`);
+    const zhJson = JSON.parse(zhResp.body);
+    assert.equal(zhJson.class[0].type_name, '少儿');
+
+    // 3. Path traversal in spider route must still be blocked
+    const travResp = await httpReq(port, 'GET', `/${secret}/${hash}/api/spider/..%2Fsecret/3?ac=home`);
+    assert.notEqual(travResp.status, 200, 'Path traversal spider key must be rejected');
+
+    // 4. Verify in-source quark cookie was preserved and Marco 115/tianyi/yidong mirrored to wexfnw buckets
+    const stateAfter = JSON.parse(fs.readFileSync(path.join(stateDir, 'wexfnwconfig.json'), 'utf8'));
+    assert.equal(
+      stateAfter.pan.quark.cookie,
+      'IN_SOURCE_QUARK_SESSION=1',
+      'Blank Marco quark slot must NEVER overwrite existing in-source quark session'
+    );
+    assert.equal(stateAfter.pan.pan115.cookie, 'MARCO_115_COOKIE=1', 'Marco 115 cookie must mirror into wexfnw pan115');
+    assert.equal(stateAfter.pan.pan189.cookie, 'MARCO_189_COOKIE=1', 'Marco tianyi cookie must mirror into wexfnw pan189');
+    assert.equal(stateAfter.pan.new139.cookie, 'MARCO_139_SESSION=1', 'Marco yidong cookie must mirror into wexfnw new139');
+
+    // 5. Verify PUT credential sync pushed non-empty alias endpoints and NEVER pushed empty quark
+    const putCalls = fs.existsSync(putLogPath) ? JSON.parse(fs.readFileSync(putLogPath, 'utf8')) : [];
+    const putUrls = putCalls.map(c => c.url);
+    assert.ok(!putUrls.some(u => u.includes('/quark/')), `Empty Marco quark must NOT fire PUT overwrite: ${JSON.stringify(putUrls)}`);
+    assert.ok(putUrls.includes('/website/api/pan115/cookie'), `Expected PUT /website/api/pan115/cookie, got ${JSON.stringify(putUrls)}`);
+    assert.ok(putUrls.includes('/website/api/pan189/cookie'), `Expected PUT /website/api/pan189/cookie, got ${JSON.stringify(putUrls)}`);
+    assert.ok(putUrls.includes('/website/api/new139/session'), `Expected PUT /website/api/new139/session, got ${JSON.stringify(putUrls)}`);
+    assert.ok(putUrls.includes('/website/api/guangya/token'), `Expected PUT /website/api/guangya/token, got ${JSON.stringify(putUrls)}`);
+
+    console.log(JSON.stringify({ ok: true, siteCount: t4Json.sites.length, putCount: putUrls.length }));
+  } finally {
+    try { child.stdin.end(); } catch (_) {}
+    try { child.kill('SIGTERM'); } catch (_) {}
+    await new Promise(resolve => {
+      const t = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_) {} resolve(); }, 2000);
+      child.once('exit', () => { clearTimeout(t); resolve(); });
+    });
+    fs.rmSync(runtimeRoot, { recursive: true, force: true });
+  }
+})().catch(err => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        res = self._run_node(script)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["siteCount"], 2)
+        self.assertGreaterEqual(res["putCount"], 4)
+
 
 if __name__ == "__main__":
     unittest.main()

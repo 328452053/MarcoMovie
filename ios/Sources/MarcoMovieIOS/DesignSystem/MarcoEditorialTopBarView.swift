@@ -986,8 +986,10 @@ public final class MarcoEditorialBrandHubMenuOverlayView: UIView {
     public func triggerAction(_ action: MarcoEditorialBrandHubAction) {
         guard !isDismissing else { return }
         MarcoHaptics.selection()
-        // Dismiss overlay non-blockingly AND invoke the target action on the exact same frame (`0ms` wait).
-        dismiss(animated: true)
+        // Modal sheet launches (switchSource / switchDepot / openConfigCenter) should not compete
+        // with a concurrent full-screen UIVisualEffectView blur fade on the same frame.
+        let animateDismiss = (action == .refreshHome)
+        dismiss(animated: animateDismiss)
         onSelectAction(action)
     }
 

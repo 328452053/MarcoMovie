@@ -6319,7 +6319,7 @@ public final class HomeViewController: UIViewController,
     private var pullRefreshArmed = false
     private var loadTask: Task<Void, Never>?
     private var curatedTask: Task<Void, Never>?
-    private var heroEnrichmentTask: Task<Void, Never>?
+    private var heroEnrichmentTasksByKey: [String: Task<Void, Never>] = [:]
     private var studioLogoPrewarmTask: Task<Void, Never>?
     private var hasScheduledStudioLogoPrewarm = false
     private var enrichedHeroVideoKeys = Set<String>()
@@ -6330,6 +6330,16 @@ public final class HomeViewController: UIViewController,
     private var enrichedHeroVideoById: [String: CmsVideo] = [:]
     private var heroDiskCachePersistWorkItem: DispatchWorkItem?
     private var heroEnrichmentSession: URLSession = HomeViewController.makeHeroEnrichmentSession()
+
+    private func cancelAllHeroEnrichmentTasks(removeInFlightKeys: Bool = true) {
+        for (key, task) in heroEnrichmentTasksByKey {
+            task.cancel()
+            if removeInFlightKeys {
+                enrichedHeroVideoKeys.remove(key)
+            }
+        }
+        heroEnrichmentTasksByKey.removeAll()
+    }
 
     private static let siteHeroCacheFilename = "marco_home_site_hero_cache_v1.json"
 
@@ -6445,7 +6455,9 @@ public final class HomeViewController: UIViewController,
         heroDiskCachePersistWorkItem?.cancel()
         loadTask?.cancel()
         curatedTask?.cancel()
-        heroEnrichmentTask?.cancel()
+        for task in heroEnrichmentTasksByKey.values {
+            task.cancel()
+        }
         studioLogoPrewarmTask?.cancel()
         if isRegisteredWithTiltDriver {
             Task { @MainActor in
@@ -7276,7 +7288,7 @@ public final class HomeViewController: UIViewController,
     }
 
     public func refreshHomeContent() {
-        heroEnrichmentTask?.cancel()
+        cancelAllHeroEnrichmentTasks(removeInFlightKeys: true)
         studioLogoPrewarmTask?.cancel()
         enrichedHeroVideoKeys.removeAll()
         enrichedHeroDoubanMetaById.removeAll()
@@ -8363,7 +8375,7 @@ public final class HomeViewController: UIViewController,
                 Task { @MainActor [weak self] in
                     guard let self = self else { return }
                     self.loadTask?.cancel()
-                    self.heroEnrichmentTask?.cancel()
+                    self.cancelAllHeroEnrichmentTasks(removeInFlightKeys: true)
                     self.store.cmsClient.abortInFlightScriptHosts(resetRuntimePools: false)
                     let storeRef = self.store
                     do {
@@ -10218,17 +10230,24 @@ public final class HomeViewController: UIViewController,
             || displayOpts.anyTaxonomyEnabled
             || (displayOpts.anyExternalApiRatingEnabled && (!mdblistApiKey.isEmpty || !omdbApiKey.isEmpty || !traktClientId.isEmpty))
 
-        heroEnrichmentTask?.cancel()
-        heroEnrichmentTask = Task { [weak self] in
-            guard !Task.isCancelled, let self = self else { return }
-            await withTaskGroup(of: Void.self) { group in
-                for slide in candidates {
-                    group.addTask { [weak self] in
-                        guard !Task.isCancelled, let self = self else { return }
-                        let slideIsCurated = isCuratedFallback || slide.id.hasPrefix("curated:")
-                        if !slideIsCurated && activeIsPrivate {
-                            return
-                        }
+        for slide in candidates {
+            let dedupKey = "\(scopePrefix)|\(slide.id)"
+            let slideTask = Task { [weak self] in
+                defer {
+                    Task { @MainActor [weak self] in
+                        self?.heroEnrichmentTasksByKey.removeValue(forKey: dedupKey)
+                    }
+                }
+                guard !Task.isCancelled, let self = self else {
+                    await MainActor.run { [weak self] in
+                        self?.enrichedHeroVideoKeys.remove(dedupKey)
+                    }
+                    return
+                }
+                let slideIsCurated = isCuratedFallback || slide.id.hasPrefix("curated:")
+                if !slideIsCurated && activeIsPrivate {
+                    return
+                }
                         var subjectIdHint: String?
                         if slide.id.hasPrefix("curated:") {
                             let tail = slide.id.components(separatedBy: ":").last ?? ""
@@ -10558,9 +10577,8 @@ public final class HomeViewController: UIViewController,
                                 )
                             }
                         }
-                    }
-                }
             }
+            heroEnrichmentTasksByKey[dedupKey] = slideTask
         }
     }
 
@@ -10930,7 +10948,7 @@ public final class HomeViewController: UIViewController,
             return
         }
         loadTask?.cancel()
-        heroEnrichmentTask?.cancel()
+        cancelAllHeroEnrichmentTasks(removeInFlightKeys: true)
         studioLogoPrewarmTask?.cancel()
         enrichedHeroVideoKeys.removeAll()
         enrichedHeroDoubanMetaById.removeAll()
@@ -11159,7 +11177,9 @@ public final class HomeViewController: UIViewController,
 
     private func loadInitialData(isManualSelection: Bool = false) {
         loadTask?.cancel()
-        heroEnrichmentTask?.cancel()
+        if let prevKey = lastLoadedSiteKey, prevKey != store.activeSite?.key {
+            cancelAllHeroEnrichmentTasks(removeInFlightKeys: true)
+        }
         loadGeneration &+= 1
         let generation = loadGeneration
         watchHistory = store.visibleWatchHistory()

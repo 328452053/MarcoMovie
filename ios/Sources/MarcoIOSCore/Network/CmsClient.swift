@@ -6495,6 +6495,109 @@ public final class CmsClient: @unchecked Sendable {
         return false
     }
 
+    /// Decodes a Base64 / Base64URL-encoded JSON netdisk play token produced by CatPaw / wexfnw spiders
+    /// (e.g. `{"providerId":"quark","shareId":"...","fileId":"...","passCode":"..."}`) into a canonical
+    /// Marco native `mmcloud://<drive>?share_id=...&fid=...&pwd=...` URI for automatic native fallback.
+    public static func decodeCatPawBase64NetdiskShareUrl(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 24,
+              trimmed.count <= 4096,
+              !trimmed.contains("://"),
+              !trimmed.contains(" ")
+        else {
+            return nil
+        }
+        var b64 = trimmed
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let rem = b64.count % 4
+        if rem > 0 {
+            b64 += String(repeating: "=", count: 4 - rem)
+        }
+        guard let data = Data(base64Encoded: b64, options: [.ignoreUnknownCharacters]),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else {
+            return nil
+        }
+
+        func firstNonEmpty(_ keys: [String]) -> String {
+            for k in keys {
+                if let s = obj[k] as? String {
+                    let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty { return clean }
+                }
+            }
+            return ""
+        }
+
+        // If the JSON embeds a direct share URL (`shareUrl` / `rawUrl` / `url`), prefer it when recognized.
+        let directShare = firstNonEmpty(["shareUrl", "share_url", "rawUrl", "raw_url", "url"])
+        if !directShare.isEmpty,
+           (NetdiskShareResolver.isSharePageOrCustomScheme(directShare)
+               || CloudShareUrlNormalizer.extendedCloudProviderForUrl(directShare) != nil)
+        {
+            return directShare
+        }
+
+        let rawProvider = firstNonEmpty(["providerId", "provider", "drive", "pan", "type"]).lowercased()
+        let canonicalDrive: String
+        switch rawProvider {
+        case "quark", "qk": canonicalDrive = "quark"
+        case "uc": canonicalDrive = "uc"
+        case "baidu", "bd": canonicalDrive = "baidu"
+        case "ali", "alipan", "aliyundrive": canonicalDrive = "ali"
+        case "115", "pan115", "drive115": canonicalDrive = "115"
+        case "xunlei", "thunder", "xl": canonicalDrive = "xunlei"
+        case "guangya", "gy": canonicalDrive = "guangya"
+        case "tianyi", "189", "pan189", "cloud189": canonicalDrive = "tianyi"
+        case "yidong", "139", "new139", "yun139": canonicalDrive = "yidong"
+        case "123", "pan123", "123pan": canonicalDrive = "pan123"
+        case "pikpak": canonicalDrive = "pikpak"
+        default: return nil
+        }
+
+        // Support nested `playToken` JSON strings used by pan189 / new139 / pan123 providers.
+        var nestedObj: [String: Any] = [:]
+        if let tokenStr = obj["playToken"] as? String,
+           let tokenData = tokenStr.data(using: .utf8),
+           let parsed = (try? JSONSerialization.jsonObject(with: tokenData)) as? [String: Any]
+        {
+            nestedObj = parsed
+        }
+        func firstNestedOrTop(_ keys: [String]) -> String {
+            let top = firstNonEmpty(keys)
+            if !top.isEmpty { return top }
+            for k in keys {
+                if let s = nestedObj[k] as? String {
+                    let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty { return clean }
+                }
+            }
+            return ""
+        }
+
+        let shareId = firstNestedOrTop(["shareId", "share_id", "shareCode", "share_code", "pwdId", "pwd_id", "surl", "shortUrl"])
+        let fileId = firstNestedOrTop(["fileId", "file_id", "fid", "contentId", "fsId", "fs_id", "pickCode", "pick_code"])
+        let passcode = firstNestedOrTop(["passCode", "passcode", "sharePwd", "share_pwd", "pwd", "password"])
+        guard !shareId.isEmpty else {
+            return nil
+        }
+
+        var comps = URLComponents()
+        comps.scheme = "mmcloud"
+        comps.host = canonicalDrive
+        comps.path = "/share"
+        var queryItems: [URLQueryItem] = [URLQueryItem(name: "share_id", value: shareId)]
+        if !fileId.isEmpty {
+            queryItems.append(URLQueryItem(name: "fid", value: fileId))
+        }
+        if !passcode.isEmpty {
+            queryItems.append(URLQueryItem(name: "pwd", value: passcode))
+        }
+        comps.queryItems = queryItems
+        return comps.string
+    }
+
     public static func resolveNetdiskFallbackTarget(
         returnedUrl: String?,
         originalUrl: String,
@@ -6538,6 +6641,9 @@ public final class CmsClient: @unchecked Sendable {
             let clean = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
             if isEligible(clean, allowDirectNetdiskUrl: true) {
                 return clean
+            }
+            if let decoded = decodeCatPawBase64NetdiskShareUrl(clean) {
+                return decoded
             }
         }
         return nil

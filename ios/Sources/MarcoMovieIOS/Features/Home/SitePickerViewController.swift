@@ -885,6 +885,9 @@ public final class SitePickerViewController: UIViewController,
     public var abnormalCountForTesting: Int {
         abnormalSitesCount()
     }
+    public var hasScheduledConfigCenterInspectionForTesting: Bool {
+        configCenterInspectTask != nil
+    }
 
     public func setSearchQueryForTesting(_ query: String) {
         loadViewIfNeeded()
@@ -1035,6 +1038,12 @@ public final class SitePickerViewController: UIViewController,
         )
     }
 
+    private var hasCompletedInitialAppearance = false
+    private var configCenterInspectTask: Task<Void, Never>?
+    private var configCenterInspectGeneration: Int = 0
+    private var lastConfigCenterStatusText: String?
+    private var lastConfigCenterStatusColor: UIColor?
+
     public override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = MarcoColors.canvasBackground
@@ -1059,6 +1068,12 @@ public final class SitePickerViewController: UIViewController,
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        // `viewDidLoad` already performed `rebuildData()` + `updateNavigationBarItems()` on initial present.
+        // Skip duplicate synchronous storage/Keychain reads before Frame 1 so sheet opens with 0ms hitch.
+        guard hasCompletedInitialAppearance else {
+            hasCompletedInitialAppearance = true
+            return
+        }
         if !isProbing && !hasInjectedHealthResultsForTesting {
             healthResultsBySiteKey = store.storage.siteHealthResults()
             updateHealthActionBarState()
@@ -1080,6 +1095,8 @@ public final class SitePickerViewController: UIViewController,
         super.viewWillDisappear(animated)
         pendingSearchWorkItem?.cancel()
         pendingSearchWorkItem = nil
+        configCenterInspectTask?.cancel()
+        configCenterInspectTask = nil
         if isProbing || probeTask != nil {
             cancelActiveProbe(updateUI: true)
         }
@@ -1089,6 +1106,7 @@ public final class SitePickerViewController: UIViewController,
 
     deinit {
         pendingSearchWorkItem?.cancel()
+        configCenterInspectTask?.cancel()
         probeTask?.cancel()
         singleProbeTask?.cancel()
         toastDismissTask?.cancel()
@@ -2649,33 +2667,71 @@ public final class SitePickerViewController: UIViewController,
         configCenterEntryCard.isHidden = !shouldShow
         configCenterEntryTopConstraint.constant = shouldShow ? 6 : 0
         configCenterEntryHeightConstraint.constant = shouldShow ? 52 : 0
-        guard shouldShow else { return }
+        guard shouldShow else {
+            configCenterInspectTask?.cancel()
+            configCenterInspectTask = nil
+            return
+        }
 
         configCenterEntryCard.applyHairlineBorder(color: MarcoColors.accentTint.withAlphaComponent(0.32))
-        let count = detectedConfigCenterSites.count
-        if count == 1, let single = detectedConfigCenterSites.first {
+        let sitesSnapshot = detectedConfigCenterSites
+        let count = sitesSnapshot.count
+        if count == 1, let single = sitesSnapshot.first {
             configCenterEntryTitleLabel.text = "源配置中心 · \(single.name)"
         } else {
             configCenterEntryTitleLabel.text = "源配置中心（\(count) 个订阅源配置）"
         }
 
-        let statuses = NetdiskCredentialSyncBridge.inspectAllSourceConfigCenters(
-            in: detectedConfigCenterSites,
-            subscriptions: store.storage.subscriptions(),
-            storage: store.storage
-        )
-        let totalLogged = statuses.first?.loggedInDriveCount ?? store.storage.loggedInNetdiskDrives().count
-        let anyPending = statuses.contains { $0.pendingDriveCount > 0 }
-        let syncedSourcesCount = statuses.filter { $0.loggedInDriveCount > 0 && $0.pendingDriveCount == 0 }.count
-        if totalLogged == 0 {
-            configCenterEntrySubtitleLabel.text = "已与播放线路分离 · 点击进入各源配置并登录网盘 Cookie"
-            configCenterEntrySubtitleLabel.textColor = MarcoColors.secondaryText
-        } else if anyPending {
-            configCenterEntrySubtitleLabel.text = "部分源网盘 Cookie 待同步 · 点击核验各源同步状态"
-            configCenterEntrySubtitleLabel.textColor = UIColor.systemOrange
-        } else {
-            configCenterEntrySubtitleLabel.text = "✓ \(totalLogged) 个已登录网盘 Cookie 已同步至 \(syncedSourcesCount)/\(count) 个源配置中心"
-            configCenterEntrySubtitleLabel.textColor = MarcoColors.success
+        // Paint cached or lightweight placeholder synchronously (0ms main-thread I/O),
+        // then inspect Keychain + per-source config files off the main thread.
+        configCenterEntrySubtitleLabel.text = lastConfigCenterStatusText
+            ?? "已与播放线路分离 · 点击查看各源配置与网盘 Cookie 同步状态"
+        configCenterEntrySubtitleLabel.textColor = lastConfigCenterStatusColor ?? MarcoColors.secondaryText
+
+        configCenterInspectTask?.cancel()
+        configCenterInspectGeneration &+= 1
+        let generation = configCenterInspectGeneration
+        let storage = store.storage
+
+        configCenterInspectTask = Task { @MainActor [weak self] in
+            let computed: (text: String, kind: Int) = await Task.detached(priority: .utility) {
+                let subs = storage.subscriptions()
+                let statuses = NetdiskCredentialSyncBridge.inspectAllSourceConfigCenters(
+                    in: sitesSnapshot,
+                    subscriptions: subs,
+                    storage: storage
+                )
+                let totalLogged = statuses.first?.loggedInDriveCount ?? storage.loggedInNetdiskDrives().count
+                let anyPending = statuses.contains { $0.pendingDriveCount > 0 }
+                let syncedSourcesCount = statuses.filter { $0.loggedInDriveCount > 0 && $0.pendingDriveCount == 0 }.count
+                if totalLogged == 0 {
+                    return ("已与播放线路分离 · 点击进入各源配置并登录网盘 Cookie", 0)
+                } else if anyPending {
+                    return ("部分源网盘 Cookie 待同步 · 点击核验各源同步状态", 1)
+                } else {
+                    return ("✓ \(totalLogged) 个已登录网盘 Cookie 已同步至 \(syncedSourcesCount)/\(count) 个源配置中心", 2)
+                }
+            }.value
+
+            guard let self = self,
+                  !Task.isCancelled,
+                  self.configCenterInspectGeneration == generation,
+                  !self.configCenterEntryCard.isHidden
+            else { return }
+
+            let color: UIColor
+            switch computed.kind {
+            case 1:
+                color = UIColor.systemOrange
+            case 2:
+                color = MarcoColors.success
+            default:
+                color = MarcoColors.secondaryText
+            }
+            self.lastConfigCenterStatusText = computed.text
+            self.lastConfigCenterStatusColor = color
+            self.configCenterEntrySubtitleLabel.text = computed.text
+            self.configCenterEntrySubtitleLabel.textColor = color
         }
     }
 

@@ -1120,6 +1120,8 @@ public final class VideoDetailViewController: UIViewController,
     private var postureObserver: NSObjectProtocol?
     private var networkObserver: NSObjectProtocol?
     private var networkRecoveryDebounceTask: Task<Void, Never>?
+    private var detailHeroEnrichmentTask: Task<Void, Never>?
+    private var enrichedDetailHeroKey: String = ""
     private weak var previousPopGestureDelegate: UIGestureRecognizerDelegate?
 
     // MARK: - Layer 0 Full-Screen Dynamic Backdrop & Scroll Hierarchy
@@ -1371,6 +1373,7 @@ public final class VideoDetailViewController: UIViewController,
         depotSearchTask?.cancel()
         widescreenCompositeTask?.cancel()
         networkRecoveryDebounceTask?.cancel()
+        detailHeroEnrichmentTask?.cancel()
         posterToken?.cancel()
         if let token = textlessKeyArtToken {
             PosterImageLoader.shared.cancelTextlessKeyArtLoad(token)
@@ -1868,6 +1871,7 @@ public final class VideoDetailViewController: UIViewController,
         }
         renderAllSections()
         startHydrationPipeline()
+        triggerDetailHeroMetadataEnrichmentIfNeeded()
     }
 
     private func scheduleNetworkEnvironmentRecovery() {
@@ -4670,16 +4674,35 @@ public final class VideoDetailViewController: UIViewController,
                     self.trySilentFallbackToNextCandidateSourceIfNeeded()
                     return
                 }
-                let hasPlayableEpisodes = hydrated.lines.contains(where: { !$0.episodes.isEmpty })
+                var mergedHydrated = hydrated
+                if mergedHydrated.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   !self.video.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                {
+                    mergedHydrated.description = self.video.description
+                }
+                if mergedHydrated.year.isEmpty, !self.video.year.isEmpty { mergedHydrated.year = self.video.year }
+                if mergedHydrated.area.isEmpty, !self.video.area.isEmpty { mergedHydrated.area = self.video.area }
+                if mergedHydrated.tag.isEmpty, !self.video.tag.isEmpty { mergedHydrated.tag = self.video.tag }
+                if (mergedHydrated.doubanScore ?? 0) <= 0 { mergedHydrated.doubanScore = self.video.doubanScore }
+                if (mergedHydrated.tmdbScore ?? 0) <= 0 { mergedHydrated.tmdbScore = self.video.tmdbScore }
+                if (mergedHydrated.rtScore ?? 0) <= 0 { mergedHydrated.rtScore = self.video.rtScore }
+                if (mergedHydrated.rtAudienceScore ?? 0) <= 0 { mergedHydrated.rtAudienceScore = self.video.rtAudienceScore }
+                if (mergedHydrated.imdbScore ?? 0) <= 0 { mergedHydrated.imdbScore = self.video.imdbScore }
+                if (mergedHydrated.metacriticScore ?? 0) <= 0 { mergedHydrated.metacriticScore = self.video.metacriticScore }
+                if (mergedHydrated.traktScore ?? 0) <= 0 { mergedHydrated.traktScore = self.video.traktScore }
+                if (mergedHydrated.letterboxdScore ?? 0) <= 0 { mergedHydrated.letterboxdScore = self.video.letterboxdScore }
+
+                let hasPlayableEpisodes = mergedHydrated.lines.contains(where: { !$0.episodes.isEmpty })
                 self.hasReceivedFirstPlayableDetail = hasPlayableEpisodes
                 self.isExpandingPlaceholder = false
-                self.video = hydrated
-                self.sourceDetailCache[targetSourceId] = hydrated
+                self.video = mergedHydrated
+                self.sourceDetailCache[targetSourceId] = mergedHydrated
                 if !self.hasUserExplicitlySelectedLine {
                     self.selectedLineIndex = 0
                 }
                 self.applyLineSortingAndScrape()
                 self.renderAllSections()
+                self.triggerDetailHeroMetadataEnrichmentIfNeeded()
                 if !hasPlayableEpisodes {
                     self.trySilentFallbackToNextCandidateSourceIfNeeded()
                     return
@@ -4886,6 +4909,273 @@ public final class VideoDetailViewController: UIViewController,
                 self.isDiscoveringSources = false
                 self.refreshRouteControlCard()
                 self.trySilentFallbackToNextCandidateSourceIfNeeded()
+            }
+        }
+    }
+
+    private func triggerDetailHeroMetadataEnrichmentIfNeeded() {
+        #if DEBUG || targetEnvironment(simulator)
+        if store.isSimulatorDemoMode { return }
+        #endif
+        guard !isLiveRoomDetail else { return }
+        let isPriv = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
+        guard !isPriv else { return }
+
+        let displayVideo = effectiveVideoForDisplay
+        let parsed = CanonicalTitleCleaner.parse(displayVideo.title, year: displayVideo.year)
+        let lookupTitle = parsed.cleanedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !lookupTitle.isEmpty else { return }
+        let lookupYear = parsed.extractedYear ?? (displayVideo.year.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : displayVideo.year)
+
+        let hasSynopsis = !displayVideo.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasRatings = (displayVideo.doubanScore ?? 0) > 0 || (displayVideo.tmdbScore ?? 0) > 0 || (displayVideo.rtScore ?? 0) > 0
+        let dedupKey = "\(lookupTitle.lowercased())|\(lookupYear ?? "")"
+        if enrichedDetailHeroKey == dedupKey && hasSynopsis && hasRatings {
+            return
+        }
+        if enrichedDetailHeroKey == dedupKey && detailHeroEnrichmentTask != nil {
+            return
+        }
+        enrichedDetailHeroKey = dedupKey
+
+        let prefs = store.storage.preferences()
+        let displayOpts = prefs.heroMetadataDisplayOptions
+        let tmdbApiKey = store.storage.tmdbApiKey()
+        let mdblistApiKey = store.storage.mdblistApiKey()
+        let omdbApiKey = store.storage.omdbApiKey()
+        let traktClientId = store.storage.traktClientId()
+        let routePriority = store.storage.ratingApiRoutePriority()
+        let mdblistMirror = store.storage.mdblistApiMirror()
+        let omdbMirror = store.storage.omdbApiMirror()
+        let traktMirror = store.storage.traktApiMirror()
+        let storage = store.storage
+        let preferAnime = AnimeContextResolver.resolve(video: displayVideo, override: activeSeriesOverride).isAnime
+        let subjectIdHint: String? = {
+            if displayVideo.id.hasPrefix("curated:") {
+                let tail = displayVideo.id.components(separatedBy: ":").last ?? ""
+                if !tail.isEmpty && tail.allSatisfy(\.isNumber) { return tail }
+            }
+            return nil
+        }()
+
+        detailHeroEnrichmentTask?.cancel()
+        detailHeroEnrichmentTask = Task { [weak self] in
+            defer {
+                Task { @MainActor [weak self] in
+                    self?.detailHeroEnrichmentTask = nil
+                }
+            }
+            let session = URLSession.shared
+            async let doubanTask = StylizedTitleLogoService.resolveDoubanFastMetadata(
+                title: displayVideo.title,
+                year: lookupYear ?? "",
+                subjectIdHint: subjectIdHint,
+                session: session
+            )
+            async let tmdbTask = TmdbNetworkCoordinator.shared.fetchTmdbFastMetadata(
+                title: displayVideo.title,
+                year: lookupYear,
+                originalTitle: nil,
+                apiKey: tmdbApiKey,
+                session: session,
+                storage: storage,
+                preferAnime: preferAnime
+            )
+            let (doubanMeta, initialTmdbMeta) = await (doubanTask, tmdbTask)
+            guard !Task.isCancelled else { return }
+
+            var resolvedTmdbMeta = initialTmdbMeta
+            if resolvedTmdbMeta == nil, let dm = doubanMeta {
+                let canonical = dm.canonicalTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                let orig = dm.originalTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                let retryTitle = canonical.isEmpty ? lookupTitle : canonical
+                let retryYear = dm.year.isEmpty ? (lookupYear ?? "") : dm.year
+                if retryTitle != lookupTitle || !orig.isEmpty {
+                    resolvedTmdbMeta = await TmdbNetworkCoordinator.shared.fetchTmdbFastMetadata(
+                        title: retryTitle,
+                        year: retryYear.isEmpty ? nil : retryYear,
+                        originalTitle: orig.isEmpty ? nil : orig,
+                        apiKey: tmdbApiKey,
+                        session: session,
+                        storage: storage,
+                        preferAnime: preferAnime
+                    )
+                }
+            }
+            guard !Task.isCancelled else { return }
+
+            let applyPatch: @MainActor (
+                String?, String?, String?, String?,
+                Double?, Double?, Int?, Int?, Double?, Int?, Double?, Double?,
+                String?
+            ) -> Void = { [weak self] synopsis, year, area, tag, douban, tmdb, rt, rtAud, imdb, mc, trakt, lb, backdrop in
+                guard let self = self else { return }
+                var changed = false
+                if let s = synopsis?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty,
+                   self.video.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                {
+                    self.video.description = s
+                    changed = true
+                }
+                if let y = year?.trimmingCharacters(in: .whitespacesAndNewlines), !y.isEmpty,
+                   self.video.year.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                {
+                    self.video.year = y
+                    changed = true
+                }
+                if let a = area?.trimmingCharacters(in: .whitespacesAndNewlines), !a.isEmpty,
+                   self.video.area.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                {
+                    self.video.area = a
+                    changed = true
+                }
+                if let t = tag?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty,
+                   self.video.tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                {
+                    self.video.tag = t
+                    changed = true
+                }
+                if let b = backdrop?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty,
+                   self.video.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                {
+                    self.video.backdropUrl = b
+                    changed = true
+                }
+                if let d = douban, d > 0, (self.video.doubanScore ?? 0) <= 0 { self.video.doubanScore = d; changed = true }
+                if let tm = tmdb, tm > 0, (self.video.tmdbScore ?? 0) <= 0 { self.video.tmdbScore = tm; changed = true }
+                if let r = rt, r > 0, (self.video.rtScore ?? 0) <= 0 { self.video.rtScore = r; changed = true }
+                if let ra = rtAud, ra > 0, (self.video.rtAudienceScore ?? 0) <= 0 { self.video.rtAudienceScore = ra; changed = true }
+                if let im = imdb, im > 0, (self.video.imdbScore ?? 0) <= 0 { self.video.imdbScore = im; changed = true }
+                if let m = mc, m > 0, (self.video.metacriticScore ?? 0) <= 0 { self.video.metacriticScore = m; changed = true }
+                if let tr = trakt, tr > 0, (self.video.traktScore ?? 0) <= 0 { self.video.traktScore = tr; changed = true }
+                if let l = lb, l > 0, (self.video.letterboxdScore ?? 0) <= 0 { self.video.letterboxdScore = l; changed = true }
+                if changed {
+                    self.renderHeroContent()
+                }
+            }
+
+            let stage1Synopsis = (doubanMeta?.synopsis.isEmpty == false ? doubanMeta?.synopsis : resolvedTmdbMeta?.overview)
+            let stage1Year = (doubanMeta?.year.isEmpty == false ? doubanMeta?.year : resolvedTmdbMeta?.year)
+            let stage1Area = doubanMeta?.countries.joined(separator: " / ")
+            let stage1Tag: String? = {
+                if let g = doubanMeta?.genres, !g.isEmpty { return g.joined(separator: " ") }
+                if let g = resolvedTmdbMeta?.genres, !g.isEmpty { return g.joined(separator: " ") }
+                return nil
+            }()
+            await applyPatch(
+                stage1Synopsis,
+                stage1Year,
+                stage1Area,
+                stage1Tag,
+                doubanMeta?.rating,
+                resolvedTmdbMeta?.rating,
+                nil, nil, nil, nil, nil, nil,
+                resolvedTmdbMeta?.backdropUrl
+            )
+            guard !Task.isCancelled else { return }
+
+            let canonicalForLookup = (doubanMeta?.canonicalTitle.isEmpty == false ? doubanMeta!.canonicalTitle : lookupTitle)
+            let originalForLookup = (doubanMeta?.originalTitle.isEmpty == false ? doubanMeta!.originalTitle : (resolvedTmdbMeta?.originalTitle ?? ""))
+            let effectiveYear = (stage1Year?.isEmpty == false ? stage1Year! : (lookupYear ?? ""))
+            let mediaTypeHint = resolvedTmdbMeta?.mediaType ?? "movie"
+
+            var resolvedImdbId = ""
+            var extTmdb = resolvedTmdbMeta?.rating
+            var extRt = displayVideo.rtScore
+            var extRtAud = displayVideo.rtAudienceScore
+            var extImdb = displayVideo.imdbScore
+            var extMc = displayVideo.metacriticScore
+            var extTrakt = displayVideo.traktScore
+            var extLb = displayVideo.letterboxdScore
+            var extMutated = false
+
+            if !mdblistApiKey.isEmpty || !omdbApiKey.isEmpty || !traktClientId.isEmpty {
+                func runMdblist() async {
+                    guard !mdblistApiKey.isEmpty, !Task.isCancelled else { return }
+                    if let mdb = await StylizedTitleLogoService.fetchMdblistRatings(
+                        tmdbId: resolvedTmdbMeta?.tmdbId,
+                        mediaType: mediaTypeHint,
+                        title: canonicalForLookup,
+                        originalTitle: originalForLookup,
+                        year: effectiveYear,
+                        apiKey: mdblistApiKey,
+                        session: session,
+                        mirrorBaseUrl: mdblistMirror
+                    ), !Task.isCancelled {
+                        if !mdb.imdbId.isEmpty && resolvedImdbId.isEmpty { resolvedImdbId = mdb.imdbId }
+                        if extRt == nil, let v = mdb.rtScore { extRt = v; extMutated = true }
+                        if extRtAud == nil, let v = mdb.rtAudienceScore { extRtAud = v; extMutated = true }
+                        if extTmdb == nil, let v = mdb.tmdbScore { extTmdb = v; extMutated = true }
+                        if extImdb == nil, let v = mdb.imdbScore { extImdb = v; extMutated = true }
+                        if extMc == nil, let v = mdb.metacriticScore { extMc = v; extMutated = true }
+                        if extTrakt == nil, let v = mdb.traktScore { extTrakt = v; extMutated = true }
+                        if extLb == nil, let v = mdb.letterboxdScore { extLb = v; extMutated = true }
+                    }
+                }
+                func runTrakt() async {
+                    guard !traktClientId.isEmpty, !Task.isCancelled else { return }
+                    if let trakt = await StylizedTitleLogoService.fetchTraktRatings(
+                        tmdbId: resolvedTmdbMeta?.tmdbId,
+                        mediaType: mediaTypeHint,
+                        title: canonicalForLookup,
+                        originalTitle: originalForLookup,
+                        year: effectiveYear,
+                        clientId: traktClientId,
+                        mirrorBaseUrl: traktMirror,
+                        session: session
+                    ), !Task.isCancelled {
+                        if !trakt.imdbId.isEmpty && resolvedImdbId.isEmpty { resolvedImdbId = trakt.imdbId }
+                        if extTrakt == nil, let v = trakt.traktScore { extTrakt = v; extMutated = true }
+                    }
+                }
+                func runOmdb() async {
+                    guard !omdbApiKey.isEmpty, !Task.isCancelled else { return }
+                    if let omdb = await StylizedTitleLogoService.fetchOmdbRatings(
+                        imdbId: resolvedImdbId.isEmpty ? nil : resolvedImdbId,
+                        title: canonicalForLookup,
+                        originalTitle: originalForLookup,
+                        year: effectiveYear,
+                        mediaType: mediaTypeHint,
+                        apiKey: omdbApiKey,
+                        mirrorBaseUrl: omdbMirror,
+                        session: session
+                    ), !Task.isCancelled {
+                        if !omdb.imdbId.isEmpty && resolvedImdbId.isEmpty { resolvedImdbId = omdb.imdbId }
+                        if extRt == nil, let v = omdb.rtScore { extRt = v; extMutated = true }
+                        if extImdb == nil, let v = omdb.imdbScore { extImdb = v; extMutated = true }
+                        if extMc == nil, let v = omdb.metacriticScore { extMc = v; extMutated = true }
+                    }
+                }
+                if routePriority == "omdb_first" {
+                    await runTrakt()
+                    await runOmdb()
+                    await runMdblist()
+                } else {
+                    await runMdblist()
+                    await runTrakt()
+                    await runOmdb()
+                }
+                if extMutated && !Task.isCancelled {
+                    await applyPatch(nil, nil, nil, nil, nil, extTmdb, extRt, extRtAud, extImdb, extMc, extTrakt, extLb, nil)
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+            let needRt = displayOpts.showRottenTomatoesRating && extRt == nil
+            let needTmdb = displayOpts.showTmdbRating && extTmdb == nil
+            let needDouban = displayOpts.showDoubanRating && doubanMeta?.rating == nil && (displayVideo.doubanScore ?? 0) <= 0
+            if needRt || needTmdb || needDouban {
+                let fallback = await StylizedTitleLogoService.resolveRottenTomatoesAndFallbackScores(
+                    title: canonicalForLookup,
+                    originalTitle: originalForLookup,
+                    year: effectiveYear,
+                    needRt: needRt,
+                    needTmdb: needTmdb,
+                    needDouban: needDouban,
+                    session: session
+                )
+                guard !Task.isCancelled else { return }
+                await applyPatch(nil, nil, nil, nil, fallback.doubanScore, fallback.tmdbScore, fallback.rtScore, nil, nil, nil, nil, nil, nil)
             }
         }
     }

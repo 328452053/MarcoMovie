@@ -597,4 +597,136 @@ final class SitePickerFastIndexAndCatpawReliabilityTests: XCTestCase {
             "installBundle must NOT blindly retry non-timeout bundle_start_failed HTTP 503"
         )
     }
+
+    // MARK: - 5. Obfuscated CatPaw Bundle Detection & Sanitized HTTP Error Surfacing
+
+    func testCatpawObfuscatedBundleDetectionAndHttpErrorMessageSurfacing() {
+        let obfuscatedExportsBundle = """
+        'use strict';
+        const SITES = [{ key: 'demo', name: 'Demo' }];
+        const HANDLERS = {};
+        async function start(config) { return { server: null }; }
+        async function stop() {}
+        module['expor'+'ts']={'start':start,'stop':stop,'_test':{'SITES':SITES,'HANDLERS':HANDLERS}};
+        """
+        XCTAssertTrue(
+            CatpawSourceHost.isBundle(obfuscatedExportsBundle),
+            "CatpawSourceHost.isBundle must recognize obfuscated module['expor'+'ts'] CatPaw bundles"
+        )
+
+        let asyncStartStopBundle = """
+        'use strict';
+        async function start(opts) { return opts; }
+        async function stop() { return true; }
+        Object.assign(exports, { start, stop });
+        """
+        XCTAssertTrue(
+            CatpawSourceHost.isBundle(asyncStartStopBundle),
+            "CatpawSourceHost.isBundle must recognize async function start + stop CatPaw bundles"
+        )
+
+        let drpyRuleScript = """
+        var rule = {
+            title: 'DemoSite',
+            host: 'https://demo.marco.test',
+            url: '/list/fyclass/fypage.html'
+        };
+        """
+        XCTAssertFalse(
+            CatpawSourceHost.isBundle(drpyRuleScript),
+            "Plain DRPY rule scripts must NOT be misclassified as CatPaw bundles"
+        )
+
+        let companionConfig = """
+        export default {
+            quark: { cookie: '' },
+            site: { name: 'Demo' }
+        };
+        """
+        XCTAssertFalse(
+            CatpawSourceHost.isBundle(companionConfig),
+            "index.config.js companion configs must NOT be misclassified as CatPaw bundles"
+        )
+
+        // HTTP 500 JSON message surfacing (e.g. expired Quark cookie from wexfnw spider /play)
+        let errBody = Data("{\"code\":500,\"message\":\"夸克 Cookie 已失效，请重新登录\"}".utf8)
+        let formatted500 = CatpawSourceHost.formatHttpStatusError(statusCode: 500, responseBody: errBody)
+        XCTAssertTrue(formatted500.contains("HTTP 500"), "Expected HTTP 500 in '\(formatted500)'")
+        XCTAssertTrue(
+            formatted500.contains("夸克 Cookie 已失效，请重新登录"),
+            "Expected upstream JSON message surfaced in '\(formatted500)'"
+        )
+    }
+
+    // MARK: - 6. CatPaw Base64 JSON Netdisk Play-Token Fallback Decoding
+
+    func testCatPawBase64NetdiskShareTokenDecodingAndFallbackResolution() throws {
+        func encodeB64(_ dict: [String: Any], urlSafeNoPad: Bool = false) throws -> String {
+            let data = try JSONSerialization.data(withJSONObject: dict)
+            var b64 = data.base64EncodedString()
+            if urlSafeNoPad {
+                b64 = b64
+                    .replacingOccurrences(of: "+", with: "-")
+                    .replacingOccurrences(of: "/", with: "_")
+                    .replacingOccurrences(of: "=", with: "")
+            }
+            return b64
+        }
+
+        let quarkToken = try encodeB64([
+            "providerId": "quark",
+            "shareId": "abc123456789",
+            "fileId": "fid_998877",
+            "passCode": "8899",
+        ])
+        let decodedQuark = try XCTUnwrap(CmsClient.decodeCatPawBase64NetdiskShareUrl(quarkToken))
+        XCTAssertTrue(decodedQuark.hasPrefix("mmcloud://quark/share?"), "Unexpected decoded quark URI: \(decodedQuark)")
+        XCTAssertTrue(decodedQuark.contains("share_id=abc123456789"))
+        XCTAssertTrue(decodedQuark.contains("fid=fid_998877"))
+        XCTAssertTrue(decodedQuark.contains("pwd=8899"))
+
+        // Verify resolveNetdiskFallbackTarget picks up the Base64 token when spider /play fails or returns empty URL
+        let fallbackTarget = CmsClient.resolveNetdiskFallbackTarget(
+            returnedUrl: nil,
+            originalUrl: quarkToken,
+            episodeUrl: quarkToken,
+            lineName: "夸克4K"
+        )
+        XCTAssertEqual(fallbackTarget, decodedQuark)
+
+        // URL-safe unpadded Base64 + provider alias mapping + nested playToken JSON
+        let nestedPlayToken = String(
+            data: try JSONSerialization.data(withJSONObject: [
+                "shareCode": "t189_code_01",
+                "fileId": "f189_001",
+                "sharePwd": "abcd",
+            ]),
+            encoding: .utf8
+        )!
+        let pan189Token = try encodeB64([
+            "providerId": "pan189",
+            "playToken": nestedPlayToken,
+        ], urlSafeNoPad: true)
+        let decodedTianyi = try XCTUnwrap(CmsClient.decodeCatPawBase64NetdiskShareUrl(pan189Token))
+        XCTAssertTrue(decodedTianyi.hasPrefix("mmcloud://tianyi/share?"), "Expected pan189 -> tianyi, got \(decodedTianyi)")
+        XCTAssertTrue(decodedTianyi.contains("share_id=t189_code_01"))
+        XCTAssertTrue(decodedTianyi.contains("fid=f189_001"))
+        XCTAssertTrue(decodedTianyi.contains("pwd=abcd"))
+
+        // Additional wexfnw provider aliases: pan115 -> 115, new139 -> yidong, thunder -> xunlei
+        for (alias, expectedHost) in [("pan115", "115"), ("new139", "yidong"), ("thunder", "xunlei"), ("pan123", "pan123")] {
+            let tok = try encodeB64(["providerId": alias, "shareId": "s_\(alias)", "fileId": "f_\(alias)"])
+            let decoded = try XCTUnwrap(CmsClient.decodeCatPawBase64NetdiskShareUrl(tok))
+            XCTAssertTrue(
+                decoded.hasPrefix("mmcloud://\(expectedHost)/share?"),
+                "Expected \(alias) -> mmcloud://\(expectedHost)/share?, got \(decoded)"
+            )
+        }
+
+        // Negative cases: ordinary HTTP URLs, short strings, unknown providers, and invalid Base64 return nil
+        XCTAssertNil(CmsClient.decodeCatPawBase64NetdiskShareUrl("https://stream.marco.test/video.m3u8"))
+        XCTAssertNil(CmsClient.decodeCatPawBase64NetdiskShareUrl("not_base64!!!"))
+        let unknownProviderTok = try encodeB64(["providerId": "unknown_pan", "shareId": "xyz123"])
+        XCTAssertNil(CmsClient.decodeCatPawBase64NetdiskShareUrl(unknownProviderTok))
+    }
 }

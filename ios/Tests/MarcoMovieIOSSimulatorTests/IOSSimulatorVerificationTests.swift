@@ -8248,6 +8248,108 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Typing 10 rapid search queries in SitePickerViewController must trigger ZERO redundant pool/JSON resolutions"
         )
     }
+
+    @MainActor
+    func testSim26_FloatingWalletDeckLiftPutBackCustomSourceGroupsAndMultiRatings() async throws {
+        let (_, isPad, _) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+        let originalRoot = window.rootViewController
+        let origDemo = AppStateStore.shared.isSimulatorDemoMode
+        let store = AppStateStore.shared
+        store.isSimulatorDemoMode = true
+        defer {
+            store.isSimulatorDemoMode = origDemo
+            if let originalRoot = originalRoot {
+                window.rootViewController = originalRoot
+                window.makeKeyAndVisible()
+            }
+        }
+
+        // 1. Floating Apple Wallet Deck Lift & Tap-Blank-Space Put-Back in ConfigCenterViewController
+        let cfgVC = ConfigCenterViewController(store: store)
+        let cfgNav = UINavigationController(rootViewController: cfgVC)
+        _ = await mountInWindow(cfgNav, window: window, scene: scene, isPad: isPad, wantLandscape: false)
+        await settle(seconds: 0.25)
+
+        let netdiskDeck = cfgVC.netdiskWalletDeckForTesting
+        XCTAssertEqual(netdiskDeck.cardCountForTesting, 11, "Personal netdisk wallet deck must stack all 11 drives")
+        XCTAssertEqual(cfgVC.builtDetailCardCountForTesting, 0, "Collapsed wallet deck must lazily defer detail card construction")
+        XCTAssertFalse(netdiskDeck.isFloatingCardVisibleForTesting, "No floating card should be lifted before user tap")
+
+        let didLiftQuark = netdiskDeck.liftCard(withId: "quark", animated: false)
+        XCTAssertTrue(didLiftQuark, "Lifting Quark wallet card must succeed")
+        XCTAssertTrue(netdiskDeck.isFloatingCardVisibleForTesting, "Floating card overlay must appear when a wallet card is lifted")
+        XCTAssertEqual(netdiskDeck.liftedCardIdForTesting, "quark")
+        XCTAssertEqual(cfgVC.builtDetailCardCountForTesting, 1, "Lifting a single netdisk pass must lazily construct only that card")
+
+        netdiskDeck.tapBlankSpaceToPutBackForTesting(animated: false)
+        XCTAssertFalse(netdiskDeck.isFloatingCardVisibleForTesting, "Tapping blank space must smoothly put back the floating card")
+        XCTAssertNil(netdiskDeck.liftedCardIdForTesting)
+
+        // 2. Custom Source Group Persistence & Floating Subscription Wallet Deck in SourcesSettingsViewController
+        let syntheticJson = """
+        {"sites":[{"key":"sim26_demo","name":"分组回归片源","type":3,"api":"csp_Demo","searchable":1}]}
+        """
+        let importedSub = try await store.addSubscriptionFromRawInput(
+            syntheticJson,
+            name: "Sim26分组测试源",
+            group: "自建4K分组",
+            isPrivate: false
+        )
+        defer {
+            store.storage.removeSubscription(id: importedSub.id)
+            store.reloadConfig()
+        }
+        XCTAssertEqual(importedSub.group, "自建4K分组", "Imported subscription must persist custom group instead of forcing 默认分组")
+        XCTAssertTrue(
+            store.suggestedSubscriptionGroups().contains("自建4K分组"),
+            "suggestedSubscriptionGroups() must surface existing custom subscription groups"
+        )
+
+        store.updateSubscriptionGroup("极速网盘组", for: importedSub.id)
+        let updatedSub = store.storage.subscriptions().first(where: { $0.id == importedSub.id })
+        XCTAssertEqual(updatedSub?.group, "极速网盘组", "updateSubscriptionGroup must persist updated group")
+
+        let sourcesVC = SourcesSettingsViewController(store: store)
+        let sourcesNav = UINavigationController(rootViewController: sourcesVC)
+        _ = await mountInWindow(sourcesNav, window: window, scene: scene, isPad: isPad, wantLandscape: false)
+        await settle(seconds: 0.25)
+
+        let subDeck = sourcesVC.subscriptionsWalletDeckForTesting
+        let didLiftSub = subDeck.liftCard(withId: "sub_\(importedSub.id)", animated: false)
+        XCTAssertTrue(didLiftSub, "Lifting imported subscription card in SourcesSettingsViewController must succeed")
+        XCTAssertTrue(subDeck.isFloatingCardVisibleForTesting, "Subscription floating card overlay must be visible when lifted")
+        subDeck.tapBlankSpaceToPutBackForTesting(animated: false)
+        XCTAssertFalse(subDeck.isFloatingCardVisibleForTesting, "Tapping blank space must put back lifted subscription card")
+        XCTAssertNil(subDeck.liftedCardIdForTesting)
+
+        // 3. MediaBadgeRowView Extended Multi-Source Rating Badges (Douban + TMDB + RT + Popcorn + IMDb + MC + Trakt + LB)
+        let ratedVideo = CmsVideo(
+            id: "sim26_ratings",
+            title: "多平台评分回归验证",
+            doubanScore: 8.9,
+            tmdbScore: 8.4,
+            rtScore: 94,
+            rtAudienceScore: 91,
+            imdbScore: 8.6,
+            metacriticScore: 87,
+            traktScore: 8.5,
+            letterboxdScore: 4.3
+        )
+        let badgeRow = MediaBadgeRowView(frame: CGRect(x: 0, y: 0, width: 360, height: 32))
+        badgeRow.configure(video: ratedVideo, maxBadges: 10, compact: false)
+        badgeRow.layoutIfNeeded()
+        let renderedTexts = findAllSubviews(ofType: UILabel.self, in: badgeRow)
+            .compactMap(\.text)
+            .joined(separator: " | ")
+        for expected in ["豆瓣 8.9", "TMDB 8.4", "烂番茄 94%", "爆米花 91%", "IMDb 8.6", "MC 87", "Trakt 8.5", "LB 4.3"] {
+            XCTAssertTrue(
+                renderedTexts.contains(expected),
+                "MediaBadgeRowView must render extended score badge '\(expected)', got: \(renderedTexts)"
+            )
+        }
+    }
 }
 #endif
 
