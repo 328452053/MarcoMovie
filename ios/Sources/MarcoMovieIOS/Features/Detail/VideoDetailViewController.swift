@@ -5054,12 +5054,12 @@ public final class VideoDetailViewController: UIViewController,
                 }
             }
 
-            let stage1Synopsis = (doubanMeta?.synopsis.isEmpty == false ? doubanMeta?.synopsis : resolvedTmdbMeta?.overview)
+            let stage1Synopsis = (doubanMeta?.intro.isEmpty == false ? doubanMeta?.intro : resolvedTmdbMeta?.overview)
             let stage1Year = (doubanMeta?.year.isEmpty == false ? doubanMeta?.year : resolvedTmdbMeta?.year)
-            let stage1Area = doubanMeta?.countries.joined(separator: " / ")
+            let stage1Area = (doubanMeta?.area.isEmpty == false ? doubanMeta?.area : resolvedTmdbMeta?.area)
             let stage1Tag: String? = {
-                if let g = doubanMeta?.genres, !g.isEmpty { return g.joined(separator: " ") }
-                if let g = resolvedTmdbMeta?.genres, !g.isEmpty { return g.joined(separator: " ") }
+                if let g = doubanMeta?.genres, !g.isEmpty { return g }
+                if let g = resolvedTmdbMeta?.genres, !g.isEmpty { return g }
                 return nil
             }()
             await applyPatch(
@@ -5068,9 +5068,9 @@ public final class VideoDetailViewController: UIViewController,
                 stage1Area,
                 stage1Tag,
                 doubanMeta?.rating,
-                resolvedTmdbMeta?.rating,
+                resolvedTmdbMeta?.tmdbScore,
                 nil, nil, nil, nil, nil, nil,
-                resolvedTmdbMeta?.backdropUrl
+                nil
             )
             guard !Task.isCancelled else { return }
 
@@ -5080,7 +5080,7 @@ public final class VideoDetailViewController: UIViewController,
             let mediaTypeHint = resolvedTmdbMeta?.mediaType ?? "movie"
 
             var resolvedImdbId = ""
-            var extTmdb = resolvedTmdbMeta?.rating
+            var extTmdb = resolvedTmdbMeta?.tmdbScore
             var extRt = displayVideo.rtScore
             var extRtAud = displayVideo.rtAudienceScore
             var extImdb = displayVideo.imdbScore
