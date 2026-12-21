@@ -2369,7 +2369,7 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
         }
     }
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === dismissPanGesture {
             let v = dismissPanGesture.velocity(in: self)
             return v.y > abs(v.x) * 1.15 && scrollView.contentOffset.y <= 4
