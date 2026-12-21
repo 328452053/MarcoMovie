@@ -60,6 +60,8 @@ public struct MarcoPhysicalDeckCardPose: Equatable, Sendable {
     public var rotationYRadians: Double = 0
     public var rotationZRadians: Double = 0
     public var alpha: Double = 1
+    /// Portion of the face above the next card, in unscaled card heights.
+    public var exposedHeightRatio: Double = 1
     public var shadowOpacity: Double = 0.07
     public var zPosition: Double = 0
     public var isFocal: Bool = false
@@ -76,6 +78,7 @@ public struct MarcoPhysicalDeckCardPose: Equatable, Sendable {
         result.rotationYRadians = 0
         result.rotationZRadians = mix(rotationZRadians, other.rotationZRadians)
         result.alpha = max(0, min(1, mix(alpha, other.alpha)))
+        result.exposedHeightRatio = max(0, min(1, mix(exposedHeightRatio, other.exposedHeightRatio)))
         result.shadowOpacity = max(0, min(1, mix(shadowOpacity, other.shadowOpacity)))
         let z = MarcoPhysicalDeckPhysics.clamp(depthFraction, min: 0, max: 1)
         if abs(zPosition - other.zPosition) < 1e-6 {
@@ -398,13 +401,17 @@ public enum MarcoPhysicalDeckPhysics {
             let row = Double(i) - index
             let tucked = min(4, max(0, -row))
             let spread = 0.15 - 0.08 * smoothstep(0.46, 0.94, linearProgress)
-            let gap = min(6, max(0, row)) * h * extensionFactor * spread
             let tuckStep = min(pitch * 0.42, h * 0.042)
+            func centerY(_ position: Double) -> Double {
+                let gap = min(6, max(0, position)) * h * extensionFactor * spread
+                return top + h * 0.5 + max(0, position) * pitch + gap - min(4, max(0, -position)) * tuckStep
+            }
 
-            var card = MarcoPhysicalDeckCardPose(
-                index: i,
-                viewportCenterY: top + h * 0.5 + max(0, row) * pitch + gap - tucked * tuckStep
-            )
+            var card = MarcoPhysicalDeckCardPose(index: i, viewportCenterY: centerY(row))
+            if i < cardCount - 1 {
+                let available = centerY(row + 1) - card.viewportCenterY
+                card.exposedHeightRatio = clamp(available / h, min: 0, max: 1)
+            }
             card.isFocal = i == focal
             card.scale = 1 - tucked * 0.028
             // Subtle elastic tilt during fast scroll only; strictly bounded so Z excursion < 4pt << zLayerStep (64pt).

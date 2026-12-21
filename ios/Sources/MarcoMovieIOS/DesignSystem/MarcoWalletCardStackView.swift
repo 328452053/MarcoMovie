@@ -559,6 +559,7 @@ public final class MarcoWalletCardView: UIControl {
             label.shadowOffset = CGSize(width: 0, height: 1)
             paper.addSubview(label)
         }
+        titleLabel.layer.anchorPoint = CGPoint(x: 0, y: 0.5)
         titleLabel.minimumScaleFactor = 0.48
         monogramLabel.minimumScaleFactor = 0.32
         monogramLabel.textAlignment = .center
@@ -615,6 +616,32 @@ public final class MarcoWalletCardView: UIControl {
         setNeedsLayout()
     }
 
+    fileprivate var exposedHeightRatio: CGFloat = 1 {
+        didSet {
+            if abs(oldValue - exposedHeightRatio) > 0.00001 { fitExposedHeader() }
+        }
+    }
+
+    var titleFrameForTesting: CGRect { titleLabel.convert(titleLabel.bounds, to: self) }
+
+    /// Keep a whole line within the exposed strip. Animate the existing
+    /// label as spacing changes, avoiding font rasterization on each pinch frame.
+    private func fitExposedHeader() {
+        guard paper.bounds.height > 0 else { return }
+        let sy = paper.bounds.height / WalletCardFinish.size.height
+        let exposed = exposedHeightRatio * bounds.height / sy - paper.frame.minY / sy
+        let centerY = min(35.5, exposed / 2)
+        let scale = min(1, max(0.43, (exposed - 9) / 45))
+        titleLabel.center = CGPoint(x: 21 * paper.bounds.width / WalletCardFinish.size.width, y: centerY * sy)
+        titleLabel.transform = CGAffineTransform(scaleX: scale, y: scale)
+        // Tucked rows fade before they get too short for one readable line.
+        titleLabel.alpha = min(1, max(0, (exposed - 20) / 6))
+        for label in [statusLabel, tagLabel, monogramLabel] where !label.isHidden {
+            label.alpha = min(1, max(0, (exposed - label.frame.maxY / sy) / 8))
+        }
+        arrow.alpha = tagLabel.alpha
+    }
+
     public func setArrowHidden(_ hidden: Bool) {
         arrow.isHidden = hidden
     }
@@ -640,7 +667,7 @@ public final class MarcoWalletCardView: UIControl {
         let isWide = isType || (!isBrand && pattern == .arches)
         let textWidth: CGFloat = isBrand ? 162 : (isWide ? 278 : 144)
         titleLabel.font = .systemFont(ofSize: (isBrand ? 32 : 35) * scale, weight: .black)
-        titleLabel.frame = CGRect(x: 21 * sx, y: 13 * sy, width: textWidth * sx, height: 45 * sy)
+        titleLabel.bounds = CGRect(x: 0, y: 0, width: textWidth * sx, height: 45 * sy)
         monogramLabel.font = .systemFont(ofSize: 115 * scale, weight: .black)
         monogramLabel.frame = CGRect(x: 6 * sx, y: 55 * sy, width: 340 * sx, height: 105 * sy)
 
@@ -654,6 +681,7 @@ public final class MarcoWalletCardView: UIControl {
         tagLabel.frame = CGRect(x: tagX * sx, y: tagY * sy, width: 126 * sx, height: 23 * sy)
         arrow.frame = CGRect(x: (tagX + 131) * sx, y: (tagY + 4) * sy, width: 15 * sx, height: 15 * sy)
 
+        fitExposedHeader()
         if let stamp = brandStamp {
             let edge = WalletCardFinish.stampEdge
             let center = WalletCardFinish.stampCenter
@@ -1294,7 +1322,8 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             withDuration: 0.38, delay: 0, usingSpringWithDamping: 0.88, initialSpringVelocity: 0.24,
             options: [.beginFromCurrentState, .allowUserInteraction]
         ) {
-            overlay.morphHeroCard(toCenter: center, size: card.bounds.size, transform3D: card.restingTransform3D)
+            overlay.morphHeroCard(toCenter: center, size: card.bounds.size,
+                                  transform3D: card.restingTransform3D, exposure: card.exposedHeightRatio)
         } completion: { _ in
             finish()
         }
@@ -1771,6 +1800,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
                 card.bounds = CGRect(origin: .zero, size: cardSize)
                 card.layoutIfNeeded()
             }
+            card.exposedHeightRatio = CGFloat(pose.exposedHeightRatio)
             card.center = CGPoint(
                 x: bounds.midX + CGFloat(pose.offsetX),
                 y: scrollY + CGFloat(pose.viewportCenterY)
@@ -1858,6 +1888,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         let center = canvasView.convert(sourceCard.center, to: host)
         let transform = sourceCard.restingTransform3D
         let size = sourceCard.bounds.size
+        let exposure = sourceCard.exposedHeightRatio
         let settleDeck = displayLink != nil || scrollView.isDecelerating
         stopMotion()
         adjustingScroll = true
@@ -1900,7 +1931,8 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
 
         settleInterruptedLayout?()
         settleInterruptedLayout = nil
-        overlay.prepareForPresentAnimation(startCenter: center, startSize: size, startTransform3D: transform)
+        overlay.prepareForPresentAnimation(startCenter: center, startSize: size,
+                                           startTransform3D: transform, exposure: exposure)
         UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
             overlay.animateBackdropIn()
         }
@@ -2247,7 +2279,8 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
         heroCardView.layer.transform = CATransform3DIdentity
     }
 
-    func prepareForPresentAnimation(startCenter: CGPoint, startSize: CGSize, startTransform3D: CATransform3D) {
+    func prepareForPresentAnimation(startCenter: CGPoint, startSize: CGSize,
+                                    startTransform3D: CATransform3D, exposure: CGFloat) {
         layoutIfNeeded()
         alpha = 1.0
         backgroundView.alpha = 0.0
@@ -2257,7 +2290,7 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
         detailContentContainer.alpha = 0.0
         detailContentContainer.transform = CGAffineTransform(translationX: 0, y: 32)
 
-        morphHeroCard(toCenter: startCenter, size: startSize, transform3D: startTransform3D)
+        morphHeroCard(toCenter: startCenter, size: startSize, transform3D: startTransform3D, exposure: exposure)
     }
 
     func animateBackdropIn() {
@@ -2273,6 +2306,7 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
     }
 
     func animateHeroCardToDockedState() {
+        heroCardView.exposedHeightRatio = 1
         heroCardView.layer.transform = CATransform3DIdentity
     }
 
@@ -2303,7 +2337,9 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
         detailContentContainer.transform = CGAffineTransform(translationX: 0, y: 28)
     }
 
-    func morphHeroCard(toCenter targetCenterInSelf: CGPoint, size targetSize: CGSize, transform3D: CATransform3D) {
+    func morphHeroCard(toCenter targetCenterInSelf: CGPoint, size targetSize: CGSize,
+                       transform3D: CATransform3D, exposure: CGFloat) {
+        heroCardView.exposedHeightRatio = exposure
         let dockedCenterInSelf = scrollView.convert(heroCardView.center, to: self)
         let dx = targetCenterInSelf.x - dockedCenterInSelf.x
         let dy = targetCenterInSelf.y - dockedCenterInSelf.y

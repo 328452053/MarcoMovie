@@ -8435,6 +8435,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertGreaterThan(tightYs[1] - tightYs[0], 20.0, "Tight deck must expose upper card headers in Apple-Wallet order")
         XCTAssertLessThan(tightYs[1] - tightYs[0], 55.0, "Tight deck must keep cards compactly stacked")
 
+        let firstHeader = quark.titleFrameForTesting
+        XCTAssertGreaterThanOrEqual(firstHeader.minY, 2)
+        XCTAssertGreaterThan(firstHeader.height, 14)
+        XCTAssertLessThan(firstHeader.maxY, tightYs[1] - tightYs[0])
         netdiskDeck.pinchForTesting(scale: 1.55, at: 160)
         await settle(seconds: 0.70)
         XCTAssertEqual(picker.accessibilityValue, "叠放，层叠")
@@ -8443,7 +8447,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertGreaterThan(fannedYs[1] - fannedYs[0], 55.0, "Fanned stack must reveal upper card headers")
         XCTAssertLessThan(fannedYs[1] - fannedYs[0], 130.0, "Fanned stack must keep overlapping cascade")
 
-        // A gentle pinch must survive release, a cancelled pinch and a tab change.
+        XCTAssertGreaterThan(quark.titleFrameForTesting.height, firstHeader.height)
+        // A gentle pinch must survive release and a cancelled pinch.
         let startProgress = netdiskDeck.spacingProgress
         netdiskDeck.pinchForTesting(scale: 1.08, at: 160)
         let adjusted = netdiskDeck.spacingProgress

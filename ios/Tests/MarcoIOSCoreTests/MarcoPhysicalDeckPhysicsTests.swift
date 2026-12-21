@@ -244,6 +244,22 @@ final class MarcoPhysicalDeckPhysicsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(galleryPitch, cardHeight + 14.0, "Spaced gallery must completely eliminate overlap")
     }
 
+    func testHeaderSpaceTracksNextCardDuringPinchAndScroll() {
+        for height in [152.0, 186, 212, 284] {
+            for progress in [0.04, 0.10, 0.25, 0.46, 0.74, 0.94, 0.98] {
+                let rows = Physics.layoutLinearStackCards(
+                    cardCount: 11, linearProgress: progress, scrollOffset: 137,
+                    cardHeight: height, viewportHeight: 850, topInset: 110, bottomInset: 96, stretch: 0.2
+                )
+                for (row, next) in zip(rows, rows.dropFirst()) {
+                    let pitch = next.viewportCenterY - row.viewportCenterY
+                    XCTAssertEqual(row.exposedHeightRatio * height, min(height, pitch), accuracy: 0.001)
+                }
+                XCTAssertEqual(rows.last?.exposedHeightRatio, 1)
+            }
+        }
+    }
+
     func testLayoutEdgeCasesNeverProduceNaNOrInvalidScales() {
         XCTAssertTrue(
             Physics.layoutCards(
