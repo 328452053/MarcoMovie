@@ -22,7 +22,7 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
 
     public var title: String {
         switch self {
-        case .sources: return "订阅源"
+        case .sources: return "源与网盘"
         case .live: return "直播源"
         case .netdisk: return "网盘管理"
         case .mediaLibrary: return "媒体库"
@@ -39,7 +39,7 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
 
     public var subtitle: String {
         switch self {
-        case .sources: return "导入订阅、管理片源与切换仓库"
+        case .sources: return "管理订阅源、直播源与网盘账号"
         case .live: return "添加直播地址或导入本地播放列表"
         case .netdisk: return "登录网盘、管理账号与配置中心"
         case .mediaLibrary: return "管理媒体服务器与局域网共享"
@@ -62,7 +62,7 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
 
     public var symbolName: String {
         switch self {
-        case .sources: return "rectangle.stack.fill"
+        case .sources: return "wallet.pass.fill"
         case .live: return "dot.radiowaves.left.and.right"
         case .netdisk: return "icloud.fill"
         case .mediaLibrary: return "folder.fill"
@@ -95,11 +95,14 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
     }
 
     public static let groupedSections: [(title: String, items: [SettingsCategory])] = [
-        ("内容与资源", [.sources, .live, .netdisk, .mediaLibrary]),
+        ("内容与资源", [.sources, .mediaLibrary]),
         ("观看体验", [.playback, .danmu, .aiLab]),
         ("界面定制", [.appearance, .ratings]),
         ("通用", [.cloudSync, .privacy, .about]),
     ]
+
+    // Preserve existing deep links while presenting one row in both settings layouts.
+    var settingsRow: SettingsCategory { walletTab == nil ? self : .sources }
 
     fileprivate var walletTab: MarcoWalletHubTab? {
         switch self {
@@ -114,8 +117,6 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
     fileprivate var rowIdentifier: String {
         switch self {
         case .sources: return "marco.settings.dashboard.sources"
-        case .live: return "marco.settings.dashboard.live"
-        case .netdisk: return "marco.settings.dashboard.netdisk"
         case .ratings: return "marco.settings.dashboard.ratings"
         default: return "marco.settings.category.\(self)"
         }
@@ -126,6 +127,7 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
 
 private enum SettingsSearchAction {
     case categoryOnly
+    case openWallet
     case openConfigCenter(NetdiskProvider)
     case openHomeSectionsOrder
     case openHeroRatings
@@ -166,11 +168,21 @@ private struct SettingsSearchEntry {
         )
     }
 
+    private static let liveTerms = ["直播源", "m3u", "m3u8", "iptv", "live"]
+    private static let driveTerms = ["网盘管理", "11大网盘", "cookie", "token", "扫码", "一键同步"]
+
+    static func walletDestination(for query: String) -> SettingsCategory {
+        let term = query.lowercased()
+        if liveTerms.contains(where: { $0.contains(term) }) { return .live }
+        if driveTerms.contains(where: { $0.contains(term) }) { return .netdisk }
+        return .sources
+    }
+
     static let index: [SettingsSearchEntry] = [
         // 内容与资源
-        overview(.sources, keywords: ["订阅", "片源管理", "多仓", "卡包", "tvbox", "catvod", "json", "source"]),
-        overview(.live, keywords: ["直播", "m3u", "m3u8", "iptv", "卡包", "live"]),
-        overview(.netdisk, keywords: ["卡包", "11大网盘", "cookie", "token", "扫码", "一键同步"]),
+        overview(.sources, keywords: [
+            "订阅", "片源管理", "多仓", "卡包", "tvbox", "catvod", "json", "source",
+        ] + liveTerms + driveTerms, action: .openWallet),
         overview(.mediaLibrary, keywords: ["资源库", "emby", "jellyfin", "plex", "webdav", "smb", "nas", "alist", "openlist"]),
         SettingsSearchEntry(title: "蜘蛛网关（Spider Gateway）", subtitle: "进入子页面配置 Android JAR 源转发网关与连通性检测", category: .sources, keywords: ["蜘蛛", "网关", "jar", "spider", "gateway"], action: .openSpiderGateway),
         SettingsSearchEntry(title: "本机脚本与解码运行时", subtitle: "查看 QuickJS、CatPaw、CPython 和 libmpv 状态", category: .sources, keywords: ["quickjs", "catpaw", "python", "cpython", "运行时", "内核"], action: .openRuntimes),
@@ -1200,7 +1212,8 @@ public final class SettingsSplitViewController: UIViewController,
             let subCount = store.storage.subscriptions().filter {
                 $0.isEffectivelyPrivate == store.isPrivacySpaceUnlocked
             }.count
-            return subCount == 0 ? "未添加" : "\(subCount) 个"
+            let liveCount = store.visibleLiveSources().count
+            return "\(subCount) 订阅 · \(liveCount) 直播 · \(store.loggedInNetdiskCount) 网盘"
         case .live:
             let count = store.visibleLiveSources().count
             return count == 0 ? "未启用" : "已启用 \(count) 个"
@@ -1355,6 +1368,8 @@ public final class SettingsSplitViewController: UIViewController,
         let targetNav: UINavigationController? = isRegular ? detailNavController : navigationController
 
         switch hit.action {
+        case .openWallet:
+            openCategory(SettingsSearchEntry.walletDestination(for: searchQuery))
         case .categoryOnly, .openHeroRatings:
             openCategory(hit.category)
         case .openConfigCenter(let provider):
@@ -1442,7 +1457,7 @@ public final class SettingsSplitViewController: UIViewController,
                 category: category,
                 detail: isRegularMaster ? nil : liveStatusText(for: category),
                 isRegularMaster: isRegularMaster,
-                isSelectedCategory: category == selectedCategory
+                isSelectedCategory: category == selectedCategory.settingsRow
             )
         }
         return cell
@@ -1461,6 +1476,7 @@ public final class SettingsSplitViewController: UIViewController,
               indexPath.row < sections[indexPath.section].items.count
         else { return }
         let category = sections[indexPath.section].items[indexPath.row]
-        openCategory(category)
+        // Reopening the same wallet keeps the selected tab.
+        openCategory(category == .sources && selectedCategory.settingsRow == .sources ? selectedCategory : category)
     }
 }

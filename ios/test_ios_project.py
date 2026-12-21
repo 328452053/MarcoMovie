@@ -6394,7 +6394,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "case ratings = 10",
             "case .ratings: return HeroRatingsSettingsViewController(store: store)",
             "marco.settings.dashboard.sources",
-            "marco.settings.dashboard.netdisk",
+            '("内容与资源", [.sources, .mediaLibrary])',
+            'case .sources: return "源与网盘"',
             "marco.settings.dashboard.ratings",
         ):
             self.assertIn(token, split_src, f"SettingsSplitViewController.swift missing {token}")

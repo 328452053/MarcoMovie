@@ -3085,9 +3085,9 @@ final class IOSSimulatorVerificationTests: XCTestCase {
 
     func testSettingsWalletShortcutsAndSearchStayInSync() throws {
         let categories = SettingsCategory.groupedSections.flatMap { $0.items }
-        XCTAssertEqual(Set(categories), Set(SettingsCategory.allCases))
-        XCTAssertEqual(categories.count, SettingsCategory.allCases.count)
-        XCTAssertEqual(SettingsCategory.groupedSections.first?.items, [.sources, .live, .netdisk, .mediaLibrary])
+        XCTAssertEqual(Set(categories), Set(SettingsCategory.allCases.map(\.settingsRow)))
+        XCTAssertEqual(categories.count, Set(categories).count)
+        XCTAssertEqual(SettingsCategory.groupedSections.first?.items, [.sources, .mediaLibrary])
 
         let settings = SettingsSplitViewController(store: .shared)
         settings.prefersTwoColumnModalLayout = true
@@ -3106,14 +3106,20 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertEqual(wallet.activeWalletTabForTesting, .live)
         settings.searchBar(search, textDidChange: "")
 
-        settings.tableView(table, didSelectRowAt: IndexPath(row: 2, section: 0))
+        XCTAssertEqual(settings.tableView(table, numberOfRowsInSection: 0), 2)
+        settings.searchBar(search, textDidChange: "网盘管理")
+        XCTAssertEqual(settings.tableView(table, numberOfRowsInSection: 0), 1)
+        settings.tableView(table, didSelectRowAt: IndexPath(row: 0, section: 0))
+        settings.searchBar(search, textDidChange: "")
         XCTAssertTrue(detail.topViewController === wallet)
         XCTAssertEqual(wallet.activeWalletTabForTesting, .netdisk)
-        wallet.selectWalletTabForTesting(.live)
-        let liveRow = settings.tableView(table, cellForRowAt: IndexPath(row: 1, section: 0))
-        XCTAssertTrue(liveRow.accessibilityTraits.contains(.selected))
-        XCTAssertEqual(liveRow.accessibilityLabel, "直播源")
-        settings.tableView(table, didSelectRowAt: IndexPath(row: 3, section: 0))
+        for tab in MarcoWalletHubTab.allCases {
+            wallet.selectWalletTabForTesting(tab)
+            let row = settings.tableView(table, cellForRowAt: IndexPath(row: 0, section: 0))
+            XCTAssertTrue(row.accessibilityTraits.contains(.selected))
+            XCTAssertEqual(row.accessibilityLabel, "源与网盘")
+        }
+        settings.tableView(table, didSelectRowAt: IndexPath(row: 1, section: 0))
         XCTAssertTrue(detail.topViewController is MediaLibrarySettingsViewController)
     }
 
