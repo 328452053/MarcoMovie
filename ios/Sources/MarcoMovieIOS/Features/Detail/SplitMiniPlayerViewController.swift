@@ -3956,8 +3956,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 let originalUrlStr = resolved.originalUrl.isEmpty ? resolved.playableUrl.absoluteString : resolved.originalUrl
                 let resolvedHeaders = resolved.headers
                 let isNetdiskSource = resolved.rangeProxyResourceId != nil
-                    || NetdiskShareResolver.detectDriveKey(for: episode.url, lineName: line.name) != nil
-                    || NetdiskShareResolver.detectDriveKey(for: originalUrlStr, lineName: line.name) != nil
+                    || NetdiskShareResolver.shouldInterceptForNativeNetdisk(rawUrl: episode.url, lineName: line.name)
+                    || NetdiskShareResolver.shouldInterceptForNativeNetdisk(rawUrl: originalUrlStr, lineName: line.name)
 
                 // Skip bare HEAD probe on ALL netdisk, proxied, range-proxy, local file, or loopback streams (avoids 403/timeout stall)
                 let probeUrlCandidate = URL(string: originalUrlStr)
@@ -4565,12 +4565,12 @@ public final class SplitMiniPlayerViewController: UIViewController,
             let activeLine = self.currentActiveLine
             let activeIsNetdiskHeaderProxy = session.activeHeaderProxySessionId != nil && (
                 activeLine?.isNetdiskLine == true
-                    || NetdiskShareResolver.detectDriveKey(
-                        for: session.currentOriginalStreamURL,
+                    || NetdiskShareResolver.shouldInterceptForNativeNetdisk(
+                        rawUrl: session.currentOriginalStreamURL,
                         lineName: activeLine?.name ?? ""
-                    ) != nil
+                    )
                     || (self.focusedEpisode().map {
-                        NetdiskShareResolver.detectDriveKey(for: $0.url, lineName: activeLine?.name ?? "") != nil
+                        NetdiskShareResolver.shouldInterceptForNativeNetdisk(rawUrl: $0.url, lineName: activeLine?.name ?? "")
                     } ?? false)
             )
             let allowTier4DirectBypass = targetTier == .mpvMultiCoreSoftware

@@ -6582,11 +6582,11 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertIn('return "manifest.mpd"', proxy_src)
         self.assertIn('scheme == "catpaw"', parser_src)
 
-        host_cjs_src = (
-            IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "catpaw" / "host.cjs"
-        ).read_text(encoding="utf-8")
-        self.assertIn("dash\\+xml", host_cjs_src)
-        self.assertIn("normalizedText[end + 1] === ']' && normalizedText[end + 2] === '>'", host_cjs_src)
+        with tempfile.TemporaryDirectory(prefix="marco_catpaw_dash_src_") as tmp_catpaw:
+            prepare_ios.sync_catpaw_assets(dst_dir=Path(tmp_catpaw))
+            host_cjs_src = (Path(tmp_catpaw) / "host.cjs").read_text(encoding="utf-8")
+            self.assertIn("dash\\+xml", host_cjs_src)
+            self.assertIn("normalizedText[end + 1] === ']' && normalizedText[end + 2] === '>'", host_cjs_src)
 
     def test_drama_scoped_playback_speed_and_host_dash_rewrite(self) -> None:
         """Playback speed must be strictly drama-scoped (never leaking across shows), and host.cjs must rewrite DASH MPD BaseURL."""
@@ -6633,6 +6633,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
 
             with tempfile.TemporaryDirectory(prefix="marco_dash_host_") as tmp:
                 tmp_path = Path(tmp)
+                catpaw_dir = tmp_path / "catpaw"
+                prepare_ios.sync_catpaw_assets(dst_dir=catpaw_dir)
                 bundle_code = (
                     "let srv;\n"
                     "async function start() {\n"
@@ -6671,7 +6673,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
                 (tmp_path / h).mkdir(parents=True, exist_ok=True)
                 (tmp_path / h / "index.cjs").write_bytes(bundle_code)
                 ready_file = tmp_path / "ready.json"
-                host_script = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "catpaw" / "host.cjs"
+                host_script = catpaw_dir / "host.cjs"
                 proc = subprocess.Popen(
                     [node_bin, "--no-expose-wasm", str(host_script), str(tmp_path), str(ready_file), "--embedded"],
                     stdin=subprocess.PIPE,
@@ -6721,6 +6723,58 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
                                 pipe.close()
                             except Exception:
                                 pass
+
+    def test_s3_hls_range_strip_and_netdisk_search_folder_support(self) -> None:
+        """Guardrails for S3/Wasabi HLS Range stripping and TVBox/CatPaw netdisk-search folder browsing."""
+        proxy_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "LocalHeaderProxyServer.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("public static func shouldStripUpstreamRange(", proxy_src)
+        self.assertIn("if opened.statusCode == 206 && requestedRange != nil", proxy_src)
+        self.assertIn('} else if isRawKeyOrMapAsset {\n                suffix = "asset.bin"', proxy_src)
+
+        models_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("public var isBrowsableFolderItem: Bool", models_src)
+        self.assertIn('lower == "media-folder" || lower == "folder"', models_src)
+
+        agg_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "WorkAggregationService.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn('let folderKey = "folder|\\(entry.ref.siteIdentityKey)|\\(entry.ref.video.id)"', agg_src)
+        self.assertIn('? "folder|\\(primary.siteIdentityKey)|\\(primary.video.id)"', agg_src)
+
+        cms_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "CmsClient.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public enum FolderListingResult",
+            "public func fetchFolderListing(",
+            "public static func extractDirectCloudShareFromVideoId(",
+            "synthesizeDirectCloudShareLine(",
+        ):
+            self.assertIn(token, cms_src, f"CmsClient.swift missing {token}")
+
+        browser_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Library" / "NetdiskAndMediaBrowserViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("store.cmsClient.fetchFolderListing(", browser_src)
+        self.assertIn("vid.isBrowsableFolderItem", browser_src)
+
+        search_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Search" / "SearchViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("private func openFolderBrowser(", search_src)
+        self.assertIn("primaryVideo.isBrowsableFolderItem", search_src)
+        self.assertIn("preferredSource.video.isBrowsableFolderItem", search_src)
+        self.assertIn("hit.video.isBrowsableFolderItem", search_src)
+
+        home_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "HomeViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("if video.isBrowsableFolderItem {", home_src)
+        self.assertIn("let heroCandidates = videos.filter { !$0.isBrowsableFolderItem }", home_src)
 
 
 if __name__ == "__main__":

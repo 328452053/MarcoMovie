@@ -1443,6 +1443,24 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         return false
     }
 
+    /// S3/Wasabi/OSS CDNs honor `Range: bytes=0-1` on `.m3u8` manifests with a truncated 2-byte `206 Partial Content`
+    /// (e.g. `#E`), which corrupts playlist rewriting and causes `loading failed` in AVPlayer/libmpv.
+    /// Always fetch HLS playlists in full without forwarding client byte ranges upstream.
+    public static func shouldStripUpstreamRange(requestLeaf: String, targetUrl: URL) -> Bool {
+        let lowerLeaf = requestLeaf.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lowerLeaf == "master.m3u8"
+            || lowerLeaf == "sub.m3u8"
+            || lowerLeaf.hasSuffix(".m3u8")
+            || lowerLeaf.hasSuffix(".m3u")
+        {
+            return true
+        }
+        let lowerPath = targetUrl.path.lowercased()
+        return lowerPath.hasSuffix(".m3u8")
+            || lowerPath.hasSuffix(".m3u")
+            || hasQueryHlsMarker(targetUrl)
+    }
+
     private static func resolveRedirectUrl(rawLocation: String, relativeTo currentUrl: URL) -> URL? {
         let resolvedStr = CmsParser.resolveUrl(base: currentUrl.absoluteString, relative: rawLocation)
         if let parsed = URL(string: resolvedStr) {
@@ -2285,7 +2303,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 || pathLower.hasSuffix(".m3u8") || pathLower.hasSuffix(".m3u")
             {
                 suffix = "sub.m3u8"
-            } else if isRawKeyOrMapAsset && rawExt.isEmpty {
+            } else if isRawKeyOrMapAsset {
                 suffix = "asset.bin"
             } else if Self.hlsKnownSegmentExtensions.contains(rawExt) {
                 suffix = "seg.\(rawExt)"
@@ -2525,6 +2543,9 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         }
 
         let requestedRange = clientHeaders["range"]
+        let upstreamRange = Self.shouldStripUpstreamRange(requestLeaf: requestLeaf, targetUrl: targetUrl)
+            ? nil
+            : requestedRange
         let skipDisguisedTsWash = comps.queryItems?.contains(where: {
             ($0.name == "enc" || $0.name == "raw") && $0.value == "1"
         }) == true
@@ -2539,7 +2560,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 self.unregisterActiveRequest(sessionId: sessionId, requestId: requestId)
             }
             do {
-                if requestedRange == nil,
+                if upstreamRange == nil,
                    let cached = self.lookupPrewarmEntry(sessionId: sessionId, requestUrl: targetUrl)
                 {
                     try Task.checkCancellation()
@@ -2548,7 +2569,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                         connection: connection,
                         method: method,
                         requestLeaf: requestLeaf,
-                        requestedRange: requestedRange,
+                        requestedRange: upstreamRange,
                         currentUrl: cached.resolvedUrl,
                         upstream: cached.response,
                         streamSession: streamSession,
@@ -2560,14 +2581,29 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 }
 
                 if self.customUpstreamFetcher != nil {
-                    guard let fetched = try await self.fetchFollowingRedirects(
+                    guard var fetched = try await self.fetchFollowingRedirects(
                         targetUrl: targetUrl,
                         method: method,
-                        requestedRange: requestedRange,
+                        requestedRange: upstreamRange,
                         session: streamSession
                     ) else {
                         self.sendError(connection: connection, status: 502, message: "Too many upstream redirects")
                         return
+                    }
+                    // Defense-in-depth for extensionless URLs that turn out to be HLS playlists:
+                    // if upstream honored Range with a truncated 206 Partial Content, re-fetch full playlist.
+                    if upstreamRange != nil,
+                       method != "HEAD",
+                       fetched.response.statusCode == 206,
+                       Self.isHlsResponse(url: fetched.resolvedUrl, response: fetched.response),
+                       let fullFetched = try await self.fetchFollowingRedirects(
+                           targetUrl: fetched.resolvedUrl,
+                           method: "GET",
+                           requestedRange: nil,
+                           session: streamSession
+                       )
+                    {
+                        fetched = fullFetched
                     }
                     try Task.checkCancellation()
                     guard self.hasActiveSession(sessionId) else { throw CancellationError() }
@@ -2575,7 +2611,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                         connection: connection,
                         method: method,
                         requestLeaf: requestLeaf,
-                        requestedRange: requestedRange,
+                        requestedRange: upstreamRange,
                         currentUrl: fetched.resolvedUrl,
                         upstream: fetched.response,
                         streamSession: streamSession,
@@ -2591,7 +2627,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                     targetUrl: targetUrl,
                     method: method,
                     requestLeaf: requestLeaf,
-                    requestedRange: requestedRange,
+                    requestedRange: upstreamRange,
                     streamSession: streamSession,
                     activePort: activePort,
                     sessionId: sessionId,
@@ -2869,8 +2905,42 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             )
 
             if isManifest {
+                var manifestUrl = currentUrl
+                var manifestHeaders = opened.headers
                 var manifestData = firstChunk ?? Data()
-                if let bodyStream = opened.bodyStream {
+                if opened.statusCode == 206 && requestedRange != nil {
+                    opened.bodyStream?.cancel()
+                    if let fullFetch = try await openStreamFollowingRedirects(
+                        targetUrl: currentUrl,
+                        method: "GET",
+                        requestedRange: nil,
+                        session: streamSession,
+                        discardBodyImmediately: false
+                    ) {
+                        defer { fullFetch.response.bodyStream?.cancel() }
+                        try Task.checkCancellation()
+                        guard hasActiveSession(sessionId) else { throw CancellationError() }
+                        if fullFetch.response.statusCode >= 200 && fullFetch.response.statusCode < 300 {
+                            manifestUrl = fullFetch.resolvedUrl
+                            manifestHeaders = fullFetch.response.headers
+                            manifestData = Data()
+                            if let fullStream = fullFetch.response.bodyStream {
+                                while manifestData.count < Self.maxManifestBytes, let next = try await fullStream.nextChunk() {
+                                    try Task.checkCancellation()
+                                    guard hasActiveSession(sessionId) else { throw CancellationError() }
+                                    if next.isEmpty { continue }
+                                    let remaining = Self.maxManifestBytes - manifestData.count
+                                    if next.count >= remaining {
+                                        manifestData.append(next.prefix(remaining))
+                                        fullStream.cancel()
+                                        break
+                                    }
+                                    manifestData.append(next)
+                                }
+                            }
+                        }
+                    }
+                } else if let bodyStream = opened.bodyStream {
                     while manifestData.count < Self.maxManifestBytes, let next = try await bodyStream.nextChunk() {
                         try Task.checkCancellation()
                         guard hasActiveSession(sessionId) else { throw CancellationError() }
@@ -2885,13 +2955,13 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                     }
                 }
 
-                let decodedManifestBytes = Self.decodeManifestDataIfGzipped(manifestData, headers: opened.headers)
+                let decodedManifestBytes = Self.decodeManifestDataIfGzipped(manifestData, headers: manifestHeaders)
                 let manifestText = String(decoding: decodedManifestBytes, as: UTF8.self)
                 let cleanedManifest: String
                 if streamSession.stripHlsAds && !streamSession.isLive {
                     cleanedManifest = Self.stripHlsAdsIfVod(
                         manifestText,
-                        origin: currentUrl,
+                        origin: manifestUrl,
                         enabled: true,
                         isLive: false,
                         adHosts: streamSession.adHosts
@@ -2901,7 +2971,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 }
                 let rewritten = Self.rewriteM3u8Playlist(
                     cleanedManifest,
-                    baseUrl: currentUrl,
+                    baseUrl: manifestUrl,
                     proxyPort: activePort,
                     sessionId: sessionId
                 )

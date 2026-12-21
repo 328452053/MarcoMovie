@@ -2345,6 +2345,14 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
         tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "media-folder"
     }
 
+    /// True when tapping this item should open the folder/directory browser instead of `VideoDetailViewController`
+    /// (covers both native media libraries `"media-folder"` and TVBox/CatPaw pan-search folders `vod_tag == "folder"`).
+    /// Kept distinct from `isDirectoryItem` so Home poster cards still strip dirty `"folder"` remarks/tags.
+    public var isBrowsableFolderItem: Bool {
+        let lower = tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower == "media-folder" || lower == "folder"
+    }
+
     /// Strips dirty `"folder"` / `"dir"` / `"directory"` labels from non-directory video remarks or subtitles.
     public static func sanitizeNonDirectoryLabel(_ raw: String, isDirectory: Bool) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)

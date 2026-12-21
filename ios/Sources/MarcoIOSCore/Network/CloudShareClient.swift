@@ -6006,7 +6006,7 @@ public extension CloudShareUrlNormalizer {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         if xunleiHosts.contains(normalized) { return "xunlei" }
-        if guangyaHosts.contains(normalized) { return "guangya" }
+        if guangyaHosts.contains(normalized) || normalized.hasSuffix(".guangyapan.com") { return "guangya" }
         if tianyiHosts.contains(normalized) || normalized.hasSuffix(".cloud.189.cn") { return "tianyi" }
         if yidongHosts.contains(normalized) { return "yidong" }
         if pan123Hosts.contains(normalized)

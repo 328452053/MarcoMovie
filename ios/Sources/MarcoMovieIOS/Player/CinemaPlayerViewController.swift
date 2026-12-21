@@ -4877,11 +4877,11 @@ public final class CinemaPlayerViewController: UIViewController,
         let lineName = currentLine()?.name ?? ""
         if currentLine()?.isNetdiskLine == true { return true }
         if let epUrl = currentEpisode()?.url,
-           NetdiskShareResolver.detectDriveKey(for: epUrl, lineName: lineName) != nil
+           NetdiskShareResolver.shouldInterceptForNativeNetdisk(rawUrl: epUrl, lineName: lineName)
         {
             return true
         }
-        if NetdiskShareResolver.detectDriveKey(for: currentOriginalStreamURL, lineName: lineName) != nil {
+        if NetdiskShareResolver.shouldInterceptForNativeNetdisk(rawUrl: currentOriginalStreamURL, lineName: lineName) {
             return true
         }
         return false
@@ -5082,7 +5082,7 @@ public final class CinemaPlayerViewController: UIViewController,
                       || shouldRetainResolvedHeaderProxy
                       || ((resolvedPlayback?.headerProxySessionId != nil)
                           && (currentLine()?.isNetdiskLine == true
-                              || NetdiskShareResolver.detectDriveKey(for: effectiveOriginal, lineName: currentLine()?.name ?? "") != nil))
+                              || NetdiskShareResolver.shouldInterceptForNativeNetdisk(rawUrl: effectiveOriginal, lineName: currentLine()?.name ?? "")))
                       || headers.isEmpty
         {
             finalPlayableURL = resolvedURL

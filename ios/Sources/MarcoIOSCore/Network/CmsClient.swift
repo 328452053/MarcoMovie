@@ -3251,6 +3251,134 @@ public final class CmsClient: @unchecked Sendable {
         return try CmsParser.parseListing(lastBody)
     }
 
+    public enum FolderListingResult: Sendable {
+        case listing(CmsListing)
+        case playableVideo(CmsVideo)
+    }
+
+    /// Loads a browsable folder item (`vod_tag == "folder"` or `"media-folder"`), such as netdisk search
+    /// drive buckets (`夸克 (300)`, `光鸭 (4)`, `迅雷 (18)`). Uses `fetchCategory` first (preserving pagination),
+    /// and on page 1 falls back to spider `detail` when a spider lists folder children via `detail` OR when a
+    /// regular playable video was mislabeled with `vod_tag == "folder"`.
+    public func fetchFolderListing(
+        site rawSite: CmsSite,
+        folderId: String,
+        fallbackVideo: CmsVideo? = nil,
+        page: Int = 1,
+        storage: IOSStorageManager? = nil
+    ) async throws -> FolderListingResult {
+        let trimmedId = folderId.trimmingCharacters(in: .whitespacesAndNewlines)
+        var categoryError: Error?
+        do {
+            let listing = try await fetchCategory(
+                site: rawSite,
+                categoryId: trimmedId,
+                page: page,
+                storage: storage
+            )
+            if !listing.videos.isEmpty || page > 1 || fallbackVideo == nil {
+                return .listing(listing)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if page > 1 || fallbackVideo == nil {
+                throw error
+            }
+            categoryError = error
+        }
+
+        let site = await materializeEffectiveSite(rawSite, storage: storage)
+        let fallback = fallbackVideo ?? CmsVideo(id: trimmedId, title: trimmedId)
+        if let rawList = try? await fetchRawDetailListForFolderFallback(site: site, videoId: trimmedId, storage: storage),
+           !rawList.isEmpty
+        {
+            if rawList.count == 1 {
+                var single = rawList[0]
+                if site.isCatPaw {
+                    single = Self.wrapCatPawEpisodes(mergeVideoFallback(primary: single, fallback: fallback))
+                } else {
+                    single = mergeVideoFallback(primary: single, fallback: fallback)
+                }
+                if Self.hasUsablePlayableEpisode(in: single.lines) {
+                    let (expanded, _) = await expandMmShareLines(single, storage: storage)
+                    return .playableVideo(sortDetailLines(expanded, storage: storage))
+                }
+                if single.isBrowsableFolderItem || single.id != trimmedId {
+                    return .listing(CmsListing(page: 1, pageCount: 1, videos: [single]))
+                }
+            } else {
+                return .listing(CmsListing(page: 1, pageCount: 1, videos: rawList))
+            }
+        }
+
+        if let directLine = Self.synthesizeDirectCloudShareLine(from: fallback) {
+            var recovered = fallback
+            recovered.lines = [directLine]
+            let (expanded, _) = await expandMmShareLines(recovered, storage: storage)
+            return .playableVideo(sortDetailLines(expanded, storage: storage))
+        }
+
+        if let categoryError = categoryError {
+            throw categoryError
+        }
+        return .listing(CmsListing(page: page, pageCount: page, videos: []))
+    }
+
+    private func fetchRawDetailListForFolderFallback(
+        site: CmsSite,
+        videoId: String,
+        storage: IOSStorageManager?
+    ) async throws -> [CmsVideo] {
+        if site.isCatPaw {
+            let siteBundleHash = Self.catpawSiteBundleHash(site)
+            let healFetcher = catpawFallbackBundleFetcher(isPrivate: site.isEffectivelyPrivate, storage: storage)
+            let raw: String
+            if Self.isCatPawHttpT4Api(site.api) {
+                var detailParams: [(String, String)] = [
+                    ("ac", "detail"),
+                    ("ids", videoId),
+                ]
+                let rawExt = site.ext.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rawExt.isEmpty && !Self.catpawApiAlreadyHasQueryParam(site.api, name: "ext") {
+                    detailParams.append(("ext", rawExt))
+                }
+                let detailPath = Self.appendCatPawQuery(site.api, params: detailParams)
+                raw = CatpawSourceHost.rewriteLoopbackToDurableCatpaw(
+                    try await catpawHost.callEndpoint(
+                        path: detailPath,
+                        body: [:],
+                        storage: storage,
+                        subscriptionId: site.subscriptionId,
+                        isPrivate: site.isEffectivelyPrivate,
+                        bundleFetcher: healFetcher
+                    ),
+                    fallbackHash: siteBundleHash
+                )
+            } else {
+                raw = CatpawSourceHost.rewriteLoopbackToDurableCatpaw(
+                    try await catpawHost.callEndpoint(
+                        path: "/detail",
+                        body: ["site": sitePayloadDict(site), "id": videoId],
+                        storage: storage,
+                        subscriptionId: site.subscriptionId,
+                        isPrivate: site.isEffectivelyPrivate,
+                        bundleFetcher: healFetcher
+                    ),
+                    fallbackHash: siteBundleHash
+                )
+            }
+            return try CmsParser.parseListing(raw).videos
+        }
+        if site.isHttpApi && site.type == 4 {
+            let body = try await fetchT4Text(site: site, params: ["ids": videoId])
+            return try CmsParser.parseListing(body).videos
+        }
+        let fallback = CmsVideo(id: videoId, title: videoId)
+        let detail = try await fetchDetail(site: site, video: fallback, storage: storage)
+        return detail.lines.isEmpty ? [] : [detail]
+    }
+
     public func fetchDetail(
         site rawSite: CmsSite,
         video: CmsVideo,
@@ -3265,16 +3393,31 @@ public final class CmsClient: @unchecked Sendable {
             return sortDetailLines(cached, storage: storage)
         }
 
-        let (detailed, bypassShareExpansion) = try await fetchRawUnexpandedDetail(
-            site: site,
-            video: video,
-            storage: storage
-        )
+        let detailed: CmsVideo
+        let bypassShareExpansion: Bool
+        do {
+            (detailed, bypassShareExpansion) = try await fetchRawUnexpandedDetail(
+                site: site,
+                video: video,
+                storage: storage
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if let directLine = Self.synthesizeDirectCloudShareLine(from: video) {
+                var recovered = video
+                recovered.lines = [directLine]
+                detailed = recovered
+                bypassShareExpansion = false
+            } else {
+                throw error
+            }
+        }
         if bypassShareExpansion {
             return detailed
         }
 
-        // Unified 5-drive cloud-share expansion pipeline across ALL engines!
+        // Unified 11-drive cloud-share expansion pipeline across ALL engines!
         let (expanded, hadTransientShareError) = await expandMmShareLines(detailed, storage: storage)
         let sorted = sortDetailLines(expanded, storage: storage)
         if !video.id.isEmpty {
@@ -3302,11 +3445,26 @@ public final class CmsClient: @unchecked Sendable {
             return sortDetailLines(cached, storage: storage)
         }
 
-        let (detailed, bypassShareExpansion) = try await fetchRawUnexpandedDetail(
-            site: site,
-            video: video,
-            storage: storage
-        )
+        let detailed: CmsVideo
+        let bypassShareExpansion: Bool
+        do {
+            (detailed, bypassShareExpansion) = try await fetchRawUnexpandedDetail(
+                site: site,
+                video: video,
+                storage: storage
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if let directLine = Self.synthesizeDirectCloudShareLine(from: video) {
+                var recovered = video
+                recovered.lines = [directLine]
+                detailed = recovered
+                bypassShareExpansion = false
+            } else {
+                throw error
+            }
+        }
         if bypassShareExpansion {
             return detailed
         }
@@ -3345,6 +3503,151 @@ public final class CmsClient: @unchecked Sendable {
             )
         }
         return sortedStage1
+    }
+
+    private static func decodeBase64UrlJsonDictionary(_ token: String) -> [String: Any]? {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 16_384 else { return nil }
+        var b64 = trimmed
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let rem = b64.count % 4
+        if rem != 0 {
+            b64 += String(repeating: "=", count: 4 - rem)
+        }
+        guard let data = Data(base64Encoded: b64),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            return nil
+        }
+        return obj
+    }
+
+    private static func normalizeRecognizedCloudShareUrl(_ rawUrl: String, password: String) -> String? {
+        var candidate = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty else { return nil }
+        let lower = candidate.lowercased()
+        if lower.hasPrefix("push://") {
+            candidate = String(candidate.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if lower.hasPrefix("mmshare://") {
+            candidate = String(candidate.dropFirst(10)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let cleanPwd = password.trimmingCharacters(in: .whitespacesAndNewlines)
+        let enriched = cleanPwd.isEmpty
+            ? candidate
+            : CloudShareUrlNormalizer.attachPasscodeIfMissing(candidate, context: "提取码:\(cleanPwd)")
+        if let normalized = (try? CloudShareUrlNormalizer.normalizeCloudShareUrl(enriched, strictClipboard: false)) ?? nil,
+           CloudShareUrlNormalizer.cloudProviderForShare(normalized) != nil
+        {
+            return cleanPwd.isEmpty
+                ? normalized
+                : CloudShareUrlNormalizer.attachPasscodeIfMissing(normalized, context: "提取码:\(cleanPwd)")
+        }
+        if CloudShareUrlNormalizer.extendedCloudProviderForUrl(enriched) != nil {
+            return enriched
+        }
+        return nil
+    }
+
+    /// Extracts a native cloud-share URL (across all 11 netdisk drives) directly from a pan-search spider's
+    /// `vod_id`, supporting both raw share URLs (e.g. `soaihaiyin` returning `https://pan.quark.cn/s/...`)
+    /// and prefixed Base64URL JSON link tokens (e.g. `soaiquanpan`'s `qp:<b64url({mode:'link',url,password,note})>`).
+    public static func extractDirectCloudShareFromVideoId(
+        _ rawId: String
+    ) -> (url: String, password: String, title: String)? {
+        let trimmed = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // 1. Raw share URL directly embedded in vod_id (or wrapped with push:// / mmshare://)
+        let inlinePwd = CloudShareUrlNormalizer.extractPasscode(from: trimmed) ?? ""
+        if let direct = normalizeRecognizedCloudShareUrl(trimmed, password: inlinePwd) {
+            return (url: direct, password: inlinePwd, title: "")
+        }
+
+        // 2. Prefixed Base64URL JSON link token (e.g. `qp:<b64url>` / `ps:<b64url>`) or bare Base64URL JSON
+        let candidateToken: String?
+        if let colonIdx = trimmed.firstIndex(of: ":") {
+            let prefix = trimmed[..<colonIdx]
+            let tail = String(trimmed[trimmed.index(after: colonIdx)...])
+            let validPrefix = !prefix.isEmpty
+                && prefix.count <= 16
+                && prefix.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
+            candidateToken = validPrefix ? tail : nil
+        } else {
+            candidateToken = trimmed
+        }
+
+        guard let token = candidateToken,
+              let dict = decodeBase64UrlJsonDictionary(token)
+        else {
+            return nil
+        }
+        if let mode = (dict["mode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           (mode == "group" || mode == "folder" || mode == "dir" || mode == "directory")
+        {
+            return nil
+        }
+        let urlKeys = ["url", "shareUrl", "share_url", "link", "href"]
+        guard let rawUrl = urlKeys.compactMap({ dict[$0] as? String })
+            .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+            .first(where: { !$0.isEmpty })
+        else {
+            return nil
+        }
+        let pwdKeys = ["password", "pwd", "passcode", "pass_code", "share_pwd", "code", "secret"]
+        let password = pwdKeys.compactMap({ dict[$0] as? String })
+            .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+            .first(where: { !$0.isEmpty })
+            ?? CloudShareUrlNormalizer.extractPasscode(from: rawUrl)
+            ?? ""
+        let titleKeys = ["note", "title", "name", "vod_name"]
+        let note = titleKeys.compactMap({ dict[$0] as? String })
+            .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+            .first(where: { !$0.isEmpty })
+            ?? ""
+        guard let normalized = normalizeRecognizedCloudShareUrl(rawUrl, password: password) else {
+            return nil
+        }
+        return (url: normalized, password: password, title: note)
+    }
+
+    private static func synthesizeDirectCloudShareLine(from video: CmsVideo) -> CmsLine? {
+        guard let extracted = extractDirectCloudShareFromVideoId(video.id) else { return nil }
+        let providerKey = CloudShareUrlNormalizer.cloudProviderForShare(extracted.url)
+            ?? CloudShareUrlNormalizer.extendedCloudProviderForUrl(extracted.url)
+            ?? ""
+        let driveName = NetdiskProvider(rawValue: providerKey)?.displayName ?? "网盘资源"
+        let cleanTitle = video.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let epTitle = !cleanTitle.isEmpty
+            ? cleanTitle
+            : (!extracted.title.isEmpty ? extracted.title : driveName)
+        let ep = CmsEpisode(name: epTitle, url: extracted.url)
+        return CmsLine(name: driveName, episodes: [ep])
+    }
+
+    private static func hasUsablePlayableEpisode(in lines: [CmsLine]) -> Bool {
+        for line in lines {
+            for ep in line.episodes {
+                let u = ep.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                if u.isEmpty { continue }
+                let lower = u.lowercased()
+                if lower == "error" || lower == "about:blank" || lower == "none" || lower == "null" {
+                    continue
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isConfigWarningStubEpisode(_ ep: CmsEpisode) -> Bool {
+        let name = ep.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let urlLower = ep.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if urlLower.isEmpty || urlLower == "error" || urlLower == "about:blank" {
+            return true
+        }
+        let stubTokens = ["请先配置", "未配置", "暂不支持", "需要登录", "请配置cookie", "请配置token"]
+        return stubTokens.contains(where: { name.lowercased().contains($0) })
     }
 
     private func fetchRawUnexpandedDetail(
@@ -3578,6 +3881,20 @@ public final class CmsClient: @unchecked Sendable {
                     }
                     detailed = resolvedDetail ?? video
                 }
+            }
+        }
+
+        let needsDirectShareFallback = !Self.hasUsablePlayableEpisode(in: detailed.lines)
+            || (!detailed.lines.isEmpty && detailed.lines.allSatisfy { line in
+                !line.episodes.isEmpty && line.episodes.allSatisfy { Self.isConfigWarningStubEpisode($0) }
+            })
+        if needsDirectShareFallback, let directShareLine = Self.synthesizeDirectCloudShareLine(from: video) {
+            detailed.lines = [directShareLine]
+            if detailed.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let firstTitle = directShareLine.episodes.first?.name,
+               !firstTitle.isEmpty
+            {
+                detailed.title = firstTitle
             }
         }
 

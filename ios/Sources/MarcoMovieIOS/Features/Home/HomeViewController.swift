@@ -11153,7 +11153,7 @@ public final class HomeViewController: UIViewController,
         selectedCategoryId = ""
         activeFilters.removeAll()
         catalogVideos = videos
-        let heroCandidates = videos.filter { $0.tag != ExternalMediaLibraryDispatcher.folderTag }
+        let heroCandidates = videos.filter { !$0.isBrowsableFolderItem }
         let prevSiteHeroIds = siteHeroSlides.map(\.id)
         let mergedSiteHero: [CmsVideo] = Array(heroCandidates.prefix(6)).map { raw in
             if let cached = enrichedHeroVideoById[raw.id] {
@@ -12451,9 +12451,10 @@ public final class HomeViewController: UIViewController,
             }
             return
         }
-        if video.tag == ExternalMediaLibraryDispatcher.folderTag {
+        if video.isBrowsableFolderItem {
             let browser = NetdiskAndMediaBrowserViewController(
-                mode: .mediaLibrary(site: site, categoryId: video.id, title: video.title)
+                mode: .mediaLibrary(site: site, categoryId: video.id, title: video.title),
+                fallbackVideo: video
             )
             navigationController?.pushViewController(browser, animated: true)
             return

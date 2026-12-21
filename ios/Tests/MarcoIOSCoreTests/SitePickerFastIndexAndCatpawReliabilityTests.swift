@@ -961,7 +961,7 @@ final class SitePickerFastIndexAndCatpawReliabilityTests: XCTestCase {
             .appendingPathComponent("marco_netdisk_cdn_test_\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
-        let storage = IOSStorageManager(baseDirectory: tempDir)
+        let storage = IOSStorageManager(storageDirectory: tempDir, keychain: InMemoryKeychainStore())
         let resolver = NetdiskShareResolver()
         let resolvedDirect = try await resolver.resolvePlayback(
             rawUrl: sharedPoolQuarkUrl,
@@ -1059,5 +1059,223 @@ final class SitePickerFastIndexAndCatpawReliabilityTests: XCTestCase {
         XCTAssertEqual(state.rate, 1.0, accuracy: 0.001)
         XCTAssertEqual(state.scopeKey, dramaAScope)
     }
+
+    func testLocalHeaderProxyStripsRangeForS3WasabiHlsAndRecoversExtensionless206() async throws {
+        // 1. shouldStripUpstreamRange must strip client byte ranges for HLS playlists only
+        XCTAssertTrue(
+            LocalHeaderProxyServer.shouldStripUpstreamRange(
+                requestLeaf: "master.m3u8",
+                targetUrl: try XCTUnwrap(URL(string: "https://cdn.marco.test/aac/h264/hls/decrypt/index.m3u8"))
+            )
+        )
+        XCTAssertTrue(
+            LocalHeaderProxyServer.shouldStripUpstreamRange(
+                requestLeaf: "stream.bin",
+                targetUrl: try XCTUnwrap(URL(string: "https://cdn.marco.test/m.php?data=abc&live.m3u8"))
+            )
+        )
+        XCTAssertFalse(
+            LocalHeaderProxyServer.shouldStripUpstreamRange(
+                requestLeaf: "seg.ts",
+                targetUrl: try XCTUnwrap(URL(string: "https://cdn.marco.test/aac/h264/hls/decrypt/seg001.ts"))
+            )
+        )
+        XCTAssertFalse(
+            LocalHeaderProxyServer.shouldStripUpstreamRange(
+                requestLeaf: "stream.bin",
+                targetUrl: try XCTUnwrap(URL(string: "https://cdn.marco.test/opaque/stream"))
+            )
+        )
+
+        let fullEncryptedPlaylist = """
+        #EXTM3U
+        #EXT-X-VERSION:3
+        #EXT-X-TARGETDURATION:6
+        #EXT-X-KEY:METHOD=AES-128,URI="enc.key"
+        #EXTINF:6.0,
+        seg000.ts
+        #EXT-X-ENDLIST
+        """
+        let fullOpaquePlaylist = """
+        #EXTM3U
+        #EXT-X-VERSION:3
+        #EXT-X-TARGETDURATION:6
+        #EXTINF:6.0,
+        chunk_0.ts
+        #EXT-X-ENDLIST
+        """
+
+        final class FetchTracker: @unchecked Sendable {
+            private let lock = NSLock()
+            var receivedM3u8Ranges: [String] = []
+            var opaqueFetchCount: Int = 0
+
+            func recordM3u8Range(_ range: String?) {
+                guard let range = range, !range.isEmpty else { return }
+                lock.lock()
+                receivedM3u8Ranges.append(range)
+                lock.unlock()
+            }
+
+            func incrementOpaque() {
+                lock.lock()
+                opaqueFetchCount += 1
+                lock.unlock()
+            }
+
+            func snapshot() -> ([String], Int) {
+                lock.lock()
+                defer { lock.unlock() }
+                return (receivedM3u8Ranges, opaqueFetchCount)
+            }
+        }
+
+        let tracker = FetchTracker()
+        let proxy = LocalHeaderProxyServer { url, _, headers in
+            let rangeVal = headers.first(where: { $0.key.lowercased() == "range" })?.value
+            if url.path.hasSuffix("/decrypt/index.m3u8") {
+                tracker.recordM3u8Range(rangeVal)
+                // Simulate WasabiS3 / Wangsu CDN behavior: returns application/octet-stream
+                // and truncates to 2 bytes `#E` with 206 Partial Content if Range is forwarded!
+                if rangeVal != nil {
+                    return ProxyUpstreamResponse(
+                        statusCode: 206,
+                        headers: [
+                            "Content-Type": "application/octet-stream",
+                            "Content-Range": "bytes 0-1/\(fullEncryptedPlaylist.utf8.count)",
+                        ],
+                        body: Data("#E".utf8)
+                    )
+                }
+                return ProxyUpstreamResponse(
+                    statusCode: 200,
+                    headers: ["Content-Type": "application/octet-stream"],
+                    body: Data(fullEncryptedPlaylist.utf8)
+                )
+            }
+            if url.path == "/opaque/hls" {
+                tracker.incrementOpaque()
+                if rangeVal != nil {
+                    return ProxyUpstreamResponse(
+                        statusCode: 206,
+                        headers: [
+                            "Content-Type": "application/octet-stream",
+                            "Content-Range": "bytes 0-31/\(fullOpaquePlaylist.utf8.count)",
+                        ],
+                        body: Data(fullOpaquePlaylist.utf8.prefix(32))
+                    )
+                }
+                return ProxyUpstreamResponse(
+                    statusCode: 200,
+                    headers: ["Content-Type": "application/octet-stream"],
+                    body: Data(fullOpaquePlaylist.utf8)
+                )
+            }
+            return ProxyUpstreamResponse(statusCode: 404, headers: [:], body: Data())
+        }
+        defer { proxy.stop() }
+
+        // A. AVPlayer Range: bytes=0-1 probe on WasabiS3 `.m3u8` MUST strip Range upstream and return full 200 playlist
+        let s3Origin = try XCTUnwrap(URL(string: "https://cdn.marco.test/aac/h264/hls/decrypt/index.m3u8"))
+        let (sidA, proxiedA) = try await proxy.registerStreamWithId(
+            url: s3Origin,
+            headers: ["User-Agent": "Lavf/57.83.100"]
+        )
+        var reqA = URLRequest(url: proxiedA)
+        reqA.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+        let (dataA, respA) = try await URLSession.shared.marcoData(for: reqA)
+        let httpA = try XCTUnwrap(respA as? HTTPURLResponse)
+        XCTAssertEqual(httpA.statusCode, 200)
+        XCTAssertTrue(
+            (httpA.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased().contains("mpegurl"),
+            "Expected mpegurl Content-Type for S3 application/octet-stream playlist"
+        )
+        let bodyA = String(decoding: dataA, as: UTF8.self)
+        XCTAssertTrue(bodyA.hasPrefix("#EXTM3U") && bodyA.contains("#EXT-X-ENDLIST"), "Manifest must not be truncated: \(bodyA)")
+        XCTAssertTrue(bodyA.contains("/proxy/\(sidA)/asset.bin?u=") && bodyA.contains("&raw=1"), "AES-128 .key URI must use asset.bin&raw=1, got: \(bodyA)")
+        XCTAssertTrue(bodyA.contains("/proxy/\(sidA)/seg.ts?u=") && bodyA.contains("&enc=1"), "Encrypted segment must carry &enc=1, got: \(bodyA)")
+
+        // B. Extensionless URL returning 206 Partial Content with `#EXTM3U` prefix MUST re-fetch full 200 playlist
+        let opaqueOrigin = try XCTUnwrap(URL(string: "https://cdn.marco.test/opaque/hls"))
+        let (sidB, proxiedB) = try await proxy.registerStreamWithId(
+            url: opaqueOrigin,
+            headers: ["User-Agent": "Lavf/57.83.100"]
+        )
+        var reqB = URLRequest(url: proxiedB)
+        reqB.setValue("bytes=0-31", forHTTPHeaderField: "Range")
+        let (dataB, respB) = try await URLSession.shared.marcoData(for: reqB)
+        let httpB = try XCTUnwrap(respB as? HTTPURLResponse)
+        XCTAssertEqual(httpB.statusCode, 200)
+        let bodyB = String(decoding: dataB, as: UTF8.self)
+        XCTAssertTrue(bodyB.contains("/proxy/\(sidB)/seg.ts?u=") && bodyB.contains("#EXT-X-ENDLIST"), "Extensionless 206 HLS must re-fetch full manifest, got: \(bodyB)")
+
+        let (m3u8Ranges, opaqueFetches) = tracker.snapshot()
+        XCTAssertTrue(m3u8Ranges.isEmpty, "Proxy must never forward Range header upstream on .m3u8 requests, saw: \(m3u8Ranges)")
+        XCTAssertEqual(opaqueFetches, 2, "Extensionless 206 HLS must trigger automatic full re-fetch without Range")
+    }
+
+    func testNetdiskSearchFolderAggregationAndDirectCloudShareVideoIdFallback() throws {
+        // 1. isBrowsableFolderItem covers both `folder` and `media-folder`, while keeping isDirectoryItem unchanged for V26 badge sanitization
+        let panFolder = CmsVideo(id: "qp:group1", title: "夸克 (300)", remarks: "点击查看", tag: "folder")
+        XCTAssertTrue(panFolder.isBrowsableFolderItem)
+        XCTAssertFalse(panFolder.isDirectoryItem, "V26 contract: dirty `folder` tag must still keep isDirectoryItem == false")
+        XCTAssertEqual(panFolder.sanitizedTag, "")
+
+        let mediaFolder = CmsVideo(id: "/movies", title: "Movies", remarks: "文件夹", tag: "media-folder")
+        XCTAssertTrue(mediaFolder.isBrowsableFolderItem)
+        XCTAssertTrue(mediaFolder.isDirectoryItem)
+
+        let regularMovie = CmsVideo(id: "vod_101", title: "顶楼", remarks: "更新至12集", tag: "")
+        XCTAssertFalse(regularMovie.isBrowsableFolderItem)
+
+        // 2. WorkAggregationService keeps identically named pan-search folders from different sites distinct with unique IDs
+        let siteQuanpan = CmsSite(key: "soaiquanpan", name: "搜索|全盘", type: 4, api: "catpaw://aaa/api/spider/soaiquanpan/3")
+        let siteHaiyin = CmsSite(key: "soaihaiyin", name: "搜索|盘搜", type: 4, api: "catpaw://aaa/api/spider/soaihaiyin/3")
+        let siteVod = CmsSite(key: "vod_site", name: "常规片源", type: 1, api: "https://vod.marco.test/api.php/provide/vod/")
+
+        let hits: [(site: CmsSite, video: CmsVideo)] = [
+            (siteQuanpan, CmsVideo(id: "qp:quark_300", title: "夸克 (300)", remarks: "点击查看", tag: "folder")),
+            (siteHaiyin, CmsVideo(id: "hy:quark_300", title: "夸克 (300)", remarks: "点击查看", tag: "folder")),
+            (siteQuanpan, CmsVideo(id: "qp:guangya_4", title: "光鸭 (4)", remarks: "点击查看", tag: "folder")),
+            (siteVod, regularMovie),
+        ]
+        let groups = WorkAggregationService.aggregateSearchResults(hits, query: "顶楼")
+        XCTAssertEqual(groups.count, 4, "Each pan-search folder must remain an independent card")
+        XCTAssertEqual(Set(groups.map(\.id)).count, 4, "DiffableDataSource requires unique group IDs for identically named folders")
+        let quarkFolders = groups.filter { $0.primarySource.video.isBrowsableFolderItem && $0.displayTitle == "夸克 (300)" }
+        XCTAssertEqual(quarkFolders.count, 2, "Both `搜索|全盘` and `搜索|盘搜` Quark folders must keep verbatim titles")
+
+        // 3. extractDirectCloudShareFromVideoId decodes raw cloud share URLs & prefixed Base64URL link tokens while ignoring group tokens
+        let rawQuark = try XCTUnwrap(CmsClient.extractDirectCloudShareFromVideoId("https://pan.quark.cn/s/abc123def456"))
+        XCTAssertTrue(rawQuark.url.contains("pan.quark.cn/s/abc123def456"))
+
+        let rawUc = try XCTUnwrap(CmsClient.extractDirectCloudShareFromVideoId("https://drive.uc.cn/s/demo123456ab?pwd=abcd"))
+        XCTAssertTrue(rawUc.url.contains("drive.uc.cn/s/demo123456ab"))
+        XCTAssertEqual(rawUc.password, "abcd")
+
+        let pushWrapped = try XCTUnwrap(CmsClient.extractDirectCloudShareFromVideoId("push://https://pan.baidu.com/s/1demoShareKey12345?pwd=8888"))
+        XCTAssertTrue(pushWrapped.url.contains("pan.baidu.com/s/1demoShareKey12345"))
+
+        let linkPayload = #"{"mode":"link","key":"顶楼","type":"ali","url":"https://www.alipan.com/s/demo999abcd","password":"4321","note":"顶楼 4K全集"}"#
+        let linkB64 = Data(linkPayload.utf8)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let decodedLink = try XCTUnwrap(CmsClient.extractDirectCloudShareFromVideoId("qp:\(linkB64)"))
+        XCTAssertTrue(decodedLink.url.contains("alipan.com/s/demo999abcd"))
+        XCTAssertEqual(decodedLink.password, "4321")
+        XCTAssertEqual(decodedLink.title, "顶楼 4K全集")
+
+        let groupPayload = #"{"mode":"group","key":"顶楼","type":"quark","url":"https://pan.quark.cn/s/should_ignore"}"#
+        let groupB64 = Data(groupPayload.utf8)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        XCTAssertNil(CmsClient.extractDirectCloudShareFromVideoId("qp:\(groupB64)"), "Group/folder token must NOT be treated as leaf share URL")
+        XCTAssertNil(CmsClient.extractDirectCloudShareFromVideoId("123456"))
+    }
 }
+
 

@@ -281,6 +281,7 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
 
     private let mode: Mode
     private let browserTitle: String
+    private let fallbackVideo: CmsVideo?
 
     private var cloudFiles: [PersonalCloudFile] = []
     private var libraryCategories: [CmsCategory] = []
@@ -332,8 +333,9 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
         return site.api.hasPrefix(ExternalMediaLibraryDispatcher.plexPrefix)
     }
 
-    public init(mode: Mode) {
+    public init(mode: Mode, fallbackVideo: CmsVideo? = nil) {
         self.mode = mode
+        self.fallbackVideo = fallbackVideo
         switch mode {
         case .personalNetdisk(_, _, let driveId, let title):
             self.activeDriveId = driveId ?? ""
@@ -840,19 +842,33 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
                 case .mediaLibrary(let site, let rawCategoryId, _):
                     let trimmedCat = rawCategoryId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     if !trimmedCat.isEmpty {
-                        let listing = try await store.cmsClient.fetchCategory(
+                        let folderResult = try await store.cmsClient.fetchFolderListing(
                             site: site,
-                            categoryId: trimmedCat,
+                            folderId: trimmedCat,
+                            fallbackVideo: self.fallbackVideo,
                             page: 1,
                             storage: store.storage
                         )
                         guard !Task.isCancelled else { return }
-                        self.libraryCategories = []
-                        self.libraryVideos = listing.videos
-                        self.currentPage = max(1, listing.page)
-                        self.activePaginationCategoryId = trimmedCat
-                        self.selectedServerCategoryId = trimmedCat
-                        self.hasMore = listing.pageCount > self.currentPage && !listing.videos.isEmpty
+                        switch folderResult {
+                        case .listing(let listing):
+                            self.libraryCategories = []
+                            self.libraryVideos = listing.videos
+                            self.currentPage = max(1, listing.page)
+                            self.activePaginationCategoryId = trimmedCat
+                            self.selectedServerCategoryId = trimmedCat
+                            self.hasMore = listing.pageCount > self.currentPage && !listing.videos.isEmpty
+                        case .playableVideo(let playable):
+                            let detail = VideoDetailViewController(store: store, site: site, video: playable, autoResumeHistory: nil)
+                            if let nav = self.navigationController, nav.topViewController === self {
+                                var stack = nav.viewControllers
+                                stack[stack.count - 1] = detail
+                                nav.setViewControllers(stack, animated: false)
+                            } else {
+                                self.navigationController?.pushViewController(detail, animated: true)
+                            }
+                            return
+                        }
                     } else {
                         let home = try await store.cmsClient.fetchHome(site: site, storage: store.storage)
                         guard !Task.isCancelled else { return }
@@ -1125,9 +1141,12 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
             isFolder = true
             thumbUrl = nil
         case .mediaVideo(let vid):
-            let folderFlag = vid.tag == ExternalMediaLibraryDispatcher.folderTag
+            let folderFlag = vid.isBrowsableFolderItem
             title = vid.title
-            subtitle = folderFlag ? "目录" : (vid.remarks.isEmpty ? vid.year : vid.remarks)
+            let cleanRemarks = vid.sanitizedRemarks
+            subtitle = folderFlag
+                ? (cleanRemarks.isEmpty ? "目录" : cleanRemarks)
+                : (cleanRemarks.isEmpty ? vid.year : cleanRemarks)
             symbol = folderFlag ? "folder.fill" : (vid.title.lowercased().hasSuffix(".iso") ? "opticaldisc" : "play.rectangle.fill")
             isFolder = folderFlag
             thumbUrl = vid.poster
@@ -1221,9 +1240,10 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
 
         case .mediaVideo(let vid):
             guard case .mediaLibrary(let site, _, _) = mode else { return }
-            if vid.tag == ExternalMediaLibraryDispatcher.folderTag {
+            if vid.isBrowsableFolderItem {
                 let next = NetdiskAndMediaBrowserViewController(
-                    mode: .mediaLibrary(site: site, categoryId: vid.id, title: vid.title)
+                    mode: .mediaLibrary(site: site, categoryId: vid.id, title: vid.title),
+                    fallbackVideo: vid
                 )
                 navigationController?.pushViewController(next, animated: true)
             } else {

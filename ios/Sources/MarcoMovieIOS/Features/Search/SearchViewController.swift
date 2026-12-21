@@ -408,10 +408,16 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
 
         badgeRow.configure(video: primaryVideo, line: primaryVideo.lines.first, maxBadges: 4, compact: true)
 
-        let multi = group.sourceCount > 1
-        sourceCountBadge.text = multi ? "  共 \(group.sourceCount) 个片源  " : "  1 个片源  "
-        sourceCountBadge.backgroundColor = multi ? MarcoColors.accentTint.withAlphaComponent(0.16) : MarcoColors.subtleFill
-        sourceCountBadge.textColor = multi ? MarcoColors.accentTint : MarcoColors.secondaryText
+        if primaryVideo.isBrowsableFolderItem {
+            sourceCountBadge.text = "  网盘目录  "
+            sourceCountBadge.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.16)
+            sourceCountBadge.textColor = MarcoColors.accentTint
+        } else {
+            let multi = group.sourceCount > 1
+            sourceCountBadge.text = multi ? "  共 \(group.sourceCount) 个片源  " : "  1 个片源  "
+            sourceCountBadge.backgroundColor = multi ? MarcoColors.accentTint.withAlphaComponent(0.16) : MarcoColors.subtleFill
+            sourceCountBadge.textColor = multi ? MarcoColors.accentTint : MarcoColors.secondaryText
+        }
 
         let cleanRemarks = CmsVideo.sanitizeNonDirectoryLabel(group.remarks, isDirectory: primaryVideo.isDirectoryItem)
         if !cleanRemarks.isEmpty {
@@ -1735,13 +1741,21 @@ public final class SearchViewController: UIViewController,
                 ) as! PosterCardCell
                 let rating = hit.video.doubanScore.flatMap { $0 > 0 ? String(format: "%.1f", $0) : nil }
                 let cleanedTitle = CanonicalTitleCleaner.clean(hit.video.title)
-                let displayTitle = cleanedTitle.isEmpty ? hit.video.title : cleanedTitle
+                let displayTitle = hit.video.isBrowsableFolderItem
+                    ? hit.video.title
+                    : (cleanedTitle.isEmpty ? hit.video.title : cleanedTitle)
                 let extractedYear = CanonicalTitleCleaner.extractYear(from: hit.video.title, fallbackYear: hit.video.year) ?? hit.video.year
                 let cleanRemarks = hit.video.sanitizedRemarks
+                let subtitleText: String = {
+                    if hit.video.isBrowsableFolderItem {
+                        return cleanRemarks.isEmpty ? "网盘目录" : "网盘目录 · \(cleanRemarks)"
+                    }
+                    return cleanRemarks.isEmpty ? extractedYear : cleanRemarks
+                }()
                 cell.configure(with: PosterCardModel(
                     id: "hit|\(hit.siteKey)|\(hit.video.id)",
                     title: displayTitle,
-                    subtitle: cleanRemarks.isEmpty ? extractedYear : cleanRemarks,
+                    subtitle: subtitleText,
                     badge: hit.siteName.isEmpty ? (cleanRemarks.isEmpty ? nil : cleanRemarks) : hit.siteName,
                     rating: rating,
                     posterURL: hit.video.poster,
@@ -2880,7 +2894,19 @@ public final class SearchViewController: UIViewController,
 
     // MARK: - Navigation to Detail (Zero Re-Search Handoff)
 
+    private func openFolderBrowser(site: CmsSite, video: CmsVideo) {
+        let browser = NetdiskAndMediaBrowserViewController(
+            mode: .mediaLibrary(site: site, categoryId: video.id, title: video.title),
+            fallbackVideo: video
+        )
+        navigationController?.pushViewController(browser, animated: true)
+    }
+
     private func openDetail(for group: AggregatedWorkGroup, preferredSource: WorkSourceRef, zoomView: UIView?) {
+        if preferredSource.video.isBrowsableFolderItem {
+            openFolderBrowser(site: preferredSource.site, video: preferredSource.video)
+            return
+        }
         let anchoredSources = group.anchoredToSiteKey(preferredSource.siteIdentityKey)?.sources ?? group.sources
         let detail = VideoDetailViewController(
             store: store,
@@ -2949,6 +2975,10 @@ public final class SearchViewController: UIViewController,
             let site = store.storage.resolveSite(matching: siteKey, in: store.visibleAvailableSites())
                 ?? resolvedHotSite()
                 ?? AppStateStore.makeSyntheticPlaybackSite(key: siteKey, name: "当前片源")
+            if video.isBrowsableFolderItem {
+                openFolderBrowser(site: site, video: video)
+                return
+            }
             let ref = WorkSourceRef(site: site, video: video, identity: WorkAggregationService.extractIdentity(from: video))
             let detail = VideoDetailViewController(
                 store: store,
@@ -2968,6 +2998,10 @@ public final class SearchViewController: UIViewController,
             MarcoHaptics.selection()
             let site = store.storage.resolveSite(matching: hit.siteKey, in: store.visibleAvailableSites())
                 ?? AppStateStore.makeSyntheticPlaybackSite(key: hit.siteKey, name: hit.siteName, isPrivate: hit.isPrivate)
+            if hit.video.isBrowsableFolderItem {
+                openFolderBrowser(site: site, video: hit.video)
+                return
+            }
             let matchingGroup = aggregatedGroups.first { grp in
                 grp.sources.contains { $0.site.key == hit.siteKey && $0.video.id == hit.video.id }
             }
