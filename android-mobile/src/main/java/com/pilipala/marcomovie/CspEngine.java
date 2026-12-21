@@ -666,7 +666,8 @@ public final class CspEngine implements SourceEngine {
             ClassLoader previousTccl = Thread.currentThread().getContextClassLoader();
             Thread.currentThread().setContextClassLoader(loader);
             try {
-                Class<?> spiderType = loader.loadClass(className);
+                Class<?> spiderType = loadSpiderClass(loader, site.api);
+                className = spiderType.getName();
                 if (requestedArtifact) FtyBaiduSession.restore(application, config, site, spiderType);
                 Object candidate = spiderType.getDeclaredConstructor().newInstance();
                 if (!(candidate instanceof Spider)) throw new IOException("插件父接口与当前宿主不兼容");
@@ -2214,8 +2215,31 @@ public final class CspEngine implements SourceEngine {
         return current;
     }
 
+    static Class<?> loadSpiderClass(ClassLoader loader, String api)
+            throws ClassNotFoundException {
+        List<String> candidates = PanSearchSupport.resolveSpiderClassNameCandidates(api);
+        ClassNotFoundException firstErr = null;
+        for (String name : candidates) {
+            try {
+                return loader.loadClass(name);
+            } catch (ClassNotFoundException e) {
+                if (firstErr == null) firstErr = e;
+            }
+        }
+        if (firstErr != null) throw firstErr;
+        throw new ClassNotFoundException(api == null ? "" : api);
+    }
+
     public String home() throws Exception {
-        String res = call("home", () -> spider.homeContent(true));
+        String res =
+                call(
+                        "home",
+                        () -> {
+                            String raw = spider.homeContent(true);
+                            return raw == null || raw.trim().isEmpty()
+                                    ? "{\"class\":[],\"list\":[]}"
+                                    : raw;
+                        });
         homeWarmed = true;
         return res;
     }
@@ -2239,7 +2263,12 @@ public final class CspEngine implements SourceEngine {
 
     public String category(String id, int page, Map<String, String> filters) throws Exception {
         HashMap<String, String> values = new HashMap<>(filters);
-        return call("category", () -> spider.categoryContent(id, "" + page, true, values));
+        return call(
+                "category",
+                () -> {
+                    String raw = spider.categoryContent(id, "" + page, true, values);
+                    return raw == null || raw.trim().isEmpty() ? "{\"list\":[]}" : raw;
+                });
     }
 
     static List<String> mutableSingleId(String id) {
@@ -2278,6 +2307,28 @@ public final class CspEngine implements SourceEngine {
         return search(keyword, page, site != null && site.quickSearch);
     }
 
+    private static boolean overridesSearchTwoArg(Spider spider) {
+        try {
+            return spider.getClass()
+                            .getMethod("searchContent", String.class, boolean.class)
+                            .getDeclaringClass()
+                    != Spider.class;
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private static boolean overridesSearchThreeArg(Spider spider) {
+        try {
+            return spider.getClass()
+                            .getMethod("searchContent", String.class, boolean.class, String.class)
+                            .getDeclaringClass()
+                    != Spider.class;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     @Override
     public String search(String keyword, int page, boolean quick) throws Exception {
         return call(
@@ -2285,54 +2336,92 @@ public final class CspEngine implements SourceEngine {
                 () -> {
                     Throwable lastError = null;
                     String raw = null;
+                    boolean fastSearch = RequestScope.isSearchFastFail();
                     if (page <= 1) {
-                        // Match 影视仓 / OK影视 search semantics: pass site.quickSearch directly
-                        // on the first call, and avoid wasting 2-3 sequential slow network
-                        // fallback requests when the spider already took network time or timed out.
-                        long call1Start = System.nanoTime();
-                        try {
-                            raw = spider.searchContent(keyword, quick);
-                        } catch (Throwable t) {
-                            lastError = unwrap(t);
-                        }
-                        long call1Ms =
-                                java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
-                                        System.nanoTime() - call1Start);
-                        boolean fastSearch = RequestScope.isSearchFastFail();
-                        long call2Ms = Long.MAX_VALUE;
-                        if (isBlankOrEmptyPayload(raw)
-                                && !isSearchAbortError(lastError)
-                                && (!fastSearch
-                                        || (call1Ms < 2500L
-                                                && RequestScope.remainingBudgetMs() >= 2000))) {
-                            long call2Start = System.nanoTime();
+                        boolean hasTwoArg = overridesSearchTwoArg(spider);
+                        boolean hasThreeArg = overridesSearchThreeArg(spider);
+                        if (!hasTwoArg && hasThreeArg) {
+                            long c1Start = System.nanoTime();
                             try {
-                                String alt = spider.searchContent(keyword, !quick);
-                                if (!isBlankOrEmptyPayload(alt)) {
-                                    raw = alt;
-                                    lastError = null;
-                                }
+                                raw = spider.searchContent(keyword, quick, "1");
                             } catch (Throwable t) {
-                                if (lastError == null) lastError = unwrap(t);
+                                lastError = unwrap(t);
                             }
-                            call2Ms =
+                            long c1Ms =
                                     java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
-                                            System.nanoTime() - call2Start);
-                        }
-                        if (isBlankOrEmptyPayload(raw)
-                                && !isSearchAbortError(lastError)
-                                && (!fastSearch
-                                        || (call1Ms < 300L
-                                                && call2Ms < 300L
-                                                && RequestScope.remainingBudgetMs() >= 2000))) {
-                            try {
-                                String paged = spider.searchContent(keyword, quick, "1");
-                                if (!isBlankOrEmptyPayload(paged)) {
-                                    raw = paged;
-                                    lastError = null;
+                                            System.nanoTime() - c1Start);
+                            if (isBlankOrEmptyPayload(raw)
+                                    && !isSearchAbortError(lastError)
+                                    && (!fastSearch
+                                            || (c1Ms < 6000L
+                                                    && RequestScope.remainingBudgetMs() >= 1500L))) {
+                                try {
+                                    String alt = spider.searchContent(keyword, !quick, "1");
+                                    if (!isBlankOrEmptyPayload(alt)) {
+                                        raw = alt;
+                                        lastError = null;
+                                    }
+                                } catch (Throwable t) {
+                                    if (lastError == null) lastError = unwrap(t);
                                 }
+                            }
+                        } else {
+                            // Pass site.quickSearch directly on call 1, then fall back across
+                            // !quick and 3-arg paged signatures so pan-search spiders that ignore
+                            // quick=true or only implement 3-arg searchContent still succeed.
+                            long call1Start = System.nanoTime();
+                            try {
+                                raw = spider.searchContent(keyword, quick);
                             } catch (Throwable t) {
-                                if (lastError == null) lastError = unwrap(t);
+                                lastError = unwrap(t);
+                            }
+                            long call1Ms =
+                                    java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                                            System.nanoTime() - call1Start);
+                            long call2Ms = 0L;
+                            if (isBlankOrEmptyPayload(raw)
+                                    && !isSearchAbortError(lastError)
+                                    && (!fastSearch
+                                            || (call1Ms < 6000L
+                                                    && RequestScope.remainingBudgetMs() >= 1500L))) {
+                                long call2Start = System.nanoTime();
+                                try {
+                                    String alt = spider.searchContent(keyword, !quick);
+                                    if (!isBlankOrEmptyPayload(alt)) {
+                                        raw = alt;
+                                        lastError = null;
+                                    }
+                                } catch (Throwable t) {
+                                    if (lastError == null) lastError = unwrap(t);
+                                }
+                                call2Ms =
+                                        java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                                                System.nanoTime() - call2Start);
+                            }
+                            if (isBlankOrEmptyPayload(raw)
+                                    && !isSearchAbortError(lastError)
+                                    && hasThreeArg
+                                    && (!fastSearch
+                                            || (call1Ms < 4000L
+                                                    && call2Ms < 4000L
+                                                    && RequestScope.remainingBudgetMs() >= 1500L))) {
+                                try {
+                                    String paged = spider.searchContent(keyword, quick, "1");
+                                    if (!isBlankOrEmptyPayload(paged)) {
+                                        raw = paged;
+                                        lastError = null;
+                                    } else if (!fastSearch
+                                            || RequestScope.remainingBudgetMs() >= 1500L) {
+                                        String pagedAlt =
+                                                spider.searchContent(keyword, !quick, "1");
+                                        if (!isBlankOrEmptyPayload(pagedAlt)) {
+                                            raw = pagedAlt;
+                                            lastError = null;
+                                        }
+                                    }
+                                } catch (Throwable t) {
+                                    if (lastError == null) lastError = unwrap(t);
+                                }
                             }
                         }
                     } else {
@@ -2341,9 +2430,9 @@ public final class CspEngine implements SourceEngine {
                         } catch (Throwable t) {
                             lastError = unwrap(t);
                         }
-                        if (isBlankOrEmptyPayload(raw) && quick && !isSearchAbortError(lastError)) {
+                        if (isBlankOrEmptyPayload(raw) && !isSearchAbortError(lastError)) {
                             try {
-                                String alt = spider.searchContent(keyword, false, "" + page);
+                                String alt = spider.searchContent(keyword, !quick, "" + page);
                                 if (!isBlankOrEmptyPayload(alt)) {
                                     raw = alt;
                                     lastError = null;

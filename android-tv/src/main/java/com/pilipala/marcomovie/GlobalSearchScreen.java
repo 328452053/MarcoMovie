@@ -324,9 +324,16 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
     }
 
+    private Cms.Site scopedSingleSite;
+
     public GlobalSearchScreen(MainActivity activity, String initialKeyword) {
+        this(activity, initialKeyword, null);
+    }
+
+    public GlobalSearchScreen(MainActivity activity, String initialKeyword, Cms.Site singleSite) {
         a = activity;
         initial = initialKeyword == null ? "" : initialKeyword;
+        scopedSingleSite = singleSite;
     }
 
     /**
@@ -5645,6 +5652,24 @@ public final class GlobalSearchScreen implements AutoCloseable {
 
     private void refreshGroupScopeButton(List<Cms.Site> allAvailable) {
         if (groupScopeBtn == null) return;
+        if (scopedSingleSite != null) {
+            groupScopeBtn.setVisibility(View.VISIBLE);
+            String label =
+                    scopedSingleSite.name != null && !scopedSingleSite.name.trim().isEmpty()
+                            ? scopedSingleSite.name.trim()
+                            : scopedSingleSite.key;
+            groupScopeBtn.setText("单源：" + label);
+            TvUiIcon.attach(a, groupScopeBtn, null, TvUiIcon.Kind.CHEVRON_DOWN, 10, 4);
+            if (groupScopeSpring != null) {
+                groupScopeSpring.refresh();
+            } else if (!groupScopeBtn.hasFocus()
+                    && groupScopeBtn.getBackground() instanceof GradientDrawable) {
+                GradientDrawable gbg = (GradientDrawable) groupScopeBtn.getBackground();
+                gbg.setColor(BG_FILTER_SELECTED);
+                gbg.setStroke(Math.max(1, a.dp(1)), BORDER_FILTER_SELECTED);
+            }
+            return;
+        }
         List<String> groups = collectSearchableGroups(allAvailable);
         boolean multiDepots = hasMultipleDepots(a.config);
         boolean allDepotsSelected = SEARCH_SCOPE_ALL_DEPOTS.equals(activeSearchGroup);
@@ -5720,12 +5745,17 @@ public final class GlobalSearchScreen implements AutoCloseable {
         final List<Cms.Site> allAvailable = collectAvailableSearchSites();
         final List<String> groups = collectSearchableGroups(allAvailable);
         final boolean multiDepots = hasMultipleDepots(a.config);
-        if (groups.size() < 2 && !multiDepots) {
+        if (scopedSingleSite == null && groups.size() < 2 && !multiDepots) {
             a.toast("当前只有一个片源分组");
             return;
         }
         List<String> optionLabels = new ArrayList<>();
         final List<String> optionValues = new ArrayList<>();
+        final String SINGLE_SITE_SENTINEL = "__single_site__";
+        if (scopedSingleSite != null) {
+            optionLabels.add("● 仅搜索当前源：" + scopedSingleSite.name);
+            optionValues.add(SINGLE_SITE_SENTINEL);
+        }
         List<Cms.Site> included =
                 a.tvSourceCheck.included(a.config, allAvailable, TvSourceCheck.skipped(a.prefs));
         Map<String, Integer> counts = new LinkedHashMap<>();
@@ -5735,14 +5765,16 @@ public final class GlobalSearchScreen implements AutoCloseable {
             counts.put(group, n == null ? 1 : n + 1);
         }
         optionLabels.add(
-                (activeSearchGroup.isEmpty() ? "● " : "")
+                (scopedSingleSite == null && activeSearchGroup.isEmpty() ? "● " : "")
                         + "当前仓库全部分组（"
                         + included.size()
                         + " 个参与搜索）");
         optionValues.add("");
         if (multiDepots) {
             optionLabels.add(
-                    (SEARCH_SCOPE_ALL_DEPOTS.equals(activeSearchGroup) ? "● " : "")
+                    (scopedSingleSite == null && SEARCH_SCOPE_ALL_DEPOTS.equals(activeSearchGroup)
+                                    ? "● "
+                                    : "")
                             + "全部子仓合并搜索（共 "
                             + depotCount(a.config)
                             + " 仓 · 同片归并）");
@@ -5753,7 +5785,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 String g = groups.get(i);
                 Integer count = counts.get(g);
                 optionLabels.add(
-                        (g.equals(activeSearchGroup) ? "● " : "")
+                        (scopedSingleSite == null && g.equals(activeSearchGroup) ? "● " : "")
                                 + g
                                 + "（"
                                 + (count == null ? 0 : count)
@@ -5768,7 +5800,10 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         (d, which) -> {
                             if (which < 0 || which >= optionValues.size()) return;
                             String nextGroup = optionValues.get(which);
-                            if (nextGroup.equals(activeSearchGroup)) return;
+                            if (SINGLE_SITE_SENTINEL.equals(nextGroup)) return;
+                            boolean wasSingle = scopedSingleSite != null;
+                            scopedSingleSite = null;
+                            if (!wasSingle && nextGroup.equals(activeSearchGroup)) return;
                             activeSearchGroup = nextGroup;
                             refreshGroupScopeButton(allAvailable);
                             if (!submitted.isEmpty()) {
@@ -5979,6 +6014,12 @@ public final class GlobalSearchScreen implements AutoCloseable {
         sourceScrollOffset.clear();
 
         final int serial = existingSerial >= 0 ? existingSerial : ++searchSerial;
+        if (scopedSingleSite != null) {
+            List<Cms.Site> single = Collections.singletonList(scopedSingleSite);
+            refreshGroupScopeButton(single);
+            launchSearchWithCandidateSites(single, query, serial, preserveFilter, autoCollapseLeft);
+            return;
+        }
         List<Cms.Site> allAvailable = collectAvailableSearchSites();
         refreshGroupScopeButton(allAvailable);
         if (SEARCH_SCOPE_ALL_DEPOTS.equals(activeSearchGroup) && hasMultipleDepots(a.config)) {
@@ -6016,7 +6057,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             boolean autoCollapseLeft) {
         List<Cms.Site> deduped = deduplicateSearchSites(a.config, candidateSites);
         List<Cms.Site> sources =
-                a.isTvDevice()
+                (a.isTvDevice() && scopedSingleSite == null)
                         ? a.tvSourceCheck.included(
                                 a.config, deduped, TvSourceCheck.skipped(a.prefs))
                         : deduped;

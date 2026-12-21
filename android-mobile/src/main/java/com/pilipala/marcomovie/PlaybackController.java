@@ -458,48 +458,82 @@ final class PlaybackController {
     }
 
     static Cms.Site findPushSite(MainActivity a, Cms.Site contextSite) {
-        if (a == null) return null;
-        if (a.config != null && a.config.sites != null) {
-            for (Cms.Site site : a.config.sites) {
-                if (site != null
-                        && site.api != null
-                        && site.api.toLowerCase(Locale.ROOT).contains("push")
-                        && a.available(site)) {
-                    return site;
+        return PanSearchSupport.findPushSite(a, contextSite);
+    }
+
+    private static final class PushPlayerAttempt {
+        final JSONObject result;
+        final Cms.Episode episode;
+        final Cms.Site site;
+
+        PushPlayerAttempt(JSONObject result, Cms.Episode episode, Cms.Site site) {
+            this.result = result;
+            this.episode = episode;
+            this.site = site;
+        }
+    }
+
+    /**
+     * Resolves a {@code push://...} or raw cloud-drive share URL via {@code push_agent} with
+     * bounded recursion depth, cycle protection, and multi-line candidate fallback (never blindly
+     * stopping at {@code lines.get(0).episodes.get(0)}).
+     */
+    private static PushPlayerAttempt resolveShareOrPushTarget(
+            MainActivity a,
+            Cms.Site contextSite,
+            Cms.Episode chosenEp,
+            int preferredEpisodeIndex,
+            String rawTarget,
+            java.util.Set<String> visitedTargets,
+            int hopDepth)
+            throws Exception {
+        if (hopDepth >= PanSearchSupport.MAX_PUSH_HOPS || rawTarget == null) return null;
+        String cleanTarget = PanSearchSupport.stripPushScheme(rawTarget);
+        if (cleanTarget.isEmpty() || !visitedTargets.add(cleanTarget)) return null;
+        Cms.Site pushSite = findPushSite(a, contextSite);
+        if (pushSite == null) return null;
+        SourceEngine pushEngine = SourceController.engineForPlayback(a, pushSite);
+        Cms.Listing pushList = Cms.listing(pushEngine.detail(cleanTarget));
+        if (pushList.videos.isEmpty() || pushList.videos.get(0).lines.isEmpty()) return null;
+        List<PanSearchSupport.PushLineCandidate> candidates =
+                PanSearchSupport.selectPushLineCandidates(
+                        pushList.videos.get(0).lines, preferredEpisodeIndex);
+        PushPlayerAttempt lastAttempt = null;
+        Exception lastErr = null;
+        for (PanSearchSupport.PushLineCandidate cand : candidates) {
+            try {
+                JSONObject pushRes =
+                        new JSONObject(pushEngine.player(cand.flag, cand.episode.url));
+                Cms.Episode epRes = MediaOptions.episode(pushSite, chosenEp, pushRes);
+                String u = epRes.url == null ? "" : epRes.url.trim();
+                if (PanSearchSupport.isShareOrPushTarget(u)) {
+                    PushPlayerAttempt nested =
+                            resolveShareOrPushTarget(
+                                    a,
+                                    pushSite,
+                                    chosenEp,
+                                    preferredEpisodeIndex,
+                                    u,
+                                    visitedTargets,
+                                    hopDepth + 1);
+                    if (nested != null) return nested;
                 }
+                lastAttempt = new PushPlayerAttempt(pushRes, epRes, pushSite);
+                boolean playable =
+                        !u.isEmpty()
+                                && !Cms.isNetdiskSharePage(u)
+                                && !PanSearchSupport.isPushUrl(u)
+                                && (Cms.isMedia(u)
+                                        || u.startsWith("magnet:?")
+                                        || pushRes.optInt("parse", 0) != 0
+                                        || pushRes.optInt("jx", 0) != 0);
+                if (playable) return lastAttempt;
+            } catch (Exception e) {
+                lastErr = e;
             }
         }
-        if (contextSite != null
-                && contextSite.ownerConfig != null
-                && contextSite.ownerConfig != a.config
-                && contextSite.ownerConfig.sites != null) {
-            int depotIdx = 0;
-            if (contextSite.key != null
-                    && contextSite.key.length() > 3
-                    && contextSite.key.charAt(0) == 'd') {
-                int colon = contextSite.key.indexOf(':');
-                if (colon > 1) {
-                    try {
-                        depotIdx = Math.max(0, Integer.parseInt(contextSite.key.substring(1, colon)));
-                    } catch (NumberFormatException ignored) {
-                    }
-                }
-            }
-            for (Cms.Site raw : contextSite.ownerConfig.sites) {
-                if (raw == null
-                        || raw.api == null
-                        || !raw.api.toLowerCase(Locale.ROOT).contains("push")
-                        || !SourceController.available(a, contextSite.ownerConfig, raw)) {
-                    continue;
-                }
-                Cms.Site cloned =
-                        MobileSearchPage.cloneDepotSite(
-                                raw, depotIdx, "", contextSite.ownerConfig);
-                if (SourceController.available(a, a.config, cloned)) {
-                    return cloned;
-                }
-            }
-        }
+        if (lastAttempt != null) return lastAttempt;
+        if (lastErr != null) throw lastErr;
         return null;
     }
 
@@ -693,7 +727,9 @@ final class PlaybackController {
                 }
             }
         }
-        if (s.supported()) {
+        final Cms.Site effectivePrimarySite =
+                (line != null && line.playbackSite != null) ? line.playbackSite : s;
+        if (effectivePrimarySite.supported()) {
             String rewrittenEpUrl = LocalProxy.rewrite(ep.url);
             String cleanPath =
                     rewrittenEpUrl == null
@@ -701,37 +737,46 @@ final class PlaybackController {
                             : rewrittenEpUrl.split("[?#]", 2)[0].toLowerCase(Locale.ROOT);
             boolean declaredParser =
                     ExternalParserResolver.declaredParserLine(
-                            playbackConfig(a, s), line != null ? line.rawName() : "");
+                            playbackConfig(a, effectivePrimarySite),
+                            line != null ? line.rawName() : "");
             boolean looksLikeWebPage =
                     cleanPath.endsWith(".html")
                             || cleanPath.endsWith(".htm")
                             || cleanPath.endsWith(".shtml")
                             || cleanPath.contains("/share/")
+                            || Cms.isNetdiskSharePage(rewrittenEpUrl)
+                            || PanSearchSupport.isPushUrl(rewrittenEpUrl)
                             || ExternalParserResolver.isKnownVipPageUrl(rewrittenEpUrl)
                             || declaredParser;
-            if (Cms.isDirectStreamUrl(rewrittenEpUrl)
-                    || (!s.requiresParser && Cms.isMedia(rewrittenEpUrl) && !looksLikeWebPage)) {
+            if ((Cms.isDirectStreamUrl(rewrittenEpUrl) && !Cms.isNetdiskSharePage(rewrittenEpUrl))
+                    || (!effectivePrimarySite.requiresParser
+                            && Cms.isMedia(rewrittenEpUrl)
+                            && !looksLikeWebPage)) {
                 openPlayer(a, s, v, ep);
                 return;
             }
-            if (!declaredParser
-                    && !BiliPlayback.matches(s, line, ep)
-                    && v != null
-                    && v.lines != null) {
-                for (Cms.Line sibling : v.lines) {
-                    if (sibling == line) continue;
-                    Cms.Episode match = findMatchingEpisode(sibling, line, ep);
-                    if (match != null && Cms.isDirectStreamUrl(LocalProxy.rewrite(match.url))) {
-                        a.activeLine = sibling;
-                        a.activeEpisode = match;
-                        rememberEpisodeOnBackStack(a, sibling, match);
-                        openPlayer(a, s, v, match);
-                        return;
+            if (!PanSearchSupport.isShareOrPushTarget(rewrittenEpUrl)) {
+                if (!declaredParser
+                        && !BiliPlayback.matches(s, line, ep)
+                        && v != null
+                        && v.lines != null) {
+                    for (Cms.Line sibling : v.lines) {
+                        if (sibling == line) continue;
+                        Cms.Episode match = findMatchingEpisode(sibling, line, ep);
+                        if (match != null
+                                && Cms.isDirectStreamUrl(LocalProxy.rewrite(match.url))
+                                && !Cms.isNetdiskSharePage(LocalProxy.rewrite(match.url))) {
+                            a.activeLine = sibling;
+                            a.activeEpisode = match;
+                            rememberEpisodeOnBackStack(a, sibling, match);
+                            openPlayer(a, s, v, match);
+                            return;
+                        }
                     }
                 }
+                resolveCmsWithParser(a, s, v, ep, effectivePrimarySite.playUrl);
+                return;
             }
-            resolveCmsWithParser(a, s, v, ep, s.playUrl);
-            return;
         }
         if (a.playbackLoading != null) return;
         showPlaybackLoading(a);
@@ -748,79 +793,63 @@ final class PlaybackController {
                         PLAYER_RESOLVE,
                         () -> {
                             try {
-                                Cms.Site targetSite = s;
+                                Cms.Site targetSite = effectivePrimarySite;
                                 Cms.Line chosenLine = line;
                                 Cms.Episode chosenEp = ep;
+                                int preferredEpIdx =
+                                        (line != null && line.episodes != null && ep != null)
+                                                ? Math.max(0, line.episodes.indexOf(ep))
+                                                : 0;
                                 String targetFlag = line != null ? line.rawName() : "";
                                 String targetId = ep.url != null ? ep.url : "";
-                                if (targetId.regionMatches(true, 0, "push://", 0, 7)) {
-                                    Cms.Site pushSite = findPushSite(a, s);
-                                    if (pushSite != null) {
-                                        targetSite = pushSite;
-                                        String pushTarget = targetId.substring(7);
-                                        Cms.Listing pushList =
-                                                Cms.listing(
-                                                        SourceController.engineForPlayback(
-                                                                        a, pushSite)
-                                                                .detail(pushTarget));
-                                        if (!pushList.videos.isEmpty()
-                                                && !pushList.videos.get(0).lines.isEmpty()
-                                                && !pushList.videos
-                                                        .get(0)
-                                                        .lines
-                                                        .get(0)
-                                                        .episodes
-                                                        .isEmpty()) {
-                                            Cms.Line pLine = pushList.videos.get(0).lines.get(0);
-                                            targetFlag = pLine.name;
-                                            targetId = pLine.episodes.get(0).url;
-                                        }
-                                    }
-                                }
+                                java.util.Set<String> visitedPushTargets =
+                                        new java.util.LinkedHashSet<>();
                                 JSONObject result = null;
                                 Cms.Episode resolvedCandidate = null;
                                 Exception primaryError = null;
                                 try {
-                                    result =
-                                            new JSONObject(
-                                                    SourceController.engineForPlayback(
-                                                                    a, targetSite)
-                                                            .player(targetFlag, targetId));
-                                    resolvedCandidate =
-                                            MediaOptions.episode(targetSite, chosenEp, result);
-                                    if (resolvedCandidate.url.regionMatches(
-                                            true, 0, "push://", 0, 7)) {
-                                        Cms.Site pushSite = findPushSite(a, targetSite);
-                                        if (pushSite != null) {
-                                            String pushTarget = resolvedCandidate.url.substring(7);
-                                            Cms.Listing pushList =
-                                                    Cms.listing(
-                                                            SourceController.engineForPlayback(
-                                                                            a, pushSite)
-                                                                    .detail(pushTarget));
-                                            if (!pushList.videos.isEmpty()
-                                                    && !pushList.videos.get(0).lines.isEmpty()
-                                                    && !pushList.videos
-                                                            .get(0)
-                                                            .lines
-                                                            .get(0)
-                                                            .episodes
-                                                            .isEmpty()) {
-                                                Cms.Line pLine =
-                                                        pushList.videos.get(0).lines.get(0);
-                                                JSONObject pushRes =
-                                                        new JSONObject(
-                                                                SourceController.engineForPlayback(
-                                                                                a, pushSite)
-                                                                        .player(
-                                                                                pLine.name,
-                                                                                pLine.episodes.get(
-                                                                                                0)
-                                                                                        .url));
-                                                resolvedCandidate =
-                                                        MediaOptions.episode(
-                                                                pushSite, chosenEp, pushRes);
-                                                result = pushRes;
+                                    if (PanSearchSupport.isShareOrPushTarget(targetId)) {
+                                        PushPlayerAttempt pushed =
+                                                resolveShareOrPushTarget(
+                                                        a,
+                                                        targetSite,
+                                                        chosenEp,
+                                                        preferredEpIdx,
+                                                        targetId,
+                                                        visitedPushTargets,
+                                                        0);
+                                        if (pushed != null) {
+                                            targetSite = pushed.site;
+                                            result = pushed.result;
+                                            resolvedCandidate = pushed.episode;
+                                        }
+                                    }
+                                    if (resolvedCandidate == null && !targetSite.supported()) {
+                                        result =
+                                                new JSONObject(
+                                                        SourceController.engineForPlayback(
+                                                                        a, targetSite)
+                                                                .player(targetFlag, targetId));
+                                        resolvedCandidate =
+                                                MediaOptions.episode(targetSite, chosenEp, result);
+                                        String postUrl =
+                                                resolvedCandidate.url == null
+                                                        ? ""
+                                                        : resolvedCandidate.url.trim();
+                                        if (PanSearchSupport.isShareOrPushTarget(postUrl)) {
+                                            PushPlayerAttempt pushed =
+                                                    resolveShareOrPushTarget(
+                                                            a,
+                                                            targetSite,
+                                                            chosenEp,
+                                                            preferredEpIdx,
+                                                            postUrl,
+                                                            visitedPushTargets,
+                                                            0);
+                                            if (pushed != null) {
+                                                targetSite = pushed.site;
+                                                result = pushed.result;
+                                                resolvedCandidate = pushed.episode;
                                             }
                                         }
                                     }
@@ -828,15 +857,16 @@ final class PlaybackController {
                                     primaryError = e;
                                 }
 
+                                String primaryCandUrl =
+                                        resolvedCandidate == null || resolvedCandidate.url == null
+                                                ? ""
+                                                : resolvedCandidate.url.trim();
                                 boolean primaryPlayable =
-                                        resolvedCandidate != null
-                                                && resolvedCandidate.url != null
-                                                && !resolvedCandidate.url.trim().isEmpty()
-                                                && (Cms.isMedia(resolvedCandidate.url.trim())
-                                                        || resolvedCandidate
-                                                                .url
-                                                                .trim()
-                                                                .startsWith("magnet:?")
+                                        !primaryCandUrl.isEmpty()
+                                                && !Cms.isNetdiskSharePage(primaryCandUrl)
+                                                && !PanSearchSupport.isPushUrl(primaryCandUrl)
+                                                && (Cms.isMedia(primaryCandUrl)
+                                                        || primaryCandUrl.startsWith("magnet:?")
                                                         || (result != null
                                                                 && (result.optInt("parse", 0) != 0
                                                                         || result.optInt("jx", 0)
@@ -893,19 +923,26 @@ final class PlaybackController {
                                                         a, s, altLine, altEp.url))
                                             continue;
                                         try {
+                                            Cms.Site altSite =
+                                                    altLine.playbackSite != null
+                                                            ? altLine.playbackSite
+                                                            : s;
                                             JSONObject altRes =
                                                     new JSONObject(
-                                                            SourceController.engineForPlayback(a, s)
+                                                            SourceController.engineForPlayback(
+                                                                            a, altSite)
                                                                     .player(
                                                                             altLine.rawName(),
                                                                             altEp.url));
                                             Cms.Episode altResolved =
-                                                    MediaOptions.episode(s, altEp, altRes);
+                                                    MediaOptions.episode(altSite, altEp, altRes);
                                             String altUrl =
                                                     altResolved.url == null
                                                             ? ""
                                                             : altResolved.url.trim();
                                             if (!altUrl.isEmpty()
+                                                    && !Cms.isNetdiskSharePage(altUrl)
+                                                    && !PanSearchSupport.isPushUrl(altUrl)
                                                     && (Cms.isMedia(altUrl)
                                                             || altUrl.startsWith("magnet:?")
                                                             || altRes.optInt("parse", 0) != 0
@@ -977,10 +1014,22 @@ final class PlaybackController {
                                                             a, s, v, finalLine, finalEp, true);
                                                     return;
                                                 }
+                                                if (PanSearchSupport.isShareOrPushTarget(url)) {
+                                                    url = "";
+                                                    resolved.url = "";
+                                                    if (finalResult.optString("msg", "").isEmpty()) {
+                                                        finalResult.put(
+                                                                "msg",
+                                                                "该网盘分享链接暂无法解析，请确认已配置对应网盘账号或切换其他线路");
+                                                    }
+                                                }
                                                 if (url.isEmpty() && finalEp.url != null) {
                                                     String fallbackEpUrl =
                                                             LocalProxy.rewrite(finalEp.url.trim());
-                                                    if (Cms.isMedia(fallbackEpUrl)
+                                                    if ((!Cms.isNetdiskSharePage(fallbackEpUrl)
+                                                                    && !PanSearchSupport.isPushUrl(
+                                                                            fallbackEpUrl)
+                                                                    && Cms.isMedia(fallbackEpUrl))
                                                             || fallbackEpUrl.startsWith(
                                                                     "magnet:?")) {
                                                         url = fallbackEpUrl;

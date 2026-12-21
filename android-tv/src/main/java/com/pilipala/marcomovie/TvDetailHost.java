@@ -380,7 +380,7 @@ final class TvDetailHost {
                     || v.id.startsWith("msearch:")
                     || "folder".equalsIgnoreCase(v.tag)
                     || !sameEdition(target, v)) continue;
-            if (ListingRoute.isRedirect(v.action, v.tag, v.id)) continue;
+            if (ListingRoute.isRedirect(v.tag, v.action, v.id)) continue;
             int score = Math.max(40, TvCuratedHome.scoreSourceMatch(target, v));
             SourceCandidate candidate = new SourceCandidate(site, v, null, score, 0L);
             int duplicate = -1;

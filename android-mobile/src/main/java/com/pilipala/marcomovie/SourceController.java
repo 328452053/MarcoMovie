@@ -861,6 +861,7 @@ final class SourceController {
 
     static boolean isDedicatedConfigSite(Cms.Site site) {
         if (site == null) return false;
+        if (PanSearchSupport.isPanSearchSite(site)) return false;
         String api = site.api == null ? "" : site.api.toLowerCase(java.util.Locale.ROOT);
         String key = site.key == null ? "" : site.key.toLowerCase(java.util.Locale.ROOT);
         String name = site.name == null ? "" : site.name;
@@ -872,7 +873,8 @@ final class SourceController {
                 || api.contains("wexokconfig")
                 || api.contains("pconfig")
                 || api.contains("localconfig")
-                || api.contains("csp_pan")
+                || api.equals("csp_pan")
+                || api.equals("csp_panguard")
                 || api.contains("csp_token")
                 || api.contains("csp_aiwex")
                 || api.contains("csp_setting")
@@ -1148,36 +1150,77 @@ final class SourceController {
                                 timing.cached = raw != null;
                                 if (raw == null) {
                                     final long[] phases = new long[2];
-                                    raw =
-                                            a.detailFlights.get(
-                                                    key,
-                                                    () -> {
-                                                        String cached = a.detailCache.get(key);
-                                                        if (cached != null) return cached;
-                                                        SourceEngine source =
-                                                                engine(a, site, detailContext);
-                                                        timing.engineReady =
-                                                                SystemClock.elapsedRealtime();
-                                                        String fetched =
-                                                                SourceGate.measured(
-                                                                        phases,
-                                                                        () -> source.detail(id));
-                                                        return fetched;
-                                                    });
+                                    Throwable detailFetchErr = null;
+                                    try {
+                                        raw =
+                                                a.detailFlights.get(
+                                                        key,
+                                                        () -> {
+                                                            String cached = a.detailCache.get(key);
+                                                            if (cached != null) return cached;
+                                                            SourceEngine source =
+                                                                    engine(a, site, detailContext);
+                                                            timing.engineReady =
+                                                                    SystemClock.elapsedRealtime();
+                                                            String fetched =
+                                                                    SourceGate.measured(
+                                                                            phases,
+                                                                            () ->
+                                                                                    source.detail(
+                                                                                            id));
+                                                            return fetched;
+                                                        });
+                                    } catch (Throwable err) {
+                                        if (err instanceof InterruptedException
+                                                || Thread.currentThread().isInterrupted()) {
+                                            throw err;
+                                        }
+                                        if (!PanSearchSupport.isShareOrPushTarget(id)) {
+                                            throw err;
+                                        }
+                                        detailFetchErr = err;
+                                    }
                                     if (timing.engineReady == 0)
                                         timing.engineReady = SystemClock.elapsedRealtime();
                                     timing.gateWaitNanos = phases[0];
                                     timing.delegateNanos = phases[1];
                                     timing.returned = SystemClock.elapsedRealtime();
+                                    if (raw == null && detailFetchErr != null) {
+                                        raw = "{\"list\":[]}";
+                                    }
                                 } else
                                     timing.engineReady =
                                             timing.returned = SystemClock.elapsedRealtime();
                                 if (Thread.currentThread().isInterrupted()) return;
                                 Cms.Listing listing =
                                         parsedListing != null ? parsedListing : Cms.listing(raw);
-                                if (listing.videos.isEmpty()) throw new IOException("来源没有返回影片详情");
+                                Cms.Video video =
+                                        listing.videos.isEmpty() ? null : listing.videos.get(0);
+                                boolean expandedViaPush = false;
+                                List<String> shareTargets =
+                                        PanSearchSupport.extractExpandableShareTargets(video, id);
+                                if (!shareTargets.isEmpty()) {
+                                    Cms.Site pushSite = PanSearchSupport.findPushSite(a, site);
+                                    if (pushSite != null
+                                            && !PanSearchSupport.isSameSite(site, pushSite)) {
+                                        PanSearchSupport.PushExpansionResult expansion =
+                                                PanSearchSupport.expandTargetsViaPush(
+                                                        site,
+                                                        pushSite,
+                                                        shareTargets,
+                                                        (ps, target) ->
+                                                                engineForPlayback(a, ps)
+                                                                        .detail(target));
+                                        if (expansion.expanded) {
+                                            video =
+                                                    PanSearchSupport.applyPushExpansion(
+                                                            video, id, expansion);
+                                            expandedViaPush = true;
+                                        }
+                                    }
+                                }
+                                if (video == null) throw new IOException("来源没有返回影片详情");
                                 timing.parsed = SystemClock.elapsedRealtime();
-                                Cms.Video video = listing.videos.get(0);
                                 String reqId = id == null ? "" : id.trim();
                                 if (!Cms.Site.isGenericPlaceholderVodId(reqId)
                                         && (Cms.Site.isGenericPlaceholderVodId(video.id)
@@ -1188,8 +1231,10 @@ final class SourceController {
                                 }
                                 PlaybackLineRules.applyToVideo(a, site, video);
                                 if (!timing.cached
+                                        && !expandedViaPush
                                         && !site.isNetdiskSite()
                                         && hasPlayableDetailLines(video)
+                                        && !PanSearchSupport.isPlaceholderFailureDetail(video)
                                         && detailContext.matches(
                                                 a.config, a.privateMode, a.engineEpoch)) {
                                     a.detailCache.put(key, raw);
@@ -1197,6 +1242,7 @@ final class SourceController {
                                         writeDetailDiskCache(a, site, id, raw);
                                     }
                                 }
+                                final Cms.Video finalVideo = video;
                                 a.ui.post(
                                         () -> {
                                             if (a.isFinishing()
@@ -1205,7 +1251,7 @@ final class SourceController {
                                                             a.config, a.privateMode, a.engineEpoch))
                                                 return;
                                             try {
-                                                done.accept(video);
+                                                done.accept(finalVideo);
                                                 a.root.postOnAnimation(timing::ready);
                                             } catch (Throwable error) {
                                                 a.paragraph("详情数据无法显示，请返回后重试。");

@@ -143,7 +143,24 @@ final class CatalogScreen {
                 () -> Cms.categories(a.engine(s).home()),
                 cats -> {
                     if (cats.isEmpty()) {
-                        a.paragraph("来源没有返回分类，可尝试“最新内容”或搜索。");
+                        if (s != null && s.searchable && !SourceController.isConfigOrNetdiskSite(s)) {
+                            a.paragraph("该来源为搜索型片源（如网盘搜索），可直接搜索片名观看。");
+                            a.gap(a.body, 8);
+                            if (!tv) {
+                                a.body.addView(
+                                        MobileHomePage.buildInSitePanSearchCard(a, s, null),
+                                        new LinearLayout.LayoutParams(-1, -2));
+                            } else {
+                                a.addButton(
+                                        a.body,
+                                        a.button(
+                                                "在此来源中搜索",
+                                                "in-site-search",
+                                                () -> a.globalSearchDialog()));
+                            }
+                        } else {
+                            a.paragraph("来源没有返回分类，可尝试“最新内容”或搜索。");
+                        }
                         return;
                     }
                     if (!tv) {
@@ -191,8 +208,42 @@ final class CatalogScreen {
                 });
     }
 
+    static Cms.Video probeEmptyFolderDetail(
+            SourceEngine selected, String folderId, String fallbackTitle) {
+        if (selected == null || folderId == null || folderId.trim().isEmpty()) return null;
+        try {
+            String raw = selected.detail(folderId.trim());
+            if (raw == null || raw.trim().isEmpty()) return null;
+            Cms.Listing det = Cms.listing(raw);
+            if (det == null || det.videos.isEmpty()) return null;
+            Cms.Video v = det.videos.get(0);
+            if (v == null || v.lines == null || v.lines.isEmpty()) return null;
+            if (v.id == null || v.id.trim().isEmpty()) v.id = folderId.trim();
+            if ((v.title == null || v.title.trim().isEmpty())
+                    && fallbackTitle != null
+                    && !fallbackTitle.trim().isEmpty()) {
+                v.title = fallbackTitle.trim();
+            }
+            v.tag = "";
+            return v;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     static void videos(
             MainActivity a, Cms.Site s, String cat, String title, int page, String search) {
+        videos(a, s, cat, title, page, search, 0);
+    }
+
+    static void videos(
+            MainActivity a,
+            Cms.Site s,
+            String cat,
+            String title,
+            int page,
+            String search,
+            int folderDepth) {
         final boolean tv = a.isTvDevice();
         a.renderPage(tv ? title : "", tv ? "EXPLORE THE LIBRARY" : "");
         if (s != null
@@ -211,13 +262,46 @@ final class CatalogScreen {
                 "正在读取影片…",
                 () -> {
                     SourceEngine selected = a.engine(s);
-                    return Cms.listing(
-                            search != null
-                                    ? selected.search(search, page)
-                                    : selected.category(cat, page));
+                    Cms.Listing listing = null;
+                    Exception categoryErr = null;
+                    try {
+                        listing =
+                                Cms.listing(
+                                        search != null
+                                                ? selected.search(search, page)
+                                                : selected.category(cat, page));
+                    } catch (Exception err) {
+                        if (search != null || page != 1 || cat == null || cat.trim().isEmpty()) {
+                            throw err;
+                        }
+                        categoryErr = err;
+                    }
+                    // Some pan-search results tag playable items as vod_tag="folder" whose
+                    // category() returns empty or throws while detail() holds the real lines.
+                    if (search == null
+                            && page == 1
+                            && (listing == null || listing.videos.isEmpty())
+                            && cat != null
+                            && !cat.trim().isEmpty()) {
+                        Cms.Video detailFallback = probeEmptyFolderDetail(selected, cat, title);
+                        if (detailFallback != null) {
+                            return new Object[] {listing, detailFallback};
+                        }
+                    }
+                    if (categoryErr != null) throw categoryErr;
+                    return new Object[] {listing, null};
                 },
-                list -> {
-                    if (list.videos.isEmpty()) a.paragraph("这一页没有影片。");
+                payload -> {
+                    Cms.Video detailFallback = (Cms.Video) payload[1];
+                    if (detailFallback != null) {
+                        a.open(new MainActivity.Screen(() -> a.detail(s, detailFallback)), false);
+                        return;
+                    }
+                    Cms.Listing list = (Cms.Listing) payload[0];
+                    if (list == null || list.videos.isEmpty()) {
+                        a.paragraph(search != null ? "未在该片源中找到相关资源，可换个关键词重试。" : "这一页没有影片。");
+                        return;
+                    }
                     int cols =
                             tv
                                     ? TvLayoutPolicy.catalogColumns(
@@ -301,7 +385,30 @@ final class CatalogScreen {
                         card.setFocusableInTouchMode(tv);
                         card.setClickable(true);
                         card.setTag(i == 0 ? "primary" : "video:" + v.id);
-                        card.setOnClickListener(view -> a.openListing(s, v));
+                        card.setOnClickListener(
+                                view -> {
+                                    if ("folder".equalsIgnoreCase(v.tag)) {
+                                        if (PanSearchSupport.shouldGuardFolderCycle(
+                                                cat, v.id, folderDepth)) {
+                                            a.toast("目录层级过深或存在循环，已停止展开");
+                                            return;
+                                        }
+                                        a.open(
+                                                new MainActivity.Screen(
+                                                        () ->
+                                                                videos(
+                                                                        a,
+                                                                        s,
+                                                                        v.id,
+                                                                        v.title,
+                                                                        1,
+                                                                        null,
+                                                                        folderDepth + 1)),
+                                                true);
+                                        return;
+                                    }
+                                    a.openListing(s, v);
+                                });
                         if (tv) {
                             card.setOnFocusChangeListener(
                                     (view, focus) ->

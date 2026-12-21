@@ -412,6 +412,8 @@ public final class Cms {
 
     public static final class Line {
         public String name;
+        /** Optional playback-engine override when a share line was expanded via {@code push_agent}. */
+        public Cms.Site playbackSite;
         public final List<Episode> episodes = new ArrayList<>();
     }
 
@@ -553,8 +555,10 @@ public final class Cms {
                     }
                     return SHARE_PATH.matcher(path).matches();
                 case "cloud.189.cn":
+                case "h5.cloud.189.cn":
                     return path.matches("/t/[A-Za-z0-9_-]+/?")
-                            || (path.equals("/web/share") && hasShareQueryValue(uri, "code"));
+                            || ((path.equals("/web/share") || path.equals("/share.html"))
+                                    && hasShareQueryValue(uri, "code"));
                 case "caiyun.139.com":
                 case "yun.139.com":
                     return path.matches("/w/i/[A-Za-z0-9_-]+/?")
@@ -1319,6 +1323,7 @@ public final class Cms {
         String rawSpider = optSafeString(root, "spider", "").trim();
         if (rawSpider.isEmpty()) rawSpider = optSafeString(root, "jar", "").trim();
         out.spider = rawSpider.isEmpty() ? "" : resolveConfigJar(origin, rawSpider);
+        String relativeBase = inferRelativeResourceBase(origin, out.spider, sites);
         JSONArray parses = root.optJSONArray("parses");
         if (parses != null) {
             for (int i = 0; i < Math.min(100, parses.length()); i++) {
@@ -1394,12 +1399,12 @@ public final class Cms {
             String rawGroup = optSafeString(j, "group", "").trim();
             s.group = rawGroup.isEmpty() ? "默认分组" : rawGroup;
             s.type = Json.integer(j, "type", -1);
-            s.api = resolve(origin, optSafeString(j, "api", "").trim());
+            s.api = resolve(relativeBase, optSafeString(j, "api", "").trim());
             s.originalApi = s.api;
             String rawJar = optSafeString(j, "jar", "").trim();
             if (!rawJar.isEmpty() && !rawJar.equals(lastJar)) {
                 lastJar = rawJar;
-                lastResolvedJar = resolveConfigJar(origin, rawJar);
+                lastResolvedJar = resolveConfigJar(relativeBase, rawJar);
             }
             s.jar = rawJar.isEmpty() ? "" : lastResolvedJar;
             s.ownerSpider =
@@ -1416,9 +1421,9 @@ public final class Cms {
             // change these fields; the merger does not alter headers, UA or the searchable flag.
             if (decoded != null && decodedType == s.type) {
                 if (s.playUrl.isEmpty() && s.requiresParser) s.playUrl = defaultJsonParseUrl;
-                s.ext = resolveConfigExt(s.ext, origin);
+                s.ext = resolveConfigExt(s.ext, relativeBase);
                 if (s.danmakuUrl == null || s.danmakuUrl.isEmpty()) {
-                    s.danmakuUrl = extractSiteDanmakuUrl(j, s.ext, origin);
+                    s.danmakuUrl = extractSiteDanmakuUrl(j, s.ext, relativeBase);
                 }
                 out.sites.add(s);
                 continue;
@@ -1440,8 +1445,8 @@ public final class Cms {
                             && "null".equalsIgnoreCase(((String) rawExt).trim()))) {
                 rawExt = null;
             }
-            s.ext = resolveConfigExt(rawExt, origin);
-            s.danmakuUrl = extractSiteDanmakuUrl(j, s.ext, origin);
+            s.ext = resolveConfigExt(rawExt, relativeBase);
+            s.danmakuUrl = extractSiteDanmakuUrl(j, s.ext, relativeBase);
             s.requiresParser =
                     !s.playUrl.isEmpty()
                             || Json.integer(j, "parse", 0) == 1
@@ -1560,7 +1565,75 @@ public final class Cms {
         return urls.isEmpty() ? "" : urls.get(0);
     }
 
-    private static Object resolveConfigExt(Object ext, String origin) {
+    private static String urlDirectoryPrefix(String value) {
+        if (value == null || value.isEmpty()) return "";
+        int query = value.indexOf('?');
+        String clean = query >= 0 ? value.substring(0, query) : value;
+        int slash = clean.lastIndexOf('/');
+        int scheme = clean.indexOf("://");
+        if (slash <= scheme + 2) return "";
+        return clean.substring(0, slash + 1);
+    }
+
+    /**
+     * Infers the upstream repository directory as relative-resource base when a mirror/proxy URL
+     * serves another repository's JSON whose spider and site scripts live under the upstream host.
+     */
+    static String inferRelativeResourceBase(String origin, String spiderDecl, JSONArray sites) {
+        if (origin == null || origin.isEmpty() || !isHttp(origin)) return origin;
+        if (spiderDecl == null || spiderDecl.isEmpty() || sites == null || sites.length() == 0) {
+            return origin;
+        }
+        String spiderUrl = spiderDecl.split("(?i);md5;", 2)[0].trim();
+        if (!isHttp(spiderUrl) || sameOrigin(origin, spiderUrl)) return origin;
+        String spiderDir = urlDirectoryPrefix(spiderUrl);
+        if (spiderDir.isEmpty()) return origin;
+        String originHost;
+        try {
+            originHost = new URL(origin).getHost().toLowerCase(Locale.ROOT);
+        } catch (Exception ignored) {
+            return origin;
+        }
+        int spiderDirHits = 0;
+        int originHostHits = 0;
+        for (int i = 0; i < sites.length(); i++) {
+            JSONObject j = sites.optJSONObject(i);
+            if (j == null) continue;
+            String api = optSafeString(j, "api", "").trim();
+            Object extObj = j.isNull("ext") ? null : j.opt("ext");
+            String extStr = extObj instanceof String ? ((String) extObj).trim() : "";
+            String[] candidates = new String[] {api, extStr};
+            for (String cand : candidates) {
+                if (cand.isEmpty()) continue;
+                String[] segs =
+                        cand.contains("$$$") ? cand.split("\\$\\$\\$", -1) : new String[] {cand};
+                for (String seg : segs) {
+                    String s = seg.trim();
+                    if (!isHttp(s)) continue;
+                    if (s.startsWith(spiderDir)) {
+                        spiderDirHits++;
+                    }
+                    try {
+                        String h = new URL(s).getHost();
+                        if (h != null && h.equalsIgnoreCase(originHost)) {
+                            originHostHits++;
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+        return (spiderDirHits >= 2 && originHostHits == 0) ? spiderUrl : origin;
+    }
+
+    private static boolean isRelativeOrClanPath(String value) {
+        if (value == null || value.isEmpty()) return false;
+        return value.startsWith("./")
+                || value.startsWith("../")
+                || value.regionMatches(true, 0, "clan://", 0, 7);
+    }
+
+    static Object resolveConfigExt(Object ext, String origin) {
         if (origin == null || origin.isEmpty() || origin.startsWith("marco-tv-multi://")) {
             return ext;
         }
@@ -1571,7 +1644,7 @@ public final class Cms {
                 boolean changed = false;
                 for (int i = 0; i < segments.length; i++) {
                     String seg = segments[i];
-                    if (seg.startsWith("./") || seg.startsWith("../")) {
+                    if (isRelativeOrClanPath(seg)) {
                         String resolved = resolve(origin, seg);
                         if (!resolved.equals(seg)) {
                             segments[i] = resolved;
@@ -1589,23 +1662,49 @@ public final class Cms {
                 }
                 return ext;
             }
-            if (path.startsWith("./") || path.startsWith("../")) return resolve(origin, path);
+            if (isRelativeOrClanPath(path)) return resolve(origin, path);
         } else if (ext instanceof JSONObject) {
             JSONObject object = (JSONObject) ext;
             boolean localOrigin = origin.startsWith("file://") || origin.startsWith("clan://");
             String[] fields =
                     localOrigin
                             ? new String[] {
-                                "json", "url", "rule", "site", "file", "token", "quark", "uc",
-                                "ali", "cookie", "config", "api", "danmaku", "danmu"
+                                "json",
+                                "url",
+                                "rule",
+                                "site",
+                                "siteUrl",
+                                "file",
+                                "token",
+                                "quark",
+                                "uc",
+                                "ali",
+                                "cookie",
+                                "config",
+                                "commonConfig",
+                                "api",
+                                "danmaku",
+                                "danmu",
+                                "ext"
                             }
                             : new String[] {
-                                "json", "url", "rule", "site", "file", "token", "config", "api",
-                                "danmaku", "danmu"
+                                "json",
+                                "url",
+                                "rule",
+                                "site",
+                                "siteUrl",
+                                "file",
+                                "token",
+                                "config",
+                                "commonConfig",
+                                "api",
+                                "danmaku",
+                                "danmu",
+                                "ext"
                             };
             for (String field : fields) {
                 String path = optSafeString(object, field, "").trim();
-                if (path.startsWith("./") || path.startsWith("../")) {
+                if (isRelativeOrClanPath(path)) {
                     try {
                         object.put(field, resolve(origin, path));
                     } catch (Exception ignored) {
@@ -3539,14 +3638,22 @@ public final class Cms {
     }
 
     public static String query(String address, String... pairs) throws Exception {
-        URI u = new URI(address);
+        String normalizedAddress = normalizeHttp(address);
+        URI u = new URI(normalizedAddress);
         String existing = u.getRawQuery();
         List<String> p = new ArrayList<>();
         Set<String> replaced = new HashSet<>();
         for (int i = 0; i < pairs.length; i += 2) replaced.add(pairs[i]);
         if (existing != null)
             for (String part : existing.split("&")) {
-                String key = URLDecoder.decode(part.split("=", 2)[0], "UTF-8");
+                if (part.isEmpty()) continue;
+                String rawKey = part.split("=", 2)[0];
+                String key;
+                try {
+                    key = URLDecoder.decode(rawKey, "UTF-8");
+                } catch (IllegalArgumentException badPct) {
+                    key = rawKey;
+                }
                 if (!replaced.contains(key)) p.add(part);
             }
         for (int i = 0; i < pairs.length; i += 2)
@@ -3554,7 +3661,7 @@ public final class Cms {
                     URLEncoder.encode(pairs[i], "UTF-8")
                             + "="
                             + URLEncoder.encode(pairs[i + 1], "UTF-8"));
-        String base = address.split("[?#]", 2)[0];
+        String base = normalizedAddress.split("[?#]", 2)[0];
         StringBuilder joined = new StringBuilder();
         for (String part : p) {
             if (joined.length() > 0) joined.append('&');
@@ -3839,6 +3946,7 @@ public final class Cms {
     private static Video video(JSONObject j) {
         Video v = new Video();
         v.id = optSafeString(j, "vod_id", "");
+        if (v.id.isEmpty()) v.id = optSafeString(j, "vod_ids", "");
         String vTitle = optSafeString(j, "vod_name", "");
         v.title = vTitle.isEmpty() ? "未命名影片" : vTitle;
         parseExplicitAliases(j, v.aliases);

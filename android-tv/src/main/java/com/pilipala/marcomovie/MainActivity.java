@@ -4894,6 +4894,46 @@ public final class MainActivity extends Activity {
         open(s, true);
     }
 
+    void openSiteSearch(Cms.Site targetSite, String initial) {
+        if (targetSite == null) {
+            openSearch(initial);
+            return;
+        }
+        markUserInteraction();
+        ensurePhoneticInitialized();
+        if (config == null) {
+            importDialog();
+            return;
+        }
+        if (!isTvDevice()) {
+            open(
+                    new Screen(
+                            () ->
+                                    CatalogScreen.videos(
+                                            this,
+                                            targetSite,
+                                            "",
+                                            targetSite.name
+                                                    + (initial != null && !initial.trim().isEmpty()
+                                                            ? " · " + initial.trim()
+                                                            : " · 站内搜索"),
+                                            1,
+                                            initial == null ? "" : initial.trim())),
+                    true);
+            return;
+        }
+        PlaybackControls.resetTvSessionSpeed();
+        GlobalSearchScreen screen = new GlobalSearchScreen(this, initial, targetSite);
+        Screen s =
+                new Screen(
+                        () -> {
+                            screen.resumeOrShow();
+                            searchScreen = screen;
+                        });
+        s.retainedSearch = screen;
+        open(s, true);
+    }
+
     void crossSearch(String keyword) {
         openSearch(keyword);
     }

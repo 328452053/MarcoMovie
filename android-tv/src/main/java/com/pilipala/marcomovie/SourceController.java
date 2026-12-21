@@ -418,6 +418,7 @@ final class SourceController {
 
     static boolean isDedicatedConfigSite(Cms.Site site) {
         if (site == null) return false;
+        if (PanSearchSupport.isPanSearchSite(site)) return false;
         String api = site.api == null ? "" : site.api.toLowerCase(java.util.Locale.ROOT);
         String key = site.key == null ? "" : site.key.toLowerCase(java.util.Locale.ROOT);
         String name = site.name == null ? "" : site.name;
@@ -892,39 +893,56 @@ final class SourceController {
                                 timing.cached = cachedVideo != null;
                                 if (cachedVideo == null) {
                                     final long[] phases = new long[2];
-                                    raw =
-                                            a.detailFlights.get(
-                                                    refresh ? "manual-refresh:" + key : key,
-                                                    () -> {
-                                                        String cached =
-                                                                skipDetailCache
-                                                                        ? null
-                                                                        : usableDetailResponse(
-                                                                                requireFreshNetwork
-                                                                                        ? a
-                                                                                                .detailCache
-                                                                                                .getFreshNetwork(
-                                                                                                        key)
-                                                                                        : a
-                                                                                                .detailCache
-                                                                                                .get(
-                                                                                                        key));
-                                                        if (cached != null) return cached;
-                                                        SourceEngine source =
-                                                                engine(a, site, detailContext);
-                                                        timing.engineReady =
-                                                                SystemClock.elapsedRealtime();
-                                                        String fetched =
-                                                                SourceGate.measured(
-                                                                        phases,
-                                                                        () -> source.detail(id));
-                                                        return fetched;
-                                                    });
+                                    Throwable detailFetchErr = null;
+                                    try {
+                                        raw =
+                                                a.detailFlights.get(
+                                                        refresh ? "manual-refresh:" + key : key,
+                                                        () -> {
+                                                            String cached =
+                                                                    skipDetailCache
+                                                                            ? null
+                                                                            : usableDetailResponse(
+                                                                                    requireFreshNetwork
+                                                                                            ? a
+                                                                                                    .detailCache
+                                                                                                    .getFreshNetwork(
+                                                                                                            key)
+                                                                                            : a
+                                                                                                    .detailCache
+                                                                                                    .get(
+                                                                                                            key));
+                                                            if (cached != null) return cached;
+                                                            SourceEngine source =
+                                                                    engine(a, site, detailContext);
+                                                            timing.engineReady =
+                                                                    SystemClock.elapsedRealtime();
+                                                            String fetched =
+                                                                    SourceGate.measured(
+                                                                            phases,
+                                                                            () ->
+                                                                                    source.detail(
+                                                                                            id));
+                                                            return fetched;
+                                                        });
+                                    } catch (Throwable err) {
+                                        if (err instanceof InterruptedException
+                                                || Thread.currentThread().isInterrupted()) {
+                                            throw err;
+                                        }
+                                        if (!PanSearchSupport.isShareOrPushTarget(id)) {
+                                            throw err;
+                                        }
+                                        detailFetchErr = err;
+                                    }
                                     if (timing.engineReady == 0)
                                         timing.engineReady = SystemClock.elapsedRealtime();
                                     timing.gateWaitNanos = phases[0];
                                     timing.delegateNanos = phases[1];
                                     timing.returned = SystemClock.elapsedRealtime();
+                                    if (raw == null && detailFetchErr != null) {
+                                        raw = "{\"list\":[]}";
+                                    }
                                 } else
                                     timing.engineReady =
                                             timing.returned = SystemClock.elapsedRealtime();
@@ -932,10 +950,34 @@ final class SourceController {
                                 Cms.Video video = cachedVideo;
                                 if (video == null) {
                                     Cms.Listing listing = Cms.listing(raw);
-                                    if (listing.videos.isEmpty())
-                                        throw new IOException("来源没有返回影片详情");
-                                    video = listing.videos.get(0);
+                                    if (!listing.videos.isEmpty()) {
+                                        video = listing.videos.get(0);
+                                    }
                                 }
+                                boolean expandedViaPush = false;
+                                List<String> shareTargets =
+                                        PanSearchSupport.extractExpandableShareTargets(video, id);
+                                if (!shareTargets.isEmpty()) {
+                                    Cms.Site pushSite = PanSearchSupport.findPushSite(a);
+                                    if (pushSite != null
+                                            && !PanSearchSupport.isSameSite(site, pushSite)) {
+                                        PanSearchSupport.PushExpansionResult expansion =
+                                                PanSearchSupport.expandTargetsViaPush(
+                                                        site,
+                                                        pushSite,
+                                                        shareTargets,
+                                                        (ps, target) ->
+                                                                engine(a, ps, detailContext)
+                                                                        .detail(target));
+                                        if (expansion.expanded) {
+                                            video =
+                                                    PanSearchSupport.applyPushExpansion(
+                                                            video, id, expansion);
+                                            expandedViaPush = true;
+                                        }
+                                    }
+                                }
+                                if (video == null) throw new IOException("来源没有返回影片详情");
                                 timing.parsed = SystemClock.elapsedRealtime();
                                 final Cms.Video resolvedVideo = video;
                                 if ((resolvedVideo.id == null || resolvedVideo.id.trim().isEmpty())
@@ -943,8 +985,11 @@ final class SourceController {
                                     resolvedVideo.id = id.trim();
                                 }
                                 if (!timing.cached
+                                        && !expandedViaPush
                                         && (site == null || !site.isNetdiskSite())
                                         && Cms.hasReadyLines(resolvedVideo)
+                                        && !PanSearchSupport.isPlaceholderFailureDetail(
+                                                resolvedVideo)
                                         && detailContext.matches(
                                                 a.config, a.privateMode, a.engineEpoch)) {
                                     a.detailCache.put(key, raw);

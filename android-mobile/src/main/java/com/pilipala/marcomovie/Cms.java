@@ -494,6 +494,8 @@ public final class Cms {
         public String name;
         public String rawName;
         public String lineId;
+        /** Optional playback-engine override when a share line was expanded via {@code push_agent}. */
+        public Cms.Site playbackSite;
         public final List<Episode> episodes = new ArrayList<>();
 
         public String rawName() {
@@ -608,6 +610,97 @@ public final class Cms {
                 || lower.startsWith("proxy://")
                 || lower.startsWith("file://")
                 || lower.startsWith("content://");
+    }
+
+    private static final java.util.regex.Pattern SHARE_PATH =
+            java.util.regex.Pattern.compile("/s/[A-Za-z0-9_-]+/?");
+    private static final java.util.regex.Pattern INLINE_PLAY_HEADER =
+            java.util.regex.Pattern.compile(
+                    "@(?i:Referer|User-Agent|Cookie|Origin|Authorization)=");
+
+    private static boolean hasShareQueryValue(URI uri, String key) {
+        String query = uri.getRawQuery();
+        if (query == null) return false;
+        for (String pair : query.split("&")) {
+            if (pair.startsWith(key + "=") && pair.length() > key.length() + 1) return true;
+        }
+        return false;
+    }
+
+    /** Recognize the public cloud-drive share viewer page without matching direct CDN downloads. */
+    public static boolean isNetdiskSharePage(String value) {
+        if (value == null) return false;
+        String address = value.trim();
+        int pipe = address.indexOf('|');
+        if (pipe >= 0) address = address.substring(0, pipe);
+        java.util.regex.Matcher header = INLINE_PLAY_HEADER.matcher(address);
+        if (header.find()) address = address.substring(0, header.start());
+        try {
+            URI uri = new URI(address.trim());
+            String scheme = uri.getScheme(), host = uri.getHost(), path = uri.getRawPath();
+            if (host == null
+                    || path == null
+                    || !("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme))) {
+                return false;
+            }
+            host = host.toLowerCase(Locale.ROOT);
+            if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
+            switch (host) {
+                case "pan.baidu.com":
+                case "yun.baidu.com":
+                    if (path.equals("/share/init")
+                            || path.equals("/wap/init")
+                            || path.equals("/share/link")
+                            || path.equals("/wap/link")) {
+                        return hasShareQueryValue(uri, "surl")
+                                || hasShareQueryValue(uri, "shareid");
+                    }
+                    return SHARE_PATH.matcher(path).matches();
+                case "cloud.189.cn":
+                case "h5.cloud.189.cn":
+                    return path.matches("/t/[A-Za-z0-9_-]+/?")
+                            || ((path.equals("/web/share") || path.equals("/share.html"))
+                                    && hasShareQueryValue(uri, "code"));
+                case "caiyun.139.com":
+                case "yun.139.com":
+                    return path.matches("/w/i/[A-Za-z0-9_-]+/?")
+                            || (path.equals("/m/i")
+                                    && uri.getRawQuery() != null
+                                    && uri.getRawQuery().matches("[A-Za-z0-9_-]+(?:&.*)?"));
+                case "alipan.com":
+                case "www.alipan.com":
+                case "aliyundrive.com":
+                case "www.aliyundrive.com":
+                    return SHARE_PATH.matcher(path).matches()
+                            || path.matches("/s/[A-Za-z0-9_-]+/folder/[A-Za-z0-9_-]+/?");
+                case "123pan.com":
+                case "www.123pan.com":
+                case "123pan.cn":
+                case "www.123pan.cn":
+                case "123684.com":
+                case "www.123684.com":
+                case "123865.com":
+                case "www.123865.com":
+                case "123912.com":
+                case "www.123912.com":
+                case "123592.com":
+                case "www.123592.com":
+                    return path.matches("/s/[A-Za-z0-9_-]+(?:\\.html)?/?");
+                case "pan.quark.cn":
+                case "drive.uc.cn":
+                case "fast.uc.cn":
+                case "pan.xunlei.com":
+                case "115.com":
+                case "115cdn.com":
+                case "anxia.com":
+                case "mypikpak.com":
+                    return SHARE_PATH.matcher(path).matches();
+                default:
+                    return false;
+            }
+        } catch (URISyntaxException invalid) {
+            return false;
+        }
     }
 
     public static boolean isDirectStreamUrl(String value) {
@@ -1580,8 +1673,8 @@ public final class Cms {
             JSONObject extObj = (JSONObject) rawExt;
             for (String field :
                     new String[] {
-                        "json", "url", "rule", "site", "file", "token", "config", "api",
-                        "danmaku", "danmu", "ext"
+                        "json", "url", "rule", "site", "siteUrl", "file", "token", "config",
+                        "commonConfig", "api", "danmaku", "danmu", "ext"
                     }) {
                 String val = optSafeString(extObj, field, null);
                 if (val == null) continue;
@@ -4201,6 +4294,7 @@ public final class Cms {
     private static Video video(JSONObject j) {
         Video v = new Video();
         v.id = optSafeString(j, "vod_id", "");
+        if (v.id.isEmpty()) v.id = optSafeString(j, "vod_ids", "");
         String vTitle = optSafeString(j, "vod_name", "").trim();
         if (vTitle.isEmpty()) vTitle = optSafeString(j, "name", "").trim();
         if (vTitle.isEmpty()) vTitle = optSafeString(j, "title", "").trim();

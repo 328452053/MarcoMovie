@@ -443,7 +443,8 @@ public final class CspEngine implements SourceEngine {
             ClassLoader previous = caller.getContextClassLoader();
             caller.setContextClassLoader(loader);
             try {
-                Class<?> spiderType = loader.loadClass(className);
+                Class<?> spiderType = loadSpiderClass(loader, site.api);
+                className = spiderType.getName();
                 // FTY Guard spiders read files/mybd_cookie during construction, before init().
                 if (usingRequestedJar
                         && isBaseSpiderGuardClass(spiderType)
@@ -1800,8 +1801,31 @@ public final class CspEngine implements SourceEngine {
         return current;
     }
 
+    static Class<?> loadSpiderClass(ClassLoader loader, String api)
+            throws ClassNotFoundException {
+        List<String> candidates = PanSearchSupport.resolveSpiderClassNameCandidates(api);
+        ClassNotFoundException firstErr = null;
+        for (String name : candidates) {
+            try {
+                return loader.loadClass(name);
+            } catch (ClassNotFoundException e) {
+                if (firstErr == null) firstErr = e;
+            }
+        }
+        if (firstErr != null) throw firstErr;
+        throw new ClassNotFoundException(api == null ? "" : api);
+    }
+
     public String home() throws Exception {
-        String res = call("home", () -> spider.homeContent(true));
+        String res =
+                call(
+                        "home",
+                        () -> {
+                            String raw = spider.homeContent(true);
+                            return raw == null || raw.trim().isEmpty()
+                                    ? "{\"class\":[],\"list\":[]}"
+                                    : raw;
+                        });
         homeWarmed = true;
         return res;
     }
@@ -1825,7 +1849,12 @@ public final class CspEngine implements SourceEngine {
 
     public String category(String id, int page, Map<String, String> filters) throws Exception {
         HashMap<String, String> values = new HashMap<>(filters);
-        return call("category", () -> spider.categoryContent(id, "" + page, true, values));
+        return call(
+                "category",
+                () -> {
+                    String raw = spider.categoryContent(id, "" + page, true, values);
+                    return raw == null || raw.trim().isEmpty() ? "{\"list\":[]}" : raw;
+                });
     }
 
     private String requestSpiderDetail(String id) throws Exception {
@@ -1870,6 +1899,46 @@ public final class CspEngine implements SourceEngine {
         return search(keyword, 1, true);
     }
 
+    static boolean isBlankOrEmptySearchPayload(String raw) {
+        if (raw == null) return true;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return true;
+        try {
+            return Cms.listing(trimmed).videos.isEmpty();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isSearchAbortError(Throwable err) {
+        if (err == null) return false;
+        return err instanceof InterruptedIOException
+                || err instanceof InterruptedException
+                || Thread.currentThread().isInterrupted();
+    }
+
+    private static boolean overridesSearchTwoArg(Spider spider) {
+        try {
+            return spider.getClass()
+                            .getMethod("searchContent", String.class, boolean.class)
+                            .getDeclaringClass()
+                    != Spider.class;
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private static boolean overridesSearchThreeArg(Spider spider) {
+        try {
+            return spider.getClass()
+                            .getMethod("searchContent", String.class, boolean.class, String.class)
+                            .getDeclaringClass()
+                    != Spider.class;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private String search(String keyword, int page, boolean requireResponse) throws Exception {
         return call(
                 "search",
@@ -1877,56 +1946,110 @@ public final class CspEngine implements SourceEngine {
                     Throwable lastError = null;
                     String raw = null;
                     boolean quick = site != null && site.quickSearch;
+                    boolean fastSearch = RequestScope.isSearchFastFail();
                     if (page <= 1) {
-                        boolean signatureUnsupported = false;
-                        try {
-                            if (requireResponse
-                                    && spider.getClass()
-                                                    .getMethod(
-                                                            "searchContent",
-                                                            String.class,
-                                                            boolean.class)
-                                                    .getDeclaringClass()
-                                            == Spider.class) {
-                                if (spider.getClass()
-                                                .getMethod(
-                                                        "searchContent",
-                                                        String.class,
-                                                        boolean.class,
-                                                        String.class)
-                                                .getDeclaringClass()
-                                        == Spider.class) throw new IOException("插件未提供搜索接口");
-                                signatureUnsupported = true;
-                            } else raw = spider.searchContent(keyword, quick);
-                        } catch (NoSuchMethodError
-                                | UnsupportedOperationException
-                                | AbstractMethodError unsupported) {
-                            signatureUnsupported = true;
-                            lastError = unwrap(unsupported);
-                        } catch (Throwable t) {
-                            lastError = unwrap(t);
-                            if (lastError instanceof InterruptedIOException
-                                    || lastError instanceof InterruptedException
-                                    || Thread.currentThread().isInterrupted()) {
-                                if (lastError instanceof Exception) throw (Exception) lastError;
-                                throw new InterruptedIOException("搜索已取消");
-                            }
-                            if (lastError instanceof NoSuchMethodException
-                                    || lastError instanceof UnsupportedOperationException) {
-                                signatureUnsupported = true;
-                            }
+                        boolean hasTwoArg = overridesSearchTwoArg(spider);
+                        boolean hasThreeArg = overridesSearchThreeArg(spider);
+                        if (requireResponse && !hasTwoArg && !hasThreeArg) {
+                            throw new IOException("插件未提供搜索接口");
                         }
-                        if (((signatureUnsupported || raw == null) && lastError == null
-                                        || signatureUnsupported)
-                                && !Thread.currentThread().isInterrupted()) {
+                        if (!hasTwoArg && hasThreeArg) {
+                            long c1Start = System.nanoTime();
                             try {
-                                String alt = spider.searchContent(keyword, quick, "1");
-                                if (alt != null && !alt.trim().isEmpty()) {
-                                    raw = alt;
-                                    lastError = null;
-                                }
+                                raw = spider.searchContent(keyword, quick, "1");
                             } catch (Throwable t) {
-                                if (lastError == null) lastError = unwrap(t);
+                                lastError = unwrap(t);
+                                if (isSearchAbortError(lastError)) {
+                                    if (lastError instanceof Exception) throw (Exception) lastError;
+                                    throw new InterruptedIOException("搜索已取消");
+                                }
+                            }
+                            long c1Ms =
+                                    java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                                            System.nanoTime() - c1Start);
+                            if (isBlankOrEmptySearchPayload(raw)
+                                    && !isSearchAbortError(lastError)
+                                    && (!fastSearch
+                                            || (c1Ms < 6000L
+                                                    && RequestScope.remainingBudgetMs() >= 1500L))) {
+                                try {
+                                    String alt = spider.searchContent(keyword, !quick, "1");
+                                    if (!isBlankOrEmptySearchPayload(alt)) {
+                                        raw = alt;
+                                        lastError = null;
+                                    }
+                                } catch (Throwable t) {
+                                    if (lastError == null) lastError = unwrap(t);
+                                }
+                            }
+                        } else {
+                            boolean signatureUnsupported = false;
+                            long c1Start = System.nanoTime();
+                            try {
+                                raw = spider.searchContent(keyword, quick);
+                            } catch (NoSuchMethodError
+                                    | UnsupportedOperationException
+                                    | AbstractMethodError unsupported) {
+                                signatureUnsupported = true;
+                                lastError = unwrap(unsupported);
+                            } catch (Throwable t) {
+                                lastError = unwrap(t);
+                                if (isSearchAbortError(lastError)) {
+                                    if (lastError instanceof Exception) throw (Exception) lastError;
+                                    throw new InterruptedIOException("搜索已取消");
+                                }
+                                if (lastError instanceof NoSuchMethodException
+                                        || lastError instanceof UnsupportedOperationException) {
+                                    signatureUnsupported = true;
+                                }
+                            }
+                            long c1Ms =
+                                    java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                                            System.nanoTime() - c1Start);
+                            long c2Ms = 0L;
+                            if (!signatureUnsupported
+                                    && isBlankOrEmptySearchPayload(raw)
+                                    && !isSearchAbortError(lastError)
+                                    && (!fastSearch
+                                            || (c1Ms < 6000L
+                                                    && RequestScope.remainingBudgetMs() >= 1500L))) {
+                                long c2Start = System.nanoTime();
+                                try {
+                                    String alt = spider.searchContent(keyword, !quick);
+                                    if (!isBlankOrEmptySearchPayload(alt)) {
+                                        raw = alt;
+                                        lastError = null;
+                                    }
+                                } catch (Throwable t) {
+                                    if (lastError == null) lastError = unwrap(t);
+                                }
+                                c2Ms =
+                                        java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                                                System.nanoTime() - c2Start);
+                            }
+                            if ((signatureUnsupported || (hasThreeArg && isBlankOrEmptySearchPayload(raw)))
+                                    && !isSearchAbortError(lastError)
+                                    && (!fastSearch
+                                            || (c1Ms < 4000L
+                                                    && c2Ms < 4000L
+                                                    && RequestScope.remainingBudgetMs() >= 1500L))) {
+                                try {
+                                    String paged = spider.searchContent(keyword, quick, "1");
+                                    if (!isBlankOrEmptySearchPayload(paged)) {
+                                        raw = paged;
+                                        lastError = null;
+                                    } else if (!fastSearch
+                                            || RequestScope.remainingBudgetMs() >= 1500L) {
+                                        String pagedAlt =
+                                                spider.searchContent(keyword, !quick, "1");
+                                        if (!isBlankOrEmptySearchPayload(pagedAlt)) {
+                                            raw = pagedAlt;
+                                            lastError = null;
+                                        }
+                                    }
+                                } catch (Throwable t) {
+                                    if (lastError == null) lastError = unwrap(t);
+                                }
                             }
                         }
                     } else {
@@ -1934,6 +2057,17 @@ public final class CspEngine implements SourceEngine {
                             raw = spider.searchContent(keyword, quick, "" + page);
                         } catch (Throwable t) {
                             lastError = unwrap(t);
+                        }
+                        if (isBlankOrEmptySearchPayload(raw) && !isSearchAbortError(lastError)) {
+                            try {
+                                String alt = spider.searchContent(keyword, !quick, "" + page);
+                                if (!isBlankOrEmptySearchPayload(alt)) {
+                                    raw = alt;
+                                    lastError = null;
+                                }
+                            } catch (Throwable t) {
+                                if (lastError == null) lastError = unwrap(t);
+                            }
                         }
                     }
                     if (raw != null && !raw.trim().isEmpty()) {

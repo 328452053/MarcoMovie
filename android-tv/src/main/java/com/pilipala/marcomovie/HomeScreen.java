@@ -151,7 +151,7 @@ final class HomeScreen {
             curatedMovieCards = new ArrayList<>(),
             curatedAnimeCards = new ArrayList<>(),
             curatedVarietyCards = new ArrayList<>();
-    LinearLayout curatedFirstShelfHost, sourceLibraryHost;
+    LinearLayout curatedFirstShelfHost, sourceLibraryHost, panSearchWorkbench;
     String lastCuratedHistorySig = "";
     TvCuratedHome.Catalog curatedCatalog;
     int curatedHeroIndex;
@@ -1401,6 +1401,12 @@ final class HomeScreen {
         status = a.text("正在整理片单…", 13, MainActivity.MUTED);
         status.setPadding(a.dp(4), a.dp(12), 0, a.dp(12));
         libraryParent.addView(status);
+        panSearchWorkbench = a.vertical();
+        panSearchWorkbench.setTag("tv-pan-search-workbench");
+        panSearchWorkbench.setClipChildren(false);
+        panSearchWorkbench.setClipToPadding(false);
+        panSearchWorkbench.setVisibility(View.GONE);
+        libraryParent.addView(panSearchWorkbench, new LinearLayout.LayoutParams(-1, -2));
         earlier =
                 pill(
                         "查看前面的影片",
@@ -2723,6 +2729,7 @@ final class HomeScreen {
         final Cms.Site reqSite = site;
         if (reqSite == null) return;
         busy = true;
+        if (panSearchWorkbench != null) panSearchWorkbench.setVisibility(View.GONE);
         status.setVisibility(View.VISIBLE);
         status.setText("正在整理片单…");
         more.setVisibility(View.GONE);
@@ -2854,10 +2861,18 @@ final class HomeScreen {
                                 String skip = "";
                                 if (list.videos.isEmpty() && !categories.isEmpty()) {
                                     skip = categories.get(0).id;
-                                    traceSourcePhase("category_begin");
-                                    list = Cms.listing(engine.category(skip, 1));
-                                    traceSourcePhase("category_ready");
-                                    clean(list.videos);
+                                    boolean placeholderCats =
+                                            PanSearchSupport.areAllPlaceholderCategories(
+                                                    categories);
+                                    try {
+                                        traceSourcePhase("category_begin");
+                                        list = Cms.listing(engine.category(skip, 1));
+                                        traceSourcePhase("category_ready");
+                                        clean(list.videos);
+                                    } catch (Throwable catErr) {
+                                        if (!placeholderCats) throw catErr;
+                                        list = new Cms.Listing();
+                                    }
                                 }
                                 int resultPages =
                                         skip.isEmpty()
@@ -7124,27 +7139,147 @@ final class HomeScreen {
         updateEarlier();
         if (existing < windowEnd()) a.learnTitles(state.videos.subList(existing, windowEnd()));
         boolean hasFilters = !state.selectedFilters.isEmpty();
-        if (!hasFilters) {
-            status.setText("这个分类暂无内容，可切换其他分类或使用全局搜索。");
-            status.setVisibility(state.videos.isEmpty() ? View.VISIBLE : View.GONE);
-        } else if (state.videos.isEmpty()) {
-            String note = state.activeFilterNote == null ? "" : state.activeFilterNote.trim();
-            status.setText(
-                    note.isEmpty()
-                            ? "当前已读取的影片没有匹配结果，可继续加载下一页或调整筛选条件。"
-                            : note + " · 暂无匹配影片，可点击下方继续筛选或调整条件。");
-            status.setVisibility(View.VISIBLE);
+        boolean showPanWorkbench =
+                !hasFilters
+                        && state.videos.isEmpty()
+                        && PanSearchSupport.isSearchOnlyEmptyState(
+                                site,
+                                snapshot != null ? snapshot.categories : null,
+                                state.videos);
+        if (showPanWorkbench && panSearchWorkbench != null) {
+            status.setVisibility(View.GONE);
+            renderPanSearchWorkbench();
         } else {
-            String note = state.activeFilterNote == null ? "" : state.activeFilterNote.trim();
-            status.setText(
-                    note.isEmpty()
-                            ? "已筛选出 " + state.videos.size() + " 部影片"
-                            : note + " · 已匹配 " + state.videos.size() + " 部影片");
-            status.setVisibility(View.VISIBLE);
+            if (panSearchWorkbench != null) {
+                panSearchWorkbench.setVisibility(View.GONE);
+                panSearchWorkbench.removeAllViews();
+            }
+            if (!hasFilters) {
+                status.setText("这个分类暂无内容，可切换其他分类或使用全局搜索。");
+                status.setVisibility(state.videos.isEmpty() ? View.VISIBLE : View.GONE);
+            } else if (state.videos.isEmpty()) {
+                String note = state.activeFilterNote == null ? "" : state.activeFilterNote.trim();
+                status.setText(
+                        note.isEmpty()
+                                ? "当前已读取的影片没有匹配结果，可继续加载下一页或调整筛选条件。"
+                                : note + " · 暂无匹配影片，可点击下方继续筛选或调整条件。");
+                status.setVisibility(View.VISIBLE);
+            } else {
+                String note = state.activeFilterNote == null ? "" : state.activeFilterNote.trim();
+                status.setText(
+                        note.isEmpty()
+                                ? "已筛选出 " + state.videos.size() + " 部影片"
+                                : note + " · 已匹配 " + state.videos.size() + " 部影片");
+                status.setVisibility(View.VISIBLE);
+            }
         }
         // Hiding the focused button would hand focus to the first tab and jump to the top.
         if (pendingFocus == null || !more.hasFocus()) more.setVisibility(View.GONE);
         appendCards(existing, gridEpoch, !append);
+    }
+
+    /**
+     * Renders a 10-foot TV D-pad focusable in-site search workbench when the user opens a
+     * search-only pan-search source (盘搜 / 剧搜 / 聚搜 / 网盘搜索) that has no static home feed.
+     */
+    private void renderPanSearchWorkbench() {
+        if (panSearchWorkbench == null || site == null) return;
+        panSearchWorkbench.removeAllViews();
+        panSearchWorkbench.setVisibility(View.VISIBLE);
+
+        LinearLayout card = a.vertical();
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
+        card.setPadding(a.dp(24), a.dp(22), a.dp(24), a.dp(22));
+        card.setBackground(TvV17Surface.rounded(TvV17Theme.SURFACE_CARD, a.dp(18), 0, 0));
+
+        TextView heading = a.text("网盘搜索源 · " + site.name, 20f, TvV17Theme.TEXT);
+        heading.setTypeface(null, Typeface.BOLD);
+        card.addView(heading);
+
+        TextView desc =
+                a.text(
+                        "该片源不展示固定首页片单，按确认键直接在此片源内搜索片名即可解析播放。",
+                        13.5f,
+                        TvV17Theme.MUTED);
+        desc.setPadding(0, a.dp(6), 0, a.dp(16));
+        card.addView(desc);
+
+        LinearLayout actionRow = a.row();
+        actionRow.setClipChildren(false);
+        actionRow.setClipToPadding(false);
+
+        final TextView primarySearch =
+                pill("在此源内搜索", "pan-search-primary", () -> a.openSiteSearch(site, ""));
+        primarySearch.setId(View.generateViewId());
+        primarySearch.setPadding(a.dp(20), a.dp(11), a.dp(20), a.dp(11));
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(-2, -2);
+        pLp.rightMargin = a.dp(12);
+        actionRow.addView(primarySearch, pLp);
+
+        final TextView globalSearch =
+                pill("全站聚合搜索", "pan-search-global", () -> a.globalSearchDialog());
+        globalSearch.setId(View.generateViewId());
+        globalSearch.setPadding(a.dp(18), a.dp(11), a.dp(18), a.dp(11));
+        actionRow.addView(globalSearch, new LinearLayout.LayoutParams(-2, -2));
+
+        primarySearch.setNextFocusRightId(globalSearch.getId());
+        globalSearch.setNextFocusLeftId(primarySearch.getId());
+        card.addView(actionRow, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView hotLabel = a.text("快捷搜片", 12.5f, TvV17Theme.MUTED);
+        hotLabel.setPadding(0, a.dp(16), 0, a.dp(8));
+        card.addView(hotLabel);
+
+        List<String> suggestions = new ArrayList<>();
+        try {
+            if (a.prefs != null) {
+                org.json.JSONArray arr =
+                        new org.json.JSONArray(
+                                a.prefs.getString(Prefs.GLOBAL_SEARCH_HISTORY, "[]"));
+                for (int i = 0; i < arr.length() && suggestions.size() < 4; i++) {
+                    String r = arr.optString(i, "").trim();
+                    if (!r.isEmpty() && !suggestions.contains(r)) suggestions.add(r);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        for (String term : PanSearchSupport.defaultSearchSuggestions()) {
+            if (!suggestions.contains(term)) suggestions.add(term);
+            if (suggestions.size() >= 6) break;
+        }
+
+        LinearLayout chipRow = a.row();
+        chipRow.setClipChildren(false);
+        chipRow.setClipToPadding(false);
+        List<View> chipViews = new ArrayList<>(suggestions.size());
+        for (int i = 0; i < suggestions.size(); i++) {
+            final String term = suggestions.get(i);
+            TextView chip =
+                    pill(term, "pan-search-chip:" + i, () -> a.openSiteSearch(site, term));
+            chip.setId(View.generateViewId());
+            chip.setPadding(a.dp(14), a.dp(8), a.dp(14), a.dp(8));
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(-2, -2);
+            if (i + 1 < suggestions.size()) cLp.rightMargin = a.dp(10);
+            chipRow.addView(chip, cLp);
+            chipViews.add(chip);
+        }
+        for (int i = 0; i < chipViews.size(); i++) {
+            View cur = chipViews.get(i);
+            if (i > 0) cur.setNextFocusLeftId(chipViews.get(i - 1).getId());
+            if (i + 1 < chipViews.size()) cur.setNextFocusRightId(chipViews.get(i + 1).getId());
+            cur.setNextFocusUpId(primarySearch.getId());
+        }
+        if (!chipViews.isEmpty()) {
+            primarySearch.setNextFocusDownId(chipViews.get(0).getId());
+            globalSearch.setNextFocusDownId(chipViews.get(0).getId());
+        }
+        card.addView(chipRow, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(-1, -2);
+        cardLp.topMargin = a.dp(12);
+        cardLp.bottomMargin = a.dp(16);
+        panSearchWorkbench.addView(card, cardLp);
     }
 
     /** Moves focus to the card awaited after "加载更多", once it is laid out. */
