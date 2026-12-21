@@ -6268,15 +6268,33 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         )
 
     def test_ios_wallet_redesign_multi_ratings_and_fluid_search_guardrails(self):
-        # 1. Apple Wallet Stacked Card Deck component & Unified Netdisk + Source Config Center
+        # 1. Tactile Physical Card Deck (Pinch-to-Zoom + 3-Way Floating Pills + Top-Docked Shared-Element Detail)
+        physics_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Utils" / "MarcoPhysicalDeckPhysics.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public enum MarcoDeckSpacingMode",
+            "public struct MarcoPhysicalDeckCardPose",
+            "public enum MarcoPhysicalDeckPhysics",
+            "public static func visualPitch(",
+            "public static func adjustedScrollOffsetForPinch(",
+        ):
+            self.assertIn(token, physics_src, f"MarcoPhysicalDeckPhysics.swift missing {token}")
+
         wallet_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoWalletCardStackView.swift"
         ).read_text(encoding="utf-8")
         for token in (
+            "public enum MarcoWalletHubTab",
             "public struct MarcoWalletCardSpec",
             "public final class MarcoWalletCardView",
+            "public final class MarcoFloatingDeckTabBarView",
             "public final class MarcoWalletCardStackView",
+            "UIPinchGestureRecognizer",
+            "public func setSpacingMode(",
             "public func setFanned(",
+            "marco.wallet.detail.back_button",
+            "marco.wallet.floating_tab_bar",
         ):
             self.assertIn(token, wallet_src, f"MarcoWalletCardStackView.swift missing {token}")
 
@@ -6284,8 +6302,15 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "ConfigCenterViewController.swift"
         ).read_text(encoding="utf-8")
         for token in (
-            "private let sourceCentersWalletDeck = MarcoWalletCardStackView()",
-            "private let netdiskWalletDeck = MarcoWalletCardStackView()",
+            "private let walletDeck = MarcoWalletCardStackView()",
+            "private let floatingTabBar = MarcoFloatingDeckTabBarView()",
+            "marco.settings.sources.add_resource_library",
+            "marco.wallet.more_management_button",
+            "marco.wallet.spacing_mode_pill",
+            "marco.settings.sources.batch_site_manager",
+            "marco.settings.sources.spider_gateway_entry",
+            "marco.settings.sources.subscriptions_wallet",
+            "marco.settings.sources.live_wallet",
             "private final class NetdiskDriveActionSheetViewController",
             "private func presentDriveActionPopup(for provider: NetdiskProvider)",
             "private func executeSourceConfigOption(",
@@ -6329,22 +6354,16 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(token, search_src, f"SearchViewController.swift missing {token}")
 
-        # 4. Redesigned SourcesSettingsViewController (Top-Right Add Library, Sub & Live Wallet Decks, Spider Gateway Subpage, Runtime Mini-Cards)
+        # 4. Unified SourcesSettingsViewController entry (embedding 3-tab wallet hub on .subscriptions + Runtime Sheet + Spider Gateway Subpage)
         sources_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SourcesSettingsViewController.swift"
         ).read_text(encoding="utf-8")
         for token in (
             "public final class SourcesSettingsViewController:",
             "public final class SpiderGatewaySettingsViewController:",
-            "marco.settings.sources.add_resource_library",
-            "marco.settings.sources.batch_site_manager",
-            "marco.settings.sources.spider_gateway_entry",
-            "marco.settings.sources.subscriptions_wallet",
-            "marco.settings.sources.live_wallet",
-            "marco.settings.sources.runtimes_section",
+            "internal final class SourcesRuntimeStatusSheetController:",
             "private final class SourcesRuntimeMiniCardView",
-            "private final class SubscriptionCardDetailSheetController",
-            "private final class LiveSourceCardDetailSheetController",
+            "ConfigCenterViewController(store: store, initialTab: initialTab)",
         ):
             self.assertIn(token, sources_src, f"SourcesSettingsViewController.swift missing {token}")
 

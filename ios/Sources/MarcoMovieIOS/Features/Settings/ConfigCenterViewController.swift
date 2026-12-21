@@ -3,6 +3,7 @@
 
 import MarcoIOSCore
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - Brand Visual Styling for All 11 Personal Netdisks
 
@@ -1104,9 +1105,9 @@ private final class NetdiskDriveActionSheetViewController: UIViewController {
     }
 }
 
-// MARK: - Unified Config Center View Controller (All 11 Mainstream Drives & Chain C One-Tap Sync)
+// MARK: - Unified Physical Card Wallet Hub (订阅 | 直播 | 网盘 + Pinch-to-Zoom + Shared-Element Detail Dock)
 
-public final class ConfigCenterViewController: UIViewController {
+public final class ConfigCenterViewController: UIViewController, UIDocumentPickerDelegate {
     private static var displayProviders: [NetdiskProvider] {
         NetdiskProvider.defaultOrder
     }
@@ -1114,69 +1115,84 @@ public final class ConfigCenterViewController: UIViewController {
     private let store: AppStateStore
     private let initialDriveFilter: NetdiskProvider?
     private let focusSourceConfigCenters: Bool
+    private var activeTab: MarcoWalletHubTab
 
-    private let scrollView = UIScrollView()
-    private let contentStack = UIStackView()
-    private var contentLeadingConstraint: NSLayoutConstraint?
-    private var contentTrailingConstraint: NSLayoutConstraint?
+    /// Optional callback invoked when right navigation bar items refresh (used when embedded by `SourcesSettingsViewController`).
+    internal var onNavigationItemsUpdated: (([UIBarButtonItem]) -> Void)?
 
-    /// Exposed for layout verification tests to assert full-width non-shrunk card stacking.
+    /// Exposed for layout verification tests to assert full-width non-shrunk top layout.
     public var mainContentStackForTesting: UIStackView { contentStack }
 
-    /// Exposed for performance regression tests verifying collapsed cards do not eagerly construct UITextView detail bodies on load.
+    /// Exposed for performance regression tests verifying collapsed netdisk cards do not eagerly construct UITextView detail bodies on load.
     public var builtDetailCardCountForTesting: Int {
         driveCards.values.filter(\.isDetailBodyBuiltForTesting).count
     }
 
-    /// Exposed for simulator QA verifying interactive floating Apple Wallet lift/put-back behavior.
-    public var sourceCentersWalletDeckForTesting: MarcoWalletCardStackView { sourceCentersWalletDeck }
-    public var netdiskWalletDeckForTesting: MarcoWalletCardStackView { netdiskWalletDeck }
+    /// Exposed for simulator QA verifying interactive physical card deck, pinch-to-zoom, and 3-way tab switching.
+    public var sourceCentersWalletDeckForTesting: MarcoWalletCardStackView { walletDeck }
+    public var netdiskWalletDeckForTesting: MarcoWalletCardStackView { walletDeck }
+    public var subscriptionsWalletDeckForTesting: MarcoWalletCardStackView { walletDeck }
+    public var liveSourcesWalletDeckForTesting: MarcoWalletCardStackView { walletDeck }
+    public var activeWalletTabForTesting: MarcoWalletHubTab { activeTab }
+    public var floatingTabBarForTesting: MarcoFloatingDeckTabBarView { floatingTabBar }
 
-    // Privacy Space One-Click Outer Settings Import Banner (shown only when unlocked)
-    private let privacyImportBanner = UIView()
-    private let privacyImportButton = UIButton(type: .system)
+    public func selectWalletTabForTesting(_ tab: MarcoWalletHubTab, animated: Bool = false) {
+        selectTab(tab, animated: animated)
+    }
 
-    // Top Summary Card (high-contrast opaque cardSurface so Light & Dark readability always exceeds WCAG AA/AAA)
+    // Minimal Editorial Studio Header (opaque MarcoColors.cardSurface — never dark smoky MarcoGlassSurfaceView)
     private let summaryCard = UIView()
+    private let contentStack = UIStackView()
+    private var contentLeadingConstraint: NSLayoutConstraint?
+    private var contentTrailingConstraint: NSLayoutConstraint?
     private let summaryTitleLabel = UILabel()
+    private let summaryCountPill = UILabel()
+    private let spacingModePillButton = UIButton(type: .system)
     private let summaryStatsLabel = UILabel()
+
+    // Slim horizontal contextual 1-tap utility strip (changes cleanly per active tab)
+    private let utilityScrollView = UIScrollView()
+    private let utilityPillStack = UIStackView()
+    private let syncAllButton = UIButton(type: .system)
+    private let priorityButton = UIButton(type: .system)
+    private let validateAllButton = UIButton(type: .system)
+    private let lanTransferButton = UIButton(type: .system)
+    private let batchSitesPillButton = UIButton(type: .system)
+    private let spiderGatewayPillButton = UIButton(type: .system)
+    private let runtimesPillButton = UIButton(type: .system)
+    private let addRemoteLivePillButton = UIButton(type: .system)
+    private let importLocalLivePillButton = UIButton(type: .system)
+    private let privacyImportButton = UIButton(type: .system)
     private let priorityStripView = UIView()
     private let prioritySummaryLabel = UILabel()
-    private let prioritizeLoggedInSwitch = UISwitch()
-    private let syncAllButton = UIButton(type: .system)
+
+    // Transient feedback receipt banner (hidden until sync / mutation produces a status receipt)
     private let syncReceiptBanner = UIView()
     private let syncReceiptLabel = UILabel()
-    private let priorityButton = UIButton(type: .system)
-    private let lanTransferButton = UIButton(type: .system)
-    private let validateAllButton = UIButton(type: .system)
+    private var receiptHideWorkItem: DispatchWorkItem?
 
-    // Section 1: Dedicated Per-Source Config Center Wallet Deck (auto-detected subscription config centers)
-    private let sourceCentersContainer = UIView()
-    private let sourceCentersTitleLabel = UILabel()
-    private let sourceCentersSubtitleLabel = UILabel()
-    private let sourceCentersFanButton = UIButton(type: .system)
-    private let sourceCentersWalletDeck = MarcoWalletCardStackView()
+    // Full-Canvas Interactive Physical Card Deck + Bottom Floating 3-Way Pill Dock
+    private let walletDeck = MarcoWalletCardStackView()
+    private let bottomFadeLayer = CAGradientLayer()
+    private let bottomFadeView = UIView()
+    private let floatingTabBar = MarcoFloatingDeckTabBarView()
+
+    // Top-right nav bar buttons (+ 添加源 & ··· 更多管理)
+    private let addSourceNavButton = UIButton(type: .system)
+    private let moreManageNavButton = UIButton(type: .system)
+
+    // Backing Data — Subscriptions & Live Sources
+    private var subscriptions: [SubscriptionEntry] = []
+    private var standaloneLives: [StandaloneLiveSource] = []
+    private var bundledLives: [LiveSource] = []
+
+    // Backing Data — Per-Source Config Centers (loaded off-main-thread!)
     private var sourceCenterStatuses: [SourceConfigCenterStatus] = []
     private var sourceCentersLoadTask: Task<Void, Never>?
     private var sourceCentersLoadGeneration: UInt64 = 0
     private var needsFullRefreshWhenVisible = false
 
-    // Section 2: 11 Personal Netdisks Wallet Deck + Compact Action Popup Sheet
-    private let netdiskWalletContainer = UIView()
-    private let netdiskWalletTitleLabel = UILabel()
-    private let netdiskWalletCountPill = UILabel()
-    private let netdiskWalletFanButton = UIButton(type: .system)
-    private let netdiskWalletDeck = MarcoWalletCardStackView()
-    private weak var activeDriveSheet: NetdiskDriveActionSheetViewController?
-    private var activeSheetProvider: NetdiskProvider?
-
-    // Horizontal Scrollable Filter Pill Strip ("全部" + 11 Drives)
-    private let filterScrollView = UIScrollView()
-    private let filterPillStack = UIStackView()
-    private var selectedFilterProvider: NetdiskProvider?
-    private var filterAllPillButton: UIButton?
-    private var filterProviderPillButtons: [NetdiskProvider: UIButton] = [:]
-
+    // Backing Data — 11 Personal Netdisks (lazy detail card cache)
     private struct DriveCredentialSnapshot {
         let credential: String
         let isLoggedIn: Bool
@@ -1187,6 +1203,9 @@ public final class ConfigCenterViewController: UIViewController {
     private var lastDriveSnapshots: [NetdiskProvider: DriveCredentialSnapshot] = [:]
     private var expandedProviders: Set<NetdiskProvider> = []
     private var feedbackByProvider: [NetdiskProvider: (text: String, isError: Bool)] = [:]
+    private weak var activeDriveSheet: NetdiskDriveActionSheetViewController?
+    private var activeSheetProvider: NetdiskProvider?
+
     private enum UcQrMode {
         case pcCookie
         case tvToken
@@ -1200,7 +1219,7 @@ public final class ConfigCenterViewController: UIViewController {
     private var immediateQrPollTask: Task<Void, Never>?
     private var isImmediateQrPollInFlight = false
     private var didScrollToInitialDrive = false
-    private var didScrollToSourceCenters = false
+    private var didFocusSourceCenters = false
 
     private let autoOpenBrowserOnLogin: Bool
     private var didAutoOpenBrowserAfterLogin = false
@@ -1216,12 +1235,14 @@ public final class ConfigCenterViewController: UIViewController {
         store: AppStateStore = .shared,
         initialDriveFilter: NetdiskProvider? = nil,
         autoOpenBrowserOnLogin: Bool = false,
-        focusSourceConfigCenters: Bool = false
+        focusSourceConfigCenters: Bool = false,
+        initialTab: MarcoWalletHubTab = .netdisk
     ) {
         self.store = store
         self.initialDriveFilter = initialDriveFilter
         self.autoOpenBrowserOnLogin = autoOpenBrowserOnLogin
         self.focusSourceConfigCenters = focusSourceConfigCenters
+        self.activeTab = (initialDriveFilter != nil || focusSourceConfigCenters) ? .netdisk : initialTab
         super.init(nibName: nil, bundle: nil)
         if let initial = initialDriveFilter {
             expandedProviders.insert(initial)
@@ -1234,6 +1255,7 @@ public final class ConfigCenterViewController: UIViewController {
     }
 
     deinit {
+        receiptHideWorkItem?.cancel()
         sourceCentersLoadTask?.cancel()
         qrPollTask?.cancel()
         immediateQrPollTask?.cancel()
@@ -1245,13 +1267,15 @@ public final class ConfigCenterViewController: UIViewController {
         store: AppStateStore = .shared,
         initialDriveFilter: NetdiskProvider? = nil,
         autoOpenBrowserOnLogin: Bool = false,
-        focusSourceConfigCenters: Bool = false
+        focusSourceConfigCenters: Bool = false,
+        initialTab: MarcoWalletHubTab = .netdisk
     ) {
         let vc = ConfigCenterViewController(
             store: store,
             initialDriveFilter: initialDriveFilter,
             autoOpenBrowserOnLogin: autoOpenBrowserOnLogin,
-            focusSourceConfigCenters: focusSourceConfigCenters
+            focusSourceConfigCenters: focusSourceConfigCenters,
+            initialTab: initialTab
         )
         vc.navigationItem.leftBarButtonItem = UIBarButtonItem(
             title: "完成",
@@ -1261,7 +1285,7 @@ public final class ConfigCenterViewController: UIViewController {
         )
         let options = MarcoModalOptions(
             detents: [.large],
-            preferredFormSheetSize: CGSize(width: 580, height: 680),
+            preferredFormSheetSize: CGSize(width: 580, height: 700),
             prefersGrabberVisible: true,
             wrapInNavigationController: true
         )
@@ -1270,66 +1294,36 @@ public final class ConfigCenterViewController: UIViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        navigationItem.title = "网盘与配置中心"
+        navigationItem.title = ""
         navigationItem.largeTitleDisplayMode = .never
         view.backgroundColor = MarcoColors.canvasBackground
 
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
-            title: "线路排序",
-            style: .plain,
-            target: self,
-            action: #selector(openDrivePriorityTapped)
-        )
+        configureNavigationButtons()
+        setupUnifiedWalletLayout()
+        buildMinimalStudioHeader()
+        buildPhysicalDeckAndBottomPills()
 
-        setupLayout()
-        buildSummaryCard()
-        buildSourceConfigCentersSection()
-        buildFilterAndDriveCards()
-        refreshAllUI(refreshSourceCenters: true)
+        // If caller specifically requested an initial drive filter, lazily pre-build ONLY that one card
+        // so `builtDetailCardCountForTesting == 1` while default opening keeps `0`.
+        if let initial = initialDriveFilter {
+            _ = ensureDriveCard(for: initial)
+            refreshCard(for: initial)
+        }
+
+        floatingTabBar.setSelectedTab(activeTab, animated: false)
+        refreshAllUI(refreshSourceCenters: true, animatedDeck: false)
 
         let nc = NotificationCenter.default
-        nc.addObserver(
-            self,
-            selector: #selector(handleStateChanged),
-            name: .marcoStateDidChange,
-            object: nil
-        )
-        nc.addObserver(
-            self,
-            selector: #selector(handlePrivacyDidChange),
-            name: .marcoPrivacyDidChange,
-            object: nil
-        )
-        nc.addObserver(
-            self,
-            selector: #selector(handleAppReturnedToForeground),
-            name: UIApplication.didBecomeActiveNotification,
-            object: nil
-        )
-        nc.addObserver(
-            self,
-            selector: #selector(handleAppReturnedToForeground),
-            name: UIApplication.willEnterForegroundNotification,
-            object: nil
-        )
-        nc.addObserver(
-            self,
-            selector: #selector(handleKeyboardWillChangeFrame(_:)),
-            name: UIResponder.keyboardWillChangeFrameNotification,
-            object: nil
-        )
-        nc.addObserver(
-            self,
-            selector: #selector(handleKeyboardWillHide(_:)),
-            name: UIResponder.keyboardWillHideNotification,
-            object: nil
-        )
+        nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoStateDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoSiteDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handlePrivacyDidChange), name: .marcoPrivacyDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleAppReturnedToForeground), name: UIApplication.didBecomeActiveNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleAppReturnedToForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
     }
 
     private func syncWalletFloatingStageHost() {
-        let host = navigationController?.view ?? view
-        sourceCentersWalletDeck.floatingStageHostView = host
-        netdiskWalletDeck.floatingStageHostView = host
+        let host = navigationController?.view ?? parent?.navigationController?.view ?? view
+        walletDeck.floatingStageHostView = host
     }
 
     public override func viewWillAppear(_ animated: Bool) {
@@ -1337,15 +1331,14 @@ public final class ConfigCenterViewController: UIViewController {
         syncWalletFloatingStageHost()
         if needsFullRefreshWhenVisible {
             needsFullRefreshWhenVisible = false
-            refreshAllUI(refreshSourceCenters: true)
+            refreshAllUI(refreshSourceCenters: true, animatedDeck: false)
         }
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         if isMovingFromParent || isBeingDismissed {
-            sourceCentersWalletDeck.putBackLiftedCard(animated: false)
-            netdiskWalletDeck.putBackLiftedCard(animated: false)
+            walletDeck.putBackLiftedCard(animated: false)
         }
     }
 
@@ -1353,6 +1346,7 @@ public final class ConfigCenterViewController: UIViewController {
         super.viewDidLayoutSubviews()
         syncWalletFloatingStageHost()
         updateContentHorizontalMargins()
+        updateBottomFadeGradient()
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -1362,18 +1356,9 @@ public final class ConfigCenterViewController: UIViewController {
             updateContentHorizontalMargins()
         }
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            updateFilterPillStyles()
-            summaryCard.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-            priorityStripView.applyHairlineBorder(color: Self.priorityStripBorderColor)
-            priorityButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-            lanTransferButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-            validateAllButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-            syncReceiptBanner.applyHairlineBorder(color: MarcoColors.success.withAlphaComponent(0.36))
-            privacyImportBanner.applyHairlineBorder(color: MarcoColors.ratingGold.withAlphaComponent(0.45))
-            sourceCentersContainer.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-            netdiskWalletContainer.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-            renderSourceConfigCenterRows()
-            renderNetdiskWalletDeck(snapshots: lastDriveSnapshots)
+            refreshChromeStylesForTraitChange()
+            updateBottomFadeGradient()
+            renderActiveTabDeck(animated: false)
         }
     }
 
@@ -1382,18 +1367,17 @@ public final class ConfigCenterViewController: UIViewController {
         syncWalletFloatingStageHost()
         if !didScrollToInitialDrive, let target = initialDriveFilter {
             didScrollToInitialDrive = true
+            selectTab(.netdisk, animated: false)
             presentDriveActionPopup(for: target)
-        } else if focusSourceConfigCenters, !didScrollToSourceCenters, !sourceCentersContainer.isHidden {
-            didScrollToSourceCenters = true
-            view.layoutIfNeeded()
-            let rect = sourceCentersContainer.convert(sourceCentersContainer.bounds, to: scrollView)
-            scrollView.scrollRectToVisible(rect.insetBy(dx: 0, dy: -14), animated: true)
+        } else if focusSourceConfigCenters, !didFocusSourceCenters {
+            didFocusSourceCenters = true
+            selectTab(.netdisk, animated: false)
+            walletDeck.resetScrollToTop(animated: true)
         }
     }
 
     @objc private func closeSheetTapped() {
-        sourceCentersWalletDeck.putBackLiftedCard(animated: false)
-        netdiskWalletDeck.putBackLiftedCard(animated: false)
+        walletDeck.putBackLiftedCard(animated: false)
         sourceCentersLoadTask?.cancel()
         qrPollTask?.cancel()
         immediateQrPollTask?.cancel()
@@ -1406,39 +1390,18 @@ public final class ConfigCenterViewController: UIViewController {
             return
         }
         needsFullRefreshWhenVisible = false
-        refreshAllUI(refreshSourceCenters: true)
+        refreshAllUI(refreshSourceCenters: true, animatedDeck: false)
     }
 
     @objc private func handlePrivacyDidChange() {
         cancelActiveQr()
         feedbackByProvider.removeAll()
         needsFullRefreshWhenVisible = false
-        refreshAllUI(refreshSourceCenters: true)
-    }
-
-    @objc private func importOuterSettingsTapped(_ sender: UIButton) {
-        MarcoHaptics.selection()
-        store.presentImportOuterSettingsSheet(from: self, sourceView: sender) { [weak self] _ in
-            self?.refreshAllUI()
-        }
+        refreshAllUI(refreshSourceCenters: true, animatedDeck: false)
     }
 
     @objc private func handleAppReturnedToForeground() {
         pollActiveQrSessionNow()
-    }
-
-    @objc private func handleKeyboardWillChangeFrame(_ note: Notification) {
-        guard let endFrame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-        let localFrame = view.convert(endFrame, from: nil)
-        let overlap = max(0, view.bounds.maxY - localFrame.minY - view.safeAreaInsets.bottom)
-        let bottomInset = max(24, overlap + 16)
-        scrollView.contentInset.bottom = bottomInset
-        scrollView.verticalScrollIndicatorInsets.bottom = bottomInset
-    }
-
-    @objc private func handleKeyboardWillHide(_ note: Notification) {
-        scrollView.contentInset.bottom = 24
-        scrollView.verticalScrollIndicatorInsets.bottom = 24
     }
 
     private func updateContentHorizontalMargins() {
@@ -1448,7 +1411,7 @@ public final class ConfigCenterViewController: UIViewController {
         if width > 860 {
             sideMargin = max(24, floor((width - 720) * 0.5))
         } else {
-            sideMargin = traitCollection.horizontalSizeClass == .regular ? 24 : 16
+            sideMargin = traitCollection.horizontalSizeClass == .regular ? 24 : 18
         }
         if contentLeadingConstraint?.constant != sideMargin {
             contentLeadingConstraint?.constant = sideMargin
@@ -1456,226 +1419,420 @@ public final class ConfigCenterViewController: UIViewController {
         }
     }
 
-    // MARK: - View Construction
+    private func updateBottomFadeGradient() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bottomFadeLayer.frame = bottomFadeView.bounds
+        let bg = MarcoColors.canvasBackground.resolvedColor(with: traitCollection)
+        bottomFadeLayer.colors = [
+            bg.withAlphaComponent(0.0).cgColor,
+            bg.withAlphaComponent(0.76).cgColor,
+            bg.withAlphaComponent(0.96).cgColor,
+        ]
+        bottomFadeLayer.locations = [0.0, 0.58, 1.0]
+        CATransaction.commit()
+    }
 
-    private func setupLayout() {
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.alwaysBounceVertical = true
-        scrollView.keyboardDismissMode = .interactive
-        scrollView.contentInset.bottom = 24
-        scrollView.verticalScrollIndicatorInsets.bottom = 24
-        view.addSubview(scrollView)
+    // MARK: - Top-Right Navigation Items (+ 添加源 & ··· Management Menu)
+
+    internal func makeNavigationRightBarButtonItems() -> [UIBarButtonItem] {
+        rebuildNavigationMenus()
+        navigationItem.rightBarButtonItems = nil
+        return [
+            UIBarButtonItem(customView: addSourceNavButton),
+            UIBarButtonItem(customView: moreManageNavButton),
+        ]
+    }
+
+    private func configureNavigationButtons() {
+        // Prominent Top-Right "+ 添加源" capsule button
+        addSourceNavButton.translatesAutoresizingMaskIntoConstraints = false
+        addSourceNavButton.accessibilityIdentifier = "marco.settings.sources.add_resource_library"
+        addSourceNavButton.setTitle(" 添加源", for: .normal)
+        addSourceNavButton.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        addSourceNavButton.applyContinuousCorners(16)
+        addSourceNavButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 11, bottom: 0, right: 12)
+        addSourceNavButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        addSourceNavButton.showsMenuAsPrimaryAction = true
+
+        // Clean Circular "···" Management Menu button
+        moreManageNavButton.translatesAutoresizingMaskIntoConstraints = false
+        moreManageNavButton.accessibilityIdentifier = "marco.wallet.more_management_button"
+        moreManageNavButton.accessibilityLabel = "更多源与网盘管理"
+        moreManageNavButton.applyContinuousCorners(16)
+        moreManageNavButton.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        moreManageNavButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        moreManageNavButton.showsMenuAsPrimaryAction = true
+
+        applyNavButtonColors()
+        rebuildNavigationMenus()
+        if parent == nil {
+            navigationItem.rightBarButtonItems = [
+                UIBarButtonItem(customView: addSourceNavButton),
+                UIBarButtonItem(customView: moreManageNavButton),
+            ]
+        }
+    }
+
+    private func applyNavButtonColors() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let pillFill = isDark
+            ? UIColor(red: 0.96, green: 0.97, blue: 0.99, alpha: 1.0)
+            : UIColor(red: 0.08, green: 0.09, blue: 0.11, alpha: 1.0)
+        let pillInk = isDark
+            ? UIColor(red: 0.08, green: 0.09, blue: 0.11, alpha: 1.0)
+            : UIColor.white
+        addSourceNavButton.backgroundColor = pillFill
+        addSourceNavButton.setTitleColor(pillInk, for: .normal)
+        addSourceNavButton.tintColor = pillInk
+        addSourceNavButton.setImage(
+            MarcoSymbols.image("plus", pointSize: 12.5, weight: .bold, hierarchicalColor: pillInk),
+            for: .normal
+        )
+
+        moreManageNavButton.backgroundColor = Self.secondaryPillFillColor
+        moreManageNavButton.tintColor = MarcoColors.primaryText
+        moreManageNavButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        moreManageNavButton.setImage(
+            MarcoSymbols.image("ellipsis", pointSize: 14, weight: .bold, hierarchicalColor: MarcoColors.primaryText),
+            for: .normal
+        )
+    }
+
+    private func rebuildNavigationMenus() {
+        // 1. "+ 添加源" pull-down menu (covers Subscriptions, Live, and Personal Resource Libraries!)
+        let addRemoteSubAction = UIAction(
+            title: "添加远程订阅源（URL / 多仓）",
+            image: UIImage(systemName: "globe")
+        ) { [weak self] _ in
+            MarcoHaptics.selection()
+            self?.promptAddUrlSubscription()
+        }
+        let addJsonSubAction = UIAction(
+            title: "粘贴本地 JSON 订阅配置",
+            image: UIImage(systemName: "doc.text")
+        ) { [weak self] _ in
+            MarcoHaptics.selection()
+            self?.promptAddJsonSubscription()
+        }
+        let addRemoteLiveAction = UIAction(
+            title: "添加远程直播源（M3U / TXT）",
+            image: UIImage(systemName: "antenna.radiowaves.left.and.right")
+        ) { [weak self] _ in
+            MarcoHaptics.selection()
+            self?.promptStandaloneLiveEditor(existing: nil)
+        }
+        let addLocalLiveAction = UIAction(
+            title: "导入本地直播文件（.m3u / .txt）",
+            image: UIImage(systemName: "folder.fill")
+        ) { [weak self] _ in
+            MarcoHaptics.selection()
+            self?.presentLocalLiveFilePicker()
+        }
+        let addMediaLibraryAction = UIAction(
+            title: "添加资源库（Emby / NAS / 网盘）",
+            image: UIImage(systemName: "externaldrive.fill.badge.icloud")
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            MarcoHaptics.selection()
+            AddResourceLibraryViewController.presentSheet(from: self, store: self.store)
+        }
+
+        let sourceGroup = UIMenu(options: .displayInline, children: [addRemoteSubAction, addJsonSubAction])
+        let liveGroup = UIMenu(options: .displayInline, children: [addRemoteLiveAction, addLocalLiveAction])
+        let mediaGroup = UIMenu(options: .displayInline, children: [addMediaLibraryAction])
+        addSourceNavButton.menu = UIMenu(title: "添加片源与资源库", children: [sourceGroup, liveGroup, mediaGroup])
+
+        // 2. "···" Unified Management & Pinch-Spacing Menu
+        let currentMode = walletDeck.currentSpacingMode
+        let densityActions = MarcoDeckSpacingMode.allCases.map { mode in
+            UIAction(
+                title: mode.displayTitle,
+                image: UIImage(systemName: mode.symbolName),
+                state: mode == currentMode ? .on : .off
+            ) { [weak self] _ in
+                guard let self = self else { return }
+                MarcoHaptics.selection()
+                self.walletDeck.setSpacingMode(mode, animated: true, showHud: true)
+                self.updateSpacingModePill()
+                self.rebuildNavigationMenus()
+            }
+        }
+        let densityMenu = UIMenu(
+            title: "卡片间距排布（支持双指捏合）",
+            image: UIImage(systemName: currentMode.symbolName),
+            children: densityActions
+        )
+
+        let sourceManagementMenu = UIMenu(
+            title: "片源与引擎管理",
+            options: .displayInline,
+            children: [
+                UIAction(title: "片源与线路批量管理", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
+                    self?.openBatchSiteManagerTapped()
+                },
+                UIAction(title: "蜘蛛网关配置（JAR 转发）", image: UIImage(systemName: "network")) { [weak self] _ in
+                    self?.openSpiderGatewayTapped()
+                },
+                UIAction(title: "本机脚本与解码运行时状态", image: UIImage(systemName: "cpu")) { [weak self] _ in
+                    self?.openRuntimesSheetTapped()
+                },
+            ]
+        )
+
+        let prioritizeOn = store.storage.preferences().prioritizeLoggedInDrives
+        var netdiskActions: [UIAction] = [
+            UIAction(title: "一键同步 Cookie 至全部订阅源", image: UIImage(systemName: "arrow.triangle.2.circlepath")) { [weak self] _ in
+                self?.syncAllNetdiskCredentialsTapped()
+            },
+            UIAction(
+                title: "优先展示已登录网盘线路",
+                image: UIImage(systemName: "checkmark.circle"),
+                state: prioritizeOn ? .on : .off
+            ) { [weak self] _ in
+                guard let self = self else { return }
+                MarcoHaptics.selection()
+                self.store.savePlaybackPreferences { $0.prioritizeLoggedInDrives.toggle() }
+                self.refreshAllUI(refreshSourceCenters: false, animatedDeck: false)
+            },
+            UIAction(title: "网盘线路优先级排序", image: UIImage(systemName: "arrow.up.arrow.down")) { [weak self] _ in
+                self?.openDrivePriorityTapped()
+            },
+            UIAction(title: "校验全部网盘会话", image: UIImage(systemName: "checkmark.seal")) { [weak self] _ in
+                self?.validateAllAccountsTapped()
+            },
+            UIAction(title: "局域网扫码快传", image: UIImage(systemName: "qrcode.viewfinder")) { [weak self] _ in
+                self?.openLanTransferTapped()
+            },
+        ]
+        if store.isPrivacySpaceUnlocked {
+            netdiskActions.append(
+                UIAction(title: "一键读取外部空间设置", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
+                    guard let self = self else { return }
+                    self.importOuterSettingsTapped(self.moreManageNavButton)
+                }
+            )
+        }
+        let netdiskMenu = UIMenu(title: "网盘与同步管理", options: .displayInline, children: netdiskActions)
+
+        moreManageNavButton.menu = UIMenu(title: "卡包管理", children: [densityMenu, sourceManagementMenu, netdiskMenu])
+    }
+
+    // MARK: - View Construction (Full-Canvas Studio Layout)
+
+    private func setupUnifiedWalletLayout() {
+        summaryCard.translatesAutoresizingMaskIntoConstraints = false
+        summaryCard.accessibilityIdentifier = "marco.config_center.summary_card"
+        summaryCard.backgroundColor = MarcoColors.cardSurface
+        view.addSubview(summaryCard)
+
+        let headerSeparator = UIView()
+        headerSeparator.translatesAutoresizingMaskIntoConstraints = false
+        headerSeparator.backgroundColor = MarcoColors.hairlineBorder
+        summaryCard.addSubview(headerSeparator)
 
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         contentStack.axis = .vertical
-        contentStack.spacing = 16
+        contentStack.spacing = 9
         contentStack.alignment = .fill
-        scrollView.addSubview(contentStack)
+        summaryCard.addSubview(contentStack)
+
+        walletDeck.translatesAutoresizingMaskIntoConstraints = false
+        walletDeck.accessibilityIdentifier = "marco.config_center.netdisk_wallet_deck"
+        walletDeck.deckTopInset = 10
+        walletDeck.deckBottomInset = 102
+        walletDeck.floatingStageHostView = navigationController?.view ?? view
+        walletDeck.onSpacingModeChanged = { [weak self] _, _ in
+            self?.updateSpacingModePill()
+            self?.rebuildNavigationMenus()
+        }
+        walletDeck.onCardExpansionChanged = { [weak self] isExpanded, _ in
+            self?.handleDeckExpansionChanged(isExpanded: isExpanded)
+        }
+        view.addSubview(walletDeck)
+
+        bottomFadeView.translatesAutoresizingMaskIntoConstraints = false
+        bottomFadeView.isUserInteractionEnabled = false
+        bottomFadeView.backgroundColor = .clear
+        bottomFadeView.layer.addSublayer(bottomFadeLayer)
+        view.addSubview(bottomFadeView)
+
+        floatingTabBar.onSelectTab = { [weak self] tab in
+            self?.selectTab(tab, animated: true)
+        }
+        view.addSubview(floatingTabBar)
 
         let guide = view.safeAreaLayoutGuide
-        let initialMargin: CGFloat = traitCollection.horizontalSizeClass == .regular ? 24 : 16
-        let leadingC = contentStack.leadingAnchor.constraint(
-            equalTo: scrollView.contentLayoutGuide.leadingAnchor,
-            constant: initialMargin
-        )
-        let trailingC = contentStack.trailingAnchor.constraint(
-            equalTo: scrollView.contentLayoutGuide.trailingAnchor,
-            constant: -initialMargin
-        )
+        let initialMargin: CGFloat = traitCollection.horizontalSizeClass == .regular ? 24 : 18
+        let leadingC = contentStack.leadingAnchor.constraint(equalTo: summaryCard.leadingAnchor, constant: initialMargin)
+        let trailingC = contentStack.trailingAnchor.constraint(equalTo: summaryCard.trailingAnchor, constant: -initialMargin)
         contentLeadingConstraint = leadingC
         contentTrailingConstraint = trailingC
 
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: guide.topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            summaryCard.topAnchor.constraint(equalTo: guide.topAnchor),
+            summaryCard.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            summaryCard.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 
-            scrollView.contentLayoutGuide.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
-
-            contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 14),
-            contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -28),
+            contentStack.topAnchor.constraint(equalTo: summaryCard.topAnchor, constant: 8),
+            contentStack.bottomAnchor.constraint(equalTo: summaryCard.bottomAnchor, constant: -10),
             leadingC,
             trailingC,
+
+            headerSeparator.leadingAnchor.constraint(equalTo: summaryCard.leadingAnchor),
+            headerSeparator.trailingAnchor.constraint(equalTo: summaryCard.trailingAnchor),
+            headerSeparator.bottomAnchor.constraint(equalTo: summaryCard.bottomAnchor),
+            headerSeparator.heightAnchor.constraint(equalToConstant: 1.0 / max(UIScreen.main.scale, 1.0)),
+
+            walletDeck.topAnchor.constraint(equalTo: summaryCard.bottomAnchor),
+            walletDeck.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            walletDeck.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            walletDeck.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            bottomFadeView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            bottomFadeView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            bottomFadeView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            bottomFadeView.heightAnchor.constraint(equalToConstant: 108),
+
+            floatingTabBar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            floatingTabBar.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -10),
         ])
     }
 
-    private func buildSummaryCard() {
-        privacyImportBanner.translatesAutoresizingMaskIntoConstraints = false
-        privacyImportBanner.backgroundColor = MarcoColors.ratingGold.withAlphaComponent(0.12)
-        privacyImportBanner.applyContinuousCorners(MarcoRadii.card)
-        privacyImportBanner.applyHairlineBorder(color: MarcoColors.ratingGold.withAlphaComponent(0.45))
-        privacyImportBanner.isHidden = !store.isPrivacySpaceUnlocked
+    private func buildMinimalStudioHeader() {
+        // Row 1: Bold left-aligned Editorial Title ("订阅" / "直播" / "网盘") + Count Badge + Compact Pinch Density Pill
+        let titleRow = UIStackView()
+        titleRow.axis = .horizontal
+        titleRow.alignment = .center
+        titleRow.spacing = 8
 
-        let privStack = UIStackView()
-        privStack.translatesAutoresizingMaskIntoConstraints = false
-        privStack.axis = .vertical
-        privStack.spacing = 8
-        privacyImportBanner.addSubview(privStack)
+        summaryTitleLabel.font = UIFont.systemFont(ofSize: 27, weight: .bold)
+        summaryTitleLabel.textColor = MarcoColors.primaryText
+        summaryTitleLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        let privHeaderRow = UIStackView()
-        privHeaderRow.axis = .horizontal
-        privHeaderRow.alignment = .center
-        privHeaderRow.spacing = 6
+        summaryCountPill.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .semibold)
+        summaryCountPill.textColor = MarcoColors.secondaryText
+        summaryCountPill.backgroundColor = Self.secondaryPillFillColor
+        summaryCountPill.applyContinuousCorners(10)
+        summaryCountPill.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        summaryCountPill.setContentHuggingPriority(.required, for: .horizontal)
 
-        let privIcon = UIImageView(image: MarcoSymbols.image(
-            "lock.shield.fill",
-            pointSize: 16,
-            weight: .semibold,
-            hierarchicalColor: MarcoColors.ratingGold
-        ))
-        privIcon.contentMode = .scaleAspectFit
-        privIcon.setContentHuggingPriority(.required, for: .horizontal)
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let privTitle = UILabel()
-        privTitle.text = "隐私空间独立网盘配置"
-        privTitle.font = MarcoTypography.cardTitle
-        privTitle.textColor = MarcoColors.ratingGold
+        spacingModePillButton.accessibilityIdentifier = "marco.wallet.spacing_mode_pill"
+        spacingModePillButton.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        spacingModePillButton.setTitleColor(MarcoColors.secondaryText, for: .normal)
+        spacingModePillButton.tintColor = MarcoColors.secondaryText
+        spacingModePillButton.backgroundColor = Self.secondaryPillFillColor
+        spacingModePillButton.applyContinuousCorners(13)
+        spacingModePillButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        spacingModePillButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        spacingModePillButton.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        spacingModePillButton.setContentHuggingPriority(.required, for: .horizontal)
+        spacingModePillButton.addTarget(self, action: #selector(cycleSpacingModeTapped), for: .touchUpInside)
 
-        privHeaderRow.addArrangedSubview(privIcon)
-        privHeaderRow.addArrangedSubview(privTitle)
+        titleRow.addArrangedSubview(summaryTitleLabel)
+        titleRow.addArrangedSubview(summaryCountPill)
+        titleRow.addArrangedSubview(spacer)
+        titleRow.addArrangedSubview(spacingModePillButton)
 
-        let privSub = UILabel()
-        privSub.text = "当前网盘登录态与排序仅保存在隐私空间内，也可一键深拷贝外部空间的网盘授权与配置。"
-        privSub.font = MarcoTypography.caption
-        privSub.textColor = MarcoColors.secondaryText
-        privSub.numberOfLines = 0
+        // Concise editorial subtitle (single line, clean studio hierarchy)
+        summaryStatsLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .regular)
+        summaryStatsLabel.textColor = Self.highContrastBodyInk
+        summaryStatsLabel.numberOfLines = 1
+        summaryStatsLabel.lineBreakMode = .byTruncatingTail
 
-        privacyImportButton.translatesAutoresizingMaskIntoConstraints = false
+        // Ultra-slim contextual 1-tap management pills row (keeps gallery clean while preserving 1-tap ergonomics!)
+        utilityScrollView.translatesAutoresizingMaskIntoConstraints = false
+        utilityScrollView.showsHorizontalScrollIndicator = false
+        utilityScrollView.showsVerticalScrollIndicator = false
+        utilityScrollView.alwaysBounceHorizontal = true
+        utilityScrollView.heightAnchor.constraint(equalToConstant: 34).isActive = true
+
+        utilityPillStack.translatesAutoresizingMaskIntoConstraints = false
+        utilityPillStack.axis = .horizontal
+        utilityPillStack.spacing = 8
+        utilityPillStack.alignment = .center
+        utilityScrollView.addSubview(utilityPillStack)
+
+        NSLayoutConstraint.activate([
+            utilityPillStack.topAnchor.constraint(equalTo: utilityScrollView.contentLayoutGuide.topAnchor),
+            utilityPillStack.bottomAnchor.constraint(equalTo: utilityScrollView.contentLayoutGuide.bottomAnchor),
+            utilityPillStack.leadingAnchor.constraint(equalTo: utilityScrollView.contentLayoutGuide.leadingAnchor),
+            utilityPillStack.trailingAnchor.constraint(equalTo: utilityScrollView.contentLayoutGuide.trailingAnchor),
+            utilityPillStack.heightAnchor.constraint(equalTo: utilityScrollView.frameLayoutGuide.heightAnchor),
+        ])
+
+        // Configure contextual utility pills
+        configureUtilityPill(syncAllButton, title: "一键同步", symbol: "arrow.triangle.2.circlepath", accent: true)
+        syncAllButton.accessibilityIdentifier = "marco.config_center.sync_all_button"
+        syncAllButton.addTarget(self, action: #selector(syncAllNetdiskCredentialsTapped), for: .touchUpInside)
+
+        configureUtilityPill(priorityButton, title: "线路排序", symbol: "arrow.up.arrow.down", accent: false)
+        priorityButton.addTarget(self, action: #selector(openDrivePriorityTapped), for: .touchUpInside)
+
+        configureUtilityPill(validateAllButton, title: "校验会话", symbol: "checkmark.seal", accent: false)
+        validateAllButton.addTarget(self, action: #selector(validateAllAccountsTapped), for: .touchUpInside)
+
+        configureUtilityPill(lanTransferButton, title: "扫码快传", symbol: "qrcode.viewfinder", accent: false)
+        lanTransferButton.addTarget(self, action: #selector(openLanTransferTapped), for: .touchUpInside)
+
+        configureUtilityPill(batchSitesPillButton, title: "片源管理", symbol: "slider.horizontal.3", accent: false)
+        batchSitesPillButton.accessibilityIdentifier = "marco.settings.sources.batch_site_manager"
+        batchSitesPillButton.addTarget(self, action: #selector(openBatchSiteManagerTapped), for: .touchUpInside)
+
+        configureUtilityPill(spiderGatewayPillButton, title: "蜘蛛网关", symbol: "network", accent: false)
+        spiderGatewayPillButton.accessibilityIdentifier = "marco.settings.sources.spider_gateway_entry"
+        spiderGatewayPillButton.addTarget(self, action: #selector(openSpiderGatewayTapped), for: .touchUpInside)
+
+        configureUtilityPill(runtimesPillButton, title: "本机运行时", symbol: "cpu", accent: false)
+        runtimesPillButton.accessibilityIdentifier = "marco.settings.sources.runtimes_section"
+        runtimesPillButton.addTarget(self, action: #selector(openRuntimesSheetTapped), for: .touchUpInside)
+
+        configureUtilityPill(addRemoteLivePillButton, title: "远程直播地址", symbol: "antenna.radiowaves.left.and.right", accent: true)
+        addRemoteLivePillButton.accessibilityIdentifier = "marco.settings.sources.add_live_source_button"
+        addRemoteLivePillButton.addTarget(self, action: #selector(addRemoteLiveTapped), for: .touchUpInside)
+
+        configureUtilityPill(importLocalLivePillButton, title: "本地 M3U / TXT", symbol: "folder.fill", accent: false)
+        importLocalLivePillButton.addTarget(self, action: #selector(importLocalLiveTapped), for: .touchUpInside)
+
         privacyImportButton.accessibilityIdentifier = "marco.privacy.import_outer_settings_button"
-        privacyImportButton.setTitle(" 一键读取外部空间设置", for: .normal)
+        privacyImportButton.setTitle(" 读取外部设置", for: .normal)
         privacyImportButton.setTitleColor(.black, for: .normal)
         privacyImportButton.tintColor = .black
-        privacyImportButton.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        privacyImportButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
         privacyImportButton.setImage(
-            MarcoSymbols.image("square.and.arrow.down", pointSize: 13.5, weight: .semibold, hierarchicalColor: .black),
+            MarcoSymbols.image("square.and.arrow.down", pointSize: 11.5, weight: .semibold, hierarchicalColor: .black),
             for: .normal
         )
         privacyImportButton.backgroundColor = MarcoColors.ratingGold
-        privacyImportButton.applyContinuousCorners(10)
-        privacyImportButton.contentEdgeInsets = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
-        privacyImportButton.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        privacyImportButton.applyContinuousCorners(15)
+        privacyImportButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
+        privacyImportButton.heightAnchor.constraint(equalToConstant: 30).isActive = true
         privacyImportButton.addTarget(self, action: #selector(importOuterSettingsTapped(_:)), for: .touchUpInside)
 
-        privStack.addArrangedSubview(privHeaderRow)
-        privStack.addArrangedSubview(privSub)
-        privStack.addArrangedSubview(privacyImportButton)
-
-        NSLayoutConstraint.activate([
-            privStack.topAnchor.constraint(equalTo: privacyImportBanner.topAnchor, constant: 12),
-            privStack.leadingAnchor.constraint(equalTo: privacyImportBanner.leadingAnchor, constant: 14),
-            privStack.trailingAnchor.constraint(equalTo: privacyImportBanner.trailingAnchor, constant: -14),
-            privStack.bottomAnchor.constraint(equalTo: privacyImportBanner.bottomAnchor, constant: -12),
-        ])
-        contentStack.addArrangedSubview(privacyImportBanner)
-
-        summaryCard.translatesAutoresizingMaskIntoConstraints = false
-        summaryCard.accessibilityIdentifier = "marco.config_center.summary_card"
-        summaryCard.backgroundColor = MarcoColors.cardSurface
-        summaryCard.applyContinuousCorners(MarcoRadii.card)
-        summaryCard.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-        contentStack.addArrangedSubview(summaryCard)
-
-        let vStack = UIStackView()
-        vStack.translatesAutoresizingMaskIntoConstraints = false
-        vStack.axis = .vertical
-        vStack.spacing = 10
-        summaryCard.addSubview(vStack)
-
-        let headerRow = UIStackView()
-        headerRow.axis = .horizontal
-        headerRow.alignment = .center
-        headerRow.spacing = 8
-
-        let icon = UIImageView(image: MarcoSymbols.image(
-            "externaldrive.fill.badge.icloud",
-            pointSize: 19,
-            weight: .semibold,
-            hierarchicalColor: MarcoColors.accentTint
-        ))
-        icon.contentMode = .scaleAspectFit
-        icon.setContentHuggingPriority(.required, for: .horizontal)
-
-        summaryTitleLabel.font = MarcoTypography.sectionHeader
-        summaryTitleLabel.textColor = MarcoColors.primaryText
-        summaryTitleLabel.adjustsFontSizeToFitWidth = true
-        summaryTitleLabel.minimumScaleFactor = 0.85
-
-        headerRow.addArrangedSubview(icon)
-        headerRow.addArrangedSubview(summaryTitleLabel)
-
-        summaryStatsLabel.font = MarcoTypography.cardSubtitle
-        summaryStatsLabel.textColor = Self.highContrastBodyInk
-        summaryStatsLabel.numberOfLines = 0
-
+        // Subtle priority summary chip (kept clean and hidden unless priority order customized or on tap)
         priorityStripView.translatesAutoresizingMaskIntoConstraints = false
         priorityStripView.backgroundColor = Self.priorityStripFillColor
-        priorityStripView.applyContinuousCorners(10)
+        priorityStripView.applyContinuousCorners(9)
         priorityStripView.applyHairlineBorder(color: Self.priorityStripBorderColor)
+        priorityStripView.isHidden = true
 
-        let priorityRow = UIStackView()
-        priorityRow.translatesAutoresizingMaskIntoConstraints = false
-        priorityRow.axis = .horizontal
-        priorityRow.alignment = .center
-        priorityRow.spacing = 10
-        priorityStripView.addSubview(priorityRow)
-
-        prioritySummaryLabel.font = UIFont.systemFont(ofSize: 12.2, weight: .medium)
+        prioritySummaryLabel.translatesAutoresizingMaskIntoConstraints = false
+        prioritySummaryLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
         prioritySummaryLabel.textColor = Self.priorityStripInkColor
-        prioritySummaryLabel.numberOfLines = 2
-        prioritySummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let prioritizeWrap = UIStackView()
-        prioritizeWrap.axis = .horizontal
-        prioritizeWrap.alignment = .center
-        prioritizeWrap.spacing = 6
-        prioritizeWrap.setContentHuggingPriority(.required, for: .horizontal)
-
-        let prioritizeLabel = UILabel()
-        prioritizeLabel.text = "优先已登录"
-        prioritizeLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
-        prioritizeLabel.textColor = Self.priorityStripInkColor
-        prioritizeLabel.setContentHuggingPriority(.required, for: .horizontal)
-
-        prioritizeLoggedInSwitch.onTintColor = MarcoColors.accentTint
-        prioritizeLoggedInSwitch.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
-        prioritizeLoggedInSwitch.accessibilityIdentifier = "marco.config_center.prioritize_logged_in"
-        prioritizeLoggedInSwitch.addTarget(self, action: #selector(prioritizeLoggedInChanged(_:)), for: .valueChanged)
-
-        prioritizeWrap.addArrangedSubview(prioritizeLabel)
-        prioritizeWrap.addArrangedSubview(prioritizeLoggedInSwitch)
-
-        priorityRow.addArrangedSubview(prioritySummaryLabel)
-        priorityRow.addArrangedSubview(prioritizeWrap)
-
+        prioritySummaryLabel.numberOfLines = 1
+        prioritySummaryLabel.lineBreakMode = .byTruncatingTail
+        priorityStripView.addSubview(prioritySummaryLabel)
         NSLayoutConstraint.activate([
-            priorityRow.topAnchor.constraint(equalTo: priorityStripView.topAnchor, constant: 7),
-            priorityRow.leadingAnchor.constraint(equalTo: priorityStripView.leadingAnchor, constant: 10),
-            priorityRow.trailingAnchor.constraint(equalTo: priorityStripView.trailingAnchor, constant: -8),
-            priorityRow.bottomAnchor.constraint(equalTo: priorityStripView.bottomAnchor, constant: -7),
+            prioritySummaryLabel.topAnchor.constraint(equalTo: priorityStripView.topAnchor, constant: 5),
+            prioritySummaryLabel.leadingAnchor.constraint(equalTo: priorityStripView.leadingAnchor, constant: 9),
+            prioritySummaryLabel.trailingAnchor.constraint(equalTo: priorityStripView.trailingAnchor, constant: -9),
+            prioritySummaryLabel.bottomAnchor.constraint(equalTo: priorityStripView.bottomAnchor, constant: -5),
         ])
 
-        // Chain C Prominent One-Tap Full-Chain Cookie Sync CTA
-        syncAllButton.translatesAutoresizingMaskIntoConstraints = false
-        syncAllButton.accessibilityIdentifier = "marco.config_center.sync_all_button"
-        syncAllButton.setTitle(" 一键同步 Cookie 至全部订阅源", for: .normal)
-        syncAllButton.setTitleColor(.white, for: .normal)
-        syncAllButton.tintColor = .white
-        syncAllButton.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
-        syncAllButton.titleLabel?.numberOfLines = 1
-        syncAllButton.titleLabel?.adjustsFontSizeToFitWidth = true
-        syncAllButton.titleLabel?.minimumScaleFactor = 0.85
-        syncAllButton.setImage(
-            MarcoSymbols.image("arrow.triangle.2.circlepath", pointSize: 14, weight: .semibold, hierarchicalColor: .white),
-            for: .normal
-        )
-        syncAllButton.backgroundColor = MarcoColors.accentTint
-        syncAllButton.applyContinuousCorners(12)
-        syncAllButton.contentEdgeInsets = UIEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
-        syncAllButton.heightAnchor.constraint(equalToConstant: 42).isActive = true
-        syncAllButton.addTarget(self, action: #selector(syncAllNetdiskCredentialsTapped), for: .touchUpInside)
-
-        // Inline Verification Receipt Banner (shown after one-tap or automatic sync)
+        // Transient Sync / Action Receipt Banner
         syncReceiptBanner.translatesAutoresizingMaskIntoConstraints = false
         syncReceiptBanner.accessibilityIdentifier = "marco.config_center.sync_receipt_banner"
         syncReceiptBanner.backgroundColor = MarcoColors.success.withAlphaComponent(0.13)
@@ -1683,68 +1840,158 @@ public final class ConfigCenterViewController: UIViewController {
         syncReceiptBanner.applyHairlineBorder(color: MarcoColors.success.withAlphaComponent(0.36))
         syncReceiptBanner.isHidden = true
 
+        let receiptTap = UITapGestureRecognizer(target: self, action: #selector(dismissSyncReceiptBanner))
+        syncReceiptBanner.addGestureRecognizer(receiptTap)
+
         let receiptIcon = UIImageView(image: MarcoSymbols.image(
             "checkmark.circle.fill",
-            pointSize: 15,
+            pointSize: 14,
             weight: .semibold,
             hierarchicalColor: MarcoColors.success
         ))
         receiptIcon.translatesAutoresizingMaskIntoConstraints = false
-        receiptIcon.contentMode = .scaleAspectFit
         receiptIcon.setContentHuggingPriority(.required, for: .horizontal)
 
         syncReceiptLabel.translatesAutoresizingMaskIntoConstraints = false
         syncReceiptLabel.font = MarcoTypography.caption
         syncReceiptLabel.textColor = MarcoColors.primaryText
-        syncReceiptLabel.numberOfLines = 0
+        syncReceiptLabel.numberOfLines = 2
 
         syncReceiptBanner.addSubview(receiptIcon)
         syncReceiptBanner.addSubview(syncReceiptLabel)
         NSLayoutConstraint.activate([
             receiptIcon.leadingAnchor.constraint(equalTo: syncReceiptBanner.leadingAnchor, constant: 10),
-            receiptIcon.topAnchor.constraint(equalTo: syncReceiptBanner.topAnchor, constant: 9),
-            receiptIcon.widthAnchor.constraint(equalToConstant: 16),
-            receiptIcon.heightAnchor.constraint(equalToConstant: 16),
+            receiptIcon.topAnchor.constraint(equalTo: syncReceiptBanner.topAnchor, constant: 8),
+            receiptIcon.widthAnchor.constraint(equalToConstant: 15),
+            receiptIcon.heightAnchor.constraint(equalToConstant: 15),
 
-            syncReceiptLabel.leadingAnchor.constraint(equalTo: receiptIcon.trailingAnchor, constant: 8),
+            syncReceiptLabel.leadingAnchor.constraint(equalTo: receiptIcon.trailingAnchor, constant: 7),
             syncReceiptLabel.trailingAnchor.constraint(equalTo: syncReceiptBanner.trailingAnchor, constant: -10),
-            syncReceiptLabel.topAnchor.constraint(equalTo: syncReceiptBanner.topAnchor, constant: 8),
-            syncReceiptLabel.bottomAnchor.constraint(equalTo: syncReceiptBanner.bottomAnchor, constant: -8),
+            syncReceiptLabel.topAnchor.constraint(equalTo: syncReceiptBanner.topAnchor, constant: 7),
+            syncReceiptLabel.bottomAnchor.constraint(equalTo: syncReceiptBanner.bottomAnchor, constant: -7),
         ])
 
-        configureSummaryPill(priorityButton, title: "线路排序", symbol: "arrow.up.arrow.down", primary: false)
-        priorityButton.addTarget(self, action: #selector(openDrivePriorityTapped), for: .touchUpInside)
+        contentStack.addArrangedSubview(titleRow)
+        contentStack.addArrangedSubview(summaryStatsLabel)
+        contentStack.addArrangedSubview(utilityScrollView)
+        contentStack.addArrangedSubview(syncReceiptBanner)
 
-        configureSummaryPill(lanTransferButton, title: "扫码快传", symbol: "qrcode.viewfinder", primary: false)
-        lanTransferButton.addTarget(self, action: #selector(openLanTransferTapped), for: .touchUpInside)
-
-        configureSummaryPill(validateAllButton, title: "校验会话", symbol: "checkmark.seal", primary: false)
-        validateAllButton.addTarget(self, action: #selector(validateAllAccountsTapped), for: .touchUpInside)
-
-        let btnRow = UIStackView(arrangedSubviews: [priorityButton, lanTransferButton, validateAllButton])
-        btnRow.axis = .horizontal
-        btnRow.spacing = 8
-        btnRow.distribution = .fillEqually
-
-        vStack.addArrangedSubview(headerRow)
-        vStack.addArrangedSubview(summaryStatsLabel)
-        vStack.addArrangedSubview(priorityStripView)
-        vStack.addArrangedSubview(syncAllButton)
-        vStack.addArrangedSubview(syncReceiptBanner)
-        vStack.addArrangedSubview(btnRow)
-
-        NSLayoutConstraint.activate([
-            vStack.topAnchor.constraint(equalTo: summaryCard.topAnchor, constant: 14),
-            vStack.leadingAnchor.constraint(equalTo: summaryCard.leadingAnchor, constant: 16),
-            vStack.trailingAnchor.constraint(equalTo: summaryCard.trailingAnchor, constant: -16),
-            vStack.bottomAnchor.constraint(equalTo: summaryCard.bottomAnchor, constant: -14),
-        ])
+        updateSpacingModePill()
     }
 
-    @objc private func prioritizeLoggedInChanged(_ sender: UISwitch) {
+    private func buildPhysicalDeckAndBottomPills() {
+        rebuildContextualUtilityPills()
+    }
+
+    private func configureUtilityPill(_ button: UIButton, title: String, symbol: String, accent: Bool) {
+        let fg: UIColor = accent ? .white : MarcoColors.primaryText
+        let bg: UIColor = accent ? MarcoColors.accentTint : Self.secondaryPillFillColor
+        button.setTitle(" \(title)", for: .normal)
+        button.setTitleColor(fg, for: .normal)
+        button.tintColor = fg
+        button.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        button.titleLabel?.numberOfLines = 1
+        button.setImage(MarcoSymbols.image(symbol, pointSize: 12, weight: .semibold, hierarchicalColor: fg), for: .normal)
+        button.backgroundColor = bg
+        button.applyContinuousCorners(15)
+        if !accent {
+            button.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        }
+        button.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 12)
+        button.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    private func rebuildContextualUtilityPills() {
+        for view in utilityPillStack.arrangedSubviews {
+            utilityPillStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+
+        let pills: [UIButton]
+        switch activeTab {
+        case .subscriptions:
+            var list: [UIButton] = [batchSitesPillButton, spiderGatewayPillButton, runtimesPillButton]
+            if store.isPrivacySpaceUnlocked { list.append(privacyImportButton) }
+            pills = list
+        case .live:
+            var list: [UIButton] = [addRemoteLivePillButton, importLocalLivePillButton, batchSitesPillButton]
+            if store.isPrivacySpaceUnlocked { list.append(privacyImportButton) }
+            pills = list
+        case .netdisk:
+            var list: [UIButton] = [syncAllButton, priorityButton, validateAllButton, lanTransferButton]
+            if store.isPrivacySpaceUnlocked { list.append(privacyImportButton) }
+            pills = list
+        }
+
+        for pill in pills {
+            utilityPillStack.addArrangedSubview(pill)
+        }
+        utilityScrollView.setContentOffset(.zero, animated: false)
+    }
+
+    private func updateSpacingModePill() {
+        let mode = walletDeck.currentSpacingMode
+        spacingModePillButton.setTitle(" \(mode.displayTitle)", for: .normal)
+        spacingModePillButton.setImage(
+            MarcoSymbols.image(mode.symbolName, pointSize: 11.5, weight: .semibold, hierarchicalColor: MarcoColors.secondaryText),
+            for: .normal
+        )
+    }
+
+    private func refreshChromeStylesForTraitChange() {
+        applyNavButtonColors()
+        spacingModePillButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        priorityButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        validateAllButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        lanTransferButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        batchSitesPillButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        spiderGatewayPillButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        runtimesPillButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        importLocalLivePillButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        syncReceiptBanner.applyHairlineBorder(color: MarcoColors.success.withAlphaComponent(0.36))
+    }
+
+    private func handleDeckExpansionChanged(isExpanded: Bool) {
+        let targetAlpha: CGFloat = isExpanded ? 0.0 : 1.0
+        let targetTransform = isExpanded ? CGAffineTransform(translationX: 0, y: 24) : .identity
+        UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+            self.floatingTabBar.alpha = targetAlpha
+            self.floatingTabBar.transform = targetTransform
+            self.bottomFadeView.alpha = targetAlpha
+            self.summaryCard.alpha = targetAlpha
+        }
+        floatingTabBar.isUserInteractionEnabled = !isExpanded
+    }
+
+    // MARK: - 3-Way Tab Switching (订阅 | 直播 | 网盘)
+
+    private func selectTab(_ tab: MarcoWalletHubTab, animated: Bool) {
+        let changed = (activeTab != tab)
+        if walletDeck.isFloatingCardVisibleForTesting {
+            walletDeck.putBackLiftedCard(animated: false)
+        }
+        activeTab = tab
+        floatingTabBar.setSelectedTab(tab, animated: animated)
+        if changed {
+            rebuildContextualUtilityPills()
+            walletDeck.resetScrollToTop(animated: false)
+        }
+        updateHeaderSummary()
+        renderActiveTabDeck(animated: animated && changed)
+        rebuildNavigationMenus()
+    }
+
+    @objc private func cycleSpacingModeTapped() {
         MarcoHaptics.selection()
-        store.savePlaybackPreferences { $0.prioritizeLoggedInDrives = sender.isOn }
+        let next = walletDeck.currentSpacingMode.nextCycledMode
+        walletDeck.setSpacingMode(next, animated: true, showHud: true)
+        updateSpacingModePill()
+        rebuildNavigationMenus()
     }
+
+    // MARK: - Shared Theme Colors & Styles
 
     internal static let highContrastBodyInk: UIColor = MarcoColors.dynamic(
         light: UIColor(red: 0.247, green: 0.278, blue: 0.345, alpha: 1.0),
@@ -1771,119 +2018,94 @@ public final class ConfigCenterViewController: UIViewController {
         dark: UIColor(red: 0.576, green: 0.792, blue: 1.000, alpha: 1.0)
     )
 
-    private func configureSummaryPill(_ button: UIButton, title: String, symbol: String, primary: Bool) {
-        let fg = primary ? MarcoColors.primaryActionForeground : MarcoColors.primaryText
-        let bg = primary ? MarcoColors.primaryActionFill : Self.secondaryPillFillColor
-        button.setTitle(" \(title)", for: .normal)
-        button.setTitleColor(fg, for: .normal)
-        button.tintColor = fg
-        button.titleLabel?.font = MarcoTypography.badge
-        button.titleLabel?.numberOfLines = 1
-        button.titleLabel?.lineBreakMode = .byTruncatingTail
-        button.titleLabel?.adjustsFontSizeToFitWidth = true
-        button.titleLabel?.minimumScaleFactor = 0.82
-        button.setImage(MarcoSymbols.image(symbol, pointSize: 12, weight: .semibold, hierarchicalColor: fg), for: .normal)
-        button.backgroundColor = bg
-        button.applyContinuousCorners(10)
-        if !primary {
-            button.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+    // MARK: - Data Refresh
+
+    private func refreshAllUI(refreshSourceCenters: Bool = true, animatedDeck: Bool = false) {
+        let isPriv = store.isPrivacySpaceUnlocked
+
+        // 1. Subscriptions & Live Sources
+        subscriptions = store.storage.subscriptions().filter { $0.isEffectivelyPrivate == isPriv }
+        standaloneLives = store.storage.standaloneLiveSources(isPrivate: isPriv)
+        let standaloneUrls = Set(
+            standaloneLives
+                .map { $0.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+        )
+        let rawBundled = isPriv ? store.config.privateSupportedLives : store.config.publicSupportedLives
+        bundledLives = rawBundled.filter { live in
+            let normalized = live.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return normalized.isEmpty || !standaloneUrls.contains(normalized)
         }
-        button.contentEdgeInsets = UIEdgeInsets(top: 7, left: 6, bottom: 7, right: 6)
-        button.heightAnchor.constraint(equalToConstant: 36).isActive = true
+
+        // 2. 11 Personal Netdisks snapshot
+        let snapshots = snapshotDriveCredentials(for: Self.displayProviders)
+        lastDriveSnapshots = snapshots
+
+        // 3. Contextual pill dynamic titles
+        let availableSites = store.visibleAvailableSites()
+        batchSitesPillButton.setTitle(
+            availableSites.isEmpty ? " 片源管理" : " 片源管理 (\(availableSites.count))",
+            for: .normal
+        )
+        let gw = store.storage.spiderGatewayConfig()
+        let gwLabel = (gw.enabled && !gw.normalizedBaseUrl.isEmpty) ? " 蜘蛛网关 · 开" : " 蜘蛛网关"
+        spiderGatewayPillButton.setTitle(gwLabel, for: .normal)
+        let readyRuntimes = [
+            MarcoBuildCapabilities.hasQuickJS,
+            MarcoBuildCapabilities.hasCatpaw,
+            MarcoBuildCapabilities.hasCPython,
+            MarcoBuildCapabilities.hasMpv,
+        ].filter { $0 }.count
+        runtimesPillButton.setTitle(" 运行时 \(readyRuntimes)/4", for: .normal)
+
+        let prefs = store.storage.preferences()
+        let orderNames = prefs.netdiskDriveOrder.compactMap { NetdiskProvider.fromKey($0)?.tvName }
+        let orderText = orderNames.isEmpty
+            ? NetdiskProvider.defaultOrder.map(\.tvName).joined(separator: " > ")
+            : orderNames.joined(separator: " > ")
+        prioritySummaryLabel.text = "线路优先序：\(orderText)"
+
+        updateHeaderSummary()
+        rebuildNavigationMenus()
+
+        if refreshSourceCenters {
+            scheduleSourceConfigCentersRefresh()
+        }
+
+        renderActiveTabDeck(animated: animatedDeck)
+
+        // Refresh only lazily instantiated drive detail cards
+        for provider in driveCards.keys {
+            refreshCard(for: provider, snapshot: snapshots[provider])
+        }
     }
 
-    private func buildSourceConfigCentersSection() {
-        sourceCentersContainer.translatesAutoresizingMaskIntoConstraints = false
-        sourceCentersContainer.accessibilityIdentifier = "marco.config_center.source_centers_section"
-        sourceCentersContainer.backgroundColor = MarcoColors.cardSurface
-        sourceCentersContainer.applyContinuousCorners(MarcoRadii.card)
-        sourceCentersContainer.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-        sourceCentersContainer.isHidden = true
-
-        let outerStack = UIStackView()
-        outerStack.translatesAutoresizingMaskIntoConstraints = false
-        outerStack.axis = .vertical
-        outerStack.spacing = 10
-        sourceCentersContainer.addSubview(outerStack)
-
-        let headerRow = UIStackView()
-        headerRow.axis = .horizontal
-        headerRow.alignment = .center
-        headerRow.spacing = 8
-
-        let iconBadge = UIView()
-        iconBadge.translatesAutoresizingMaskIntoConstraints = false
-        iconBadge.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
-        iconBadge.applyContinuousCorners(8)
-        iconBadge.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        iconBadge.heightAnchor.constraint(equalToConstant: 28).isActive = true
-
-        let icon = UIImageView(image: MarcoSymbols.image(
-            "rectangle.stack.badge.person.crop.fill",
-            pointSize: 14,
-            weight: .semibold,
-            hierarchicalColor: MarcoColors.accentTint
-        ))
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.contentMode = .scaleAspectFit
-        iconBadge.addSubview(icon)
-        NSLayoutConstraint.activate([
-            icon.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
-        ])
-
-        sourceCentersTitleLabel.font = MarcoTypography.cardTitle
-        sourceCentersTitleLabel.textColor = MarcoColors.primaryText
-        sourceCentersTitleLabel.numberOfLines = 1
-        sourceCentersTitleLabel.adjustsFontSizeToFitWidth = true
-        sourceCentersTitleLabel.minimumScaleFactor = 0.85
-
-        sourceCentersFanButton.setTitle("展开卡包", for: .normal)
-        sourceCentersFanButton.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
-        sourceCentersFanButton.setTitleColor(MarcoColors.accentTint, for: .normal)
-        sourceCentersFanButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
-        sourceCentersFanButton.applyContinuousCorners(11)
-        sourceCentersFanButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
-        sourceCentersFanButton.setContentHuggingPriority(.required, for: .horizontal)
-        sourceCentersFanButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        sourceCentersFanButton.addTarget(self, action: #selector(toggleSourceCentersFanTapped), for: .touchUpInside)
-
-        headerRow.addArrangedSubview(iconBadge)
-        headerRow.addArrangedSubview(sourceCentersTitleLabel)
-        headerRow.addArrangedSubview(sourceCentersFanButton)
-
-        sourceCentersSubtitleLabel.font = MarcoTypography.caption
-        sourceCentersSubtitleLabel.textColor = MarcoColors.secondaryText
-        sourceCentersSubtitleLabel.numberOfLines = 2
-        sourceCentersSubtitleLabel.text = "点击任意源卡片使其上浮展开同步详情与快捷操作 · 点击空白处即可放回卡包"
-
-        sourceCentersWalletDeck.translatesAutoresizingMaskIntoConstraints = false
-        sourceCentersWalletDeck.accessibilityIdentifier = "marco.config_center.source_centers_wallet"
-        sourceCentersWalletDeck.collapsedPeekHeight = 54
-        sourceCentersWalletDeck.frontCardHeight = 128
-        sourceCentersWalletDeck.fannedCardSpacing = 12
-        sourceCentersWalletDeck.floatingStageHostView = navigationController?.view ?? view
-
-        outerStack.addArrangedSubview(headerRow)
-        outerStack.addArrangedSubview(sourceCentersSubtitleLabel)
-        outerStack.addArrangedSubview(sourceCentersWalletDeck)
-
-        NSLayoutConstraint.activate([
-            outerStack.topAnchor.constraint(equalTo: sourceCentersContainer.topAnchor, constant: 14),
-            outerStack.leadingAnchor.constraint(equalTo: sourceCentersContainer.leadingAnchor, constant: 14),
-            outerStack.trailingAnchor.constraint(equalTo: sourceCentersContainer.trailingAnchor, constant: -14),
-            outerStack.bottomAnchor.constraint(equalTo: sourceCentersContainer.bottomAnchor, constant: -14),
-        ])
-
-        contentStack.addArrangedSubview(sourceCentersContainer)
+    private func updateHeaderSummary() {
+        let isPriv = store.isPrivacySpaceUnlocked
+        let privacyPrefix = isPriv ? "隐私空间 · " : ""
+        switch activeTab {
+        case .subscriptions:
+            summaryTitleLabel.text = "订阅"
+            summaryCountPill.text = "  \(subscriptions.count) 条  "
+            let enabledCount = subscriptions.filter(\.enabled).count
+            let centerSuffix = sourceCenterStatuses.isEmpty ? "" : " · \(sourceCenterStatuses.count) 个源配置中心"
+            summaryStatsLabel.text = "\(privacyPrefix)已启用 \(enabledCount)/\(subscriptions.count) 条订阅\(centerSuffix) · 双指捏合调节叠堆"
+        case .live:
+            let totalLives = standaloneLives.count + bundledLives.count
+            summaryTitleLabel.text = "直播"
+            summaryCountPill.text = "  \(totalLives) 源  "
+            summaryStatsLabel.text = "\(privacyPrefix)独立 \(standaloneLives.count) 源 · 订阅内置 \(bundledLives.count) 源 · 双指捏合调节叠堆"
+        case .netdisk:
+            let loggedCount = lastDriveSnapshots.values.filter(\.isLoggedIn).count
+            summaryTitleLabel.text = "网盘"
+            summaryCountPill.text = "  \(loggedCount)/\(Self.displayProviders.count)  "
+            let centerHint = sourceCenterStatuses.isEmpty ? "一次授权全片源同步" : "含 \(sourceCenterStatuses.count) 个源配置中心 + 11 大网盘"
+            summaryStatsLabel.text = "\(privacyPrefix)\(centerHint) · 双指捏合调节叠堆"
+        }
+        updateSpacingModePill()
     }
 
-    @objc private func toggleSourceCentersFanTapped() {
-        MarcoHaptics.selection()
-        let next = !sourceCentersWalletDeck.isFanned
-        sourceCentersWalletDeck.setFanned(next, animated: true)
-        sourceCentersFanButton.setTitle(next ? "收起堆叠" : "展开卡包", for: .normal)
-    }
+    // MARK: - Off-Main-Thread Source Config Center Inspection
 
     private func scheduleSourceConfigCentersRefresh() {
         sourceCentersLoadTask?.cancel()
@@ -1902,32 +2124,374 @@ public final class ConfigCenterViewController: UIViewController {
             guard !Task.isCancelled, self.sourceCentersLoadGeneration == generation else { return }
             self.sourceCenterStatuses = statuses
             self.renderSourceConfigCenterRows()
-            if self.focusSourceConfigCenters,
-               !self.didScrollToSourceCenters,
-               !self.sourceCentersContainer.isHidden,
-               self.viewIfLoaded?.window != nil
-            {
-                self.didScrollToSourceCenters = true
-                self.view.layoutIfNeeded()
-                let rect = self.sourceCentersContainer.convert(self.sourceCentersContainer.bounds, to: self.scrollView)
-                self.scrollView.scrollRectToVisible(rect.insetBy(dx: 0, dy: -14), animated: true)
-            }
         }
     }
 
     private func renderSourceConfigCenterRows() {
-        let statuses = sourceCenterStatuses
-        sourceCentersContainer.isHidden = statuses.isEmpty
-        guard !statuses.isEmpty else {
-            sourceCentersWalletDeck.setCards([])
-            return
+        updateHeaderSummary()
+        if activeTab == .netdisk || activeTab == .subscriptions {
+            renderActiveTabDeck(animated: false)
+        }
+    }
+
+    // MARK: - Render Active Deck Tab
+
+    private func renderActiveTabDeck(animated: Bool) {
+        switch activeTab {
+        case .subscriptions:
+            walletDeck.accessibilityIdentifier = "marco.settings.sources.subscriptions_wallet"
+            let specs = buildSubscriptionCardSpecs()
+            walletDeck.setCards(
+                specs,
+                emptyState: (
+                    icon: "rectangle.stack.fill",
+                    title: "暂未添加订阅源",
+                    subtitle: "点击右上角「+ 添加源」或轻点此处，导入单仓、多仓 URL 或本地 JSON 订阅配置",
+                    onTap: { [weak self] in
+                        self?.promptAddUrlSubscription()
+                    }
+                ),
+                animatedTransition: animated
+            )
+        case .live:
+            walletDeck.accessibilityIdentifier = "marco.settings.sources.live_wallet"
+            let specs = buildLiveSourceCardSpecs()
+            walletDeck.setCards(
+                specs,
+                emptyState: (
+                    icon: "tv.fill",
+                    title: "暂无直播源",
+                    subtitle: "支持添加远程 M3U / M3U8 / TXT 地址或导入本地文件，订阅内置直播源也会自动汇聚于此",
+                    onTap: { [weak self] in
+                        self?.promptStandaloneLiveEditor(existing: nil)
+                    }
+                ),
+                animatedTransition: animated
+            )
+        case .netdisk:
+            walletDeck.accessibilityIdentifier = "marco.config_center.netdisk_wallet_deck"
+            let specs = buildNetdiskAndSourceCenterCardSpecs()
+            walletDeck.setCards(specs, emptyState: nil, animatedTransition: animated)
+        }
+    }
+
+    // MARK: - Card Spec Builders (Poster-Grade Curated Designs)
+
+    private static let subscriptionPalettes: [(UIColor, UIColor)] = [
+        (UIColor(red: 0.88, green: 0.25, blue: 0.16, alpha: 1.0), UIColor(red: 0.96, green: 0.44, blue: 0.22, alpha: 1.0)),
+        (UIColor(red: 0.09, green: 0.30, blue: 0.72, alpha: 1.0), UIColor(red: 0.15, green: 0.50, blue: 0.90, alpha: 1.0)),
+        (UIColor(red: 0.07, green: 0.46, blue: 0.40, alpha: 1.0), UIColor(red: 0.12, green: 0.65, blue: 0.53, alpha: 1.0)),
+        (UIColor(red: 0.24, green: 0.21, blue: 0.64, alpha: 1.0), UIColor(red: 0.42, green: 0.32, blue: 0.86, alpha: 1.0)),
+        (UIColor(red: 0.52, green: 0.18, blue: 0.48, alpha: 1.0), UIColor(red: 0.78, green: 0.28, blue: 0.58, alpha: 1.0)),
+        (UIColor(red: 0.68, green: 0.36, blue: 0.10, alpha: 1.0), UIColor(red: 0.88, green: 0.54, blue: 0.16, alpha: 1.0)),
+    ]
+
+    private static let livePalettes: [(UIColor, UIColor)] = [
+        (UIColor(red: 0.78, green: 0.18, blue: 0.24, alpha: 1.0), UIColor(red: 0.94, green: 0.36, blue: 0.30, alpha: 1.0)),
+        (UIColor(red: 0.66, green: 0.20, blue: 0.44, alpha: 1.0), UIColor(red: 0.88, green: 0.34, blue: 0.56, alpha: 1.0)),
+        (UIColor(red: 0.08, green: 0.48, blue: 0.58, alpha: 1.0), UIColor(red: 0.16, green: 0.68, blue: 0.74, alpha: 1.0)),
+        (UIColor(red: 0.72, green: 0.38, blue: 0.10, alpha: 1.0), UIColor(red: 0.92, green: 0.56, blue: 0.18, alpha: 1.0)),
+        (UIColor(red: 0.14, green: 0.52, blue: 0.34, alpha: 1.0), UIColor(red: 0.24, green: 0.72, blue: 0.48, alpha: 1.0)),
+    ]
+
+    private func buildSubscriptionCardSpecs() -> [MarcoWalletCardSpec] {
+        let patterns = MarcoWalletPosterPattern.allCases
+        return subscriptions.enumerated().map { idx, sub in
+            let palette: (UIColor, UIColor) = sub.enabled
+                ? Self.subscriptionPalettes[idx % Self.subscriptionPalettes.count]
+                : (UIColor(red: 0.27, green: 0.29, blue: 0.34, alpha: 1.0), UIColor(red: 0.37, green: 0.40, blue: 0.46, alpha: 1.0))
+
+            let resolvedGroup = sub.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? (sub.isEffectivelyPrivate ? "隐私分组" : "默认分组")
+                : sub.group.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let detectedCenter = sourceCenterStatuses.first(where: { $0.site.subscriptionId == sub.id })
+
+            let tag: String = {
+                if !sub.depots.isEmpty {
+                    return "\(resolvedGroup) · \(sub.depots.count)仓"
+                }
+                if detectedCenter != nil {
+                    return "\(resolvedGroup) · 含配置中心"
+                }
+                return resolvedGroup
+            }()
+
+            let statusText = sub.enabled ? "\(sub.siteCount) 站 · \(sub.liveCount) 播" : "已停用"
+            let statusBg = sub.enabled
+                ? UIColor.white.withAlphaComponent(0.24)
+                : UIColor.black.withAlphaComponent(0.30)
+
+            let subtitle: String = {
+                if !sub.depots.isEmpty {
+                    let active = sub.activeDepotName.isEmpty ? "默认子仓" : sub.activeDepotName
+                    return "当前子仓：\(active)"
+                }
+                return sub.enabled
+                    ? "\(sub.siteCount) 个影视片源站点 · \(sub.liveCount) 个内置直播"
+                    : "当前已停用 · 轻点展开恢复启用或编辑"
+            }()
+
+            let footer: String = {
+                if !sub.warehouseUrl.isEmpty { return sub.warehouseUrl }
+                if !sub.url.isEmpty { return sub.url }
+                return "本地 JSON 文本导入配置"
+            }()
+
+            let monogram: String = {
+                if !sub.depots.isEmpty { return "\(sub.depots.count)DC" }
+                if detectedCenter != nil { return "CFG" }
+                let asciiLetters = sub.name.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) && $0.isASCII }
+                let ascii = String(String.UnicodeScalarView(asciiLetters))
+                if ascii.count >= 2 { return String(ascii.prefix(4)).uppercased() }
+                return "SUB\(idx + 1)"
+            }()
+
+            let hasRemoteUrl = !sub.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !sub.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+            var quickActions: [MarcoWalletQuickActionSpec] = []
+            if hasRemoteUrl {
+                quickActions.append(
+                    MarcoWalletQuickActionSpec(
+                        title: "刷新",
+                        symbolName: "arrow.clockwise",
+                        tint: MarcoColors.accentTint
+                    ) { [weak self] in
+                        self?.refreshSubscriptionFromQuickAction(sub)
+                    }
+                )
+            }
+            quickActions.append(
+                MarcoWalletQuickActionSpec(
+                    title: "改备注",
+                    symbolName: "pencil",
+                    tint: MarcoColors.primaryText,
+                    accessibilityIdentifier: "marco.settings.sources.sub_floating.edit_remark"
+                ) { [weak self] in
+                    self?.promptRenameSubscription(sub)
+                }
+            )
+            quickActions.append(
+                MarcoWalletQuickActionSpec(
+                    title: "改分组",
+                    symbolName: "folder.fill",
+                    tint: MarcoColors.primaryText,
+                    accessibilityIdentifier: "marco.settings.sources.sub_floating.edit_group"
+                ) { [weak self] in
+                    self?.promptEditSubscriptionGroup(sub)
+                }
+            )
+            if let center = detectedCenter {
+                quickActions.append(
+                    MarcoWalletQuickActionSpec(
+                        title: "配置中心",
+                        symbolName: "slider.horizontal.3",
+                        tint: UIColor.systemIndigo
+                    ) { [weak self] in
+                        guard let self = self else { return }
+                        self.walletDeck.putBackLiftedCard(animated: false)
+                        SourceConfigCenterDetailViewController.presentOrPush(
+                            from: self,
+                            store: self.store,
+                            site: center.site
+                        )
+                    }
+                )
+            } else if !sub.depots.isEmpty {
+                quickActions.append(
+                    MarcoWalletQuickActionSpec(
+                        title: "切子仓",
+                        symbolName: "shippingbox.fill",
+                        tint: MarcoColors.accentTint
+                    ) { [weak self] in
+                        self?.openMultiDepotPicker(for: sub)
+                    }
+                )
+            } else if hasRemoteUrl {
+                quickActions.append(
+                    MarcoWalletQuickActionSpec(
+                        title: "复制",
+                        symbolName: "doc.on.doc",
+                        tint: MarcoColors.primaryText
+                    ) { [weak self] in
+                        let value = !sub.warehouseUrl.isEmpty ? sub.warehouseUrl : sub.url
+                        guard !value.isEmpty else { return }
+                        UIPasteboard.general.string = value
+                        MarcoHaptics.success()
+                        self?.showSyncReceiptBanner("已复制「\(sub.name)」订阅地址")
+                    }
+                )
+            }
+
+            return MarcoWalletCardSpec(
+                id: "sub_\(sub.id)",
+                title: sub.name.isEmpty ? "未命名订阅" : sub.name,
+                tag: tag,
+                subtitle: subtitle,
+                footerText: footer,
+                statusText: statusText,
+                statusTint: .white,
+                statusBackground: statusBg,
+                gradientStart: palette.0,
+                gradientEnd: palette.1,
+                isLightCard: false,
+                symbolName: !sub.depots.isEmpty ? "shippingbox.fill" : "globe",
+                watermarkSymbolName: !sub.depots.isEmpty ? "shippingbox.fill" : "film.fill",
+                monogramText: monogram,
+                posterPattern: patterns[idx % patterns.count],
+                detailTitle: sub.name.isEmpty ? "未命名订阅" : sub.name,
+                detailSubtitle: "\(resolvedGroup) · \(statusText)",
+                quickActions: quickActions,
+                accessibilityIdentifier: "marco.settings.sources.sub_card.\(idx)",
+                expandedBodyBuilder: { [weak self] in
+                    guard let self = self else { return UIView() }
+                    return self.buildSubscriptionDetailBody(for: sub, detectedCenter: detectedCenter)
+                },
+                onTap: {}
+            )
+        }
+    }
+
+    private func buildLiveSourceCardSpecs() -> [MarcoWalletCardSpec] {
+        let patterns = MarcoWalletPosterPattern.allCases
+        var specs: [MarcoWalletCardSpec] = []
+        var paletteIdx = 0
+
+        for live in standaloneLives {
+            let palette: (UIColor, UIColor) = live.enabled
+                ? Self.livePalettes[paletteIdx % Self.livePalettes.count]
+                : (UIColor(red: 0.28, green: 0.30, blue: 0.35, alpha: 1.0), UIColor(red: 0.38, green: 0.40, blue: 0.46, alpha: 1.0))
+            let pattern = patterns[paletteIdx % patterns.count]
+            paletteIdx += 1
+
+            let isLocalInline = live.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let subtitle = isLocalInline
+                ? "本地文件导入 · \(live.logoTemplate.isEmpty ? "默认台标" : "自定义台标")"
+                : (live.logoTemplate.isEmpty ? "远程 M3U / TXT 直播频道源" : "自定义台标模板已配置")
+            let footer = isLocalInline ? "内联直播列表（约 \(max(1, live.inlineContent.count / 1024)) KB）" : live.url
+
+            var quickActions: [MarcoWalletQuickActionSpec] = [
+                MarcoWalletQuickActionSpec(title: "编辑", symbolName: "pencil", tint: MarcoColors.accentTint) { [weak self] in
+                    guard let self = self else { return }
+                    self.walletDeck.putBackLiftedCard(animated: false)
+                    self.promptStandaloneLiveEditor(existing: live)
+                },
+            ]
+            if !live.url.isEmpty {
+                quickActions.append(
+                    MarcoWalletQuickActionSpec(title: "复制地址", symbolName: "doc.on.doc", tint: MarcoColors.primaryText) { [weak self] in
+                        UIPasteboard.general.string = live.url
+                        MarcoHaptics.success()
+                        self?.showSyncReceiptBanner("已复制直播源地址")
+                    }
+                )
+            }
+            quickActions.append(
+                MarcoWalletQuickActionSpec(title: "删除", symbolName: "trash", isDestructive: true) { [weak self] in
+                    self?.confirmDeleteStandaloneLive(live)
+                }
+            )
+
+            specs.append(
+                MarcoWalletCardSpec(
+                    id: "live_standalone_\(live.id)",
+                    title: live.name.isEmpty ? "独立直播源" : live.name,
+                    tag: live.isPrivate ? "隐私独立" : "独立直播",
+                    subtitle: subtitle,
+                    footerText: footer,
+                    statusText: live.enabled ? "已启用" : "已停用",
+                    statusTint: .white,
+                    statusBackground: live.enabled ? UIColor.white.withAlphaComponent(0.24) : UIColor.black.withAlphaComponent(0.30),
+                    gradientStart: palette.0,
+                    gradientEnd: palette.1,
+                    symbolName: "antenna.radiowaves.left.and.right",
+                    watermarkSymbolName: "tv.fill",
+                    monogramText: isLocalInline ? "M3U" : "LIVE",
+                    posterPattern: pattern,
+                    detailTitle: live.name.isEmpty ? "独立直播源" : live.name,
+                    detailSubtitle: subtitle,
+                    quickActions: quickActions,
+                    accessibilityIdentifier: "marco.settings.sources.live_card.standalone.\(live.id)",
+                    expandedBodyBuilder: { [weak self] in
+                        guard let self = self else { return UIView() }
+                        return self.buildStandaloneLiveDetailBody(for: live)
+                    },
+                    onTap: {}
+                )
+            )
         }
 
-        sourceCentersTitleLabel.text = "各订阅源配置中心（\(statuses.count)）"
-        sourceCentersFanButton.isHidden = statuses.count <= 1
-        sourceCentersFanButton.setTitle(sourceCentersWalletDeck.isFanned ? "收起堆叠" : "展开卡包", for: .normal)
+        let subNameById = Dictionary(uniqueKeysWithValues: subscriptions.map { ($0.id, $0.name) })
+        for (idx, live) in bundledLives.enumerated() {
+            let palette = Self.livePalettes[paletteIdx % Self.livePalettes.count]
+            let pattern = patterns[paletteIdx % patterns.count]
+            paletteIdx += 1
 
-        let specs: [MarcoWalletCardSpec] = statuses.map { status in
+            let ownerName = subNameById[live.subscriptionId] ?? (live.origin.isEmpty ? "订阅内置" : live.origin)
+            let ownerSub = subscriptions.first(where: { $0.id == live.subscriptionId })
+            let isInline = live.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let subtitle = "来自订阅：\(ownerName)"
+            let footer = isInline ? "订阅内嵌直播源" : live.url
+
+            var quickActions: [MarcoWalletQuickActionSpec] = []
+            if !live.url.isEmpty {
+                quickActions.append(
+                    MarcoWalletQuickActionSpec(title: "复制地址", symbolName: "doc.on.doc", tint: MarcoColors.accentTint) { [weak self] in
+                        UIPasteboard.general.string = live.url
+                        MarcoHaptics.success()
+                        self?.showSyncReceiptBanner("已复制直播源地址")
+                    }
+                )
+            }
+            if let sub = ownerSub {
+                quickActions.append(
+                    MarcoWalletQuickActionSpec(title: "所属订阅", symbolName: "rectangle.stack.fill", tint: MarcoColors.primaryText) { [weak self] in
+                        guard let self = self else { return }
+                        self.selectTab(.subscriptions, animated: false)
+                        _ = self.walletDeck.liftCard(withId: "sub_\(sub.id)", animated: true)
+                    }
+                )
+            }
+
+            specs.append(
+                MarcoWalletCardSpec(
+                    id: "live_bundled_\(idx)_\(live.id)",
+                    title: live.name.isEmpty ? "订阅直播源" : live.name,
+                    tag: "订阅内置",
+                    subtitle: subtitle,
+                    footerText: footer,
+                    statusText: live.group.isEmpty ? "生效中" : live.group,
+                    statusTint: .white,
+                    statusBackground: UIColor.white.withAlphaComponent(0.22),
+                    gradientStart: palette.0,
+                    gradientEnd: palette.1,
+                    symbolName: "tv.fill",
+                    watermarkSymbolName: "tv.fill",
+                    monogramText: "IPTV",
+                    posterPattern: pattern,
+                    detailTitle: live.name.isEmpty ? "订阅直播源" : live.name,
+                    detailSubtitle: subtitle,
+                    quickActions: quickActions,
+                    accessibilityIdentifier: "marco.settings.sources.live_card.bundled.\(idx)",
+                    expandedBodyBuilder: { [weak self] in
+                        guard let self = self else { return UIView() }
+                        return self.buildBundledLiveDetailBody(for: live, ownerName: ownerName, ownerSub: ownerSub)
+                    },
+                    onTap: {}
+                )
+            )
+        }
+
+        return specs
+    }
+
+    private func buildNetdiskAndSourceCenterCardSpecs() -> [MarcoWalletCardSpec] {
+        let patterns = MarcoWalletPosterPattern.allCases
+        var specs: [MarcoWalletCardSpec] = []
+
+        // 1. Auto-detected Per-Source Config Centers (rendered seamlessly at the front of the Netdisk deck)
+        for (idx, status) in sourceCenterStatuses.enumerated() {
             let palette = Self.walletPalette(for: status.kind)
             let (pillText, _, _) = Self.syncSummaryPillStyle(for: status)
             let syncedDrives = status.driveEntries.filter { $0.isSyncedToSource }
@@ -1943,112 +2507,631 @@ public final class ConfigCenterViewController: UIViewController {
                     }
                     return "已同步：\(names.joined(separator: " · "))\(suffix)"
                 }
-                return "所属订阅：\(status.subscriptionName) · 轻点上浮查看配置与同步详情"
+                return "所属订阅：\(status.subscriptionName) · 轻点展开源内配置中心"
             }()
             let pillBg: UIColor = {
                 if status.loggedInDriveCount > 0 && status.pendingDriveCount == 0 {
-                    return UIColor(red: 0.16, green: 0.80, blue: 0.44, alpha: 0.28)
+                    return UIColor(red: 0.16, green: 0.80, blue: 0.44, alpha: 0.30)
                 }
                 if status.pendingDriveCount > 0 {
-                    return UIColor(red: 1.0, green: 0.65, blue: 0.15, alpha: 0.30)
+                    return UIColor(red: 1.0, green: 0.65, blue: 0.15, alpha: 0.32)
                 }
-                return UIColor.white.withAlphaComponent(0.20)
+                return UIColor.white.withAlphaComponent(0.22)
             }()
 
-            return MarcoWalletCardSpec(
-                id: status.site.key,
-                title: status.site.name.isEmpty ? status.kind.displayTitle : status.site.name,
-                tag: status.kind.badgeTitle,
-                subtitle: bodySubtitle,
-                footerText: "所属：\(status.subscriptionName) · \(status.kind.displayTitle)",
-                statusText: pillText,
-                statusTint: .white,
-                statusBackground: pillBg,
-                gradientStart: palette.start,
-                gradientEnd: palette.end,
-                isLightCard: false,
-                symbolName: palette.symbol,
-                brandIcon: nil,
-                watermarkSymbolName: palette.symbol,
-                accessibilityIdentifier: "marco.config_center.source_center_row.\(status.site.key)",
-                expandedBodyBuilder: { [weak self] in
-                    guard let self = self else { return UIView() }
-                    return self.buildFloatingSourceCenterBody(for: status)
+            let quickActions: [MarcoWalletQuickActionSpec] = [
+                MarcoWalletQuickActionSpec(
+                    title: "完整配置",
+                    symbolName: "slider.horizontal.3",
+                    tint: MarcoColors.accentTint,
+                    accessibilityIdentifier: "marco.config_center.floating.open_source_center.\(status.site.key)"
+                ) { [weak self] in
+                    guard let self = self else { return }
+                    self.walletDeck.putBackLiftedCard(animated: false)
+                    SourceConfigCenterDetailViewController.presentOrPush(
+                        from: self,
+                        store: self.store,
+                        site: status.site
+                    )
                 },
-                onTap: {}
+                MarcoWalletQuickActionSpec(
+                    title: "同步Cookie",
+                    symbolName: "arrow.triangle.2.circlepath",
+                    tint: MarcoColors.primaryText
+                ) { [weak self] in
+                    self?.syncAllNetdiskCredentialsTapped()
+                },
+                MarcoWalletQuickActionSpec(
+                    title: "改备注",
+                    symbolName: "pencil",
+                    tint: MarcoColors.primaryText,
+                    accessibilityIdentifier: "marco.config_center.floating.edit_remark.\(status.site.key)"
+                ) { [weak self] in
+                    self?.promptEditSourceCenterRemark(for: status)
+                },
+            ]
+
+            specs.append(
+                MarcoWalletCardSpec(
+                    id: status.site.key,
+                    title: status.site.name.isEmpty ? status.kind.displayTitle : status.site.name,
+                    tag: "源配置中心 · \(status.kind.badgeTitle)",
+                    subtitle: bodySubtitle,
+                    footerText: "所属：\(status.subscriptionName) · \(status.kind.displayTitle)",
+                    statusText: pillText,
+                    statusTint: .white,
+                    statusBackground: pillBg,
+                    gradientStart: palette.start,
+                    gradientEnd: palette.end,
+                    isLightCard: false,
+                    symbolName: palette.symbol,
+                    brandIcon: nil,
+                    watermarkSymbolName: palette.symbol,
+                    monogramText: palette.monogram,
+                    posterPattern: patterns[idx % patterns.count],
+                    detailTitle: status.site.name.isEmpty ? status.kind.displayTitle : status.site.name,
+                    detailSubtitle: "所属订阅：\(status.subscriptionName) · \(status.kind.displayTitle)",
+                    quickActions: quickActions,
+                    accessibilityIdentifier: "marco.config_center.source_center_row.\(status.site.key)",
+                    expandedBodyBuilder: { [weak self] in
+                        guard let self = self else { return UIView() }
+                        return self.buildFloatingSourceCenterBody(for: status)
+                    },
+                    onTap: {}
+                )
             )
         }
-        sourceCentersWalletDeck.setCards(specs)
+
+        // 2. All 11 Personal Netdisks (with authentic MarcoGradientSquircleView emblems & lazy ExpandableNetdiskCardView!)
+        let providers = Self.displayProviders
+        let resolvedSnapshots = lastDriveSnapshots.isEmpty ? snapshotDriveCredentials(for: providers) : lastDriveSnapshots
+
+        for (idx, provider) in providers.enumerated() {
+            let brand = NetdiskBrandStyle.style(for: provider)
+            let snap = resolvedSnapshots[provider] ?? snapshotDriveCredential(for: provider)
+            let summary: String = {
+                if provider == .uc {
+                    let dual = NetdiskService.parseUcDualCredential(snap.credential)
+                    if dual.isDualReady {
+                        return "PC Cookie ✓ · TV 原画 Token ✓（免会员满速原画已就绪）"
+                    } else if dual.hasPcCookie {
+                        return "PC Cookie ✓ · 可补扫② TV 原画 Token 解锁满速原画"
+                    } else if dual.hasTvToken {
+                        return "TV Token ✓ · 可补扫① 网页 Cookie 支持分享转存"
+                    }
+                    return "支持扫码①（网页 Cookie）+ 扫码②（TV 原画 Token）"
+                }
+                return buildAccountSummary(
+                    provider: provider,
+                    credential: snap.credential,
+                    isLoggedIn: snap.isLoggedIn,
+                    isUsable: snap.isUsable
+                )
+            }()
+
+            let (statusText, statusBg): (String, UIColor) = {
+                if provider == .uc {
+                    let dual = NetdiskService.parseUcDualCredential(snap.credential)
+                    if dual.isDualReady {
+                        return ("双凭据原画", UIColor(red: 0.16, green: 0.82, blue: 0.44, alpha: 0.32))
+                    } else if dual.hasPcCookie {
+                        return ("已授权", UIColor(red: 0.16, green: 0.82, blue: 0.44, alpha: 0.30))
+                    } else if dual.hasTvToken {
+                        return ("仅 TV 令牌", UIColor(red: 1.0, green: 0.72, blue: 0.18, alpha: 0.34))
+                    }
+                    return ("未登录", UIColor.white.withAlphaComponent(0.18))
+                }
+                if snap.isLoggedIn && snap.isUsable {
+                    return ("已授权", UIColor(red: 0.16, green: 0.82, blue: 0.44, alpha: 0.32))
+                } else if snap.isLoggedIn {
+                    return ("待校验", UIColor(red: 1.0, green: 0.72, blue: 0.18, alpha: 0.34))
+                }
+                return ("未登录", UIColor.white.withAlphaComponent(0.18))
+            }()
+
+            // Logged-in drives glow in vibrant full brand color; unlogged drives sit in refined deep-tinted studio palettes
+            let gradStart: UIColor = snap.isLoggedIn
+                ? brand.colorStart
+                : Self.blendedColor(brand.colorStart, with: UIColor(red: 0.13, green: 0.15, blue: 0.21, alpha: 1.0), ratio: 0.46)
+            let gradEnd: UIColor = snap.isLoggedIn
+                ? brand.colorEnd
+                : Self.blendedColor(brand.colorEnd, with: UIColor(red: 0.08, green: 0.09, blue: 0.14, alpha: 1.0), ratio: 0.52)
+
+            let supportsApp = NetdiskService.supportsNativeAppLaunch(driveKey: provider.rawValue)
+            var quickActions: [MarcoWalletQuickActionSpec] = []
+            if brand.supportsNativeQr {
+                quickActions.append(
+                    MarcoWalletQuickActionSpec(title: supportsApp ? "App/扫码" : "扫码登录", symbolName: "qrcode", tint: brand.colorStart) { [weak self] in
+                        self?.startQrLogin(for: provider, ucMode: .pcCookie, autoOpenNativeApp: false)
+                    }
+                )
+            } else if supportsApp {
+                quickActions.append(
+                    MarcoWalletQuickActionSpec(title: "App 授权", symbolName: "arrow.up.forward.app.fill", tint: brand.colorStart) { [weak self] in
+                        self?.launchNativeAppAuth(for: provider)
+                    }
+                )
+            }
+            quickActions.append(
+                MarcoWalletQuickActionSpec(title: "网页登录", symbolName: "globe", tint: MarcoColors.primaryText) { [weak self] in
+                    self?.startWebAuth(for: provider)
+                }
+            )
+            quickActions.append(
+                MarcoWalletQuickActionSpec(title: "浏览网盘", symbolName: "folder.fill", tint: MarcoColors.primaryText) { [weak self] in
+                    self?.openDriveBrowser(for: provider)
+                }
+            )
+            quickActions.append(
+                MarcoWalletQuickActionSpec(title: "同步Cookie", symbolName: "arrow.triangle.2.circlepath", tint: MarcoColors.accentTint) { [weak self] in
+                    self?.syncAllNetdiskCredentialsTapped()
+                }
+            )
+
+            specs.append(
+                MarcoWalletCardSpec(
+                    id: provider.rawValue,
+                    title: provider.displayName,
+                    tag: brand.shortTag,
+                    subtitle: summary,
+                    footerText: snap.isLoggedIn
+                        ? "Apple Keychain 加密存储 · 轻点展开管理或浏览"
+                        : "支持 App / 扫码 / 网页自动捕获 / 手动凭证",
+                    statusText: statusText,
+                    statusTint: .white,
+                    statusBackground: statusBg,
+                    gradientStart: gradStart,
+                    gradientEnd: gradEnd,
+                    isLightCard: false,
+                    symbolName: brand.symbolName,
+                    brandIcon: MarcoResourceBrandIcon.from(provider: provider),
+                    watermarkSymbolName: brand.symbolName,
+                    monogramText: Self.netdiskMonogram(for: provider),
+                    posterPattern: patterns[(idx + 1) % patterns.count],
+                    detailTitle: provider.displayName,
+                    detailSubtitle: "\(brand.shortTag) · \(statusText)",
+                    quickActions: quickActions,
+                    accessibilityIdentifier: "marco.config_center.wallet_card.\(provider.rawValue)",
+                    expandedBodyBuilder: { [weak self] in
+                        guard let self = self else { return UIView() }
+                        self.expandedProviders.insert(provider)
+                        let card = self.ensureDriveCard(for: provider)
+                        card.removeFromSuperview()
+                        card.setFloatingEmbedMode(true)
+                        self.refreshCard(for: provider)
+                        return card
+                    },
+                    onPutBack: { [weak self] in
+                        guard let self = self else { return }
+                        self.expandedProviders.remove(provider)
+                        if self.activeQrProvider == provider {
+                            self.cancelActiveQr()
+                        }
+                        self.refreshAllUI(refreshSourceCenters: true, animatedDeck: false)
+                    },
+                    onTap: {}
+                )
+            )
+        }
+
+        return specs
+    }
+
+    private static func netdiskMonogram(for provider: NetdiskProvider) -> String {
+        switch provider {
+        case .quark: return "QUARK"
+        case .uc: return "UC4K"
+        case .ali: return "ALI"
+        case .baidu: return "BAIDU"
+        case .drive115: return "115"
+        case .xunlei: return "XL"
+        case .guangya: return "GY"
+        case .tianyi: return "189"
+        case .yidong: return "139"
+        case .pan123: return "123"
+        case .pikpak: return "PIK"
+        }
+    }
+
+    private static func walletPalette(
+        for kind: SourceConfigCenterKind
+    ) -> (start: UIColor, end: UIColor, symbol: String, monogram: String) {
+        switch kind {
+        case .catpaw:
+            return (
+                UIColor(red: 0.35, green: 0.33, blue: 0.88, alpha: 1.0),
+                UIColor(red: 0.18, green: 0.18, blue: 0.56, alpha: 1.0),
+                "pawprint.fill",
+                "CAT"
+            )
+        case .python:
+            return (
+                UIColor(red: 0.10, green: 0.56, blue: 0.54, alpha: 1.0),
+                UIColor(red: 0.06, green: 0.32, blue: 0.42, alpha: 1.0),
+                "terminal.fill",
+                "PY3"
+            )
+        case .javascript:
+            return (
+                UIColor(red: 0.85, green: 0.50, blue: 0.10, alpha: 1.0),
+                UIColor(red: 0.62, green: 0.28, blue: 0.08, alpha: 1.0),
+                "curlybraces",
+                "JS"
+            )
+        case .wex:
+            return (
+                UIColor(red: 0.52, green: 0.24, blue: 0.86, alpha: 1.0),
+                UIColor(red: 0.28, green: 0.12, blue: 0.58, alpha: 1.0),
+                "sparkles.rectangle.stack.fill",
+                "WEX"
+            )
+        case .csp:
+            return (
+                UIColor(red: 0.14, green: 0.44, blue: 0.88, alpha: 1.0),
+                UIColor(red: 0.08, green: 0.24, blue: 0.60, alpha: 1.0),
+                "slider.horizontal.3",
+                "CSP"
+            )
+        case .generic:
+            return (
+                UIColor(red: 0.24, green: 0.34, blue: 0.54, alpha: 1.0),
+                UIColor(red: 0.13, green: 0.20, blue: 0.36, alpha: 1.0),
+                "gearshape.2.fill",
+                "CFG"
+            )
+        }
+    }
+
+    fileprivate static func syncSummaryPillStyle(
+        for status: SourceConfigCenterStatus
+    ) -> (text: String, fg: UIColor, bg: UIColor) {
+        if status.loggedInDriveCount == 0 {
+            if status.embeddedOnlyDriveCount > 0 {
+                return ("源自带 \(status.embeddedOnlyDriveCount) 盘", MarcoColors.accentTint, MarcoColors.accentTint.withAlphaComponent(0.14))
+            }
+            return ("未登录网盘", MarcoColors.secondaryText, MarcoColors.cardSurface)
+        }
+        if status.pendingDriveCount == 0 {
+            return (
+                "已同步 \(status.syncedDriveCount)/\(status.loggedInDriveCount)",
+                MarcoColors.success,
+                MarcoColors.success.withAlphaComponent(0.15)
+            )
+        }
+        return (
+            "待同步 \(status.pendingDriveCount) 项",
+            UIColor.systemOrange,
+            UIColor.systemOrange.withAlphaComponent(0.16)
+        )
+    }
+
+    private static func blendedColor(_ a: UIColor, with b: UIColor, ratio: CGFloat) -> UIColor {
+        var ar: CGFloat = 0, ag: CGFloat = 0, ab: CGFloat = 0, aa: CGFloat = 1
+        var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 1
+        a.getRed(&ar, green: &ag, blue: &ab, alpha: &aa)
+        b.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+        let t = max(0, min(1, ratio))
+        return UIColor(
+            red: ar * (1 - t) + br * t,
+            green: ag * (1 - t) + bg * t,
+            blue: ab * (1 - t) + bb * t,
+            alpha: 1.0
+        )
+    }
+
+    // MARK: - Grouped Detail Body Builders (Matches Reference Video Grouped Apple Cards)
+
+    private func makeGroupedDetailCard(title: String? = nil, arrangedSubviews: [UIView]) -> UIView {
+        let wrapper = UIStackView()
+        wrapper.axis = .vertical
+        wrapper.spacing = 6
+        wrapper.alignment = .fill
+
+        if let title = title, !title.isEmpty {
+            let cap = UILabel()
+            cap.text = title
+            cap.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+            cap.textColor = MarcoColors.tertiaryText
+            wrapper.addArrangedSubview(cap)
+        }
+
+        let card = UIView()
+        card.backgroundColor = MarcoColors.cardSurface
+        card.applyContinuousCorners(16)
+        card.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+
+        let inner = UIStackView()
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        inner.axis = .vertical
+        inner.spacing = 10
+        inner.alignment = .fill
+        card.addSubview(inner)
+
+        for (i, sub) in arrangedSubviews.enumerated() {
+            if i > 0 {
+                let div = UIView()
+                div.backgroundColor = MarcoColors.hairlineBorder
+                div.heightAnchor.constraint(equalToConstant: 1.0 / max(UIScreen.main.scale, 1.0)).isActive = true
+                inner.addArrangedSubview(div)
+            }
+            inner.addArrangedSubview(sub)
+        }
+
+        NSLayoutConstraint.activate([
+            inner.topAnchor.constraint(equalTo: card.topAnchor, constant: 13),
+            inner.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            inner.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+            inner.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -13),
+        ])
+        wrapper.addArrangedSubview(card)
+        return wrapper
+    }
+
+    private func makeKeyValueRow(label: String, value: String, monospaced: Bool = false) -> UIView {
+        let v = UIStackView()
+        v.axis = .vertical
+        v.spacing = 3
+        v.alignment = .fill
+
+        let k = UILabel()
+        k.text = label
+        k.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
+        k.textColor = MarcoColors.tertiaryText
+
+        let val = UILabel()
+        val.text = value
+        val.font = monospaced
+            ? UIFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+            : UIFont.systemFont(ofSize: 14, weight: .medium)
+        val.textColor = MarcoColors.primaryText
+        val.numberOfLines = 3
+        val.lineBreakMode = .byTruncatingMiddle
+
+        v.addArrangedSubview(k)
+        v.addArrangedSubview(val)
+        return v
+    }
+
+    private func makeDetailActionButton(
+        title: String,
+        symbol: String,
+        primary: Bool = false,
+        destructive: Bool = false
+    ) -> UIButton {
+        let btn = UIButton(type: .system)
+        let fg: UIColor = destructive ? MarcoColors.destructive : (primary ? .white : MarcoColors.primaryText)
+        let bg: UIColor = destructive
+            ? MarcoColors.destructive.withAlphaComponent(0.11)
+            : (primary ? MarcoColors.accentTint : MarcoColors.cardSurface)
+        btn.setTitle(" \(title)", for: .normal)
+        btn.setTitleColor(fg, for: .normal)
+        btn.tintColor = fg
+        btn.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+        btn.setImage(MarcoSymbols.image(symbol, pointSize: 13.5, weight: .semibold, hierarchicalColor: fg), for: .normal)
+        btn.backgroundColor = bg
+        btn.applyContinuousCorners(14)
+        if !primary && !destructive {
+            btn.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        }
+        btn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        return btn
+    }
+
+    private func buildSubscriptionDetailBody(
+        for initialSub: SubscriptionEntry,
+        detectedCenter: SourceConfigCenterStatus?
+    ) -> UIView {
+        var currentSub = initialSub
+        let root = UIStackView()
+        root.axis = .vertical
+        root.spacing = 14
+        root.alignment = .fill
+
+        // 1. Toggle + Metadata Grouped Card
+        let toggleRow = UIStackView()
+        toggleRow.axis = .horizontal
+        toggleRow.alignment = .center
+        let toggleTitle = UILabel()
+        toggleTitle.text = "启用此订阅源"
+        toggleTitle.font = UIFont.systemFont(ofSize: 14.5, weight: .semibold)
+        toggleTitle.textColor = MarcoColors.primaryText
+        let enableSwitch = UISwitch()
+        enableSwitch.isOn = currentSub.enabled
+        enableSwitch.onTintColor = MarcoColors.accentTint
+        enableSwitch.addAction(UIAction { [weak self, weak enableSwitch] _ in
+            guard let self = self, let sw = enableSwitch else { return }
+            MarcoHaptics.selection()
+            var all = self.store.storage.subscriptions()
+            if let idx = all.firstIndex(where: { $0.id == currentSub.id }) {
+                all[idx].enabled = sw.isOn
+                currentSub.enabled = sw.isOn
+                self.store.storage.saveSubscriptions(all)
+                self.store.reloadConfig()
+                if !currentSub.isEffectivelyPrivate {
+                    self.store.scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+                }
+                self.refreshAllUI(refreshSourceCenters: true, animatedDeck: false)
+            }
+        }, for: .valueChanged)
+        toggleRow.addArrangedSubview(toggleTitle)
+        toggleRow.addArrangedSubview(enableSwitch)
+
+        let displayUrl = !currentSub.warehouseUrl.isEmpty
+            ? currentSub.warehouseUrl
+            : (currentSub.url.isEmpty ? "本地 JSON 文本导入配置" : currentSub.url)
+        let resolvedGroup = currentSub.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (currentSub.isEffectivelyPrivate ? "隐私分组" : "默认分组")
+            : currentSub.group.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var rows: [UIView] = [
+            toggleRow,
+            makeKeyValueRow(label: "订阅地址", value: displayUrl, monospaced: true),
+            makeKeyValueRow(
+                label: "收录统计与分组",
+                value: "\(currentSub.siteCount) 个影视站点 · \(currentSub.liveCount) 个内置直播 · 分组：\(resolvedGroup)"
+            ),
+        ]
+        if !currentSub.depots.isEmpty {
+            let active = currentSub.activeDepotName.isEmpty ? "默认子仓" : currentSub.activeDepotName
+            rows.append(makeKeyValueRow(label: "多仓模式（共 \(currentSub.depots.count) 仓）", value: "当前激活子仓：\(active)"))
+        }
+        root.addArrangedSubview(makeGroupedDetailCard(title: "订阅详情", arrangedSubviews: rows))
+
+        // 2. Multi-depot switch button (when multi-depot)
+        if !currentSub.depots.isEmpty {
+            let depotBtn = makeDetailActionButton(
+                title: "切换 / 合并子仓库（共 \(currentSub.depots.count) 个）",
+                symbol: "shippingbox.fill",
+                primary: true
+            )
+            depotBtn.addAction(UIAction { [weak self] _ in
+                self?.openMultiDepotPicker(for: currentSub)
+            }, for: .touchUpInside)
+            root.addArrangedSubview(depotBtn)
+        }
+
+        // 3. Direct Source Config Center entry if detected
+        if let center = detectedCenter {
+            let cfgBtn = makeDetailActionButton(
+                title: "打开该订阅源「\(center.site.name)」配置中心",
+                symbol: "slider.horizontal.3",
+                primary: currentSub.depots.isEmpty
+            )
+            cfgBtn.addAction(UIAction { [weak self] _ in
+                guard let self = self else { return }
+                MarcoHaptics.selection()
+                self.walletDeck.putBackLiftedCard(animated: false)
+                SourceConfigCenterDetailViewController.presentOrPush(from: self, store: self.store, site: center.site)
+            }, for: .touchUpInside)
+            root.addArrangedSubview(cfgBtn)
+        }
+
+        // 4. Delete destructive button
+        let deleteBtn = makeDetailActionButton(title: "删除此订阅源", symbol: "trash", destructive: true)
+        deleteBtn.addAction(UIAction { [weak self] _ in
+            self?.confirmDeleteSubscription(currentSub)
+        }, for: .touchUpInside)
+        root.addArrangedSubview(deleteBtn)
+
+        return root
+    }
+
+    private func buildStandaloneLiveDetailBody(for initialLive: StandaloneLiveSource) -> UIView {
+        var currentLive = initialLive
+        let root = UIStackView()
+        root.axis = .vertical
+        root.spacing = 14
+        root.alignment = .fill
+
+        let toggleRow = UIStackView()
+        toggleRow.axis = .horizontal
+        toggleRow.alignment = .center
+        let toggleLbl = UILabel()
+        toggleLbl.text = "在直播频道中启用"
+        toggleLbl.font = UIFont.systemFont(ofSize: 14.5, weight: .semibold)
+        toggleLbl.textColor = MarcoColors.primaryText
+        let sw = UISwitch()
+        sw.isOn = currentLive.enabled
+        sw.onTintColor = MarcoColors.accentTint
+        sw.addAction(UIAction { [weak self, weak sw] _ in
+            guard let self = self, let sw = sw else { return }
+            MarcoHaptics.selection()
+            currentLive.enabled = sw.isOn
+            currentLive.updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
+            self.store.storage.upsertStandaloneLiveSource(currentLive)
+            self.store.reloadConfig()
+            self.refreshAllUI(refreshSourceCenters: false, animatedDeck: false)
+        }, for: .valueChanged)
+        toggleRow.addArrangedSubview(toggleLbl)
+        toggleRow.addArrangedSubview(sw)
+
+        let addrText = currentLive.url.isEmpty
+            ? "内联本地直播列表（约 \(max(1, currentLive.inlineContent.count / 1024)) KB）"
+            : currentLive.url
+        var rows: [UIView] = [
+            toggleRow,
+            makeKeyValueRow(
+                label: "来源类型",
+                value: currentLive.url.isEmpty ? "本地文件导入（M3U / TXT）" : "独立远程直播源"
+            ),
+            makeKeyValueRow(label: "直播源地址", value: addrText, monospaced: true),
+        ]
+        if !currentLive.logoTemplate.isEmpty {
+            rows.append(makeKeyValueRow(label: "台标模板", value: currentLive.logoTemplate, monospaced: true))
+        }
+        root.addArrangedSubview(makeGroupedDetailCard(title: "直播源信息", arrangedSubviews: rows))
+
+        return root
+    }
+
+    private func buildBundledLiveDetailBody(
+        for live: LiveSource,
+        ownerName: String,
+        ownerSub: SubscriptionEntry?
+    ) -> UIView {
+        let root = UIStackView()
+        root.axis = .vertical
+        root.spacing = 14
+        root.alignment = .fill
+
+        let rows: [UIView] = [
+            makeKeyValueRow(label: "所属订阅源", value: ownerName),
+            makeKeyValueRow(label: "直播源地址", value: live.url.isEmpty ? "订阅内嵌直播源" : live.url, monospaced: true),
+            makeKeyValueRow(
+                label: "同步说明",
+                value: "订阅内置直播源随对应订阅自动更新与启停，如需独立控制可在所属订阅卡片中管理。"
+            ),
+        ]
+        root.addArrangedSubview(makeGroupedDetailCard(title: "订阅内置直播源", arrangedSubviews: rows))
+
+        if let sub = ownerSub {
+            let jumpBtn = makeDetailActionButton(
+                title: "前往所属订阅「\(sub.name)」",
+                symbol: "rectangle.stack.fill",
+                primary: true
+            )
+            jumpBtn.addAction(UIAction { [weak self] _ in
+                guard let self = self else { return }
+                MarcoHaptics.selection()
+                self.selectTab(.subscriptions, animated: false)
+                _ = self.walletDeck.liftCard(withId: "sub_\(sub.id)", animated: true)
+            }, for: .touchUpInside)
+            root.addArrangedSubview(jumpBtn)
+        }
+
+        return root
     }
 
     private func buildFloatingSourceCenterBody(for status: SourceConfigCenterStatus) -> UIView {
-        let rootStack = UIStackView()
-        rootStack.axis = .vertical
-        rootStack.spacing = 12
-        rootStack.alignment = .fill
+        let root = UIStackView()
+        root.accessibilityIdentifier = "marco.config_center.source_centers_section"
+        root.axis = .vertical
+        root.spacing = 14
+        root.alignment = .fill
 
-        // 1. Metadata & Sync Summary Card
-        let infoCard = UIView()
-        infoCard.backgroundColor = MarcoColors.cardSurface
-        infoCard.applyContinuousCorners(14)
-        infoCard.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        var rows: [UIView] = [
+            makeKeyValueRow(
+                label: "同步机制",
+                value: status.syncMechanismSummary.isEmpty
+                    ? "支持打开该订阅源原生配置菜单与全网盘 Cookie 同步核验"
+                    : status.syncMechanismSummary
+            ),
+        ]
 
-        let infoStack = UIStackView()
-        infoStack.translatesAutoresizingMaskIntoConstraints = false
-        infoStack.axis = .vertical
-        infoStack.spacing = 8
-        infoCard.addSubview(infoStack)
-
-        let metaRow = UIStackView()
-        metaRow.axis = .horizontal
-        metaRow.alignment = .center
-        metaRow.spacing = 8
-
-        let subLabel = UILabel()
-        subLabel.text = "所属订阅：\(status.subscriptionName)"
-        subLabel.font = MarcoTypography.bodySemibold
-        subLabel.textColor = MarcoColors.primaryText
-        subLabel.numberOfLines = 1
-        subLabel.lineBreakMode = .byTruncatingTail
-
-        let kindPill = UILabel()
-        kindPill.text = "  \(status.kind.badgeTitle)  "
-        kindPill.font = MarcoTypography.badge
-        kindPill.textColor = MarcoColors.accentTint
-        kindPill.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
-        kindPill.applyContinuousCorners(7)
-        kindPill.setContentHuggingPriority(.required, for: .horizontal)
-        kindPill.setContentCompressionResistancePriority(.required, for: .horizontal)
-        kindPill.heightAnchor.constraint(equalToConstant: 20).isActive = true
-
-        metaRow.addArrangedSubview(subLabel)
-        metaRow.addArrangedSubview(kindPill)
-
-        let mechLabel = UILabel()
-        mechLabel.text = status.syncMechanismSummary.isEmpty
-            ? "支持打开该订阅源原生配置菜单与 Cookie 同步核验"
-            : status.syncMechanismSummary
-        mechLabel.font = MarcoTypography.caption
-        mechLabel.textColor = MarcoColors.secondaryText
-        mechLabel.numberOfLines = 0
-
-        infoStack.addArrangedSubview(metaRow)
-        infoStack.addArrangedSubview(mechLabel)
-
-        // Per-drive compact sync status rows (logged-in / synced / embedded drives)
         let activeDriveEntries = status.driveEntries.filter {
             $0.isLoggedInGlobally || $0.isSyncedToSource || $0.channel == .extEmbedded || $0.channel == .pendingSync
         }
         if !activeDriveEntries.isEmpty {
-            let drivesHeader = UILabel()
-            drivesHeader.text = "网盘凭证同步明细（\(activeDriveEntries.count)）"
-            drivesHeader.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
-            drivesHeader.textColor = MarcoColors.tertiaryText
-            infoStack.addArrangedSubview(drivesHeader)
-
             let driveRowsStack = UIStackView()
             driveRowsStack.axis = .vertical
-            driveRowsStack.spacing = 6
+            driveRowsStack.spacing = 7
+
+            let headerLbl = UILabel()
+            headerLbl.text = "网盘凭证同步明细（\(activeDriveEntries.count)）"
+            headerLbl.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+            headerLbl.textColor = MarcoColors.tertiaryText
+            driveRowsStack.addArrangedSubview(headerLbl)
+
             for entry in activeDriveEntries.prefix(6) {
                 let row = UIStackView()
                 row.axis = .horizontal
@@ -2088,107 +3171,157 @@ public final class ConfigCenterViewController: UIViewController {
                 row.addArrangedSubview(badge)
                 driveRowsStack.addArrangedSubview(row)
             }
-            if activeDriveEntries.count > 6 {
-                let moreLbl = UILabel()
-                moreLbl.text = "其余 \(activeDriveEntries.count - 6) 项可在完整配置中心查看"
-                moreLbl.font = MarcoTypography.badge
-                moreLbl.textColor = MarcoColors.tertiaryText
-                driveRowsStack.addArrangedSubview(moreLbl)
-            }
-            infoStack.addArrangedSubview(driveRowsStack)
+            rows.append(driveRowsStack)
         } else {
-            let emptyDriveHint = UILabel()
-            emptyDriveHint.text = "尚未登录本机网盘 Cookie，可点击下方「个人网盘卡包」登录或直接进入源内配置菜单。"
-            emptyDriveHint.font = MarcoTypography.caption
-            emptyDriveHint.textColor = MarcoColors.tertiaryText
-            emptyDriveHint.numberOfLines = 0
-            infoStack.addArrangedSubview(emptyDriveHint)
+            rows.append(
+                makeKeyValueRow(
+                    label: "当前凭证状态",
+                    value: "尚未登录本机网盘 Cookie，可返回卡包点击任意网盘完成扫码或网页授权后自动同步。"
+                )
+            )
         }
 
-        NSLayoutConstraint.activate([
-            infoStack.topAnchor.constraint(equalTo: infoCard.topAnchor, constant: 12),
-            infoStack.leadingAnchor.constraint(equalTo: infoCard.leadingAnchor, constant: 12),
-            infoStack.trailingAnchor.constraint(equalTo: infoCard.trailingAnchor, constant: -12),
-            infoStack.bottomAnchor.constraint(equalTo: infoCard.bottomAnchor, constant: -12),
-        ])
-        rootStack.addArrangedSubview(infoCard)
+        root.addArrangedSubview(makeGroupedDetailCard(title: "源配置中心详情", arrangedSubviews: rows))
 
-        // 2. Primary CTA: Open Source's Full Native Interactive Config Center
-        let openFullBtn = UIButton(type: .system)
-        openFullBtn.accessibilityIdentifier = "marco.config_center.floating.open_source_center.\(status.site.key)"
-        openFullBtn.setTitle(" 打开源内完整配置中心（兼容全部原生功能）", for: .normal)
-        openFullBtn.setTitleColor(.white, for: .normal)
-        openFullBtn.tintColor = .white
-        openFullBtn.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
-        openFullBtn.titleLabel?.adjustsFontSizeToFitWidth = true
-        openFullBtn.titleLabel?.minimumScaleFactor = 0.85
-        openFullBtn.setImage(
-            MarcoSymbols.image("slider.horizontal.3", pointSize: 14, weight: .semibold, hierarchicalColor: .white),
-            for: .normal
+        let openFullBtn = makeDetailActionButton(
+            title: "打开源内完整配置中心（兼容全部原生功能）",
+            symbol: "slider.horizontal.3",
+            primary: true
         )
-        openFullBtn.backgroundColor = MarcoColors.accentTint
-        openFullBtn.applyContinuousCorners(12)
-        openFullBtn.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
-        openFullBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         openFullBtn.addAction(UIAction { [weak self] _ in
             guard let self = self else { return }
             MarcoHaptics.selection()
-            self.sourceCentersWalletDeck.putBackLiftedCard(animated: false)
-            SourceConfigCenterDetailViewController.presentOrPush(
-                from: self,
-                store: self.store,
-                site: status.site
-            )
+            self.walletDeck.putBackLiftedCard(animated: false)
+            SourceConfigCenterDetailViewController.presentOrPush(from: self, store: self.store, site: status.site)
         }, for: .touchUpInside)
-        rootStack.addArrangedSubview(openFullBtn)
+        root.addArrangedSubview(openFullBtn)
 
-        // 3. Secondary CTA Row: Sync Cookie + Edit Source Remark
-        let syncBtn = UIButton(type: .system)
-        syncBtn.setTitle(" 同步网盘 Cookie", for: .normal)
-        syncBtn.setTitleColor(MarcoColors.primaryText, for: .normal)
-        syncBtn.tintColor = MarcoColors.accentTint
-        syncBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
-        syncBtn.titleLabel?.adjustsFontSizeToFitWidth = true
-        syncBtn.titleLabel?.minimumScaleFactor = 0.85
-        syncBtn.setImage(
-            MarcoSymbols.image("arrow.triangle.2.circlepath", pointSize: 13, weight: .semibold, hierarchicalColor: MarcoColors.accentTint),
-            for: .normal
+        return root
+    }
+
+    // MARK: - Subscription & Live Source Actions
+
+    private func openMultiDepotPicker(for sub: SubscriptionEntry) {
+        MarcoHaptics.selection()
+        walletDeck.putBackLiftedCard(animated: false)
+        let picker = MultiDepotPickerViewController(subscription: sub) { [weak self] _ in
+            self?.refreshAllUI(refreshSourceCenters: true, animatedDeck: false)
+        }
+        if let nav = navigationController {
+            nav.pushViewController(picker, animated: true)
+        } else {
+            MultiDepotPickerViewController.presentSheet(from: self, subscription: sub) { [weak self] _ in
+                self?.refreshAllUI(refreshSourceCenters: true, animatedDeck: false)
+            }
+        }
+    }
+
+    private func refreshSubscriptionFromQuickAction(_ sub: SubscriptionEntry) {
+        showSyncReceiptBanner("正在刷新「\(sub.name)」…")
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            do {
+                let updated = try await self.store.refreshSubscription(sub)
+                MarcoHaptics.success()
+                self.showSyncReceiptBanner("✓ 已刷新「\(updated.name)」：\(updated.siteCount) 站点 / \(updated.liveCount) 直播")
+                self.refreshAllUI(refreshSourceCenters: true, animatedDeck: false)
+            } catch {
+                MarcoHaptics.error()
+                self.showMessage(title: "刷新失败", message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func promptRenameSubscription(_ sub: SubscriptionEntry) {
+        let alert = UIAlertController(
+            title: "修改订阅备注名称",
+            message: "自定义此订阅源的展示备注名称（仅用于本机识别，不影响源接口）。",
+            preferredStyle: .alert
         )
-        syncBtn.backgroundColor = MarcoColors.cardSurface
-        syncBtn.applyContinuousCorners(12)
-        syncBtn.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-        syncBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
-        syncBtn.addAction(UIAction { [weak self] _ in
-            self?.syncAllNetdiskCredentialsTapped()
-        }, for: .touchUpInside)
+        alert.addTextField { tf in
+            tf.placeholder = "例如：主用4K源、网盘合集"
+            tf.text = sub.name
+            tf.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let raw = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else { return }
+            self.store.updateSubscriptionName(raw, for: sub.id)
+            MarcoHaptics.success()
+            self.showSyncReceiptBanner("✓ 已修改备注为「\(raw)」")
+            self.refreshAllUI(refreshSourceCenters: true, animatedDeck: false)
+        })
+        present(alert, animated: true)
+    }
 
-        let remarkBtn = UIButton(type: .system)
-        remarkBtn.accessibilityIdentifier = "marco.config_center.floating.edit_remark.\(status.site.key)"
-        remarkBtn.setTitle(" 修改源备注", for: .normal)
-        remarkBtn.setTitleColor(MarcoColors.primaryText, for: .normal)
-        remarkBtn.tintColor = MarcoColors.accentTint
-        remarkBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
-        remarkBtn.titleLabel?.adjustsFontSizeToFitWidth = true
-        remarkBtn.titleLabel?.minimumScaleFactor = 0.85
-        remarkBtn.setImage(
-            MarcoSymbols.image("pencil", pointSize: 13, weight: .semibold, hierarchicalColor: MarcoColors.accentTint),
-            for: .normal
+    private func promptEditSubscriptionGroup(_ sub: SubscriptionEntry) {
+        let suggested = store.suggestedSubscriptionGroups().prefix(6).joined(separator: " / ")
+        let defaultGroup = sub.isEffectivelyPrivate ? "隐私分组" : "默认分组"
+        let alert = UIAlertController(
+            title: "修改订阅所属分组",
+            message: "输入新的分组名称（留空则归入「\(defaultGroup)」）。\n常用分组：\(suggested)",
+            preferredStyle: .alert
         )
-        remarkBtn.backgroundColor = MarcoColors.cardSurface
-        remarkBtn.applyContinuousCorners(12)
-        remarkBtn.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-        remarkBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
-        remarkBtn.addAction(UIAction { [weak self] _ in
-            self?.promptEditSourceCenterRemark(for: status)
-        }, for: .touchUpInside)
+        alert.addTextField { tf in
+            tf.placeholder = "例如：4K片源、网盘源、动漫番剧"
+            tf.text = sub.group
+            tf.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let raw = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let nextGroup = raw.isEmpty ? defaultGroup : raw
+            self.store.updateSubscriptionGroup(nextGroup, for: sub.id)
+            MarcoHaptics.success()
+            self.showSyncReceiptBanner("✓ 已切换分组为「\(nextGroup)」")
+            self.refreshAllUI(refreshSourceCenters: false, animatedDeck: false)
+        })
+        present(alert, animated: true)
+    }
 
-        let secondaryRow = UIStackView(arrangedSubviews: [syncBtn, remarkBtn])
-        secondaryRow.axis = .horizontal
-        secondaryRow.spacing = 8
-        secondaryRow.distribution = .fillEqually
-        rootStack.addArrangedSubview(secondaryRow)
+    private func confirmDeleteSubscription(_ sub: SubscriptionEntry) {
+        let alert = UIAlertController(
+            title: "删除订阅源",
+            message: "确定删除「\(sub.name)」及其包含的站点配置？",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+            guard let self = self else { return }
+            self.walletDeck.putBackLiftedCard(animated: false)
+            self.store.storage.removeSubscription(id: sub.id)
+            self.store.reloadConfig()
+            if !sub.isEffectivelyPrivate {
+                self.store.scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+            }
+            MarcoHaptics.success()
+            self.refreshAllUI(refreshSourceCenters: true, animatedDeck: false)
+        })
+        present(alert, animated: true)
+    }
 
-        return rootStack
+    private func confirmDeleteStandaloneLive(_ live: StandaloneLiveSource) {
+        let alert = UIAlertController(
+            title: "删除独立直播源",
+            message: "确定删除「\(live.name)」？",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+            guard let self = self else { return }
+            self.walletDeck.putBackLiftedCard(animated: false)
+            self.store.storage.deleteStandaloneLiveSource(id: live.id)
+            self.store.reloadConfig()
+            if !live.isPrivate {
+                self.store.scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+            }
+            MarcoHaptics.success()
+            self.refreshAllUI(refreshSourceCenters: false, animatedDeck: false)
+        })
+        present(alert, animated: true)
     }
 
     private func promptEditSourceCenterRemark(for status: SourceConfigCenterStatus) {
@@ -2226,218 +3359,331 @@ public final class ConfigCenterViewController: UIViewController {
                 }
             }
             MarcoHaptics.success()
-            self.refreshAllUI(refreshSourceCenters: true)
+            self.refreshAllUI(refreshSourceCenters: true, animatedDeck: false)
         })
         present(alert, animated: true)
     }
 
-    private static func walletPalette(
-        for kind: SourceConfigCenterKind
-    ) -> (start: UIColor, end: UIColor, symbol: String) {
-        switch kind {
-        case .catpaw:
-            return (
-                UIColor(red: 0.35, green: 0.33, blue: 0.88, alpha: 1.0),
-                UIColor(red: 0.18, green: 0.18, blue: 0.56, alpha: 1.0),
-                "pawprint.fill"
-            )
-        case .python:
-            return (
-                UIColor(red: 0.10, green: 0.56, blue: 0.54, alpha: 1.0),
-                UIColor(red: 0.06, green: 0.32, blue: 0.42, alpha: 1.0),
-                "terminal.fill"
-            )
-        case .javascript:
-            return (
-                UIColor(red: 0.85, green: 0.50, blue: 0.10, alpha: 1.0),
-                UIColor(red: 0.62, green: 0.28, blue: 0.08, alpha: 1.0),
-                "curlybraces"
-            )
-        case .wex:
-            return (
-                UIColor(red: 0.52, green: 0.24, blue: 0.86, alpha: 1.0),
-                UIColor(red: 0.28, green: 0.12, blue: 0.58, alpha: 1.0),
-                "sparkles.rectangle.stack.fill"
-            )
-        case .csp:
-            return (
-                UIColor(red: 0.14, green: 0.44, blue: 0.88, alpha: 1.0),
-                UIColor(red: 0.08, green: 0.24, blue: 0.60, alpha: 1.0),
-                "slider.horizontal.3"
-            )
-        case .generic:
-            return (
-                UIColor(red: 0.24, green: 0.34, blue: 0.54, alpha: 1.0),
-                UIColor(red: 0.13, green: 0.20, blue: 0.36, alpha: 1.0),
-                "gearshape.2.fill"
+    // MARK: - Import Subscription & Live Source Prompts
+
+    private func promptAddUrlSubscription() {
+        let suggested = store.suggestedSubscriptionGroups().prefix(5).joined(separator: " / ")
+        let defaultGroup = store.isPrivacySpaceUnlocked ? "隐私分组" : "默认分组"
+        let baseMessage = "输入订阅 URL（支持单仓、多仓 /dc、CatPaw 与 Base64 配置）。\n已有/常用分组：\(suggested)"
+        let message = store.isPrivacySpaceUnlocked
+            ? "当前处于隐私空间 · 新增片源仅保存在隐私空间内，退出后自动隐藏且绝不云同步。\n\n\(baseMessage)"
+            : baseMessage
+        let alert = UIAlertController(title: "添加远程订阅源", message: message, preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "名称 / 备注（选填）" }
+        alert.addTextField {
+            $0.placeholder = "https://source.example/config.json"
+            $0.keyboardType = .URL
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
+        alert.addTextField {
+            $0.placeholder = "所属分组（留空为「\(defaultGroup)」）"
+            $0.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "导入", style: .default) { [weak self, weak alert] _ in
+            guard let self = self, let fields = alert?.textFields, fields.count >= 2 else { return }
+            let name = fields[0].text ?? ""
+            let url = fields[1].text ?? ""
+            let rawGroup = fields.count >= 3 ? (fields[2].text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            let resolvedGroup = rawGroup.isEmpty ? defaultGroup : rawGroup
+            guard !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                do {
+                    let saved = try await self.store.addSubscriptionFromUrl(
+                        url,
+                        name: name,
+                        group: resolvedGroup,
+                        isPrivate: self.store.isPrivacySpaceUnlocked
+                    )
+                    self.selectTab(.subscriptions, animated: false)
+                    self.refreshAllUI(refreshSourceCenters: true, animatedDeck: true)
+                    if !saved.depots.isEmpty {
+                        let active = saved.activeDepotName.isEmpty ? "默认仓" : saved.activeDepotName
+                        self.showMessage(
+                            title: "多仓导入成功",
+                            message: "分组：\(saved.group)\n已解析 \(saved.depots.count) 个子仓库，当前默认：\(active)（\(saved.siteCount) 站点 / \(saved.liveCount) 直播）。"
+                        )
+                    } else {
+                        self.showSyncReceiptBanner("✓ 已导入订阅「\(saved.name)」（\(saved.siteCount) 站点）")
+                    }
+                } catch {
+                    self.showMessage(title: "导入失败", message: error.localizedDescription)
+                }
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func promptAddJsonSubscription() {
+        let suggested = store.suggestedSubscriptionGroups().prefix(5).joined(separator: " / ")
+        let defaultGroup = store.isPrivacySpaceUnlocked ? "隐私分组" : "默认分组"
+        let baseMessage = "粘贴完整单仓或多仓 JSON 文本内容。\n已有/常用分组：\(suggested)"
+        let message = store.isPrivacySpaceUnlocked
+            ? "当前处于隐私空间 · 新增片源仅保存在隐私空间内。\n\n\(baseMessage)"
+            : baseMessage
+        let alert = UIAlertController(title: "导入本地 JSON 配置", message: message, preferredStyle: .alert)
+        alert.addTextField { $0.placeholder = "订阅名称 / 备注" }
+        alert.addTextField { $0.placeholder = "粘贴 JSON 文本" }
+        alert.addTextField {
+            $0.placeholder = "所属分组（留空为「\(defaultGroup)」）"
+            $0.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self, let fields = alert?.textFields, fields.count >= 2 else { return }
+            let name = fields[0].text ?? "本地订阅"
+            let raw = fields[1].text ?? ""
+            let rawGroup = fields.count >= 3 ? (fields[2].text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            let resolvedGroup = rawGroup.isEmpty ? defaultGroup : rawGroup
+            guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                do {
+                    let saved = try await self.store.addSubscriptionFromRawInput(
+                        raw,
+                        name: name,
+                        group: resolvedGroup,
+                        isPrivate: self.store.isPrivacySpaceUnlocked
+                    )
+                    self.selectTab(.subscriptions, animated: false)
+                    self.refreshAllUI(refreshSourceCenters: true, animatedDeck: true)
+                    self.showSyncReceiptBanner("✓ 已导入本地订阅「\(saved.name)」")
+                } catch {
+                    self.showMessage(title: "解析失败", message: error.localizedDescription)
+                }
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func promptStandaloneLiveEditor(existing: StandaloneLiveSource?) {
+        let baseMsg = "支持填写 M3U / M3U8 / TXT 直播频道列表地址。"
+        let alertMsg = store.isPrivacySpaceUnlocked
+            ? "当前处于隐私空间 · 直播源仅保存在隐私空间内。\n\n\(baseMsg)"
+            : baseMsg
+        let alert = UIAlertController(
+            title: existing == nil ? "添加独立直播源" : "编辑独立直播源",
+            message: alertMsg,
+            preferredStyle: .alert
+        )
+        alert.addTextField {
+            $0.placeholder = "直播源名称（例如：客厅电视源）"
+            $0.text = existing?.name
+        }
+        alert.addTextField {
+            $0.placeholder = "https://iptv.example/playlist.m3u"
+            $0.text = existing?.url
+            $0.keyboardType = .URL
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
+        alert.addTextField {
+            $0.placeholder = "自定义台标模板（选填，如 https://logo.example/{name}.png）"
+            $0.text = existing?.logoTemplate
+            $0.keyboardType = .URL
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self, let fields = alert?.textFields, fields.count >= 2 else { return }
+            let name = fields[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let url = fields[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let logoTpl = fields.count >= 3 ? (fields[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") : ""
+            guard !url.isEmpty || !(existing?.inlineContent.isEmpty ?? true) else { return }
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            if var updated = existing {
+                updated.name = name.isEmpty ? "自建直播源" : name
+                updated.url = url
+                updated.logoTemplate = logoTpl
+                updated.updatedAt = nowMs
+                self.store.storage.upsertStandaloneLiveSource(updated)
+            } else {
+                let created = StandaloneLiveSource(
+                    id: UUID().uuidString,
+                    name: name.isEmpty ? "自建直播源" : name,
+                    url: url,
+                    logoTemplate: logoTpl,
+                    enabled: true,
+                    updatedAt: nowMs,
+                    isPrivate: self.store.isPrivacySpaceUnlocked
+                )
+                self.store.storage.upsertStandaloneLiveSource(created)
+            }
+            self.store.reloadConfig()
+            if !self.store.isPrivacySpaceUnlocked {
+                self.store.scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+            }
+            MarcoHaptics.success()
+            self.selectTab(.live, animated: false)
+            self.refreshAllUI(refreshSourceCenters: false, animatedDeck: true)
+        })
+        present(alert, animated: true)
+    }
+
+    private func presentLocalLiveFilePicker() {
+        var types: [UTType] = [.plainText, .data, .item]
+        for ext in ["m3u", "m3u8"] {
+            if let t = UTType(filenameExtension: ext), !types.contains(t) {
+                types.append(t)
+            }
+        }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        picker.delegate = self
+        picker.allowsMultipleSelection = true
+        present(picker, animated: true)
+    }
+
+    public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let isPriv = store.isPrivacySpaceUnlocked
+        Task { [weak self] in
+            let loaded: (items: [(name: String, text: String)], lastError: Error?) = await Task.detached(priority: .userInitiated) {
+                var out: [(name: String, text: String)] = []
+                var err: Error?
+                for url in urls {
+                    do {
+                        let data = try AddResourceLibraryViewController.readSecurityScopedData(
+                            from: url,
+                            maxBytes: 24 * 1024 * 1024
+                        )
+                        let text = ConfigDecoder.decodeText(data).trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !text.isEmpty else { continue }
+                        let stem = url.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+                        out.append((name: stem.isEmpty ? "本地直播源" : stem, text: text))
+                    } catch {
+                        err = error
+                    }
+                }
+                return (out, err)
+            }.value
+
+            guard let self = self else { return }
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            for item in loaded.items {
+                let created = StandaloneLiveSource(
+                    id: UUID().uuidString,
+                    name: item.name,
+                    url: "",
+                    inlineContent: item.text,
+                    enabled: true,
+                    updatedAt: nowMs,
+                    isPrivate: isPriv
+                )
+                self.store.storage.upsertStandaloneLiveSource(created)
+            }
+            if !loaded.items.isEmpty {
+                self.store.reloadConfig()
+                if !isPriv {
+                    self.store.scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+                }
+                MarcoHaptics.success()
+                self.selectTab(.live, animated: false)
+                self.refreshAllUI(refreshSourceCenters: false, animatedDeck: true)
+                self.showSyncReceiptBanner("✓ 已导入 \(loaded.items.count) 份本地直播源")
+            } else {
+                MarcoHaptics.error()
+                self.showMessage(
+                    title: "读取直播文件失败",
+                    message: loaded.lastError?.localizedDescription ?? "所选文件为空或无法读取，请选择有效的 .m3u / .m3u8 / .txt 文件。"
+                )
+            }
+        }
+    }
+
+    // MARK: - Management Actions (Contextual Strip & ··· Menu)
+
+    @objc private func openBatchSiteManagerTapped() {
+        MarcoHaptics.selection()
+        walletDeck.putBackLiftedCard(animated: false)
+        let picker = SitePickerViewController(store: store)
+        if let nav = navigationController {
+            nav.pushViewController(picker, animated: true)
+        } else {
+            SitePickerViewController.presentSheet(from: self, store: store)
+        }
+    }
+
+    @objc private func openSpiderGatewayTapped() {
+        MarcoHaptics.selection()
+        walletDeck.putBackLiftedCard(animated: false)
+        let vc = SpiderGatewaySettingsViewController(store: store)
+        if let nav = navigationController {
+            nav.pushViewController(vc, animated: true)
+        } else {
+            MarcoModalPresenter.present(
+                vc,
+                from: self,
+                options: MarcoModalOptions(
+                    detents: [.large],
+                    preferredFormSheetSize: CGSize(width: 540, height: 600),
+                    prefersGrabberVisible: true,
+                    wrapInNavigationController: true
+                )
             )
         }
     }
 
-    fileprivate static func syncSummaryPillStyle(
-        for status: SourceConfigCenterStatus
-    ) -> (text: String, fg: UIColor, bg: UIColor) {
-        if status.loggedInDriveCount == 0 {
-            if status.embeddedOnlyDriveCount > 0 {
-                return ("源自带 \(status.embeddedOnlyDriveCount) 盘", MarcoColors.accentTint, MarcoColors.accentTint.withAlphaComponent(0.14))
-            }
-            return ("未登录网盘", MarcoColors.secondaryText, MarcoColors.cardSurface)
-        }
-        if status.pendingDriveCount == 0 {
-            return (
-                "已同步 \(status.syncedDriveCount)/\(status.loggedInDriveCount)",
-                MarcoColors.success,
-                MarcoColors.success.withAlphaComponent(0.15)
+    @objc private func openRuntimesSheetTapped() {
+        MarcoHaptics.selection()
+        let vc = SourcesRuntimeStatusSheetController()
+        MarcoModalPresenter.present(
+            vc,
+            from: self,
+            options: MarcoModalOptions(
+                detents: [.medium],
+                preferredFormSheetSize: CGSize(width: 480, height: 390),
+                prefersGrabberVisible: true,
+                wrapInNavigationController: true
             )
-        }
-        return (
-            "待同步 \(status.pendingDriveCount) 项",
-            UIColor.systemOrange,
-            UIColor.systemOrange.withAlphaComponent(0.16)
         )
     }
 
-    private func buildFilterAndDriveCards() {
-        netdiskWalletContainer.translatesAutoresizingMaskIntoConstraints = false
-        netdiskWalletContainer.accessibilityIdentifier = "marco.config_center.netdisk_wallet_section"
-        netdiskWalletContainer.backgroundColor = MarcoColors.cardSurface
-        netdiskWalletContainer.applyContinuousCorners(MarcoRadii.card)
-        netdiskWalletContainer.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-        contentStack.addArrangedSubview(netdiskWalletContainer)
-
-        let outer = UIStackView()
-        outer.translatesAutoresizingMaskIntoConstraints = false
-        outer.axis = .vertical
-        outer.spacing = 10
-        netdiskWalletContainer.addSubview(outer)
-
-        let headerRow = UIStackView()
-        headerRow.axis = .horizontal
-        headerRow.alignment = .center
-        headerRow.spacing = 8
-
-        let iconBadge = UIView()
-        iconBadge.translatesAutoresizingMaskIntoConstraints = false
-        iconBadge.backgroundColor = UIColor.systemIndigo.withAlphaComponent(0.15)
-        iconBadge.applyContinuousCorners(8)
-        iconBadge.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        iconBadge.heightAnchor.constraint(equalToConstant: 28).isActive = true
-
-        let icon = UIImageView(image: MarcoSymbols.image(
-            "creditcard.fill",
-            pointSize: 13.5,
-            weight: .semibold,
-            hierarchicalColor: UIColor.systemIndigo
-        ))
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.contentMode = .scaleAspectFit
-        iconBadge.addSubview(icon)
-        NSLayoutConstraint.activate([
-            icon.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
-        ])
-
-        netdiskWalletTitleLabel.text = "个人网盘卡包"
-        netdiskWalletTitleLabel.font = MarcoTypography.cardTitle
-        netdiskWalletTitleLabel.textColor = MarcoColors.primaryText
-
-        netdiskWalletCountPill.font = MarcoTypography.badge
-        netdiskWalletCountPill.textColor = MarcoColors.accentTint
-        netdiskWalletCountPill.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.13)
-        netdiskWalletCountPill.applyContinuousCorners(8)
-        netdiskWalletCountPill.setContentHuggingPriority(.required, for: .horizontal)
-
-        let spacer = UIView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        netdiskWalletFanButton.setTitle("展开卡包", for: .normal)
-        netdiskWalletFanButton.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
-        netdiskWalletFanButton.setTitleColor(MarcoColors.accentTint, for: .normal)
-        netdiskWalletFanButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
-        netdiskWalletFanButton.applyContinuousCorners(11)
-        netdiskWalletFanButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
-        netdiskWalletFanButton.setContentHuggingPriority(.required, for: .horizontal)
-        netdiskWalletFanButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        netdiskWalletFanButton.addTarget(self, action: #selector(toggleNetdiskWalletFanTapped), for: .touchUpInside)
-
-        headerRow.addArrangedSubview(iconBadge)
-        headerRow.addArrangedSubview(netdiskWalletTitleLabel)
-        headerRow.addArrangedSubview(netdiskWalletCountPill)
-        headerRow.addArrangedSubview(spacer)
-        headerRow.addArrangedSubview(netdiskWalletFanButton)
-
-        let hintLabel = UILabel()
-        hintLabel.text = "11 大网盘悬浮堆叠收纳 · 点击任意卡片上浮完成扫码、App / 网页授权或手动配置，点空白处放回"
-        hintLabel.font = MarcoTypography.caption
-        hintLabel.textColor = MarcoColors.secondaryText
-        hintLabel.numberOfLines = 2
-
-        // Sleek Horizontal Scrollable Quick-Jump Pill Strip ("全部" + all 11 drives)
-        filterScrollView.translatesAutoresizingMaskIntoConstraints = false
-        filterScrollView.showsHorizontalScrollIndicator = false
-        filterScrollView.showsVerticalScrollIndicator = false
-        filterScrollView.alwaysBounceHorizontal = true
-        filterScrollView.clipsToBounds = true
-        filterScrollView.heightAnchor.constraint(equalToConstant: 34).isActive = true
-
-        filterPillStack.translatesAutoresizingMaskIntoConstraints = false
-        filterPillStack.axis = .horizontal
-        filterPillStack.spacing = 7
-        filterPillStack.alignment = .center
-        filterScrollView.addSubview(filterPillStack)
-
-        NSLayoutConstraint.activate([
-            filterPillStack.topAnchor.constraint(equalTo: filterScrollView.contentLayoutGuide.topAnchor),
-            filterPillStack.bottomAnchor.constraint(equalTo: filterScrollView.contentLayoutGuide.bottomAnchor),
-            filterPillStack.leadingAnchor.constraint(equalTo: filterScrollView.contentLayoutGuide.leadingAnchor),
-            filterPillStack.trailingAnchor.constraint(equalTo: filterScrollView.contentLayoutGuide.trailingAnchor),
-            filterPillStack.heightAnchor.constraint(equalTo: filterScrollView.frameLayoutGuide.heightAnchor),
-        ])
-
-        let allBtn = makeFilterPillButton(title: "全部", provider: nil)
-        filterAllPillButton = allBtn
-        filterPillStack.addArrangedSubview(allBtn)
-
-        for provider in Self.displayProviders {
-            let shortTitle = IOSDrivePrioritySheetViewController.driveShortName(for: provider.rawValue)
-            let pill = makeFilterPillButton(title: shortTitle, provider: provider)
-            filterProviderPillButtons[provider] = pill
-            filterPillStack.addArrangedSubview(pill)
-        }
-
-        netdiskWalletDeck.translatesAutoresizingMaskIntoConstraints = false
-        netdiskWalletDeck.accessibilityIdentifier = "marco.config_center.netdisk_wallet_deck"
-        netdiskWalletDeck.collapsedPeekHeight = 54
-        netdiskWalletDeck.frontCardHeight = 128
-        netdiskWalletDeck.fannedCardSpacing = 12
-        netdiskWalletDeck.floatingStageHostView = navigationController?.view ?? view
-
-        outer.addArrangedSubview(headerRow)
-        outer.addArrangedSubview(hintLabel)
-        outer.addArrangedSubview(filterScrollView)
-        outer.addArrangedSubview(netdiskWalletDeck)
-
-        NSLayoutConstraint.activate([
-            outer.topAnchor.constraint(equalTo: netdiskWalletContainer.topAnchor, constant: 14),
-            outer.leadingAnchor.constraint(equalTo: netdiskWalletContainer.leadingAnchor, constant: 14),
-            outer.trailingAnchor.constraint(equalTo: netdiskWalletContainer.trailingAnchor, constant: -14),
-            outer.bottomAnchor.constraint(equalTo: netdiskWalletContainer.bottomAnchor, constant: -14),
-        ])
-
-        // If caller specifically requested an initial drive filter, lazily pre-build ONLY that one card
-        // so `builtDetailCardCountForTesting == 1` while default opening keeps `0`.
-        if let initial = initialDriveFilter {
-            _ = ensureDriveCard(for: initial)
-            refreshCard(for: initial)
-        }
-    }
-
-    @objc private func toggleNetdiskWalletFanTapped() {
+    @objc private func addRemoteLiveTapped() {
         MarcoHaptics.selection()
-        let next = !netdiskWalletDeck.isFanned
-        netdiskWalletDeck.setFanned(next, animated: true)
-        netdiskWalletFanButton.setTitle(next ? "收起堆叠" : "展开卡包", for: .normal)
+        promptStandaloneLiveEditor(existing: nil)
     }
+
+    @objc private func importLocalLiveTapped() {
+        MarcoHaptics.selection()
+        presentLocalLiveFilePicker()
+    }
+
+    @objc private func importOuterSettingsTapped(_ sender: UIView) {
+        MarcoHaptics.selection()
+        store.presentImportOuterSettingsSheet(from: self, sourceView: sender) { [weak self] _ in
+            self?.refreshAllUI(refreshSourceCenters: true, animatedDeck: false)
+        }
+    }
+
+    @objc private func openDrivePriorityTapped() {
+        MarcoHaptics.selection()
+        IOSDrivePrioritySheetViewController.presentSheet(from: self, store: store)
+    }
+
+    @objc private func openLanTransferTapped() {
+        MarcoHaptics.selection()
+        walletDeck.putBackLiftedCard(animated: false)
+        let vc = CloudSyncAndLanSettingsViewController(store: store)
+        if let nav = navigationController {
+            nav.pushViewController(vc, animated: true)
+        } else {
+            MarcoModalPresenter.present(
+                vc,
+                from: self,
+                options: MarcoModalOptions(detents: [.large], wrapInNavigationController: true)
+            )
+        }
+    }
+
+    // MARK: - Personal Netdisk Lazy Detail Cards & Auth Flows
 
     @discardableResult
     private func ensureDriveCard(for provider: NetdiskProvider) -> ExpandableNetdiskCardView {
@@ -2473,25 +3719,17 @@ public final class ConfigCenterViewController: UIViewController {
     }
 
     private func presentDriveActionPopup(for provider: NetdiskProvider) {
-        if selectedFilterProvider != nil && selectedFilterProvider != provider {
-            selectedFilterProvider = nil
-            let snapshots = lastDriveSnapshots.isEmpty
-                ? snapshotDriveCredentials(for: Self.displayProviders)
-                : lastDriveSnapshots
-            updateFilterPillStyles(snapshots: snapshots)
-            renderNetdiskWalletDeck(snapshots: snapshots)
+        if activeTab != .netdisk {
+            selectTab(.netdisk, animated: false)
         }
-
         syncWalletFloatingStageHost()
-        if netdiskWalletDeck.liftCard(withId: provider.rawValue, animated: true) {
+        if walletDeck.liftCard(withId: provider.rawValue, animated: true) {
             return
         }
 
         // Fallback modal sheet if deck host bounds are not ready yet.
         if let active = activeDriveSheet, active.presentingViewController != nil {
-            if activeSheetProvider == provider {
-                return
-            }
+            if activeSheetProvider == provider { return }
             active.dismiss(animated: false) { [weak self] in
                 self?.presentDriveActionPopup(for: provider)
             }
@@ -2514,7 +3752,7 @@ public final class ConfigCenterViewController: UIViewController {
                 if self.activeQrProvider == provider {
                     self.cancelActiveQr()
                 }
-                self.refreshAllUI(refreshSourceCenters: true)
+                self.refreshAllUI(refreshSourceCenters: true, animatedDeck: false)
             }
         )
         activeDriveSheet = sheet
@@ -2526,24 +3764,6 @@ public final class ConfigCenterViewController: UIViewController {
             wrapInNavigationController: false
         )
         MarcoModalPresenter.present(sheet, from: self, options: options)
-    }
-
-    private func makeFilterPillButton(title: String, provider: NetdiskProvider?) -> UIButton {
-        let btn = UIButton(type: .system)
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        btn.setTitle(title, for: .normal)
-        btn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
-        btn.titleLabel?.numberOfLines = 1
-        btn.applyContinuousCorners(15)
-        btn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
-        btn.heightAnchor.constraint(equalToConstant: 30).isActive = true
-        btn.setContentHuggingPriority(.required, for: .horizontal)
-        btn.setContentCompressionResistancePriority(.required, for: .horizontal)
-        btn.addAction(UIAction { [weak self, weak btn] _ in
-            guard let self = self else { return }
-            self.selectFilterProvider(provider, sourceButton: btn)
-        }, for: .touchUpInside)
-        return btn
     }
 
     private func snapshotDriveCredential(for provider: NetdiskProvider) -> DriveCredentialSnapshot {
@@ -2566,213 +3786,6 @@ public final class ConfigCenterViewController: UIViewController {
             snapshots[provider] = snapshotDriveCredential(for: provider)
         }
         return snapshots
-    }
-
-    private func updateFilterPillStyles(
-        snapshots: [NetdiskProvider: DriveCredentialSnapshot]? = nil
-    ) {
-        let resolvedSnapshots: [NetdiskProvider: DriveCredentialSnapshot]
-        if let provided = snapshots {
-            resolvedSnapshots = provided
-        } else if !lastDriveSnapshots.isEmpty {
-            resolvedSnapshots = lastDriveSnapshots
-        } else {
-            let fresh = snapshotDriveCredentials(for: Self.displayProviders)
-            lastDriveSnapshots = fresh
-            resolvedSnapshots = fresh
-        }
-
-        let totalLogged = resolvedSnapshots.values.filter(\.isLoggedIn).count
-        if let allBtn = filterAllPillButton {
-            let isSelected = (selectedFilterProvider == nil)
-            allBtn.setTitle("全部 (\(totalLogged)/\(Self.displayProviders.count))", for: .normal)
-            allBtn.backgroundColor = isSelected ? MarcoColors.primaryActionFill : MarcoColors.subtleFill
-            allBtn.setTitleColor(isSelected ? MarcoColors.primaryActionForeground : MarcoColors.primaryText, for: .normal)
-            if isSelected {
-                allBtn.layer.borderWidth = 0
-                allBtn.layer.borderColor = nil
-            } else {
-                allBtn.applyHairlineBorder()
-            }
-        }
-
-        for provider in Self.displayProviders {
-            guard let btn = filterProviderPillButtons[provider] else { continue }
-            let isSelected = (selectedFilterProvider == provider)
-            let isLoggedIn = resolvedSnapshots[provider]?.isLoggedIn ?? false
-            let shortName = IOSDrivePrioritySheetViewController.driveShortName(for: provider.rawValue)
-            let title = isLoggedIn ? "● \(shortName)" : shortName
-            let brand = NetdiskBrandStyle.style(for: provider)
-
-            btn.setTitle(title, for: .normal)
-            if isSelected {
-                btn.backgroundColor = brand.colorStart
-                btn.setTitleColor(.white, for: .normal)
-                btn.layer.borderWidth = 0
-                btn.layer.borderColor = nil
-            } else {
-                btn.backgroundColor = isLoggedIn
-                    ? brand.colorStart.withAlphaComponent(0.11)
-                    : MarcoColors.subtleFill
-                btn.setTitleColor(isLoggedIn ? brand.colorStart : MarcoColors.primaryText, for: .normal)
-                btn.applyHairlineBorder(
-                    color: isLoggedIn ? brand.colorStart.withAlphaComponent(0.35) : MarcoColors.hairlineBorder
-                )
-            }
-        }
-    }
-
-    private func renderNetdiskWalletDeck(snapshots: [NetdiskProvider: DriveCredentialSnapshot]) {
-        let providers = Self.displayProviders
-        let resolvedSnapshots = snapshots.isEmpty ? snapshotDriveCredentials(for: providers) : snapshots
-        let loggedCount = resolvedSnapshots.values.filter(\.isLoggedIn).count
-        netdiskWalletCountPill.text = "  已授权 \(loggedCount)/\(providers.count)  "
-
-        let visibleProviders: [NetdiskProvider]
-        if let filter = selectedFilterProvider {
-            visibleProviders = [filter]
-        } else {
-            visibleProviders = providers
-        }
-
-        let specs: [MarcoWalletCardSpec] = visibleProviders.map { provider in
-            let brand = NetdiskBrandStyle.style(for: provider)
-            let snap = resolvedSnapshots[provider] ?? snapshotDriveCredential(for: provider)
-            let summary: String = {
-                if provider == .uc {
-                    let dual = NetdiskService.parseUcDualCredential(snap.credential)
-                    if dual.isDualReady {
-                        return "PC Cookie ✓ · TV 原画 Token ✓（免会员满速原画已就绪）"
-                    } else if dual.hasPcCookie {
-                        return "PC Cookie ✓ · 可补扫② TV 原画 Token 解锁满速原画"
-                    } else if dual.hasTvToken {
-                        return "TV Token ✓ · 可补扫① 网页 Cookie 支持分享转存"
-                    }
-                    return "支持扫码①（网页 Cookie）+ 扫码②（TV 原画 Token）"
-                }
-                return buildAccountSummary(
-                    provider: provider,
-                    credential: snap.credential,
-                    isLoggedIn: snap.isLoggedIn,
-                    isUsable: snap.isUsable
-                )
-            }()
-            let (statusText, statusBg): (String, UIColor) = {
-                if provider == .uc {
-                    let dual = NetdiskService.parseUcDualCredential(snap.credential)
-                    if dual.isDualReady {
-                        return ("双凭据原画", UIColor(red: 0.16, green: 0.82, blue: 0.44, alpha: 0.30))
-                    } else if dual.hasPcCookie {
-                        return ("已授权", UIColor(red: 0.16, green: 0.82, blue: 0.44, alpha: 0.28))
-                    } else if dual.hasTvToken {
-                        return ("仅 TV 令牌", UIColor(red: 1.0, green: 0.72, blue: 0.18, alpha: 0.32))
-                    }
-                    return ("未登录", UIColor.white.withAlphaComponent(0.16))
-                }
-                if snap.isLoggedIn && snap.isUsable {
-                    return ("已授权", UIColor(red: 0.16, green: 0.82, blue: 0.44, alpha: 0.30))
-                } else if snap.isLoggedIn {
-                    return ("待校验", UIColor(red: 1.0, green: 0.72, blue: 0.18, alpha: 0.32))
-                }
-                return ("未登录", UIColor.white.withAlphaComponent(0.16))
-            }()
-
-            // Logged-in passes glow with full vibrant brand gradient; unlogged passes use refined deep-tinted brand gradient
-            let gradStart: UIColor = snap.isLoggedIn
-                ? brand.colorStart
-                : Self.blendedColor(brand.colorStart, with: UIColor(red: 0.14, green: 0.16, blue: 0.22, alpha: 1.0), ratio: 0.52)
-            let gradEnd: UIColor = snap.isLoggedIn
-                ? brand.colorEnd
-                : Self.blendedColor(brand.colorEnd, with: UIColor(red: 0.09, green: 0.10, blue: 0.15, alpha: 1.0), ratio: 0.58)
-
-            return MarcoWalletCardSpec(
-                id: provider.rawValue,
-                title: provider.displayName,
-                tag: brand.shortTag,
-                subtitle: summary,
-                footerText: snap.isLoggedIn ? "已加密存入 Apple Keychain · 轻点上浮浏览或更新授权" : "轻点卡片上浮展开（App / 扫码 / 网页 / 手动授权）",
-                statusText: statusText,
-                statusTint: .white,
-                statusBackground: statusBg,
-                gradientStart: gradStart,
-                gradientEnd: gradEnd,
-                isLightCard: false,
-                symbolName: brand.symbolName,
-                brandIcon: MarcoResourceBrandIcon.from(provider: provider),
-                watermarkSymbolName: brand.symbolName,
-                accessibilityIdentifier: "marco.config_center.wallet_card.\(provider.rawValue)",
-                expandedBodyBuilder: { [weak self] in
-                    guard let self = self else { return UIView() }
-                    self.expandedProviders.insert(provider)
-                    let card = self.ensureDriveCard(for: provider)
-                    card.removeFromSuperview()
-                    card.setFloatingEmbedMode(true)
-                    self.refreshCard(for: provider)
-                    return card
-                },
-                onPutBack: { [weak self] in
-                    guard let self = self else { return }
-                    self.expandedProviders.remove(provider)
-                    if self.activeQrProvider == provider {
-                        self.cancelActiveQr()
-                    }
-                    self.refreshAllUI(refreshSourceCenters: true)
-                },
-                onTap: {}
-            )
-        }
-        netdiskWalletDeck.setCards(specs)
-    }
-
-    private static func blendedColor(_ a: UIColor, with b: UIColor, ratio: CGFloat) -> UIColor {
-        var ar: CGFloat = 0, ag: CGFloat = 0, ab: CGFloat = 0, aa: CGFloat = 1
-        var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 1
-        a.getRed(&ar, green: &ag, blue: &ab, alpha: &aa)
-        b.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
-        let t = max(0, min(1, ratio))
-        return UIColor(
-            red: ar * (1 - t) + br * t,
-            green: ag * (1 - t) + bg * t,
-            blue: ab * (1 - t) + bb * t,
-            alpha: 1.0
-        )
-    }
-
-    // MARK: - Refresh UI
-
-    private func refreshAllUI(refreshSourceCenters: Bool = true) {
-        privacyImportBanner.isHidden = !store.isPrivacySpaceUnlocked
-        let providers = Self.displayProviders
-        let snapshots = snapshotDriveCredentials(for: providers)
-        lastDriveSnapshots = snapshots
-
-        let isPriv = store.isPrivacySpaceUnlocked
-        let loggedCount = snapshots.values.filter(\.isLoggedIn).count
-        let visibleSubs = store.storage.subscriptions().filter { $0.isEffectivelyPrivate == isPriv }
-        let mediaCount = store.storage.embyAccounts(isPrivate: isPriv).count
-            + store.storage.mediaLibraryAccounts(isPrivate: isPriv).count
-
-        summaryTitleLabel.text = "网盘与配置中心（\(loggedCount)/\(providers.count)）"
-        summaryStatsLabel.text = "已配置 \(visibleSubs.count) 条订阅 · \(mediaCount) 个媒体库 · 一次授权全片源自动同步"
-
-        let prefs = store.storage.preferences()
-        prioritizeLoggedInSwitch.isOn = prefs.prioritizeLoggedInDrives
-        let orderNames = prefs.netdiskDriveOrder.compactMap { NetdiskProvider.fromKey($0)?.tvName }
-        let orderText = orderNames.isEmpty
-            ? NetdiskProvider.defaultOrder.map(\.tvName).joined(separator: " > ")
-            : orderNames.joined(separator: " > ")
-        prioritySummaryLabel.text = "线路优先序：\(orderText)"
-
-        updateFilterPillStyles(snapshots: snapshots)
-        renderNetdiskWalletDeck(snapshots: snapshots)
-        if refreshSourceCenters {
-            scheduleSourceConfigCentersRefresh()
-        }
-
-        // Only refresh lazily instantiated drive cards (e.g. currently presented popup sheet)
-        for provider in driveCards.keys {
-            refreshCard(for: provider, snapshot: snapshots[provider])
-        }
     }
 
     private func refreshCard(
@@ -2807,8 +3820,8 @@ public final class ConfigCenterViewController: UIViewController {
         if activeQrProvider != provider {
             card.updateQrState(active: false, loading: false, qrImage: nil, statusText: "", canOpenApp: false)
         }
-        if netdiskWalletDeck.liftedCardId == provider.rawValue {
-            netdiskWalletDeck.refreshFloatingCardLayout(animated: true)
+        if walletDeck.liftedCardId == provider.rawValue {
+            walletDeck.refreshFloatingCardLayout(animated: true)
         }
     }
 
@@ -2871,6 +3884,7 @@ public final class ConfigCenterViewController: UIViewController {
     }
 
     private func showSyncReceiptBanner(_ message: String) {
+        receiptHideWorkItem?.cancel()
         syncReceiptLabel.text = message
         if syncReceiptBanner.isHidden {
             UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
@@ -2878,70 +3892,41 @@ public final class ConfigCenterViewController: UIViewController {
                 self.view.layoutIfNeeded()
             }
         }
+        let work = DispatchWorkItem { [weak self] in
+            self?.dismissSyncReceiptBanner()
+        }
+        receiptHideWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: work)
     }
 
-    // MARK: - Actions
-
-    private func selectFilterProvider(_ provider: NetdiskProvider?, sourceButton: UIButton?) {
-        MarcoHaptics.selection()
-        if let target = provider {
-            presentDriveActionPopup(for: target)
-            if let btn = sourceButton {
-                filterScrollView.layoutIfNeeded()
-                filterScrollView.scrollRectToVisible(btn.frame.insetBy(dx: -16, dy: 0), animated: true)
-            }
-            return
+    @objc private func dismissSyncReceiptBanner() {
+        receiptHideWorkItem?.cancel()
+        guard !syncReceiptBanner.isHidden else { return }
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
+            self.syncReceiptBanner.isHidden = true
+            self.view.layoutIfNeeded()
         }
-        selectedFilterProvider = nil
-        let snapshots = lastDriveSnapshots.isEmpty
-            ? snapshotDriveCredentials(for: Self.displayProviders)
-            : lastDriveSnapshots
-        updateFilterPillStyles(snapshots: snapshots)
-        renderNetdiskWalletDeck(snapshots: snapshots)
     }
 
     @objc private func syncAllNetdiskCredentialsTapped() {
         MarcoHaptics.selection()
         syncAllButton.isEnabled = false
-        syncAllButton.setTitle(" 正在同步至全部订阅源与沙盒…", for: .normal)
+        syncAllButton.setTitle(" 同步中…", for: .normal)
         Task { @MainActor [weak self] in
             guard let self = self else { return }
             defer {
                 self.syncAllButton.isEnabled = true
-                self.syncAllButton.setTitle(" 一键同步 Cookie 至全部订阅源", for: .normal)
+                self.syncAllButton.setTitle(" 一键同步", for: .normal)
             }
             let report = await self.store.syncAllNetdiskCredentialsAndWait()
             MarcoHaptics.success()
             let message = self.formatSyncReceipt(report)
             self.showSyncReceiptBanner(message)
-            self.refreshAllUI()
+            self.refreshAllUI(refreshSourceCenters: true, animatedDeck: false)
 
-            let alert = UIAlertController(
-                title: "凭证同步完成",
-                message: message,
-                preferredStyle: .alert
-            )
+            let alert = UIAlertController(title: "凭证同步完成", message: message, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "好", style: .default))
             self.presentationAnchorForDriveActions.present(alert, animated: true)
-        }
-    }
-
-    @objc private func openDrivePriorityTapped() {
-        MarcoHaptics.selection()
-        IOSDrivePrioritySheetViewController.presentSheet(from: self, store: store)
-    }
-
-    @objc private func openLanTransferTapped() {
-        MarcoHaptics.selection()
-        let vc = CloudSyncAndLanSettingsViewController(store: store)
-        if let nav = navigationController {
-            nav.pushViewController(vc, animated: true)
-        } else {
-            MarcoModalPresenter.present(
-                vc,
-                from: self,
-                options: MarcoModalOptions(detents: [.large], wrapInNavigationController: true)
-            )
         }
     }
 
@@ -2987,7 +3972,7 @@ public final class ConfigCenterViewController: UIViewController {
                         : ("\(provider.displayName)凭证无效或已失效，请重新登录", true)
                 }
             }
-            self.syncAllCredentialsAfterMutation()
+            self.syncAllCredentialsAfterMutation(receiptPrefix: "会话校验完成")
         }
     }
 
@@ -3026,7 +4011,6 @@ public final class ConfigCenterViewController: UIViewController {
             return
         }
 
-        // Drives with native app deep links that do not expose a native QR polling endpoint (e.g. Xunlei).
         let isPad = traitCollection.userInterfaceIdiom == .pad
         let webUrl = NetdiskService.buildNativeWebAuthUrl(driveKey: provider.rawValue)
         let links = NetdiskService.buildNativeAppDeepLinks(
@@ -3136,8 +4120,8 @@ public final class ConfigCenterViewController: UIViewController {
                         : hint,
                     canOpenApp: !deepLinks.isEmpty
                 )
-                if self.netdiskWalletDeck.liftedCardId == provider.rawValue {
-                    self.netdiskWalletDeck.refreshFloatingCardLayout(animated: true)
+                if self.walletDeck.liftedCardId == provider.rawValue {
+                    self.walletDeck.refreshFloatingCardLayout(animated: true)
                 }
 
                 if autoOpenNativeApp && !deepLinks.isEmpty {
@@ -3160,9 +4144,7 @@ public final class ConfigCenterViewController: UIViewController {
                     guard !Task.isCancelled, self.activeQrProvider == provider, self.activeQrSession?.token == session.token else { return }
 
                     let shouldStop = self.applyQrPollResult(poll, for: provider, session: session, canOpenApp: !deepLinks.isEmpty)
-                    if shouldStop {
-                        return
-                    }
+                    if shouldStop { return }
                 }
             } catch {
                 guard !Task.isCancelled, self.activeQrProvider == provider else { return }
@@ -3173,15 +4155,13 @@ public final class ConfigCenterViewController: UIViewController {
                     statusText: "二维码获取失败：\(error.localizedDescription)",
                     canOpenApp: false
                 )
-                if self.netdiskWalletDeck.liftedCardId == provider.rawValue {
-                    self.netdiskWalletDeck.refreshFloatingCardLayout(animated: true)
+                if self.walletDeck.liftedCardId == provider.rawValue {
+                    self.walletDeck.refreshFloatingCardLayout(animated: true)
                 }
             }
         }
     }
 
-    /// Immediately executes an out-of-band QR status poll when Marco Movie returns to foreground,
-    /// avoiding any 2.5s sleep latency after returning from a native netdisk app authorization flow.
     public func pollActiveQrSessionNow() {
         guard let provider = activeQrProvider,
               let session = activeQrSession,
@@ -3227,7 +4207,6 @@ public final class ConfigCenterViewController: UIViewController {
         }
     }
 
-    /// Processes a poll result for an active QR/App auth session. Returns `true` when polling should terminate.
     @discardableResult
     private func applyQrPollResult(
         _ poll: NetdiskPollResult,
@@ -3325,8 +4304,8 @@ public final class ConfigCenterViewController: UIViewController {
         activeUcQrMode = .pcCookie
         activeQrSession = nil
         activeQrImage = nil
-        if let prev, netdiskWalletDeck.liftedCardId == prev.rawValue {
-            netdiskWalletDeck.refreshFloatingCardLayout(animated: true)
+        if let prev, walletDeck.liftedCardId == prev.rawValue {
+            walletDeck.refreshFloatingCardLayout(animated: true)
         }
     }
 
@@ -3433,7 +4412,7 @@ public final class ConfigCenterViewController: UIViewController {
     }
 
     private func openDriveBrowser(for provider: NetdiskProvider) {
-        netdiskWalletDeck.putBackLiftedCard(animated: false)
+        walletDeck.putBackLiftedCard(animated: false)
         let pushBlock = { [weak self] in
             guard let self = self else { return }
             let browser = NetdiskAndMediaBrowserViewController(
@@ -3488,8 +4467,14 @@ public final class ConfigCenterViewController: UIViewController {
         let receipt = formatSyncReceipt(report)
         let bannerText = (receiptPrefix?.isEmpty == false) ? "\(receiptPrefix!) · \(receipt)" : receipt
         showSyncReceiptBanner(bannerText)
-        refreshAllUI(refreshSourceCenters: true)
+        refreshAllUI(refreshSourceCenters: true, animatedDeck: false)
         return report
+    }
+
+    private func showMessage(title: String, message: String) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好的", style: .default))
+        present(alert, animated: true)
     }
 }
 

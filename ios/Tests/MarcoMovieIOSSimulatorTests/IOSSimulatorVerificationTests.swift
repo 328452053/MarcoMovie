@@ -8266,28 +8266,74 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             }
         }
 
-        // 1. Floating Apple Wallet Deck Lift & Tap-Blank-Space Put-Back in ConfigCenterViewController
+        // 1. Unified 3-Way Floating Wallet Deck, Pinch-to-Zoom Spacing Regimes & Shared-Element Top-Docked Detail
         let cfgVC = ConfigCenterViewController(store: store)
         let cfgNav = UINavigationController(rootViewController: cfgVC)
         _ = await mountInWindow(cfgNav, window: window, scene: scene, isPad: isPad, wantLandscape: false)
         await settle(seconds: 0.25)
 
         let netdiskDeck = cfgVC.netdiskWalletDeckForTesting
+        XCTAssertEqual(cfgVC.activeWalletTabForTesting, .netdisk, "ConfigCenterViewController must open on .netdisk tab")
+        XCTAssertNotNil(
+            findView(accessibilityIdentifier: "marco.wallet.floating_tab_bar", in: cfgVC.view),
+            "Bottom floating 3-way pill bar (订阅 / 直播 / 网盘) must be mounted"
+        )
         XCTAssertEqual(netdiskDeck.cardCountForTesting, 11, "Personal netdisk wallet deck must stack all 11 drives")
         XCTAssertEqual(cfgVC.builtDetailCardCountForTesting, 0, "Collapsed wallet deck must lazily defer detail card construction")
-        XCTAssertFalse(netdiskDeck.isFloatingCardVisibleForTesting, "No floating card should be lifted before user tap")
+        XCTAssertFalse(netdiskDeck.isFloatingCardVisibleForTesting, "No card should be expanded before user tap")
 
+        // Verify pinch-to-zoom continuous spacing transitions across Tight Deck -> Fanned Stack -> 3D Cascade -> Spaced Gallery
+        netdiskDeck.setSpacingMode(.tightDeck, animated: false)
+        netdiskDeck.resetScrollToTop(animated: false)
+        cfgVC.view.layoutIfNeeded()
+        XCTAssertEqual(netdiskDeck.activeSpacingModeForTesting, .tightDeck)
+        let tightYs = netdiskDeck.cardViewportCenterYsForTesting
+        XCTAssertGreaterThanOrEqual(tightYs.count, 2)
+        XCTAssertLessThan(abs(tightYs[1] - tightYs[0]), 65.0, "Tight deck must keep cards tightly stacked")
+
+        netdiskDeck.setSpacingMode(.fannedStack, animated: false)
+        netdiskDeck.resetScrollToTop(animated: false)
+        cfgVC.view.layoutIfNeeded()
+        XCTAssertEqual(netdiskDeck.activeSpacingModeForTesting, .fannedStack)
+        let fannedYs = netdiskDeck.cardViewportCenterYsForTesting
+        XCTAssertGreaterThan(fannedYs[1] - fannedYs[0], 55.0, "Fanned stack must reveal upper card headers")
+        XCTAssertLessThan(fannedYs[1] - fannedYs[0], 130.0, "Fanned stack must keep overlapping cascade")
+
+        netdiskDeck.setSpacingMode(.spacedGallery, animated: false)
+        netdiskDeck.resetScrollToTop(animated: false)
+        cfgVC.view.layoutIfNeeded()
+        XCTAssertEqual(netdiskDeck.activeSpacingModeForTesting, .spacedGallery)
+        let galleryYs = netdiskDeck.cardViewportCenterYsForTesting
+        XCTAssertGreaterThan(galleryYs[1] - galleryYs[0], 185.0, "Spaced gallery must completely separate cards")
+
+        netdiskDeck.setSpacingMode(.fannedStack, animated: false)
+        netdiskDeck.resetScrollToTop(animated: false)
+
+        // Verify shared-element top-docked card expansion & back button put-back
         let didLiftQuark = netdiskDeck.liftCard(withId: "quark", animated: false)
-        XCTAssertTrue(didLiftQuark, "Lifting Quark wallet card must succeed")
-        XCTAssertTrue(netdiskDeck.isFloatingCardVisibleForTesting, "Floating card overlay must appear when a wallet card is lifted")
+        XCTAssertTrue(didLiftQuark, "Expanding Quark card must succeed")
+        XCTAssertTrue(netdiskDeck.isFloatingCardVisibleForTesting, "Docked detail stage must appear when a card is tapped")
         XCTAssertEqual(netdiskDeck.liftedCardIdForTesting, "quark")
-        XCTAssertEqual(cfgVC.builtDetailCardCountForTesting, 1, "Lifting a single netdisk pass must lazily construct only that card")
+        XCTAssertEqual(cfgVC.builtDetailCardCountForTesting, 1, "Expanding a single netdisk pass must lazily construct only that card")
+        XCTAssertNotNil(
+            findView(accessibilityIdentifier: "marco.wallet.detail.back_button", in: cfgNav.view),
+            "Docked detail stage must render top-left circular '<' back button"
+        )
 
         netdiskDeck.tapBlankSpaceToPutBackForTesting(animated: false)
-        XCTAssertFalse(netdiskDeck.isFloatingCardVisibleForTesting, "Tapping blank space must smoothly put back the floating card")
+        XCTAssertFalse(netdiskDeck.isFloatingCardVisibleForTesting, "Dismissing docked card must smoothly return it to the deck")
         XCTAssertNil(netdiskDeck.liftedCardIdForTesting)
 
-        // 2. Custom Source Group Persistence & Floating Subscription Wallet Deck in SourcesSettingsViewController
+        // Verify 3-way floating tab switching (网盘 -> 订阅 -> 直播 -> 网盘)
+        cfgVC.selectWalletTabForTesting(.subscriptions, animated: false)
+        XCTAssertEqual(cfgVC.activeWalletTabForTesting, .subscriptions)
+        cfgVC.selectWalletTabForTesting(.live, animated: false)
+        XCTAssertEqual(cfgVC.activeWalletTabForTesting, .live)
+        cfgVC.selectWalletTabForTesting(.netdisk, animated: false)
+        XCTAssertEqual(cfgVC.activeWalletTabForTesting, .netdisk)
+        XCTAssertEqual(netdiskDeck.cardCountForTesting, 11)
+
+        // 2. Custom Source Group Persistence & Unified Subscription Wallet Deck in SourcesSettingsViewController
         let syntheticJson = """
         {"sites":[{"key":"sim26_demo","name":"分组回归片源","type":3,"api":"csp_Demo","searchable":1}]}
         """
@@ -8340,13 +8386,19 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         _ = await mountInWindow(sourcesNav, window: window, scene: scene, isPad: isPad, wantLandscape: false)
         await settle(seconds: 0.25)
 
+        XCTAssertEqual(sourcesVC.activeWalletTabForTesting, .subscriptions, "SourcesSettingsViewController must open on .subscriptions tab")
+        XCTAssertEqual(sourcesVC.navigationItem.rightBarButtonItems?.count, 2, "Top-right nav bar must expose '+ 添加源' and '···' management buttons")
         let subDeck = sourcesVC.subscriptionsWalletDeckForTesting
         let didLiftSub = subDeck.liftCard(withId: "sub_\(importedSub.id)", animated: false)
-        XCTAssertTrue(didLiftSub, "Lifting imported subscription card in SourcesSettingsViewController must succeed")
-        XCTAssertTrue(subDeck.isFloatingCardVisibleForTesting, "Subscription floating card overlay must be visible when lifted")
+        XCTAssertTrue(didLiftSub, "Expanding imported subscription card in SourcesSettingsViewController must succeed")
+        XCTAssertTrue(subDeck.isFloatingCardVisibleForTesting, "Docked subscription detail stage must be visible")
         subDeck.tapBlankSpaceToPutBackForTesting(animated: false)
-        XCTAssertFalse(subDeck.isFloatingCardVisibleForTesting, "Tapping blank space must put back lifted subscription card")
+        XCTAssertFalse(subDeck.isFloatingCardVisibleForTesting, "Dismissing docked card must put back subscription card")
         XCTAssertNil(subDeck.liftedCardIdForTesting)
+
+        // Switching to 网盘 tab right from SourcesSettingsViewController must display all 11 netdisk cards seamlessly
+        sourcesVC.selectWalletTabForTesting(.netdisk, animated: false)
+        XCTAssertEqual(sourcesVC.netdiskWalletDeckForTesting.cardCountForTesting, 11)
 
         // 3. MediaBadgeRowView Extended Multi-Source Rating Badges (Douban + TMDB + RT + Popcorn + IMDb + MC + Trakt + LB)
         let ratedVideo = CmsVideo(

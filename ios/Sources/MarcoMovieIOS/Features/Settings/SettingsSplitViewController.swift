@@ -37,8 +37,8 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
 
     public var subtitle: String {
         switch self {
-        case .sources: return "订阅卡包、直播源卡包、资源库、蜘蛛网关与运行时"
-        case .netdisk: return "各源配置中心卡包 + 11 大网盘堆叠卡包与一键同步"
+        case .sources: return "三合一物理卡包（订阅 / 直播 / 网盘）· 双指捏合调叠堆"
+        case .netdisk: return "11 大网盘 + 各源配置中心物理卡包与一键同步"
         case .mediaLibrary: return "Emby / Jellyfin / Plex / WebDAV / SMB / AList"
         case .playback: return "AVPlayer / libmpv、双击手势、工具栏与片头片尾"
         case .danmu: return "弹幕轨道、屏蔽词、在线字幕 API 与精译"
