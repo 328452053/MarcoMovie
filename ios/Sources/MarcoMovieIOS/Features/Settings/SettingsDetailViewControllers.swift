@@ -700,7 +700,7 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
             return ("play.rectangle.fill", UIColor(red: 0.92, green: 0.60, blue: 0.08, alpha: 1))
         case .webdav:
             return ("externaldrive.connected.to.line.below.fill", UIColor(red: 0.16, green: 0.56, blue: 0.92, alpha: 1))
-        case .smb:
+        case .smb2:
             return ("server.rack", UIColor(red: 0.20, green: 0.58, blue: 0.68, alpha: 1))
         case .alist:
             return ("square.stack.3d.up.fill", UIColor(red: 0.16, green: 0.64, blue: 0.54, alpha: 1))

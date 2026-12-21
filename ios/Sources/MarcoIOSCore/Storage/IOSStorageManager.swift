@@ -3500,9 +3500,9 @@ public final class IOSStorageManager: @unchecked Sendable {
 
     public func isBundledLiveSourceEnabled(_ live: LiveSource, isPrivate: Bool? = nil) -> Bool {
         let key = Self.bundledLiveDisableKey(for: live)
+        let usePrivate = isPrivate ?? isPrivateSpaceActive
         lock.lock()
         defer { lock.unlock() }
-        let usePrivate = isPrivate ?? isPrivateSpaceEffective
         return usePrivate
             ? !privateDisabledBundledLivesCache.contains(key)
             : !disabledBundledLivesCache.contains(key)
@@ -3510,9 +3510,9 @@ public final class IOSStorageManager: @unchecked Sendable {
 
     public func setBundledLiveSourceEnabled(_ enabled: Bool, for live: LiveSource, isPrivate: Bool? = nil) {
         let key = Self.bundledLiveDisableKey(for: live)
+        let usePrivate = isPrivate ?? isPrivateSpaceActive
         lock.lock()
         defer { lock.unlock() }
-        let usePrivate = isPrivate ?? isPrivateSpaceEffective
         if usePrivate {
             if enabled {
                 privateDisabledBundledLivesCache.remove(key)
