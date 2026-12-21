@@ -18,35 +18,38 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
     case privacy = 8
     case about = 9
     case ratings = 10
+    case live = 11
 
     public var title: String {
         switch self {
-        case .sources: return "订阅与片源管理"
-        case .netdisk: return "网盘卡包与配置中心"
-        case .mediaLibrary: return "个人媒体库"
-        case .playback: return "播放与解码内核"
+        case .sources: return "订阅源"
+        case .live: return "直播源"
+        case .netdisk: return "网盘管理"
+        case .mediaLibrary: return "媒体库"
+        case .playback: return "播放设置"
         case .danmu: return "弹幕与字幕"
-        case .cloudSync: return "云同步与局域网快传"
-        case .aiLab: return "AI 观影实验室"
-        case .appearance: return "外观与首页定制"
-        case .ratings: return "评分铭牌与 API 线路"
+        case .aiLab: return "AI 观影助手"
+        case .appearance: return "外观与首页"
+        case .ratings: return "评分与标签"
+        case .cloudSync: return "同步与备份"
         case .privacy: return "隐私空间"
-        case .about: return "软件更新与关于"
+        case .about: return "关于与更新"
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .sources: return "三合一物理卡包（订阅 / 直播 / 网盘）· 双指捏合调叠堆"
-        case .netdisk: return "11 大网盘 + 各源配置中心物理卡包与一键同步"
-        case .mediaLibrary: return "Emby / Jellyfin / Plex / WebDAV / SMB / AList"
-        case .playback: return "AVPlayer / libmpv、双击手势、工具栏与片头片尾"
-        case .danmu: return "弹幕轨道、屏蔽词、在线字幕 API 与精译"
-        case .cloudSync: return "WebDAV 预设与连通测试、局域网扫码快传"
-        case .aiLab: return "Ed25519 口令、13 家模型预设与连通测试"
-        case .appearance: return "深浅外观、海报密度、首页板块排序与缓存"
-        case .ratings: return "豆瓣 / TMDB / 烂番茄 / IMDb / Metacritic / Trakt / Letterboxd"
-        case .privacy: return "PBKDF2 PIN、自动锁定、面容 ID 与五连击"
+        case .sources: return "导入订阅、管理片源与切换仓库"
+        case .live: return "添加直播地址或导入本地播放列表"
+        case .netdisk: return "登录网盘、管理账号与配置中心"
+        case .mediaLibrary: return "管理媒体服务器与局域网共享"
+        case .playback: return "播放器、解码、手势与工具栏"
+        case .danmu: return "弹幕轨道、屏蔽词与在线字幕"
+        case .aiLab: return "选择模型、配置接口与测试连接"
+        case .appearance: return "主题、海报布局与首页板块"
+        case .ratings: return "选择评分来源、影片标签与 API 线路"
+        case .cloudSync: return "WebDAV 云同步、局域网快传与本地备份"
+        case .privacy: return "密码、自动锁定与面容 ID"
         case .about:
             let info = Bundle.main.infoDictionary
             let ver = (info?["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -60,24 +63,26 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
     public var symbolName: String {
         switch self {
         case .sources: return "rectangle.stack.fill"
+        case .live: return "dot.radiowaves.left.and.right"
         case .netdisk: return "icloud.fill"
-        case .mediaLibrary: return "server.rack"
+        case .mediaLibrary: return "folder.fill"
         case .playback: return "play.circle.fill"
         case .danmu: return "text.bubble.fill"
         case .cloudSync: return "arrow.triangle.2.circlepath"
         case .aiLab: return "sparkles"
         case .appearance: return "paintbrush.fill"
-        case .ratings: return "star.bubble.fill"
+        case .ratings: return "star.fill"
         case .privacy: return "lock.shield.fill"
-        case .about: return "arrow.down.app.fill"
+        case .about: return "info.circle.fill"
         }
     }
 
     public var badgeColor: UIColor {
         switch self {
-        case .sources: return UIColor(red: 0.04, green: 0.48, blue: 0.92, alpha: 1.0)
-        case .netdisk: return UIColor(red: 0.14, green: 0.56, blue: 0.86, alpha: 1.0)
-        case .mediaLibrary: return UIColor(red: 0.34, green: 0.38, blue: 0.82, alpha: 1.0)
+        case .sources: return UIColor(red: 0.15, green: 0.36, blue: 0.92, alpha: 1)
+        case .live: return UIColor(red: 0.02, green: 0.51, blue: 0.70, alpha: 1)
+        case .netdisk: return UIColor(red: 0.30, green: 0.30, blue: 0.81, alpha: 1)
+        case .mediaLibrary: return UIColor(red: 0.22, green: 0.35, blue: 0.53, alpha: 1)
         case .playback: return UIColor(red: 0.84, green: 0.28, blue: 0.36, alpha: 1.0)
         case .danmu: return UIColor(red: 0.90, green: 0.52, blue: 0.14, alpha: 1.0)
         case .cloudSync: return UIColor(red: 0.15, green: 0.64, blue: 0.46, alpha: 1.0)
@@ -90,19 +95,38 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
     }
 
     public static let groupedSections: [(title: String, items: [SettingsCategory])] = [
-        ("资源与云盘", [.sources, .netdisk]),
-        ("播放与弹幕", [.playback, .danmu]),
-        ("外观与定制", [.appearance, .ratings]),
-        ("同步、AI 与安全", [.cloudSync, .aiLab, .privacy]),
-        ("关于", [.about]),
+        ("内容与资源", [.sources, .live, .netdisk, .mediaLibrary]),
+        ("观看体验", [.playback, .danmu, .aiLab]),
+        ("界面定制", [.appearance, .ratings]),
+        ("通用", [.cloudSync, .privacy, .about]),
     ]
+
+    fileprivate var walletTab: MarcoWalletHubTab? {
+        switch self {
+        case .sources: return .subscriptions
+        case .live: return .live
+        case .netdisk: return .netdisk
+        default: return nil
+        }
+    }
+
+    // Keep existing shortcut identifiers on the rows that now own those actions.
+    fileprivate var rowIdentifier: String {
+        switch self {
+        case .sources: return "marco.settings.dashboard.sources"
+        case .live: return "marco.settings.dashboard.live"
+        case .netdisk: return "marco.settings.dashboard.netdisk"
+        case .ratings: return "marco.settings.dashboard.ratings"
+        default: return "marco.settings.category.\(self)"
+        }
+    }
 }
 
 // MARK: - Live Settings Search Index
 
 private enum SettingsSearchAction {
     case categoryOnly
-    case openConfigCenter(NetdiskProvider?)
+    case openConfigCenter(NetdiskProvider)
     case openHomeSectionsOrder
     case openHeroRatings
     case openPlayerToolbar
@@ -110,6 +134,7 @@ private enum SettingsSearchAction {
     case openAddResourceLibrary
     case openOnlineSubtitleApiConfig
     case openSpiderGateway
+    case openRuntimes
 }
 
 private struct SettingsSearchEntry {
@@ -124,20 +149,33 @@ private struct SettingsSearchEntry {
         if title.lowercased().contains(lower) || subtitle.lowercased().contains(lower) {
             return true
         }
-        if category.title.lowercased().contains(lower) || category.subtitle.lowercased().contains(lower) {
-            return true
-        }
         return keywords.contains(where: { $0.lowercased().contains(lower) })
     }
 
-    static let index: [SettingsSearchEntry] = [
-        // 1. 资源与云盘
-        SettingsSearchEntry(title: "订阅与片源管理（订阅卡包 / 直播源卡包）", subtitle: "堆叠卡包管理订阅与直播源、多仓切换、右上角添加资源库", category: .sources, keywords: ["订阅", "片源", "多仓", "直播", "直播源", "m3u", "iptv", "卡包", "tvbox", "catvod", "json", "source"], action: .categoryOnly),
-        SettingsSearchEntry(title: "蜘蛛网关（Spider Gateway）", subtitle: "进入子页面配置 Android JAR 源转发网关与连通性检测", category: .sources, keywords: ["蜘蛛", "网关", "jar", "spider", "gateway"], action: .openSpiderGateway),
-        SettingsSearchEntry(title: "本机脚本与解码运行时", subtitle: "QuickJS / CatPaw Node / CPython / libmpv 图形卡片状态", category: .sources, keywords: ["quickjs", "catpaw", "python", "cpython", "运行时", "内核"], action: .categoryOnly),
-        SettingsSearchEntry(title: "添加个人媒体资源库", subtitle: "Emby / Jellyfin / Plex / WebDAV / SMB / AList", category: .sources, keywords: ["资源库", "媒体库", "emby", "jellyfin", "plex", "smb", "nas", "alist", "openlist", "蓝光", "iso"], action: .openAddResourceLibrary),
+    private static func overview(
+        _ category: SettingsCategory,
+        keywords: [String],
+        action: SettingsSearchAction = .categoryOnly
+    ) -> SettingsSearchEntry {
+        SettingsSearchEntry(
+            title: category.title,
+            subtitle: category.subtitle,
+            category: category,
+            keywords: keywords,
+            action: action
+        )
+    }
 
-        SettingsSearchEntry(title: "网盘卡包与配置中心（11 大网盘 + 各源配置中心）", subtitle: "双堆叠卡包视图 · 夸克 / UC / 阿里 / 百度 / 115 / 迅雷 / 光鸭 / 天翼 / 移动 / 123 / PikPak", category: .netdisk, keywords: ["配置中心", "网盘", "卡包", "11大网盘", "夸克", "quark", "uc", "阿里", "alipan", "百度", "baidu", "115", "迅雷", "xunlei", "光鸭", "guangya", "天翼", "189", "tianyi", "移动", "139", "yidong", "123", "pan123", "pikpak", "cookie", "token", "扫码", "一键同步"], action: .openConfigCenter(nil)),
+    static let index: [SettingsSearchEntry] = [
+        // 内容与资源
+        overview(.sources, keywords: ["订阅", "片源管理", "多仓", "卡包", "tvbox", "catvod", "json", "source"]),
+        overview(.live, keywords: ["直播", "m3u", "m3u8", "iptv", "卡包", "live"]),
+        overview(.netdisk, keywords: ["卡包", "11大网盘", "cookie", "token", "扫码", "一键同步"]),
+        overview(.mediaLibrary, keywords: ["资源库", "emby", "jellyfin", "plex", "webdav", "smb", "nas", "alist", "openlist"]),
+        SettingsSearchEntry(title: "蜘蛛网关（Spider Gateway）", subtitle: "进入子页面配置 Android JAR 源转发网关与连通性检测", category: .sources, keywords: ["蜘蛛", "网关", "jar", "spider", "gateway"], action: .openSpiderGateway),
+        SettingsSearchEntry(title: "本机脚本与解码运行时", subtitle: "查看 QuickJS、CatPaw、CPython 和 libmpv 状态", category: .sources, keywords: ["quickjs", "catpaw", "python", "cpython", "运行时", "内核"], action: .openRuntimes),
+        SettingsSearchEntry(title: "添加个人媒体资源库", subtitle: "Emby / Jellyfin / Plex / WebDAV / SMB / AList", category: .mediaLibrary, keywords: ["资源库", "媒体库", "emby", "jellyfin", "plex", "smb", "nas", "alist", "openlist", "蓝光", "iso"], action: .openAddResourceLibrary),
+
         SettingsSearchEntry(title: "夸克网盘账号授权", subtitle: "网页登录 / 二维码扫码 / Cookie 验证", category: .netdisk, keywords: ["夸克", "夸父", "quark"], action: .openConfigCenter(.quark)),
         SettingsSearchEntry(title: "UC 网盘账号授权", subtitle: "网页登录 / 二维码扫码 / Cookie 保存", category: .netdisk, keywords: ["uc", "优汐"], action: .openConfigCenter(.uc)),
         SettingsSearchEntry(title: "阿里云盘账号授权", subtitle: "网页登录 / 二维码扫码 / Refresh Token", category: .netdisk, keywords: ["阿里", "阿狸", "alipan", "aliyundrive"], action: .openConfigCenter(.ali)),
@@ -151,51 +189,91 @@ private struct SettingsSearchEntry {
         SettingsSearchEntry(title: "PikPak 账号授权", subtitle: "网页登录 / 自动捕获 OAuth Token 与 Cookie", category: .netdisk, keywords: ["pikpak", "mypikpak", "pp"], action: .openConfigCenter(.pikpak)),
         SettingsSearchEntry(title: "网盘线路优先级排序", subtitle: "调整 11 大网盘与普通直链的默认优先顺序", category: .netdisk, keywords: ["网盘", "排序", "优先级", "线路", "priority", "11大网盘"], action: .openDrivePriority),
 
-        // 2. 播放与弹幕
+        // 观看体验
         SettingsSearchEntry(title: "全屏播放双击手势自定义", subtitle: "自定义左区、中区、右区双击快捷操作", category: .playback, keywords: ["双击手势", "左区双击", "中区双击", "右区双击", "快进", "快退", "双击", "手势", "doubletap"], action: .categoryOnly),
         SettingsSearchEntry(title: "自定义播放器工具栏", subtitle: "14 项播放器底栏按钮拖拽排序与增减", category: .playback, keywords: ["工具栏", "按钮", "播放器", "自定义", "toolbar"], action: .openPlayerToolbar),
-        SettingsSearchEntry(title: "播放与解码内核（AVPlayer / libmpv）", subtitle: "切换低功耗硬件解码与全能软硬解内核", category: .playback, keywords: ["播放", "解码", "内核", "avplayer", "mpv", "libmpv"], action: .categoryOnly),
+        overview(.playback, keywords: ["播放", "解码", "内核", "avplayer", "mpv", "libmpv"]),
         SettingsSearchEntry(title: "HDR 色调映射 / Anime4K / 人声增强", subtitle: "画质映射、超分着色器与夜间对白增强", category: .playback, keywords: ["hdr", "anime4k", "超分", "人声", "音效", "大缓冲", "256"], action: .categoryOnly),
         SettingsSearchEntry(title: "跳过片头片尾 / 倍速 / 自动连播 / 缓存", subtitle: "片头片尾秒数、常驻时钟、Range Proxy 与去广告", category: .playback, keywords: ["片头", "片尾", "跳过", "倍速", "连播", "时钟", "去广告", "hls", "缓存", "proxy"], action: .categoryOnly),
 
-        SettingsSearchEntry(title: "弹幕与字幕（三轨道与排版）", subtitle: "滚动 / 顶部 / 底部轨道、速度、字号与透明度", category: .danmu, keywords: ["弹幕与字幕", "弹幕", "字幕", "轨道", "速度", "字号", "透明度", "行数", "danmu"], action: .categoryOnly),
+        overview(.danmu, keywords: ["速度", "字号", "透明度", "行数", "排版", "danmu"]),
         SettingsSearchEntry(title: "弹幕屏蔽词与自定义弹弹服务器", subtitle: "管理关键词 / 正则屏蔽规则与 DandanPlay 服务器", category: .danmu, keywords: ["弹幕", "屏蔽", "正则", "弹弹", "dandan", "服务器"], action: .categoryOnly),
         SettingsSearchEntry(title: "在线字幕搜索与 API 配置", subtitle: "配置射手网 (ASSRT)、OpenSubtitles 或自定义字幕搜索接口", category: .danmu, keywords: ["在线字幕", "搜索字幕", "字幕", "射手网", "assrt", "opensubtitles", "api", "token", "subtitle"], action: .openOnlineSubtitleApiConfig),
 
-        // 3. 外观与定制
-        SettingsSearchEntry(title: "外观与首页定制", subtitle: "深浅外观、网格密度、副标题模式与海报缓存", category: .appearance, keywords: ["外观与首页定制", "外观", "主题", "深色", "浅色", "密度", "副标题", "缓存", "tmdb", "镜像"], action: .categoryOnly),
-        SettingsSearchEntry(title: "评分铭牌与多源 API 线路（8 项评分）", subtitle: "豆瓣 / TMDB / 烂番茄新鲜度与爆米花 / IMDb / Metacritic / Trakt / Letterboxd 与自配 API", category: .ratings, keywords: ["首页", "铭牌", "评分", "豆瓣", "tmdb", "烂番茄", "爆米花", "popcorn", "imdb", "metacritic", "trakt", "letterboxd", "mdblist", "omdb", "新鲜度", "路由", "镜像", "国家", "地区", "类别", "类型", "年份", "api", "key", "数据源"], action: .openHeroRatings),
+        overview(.aiLab, keywords: ["AI 观影实验室", "口令", "ed25519", "模型", "deepseek", "openai", "claude", "gemini", "语义"]),
+
+        // 界面定制
+        overview(.appearance, keywords: ["外观与首页定制", "深色", "浅色", "密度", "副标题", "缓存", "tmdb", "镜像"]),
+        overview(.ratings, keywords: ["首页", "铭牌", "豆瓣", "tmdb", "烂番茄", "爆米花", "popcorn", "imdb", "metacritic", "trakt", "letterboxd", "mdblist", "omdb", "新鲜度", "路由", "镜像", "国家", "地区", "类别", "类型", "年份", "key", "数据源"], action: .openHeroRatings),
         SettingsSearchEntry(title: "首页板块开关与顺序", subtitle: "拖动调整我的资源库、继续观看、精选发现与片源更新顺序", category: .appearance, keywords: ["首页", "板块", "排序", "顺序", "精选", "首推", "继续观看", "我的资源库", "资源库", "home"], action: .openHomeSectionsOrder),
         SettingsSearchEntry(title: "首页显示「我的资源库」", subtitle: "关闭后仍可在底部「我的」标签访问已挂载媒体库", category: .appearance, keywords: ["我的资源库", "资源库", "显示", "隐藏", "首页", "板块", "emby", "nas", "网盘"], action: .categoryOnly),
 
-        // 4. 同步、AI 与安全
+        // 通用
+        overview(.cloudSync, keywords: ["同步与备份", "数据迁移"]),
         SettingsSearchEntry(title: "WebDAV 预设与连通测试", subtitle: "坚果云 / Nextcloud / 群晖 NAS / AList 一键填入与测通", category: .cloudSync, keywords: ["webdav", "云同步", "坚果云", "nextcloud", "群晖", "synology", "alist", "同步"], action: .categoryOnly),
         SettingsSearchEntry(title: "一键导出 / 恢复本地备份（.json）", subtitle: "导出备份文件保存至「文件」/ iCloud / 隔空投送，或从文件一键恢复", category: .cloudSync, keywords: ["导出", "备份", "恢复", "还原", "json", "文件", "export", "backup", "restore"], action: .categoryOnly),
         SettingsSearchEntry(title: "局域网扫码快传与接收码", subtitle: "局域网互传配置二维码、电视/电脑互传", category: .cloudSync, keywords: ["扫码", "快传", "局域网", "二维码", "qr", "lan"], action: .categoryOnly),
-        SettingsSearchEntry(title: "AI 观影实验室与连通性测试", subtitle: "Ed25519 口令解锁、13 家模型预设与接口测通", category: .aiLab, keywords: ["ai", "实验室", "口令", "ed25519", "模型", "deepseek", "openai", "claude", "gemini", "语义"], action: .categoryOnly),
-        SettingsSearchEntry(title: "隐私空间、自动锁定与 PIN 长度", subtitle: "4/6 位 PBKDF2 PIN、自动锁定时长、面容 ID 与五连击", category: .privacy, keywords: ["隐私", "私密", "pin", "密码", "面容", "指纹", "faceid", "自动锁定", "五连击"], action: .categoryOnly),
+        overview(.privacy, keywords: ["隐私", "私密", "pin", "4位", "6位", "指纹", "faceid", "五连击"]),
 
-        // 5. 关于
-        SettingsSearchEntry(title: "软件更新与关于（巨魔 / 轻松签一键更新）", subtitle: "图形化更新卡片、SHA-256 校验下载、导入 TrollStore / 轻松签与一键备份", category: .about, keywords: ["更新", "软件更新", "关于", "版本", "迁移", "trollstore", "巨魔", "轻松签", "esign", "自签", "ipa", "备份", "导出", "about", "update"], action: .categoryOnly),
+        overview(.about, keywords: ["软件更新", "迁移", "trollstore", "巨魔", "轻松签", "esign", "自签", "ipa", "备份", "导出", "about", "update"]),
     ]
 }
 
-// MARK: - Apple System Settings Single-Line Category Row Cell
+// MARK: - Category & search result rows
 
 private final class SettingsCategoryCell: UITableViewCell {
     static let reuseIdentifier = "SettingsCategoryCell"
 
     private let iconBadge = UIView()
-    private let badgeDepthLayer = CAGradientLayer()
     private let iconView = UIImageView()
-    private let textStack = UIStackView()
+    private let labels = UIStackView()
     private let titleLabel = UILabel()
-    private let searchSubtitleLabel = UILabel()
-    private let statusLabel = UILabel()
+    private let detailLabel = UILabel()
+    private var isSearchResult = false
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
-        setup()
+        isAccessibilityElement = true
+        separatorInset = UIEdgeInsets(top: 0, left: 58, bottom: 0, right: 0)
+
+        iconBadge.translatesAutoresizingMaskIntoConstraints = false
+        iconBadge.applyContinuousCorners(8)
+        contentView.addSubview(iconBadge)
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        iconBadge.addSubview(iconView)
+
+        titleLabel.font = .preferredFont(forTextStyle: .body)
+        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.numberOfLines = 0
+        detailLabel.textColor = MarcoColors.secondaryText
+        detailLabel.adjustsFontForContentSizeCategory = true
+        detailLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        labels.translatesAutoresizingMaskIntoConstraints = false
+        labels.addArrangedSubview(titleLabel)
+        labels.addArrangedSubview(detailLabel)
+        contentView.addSubview(labels)
+
+        let minHeight = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 50)
+        minHeight.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            minHeight,
+            iconBadge.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            iconBadge.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            iconBadge.widthAnchor.constraint(equalToConstant: 30),
+            iconBadge.heightAnchor.constraint(equalToConstant: 30),
+            iconView.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
+            iconView.widthAnchor.constraint(lessThanOrEqualToConstant: 24),
+            iconView.heightAnchor.constraint(lessThanOrEqualToConstant: 22),
+
+            labels.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 12),
+            labels.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
+            labels.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 10),
+            labels.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -10),
+            labels.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+        ])
     }
 
     @available(*, unavailable)
@@ -203,145 +281,45 @@ private final class SettingsCategoryCell: UITableViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        badgeDepthLayer.frame = iconBadge.bounds
-        CATransaction.commit()
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
+            updateLabelLayout()
+        }
     }
 
-    private func setup() {
-        backgroundColor = MarcoColors.cardSurface
-
-        iconBadge.translatesAutoresizingMaskIntoConstraints = false
-        iconBadge.applyContinuousCorners(9)
-        iconBadge.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.22))
-        badgeDepthLayer.colors = [
-            UIColor.white.withAlphaComponent(0.22).cgColor,
-            UIColor.clear.cgColor,
-            UIColor.black.withAlphaComponent(0.12).cgColor,
-        ]
-        badgeDepthLayer.locations = [0.0, 0.52, 1.0]
-        badgeDepthLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
-        badgeDepthLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
-        iconBadge.layer.insertSublayer(badgeDepthLayer, at: 0)
-        contentView.addSubview(iconBadge)
-
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        iconView.contentMode = .scaleAspectFit
-        iconBadge.addSubview(iconView)
-
-        textStack.translatesAutoresizingMaskIntoConstraints = false
-        textStack.axis = .vertical
-        textStack.spacing = 2
-        textStack.alignment = .fill
-        contentView.addSubview(textStack)
-
-        titleLabel.font = MarcoTypography.body
-        titleLabel.textColor = MarcoColors.primaryText
-        titleLabel.numberOfLines = 1
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-
-        searchSubtitleLabel.font = MarcoTypography.caption
-        searchSubtitleLabel.textColor = MarcoColors.secondaryText
-        searchSubtitleLabel.numberOfLines = 1
-        searchSubtitleLabel.lineBreakMode = .byTruncatingTail
-        searchSubtitleLabel.isHidden = true
-
-        textStack.addArrangedSubview(titleLabel)
-        textStack.addArrangedSubview(searchSubtitleLabel)
-
-        statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        statusLabel.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .semibold)
-        statusLabel.textColor = MarcoColors.secondaryText
-        statusLabel.backgroundColor = MarcoColors.subtleFill
-        statusLabel.textAlignment = .center
-        statusLabel.numberOfLines = 1
-        statusLabel.lineBreakMode = .byTruncatingTail
-        statusLabel.applyContinuousCorners(9)
-        statusLabel.setContentHuggingPriority(.required, for: .horizontal)
-        statusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        contentView.addSubview(statusLabel)
-
-        let minHeight = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 52)
-        minHeight.priority = .defaultHigh
-
-        NSLayoutConstraint.activate([
-            minHeight,
-
-            iconBadge.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
-            iconBadge.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            iconBadge.widthAnchor.constraint(equalToConstant: 32),
-            iconBadge.heightAnchor.constraint(equalToConstant: 32),
-
-            iconView.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
-            iconView.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
-
-            statusLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
-            statusLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            statusLabel.heightAnchor.constraint(equalToConstant: 22),
-
-            textStack.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 12),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: statusLabel.leadingAnchor, constant: -10),
-            textStack.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            textStack.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 12),
-            textStack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -12),
-        ])
+    private func updateLabelLayout() {
+        let stacked = isSearchResult || traitCollection.preferredContentSizeCategory >= .extraExtraLarge
+        labels.axis = stacked ? .vertical : .horizontal
+        labels.alignment = stacked ? .fill : .center
+        labels.spacing = stacked ? 3 : 8
+        detailLabel.numberOfLines = stacked ? 0 : 1
+        detailLabel.font = .preferredFont(forTextStyle: stacked ? .footnote : .subheadline)
     }
 
     func configure(
         category: SettingsCategory,
-        statusText: String,
+        detail: String?,
+        searchTitle: String? = nil,
         isRegularMaster: Bool,
-        isSelectedCategory: Bool
+        isSelectedCategory: Bool = false
     ) {
+        let highlighted = isRegularMaster && isSelectedCategory
+        isSearchResult = searchTitle != nil
         iconBadge.backgroundColor = category.badgeColor
-        iconView.image = MarcoSymbols.image(
-            category.symbolName,
-            pointSize: 16,
-            weight: .semibold,
-            hierarchicalColor: .white
-        )
-        titleLabel.text = category.title
-        searchSubtitleLabel.text = nil
-        searchSubtitleLabel.isHidden = true
+        iconView.image = MarcoSymbols.image(category.symbolName, pointSize: 15, weight: .semibold, hierarchicalColor: .white)
+        titleLabel.text = searchTitle ?? category.title
+        titleLabel.textColor = highlighted ? MarcoColors.accentTint : MarcoColors.primaryText
+        detailLabel.text = detail
+        detailLabel.isHidden = detail == nil
+        updateLabelLayout()
 
-        // Single-line Apple System Settings style with concise capsule status pill.
-        statusLabel.text = (isRegularMaster || statusText.isEmpty) ? "" : "  \(statusText)  "
-        statusLabel.isHidden = isRegularMaster || statusText.isEmpty
-        statusLabel.backgroundColor = MarcoColors.subtleFill
-        statusLabel.textColor = MarcoColors.secondaryText
+        backgroundColor = highlighted ? MarcoColors.accentTint.withAlphaComponent(0.14) : MarcoColors.cardSurface
         accessoryType = isRegularMaster ? .none : .disclosureIndicator
-
-        if isRegularMaster && isSelectedCategory {
-            backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
-            titleLabel.textColor = MarcoColors.accentTint
-        } else {
-            backgroundColor = MarcoColors.cardSurface
-            titleLabel.textColor = MarcoColors.primaryText
-        }
-    }
-
-    func configure(searchHit: SettingsSearchEntry, isRegularMaster: Bool) {
-        iconBadge.backgroundColor = searchHit.category.badgeColor
-        iconView.image = MarcoSymbols.image(
-            searchHit.category.symbolName,
-            pointSize: 16,
-            weight: .semibold,
-            hierarchicalColor: .white
-        )
-        titleLabel.text = searchHit.title
-        searchSubtitleLabel.text = searchHit.subtitle
-        searchSubtitleLabel.isHidden = false
-        statusLabel.text = isRegularMaster ? "" : "  \(searchHit.category.title)  "
-        statusLabel.isHidden = isRegularMaster
-        statusLabel.backgroundColor = searchHit.category.badgeColor.withAlphaComponent(0.12)
-        statusLabel.textColor = searchHit.category.badgeColor
-        backgroundColor = MarcoColors.cardSurface
-        titleLabel.textColor = MarcoColors.primaryText
-        accessoryType = isRegularMaster ? .none : .disclosureIndicator
+        accessibilityIdentifier = isSearchResult ? nil : category.rowIdentifier
+        accessibilityLabel = titleLabel.text
+        accessibilityValue = detail
+        accessibilityTraits = highlighted ? [.button, .selected] : .button
     }
 }
 
@@ -351,7 +329,7 @@ private final class SettingsCategoryCell: UITableViewCell {
 /// - **iPad (`.regular` or `.formSheet` modal with `prefersTwoColumnModalLayout`)**: Permanent left category list
 ///   (`260pt` in `780×660` formSheet / `280pt` full-width) + hairline divider + right detail pane switching in-place.
 /// - **iPhone (`.compact`)**: Clean single-line `.insetGrouped` Apple System Settings list with live right-aligned status.
-/// - Live `UISearchController` keyword search across all 10 categories & sub-settings.
+/// - Live `UISearchController` keyword search across categories and individual settings.
 public final class SettingsSplitViewController: UIViewController,
     UITableViewDataSource,
     UITableViewDelegate,
@@ -547,7 +525,7 @@ public final class SettingsSplitViewController: UIViewController,
             }
         }
         let tableW = masterTableView.bounds.width
-        if !isSearching && tableW > 0 && abs(tableW - lastPrivacyBannerWidth) > 0.5 {
+        if !isSearching && store.isPrivacySpaceUnlocked && tableW > 0 && abs(tableW - lastPrivacyBannerWidth) > 0.5 {
             updatePrivacyHeaderBanner(force: false)
         }
     }
@@ -631,7 +609,7 @@ public final class SettingsSplitViewController: UIViewController,
                 if !unlocked && showingPrivacyVC { return true }
                 guard detailNavController.viewControllers.count <= 1 else { return false }
                 switch selectedCategory {
-                case .sources, .netdisk, .mediaLibrary, .playback, .danmu, .appearance, .ratings, .privacy:
+                case .sources, .live, .netdisk, .mediaLibrary, .playback, .danmu, .appearance, .ratings, .privacy:
                     return true
                 case .cloudSync, .aiLab, .about:
                     return false
@@ -661,98 +639,8 @@ public final class SettingsSplitViewController: UIViewController,
         }
     }
 
-    @objc private func dashboardTileSourcesTapped() {
-        MarcoHaptics.selection()
-        openCategory(.sources)
-    }
-
-    @objc private func dashboardTileNetdiskTapped() {
-        MarcoHaptics.selection()
-        openCategory(.netdisk)
-    }
-
-    @objc private func dashboardTileRatingsTapped() {
-        MarcoHaptics.selection()
-        openCategory(.ratings)
-    }
-
-    private func makeOverviewDashboardTile(
-        symbol: String,
-        tint: UIColor,
-        valueText: String,
-        titleText: String,
-        accessibilityId: String,
-        action: Selector
-    ) -> UIControl {
-        let tile = UIControl()
-        tile.translatesAutoresizingMaskIntoConstraints = false
-        tile.accessibilityIdentifier = accessibilityId
-        tile.backgroundColor = MarcoColors.cardSurface
-        tile.applyContinuousCorners(14)
-        tile.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-        tile.addTarget(self, action: action, for: .touchUpInside)
-
-        let stack = UIStackView()
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.axis = .vertical
-        stack.alignment = .leading
-        stack.spacing = 5
-        stack.isUserInteractionEnabled = false
-        tile.addSubview(stack)
-
-        let topRow = UIStackView()
-        topRow.axis = .horizontal
-        topRow.alignment = .center
-        topRow.spacing = 6
-
-        let iconWrap = UIView()
-        iconWrap.translatesAutoresizingMaskIntoConstraints = false
-        iconWrap.backgroundColor = tint.withAlphaComponent(0.15)
-        iconWrap.applyContinuousCorners(8)
-
-        let icon = UIImageView(image: MarcoSymbols.image(symbol, pointSize: 12.5, weight: .semibold, hierarchicalColor: tint))
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.contentMode = .scaleAspectFit
-        iconWrap.addSubview(icon)
-        NSLayoutConstraint.activate([
-            iconWrap.widthAnchor.constraint(equalToConstant: 24),
-            iconWrap.heightAnchor.constraint(equalToConstant: 24),
-            icon.centerXAnchor.constraint(equalTo: iconWrap.centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: iconWrap.centerYAnchor),
-        ])
-
-        let valLabel = UILabel()
-        valLabel.text = valueText
-        valLabel.font = MarcoTypography.monospacedDigits(size: 13.5, weight: .bold)
-        valLabel.textColor = MarcoColors.primaryText
-        valLabel.adjustsFontSizeToFitWidth = true
-        valLabel.minimumScaleFactor = 0.80
-
-        topRow.addArrangedSubview(iconWrap)
-        topRow.addArrangedSubview(valLabel)
-
-        let capLabel = UILabel()
-        capLabel.text = titleText
-        capLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
-        capLabel.textColor = MarcoColors.secondaryText
-        capLabel.numberOfLines = 1
-        capLabel.adjustsFontSizeToFitWidth = true
-        capLabel.minimumScaleFactor = 0.82
-
-        stack.addArrangedSubview(topRow)
-        stack.addArrangedSubview(capLabel)
-
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: tile.topAnchor, constant: 10),
-            stack.leadingAnchor.constraint(equalTo: tile.leadingAnchor, constant: 10),
-            stack.trailingAnchor.constraint(equalTo: tile.trailingAnchor, constant: -10),
-            stack.bottomAnchor.constraint(equalTo: tile.bottomAnchor, constant: -10),
-        ])
-        return tile
-    }
-
     private func updatePrivacyHeaderBanner(force: Bool) {
-        if isSearching {
+        guard !isSearching, store.isPrivacySpaceUnlocked else {
             if masterTableView.tableHeaderView != nil {
                 masterTableView.tableHeaderView = nil
             }
@@ -760,17 +648,7 @@ public final class SettingsSplitViewController: UIViewController,
             return
         }
 
-        let targetWidth = max(masterTableView.bounds.width, isRegularSplitActive == true ? 260 : 320)
-        let showQuickDashboard = !(isRegularSplitActive == true && targetWidth < 310)
-        let showPrivacyBanner = store.isPrivacySpaceUnlocked
-
-        guard showQuickDashboard || showPrivacyBanner else {
-            if masterTableView.tableHeaderView != nil {
-                masterTableView.tableHeaderView = nil
-            }
-            lastPrivacyBannerWidth = 0
-            return
-        }
+        let targetWidth = masterTableView.bounds.width > 0 ? masterTableView.bounds.width : (isRegularSplitActive == true ? 260 : 320)
         if !force && masterTableView.tableHeaderView != nil && abs(targetWidth - lastPrivacyBannerWidth) <= 0.5 {
             return
         }
@@ -780,146 +658,89 @@ public final class SettingsSplitViewController: UIViewController,
         let wrapper = UIView(frame: CGRect(x: 0, y: 0, width: targetWidth, height: 140))
         wrapper.backgroundColor = .clear
 
-        let rootStack = UIStackView()
-        rootStack.translatesAutoresizingMaskIntoConstraints = false
-        rootStack.axis = .vertical
-        rootStack.spacing = 10
-        wrapper.addSubview(rootStack)
+        let card = UIView()
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.backgroundColor = MarcoColors.ratingGold.withAlphaComponent(0.12)
+        card.applyContinuousCorners(MarcoRadii.card)
+        card.applyHairlineBorder(color: MarcoColors.ratingGold.withAlphaComponent(0.45))
+
+        let iconView = UIImageView(image: MarcoSymbols.image(
+            "lock.shield.fill",
+            pointSize: 16,
+            weight: .semibold,
+            hierarchicalColor: MarcoColors.ratingGold
+        ))
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        iconView.setContentHuggingPriority(.required, for: .horizontal)
+
+        let titleLabel = UILabel()
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.text = "隐私空间"
+        titleLabel.font = MarcoTypography.cardTitle
+        titleLabel.textColor = MarcoColors.ratingGold
+        titleLabel.numberOfLines = 1
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.82
+
+        let subtitleLabel = UILabel()
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.text = "这里的设置仅对隐私空间生效。你也可以从外部空间导入配置。"
+        subtitleLabel.font = MarcoTypography.caption
+        subtitleLabel.textColor = MarcoColors.secondaryText
+        subtitleLabel.numberOfLines = 0
+
+        let importBtn = UIButton(type: .system)
+        importBtn.translatesAutoresizingMaskIntoConstraints = false
+        importBtn.accessibilityIdentifier = "marco.privacy.import_outer_settings_button"
+        importBtn.setTitle(" 导入外部空间设置", for: .normal)
+        importBtn.setTitleColor(.black, for: .normal)
+        importBtn.tintColor = .black
+        importBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        importBtn.titleLabel?.numberOfLines = 1
+        importBtn.titleLabel?.adjustsFontSizeToFitWidth = true
+        importBtn.titleLabel?.minimumScaleFactor = 0.80
+        importBtn.setImage(
+            MarcoSymbols.image("square.and.arrow.down", pointSize: 13, weight: .semibold, hierarchicalColor: .black),
+            for: .normal
+        )
+        importBtn.backgroundColor = MarcoColors.ratingGold
+        importBtn.applyContinuousCorners(10)
+        importBtn.contentEdgeInsets = UIEdgeInsets(top: 7, left: 10, bottom: 7, right: 10)
+        importBtn.addTarget(self, action: #selector(importOuterSettingsTapped(_:)), for: .touchUpInside)
+
+        card.addSubview(iconView)
+        card.addSubview(titleLabel)
+        card.addSubview(subtitleLabel)
+        card.addSubview(importBtn)
 
         NSLayoutConstraint.activate([
-            rootStack.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 8),
-            rootStack.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: sideInset),
-            rootStack.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -sideInset),
-            rootStack.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor, constant: -4),
+            iconView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            iconView.topAnchor.constraint(equalTo: card.topAnchor, constant: 11),
+            iconView.widthAnchor.constraint(equalToConstant: 18),
+            iconView.heightAnchor.constraint(equalToConstant: 18),
+
+            titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
+            titleLabel.centerYAnchor.constraint(equalTo: iconView.centerYAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -12),
+
+            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
+            subtitleLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            subtitleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+
+            importBtn.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 10),
+            importBtn.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            importBtn.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            importBtn.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -11),
+            importBtn.heightAnchor.constraint(equalToConstant: 36),
         ])
-
-        if showPrivacyBanner {
-            let card = UIView()
-            card.translatesAutoresizingMaskIntoConstraints = false
-            card.backgroundColor = MarcoColors.ratingGold.withAlphaComponent(0.12)
-            card.applyContinuousCorners(MarcoRadii.card)
-            card.applyHairlineBorder(color: MarcoColors.ratingGold.withAlphaComponent(0.45))
-
-            let iconView = UIImageView(image: MarcoSymbols.image(
-                "lock.shield.fill",
-                pointSize: 16,
-                weight: .semibold,
-                hierarchicalColor: MarcoColors.ratingGold
-            ))
-            iconView.translatesAutoresizingMaskIntoConstraints = false
-            iconView.contentMode = .scaleAspectFit
-            iconView.setContentHuggingPriority(.required, for: .horizontal)
-
-            let titleLabel = UILabel()
-            titleLabel.translatesAutoresizingMaskIntoConstraints = false
-            titleLabel.text = "隐私空间独立配置模式"
-            titleLabel.font = MarcoTypography.cardTitle
-            titleLabel.textColor = MarcoColors.ratingGold
-            titleLabel.numberOfLines = 1
-            titleLabel.adjustsFontSizeToFitWidth = true
-            titleLabel.minimumScaleFactor = 0.82
-
-            let subtitleLabel = UILabel()
-            subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-            subtitleLabel.text = "外观、首页、播放、弹幕、网盘与片源均与外部隔离，可一键深拷贝外部配置。"
-            subtitleLabel.font = MarcoTypography.caption
-            subtitleLabel.textColor = MarcoColors.secondaryText
-            subtitleLabel.numberOfLines = 0
-
-            let importBtn = UIButton(type: .system)
-            importBtn.translatesAutoresizingMaskIntoConstraints = false
-            importBtn.accessibilityIdentifier = "marco.privacy.import_outer_settings_button"
-            importBtn.setTitle(" 一键读取外部空间设置", for: .normal)
-            importBtn.setTitleColor(.black, for: .normal)
-            importBtn.tintColor = .black
-            importBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
-            importBtn.titleLabel?.numberOfLines = 1
-            importBtn.titleLabel?.adjustsFontSizeToFitWidth = true
-            importBtn.titleLabel?.minimumScaleFactor = 0.80
-            importBtn.setImage(
-                MarcoSymbols.image("square.and.arrow.down", pointSize: 13, weight: .semibold, hierarchicalColor: .black),
-                for: .normal
-            )
-            importBtn.backgroundColor = MarcoColors.ratingGold
-            importBtn.applyContinuousCorners(10)
-            importBtn.contentEdgeInsets = UIEdgeInsets(top: 7, left: 10, bottom: 7, right: 10)
-            importBtn.addTarget(self, action: #selector(importOuterSettingsTapped(_:)), for: .touchUpInside)
-
-            card.addSubview(iconView)
-            card.addSubview(titleLabel)
-            card.addSubview(subtitleLabel)
-            card.addSubview(importBtn)
-
-            NSLayoutConstraint.activate([
-                iconView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-                iconView.topAnchor.constraint(equalTo: card.topAnchor, constant: 11),
-                iconView.widthAnchor.constraint(equalToConstant: 18),
-                iconView.heightAnchor.constraint(equalToConstant: 18),
-
-                titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
-                titleLabel.centerYAnchor.constraint(equalTo: iconView.centerYAnchor),
-                titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -12),
-
-                subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
-                subtitleLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-                subtitleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
-
-                importBtn.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 10),
-                importBtn.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-                importBtn.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
-                importBtn.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -11),
-                importBtn.heightAnchor.constraint(equalToConstant: 36),
-            ])
-            rootStack.addArrangedSubview(card)
-        }
-
-        if showQuickDashboard {
-            let isPriv = store.isPrivacySpaceUnlocked
-            let subCount = store.storage.subscriptions().filter { $0.isEffectivelyPrivate == isPriv }.count
-            let liveCount = store.visibleLiveSources().count
-            let opts = store.storage.preferences().heroMetadataDisplayOptions
-            let ratingOnCount = [
-                opts.showDoubanRating,
-                opts.showTmdbRating,
-                opts.showRottenTomatoesRating,
-                opts.showRtAudienceRating,
-                opts.showImdbRating,
-                opts.showMetacriticRating,
-                opts.showTraktRating,
-                opts.showLetterboxdRating,
-            ].filter { $0 }.count
-
-            let dashRow = UIStackView(arrangedSubviews: [
-                makeOverviewDashboardTile(
-                    symbol: "rectangle.stack.fill",
-                    tint: SettingsCategory.sources.badgeColor,
-                    valueText: "\(subCount) 订·\(liveCount) 播",
-                    titleText: "片源与直播",
-                    accessibilityId: "marco.settings.dashboard.sources",
-                    action: #selector(dashboardTileSourcesTapped)
-                ),
-                makeOverviewDashboardTile(
-                    symbol: "icloud.fill",
-                    tint: SettingsCategory.netdisk.badgeColor,
-                    valueText: "\(store.loggedInNetdiskCount)/11",
-                    titleText: "网盘卡包",
-                    accessibilityId: "marco.settings.dashboard.netdisk",
-                    action: #selector(dashboardTileNetdiskTapped)
-                ),
-                makeOverviewDashboardTile(
-                    symbol: "star.bubble.fill",
-                    tint: SettingsCategory.ratings.badgeColor,
-                    valueText: "\(ratingOnCount)/8 指标",
-                    titleText: "评分与 API",
-                    accessibilityId: "marco.settings.dashboard.ratings",
-                    action: #selector(dashboardTileRatingsTapped)
-                ),
-            ])
-            dashRow.axis = .horizontal
-            dashRow.spacing = 10
-            dashRow.distribution = .fillEqually
-            rootStack.addArrangedSubview(dashRow)
-        }
+        wrapper.addSubview(card)
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 8),
+            card.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: sideInset),
+            card.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -sideInset),
+            card.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor, constant: -4),
+        ])
 
         let fitted = wrapper.systemLayoutSizeFitting(
             CGSize(width: targetWidth, height: UIView.layoutFittingCompressedSize.height),
@@ -934,7 +755,7 @@ public final class SettingsSplitViewController: UIViewController,
         searchController.searchResultsUpdater = self
         searchController.obscuresBackgroundDuringPresentation = false
         searchController.hidesNavigationBarDuringPresentation = false
-        searchController.searchBar.placeholder = "搜索设置项（如：弹幕、夸克、WebDAV、首页、工具栏）"
+        searchController.searchBar.placeholder = "搜索设置"
         navigationItem.hidesSearchBarWhenScrolling = false
         definesPresentationContext = true
     }
@@ -945,7 +766,7 @@ public final class SettingsSplitViewController: UIViewController,
 
         inlineSearchBar.translatesAutoresizingMaskIntoConstraints = false
         inlineSearchBar.searchBarStyle = .minimal
-        inlineSearchBar.placeholder = "搜索设置项（双击手势 / 弹幕 / 网盘 / WebDAV）"
+        inlineSearchBar.placeholder = "搜索设置"
         inlineSearchBar.returnKeyType = .search
         inlineSearchBar.delegate = self
         inlineSearchBar.searchTextField.backgroundColor = MarcoColors.subtleFill
@@ -958,7 +779,7 @@ public final class SettingsSplitViewController: UIViewController,
         masterTableView.backgroundColor = MarcoColors.canvasBackground
         masterTableView.keyboardDismissMode = .onDrag
         masterTableView.rowHeight = UITableView.automaticDimension
-        masterTableView.estimatedRowHeight = 52
+        masterTableView.estimatedRowHeight = 50
         masterTableView.tableHeaderView = nil
         masterTableView.contentInset.bottom = 28
         masterTableView.verticalScrollIndicatorInsets.bottom = 28
@@ -1374,24 +1195,27 @@ public final class SettingsSplitViewController: UIViewController,
     }
 
     private func liveStatusText(for category: SettingsCategory) -> String {
-        let prefs = store.storage.preferences()
         switch category {
         case .sources:
             let subCount = store.storage.subscriptions().filter {
                 $0.isEffectivelyPrivate == store.isPrivacySpaceUnlocked
             }.count
-            return "\(subCount) 个订阅"
+            return subCount == 0 ? "未添加" : "\(subCount) 个"
+        case .live:
+            let count = store.visibleLiveSources().count
+            return count == 0 ? "未启用" : "已启用 \(count) 个"
         case .netdisk:
-            return "已登录 \(store.loggedInNetdiskCount) 个"
+            let count = store.loggedInNetdiskCount
+            return count == 0 ? "未登录" : "已登录 \(count) 个"
         case .mediaLibrary:
             let isPriv = store.isPrivacySpaceUnlocked
             let mediaCount = store.storage.embyAccounts(isPrivate: isPriv).count
                 + store.storage.mediaLibraryAccounts(isPrivate: isPriv).count
-            return "\(mediaCount) 个媒体库"
+            return mediaCount == 0 ? "未添加" : "\(mediaCount) 个"
         case .playback:
-            return prefs.iosEngineMode == .mpv ? "libmpv" : "AVPlayer"
+            return store.storage.preferences().iosEngineMode == .mpv ? "libmpv" : "AVPlayer"
         case .danmu:
-            return store.storage.danmuSettings().enabled ? "开启" : "关闭"
+            return store.storage.danmuSettings().enabled ? "弹幕已开" : "弹幕已关"
         case .cloudSync:
             let cfg = store.storage.loadWebDavConfig()
             if !cfg.isConfigured { return "未配置" }
@@ -1402,7 +1226,7 @@ public final class SettingsSplitViewController: UIViewController,
         case .appearance:
             return MarcoThemeManager.shared.mode.displayTitle
         case .ratings:
-            let opts = prefs.heroMetadataDisplayOptions
+            let opts = store.storage.preferences().heroMetadataDisplayOptions
             let enabledCount = [
                 opts.showDoubanRating,
                 opts.showTmdbRating,
@@ -1413,7 +1237,7 @@ public final class SettingsSplitViewController: UIViewController,
                 opts.showTraktRating,
                 opts.showLetterboxdRating,
             ].filter { $0 }.count
-            return "\(enabledCount)/8 铭牌"
+            return "\(enabledCount) / 8"
         case .privacy:
             return store.isPrivacySpaceUnlocked ? "已解锁" : "未解锁"
         case .about:
@@ -1432,7 +1256,14 @@ public final class SettingsSplitViewController: UIViewController,
         selectedCategory = effectiveCategory
         guard isViewLoaded else { return }
         if isRegularSplitActive == true {
-            showDetailInPlace(for: effectiveCategory)
+            // Sidebar shortcuts drive the same wallet as its bottom tab bar.
+            if let tab = effectiveCategory.walletTab,
+               let wallet = detailNavController.topViewController as? ConfigCenterViewController,
+               detailNavController.viewControllers.count == 1, wallet.isViewLoaded {
+                wallet.selectTab(tab, animated: !UIAccessibility.isReduceMotionEnabled)
+            } else {
+                showDetailInPlace(for: effectiveCategory)
+            }
             masterTableView.reloadData()
         } else {
             let detail = makeDetailController(for: effectiveCategory)
@@ -1445,14 +1276,25 @@ public final class SettingsSplitViewController: UIViewController,
         openCategory(category)
     }
 
-    private func showDetailInPlace(for category: SettingsCategory) {
-        let detail = makeDetailController(for: category)
+    private func showDetailInPlace(for category: SettingsCategory, controller: UIViewController? = nil) {
+        let detail = controller ?? makeDetailController(for: category)
+        if let wallet = detail as? ConfigCenterViewController {
+            wallet.onActiveWalletTabChanged = { [weak self, weak wallet] tab in
+                guard let self = self, let wallet = wallet,
+                      self.detailNavController.topViewController === wallet,
+                      let category = SettingsCategory.allCases.first(where: { $0.walletTab == tab }),
+                      category != self.selectedCategory else { return }
+                self.selectedCategory = category
+                self.masterTableView.reloadData()
+            }
+        }
         detailNavController.setViewControllers([detail], animated: false)
     }
 
     private func makeDetailController(for category: SettingsCategory) -> UIViewController {
         switch category {
-        case .sources: return SourcesSettingsViewController(store: store)
+        case .sources: return ConfigCenterViewController(store: store, initialTab: .subscriptions)
+        case .live: return ConfigCenterViewController(store: store, initialTab: .live)
         case .netdisk: return ConfigCenterViewController(store: store)
         case .mediaLibrary: return MediaLibrarySettingsViewController(store: store)
         case .playback: return PlaybackSettingsViewController(store: store)
@@ -1513,19 +1355,20 @@ public final class SettingsSplitViewController: UIViewController,
         let targetNav: UINavigationController? = isRegular ? detailNavController : navigationController
 
         switch hit.action {
-        case .categoryOnly:
+        case .categoryOnly, .openHeroRatings:
             openCategory(hit.category)
         case .openConfigCenter(let provider):
-            if isRegular { openCategory(hit.category) }
             let vc = ConfigCenterViewController(store: store, initialDriveFilter: provider)
-            targetNav?.pushViewController(vc, animated: true)
+            if isRegular {
+                selectedCategory = .netdisk
+                showDetailInPlace(for: .netdisk, controller: vc)
+                masterTableView.reloadData()
+            } else {
+                targetNav?.pushViewController(vc, animated: true)
+            }
         case .openHomeSectionsOrder:
             if isRegular { openCategory(hit.category) }
             let vc = HomeSectionsOrderViewController(store: store)
-            targetNav?.pushViewController(vc, animated: true)
-        case .openHeroRatings:
-            if isRegular { openCategory(hit.category) }
-            let vc = HeroRatingsSettingsViewController(store: store)
             targetNav?.pushViewController(vc, animated: true)
         case .openPlayerToolbar:
             if isRegular { openCategory(hit.category) }
@@ -1544,6 +1387,8 @@ public final class SettingsSplitViewController: UIViewController,
                 isPrivateSpace: store.isPrivacySpaceUnlocked
             )
             targetNav?.pushViewController(vc, animated: true)
+        case .openRuntimes:
+            SourcesRuntimeStatusSheetController.presentSheet(from: self)
         case .openSpiderGateway:
             if isRegular { openCategory(hit.category) }
             let vc = SpiderGatewaySettingsViewController(store: store)
@@ -1582,21 +1427,24 @@ public final class SettingsSplitViewController: UIViewController,
             withIdentifier: SettingsCategoryCell.reuseIdentifier,
             for: indexPath
         ) as! SettingsCategoryCell
+        let isRegularMaster = isRegularSplitActive == true
         if isSearching {
+            let hit = filteredSearchHits[indexPath.row]
             cell.configure(
-                searchHit: filteredSearchHits[indexPath.row],
-                isRegularMaster: isRegularSplitActive == true
+                category: hit.category,
+                detail: hit.subtitle,
+                searchTitle: hit.title,
+                isRegularMaster: isRegularMaster
             )
-            return cell
+        } else {
+            let category = visibleGroupedSections()[indexPath.section].items[indexPath.row]
+            cell.configure(
+                category: category,
+                detail: isRegularMaster ? nil : liveStatusText(for: category),
+                isRegularMaster: isRegularMaster,
+                isSelectedCategory: category == selectedCategory
+            )
         }
-        let sections = visibleGroupedSections()
-        let category = sections[indexPath.section].items[indexPath.row]
-        cell.configure(
-            category: category,
-            statusText: liveStatusText(for: category),
-            isRegularMaster: isRegularSplitActive == true,
-            isSelectedCategory: category == selectedCategory
-        )
         return cell
     }
 

@@ -13,19 +13,13 @@ public enum MarcoWalletHubTab: Int, CaseIterable, Sendable {
 
     public var title: String {
         switch self {
-        case .subscriptions: return "订阅"
-        case .live: return "直播"
+        case .subscriptions: return "订阅源"
+        case .live: return "直播源"
         case .netdisk: return "网盘"
         }
     }
 
-    public var headerTitle: String {
-        switch self {
-        case .subscriptions: return "订阅"
-        case .live: return "直播"
-        case .netdisk: return "网盘"
-        }
-    }
+    public var headerTitle: String { title }
 
     public var symbolName: String {
         switch self {
@@ -46,12 +40,19 @@ public enum MarcoWalletHubTab: Int, CaseIterable, Sendable {
 
 // MARK: - Poster Motif Style
 
-/// Subtle geometric/typographic poster background motifs inspired by studio print business cards.
+/// Shared poster artwork for the deck and its enlarged detail card.
 public enum MarcoWalletPosterPattern: Int, CaseIterable, Sendable {
     case editorialMonogram = 0
     case diagonalRibbon = 1
     case studioCircles = 2
     case swissGrid = 3
+    case orbit
+    case waves
+    case gingham
+    case arches
+    case pebbles
+    case burst
+    case folds
 }
 
 // MARK: - Detail Quick-Action Tile Spec (Rounded Icon+Label Row under Docked Card)
@@ -84,23 +85,14 @@ public struct MarcoWalletQuickActionSpec {
 // MARK: - Wallet Card Descriptor
 
 /// Visual & interactive specification for a single physical poster card inside `MarcoWalletCardStackView`.
-/// Tapping any card smoothly docks that exact card to the top of the canvas (below a circular `<` button)
-/// and glides up its full interactive detail body with zero jarring modal jump.
+/// In centered layouts the first tap focuses a background card. Tapping the face opens its detail.
 public struct MarcoWalletCardSpec {
     public let id: String
     public let title: String
     public let tag: String
     public let subtitle: String
-    public let footerText: String
     public let statusText: String
-    public let statusTint: UIColor
-    public let statusBackground: UIColor
-    public let gradientStart: UIColor
-    public let gradientEnd: UIColor
-    public let isLightCard: Bool
-    public let symbolName: String
     public let brandIcon: MarcoResourceBrandIcon?
-    public let watermarkSymbolName: String?
     public let monogramText: String?
     public let posterPattern: MarcoWalletPosterPattern
     public let detailTitle: String?
@@ -119,16 +111,8 @@ public struct MarcoWalletCardSpec {
         title: String,
         tag: String = "",
         subtitle: String = "",
-        footerText: String = "",
         statusText: String = "",
-        statusTint: UIColor = .white,
-        statusBackground: UIColor = UIColor.white.withAlphaComponent(0.20),
-        gradientStart: UIColor,
-        gradientEnd: UIColor,
-        isLightCard: Bool = false,
-        symbolName: String = "rectangle.stack.fill",
         brandIcon: MarcoResourceBrandIcon? = nil,
-        watermarkSymbolName: String? = nil,
         monogramText: String? = nil,
         posterPattern: MarcoWalletPosterPattern = .editorialMonogram,
         detailTitle: String? = nil,
@@ -143,16 +127,8 @@ public struct MarcoWalletCardSpec {
         self.title = title
         self.tag = tag
         self.subtitle = subtitle
-        self.footerText = footerText
         self.statusText = statusText
-        self.statusTint = statusTint
-        self.statusBackground = statusBackground
-        self.gradientStart = gradientStart
-        self.gradientEnd = gradientEnd
-        self.isLightCard = isLightCard
-        self.symbolName = symbolName
         self.brandIcon = brandIcon
-        self.watermarkSymbolName = watermarkSymbolName
         self.monogramText = monogramText
         self.posterPattern = posterPattern
         self.detailTitle = detailTitle
@@ -283,55 +259,314 @@ public final class MarcoWalletQuickActionTilesRow: UIView {
 
 // MARK: - Individual Physical Poster Pass Card View
 
-/// Single tactile studio-poster card with rich geometric graphic motifs, oversized cropped monogram,
-/// crisp top header strip (legible even when stacked tightly), brand squircle emblem, and realistic elevation shadow.
+@MainActor
+private extension MarcoWalletPosterPattern {
+    static func color(_ rgb: UInt32) -> UIColor {
+        UIColor(red: CGFloat(rgb >> 16) / 255,
+                green: CGFloat((rgb >> 8) & 255) / 255,
+                blue: CGFloat(rgb & 255) / 255, alpha: 1)
+    }
+
+    var colors: (paper: UInt32, ink: UInt32) {
+        switch self {
+        case .editorialMonogram: return (0xFF5225, 0x171319)
+        case .diagonalRibbon:    return (0xFFFBF0, 0x1836A6)
+        case .studioCircles:     return (0xFFBBDA, 0x4C0B2D)
+        case .swissGrid:         return (0x18151B, 0xFFF7E9)
+        case .orbit:             return (0x2426AE, 0xFFFFFF)
+        case .waves:             return (0x004632, 0xFFF4DB)
+        case .gingham:           return (0xFFF0D6, 0x8E161C)
+        case .arches:            return (0xFFFDF5, 0x19181C)
+        case .pebbles:           return (0xD7BCFF, 0x281043)
+        case .burst:             return (0xFFDC29, 0x1B154D)
+        case .folds:             return (0x5F0830, 0xFFC2DE)
+        }
+    }
+
+    func draw(in context: CGContext) {
+        func fill(_ color: UInt32) {
+            context.setFillColor(Self.color(color).cgColor)
+        }
+        func block(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ color: UInt32) {
+            fill(color)
+            context.fill(CGRect(x: x, y: y, width: w, height: h))
+        }
+        func oval(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ color: UInt32) {
+            fill(color)
+            context.fillEllipse(in: CGRect(x: x, y: y, width: w, height: h))
+        }
+        func polygon(_ points: [(CGFloat, CGFloat)], _ color: UInt32) {
+            fill(color)
+            context.addLines(between: points.map { CGPoint(x: $0.0, y: $0.1) })
+            context.fillPath()
+        }
+
+        block(0, 0, 352, 200, colors.paper)
+        switch self {
+        case .editorialMonogram:
+            break // Display type fills the entire centre.
+        case .diagonalRibbon:
+            for (index, color) in ([0xFF4E68, 0x203AE6, 0x91CEFF, 0xD9F340] as [UInt32]).enumerated() {
+                let x = 176 + CGFloat(index) * 48
+                polygon([(x, 0), (x + 49, 0), (x + 136, 200), (x + 87, 200)], color)
+            }
+            polygon([(274, 200), (352, 47), (352, 200)], 0x14238B)
+        case .studioCircles:
+            context.translateBy(x: 296, y: 114)
+            context.setStrokeColor(Self.color(0xFFFCED).cgColor)
+            context.setLineWidth(10)
+            for _ in 0..<6 {
+                context.strokeEllipse(in: CGRect(x: -29, y: -111, width: 58, height: 100))
+                context.rotate(by: .pi / 3)
+            }
+            oval(-29, -29, 58, 58, 0xFF4427)
+        case .swissGrid:
+            block(176, 0, 88, 100, 0xFF5023)
+            block(264, 0, 88, 100, 0xAB91FF)
+            block(176, 100, 88, 100, 0x18C898)
+            block(264, 100, 88, 100, 0xFFCA26)
+            oval(176, 6, 88, 88, 0xFFDE38)
+            polygon([(264, 100), (352, 0), (352, 100)], 0x5931BB)
+            polygon([(176, 200), (220, 100), (264, 200)], 0x003B34)
+        case .orbit:
+            for ring in 0..<5 {
+                let radius = 126 - CGFloat(ring) * 22
+                oval(296 - radius, 114 - radius, radius * 2, radius * 2, ring.isMultiple(of: 2) ? 0x89C9FF : 0x141062)
+            }
+            oval(197, 32, 35, 35, 0xFF613E)
+            oval(270, 175, 20, 20, 0xFFDE56)
+        case .waves:
+            oval(238, 21, 74, 74, 0xF6D759)
+            context.setStrokeColor(Self.color(0x70E1AB).cgColor)
+            context.setLineWidth(5)
+            for i in 0..<14 {
+                let y = 90 + CGFloat(i) * 10
+                context.move(to: CGPoint(x: 177, y: y))
+                context.addCurve(to: CGPoint(x: 365, y: y - 30),
+                                 control1: CGPoint(x: 233, y: y - 99),
+                                 control2: CGPoint(x: 285, y: y + 77))
+                context.strokePath()
+            }
+        case .gingham:
+            for row in 0..<5 {
+                block(0, CGFloat(row) * 42, 352, 21, 0xFFB5A2)
+            }
+            for index in 0..<9 {
+                let offset = CGFloat(index) * 42
+                block(offset, 0, 21, 200, 0xFFB5A2)
+                for row in 0..<5 {
+                    block(offset, CGFloat(row) * 42, 21, 21, 0xDB4539)
+                }
+            }
+            oval(-103, -51, 332, 302, colors.paper)
+        case .arches:
+            for (i, color) in ([0xC2ED28, 0x77C7FF, 0xFF692B] as [UInt32]).enumerated() {
+                let x = 10 + CGFloat(i) * 113
+                let y: CGFloat = i == 1 ? 81 : (i == 2 ? 116 : 99)
+                oval(x, y, 105, 105, color)
+                block(x, y + 52, 105, 70, color)
+                for eye in [x + 30, x + 59] {
+                    oval(eye, y + 28, 17, 17, 0xFFFFFF)
+                    oval(eye + CGFloat(i) * 4, y + 33, 9, 9, 0x16141D)
+                }
+            }
+        case .pebbles:
+            let stones: [UInt32] = [0xFF472D, 0x422066, 0x026D58, 0xFF93CC, 0xF3B323, 0x441FFF]
+            for col in 0..<5 {
+                for row in 0..<5 {
+                    let x = 171 + CGFloat(col) * 39
+                    let y = CGFloat(row) * 48 - (col.isMultiple(of: 2) ? 16 : 0)
+                    oval(x, y, 37, 46, stones[(row * 2 + col * 5) % stones.count])
+                }
+            }
+        case .burst:
+            context.translateBy(x: 296, y: 114)
+            var vertices: [(CGFloat, CGFloat)] = []
+            for i in 0..<32 {
+                let angle = CGFloat(i) * .pi / 16
+                let radius: CGFloat = i.isMultiple(of: 2) ? 128 : 75
+                vertices.append((cos(angle) * radius, sin(angle) * radius))
+            }
+            polygon(vertices, 0x3825CC)
+            oval(-45, -45, 90, 90, 0xFF5F3E)
+        case .folds:
+            let swatches: [UInt32] = [0xFF67A6, 0xB40054, 0xF01F72, 0xFFC1DB, 0x890942]
+            for col in 0..<4 {
+                for row in 0..<4 {
+                    let x = 176 + CGFloat(col) * 50
+                    let y = CGFloat(row) * 50
+                    let i = (row * 2 + col) % swatches.count
+                    block(x, y, 50, 50, swatches[i])
+                    let tip = row.isMultiple(of: 2) ? x : x + 50
+                    polygon([(x, y), (x + 50, y), (tip, y + 50)], swatches[(i + 2) % swatches.count])
+                }
+            }
+        }
+    }
+}
+
+/// The deck, detail header and subsequent account refreshes share one finish per
+/// icon or print. All compositing runs at a fixed design size, never in the scroll loop.
+@MainActor
+private final class WalletCardFinish {
+    static let size = CGSize(width: 352, height: 200)
+    static let stampEdge: CGFloat = 134
+    static let stampCenter = CGPoint(x: 264, y: 99)
+
+    private static let cache = NSCache<NSString, WalletCardFinish>()
+
+    static func finish(brand: MarcoResourceBrandIcon?, pattern: MarcoWalletPosterPattern) -> WalletCardFinish {
+        let key = (brand?.rawValue ?? "print-\(pattern.rawValue)") as NSString
+        if let existing = cache.object(forKey: key) { return existing }
+        let finish = WalletCardFinish(brand: brand, pattern: pattern)
+        cache.setObject(finish, forKey: key)
+        return finish
+    }
+
+    let face: UIImage
+    let emblem: UIImage?
+    let rim: [CGColor]
+    let ink: UIColor
+
+    private init(brand: MarcoResourceBrandIcon?, pattern: MarcoWalletPosterPattern) {
+        let base = brand?.colorEnd ?? MarcoWalletPosterPattern.color(pattern.colors.paper)
+        let light = brand?.colorStart ?? base
+        ink = brand == nil ? MarcoWalletPosterPattern.color(pattern.colors.ink) : .white
+        rim = [Self.tint(light, toward: 1, by: 0.76), light,
+               Self.tint(base, toward: 0, by: 0.24), Self.tint(base, toward: 0, by: 0.54)].map(\.cgColor)
+        let format = UIGraphicsImageRendererFormat()
+        format.preferredRange = .standard
+        format.scale = 2
+        let glyph = brand.map {
+            MarcoResourceBrandIcons.glyphImage(for: $0, size: CGSize(width: 116, height: 116))
+        }
+        emblem = glyph.map { Self.raisedEmblem($0, base: base, light: light, format: format) }
+
+        format.opaque = true
+        face = UIGraphicsImageRenderer(size: Self.size, format: format).image { renderer in
+            let cg = renderer.cgContext
+            cg.saveGState()
+            if let glyph = glyph {
+                // The same silhouette and pigments as the app's drive icon.
+                Self.gradient(cg, [Self.tint(base, toward: 0, by: 0.48),
+                                   Self.tint(base, toward: 0, by: 0.30), base, light],
+                              from: CGPoint(x: 0, y: 156), to: CGPoint(x: 347, y: 36))
+                glyph.draw(in: CGRect(x: 107, y: -58, width: 314, height: 314),
+                           blendMode: .normal, alpha: 0.115)
+                let edge = Self.stampEdge
+                let plate = CGRect(x: Self.stampCenter.x - edge / 2, y: Self.stampCenter.y - edge / 2,
+                                   width: edge, height: edge)
+                cg.setShadow(offset: CGSize(width: 0, height: 8), blur: 11,
+                             color: UIColor.black.withAlphaComponent(0.28).cgColor)
+                Self.tint(base, toward: 0, by: 0.32).setFill()
+                UIBezierPath(roundedRect: plate.offsetBy(dx: 0, dy: 3), cornerRadius: 41).fill()
+            } else {
+                pattern.draw(in: cg)
+            }
+            cg.restoreGState()
+
+            // A narrow reflected edge and soft falloff meet the thicker bottom lip.
+            Self.gradient(cg, [UIColor.white.withAlphaComponent(0.40), UIColor.white.withAlphaComponent(0.09),
+                               UIColor.white.withAlphaComponent(0), UIColor.black.withAlphaComponent(0.04),
+                               UIColor.black.withAlphaComponent(0.18)],
+                          stops: [0, 0.035, 0.35, 0.94, 1], from: .zero, to: CGPoint(x: 0, y: 200))
+        }
+    }
+
+    private static func raisedEmblem(_ glyph: UIImage, base: UIColor, light: UIColor,
+                                      format: UIGraphicsImageRendererFormat) -> UIImage {
+        let size = CGSize(width: 128, height: 128)
+        return UIGraphicsImageRenderer(size: size, format: format).image { renderer in
+            let cg = renderer.cgContext
+            let rect = CGRect(x: 6, y: 3, width: 116, height: 116)
+            cg.saveGState()
+            cg.setShadow(offset: CGSize(width: 0, height: 3), blur: 5,
+                         color: UIColor.black.withAlphaComponent(0.34).cgColor)
+            glyph.withTintColor(Self.tint(base, toward: 0, by: 0.10), renderingMode: .alwaysOriginal)
+                .draw(in: rect.offsetBy(dx: 0, dy: 4))
+            cg.restoreGState()
+            glyph.withTintColor(Self.tint(light, toward: 1, by: 0.42), renderingMode: .alwaysOriginal)
+                .draw(in: rect.offsetBy(dx: 0, dy: 2))
+
+            // Tint only the front of the relief, preserving the logo cut-outs.
+            cg.beginTransparencyLayer(auxiliaryInfo: nil)
+            glyph.draw(in: rect)
+            cg.setBlendMode(.sourceAtop)
+            Self.gradient(cg, [.white, .white, Self.tint(light, toward: 1, by: 0.75)],
+                          from: CGPoint(x: 64, y: 14), to: CGPoint(x: 64, y: 110))
+            cg.endTransparencyLayer()
+        }
+    }
+
+    private static func gradient(_ cg: CGContext, _ colors: [UIColor], stops: [CGFloat]? = nil,
+                                 from: CGPoint, to: CGPoint) {
+        guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                        colors: colors.map(\.cgColor) as CFArray, locations: stops) else { return }
+        cg.drawLinearGradient(gradient, start: from, end: to, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    }
+
+    private static func tint(_ color: UIColor, toward target: CGFloat, by amount: CGFloat) -> UIColor {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return color }
+        func mix(_ channel: CGFloat) -> CGFloat { channel + (target - channel) * amount }
+        return UIColor(red: mix(r), green: mix(g), blue: mix(b), alpha: 1)
+    }
+}
+
+private final class WalletCardRim: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+}
+
 public final class MarcoWalletCardView: UIControl {
-    private let cardSurface = UIView()
-    private let gradientLayer = CAGradientLayer()
-    private let sheenLayer = CAGradientLayer()
-    private let geometricAccentLayer = CAShapeLayer()
-    private let geometricAccentLayerSecondary = CAShapeLayer()
-    private let specularTopLine = UIView()
-    private let innerBorderLayer = CAShapeLayer()
-
-    // Expressive poster graphic background elements
-    private let monogramLabel = UILabel()
-    private let watermarkView = UIImageView()
-
-    // Top exposed pass strip (always crisp and readable in Tight Deck & Fanned Stack)
-    private let topStripContainer = UIView()
-    private let iconSlotContainer = UIView()
-    private var brandSquircle: MarcoGradientSquircleView?
-    private let symbolBadge = UIView()
-    private let symbolIconView = UIImageView()
-    private let titleStack = UIStackView()
+    private let rim = WalletCardRim()
+    private let paper = UIImageView()
     private let titleLabel = UILabel()
+    private let monogramLabel = UILabel()
     private let tagLabel = UILabel()
-    private let statusPill = UILabel()
-
-    // Lower poster body area
-    private let bodyStack = UIStackView()
-    private let subtitleLabel = UILabel()
-    private let footerDivider = UIView()
-    private let footerRow = UIStackView()
-    private let footerLabel = UILabel()
-    private let arrowBadge = UIView()
-    private let arrowIconView = UIImageView()
-
+    private let statusLabel = UILabel()
+    private let arrow = UIImageView(image: UIImage(systemName: "arrow.up.right"))
+    private var brandStamp: MarcoGradientSquircleView?
+    private var pattern: MarcoWalletPosterPattern = .editorialMonogram
+    private var finish: WalletCardFinish?
     private var tapHandler: (() -> Void)?
-    private var currentIsLightCard = false
-    private var currentPattern: MarcoWalletPosterPattern = .editorialMonogram
-    private var lastLayoutBounds: CGRect = .zero
-    private var isTouchTracking = false
 
     public var cardId: String = ""
-
-    /// Resting 3D depth transform assigned by the deck physics engine (restored after press bounce).
     internal var restingTransform3D: CATransform3D = CATransform3DIdentity
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
-        setup()
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.14
+        layer.shadowRadius = 8
+        layer.shadowOffset = CGSize(width: 0, height: 5)
+        rim.isUserInteractionEnabled = false
+        rim.clipsToBounds = true
+        rim.layer.cornerCurve = .continuous
+        (rim.layer as? CAGradientLayer)?.locations = [0, 0.2, 0.92, 1]
+        addSubview(rim)
+
+        paper.clipsToBounds = true
+        paper.layer.cornerCurve = .continuous
+        paper.layer.borderWidth = 0.65
+        paper.layer.borderColor = UIColor.white.withAlphaComponent(0.36).cgColor
+        rim.addSubview(paper)
+        for label in [titleLabel, monogramLabel, statusLabel, tagLabel] {
+            label.adjustsFontSizeToFitWidth = true
+            label.baselineAdjustment = .alignCenters
+            label.lineBreakMode = .byTruncatingTail
+            label.shadowOffset = CGSize(width: 0, height: 1)
+            paper.addSubview(label)
+        }
+        titleLabel.minimumScaleFactor = 0.48
+        monogramLabel.minimumScaleFactor = 0.32
+        monogramLabel.textAlignment = .center
+        tagLabel.minimumScaleFactor = 0.86
+        statusLabel.minimumScaleFactor = 0.80
+        arrow.contentMode = .scaleAspectFit
+        paper.addSubview(arrow)
+        addTarget(self, action: #selector(handleTap), for: .touchUpInside)
     }
 
     @available(*, unavailable)
@@ -339,640 +574,278 @@ public final class MarcoWalletCardView: UIControl {
         fatalError("init(coder:) has not been implemented")
     }
 
-    private func setup() {
-        backgroundColor = .clear
-        clipsToBounds = false
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.22
-        layer.shadowRadius = 18
-        layer.shadowOffset = CGSize(width: 0, height: 8)
-
-        cardSurface.translatesAutoresizingMaskIntoConstraints = false
-        cardSurface.isUserInteractionEnabled = false
-        cardSurface.applyContinuousCorners(22, clipsToBounds: true)
-        addSubview(cardSurface)
-
-        gradientLayer.startPoint = CGPoint(x: 0.0, y: 0.0)
-        gradientLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
-        cardSurface.layer.insertSublayer(gradientLayer, at: 0)
-
-        cardSurface.layer.insertSublayer(geometricAccentLayer, at: 1)
-        cardSurface.layer.insertSublayer(geometricAccentLayerSecondary, at: 2)
-
-        // Subtle studio metallic sheen across physical card face
-        sheenLayer.startPoint = CGPoint(x: 0.0, y: 0.0)
-        sheenLayer.endPoint = CGPoint(x: 0.9, y: 1.0)
-        sheenLayer.colors = [
-            UIColor.white.withAlphaComponent(0.20).cgColor,
-            UIColor.white.withAlphaComponent(0.04).cgColor,
-            UIColor.clear.cgColor,
-            UIColor.black.withAlphaComponent(0.12).cgColor,
-        ]
-        sheenLayer.locations = [0.0, 0.28, 0.65, 1.0]
-        cardSurface.layer.insertSublayer(sheenLayer, at: 3)
-
-        innerBorderLayer.fillColor = UIColor.clear.cgColor
-        innerBorderLayer.lineWidth = 1.0
-        cardSurface.layer.addSublayer(innerBorderLayer)
-
-        specularTopLine.translatesAutoresizingMaskIntoConstraints = false
-        specularTopLine.isUserInteractionEnabled = false
-        specularTopLine.backgroundColor = UIColor.white.withAlphaComponent(0.42)
-        cardSurface.addSubview(specularTopLine)
-
-        // Oversized cropped editorial display monogram (gives each card gallery-poster character)
-        monogramLabel.translatesAutoresizingMaskIntoConstraints = false
-        monogramLabel.font = UIFont.systemFont(ofSize: 64, weight: .black)
-        monogramLabel.textAlignment = .right
-        monogramLabel.numberOfLines = 1
-        monogramLabel.isUserInteractionEnabled = false
-        monogramLabel.alpha = 0.11
-        cardSurface.addSubview(monogramLabel)
-
-        watermarkView.translatesAutoresizingMaskIntoConstraints = false
-        watermarkView.contentMode = .scaleAspectFit
-        watermarkView.isUserInteractionEnabled = false
-        watermarkView.alpha = 0.13
-        cardSurface.addSubview(watermarkView)
-
-        topStripContainer.translatesAutoresizingMaskIntoConstraints = false
-        topStripContainer.isUserInteractionEnabled = false
-        cardSurface.addSubview(topStripContainer)
-
-        iconSlotContainer.translatesAutoresizingMaskIntoConstraints = false
-        iconSlotContainer.isUserInteractionEnabled = false
-        iconSlotContainer.backgroundColor = .clear
-        topStripContainer.addSubview(iconSlotContainer)
-
-        symbolBadge.translatesAutoresizingMaskIntoConstraints = false
-        symbolBadge.isUserInteractionEnabled = false
-        symbolBadge.applyContinuousCorners(12)
-        iconSlotContainer.addSubview(symbolBadge)
-
-        symbolIconView.translatesAutoresizingMaskIntoConstraints = false
-        symbolIconView.contentMode = .scaleAspectFit
-        symbolBadge.addSubview(symbolIconView)
-
-        titleStack.translatesAutoresizingMaskIntoConstraints = false
-        titleStack.axis = .vertical
-        titleStack.alignment = .leading
-        titleStack.spacing = 2
-        titleStack.isUserInteractionEnabled = false
-        topStripContainer.addSubview(titleStack)
-
-        titleLabel.font = UIFont.systemFont(ofSize: 17.5, weight: .bold)
-        titleLabel.numberOfLines = 1
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-
-        tagLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
-        tagLabel.numberOfLines = 1
-        tagLabel.lineBreakMode = .byTruncatingTail
-        tagLabel.applyContinuousCorners(6)
-        tagLabel.setContentHuggingPriority(.required, for: .horizontal)
-
-        titleStack.addArrangedSubview(titleLabel)
-        titleStack.addArrangedSubview(tagLabel)
-
-        statusPill.translatesAutoresizingMaskIntoConstraints = false
-        statusPill.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
-        statusPill.textAlignment = .center
-        statusPill.applyContinuousCorners(11)
-        statusPill.setContentHuggingPriority(.required, for: .horizontal)
-        statusPill.setContentCompressionResistancePriority(.required, for: .horizontal)
-        topStripContainer.addSubview(statusPill)
-
-        bodyStack.translatesAutoresizingMaskIntoConstraints = false
-        bodyStack.axis = .vertical
-        bodyStack.spacing = 10
-        bodyStack.alignment = .fill
-        bodyStack.isUserInteractionEnabled = false
-        cardSurface.addSubview(bodyStack)
-
-        subtitleLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .medium)
-        subtitleLabel.numberOfLines = 2
-        subtitleLabel.lineBreakMode = .byTruncatingTail
-
-        footerDivider.translatesAutoresizingMaskIntoConstraints = false
-        footerDivider.heightAnchor.constraint(equalToConstant: 0.6).isActive = true
-
-        footerRow.axis = .horizontal
-        footerRow.alignment = .center
-        footerRow.spacing = 8
-
-        footerLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
-        footerLabel.numberOfLines = 1
-        footerLabel.lineBreakMode = .byTruncatingMiddle
-        footerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        arrowBadge.translatesAutoresizingMaskIntoConstraints = false
-        arrowBadge.applyContinuousCorners(11)
-        arrowBadge.widthAnchor.constraint(equalToConstant: 22).isActive = true
-        arrowBadge.heightAnchor.constraint(equalToConstant: 22).isActive = true
-
-        arrowIconView.translatesAutoresizingMaskIntoConstraints = false
-        arrowIconView.contentMode = .scaleAspectFit
-        arrowBadge.addSubview(arrowIconView)
-        NSLayoutConstraint.activate([
-            arrowIconView.centerXAnchor.constraint(equalTo: arrowBadge.centerXAnchor),
-            arrowIconView.centerYAnchor.constraint(equalTo: arrowBadge.centerYAnchor),
-            arrowIconView.widthAnchor.constraint(equalToConstant: 11),
-            arrowIconView.heightAnchor.constraint(equalToConstant: 11),
-        ])
-
-        footerRow.addArrangedSubview(footerLabel)
-        footerRow.addArrangedSubview(arrowBadge)
-
-        bodyStack.addArrangedSubview(subtitleLabel)
-        bodyStack.addArrangedSubview(footerDivider)
-        bodyStack.addArrangedSubview(footerRow)
-
-        let pixel = 1.0 / max(UIScreen.main.scale, 1.0)
-        NSLayoutConstraint.activate([
-            cardSurface.topAnchor.constraint(equalTo: topAnchor),
-            cardSurface.leadingAnchor.constraint(equalTo: leadingAnchor),
-            cardSurface.trailingAnchor.constraint(equalTo: trailingAnchor),
-            cardSurface.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            specularTopLine.topAnchor.constraint(equalTo: cardSurface.topAnchor),
-            specularTopLine.leadingAnchor.constraint(equalTo: cardSurface.leadingAnchor, constant: 20),
-            specularTopLine.trailingAnchor.constraint(equalTo: cardSurface.trailingAnchor, constant: -20),
-            specularTopLine.heightAnchor.constraint(equalToConstant: max(1.0, pixel)),
-
-            monogramLabel.trailingAnchor.constraint(equalTo: cardSurface.trailingAnchor, constant: -8),
-            monogramLabel.bottomAnchor.constraint(equalTo: cardSurface.bottomAnchor, constant: 8),
-            monogramLabel.leadingAnchor.constraint(greaterThanOrEqualTo: cardSurface.leadingAnchor, constant: 12),
-
-            watermarkView.trailingAnchor.constraint(equalTo: cardSurface.trailingAnchor, constant: -14),
-            watermarkView.bottomAnchor.constraint(equalTo: cardSurface.bottomAnchor, constant: -32),
-            watermarkView.widthAnchor.constraint(equalToConstant: 86),
-            watermarkView.heightAnchor.constraint(equalToConstant: 86),
-
-            topStripContainer.topAnchor.constraint(equalTo: cardSurface.topAnchor, constant: 14),
-            topStripContainer.leadingAnchor.constraint(equalTo: cardSurface.leadingAnchor, constant: 16),
-            topStripContainer.trailingAnchor.constraint(equalTo: cardSurface.trailingAnchor, constant: -16),
-            topStripContainer.heightAnchor.constraint(equalToConstant: 44),
-
-            iconSlotContainer.leadingAnchor.constraint(equalTo: topStripContainer.leadingAnchor),
-            iconSlotContainer.centerYAnchor.constraint(equalTo: topStripContainer.centerYAnchor),
-            iconSlotContainer.widthAnchor.constraint(equalToConstant: 42),
-            iconSlotContainer.heightAnchor.constraint(equalToConstant: 42),
-
-            symbolBadge.topAnchor.constraint(equalTo: iconSlotContainer.topAnchor, constant: 1),
-            symbolBadge.leadingAnchor.constraint(equalTo: iconSlotContainer.leadingAnchor, constant: 1),
-            symbolBadge.trailingAnchor.constraint(equalTo: iconSlotContainer.trailingAnchor, constant: -1),
-            symbolBadge.bottomAnchor.constraint(equalTo: iconSlotContainer.bottomAnchor, constant: -1),
-
-            symbolIconView.centerXAnchor.constraint(equalTo: symbolBadge.centerXAnchor),
-            symbolIconView.centerYAnchor.constraint(equalTo: symbolBadge.centerYAnchor),
-            symbolIconView.widthAnchor.constraint(equalToConstant: 20),
-            symbolIconView.heightAnchor.constraint(equalToConstant: 20),
-
-            titleStack.leadingAnchor.constraint(equalTo: iconSlotContainer.trailingAnchor, constant: 11),
-            titleStack.centerYAnchor.constraint(equalTo: topStripContainer.centerYAnchor),
-            titleStack.trailingAnchor.constraint(lessThanOrEqualTo: statusPill.leadingAnchor, constant: -8),
-
-            statusPill.trailingAnchor.constraint(equalTo: topStripContainer.trailingAnchor),
-            statusPill.centerYAnchor.constraint(equalTo: topStripContainer.centerYAnchor),
-            statusPill.heightAnchor.constraint(equalToConstant: 24),
-
-            bodyStack.leadingAnchor.constraint(equalTo: cardSurface.leadingAnchor, constant: 16),
-            bodyStack.trailingAnchor.constraint(equalTo: cardSurface.trailingAnchor, constant: -16),
-            bodyStack.bottomAnchor.constraint(equalTo: cardSurface.bottomAnchor, constant: -15),
-        ])
-
-        addTarget(self, action: #selector(handleTouchDown), for: [.touchDown, .touchDragEnter])
-        addTarget(self, action: #selector(handleTouchUp), for: [.touchDragExit, .touchCancel, .touchUpOutside])
-        addTarget(self, action: #selector(handleTap), for: .touchUpInside)
-    }
-
-    public func configure(with spec: MarcoWalletCardSpec) {
+    public func configure(with spec: MarcoWalletCardSpec, onTap: (() -> Void)? = nil) {
         cardId = spec.id
         accessibilityIdentifier = spec.accessibilityIdentifier
-        accessibilityLabel = "\(spec.title) \(spec.statusText)"
-        tapHandler = spec.onTap
-        currentIsLightCard = spec.isLightCard
-        currentPattern = spec.posterPattern
+        accessibilityLabel = spec.title
+        accessibilityValue = [spec.tag, spec.statusText, spec.subtitle].filter { !$0.isEmpty }.joined(separator: "，")
+        tapHandler = onTap ?? spec.onTap
+        pattern = spec.posterPattern
+        titleLabel.text = spec.title
+        statusLabel.text = spec.statusText
+        tagLabel.text = spec.tag.isEmpty ? spec.subtitle : spec.tag
+        monogramLabel.text = (spec.monogramText ?? String(spec.title.prefix(3))).uppercased()
+        monogramLabel.isHidden = spec.brandIcon != nil || pattern != .editorialMonogram
 
-        let primaryInk: UIColor = spec.isLightCard
-            ? UIColor(red: 0.08, green: 0.10, blue: 0.14, alpha: 1.0)
-            : .white
-        let secondaryInk: UIColor = spec.isLightCard
-            ? UIColor(red: 0.22, green: 0.25, blue: 0.32, alpha: 0.88)
-            : UIColor.white.withAlphaComponent(0.88)
-        let tertiaryInk: UIColor = spec.isLightCard
-            ? UIColor(red: 0.30, green: 0.34, blue: 0.42, alpha: 0.78)
-            : UIColor.white.withAlphaComponent(0.76)
-
-        gradientLayer.colors = [spec.gradientStart.cgColor, spec.gradientEnd.cgColor]
-        specularTopLine.backgroundColor = spec.isLightCard
-            ? UIColor.white.withAlphaComponent(0.85)
-            : UIColor.white.withAlphaComponent(0.40)
-        innerBorderLayer.strokeColor = spec.isLightCard
-            ? UIColor.black.withAlphaComponent(0.08).cgColor
-            : UIColor.white.withAlphaComponent(0.18).cgColor
+        let material = WalletCardFinish.finish(brand: spec.brandIcon, pattern: pattern)
+        guard finish !== material else { return }
+        finish = material
+        paper.image = material.face
+        (rim.layer as? CAGradientLayer)?.colors = material.rim
+        for label in [titleLabel, monogramLabel, statusLabel, tagLabel] {
+            label.textColor = material.ink
+            label.shadowColor = spec.brandIcon == nil ? nil : UIColor.black.withAlphaComponent(0.22)
+        }
+        arrow.tintColor = material.ink
 
         if let brand = spec.brandIcon {
-            symbolBadge.isHidden = true
-            let squircle: MarcoGradientSquircleView
-            if let existing = brandSquircle {
-                squircle = existing
-            } else {
-                let created = MarcoGradientSquircleView(cornerRadius: 12, iconSize: 26)
-                created.translatesAutoresizingMaskIntoConstraints = false
-                created.isUserInteractionEnabled = false
-                iconSlotContainer.addSubview(created)
-                NSLayoutConstraint.activate([
-                    created.topAnchor.constraint(equalTo: iconSlotContainer.topAnchor),
-                    created.leadingAnchor.constraint(equalTo: iconSlotContainer.leadingAnchor),
-                    created.trailingAnchor.constraint(equalTo: iconSlotContainer.trailingAnchor),
-                    created.bottomAnchor.constraint(equalTo: iconSlotContainer.bottomAnchor),
-                ])
-                brandSquircle = created
-                squircle = created
+            let stamp = brandStamp ?? MarcoGradientSquircleView()
+            if brandStamp == nil {
+                paper.addSubview(stamp)
+                brandStamp = stamp
             }
-            squircle.isHidden = false
-            squircle.configure(brand: brand, iconSize: 26, cornerRadius: 12)
-            squircle.layer.borderWidth = 1.0
-            squircle.layer.borderColor = UIColor.white.withAlphaComponent(0.32).cgColor
+            stamp.configure(colorStart: brand.colorStart, colorEnd: brand.colorEnd,
+                            image: material.emblem, iconSize: 128, cornerRadius: 41)
+            stamp.layer.borderWidth = 1
+            stamp.layer.borderColor = UIColor.white.withAlphaComponent(0.48).cgColor
         } else {
-            brandSquircle?.isHidden = true
-            symbolBadge.isHidden = false
-            symbolBadge.backgroundColor = spec.isLightCard
-                ? UIColor.black.withAlphaComponent(0.08)
-                : UIColor.white.withAlphaComponent(0.20)
-            symbolIconView.image = MarcoSymbols.image(
-                spec.symbolName,
-                pointSize: 18,
-                weight: .semibold,
-                hierarchicalColor: primaryInk
-            )
+            brandStamp?.removeFromSuperview()
+            brandStamp = nil
         }
-
-        titleLabel.text = spec.title
-        titleLabel.textColor = primaryInk
-
-        let trimmedTag = spec.tag.trimmingCharacters(in: .whitespacesAndNewlines)
-        tagLabel.isHidden = trimmedTag.isEmpty
-        tagLabel.text = trimmedTag.isEmpty ? nil : " \(trimmedTag) "
-        tagLabel.textColor = spec.isLightCard ? primaryInk : UIColor.white.withAlphaComponent(0.92)
-        tagLabel.backgroundColor = spec.isLightCard
-            ? UIColor.black.withAlphaComponent(0.07)
-            : UIColor.white.withAlphaComponent(0.18)
-
-        let trimmedStatus = spec.statusText.trimmingCharacters(in: .whitespacesAndNewlines)
-        statusPill.isHidden = trimmedStatus.isEmpty
-        statusPill.text = trimmedStatus.isEmpty ? nil : "  \(trimmedStatus)  "
-        statusPill.textColor = spec.statusTint
-        statusPill.backgroundColor = spec.statusBackground
-
-        let trimmedSub = spec.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        subtitleLabel.isHidden = trimmedSub.isEmpty
-        subtitleLabel.text = trimmedSub
-        subtitleLabel.textColor = secondaryInk
-
-        footerDivider.backgroundColor = spec.isLightCard
-            ? UIColor.black.withAlphaComponent(0.10)
-            : UIColor.white.withAlphaComponent(0.18)
-
-        let trimmedFooter = spec.footerText.trimmingCharacters(in: .whitespacesAndNewlines)
-        footerLabel.text = trimmedFooter.isEmpty ? spec.title : trimmedFooter
-        footerLabel.textColor = tertiaryInk
-
-        arrowBadge.backgroundColor = spec.isLightCard
-            ? UIColor.black.withAlphaComponent(0.08)
-            : UIColor.white.withAlphaComponent(0.18)
-        arrowIconView.image = MarcoSymbols.image(
-            "arrow.up.right",
-            pointSize: 10,
-            weight: .bold,
-            hierarchicalColor: primaryInk
-        )
-
-        // Poster graphic motif (monogram OR watermark)
-        let resolvedMonogram = (spec.monogramText?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-        if let mono = resolvedMonogram {
-            monogramLabel.text = mono.uppercased()
-            monogramLabel.textColor = primaryInk
-            monogramLabel.isHidden = false
-            watermarkView.isHidden = true
-        } else {
-            monogramLabel.isHidden = true
-            let wmSymbol = spec.watermarkSymbolName ?? spec.symbolName
-            watermarkView.image = MarcoSymbols.image(
-                wmSymbol,
-                pointSize: 64,
-                weight: .bold,
-                hierarchicalColor: primaryInk
-            )
-            watermarkView.isHidden = false
-        }
-
-        updateGeometricMotif(in: cardSurface.bounds)
+        setNeedsLayout()
     }
 
     public func setArrowHidden(_ hidden: Bool) {
-        arrowBadge.isHidden = hidden
+        arrow.isHidden = hidden
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        gradientLayer.frame = cardSurface.bounds
-        sheenLayer.frame = cardSurface.bounds
-        innerBorderLayer.frame = cardSurface.bounds
-        innerBorderLayer.path = UIBezierPath(
-            roundedRect: cardSurface.bounds.insetBy(dx: 0.5, dy: 0.5),
-            cornerRadius: 21.5
-        ).cgPath
-        CATransaction.commit()
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        let radius = bounds.width * 0.085
+        let lip = bounds.width / WalletCardFinish.size.width
+        rim.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        rim.bounds = bounds
+        rim.layer.cornerRadius = radius
+        paper.frame = bounds.inset(by: UIEdgeInsets(top: 1.5 * lip, left: 1.5 * lip,
+                                                   bottom: 4.5 * lip, right: 1.5 * lip))
+        paper.layer.cornerRadius = radius - 1.5 * lip
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath
 
-        if bounds.size != lastLayoutBounds.size, bounds.width > 1, bounds.height > 1 {
-            lastLayoutBounds = bounds
-            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 22).cgPath
-            updateGeometricMotif(in: cardSurface.bounds)
+        let sx = paper.bounds.width / WalletCardFinish.size.width
+        let sy = paper.bounds.height / WalletCardFinish.size.height
+        let scale = min(sx, sy)
+        let isBrand = brandStamp != nil
+        let isType = !isBrand && pattern == .editorialMonogram
+        let isWide = isType || (!isBrand && pattern == .arches)
+        let textWidth: CGFloat = isBrand ? 162 : (isWide ? 278 : 144)
+        titleLabel.font = .systemFont(ofSize: (isBrand ? 32 : 35) * scale, weight: .black)
+        titleLabel.frame = CGRect(x: 21 * sx, y: 13 * sy, width: textWidth * sx, height: 45 * sy)
+        monogramLabel.font = .systemFont(ofSize: 115 * scale, weight: .black)
+        monogramLabel.frame = CGRect(x: 6 * sx, y: 55 * sy, width: 340 * sx, height: 105 * sy)
+
+        let statusY: CGFloat = isType ? 159 : (isWide || isBrand ? 55 : 134)
+        let tagX: CGFloat = isWide ? 182 : 21
+        let tagY: CGFloat = isWide ? statusY : 158
+        statusLabel.font = .systemFont(ofSize: max(12, 16 * scale), weight: .bold)
+        statusLabel.frame = CGRect(x: 21 * sx, y: statusY * sy, width: 148 * sx, height: 23 * sy)
+        tagLabel.font = .systemFont(ofSize: max(11, 13 * scale), weight: .semibold)
+        tagLabel.textAlignment = isWide ? .right : .left
+        tagLabel.frame = CGRect(x: tagX * sx, y: tagY * sy, width: 126 * sx, height: 23 * sy)
+        arrow.frame = CGRect(x: (tagX + 131) * sx, y: (tagY + 4) * sy, width: 15 * sx, height: 15 * sy)
+
+        if let stamp = brandStamp {
+            let edge = WalletCardFinish.stampEdge
+            let center = WalletCardFinish.stampCenter
+            stamp.bounds = CGRect(x: 0, y: 0, width: edge, height: edge)
+            stamp.center = CGPoint(x: center.x * sx, y: center.y * sy)
+            stamp.transform = CGAffineTransform(scaleX: sx, y: sy)
         }
     }
 
-    private func updateGeometricMotif(in rect: CGRect) {
-        guard rect.width > 10, rect.height > 10 else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        geometricAccentLayer.frame = rect
-        geometricAccentLayerSecondary.frame = rect
-
-        let primaryFill = (currentIsLightCard ? UIColor.black : UIColor.white).withAlphaComponent(0.08).cgColor
-        let secondaryFill = (currentIsLightCard ? UIColor.black : UIColor.white).withAlphaComponent(0.05).cgColor
-        geometricAccentLayer.fillColor = primaryFill
-        geometricAccentLayerSecondary.fillColor = secondaryFill
-
-        switch currentPattern {
-        case .editorialMonogram:
-            // Crisp diagonal editorial cut in lower-right corner
-            let path = UIBezierPath()
-            path.move(to: CGPoint(x: rect.width * 0.58, y: rect.height))
-            path.addLine(to: CGPoint(x: rect.width, y: rect.height * 0.24))
-            path.addLine(to: CGPoint(x: rect.width, y: rect.height))
-            path.close()
-            geometricAccentLayer.path = path.cgPath
-
-            let arc = UIBezierPath(
-                ovalIn: CGRect(x: -rect.width * 0.14, y: rect.height * 0.42, width: rect.height * 0.95, height: rect.height * 0.95)
-            )
-            geometricAccentLayerSecondary.path = arc.cgPath
-
-        case .diagonalRibbon:
-            let ribbon = UIBezierPath()
-            ribbon.move(to: CGPoint(x: rect.width * 0.44, y: 0))
-            ribbon.addLine(to: CGPoint(x: rect.width * 0.72, y: 0))
-            ribbon.addLine(to: CGPoint(x: rect.width * 0.52, y: rect.height))
-            ribbon.addLine(to: CGPoint(x: rect.width * 0.24, y: rect.height))
-            ribbon.close()
-            geometricAccentLayer.path = ribbon.cgPath
-
-            let pill = UIBezierPath(
-                roundedRect: CGRect(x: rect.width * 0.74, y: rect.height * 0.34, width: rect.width * 0.34, height: rect.height * 0.42),
-                cornerRadius: 24
-            )
-            geometricAccentLayerSecondary.path = pill.cgPath
-
-        case .studioCircles:
-            let bigOrb = UIBezierPath(
-                ovalIn: CGRect(x: rect.width * 0.56, y: -rect.height * 0.22, width: rect.height * 1.15, height: rect.height * 1.15)
-            )
-            geometricAccentLayer.path = bigOrb.cgPath
-
-            let smallOrb = UIBezierPath(
-                ovalIn: CGRect(x: rect.width * 0.42, y: rect.height * 0.52, width: rect.height * 0.70, height: rect.height * 0.70)
-            )
-            geometricAccentLayerSecondary.path = smallOrb.cgPath
-
-        case .swissGrid:
-            let block = UIBezierPath(
-                roundedRect: CGRect(x: rect.width * 0.66, y: rect.height * 0.18, width: rect.width * 0.42, height: rect.height * 0.58),
-                cornerRadius: 18
-            )
-            geometricAccentLayer.path = block.cgPath
-
-            let stripe = UIBezierPath(
-                roundedRect: CGRect(x: -16, y: rect.height * 0.64, width: rect.width * 0.56, height: rect.height * 0.46),
-                cornerRadius: 18
-            )
-            geometricAccentLayerSecondary.path = stripe.cgPath
-        }
-        CATransaction.commit()
+    public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        // Let the exposed corner of the card underneath receive the touch.
+        layer.shadowPath?.contains(point) ?? super.point(inside: point, with: event)
     }
 
-    @objc private func handleTouchDown() {
-        isTouchTracking = true
-        UIView.animate(
-            withDuration: 0.16,
-            delay: 0,
-            options: [.curveEaseOut, .allowUserInteraction]
-        ) {
-            var pressed = self.restingTransform3D
-            pressed = CATransform3DScale(pressed, 0.975, 0.975, 1.0)
-            self.layer.transform = pressed
-        }
-    }
-
-    @objc private func handleTouchUp() {
-        guard isTouchTracking else { return }
-        isTouchTracking = false
-        UIView.animate(
-            withDuration: 0.34,
-            delay: 0,
-            usingSpringWithDamping: 0.72,
-            initialSpringVelocity: 0.5,
-            options: [.allowUserInteraction]
-        ) {
-            self.layer.transform = self.restingTransform3D
+    // Keep the deck's perspective and spring independent of touch tracking and cancellation.
+    public override var isHighlighted: Bool {
+        didSet {
+            let pressed = isHighlighted && !UIAccessibility.isReduceMotionEnabled
+            UIView.animate(withDuration: pressed ? 0.10 : 0.18, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+                self.rim.transform = pressed ? CGAffineTransform(scaleX: 0.98, y: 0.98) : .identity
+            }
         }
     }
 
     @objc private func handleTap() {
-        isTouchTracking = false
-        UIView.animate(
-            withDuration: 0.22,
-            delay: 0,
-            options: [.curveEaseOut, .allowUserInteraction]
-        ) {
-            self.layer.transform = self.restingTransform3D
-        }
         MarcoHaptics.selection()
         tapHandler?()
     }
 }
 
-// MARK: - Floating Bottom 3-Way Pill Switcher (订阅 | 直播 | 网盘)
+// MARK: - Floating Bottom 3-Way Pill Switcher (订阅源 | 直播源 | 网盘)
 
-/// Floating frosted-glass 3-way segmented pill dock anchored above the Home Indicator,
-/// featuring a spring-animated sliding high-contrast solid pill matching the reference video.
+/// The moving selection clips an inverse copy of the tab labels.
+private final class MarcoWalletSegmentStrip: UIView {
+    private let selection = UIView()
+    private let inverseRow = UIView()
+    private var buttons: [UIButton] = []
+    private var inverseArtwork: [UIView] = []
+    private var selectedIndex = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        selection.isUserInteractionEnabled = false
+        selection.accessibilityElementsHidden = true
+        selection.clipsToBounds = true
+        selection.backgroundColor = .label
+        selection.addSubview(inverseRow)
+        addSubview(selection)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func addSegment(_ button: UIButton) {
+        button.tintColor = .secondaryLabel
+        button.setTitleColor(.secondaryLabel, for: .normal)
+        insertSubview(button, belowSubview: selection)
+        buttons.append(button)
+
+        let inverse = UILabel()
+        inverse.text = button.title(for: .normal)
+        inverse.font = button.titleLabel?.font
+        inverse.adjustsFontForContentSizeCategory = true
+        inverse.textColor = .systemBackground
+        inverse.textAlignment = .center
+        inverseRow.addSubview(inverse)
+        inverseArtwork.append(inverse)
+    }
+
+    func select(_ index: Int, animated: Bool) {
+        guard buttons.indices.contains(index) else { return }
+        let changed = selectedIndex != index
+        selectedIndex = index
+        for (i, button) in buttons.enumerated() {
+            button.isSelected = i == index
+            button.accessibilityTraits = i == index ? [.button, .selected] : .button
+        }
+        guard changed else { return }
+        positionSelection(animated: animated && !UIAccessibility.isReduceMotionEnabled)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !buttons.isEmpty else { return }
+        let width = bounds.width / CGFloat(buttons.count)
+        for i in buttons.indices {
+            let frame = CGRect(x: CGFloat(i) * width, y: 0, width: width, height: bounds.height)
+            buttons[i].frame = frame
+            inverseArtwork[i].frame = frame
+        }
+        positionSelection(animated: false)
+    }
+
+    private func positionSelection(animated: Bool) {
+        let cell = buttons[selectedIndex].frame
+        guard cell.width > 0, cell.height > 0 else { return }
+        let height = cell.height - 6
+        let width = cell.width
+        let target = CGRect(x: cell.midX - width / 2, y: cell.midY - height / 2, width: width, height: height)
+        guard selection.frame != target else { return }
+        selection.layer.cornerRadius = height / 2
+        let move = {
+            self.selection.frame = target
+            self.inverseRow.frame = self.bounds.offsetBy(dx: -target.minX, dy: -target.minY)
+        }
+        if animated {
+            UIView.animate(
+                withDuration: 0.38, delay: 0, usingSpringWithDamping: 0.82,
+                initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState],
+                animations: move
+            )
+        } else {
+            move()
+        }
+    }
+}
+
 public final class MarcoFloatingDeckTabBarView: UIView {
-    private let shadowContainer = UIView()
-    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-    private let activeIndicatorView = UIView()
-    private let buttonsStack = UIStackView()
-    private var tabButtons: [MarcoWalletHubTab: UIButton] = [:]
-
+    private let segments = MarcoWalletSegmentStrip(frame: .zero)
     public private(set) var selectedTab: MarcoWalletHubTab = .subscriptions
     public var onSelectTab: ((MarcoWalletHubTab) -> Void)?
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
-        setup()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    private func setup() {
         translatesAutoresizingMaskIntoConstraints = false
-        backgroundColor = .clear
         accessibilityIdentifier = "marco.wallet.floating_tab_bar"
 
-        shadowContainer.translatesAutoresizingMaskIntoConstraints = false
-        shadowContainer.backgroundColor = .clear
-        shadowContainer.layer.shadowColor = UIColor.black.cgColor
-        shadowContainer.layer.shadowRadius = 20
-        shadowContainer.layer.shadowOffset = CGSize(width: 0, height: 8)
-        addSubview(shadowContainer)
-
-        blurView.translatesAutoresizingMaskIntoConstraints = false
-        blurView.applyContinuousCorners(26, clipsToBounds: true)
-        blurView.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-        shadowContainer.addSubview(blurView)
-
-        activeIndicatorView.applyContinuousCorners(21)
-        activeIndicatorView.isUserInteractionEnabled = false
-        blurView.contentView.addSubview(activeIndicatorView)
-
-        buttonsStack.translatesAutoresizingMaskIntoConstraints = false
-        buttonsStack.axis = .horizontal
-        buttonsStack.alignment = .fill
-        buttonsStack.distribution = .fillEqually
-        buttonsStack.spacing = 4
-        blurView.contentView.addSubview(buttonsStack)
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+        blur.translatesAutoresizingMaskIntoConstraints = false
+        blur.layer.cornerRadius = 25
+        blur.clipsToBounds = true
+        blur.contentView.backgroundColor = MarcoColors.cardSurface.withAlphaComponent(0.34)
+        addSubview(blur)
+        blur.contentView.addSubview(segments)
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 232),
+            heightAnchor.constraint(equalToConstant: 50),
+            blur.leadingAnchor.constraint(equalTo: leadingAnchor),
+            blur.trailingAnchor.constraint(equalTo: trailingAnchor),
+            blur.topAnchor.constraint(equalTo: topAnchor),
+            blur.bottomAnchor.constraint(equalTo: bottomAnchor),
+            segments.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 3),
+            segments.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -3),
+            segments.topAnchor.constraint(equalTo: blur.contentView.topAnchor),
+            segments.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor),
+        ])
 
         for tab in MarcoWalletHubTab.allCases {
-            let btn = UIButton(type: .system)
-            btn.accessibilityIdentifier = tab.accessibilityIdentifier
-            btn.setTitle(tab.title, for: .normal)
-            btn.titleLabel?.font = UIFont.systemFont(ofSize: 14.5, weight: .semibold)
-            btn.titleLabel?.numberOfLines = 1
-            btn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 18, bottom: 0, right: 18)
-            btn.addAction(UIAction { [weak self] _ in
-                guard let self = self else { return }
-                guard self.selectedTab != tab else { return }
+            let button = UIButton(type: .custom)
+            button.accessibilityIdentifier = tab.accessibilityIdentifier
+            button.setTitle(tab.title, for: .normal)
+            button.titleLabel?.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
+                for: .systemFont(ofSize: 14, weight: .semibold), maximumPointSize: 18
+            )
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.addAction(UIAction { [weak self] _ in
+                guard let self = self, self.selectedTab != tab else { return }
                 MarcoHaptics.selection()
                 self.setSelectedTab(tab, animated: true)
                 self.onSelectTab?(tab)
             }, for: .touchUpInside)
-            tabButtons[tab] = btn
-            buttonsStack.addArrangedSubview(btn)
+            segments.addSegment(button)
         }
-
-        NSLayoutConstraint.activate([
-            shadowContainer.topAnchor.constraint(equalTo: topAnchor),
-            shadowContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
-            shadowContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
-            shadowContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
-            shadowContainer.heightAnchor.constraint(equalToConstant: 52),
-            shadowContainer.widthAnchor.constraint(greaterThanOrEqualToConstant: 248),
-
-            blurView.topAnchor.constraint(equalTo: shadowContainer.topAnchor),
-            blurView.leadingAnchor.constraint(equalTo: shadowContainer.leadingAnchor),
-            blurView.trailingAnchor.constraint(equalTo: shadowContainer.trailingAnchor),
-            blurView.bottomAnchor.constraint(equalTo: shadowContainer.bottomAnchor),
-
-            buttonsStack.topAnchor.constraint(equalTo: blurView.contentView.topAnchor, constant: 4),
-            buttonsStack.leadingAnchor.constraint(equalTo: blurView.contentView.leadingAnchor, constant: 4),
-            buttonsStack.trailingAnchor.constraint(equalTo: blurView.contentView.trailingAnchor, constant: -4),
-            buttonsStack.bottomAnchor.constraint(equalTo: blurView.contentView.bottomAnchor, constant: -4),
-        ])
-
-        applyColors()
+        setSelectedTab(selectedTab, animated: false)
     }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public func setSelectedTab(_ tab: MarcoWalletHubTab, animated: Bool) {
         selectedTab = tab
-        applyColors()
-        layoutIfNeeded()
-        updateIndicatorFrame(animated: animated)
-    }
-
-    public override func layoutSubviews() {
-        super.layoutSubviews()
-        shadowContainer.layer.shadowPath = UIBezierPath(
-            roundedRect: shadowContainer.bounds,
-            cornerRadius: 26
-        ).cgPath
-        updateIndicatorFrame(animated: false)
-    }
-
-    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            applyColors()
-        }
-    }
-
-    private func applyColors() {
-        let isDark = traitCollection.userInterfaceStyle == .dark
-        shadowContainer.layer.shadowOpacity = isDark ? 0.42 : 0.14
-        blurView.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-
-        // Exact signature high-contrast monochrome pill from the reference video
-        let activeFill = isDark
-            ? UIColor(red: 0.96, green: 0.97, blue: 0.99, alpha: 1.0)
-            : UIColor(red: 0.08, green: 0.09, blue: 0.11, alpha: 1.0)
-        let activeFg = isDark
-            ? UIColor(red: 0.08, green: 0.09, blue: 0.11, alpha: 1.0)
-            : UIColor.white
-        let inactiveFg = MarcoColors.secondaryText
-
-        activeIndicatorView.backgroundColor = activeFill
-
-        for (tab, btn) in tabButtons {
-            let isSelected = (tab == selectedTab)
-            btn.setTitleColor(isSelected ? activeFg : inactiveFg, for: .normal)
-            btn.titleLabel?.font = UIFont.systemFont(
-                ofSize: 14.5,
-                weight: isSelected ? .bold : .medium
-            )
-        }
-    }
-
-    private func updateIndicatorFrame(animated: Bool) {
-        guard let targetBtn = tabButtons[selectedTab], targetBtn.bounds.width > 1 else { return }
-        let targetFrame = buttonsStack.convert(targetBtn.frame, to: blurView.contentView)
-        guard animated && !UIAccessibility.isReduceMotionEnabled else {
-            activeIndicatorView.frame = targetFrame
-            return
-        }
-        UIView.animate(
-            withDuration: 0.36,
-            delay: 0,
-            usingSpringWithDamping: 0.80,
-            initialSpringVelocity: 0.6,
-            options: [.beginFromCurrentState, .allowUserInteraction]
-        ) {
-            self.activeIndicatorView.frame = targetFrame
-        }
+        segments.select(tab.rawValue, animated: animated)
     }
 }
 
 // MARK: - Z-Sorted Hit-Testing Card Stage
+
+private final class MarcoDeckScrollView: UIScrollView {
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        // A slow drag can begin on an already-highlighted card.
+        view is MarcoWalletCardView || super.touchesShouldCancel(in: view)
+    }
+}
 
 private final class MarcoPhysicalDeckCanvasView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return nil }
         // Test subviews strictly in descending visual layer zPosition so overlapping cards
         // in Tight Deck & Fanned Stack ALWAYS dispatch taps to the visually frontmost card!
-        let sorted = subviews.sorted { lhs, rhs in
+        let sorted = subviews.reversed().filter { !$0.isHidden && $0.alpha > 0.05 }.sorted { lhs, rhs in
             if lhs.layer.zPosition != rhs.layer.zPosition {
                 return lhs.layer.zPosition > rhs.layer.zPosition
             }
@@ -985,43 +858,47 @@ private final class MarcoPhysicalDeckCanvasView: UIView {
                 return hit
             }
         }
-        return super.hitTest(point, with: event)
+        return self.point(inside: point, with: event) ? self : nil
     }
 }
 
 // MARK: - Right-Edge Minimalist Vertical Index / Quick-Scrub Rail
 
 private final class MarcoDeckIndexRailView: UIControl {
-    private var dotViews: [UIView] = []
-    private var itemCount: Int = 0
-    private var activeIndex: Int = 0
-    public var onScrubToIndex: ((Int) -> Void)?
+    private var labels: [UILabel] = []
+    private var names: [String] = []
+    private var activeIndex = -1
+    var onScrubToIndex: ((Int) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
-        backgroundColor = .clear
         isExclusiveTouch = true
+        isAccessibilityElement = true
+        accessibilityLabel = "卡片索引"
+        accessibilityTraits = .adjustable
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(count: Int, activeIndex: Int) {
-        let clampedCount = max(0, count)
-        isHidden = clampedCount < 3
-        if clampedCount != itemCount {
-            itemCount = clampedCount
-            for dot in dotViews { dot.removeFromSuperview() }
-            dotViews.removeAll()
-            let visibleDots = min(clampedCount, 14)
-            for _ in 0..<visibleDots {
-                let dot = UIView()
-                dot.isUserInteractionEnabled = false
-                addSubview(dot)
-                dotViews.append(dot)
+    func configure(names: [String], activeIndex: Int) {
+        isHidden = names.count < 3
+        if names != self.names {
+            self.names = names
+            self.activeIndex = -1
+            labels.forEach { $0.removeFromSuperview() }
+            let count = min(names.count, 19)
+            labels = (0..<count).map { i in
+                let index = Int((Double(i * (names.count - 1)) / Double(max(1, count - 1))).rounded())
+                let label = UILabel()
+                let first = String(names[index].trimmingCharacters(in: .whitespaces).prefix(1))
+                let latin = first.applyingTransform(.toLatin, reverse: false) ?? first
+                label.text = latin.folding(options: .diacriticInsensitive, locale: .current).prefix(1).uppercased()
+                label.font = .systemFont(ofSize: 8, weight: .semibold)
+                label.textAlignment = .center
+                addSubview(label)
+                return label
             }
             setNeedsLayout()
         }
@@ -1029,41 +906,35 @@ private final class MarcoDeckIndexRailView: UIControl {
     }
 
     func updateActiveIndex(_ index: Int) {
-        guard itemCount > 0, !dotViews.isEmpty else { return }
-        let clamped = max(0, min(itemCount - 1, index))
+        guard !names.isEmpty else { return }
+        let clamped = min(names.count - 1, max(0, index))
+        guard activeIndex != clamped else { return }
         activeIndex = clamped
-        let mappedDot: Int
-        if itemCount <= dotViews.count {
-            mappedDot = clamped
-        } else {
-            let ratio = Double(clamped) / Double(max(1, itemCount - 1))
-            mappedDot = Int(round(ratio * Double(dotViews.count - 1)))
-        }
-        for (idx, dot) in dotViews.enumerated() {
-            let isActive = idx == mappedDot
-            dot.backgroundColor = isActive
-                ? MarcoColors.primaryText
-                : MarcoColors.tertiaryText.withAlphaComponent(0.38)
-            dot.transform = isActive
-                ? CGAffineTransform(scaleX: 1.45, y: 1.45)
-                : .identity
+        accessibilityValue = names[clamped]
+        let ratio = Double(clamped) / Double(max(1, names.count - 1))
+        let current = Int((ratio * Double(labels.count - 1)).rounded())
+        for (i, label) in labels.enumerated() {
+            label.textColor = i == current ? .label : .tertiaryLabel
         }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard !dotViews.isEmpty else { return }
-        let spacing: CGFloat = 11
-        let dotSize: CGFloat = 4
-        let totalH = CGFloat(dotViews.count - 1) * spacing + dotSize
-        let startY = (bounds.height - totalH) * 0.5
-        let cx = bounds.width * 0.5
-        for (idx, dot) in dotViews.enumerated() {
-            let y = startY + CGFloat(idx) * spacing
-            dot.bounds = CGRect(x: 0, y: 0, width: dotSize, height: dotSize)
-            dot.center = CGPoint(x: cx, y: y + dotSize * 0.5)
-            dot.layer.cornerRadius = dotSize * 0.5
+        let spacing = min(13, bounds.height / CGFloat(max(1, labels.count)))
+        let top = (bounds.height - CGFloat(labels.count) * spacing) / 2
+        for (i, label) in labels.enumerated() {
+            label.frame = CGRect(x: 0, y: top + CGFloat(i) * spacing, width: bounds.width, height: spacing)
         }
+    }
+
+    override func accessibilityIncrement() { scrub(to: activeIndex + 1) }
+    override func accessibilityDecrement() { scrub(to: activeIndex - 1) }
+
+    private func scrub(to index: Int) {
+        guard names.indices.contains(index), index != activeIndex else { return }
+        MarcoHaptics.selection()
+        updateActiveIndex(index)
+        onScrubToIndex?(index)
     }
 
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
@@ -1077,29 +948,16 @@ private final class MarcoDeckIndexRailView: UIControl {
     }
 
     private func handleTouch(_ touch: UITouch) {
-        guard itemCount > 1, !dotViews.isEmpty else { return }
-        let y = touch.location(in: self).y
-        let firstY = dotViews.first?.center.y ?? 0
-        let lastY = dotViews.last?.center.y ?? bounds.height
-        let span = max(1.0, lastY - firstY)
-        let frac = max(0.0, min(1.0, (y - firstY) / span))
-        let targetIdx = Int(round(frac * CGFloat(itemCount - 1)))
-        if targetIdx != activeIndex {
-            MarcoHaptics.selection()
-            updateActiveIndex(targetIdx)
-            onScrubToIndex?(targetIdx)
-        }
+        guard let first = labels.first, let last = labels.last, names.count > 1 else { return }
+        let y = touch.location(in: self).y - first.center.y
+        let fraction = max(0, min(1, y / max(1, last.center.y - first.center.y)))
+        scrub(to: Int((fraction * CGFloat(names.count - 1)).rounded()))
     }
 }
 
 // MARK: - Full-Canvas Interactive Physical Card Deck (Pinch-to-Zoom + Shared-Element Detail Dock)
 
-/// Interactive full-canvas physical card deck inspired by tactile business-card / Apple Wallet motion:
-/// - **Two-finger pinch-to-zoom (`UIPinchGestureRecognizer`)** smoothly interpolates spacing across
-///   `紧凑叠堆 -> 错落叠堆 -> 景深翻页 -> 舒展列表` with elastic inertia, 3D perspective depth, and haptic detents.
-/// - **Tap any card** to smoothly glide & dock that exact card to the top of the screen below a circular `<` button,
-///   revealing its full interactive detail controls with zero jarring modal cut.
-/// - **Tap `<`, swipe down on the docked card, or tap blank canvas** to spring the card cleanly back into its exact slot.
+/// The deck, its five arrangements and the detail stage share a single card identity.
 public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     // Legacy properties retained for source compatibility
     public var collapsedPeekHeight: CGFloat = 54
@@ -1108,10 +966,10 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
 
     /// Top & bottom breathing insets inside the full-canvas scroll viewport (e.g. room for floating 3-way pills).
     public var deckTopInset: CGFloat = 10 {
-        didSet { layoutDeckCards(animated: false) }
+        didSet { if oldValue != deckTopInset { layoutDeckCards(animated: false) } }
     }
     public var deckBottomInset: CGFloat = 96 {
-        didSet { layoutDeckCards(animated: false) }
+        didSet { if oldValue != deckBottomInset { layoutDeckCards(animated: false) } }
     }
 
     /// Host view covering the full screen (typically `viewController.view`) where the seamless
@@ -1124,7 +982,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     /// Fired when a card smoothly expands into the docked detail view (`true`) or returns to the deck (`false`).
     public var onCardExpansionChanged: ((Bool, String?) -> Void)?
 
-    /// Current continuous pinch spacing progress ∈ [0.0, 1.0]. Default: `.fannedStack` (0.44).
+    /// The selected detent. A live pinch interpolates poses until it settles.
     public private(set) var spacingProgress: Double = MarcoPhysicalDeckPhysics.defaultSpacingProgress
 
     public var currentSpacingMode: MarcoDeckSpacingMode {
@@ -1146,14 +1004,18 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     public var spacingProgressForTesting: Double { spacingProgress }
     public var activeSpacingModeForTesting: MarcoDeckSpacingMode { currentSpacingMode }
     public var cardViewportCenterYsForTesting: [CGFloat] {
-        cardViews.map { $0.center.y - scrollView.contentOffset.y }
+        specs.indices.map { (cardViews[$0]?.center.y ?? 0) - scrollView.contentOffset.y }
     }
     public var cardTransformsForTesting: [CATransform3D] {
-        cardViews.map(\.layer.transform)
+        specs.indices.map { cardViews[$0]?.layer.transform ?? CATransform3DIdentity }
+    }
+    var focalCardIdForTesting: String? {
+        guard let index = lastPoses.first(where: \.isFocal)?.index else { return nil }
+        return cardViews[index]?.cardId
     }
 
     // Core canvas views
-    private let scrollView = UIScrollView()
+    private let scrollView = MarcoDeckScrollView()
     private let canvasView = MarcoPhysicalDeckCanvasView()
     private let indexRail = MarcoDeckIndexRailView()
 
@@ -1165,24 +1027,37 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
 
     // Pinch gesture state
     private lazy var pinchGesture = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
-    private var pinchStartProgress: Double = MarcoPhysicalDeckPhysics.defaultSpacingProgress
-    private var pinchAnchorViewportY: Double = 240.0
-    private var lastHapticMode: MarcoDeckSpacingMode = .fannedStack
+    private var pinch: Pinch?
+
+    private var displayLink: CADisplayLink?
+    private var motionStart: CFTimeInterval = 0
+    private var startPoses: [MarcoPhysicalDeckCardPose] = []
+    private var stretch: Double = 0
+    private var adjustingScroll = false
+    private var retainedIndex: Int?
 
     // Backing cards & empty state
     private var specs: [MarcoWalletCardSpec] = []
-    private var cardViews: [MarcoWalletCardView] = []
+    // Small wallets keep their cards ready for instant entry into any layout.
+    // Larger source lists retain just the current viewport and a pool of reusable faces.
+    private var cardViews: [Int: MarcoWalletCardView] = [:]
+    private var spareCards: [MarcoWalletCardView] = []
+    private var reusesOffscreenCards: Bool { specs.count > 20 }
     private var lastPoses: [MarcoPhysicalDeckCardPose] = []
     private var emptyCardView: UIControl?
     private var emptyTapHandler: (() -> Void)?
     private var lastViewportSize: CGSize = .zero
+    private var lastCardSize: CGSize = .zero
+    private var needsCardSizing = true
 
     // Seamless Shared-Element Docked Detail Stage
     private var activeDetailOverlay: DockedCardDetailOverlayView?
     private weak var activeLiftedSourceCard: MarcoWalletCardView?
     private var activePutBackCallback: (() -> Void)?
-    private var activeDetailStageHost: UIView?
-    private var isTransitioningDetail = false
+    private weak var activeDetailStageHost: UIView?
+    private var isReturningDetail = false
+    private var settleInterruptedLayout: (() -> Void)?
+    private var returnCompletions: [() -> Void] = []
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1207,6 +1082,8 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         scrollView.clipsToBounds = false
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.delegate = self
+        scrollView.delaysContentTouches = false
+        scrollView.panGestureRecognizer.maximumNumberOfTouches = 1
         addSubview(scrollView)
 
         canvasView.backgroundColor = .clear
@@ -1249,8 +1126,8 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
 
             indexRail.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
             indexRail.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -24),
-            indexRail.widthAnchor.constraint(equalToConstant: 20),
-            indexRail.heightAnchor.constraint(equalToConstant: 196),
+            indexRail.widthAnchor.constraint(equalToConstant: 26),
+            indexRail.heightAnchor.constraint(equalTo: heightAnchor, multiplier: 0.5),
 
             pinchHudPill.topAnchor.constraint(equalTo: topAnchor, constant: 10),
             pinchHudPill.centerXAnchor.constraint(equalTo: centerXAnchor),
@@ -1282,18 +1159,34 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             }
         }
 
-        specs = newSpecs
-
-        for view in cardViews {
-            view.removeFromSuperview()
+        let oldIndex = retainedIndex ?? lastPoses.first(where: \.isFocal)?.index ?? 0
+        let previousId = specs.indices.contains(oldIndex) ? specs[oldIndex].id : nil
+        let sameOrder = specs.elementsEqual(newSpecs, by: { $0.id == $1.id })
+        // A status refresh must not restart a spring, cancel a pinch, or change
+        // the user's reading position. Update the mounted artwork in place.
+        if sameOrder && !newSpecs.isEmpty {
+            specs = newSpecs
+            for (i, card) in cardViews { configure(card, at: i) }
+            indexRail.configure(names: newSpecs.map(\.title), activeIndex: oldIndex)
+            return
         }
+        var reusable: [String: MarcoWalletCardView] = [:]
+        for card in cardViews.values {
+            reusable.updateValue(card, forKey: card.cardId)?.removeFromSuperview()
+        }
+        specs = newSpecs
+        needsCardSizing = true
+        stopMotion()
         cardViews.removeAll()
         emptyCardView?.removeFromSuperview()
         emptyCardView = nil
         emptyTapHandler = nil
 
         if newSpecs.isEmpty {
-            indexRail.configure(count: 0, activeIndex: 0)
+            for view in reusable.values { view.removeFromSuperview() }
+            lastPoses = []
+            retainedIndex = nil
+            indexRail.configure(names: [], activeIndex: 0)
             if let empty = emptyState {
                 buildEmptyStateCard(
                     icon: empty.icon,
@@ -1307,69 +1200,44 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             return
         }
 
-        for spec in newSpecs {
-            let card = MarcoWalletCardView()
-            let wrappedSpec = MarcoWalletCardSpec(
-                id: spec.id,
-                title: spec.title,
-                tag: spec.tag,
-                subtitle: spec.subtitle,
-                footerText: spec.footerText,
-                statusText: spec.statusText,
-                statusTint: spec.statusTint,
-                statusBackground: spec.statusBackground,
-                gradientStart: spec.gradientStart,
-                gradientEnd: spec.gradientEnd,
-                isLightCard: spec.isLightCard,
-                symbolName: spec.symbolName,
-                brandIcon: spec.brandIcon,
-                watermarkSymbolName: spec.watermarkSymbolName,
-                monogramText: spec.monogramText,
-                posterPattern: spec.posterPattern,
-                detailTitle: spec.detailTitle,
-                detailSubtitle: spec.detailSubtitle,
-                quickActions: spec.quickActions,
-                accessibilityIdentifier: spec.accessibilityIdentifier,
-                expandedBodyBuilder: spec.expandedBodyBuilder,
-                onPutBack: spec.onPutBack,
-                onTap: { [weak self] in
-                    self?.handleCardTapped(specId: spec.id)
-                }
-            )
-            card.configure(with: wrappedSpec)
-            if spec.id == liftedCardId {
-                activeLiftedSourceCard = card
-                card.alpha = 0
-            }
-            canvasView.addSubview(card)
-            cardViews.append(card)
+        for (i, spec) in newSpecs.enumerated() {
+            guard !reusesOffscreenCards || spec.id == liftedCardId || reusable[spec.id] != nil else { continue }
+            let card = reusable.removeValue(forKey: spec.id) ?? spareCards.popLast() ?? MarcoWalletCardView()
+            card.alpha = 0
+            configure(card, at: i)
+            if card.superview == nil { canvasView.addSubview(card) }
+            cardViews[i] = card
         }
-
-        indexRail.configure(count: newSpecs.count, activeIndex: 0)
-
-        if animatedTransition && !UIAccessibility.isReduceMotionEnabled {
-            for (idx, card) in cardViews.enumerated() where card.cardId != liftedCardId {
-                card.alpha = 0
-                card.layer.transform = CATransform3DMakeTranslation(0, 26 + CGFloat(min(idx, 5)) * 8, 0)
-            }
-            layoutDeckCards(animated: false)
-            UIView.animate(
-                withDuration: 0.44,
-                delay: 0,
-                usingSpringWithDamping: 0.84,
-                initialSpringVelocity: 0.5,
-                options: [.allowUserInteraction, .beginFromCurrentState]
-            ) {
-                self.applyComputedPosesToCards()
-            }
-        } else {
-            layoutDeckCards(animated: false)
-        }
+        for view in reusable.values { view.removeFromSuperview() }
+        retainedIndex = specs.firstIndex { $0.id == (liftedCardId ?? previousId) }
+        lastPoses = []
+        indexRail.configure(names: newSpecs.map(\.title), activeIndex: retainedIndex ?? 0)
+        layoutDeckCards(animated: animatedTransition, offset: CGFloat(retainedIndex ?? 0) * cardStride, entering: true)
     }
 
+    private func configure(_ card: MarcoWalletCardView, at index: Int) {
+        let spec = specs[index]
+        card.configure(with: spec) { [weak self, id = spec.id] in
+            self?.handleCardTapped(specId: id)
+        }
+        if spec.id == liftedCardId { activeLiftedSourceCard = card }
+    }
+
+    private func cardView(at index: Int) -> MarcoWalletCardView {
+        if let existing = cardViews[index] { return existing }
+        let card = spareCards.popLast() ?? MarcoWalletCardView()
+        configure(card, at: index)
+        canvasView.addSubview(card)
+        cardViews[index] = card
+        return card
+    }
+
+    var mountedCardCountForTesting: Int { cardViews.count }
+
     public func resetScrollToTop(animated: Bool = false) {
-        scrollView.setContentOffset(.zero, animated: animated)
-        layoutDeckCards(animated: animated)
+        retainedIndex = nil
+        scrollView.setContentOffset(.zero, animated: animated && !UIAccessibility.isReduceMotionEnabled)
+        if !animated || UIAccessibility.isReduceMotionEnabled { layoutDeckCards(animated: false, offset: 0) }
     }
 
     public func setSpacingMode(_ mode: MarcoDeckSpacingMode, animated: Bool, showHud: Bool = false) {
@@ -1377,35 +1245,15 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     }
 
     public func setSpacingProgress(_ progress: Double, animated: Bool, showHud: Bool = false) {
-        let clamped = MarcoPhysicalDeckPhysics.clamp(progress, min: 0.0, max: 1.0)
-        let oldProgress = spacingProgress
         let oldMode = currentSpacingMode
-        spacingProgress = clamped
-        let newMode = currentSpacingMode
-
-        let vh = Double(max(bounds.height, 480))
-        let cardSize = resolvedCardSize()
-        let adjustedOffset = MarcoPhysicalDeckPhysics.adjustedScrollOffsetForPinch(
-            oldProgress: oldProgress,
-            newProgress: clamped,
-            oldOffset: Double(scrollView.contentOffset.y),
-            cardCount: specs.count,
-            cardHeight: Double(cardSize.height),
-            viewportHeight: vh,
-            topInset: Double(deckTopInset),
-            bottomInset: Double(deckBottomInset),
-            anchorViewportY: vh * 0.45
-        )
-        scrollView.setContentOffset(CGPoint(x: 0, y: CGFloat(adjustedOffset)), animated: false)
-
-        if oldMode != newMode {
-            lastHapticMode = newMode
-            onSpacingModeChanged?(newMode, clamped)
+        let index = retainedIndex ?? lastPoses.first(where: \.isFocal)?.index ?? 0
+        retainedIndex = index
+        spacingProgress = MarcoPhysicalDeckPhysics.clamp(progress, min: 0, max: 1)
+        layoutDeckCards(animated: animated, offset: CGFloat(index) * cardStride)
+        if oldMode != currentSpacingMode {
+            onSpacingModeChanged?(currentSpacingMode, spacingProgress)
         }
-        if showHud {
-            showPinchHud(for: newMode, autoHide: true)
-        }
-        layoutDeckCards(animated: animated)
+        if showHud { showPinchHud(for: currentSpacingMode, autoHide: true) }
     }
 
     /// Legacy compatibility API: `true` expands to `.spacedGallery`, `false` returns to `.fannedStack`.
@@ -1416,31 +1264,22 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     public func scrollToCard(at index: Int, animated: Bool) {
         guard !specs.isEmpty else { return }
         let clampedIdx = max(0, min(specs.count - 1, index))
-        let cardSize = resolvedCardSize()
-        let vh = Double(max(bounds.height, 480))
-        let stride = MarcoPhysicalDeckPhysics.scrollStride(for: spacingProgress, cardHeight: Double(cardSize.height))
-        let contentH = MarcoPhysicalDeckPhysics.contentHeight(
-            cardCount: specs.count,
-            spacingProgress: spacingProgress,
-            cardHeight: Double(cardSize.height),
-            viewportHeight: vh,
-            topInset: Double(deckTopInset),
-            bottomInset: Double(deckBottomInset)
-        )
-        let maxOffset = max(0.0, contentH - vh)
-        let targetY = MarcoPhysicalDeckPhysics.clamp(Double(clampedIdx) * stride, min: 0.0, max: maxOffset)
-        scrollView.setContentOffset(CGPoint(x: 0, y: CGFloat(targetY)), animated: animated)
-        if !animated {
-            layoutDeckCards(animated: false)
+        retainedIndex = clampedIdx
+        let y = CGFloat(clampedIdx) * cardStride
+        if isFocusedLayout || !animated || UIAccessibility.isReduceMotionEnabled {
+            layoutDeckCards(animated: animated, offset: y)
+        } else {
+            let limit = max(0, scrollView.contentSize.height - bounds.height)
+            scrollView.setContentOffset(CGPoint(x: 0, y: min(limit, y)), animated: true)
         }
     }
 
     /// Programmatically dock & expand a card by ID into the seamless shared-element detail stage.
     @discardableResult
     public func liftCard(withId id: String, animated: Bool) -> Bool {
-        guard let idx = specs.firstIndex(where: { $0.id == id }),
-              idx < cardViews.count
-        else {
+        if liftedCardId == id { return true }
+        if activeDetailOverlay != nil { putBackLiftedCard(animated: false) }
+        guard let idx = specs.firstIndex(where: { $0.id == id }) else {
             return false
         }
         let spec = specs[idx]
@@ -1448,89 +1287,78 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             spec.onTap()
             return false
         }
-        presentDockedDetail(for: spec, sourceCard: cardViews[idx], animated: animated)
-        return true
+        // Search and linked live sources may open a card beyond the visible stack.
+        let pose = lastPoses.first { $0.index == idx }
+        if isFocusedLayout || (pose?.alpha ?? 0) < 1 ||
+            (pose?.viewportCenterY ?? 0) > Double(bounds.height - deckBottomInset) {
+            scrollToCard(at: idx, animated: false)
+        }
+        presentDockedDetail(for: spec, sourceCard: cardView(at: idx), animated: animated)
+        return liftedCardId == id
     }
 
-    /// Smoothly springs any docked detail card back into its exact physical slot in the deck.
+    /// A return can interrupt the entrance. The original card stays in the
+    /// canvas at its real depth, including when most of it is covered by a neighbor.
     public func putBackLiftedCard(animated: Bool, completion: (() -> Void)? = nil) {
         guard let overlay = activeDetailOverlay else {
             completion?()
             return
         }
-        guard !isTransitioningDetail else { return }
-        isTransitioningDetail = true
-
-        let sourceCard = activeLiftedSourceCard
-        let putBackCallback = activePutBackCallback
-        let host = activeDetailStageHost ?? resolvedStageHost()
-
-        // Ensure deck layout is fresh before computing return target
-        layoutDeckCards(animated: false)
-
-        let finishPutBack = { [weak self] in
-            guard let self = self else { return }
+        if let completion { returnCompletions.append(completion) }
+        if isReturningDetail && animated { return }
+        isReturningDetail = true
+        settleInterruptedLayout?()
+        settleInterruptedLayout = nil
+        let callback = activePutBackCallback
+        let finish = { [weak self] in
+            guard let self, self.activeDetailOverlay === overlay else { return }
             overlay.removeFromSuperview()
-            sourceCard?.alpha = 1.0
-            for card in self.cardViews where card !== sourceCard {
-                card.alpha = self.poseAlpha(forCardId: card.cardId)
-            }
-            self.indexRail.alpha = 1.0
             self.activeDetailOverlay = nil
             self.activeLiftedSourceCard = nil
             self.activePutBackCallback = nil
             self.activeDetailStageHost = nil
             self.liftedCardId = nil
-            self.isTransitioningDetail = false
+            self.isReturningDetail = false
+            self.scrollView.isScrollEnabled = true
             self.onCardExpansionChanged?(false, nil)
-            putBackCallback?()
-            completion?()
+            let completions = self.returnCompletions
+            self.returnCompletions.removeAll()
+            callback?()
+            completions.forEach { $0() }
         }
 
-        let reduceMotion = UIAccessibility.isReduceMotionEnabled
-        guard animated && !reduceMotion, let sourceCard = sourceCard, sourceCard.window != nil, host.bounds.width > 1 else {
-            finishPutBack()
+        guard animated, !UIAccessibility.isReduceMotionEnabled,
+              let card = activeLiftedSourceCard, card.window != nil,
+              card.superview === canvasView, activeDetailStageHost != nil else {
+            finish()
             return
         }
-
-        // Convert exact target card center & size in host coordinates
-        let targetCenterInHost = canvasView.convert(sourceCard.center, to: host)
-        let targetSize = sourceCard.bounds.size
-        let targetTransform = sourceCard.restingTransform3D
-
+        let center = canvasView.convert(card.center, to: overlay)
         overlay.prepareForDismissAnimation()
-
         UIView.animate(
-            withDuration: 0.20,
-            delay: 0,
-            options: [.curveEaseIn, .allowUserInteraction]
+            withDuration: 0.16, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]
         ) {
             overlay.animateDetailChromeOut()
         }
-
+        // The artwork and the source cross-fade once they coincide. A covered
+        // face thus settles underneath its neighbor without a final z-order pop.
         UIView.animate(
-            withDuration: 0.44,
-            delay: 0,
-            usingSpringWithDamping: 0.85,
-            initialSpringVelocity: 0.45,
-            options: [.allowUserInteraction, .beginFromCurrentState]
+            withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.92, initialSpringVelocity: 0.2,
+            options: [.beginFromCurrentState, .allowUserInteraction]
         ) {
-            overlay.morphHeroCard(
-                toCenter: targetCenterInHost,
-                size: targetSize,
-                transform3D: targetTransform
-            )
-            overlay.backgroundView.alpha = 0.0
-            for card in self.cardViews where card !== sourceCard {
-                card.alpha = self.poseAlpha(forCardId: card.cardId)
-            }
-            self.indexRail.alpha = 1.0
+            overlay.morphHeroCard(toCenter: center, size: card.bounds.size, transform3D: card.restingTransform3D)
+        }
+        UIView.animate(withDuration: 0.20, delay: 0.21, options: [.beginFromCurrentState, .curveEaseInOut]) {
+            overlay.alpha = 0
         } completion: { _ in
-            finishPutBack()
+            finish()
         }
     }
 
     public func tapBlankSpaceToPutBackForTesting(animated: Bool = false) {
+        guard let overlay = activeDetailOverlay, overlay.isBlankSpace(overlay.hitTest(
+            CGPoint(x: 2, y: overlay.bounds.midY), with: nil
+        )) else { return }
         putBackLiftedCard(animated: animated)
     }
 
@@ -1538,64 +1366,28 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         activeDetailOverlay?.refreshDetailContentLayout(animated: animated)
     }
 
-    // MARK: - Pinch-to-Zoom Physics Gesture
+    // MARK: - Interactive spacing
+
+    /// Both endpoints use viewport coordinates. During a pinch the scroll view
+    /// stays put, so UIKit cannot start a second scroll or clamp an intermediate offset.
+    private struct Pinch {
+        let start: [MarcoPhysicalDeckCardPose]
+        let anchorY: Double
+        let offset: CGFloat
+        var target: MarcoDeckSpacingMode?
+        var targetOffset: CGFloat = 0
+        var end: [MarcoPhysicalDeckCardPose] = []
+        var commit = false
+    }
 
     @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
-        guard activeDetailOverlay == nil, specs.count >= 2 else { return }
         switch recognizer.state {
         case .began:
-            pinchStartProgress = spacingProgress
-            lastHapticMode = currentSpacingMode
-            pinchAnchorViewportY = Double(recognizer.location(in: self).y)
-            showPinchHud(for: currentSpacingMode, autoHide: false)
-
+            beginPinch(at: recognizer.location(in: self).y)
         case .changed:
-            // Natural logarithmic scale mapping so pinching in (0.5x) and pinching out (2.0x) feel symmetric
-            let scale = max(0.25, min(3.5, Double(recognizer.scale)))
-            let delta = log2(scale) * 0.48
-            let nextProgress = MarcoPhysicalDeckPhysics.clamp(pinchStartProgress + delta, min: 0.0, max: 1.0)
-            let oldProgress = spacingProgress
-            spacingProgress = nextProgress
-
-            let cardSize = resolvedCardSize()
-            let vh = Double(max(bounds.height, 480))
-            let adjustedOffset = MarcoPhysicalDeckPhysics.adjustedScrollOffsetForPinch(
-                oldProgress: oldProgress,
-                newProgress: nextProgress,
-                oldOffset: Double(scrollView.contentOffset.y),
-                cardCount: specs.count,
-                cardHeight: Double(cardSize.height),
-                viewportHeight: vh,
-                topInset: Double(deckTopInset),
-                bottomInset: Double(deckBottomInset),
-                anchorViewportY: pinchAnchorViewportY
-            )
-            scrollView.setContentOffset(CGPoint(x: 0, y: CGFloat(adjustedOffset)), animated: false)
-            layoutDeckCards(animated: false)
-
-            let mode = currentSpacingMode
-            if mode != lastHapticMode {
-                lastHapticMode = mode
-                MarcoHaptics.selection()
-                onSpacingModeChanged?(mode, nextProgress)
-            }
-            showPinchHud(for: mode, autoHide: false)
-
+            updatePinch(scale: Double(recognizer.scale))
         case .ended, .cancelled, .failed:
-            // Soft magnetic snap only near the very tight / very wide ends; keep continuous custom spacing elsewhere
-            var settled = spacingProgress
-            if settled < 0.14 {
-                settled = MarcoDeckSpacingMode.tightDeck.presetProgress
-            } else if settled > 0.88 {
-                settled = MarcoDeckSpacingMode.spacedGallery.presetProgress
-            }
-            if abs(settled - spacingProgress) > 0.005 {
-                setSpacingProgress(settled, animated: true, showHud: true)
-            } else {
-                showPinchHud(for: currentSpacingMode, autoHide: true)
-            }
-            onSpacingModeChanged?(currentSpacingMode, spacingProgress)
-
+            finishPinch(cancelled: recognizer.state != .ended)
         default:
             break
         }
@@ -1605,10 +1397,74 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         _ gestureRecognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
-        if gestureRecognizer === pinchGesture && otherGestureRecognizer === scrollView.panGestureRecognizer {
-            return true
+        gestureRecognizer === pinchGesture && otherGestureRecognizer === scrollView.panGestureRecognizer
+    }
+
+    private func beginPinch(at y: CGFloat) {
+        guard activeDetailOverlay == nil, specs.count > 1, !lastPoses.isEmpty else { return }
+        stopMotion()
+        // Cancel any single-finger deceleration once the second finger takes over.
+        adjustingScroll = true
+        scrollView.panGestureRecognizer.isEnabled = false
+        scrollView.setContentOffset(scrollView.contentOffset, animated: false)
+        scrollView.panGestureRecognizer.isEnabled = true
+        adjustingScroll = false
+        pinch = Pinch(start: lastPoses, anchorY: Double(y), offset: scrollView.contentOffset.y)
+        showPinchHud(for: currentSpacingMode, autoHide: false)
+    }
+
+    private func updatePinch(scale: Double) {
+        guard var gesture = pinch else { return }
+        let mode = MarcoPhysicalDeckPhysics.pinchTarget(from: currentSpacingMode, expanding: scale > 1)
+        let fraction = mode == currentSpacingMode ? 0 : MarcoPhysicalDeckPhysics.pinchFraction(scale: scale)
+        if gesture.target != mode {
+            let cardHeight = Double(resolvedCardSize().height)
+            let offset = MarcoPhysicalDeckPhysics.adjustedScrollOffsetForPinch(
+                oldProgress: spacingProgress, newProgress: mode.presetProgress,
+                oldOffset: Double(gesture.offset), cardCount: specs.count,
+                cardHeight: cardHeight, viewportHeight: Double(bounds.height),
+                topInset: Double(deckTopInset), bottomInset: Double(deckBottomInset),
+                anchorViewportY: gesture.anchorY
+            )
+            let stride = MarcoPhysicalDeckPhysics.scrollStride(for: mode.presetProgress, cardHeight: cardHeight)
+            gesture.target = mode
+            gesture.targetOffset = CGFloat(mode == .tightDeck ? (offset / stride).rounded() * stride : offset)
+            gesture.end = computedPoses(progress: mode.presetProgress, offset: gesture.targetOffset)
         }
-        return false
+        // Small hysteresis prevents repeated selections and haptics near a detent.
+        let commit = fraction >= (gesture.commit ? 0.42 : 0.55)
+        if commit != gesture.commit {
+            gesture.commit = commit
+            MarcoHaptics.selection()
+            showPinchHud(for: commit ? mode : currentSpacingMode, autoHide: false)
+        }
+        pinch = gesture
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        let h = Double(resolvedCardSize().height)
+        let poses = blendPoses(from: gesture.start, to: gesture.end) { from, to in
+            MarcoPhysicalDeckPhysics.interpolate(from: from, to: to, fraction: fraction, cardHeight: h)
+        }
+        display(poses)
+    }
+
+    private func finishPinch(cancelled: Bool) {
+        guard let gesture = pinch else { return }
+        pinch = nil
+        let commit = !cancelled && gesture.commit
+        let target = commit ? (gesture.target ?? currentSpacingMode) : currentSpacingMode
+        if commit {
+            spacingProgress = target.presetProgress
+            retainedIndex = nil
+            onSpacingModeChanged?(target, spacingProgress)
+        }
+        layoutDeckCards(animated: true, offset: commit ? gesture.targetOffset : gesture.offset)
+        showPinchHud(for: target, autoHide: true)
+    }
+
+    func pinchForTesting(scale: Double, at y: CGFloat, cancelled: Bool = false) {
+        beginPinch(at: y)
+        updatePinch(scale: scale)
+        finishPinch(cancelled: cancelled)
     }
 
     private func showPinchHud(for mode: MarcoDeckSpacingMode, autoHide: Bool) {
@@ -1636,151 +1492,274 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         }
     }
 
-    // MARK: - Layout & Real-Time Scroll Physics
+    // MARK: - Layout & real-time scroll physics
 
     public override func layoutSubviews() {
         super.layoutSubviews()
         if bounds.size != lastViewportSize {
+            let index = retainedIndex ?? lastPoses.first(where: \.isFocal)?.index ?? 0
             lastViewportSize = bounds.size
-            layoutDeckCards(animated: false)
+            layoutDeckCards(animated: false, offset: CGFloat(index) * cardStride)
         }
         if let overlay = activeDetailOverlay, let host = activeDetailStageHost {
             overlay.frame = host.bounds
         }
     }
 
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            stopMotion()
+            putBackLiftedCard(animated: false)
+            applyComputedPosesToCards()
+        }
+    }
+
+    private var showsIndexRail: Bool {
+        currentSpacingMode != .scattered && currentSpacingMode != .perspectiveCascade
+    }
+
+    private var isFocusedLayout: Bool {
+        switch currentSpacingMode {
+        case .tightDeck, .perspectiveCascade, .scattered: return true
+        case .fannedStack, .spacedGallery: return false
+        }
+    }
+
+    private var cardStride: CGFloat {
+        CGFloat(MarcoPhysicalDeckPhysics.scrollStride(
+            for: spacingProgress, cardHeight: Double(resolvedCardSize().height)
+        ))
+    }
+
+    public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        guard pinch == nil else { return }
+        retainedIndex = nil
+        if !isFocusedLayout && !UIAccessibility.isReduceMotionEnabled {
+            startDisplayLink()
+        }
+    }
+
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !adjustingScroll, activeDetailOverlay == nil, displayLink == nil, pinch == nil else { return }
         applyComputedPosesToCards()
     }
 
+    public func scrollViewWillEndDragging(
+        _ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+        targetContentOffset: UnsafeMutablePointer<CGPoint>
+    ) {
+        guard isFocusedLayout, !specs.isEmpty else { return }
+        let stride = cardStride
+        let projected = (targetContentOffset.pointee.y / stride).rounded()
+        targetContentOffset.pointee.y = max(0, min(CGFloat(specs.count - 1), projected)) * stride
+    }
+
     private func resolvedCardSize() -> CGSize {
-        let hostW = bounds.width > 1 ? bounds.width : max(UIScreen.main.bounds.width, 375)
-        let cardW = min(max(hostW - 40, 260), 460)
-        // Classic horizontal business-card / studio-poster proportion (~1.68:1)
-        let cardH = max(184, min(224, round(cardW * 0.57)))
-        return CGSize(width: cardW, height: cardH)
+        let width = bounds.width > 1 ? bounds.width : UIScreen.main.bounds.width
+        let available = bounds.height - deckTopInset - deckBottomInset
+        let aspect = CGFloat(MarcoPhysicalDeckPhysics.aspectRatio)
+        let maxWidth: CGFloat = available > 1 ? max(238, available * aspect) : 500
+        let cardWidth = min(500, maxWidth, width * 0.80)
+        return CGSize(width: cardWidth, height: cardWidth / aspect)
     }
 
-    private func layoutDeckCards(animated: Bool) {
-        let hostW = bounds.width > 1 ? bounds.width : max(UIScreen.main.bounds.width, 375)
-        let hostH = bounds.height > 1 ? bounds.height : max(UIScreen.main.bounds.height - 200, 520)
+    /// Take a snapshot in viewport space *before* mutating contentSize or offset.
+    /// Both changes can synchronously call scrollViewDidScroll.
+    private func layoutDeckCards(animated: Bool, offset: CGFloat? = nil, entering: Bool = false) {
+        guard bounds.width > 1, bounds.height > 1 else { return }
         let cardSize = resolvedCardSize()
-
-        let contentH = CGFloat(
-            MarcoPhysicalDeckPhysics.contentHeight(
-                cardCount: specs.count,
-                spacingProgress: spacingProgress,
-                cardHeight: Double(cardSize.height),
-                viewportHeight: Double(hostH),
-                topInset: Double(deckTopInset),
-                bottomInset: Double(deckBottomInset)
-            )
-        )
-        if abs(scrollView.contentSize.height - contentH) > 0.5 || abs(scrollView.contentSize.width - hostW) > 0.5 {
-            scrollView.contentSize = CGSize(width: hostW, height: contentH)
-        }
-        canvasView.frame = CGRect(x: 0, y: 0, width: hostW, height: max(contentH, hostH))
-
-        if let emptyCard = emptyCardView {
-            let emptyW = min(max(hostW - 40, 260), 440)
-            let emptyH: CGFloat = 196
-            emptyCard.frame = CGRect(
-                x: (hostW - emptyW) * 0.5,
-                y: deckTopInset + 24,
-                width: emptyW,
-                height: emptyH
-            )
-            return
-        }
-
-        let applyBlock = {
-            self.applyComputedPosesToCards()
-        }
-
-        if animated && !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(
-                withDuration: 0.42,
-                delay: 0,
-                usingSpringWithDamping: 0.84,
-                initialSpringVelocity: 0.45,
-                options: [.allowUserInteraction, .beginFromCurrentState],
-                animations: applyBlock
-            )
-        } else {
-            applyBlock()
-        }
-    }
-
-    private func applyComputedPosesToCards() {
-        guard !cardViews.isEmpty else { return }
-        let hostW = bounds.width > 1 ? bounds.width : max(UIScreen.main.bounds.width, 375)
-        let hostH = bounds.height > 1 ? bounds.height : max(UIScreen.main.bounds.height - 200, 520)
-        let cardSize = resolvedCardSize()
-        let scrollY = Double(scrollView.contentOffset.y)
-        let isDark = traitCollection.userInterfaceStyle == .dark
-
-        let poses = MarcoPhysicalDeckPhysics.layoutCards(
-            cardCount: cardViews.count,
-            spacingProgress: spacingProgress,
-            scrollOffset: scrollY,
-            cardHeight: Double(cardSize.height),
-            viewportHeight: Double(hostH),
-            topInset: Double(deckTopInset),
-            bottomInset: Double(deckBottomInset)
-        )
-        lastPoses = poses
-
-        var focalIdx = 0
-        for (idx, card) in cardViews.enumerated() where idx < poses.count {
-            let pose = poses[idx]
-            if pose.isFocal { focalIdx = idx }
-
-            let needsLayout = card.bounds.size != cardSize
-            if needsLayout {
+        if cardSize != lastCardSize || needsCardSizing {
+            lastCardSize = cardSize
+            needsCardSizing = false
+            for card in cardViews.values {
                 card.bounds = CGRect(origin: .zero, size: cardSize)
                 card.layoutIfNeeded()
             }
+        }
+        let height = CGFloat(MarcoPhysicalDeckPhysics.contentHeight(
+            cardCount: specs.count, spacingProgress: spacingProgress,
+            cardHeight: Double(cardSize.height), viewportHeight: Double(bounds.height),
+            topInset: Double(deckTopInset), bottomInset: Double(deckBottomInset)
+        ))
+        let y = min(max(0, offset ?? scrollView.contentOffset.y), max(0, height - bounds.height))
+        adjustingScroll = true
+        scrollView.decelerationRate = isFocusedLayout ? .fast : .normal
+        scrollView.contentSize = CGSize(width: bounds.width, height: height)
+        canvasView.frame = CGRect(origin: .zero, size: scrollView.contentSize)
+        scrollView.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+        adjustingScroll = false
 
-            // Place in scroll content coordinates so the card tracks scroll smoothly
-            let contentCenterY = CGFloat(scrollY + pose.viewportCenterY)
-            card.center = CGPoint(x: hostW * 0.5, y: contentCenterY)
-
-            var t = CATransform3DIdentity
-            t.m34 = -1.0 / 920.0
-            if abs(pose.rotationXRadians) > 0.0005 {
-                t = CATransform3DRotate(t, CGFloat(pose.rotationXRadians), 1.0, 0.0, 0.0)
-            }
-            if abs(pose.scale - 1.0) > 0.0005 {
-                t = CATransform3DScale(t, CGFloat(pose.scale), CGFloat(pose.scale), 1.0)
-            }
-            card.restingTransform3D = t
-            card.layer.transform = t
-            card.layer.zPosition = CGFloat(pose.zPosition)
-            let shadowMultiplier: Float = isDark ? 1.65 : 1.0
-            card.layer.shadowOpacity = min(0.48, Float(pose.shadowOpacity) * shadowMultiplier)
-
-            if activeDetailOverlay != nil {
-                card.alpha = 0
+        stopMotion()
+        if let empty = emptyCardView {
+            let width = min(bounds.width - 40, 440)
+            empty.frame = CGRect(x: (bounds.width - width) / 2, y: deckTopInset, width: width, height: 196)
+            return
+        }
+        let canAnimate = animated && window != nil && !UIAccessibility.isReduceMotionEnabled
+        let hidesRail = !showsIndexRail
+        indexRail.isUserInteractionEnabled = !hidesRail
+        UIView.animate(withDuration: canAnimate ? 0.18 : 0, delay: 0, options: .beginFromCurrentState) {
+            self.indexRail.alpha = hidesRail ? 0 : 1
+        }
+        if canAnimate && !specs.isEmpty && activeDetailOverlay == nil {
+            if entering {
+                startPoses = computedPoses().map { pose in
+                    var initial = pose
+                    initial.viewportCenterY += Double(cardSize.height) * 0.24
+                    initial.rotationXRadians += 0.24
+                    initial.scale *= 0.87
+                    initial.alpha = 0
+                    return initial
+                }
             } else {
-                card.alpha = CGFloat(pose.alpha)
+                startPoses = lastPoses
+            }
+            if !startPoses.isEmpty {
+                motionStart = CACurrentMediaTime()
+                startDisplayLink()
             }
         }
-
-        indexRail.updateActiveIndex(focalIdx)
+        applyComputedPosesToCards()
     }
 
-    private func poseAlpha(forCardId id: String) -> CGFloat {
-        guard let idx = specs.firstIndex(where: { $0.id == id }), idx < lastPoses.count else {
-            return 1.0
+    private func computedPoses(progress: Double? = nil, offset: CGFloat? = nil) -> [MarcoPhysicalDeckCardPose] {
+        MarcoPhysicalDeckPhysics.layoutCards(
+            cardCount: specs.count, spacingProgress: progress ?? spacingProgress,
+            scrollOffset: Double(offset ?? scrollView.contentOffset.y), cardHeight: Double(resolvedCardSize().height),
+            viewportHeight: Double(bounds.height), topInset: Double(deckTopInset),
+            bottomInset: Double(deckBottomInset), stretch: stretch, visibleOnly: true
+        )
+    }
+
+    private func startDisplayLink() {
+        guard displayLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(stepMotion(_:)))
+        displayLink = link
+        link.add(to: .main, forMode: .common)
+    }
+
+    private func stopMotion() {
+        if pinch != nil {
+            pinch = nil
+            pinchHudPill.alpha = 0
         }
-        return CGFloat(lastPoses[idx].alpha)
+        displayLink?.invalidate()
+        displayLink = nil
+        startPoses.removeAll()
+        stretch = 0
+    }
+
+    @objc private func stepMotion(_ link: CADisplayLink) {
+        let draggingList = scrollView.isDragging && !isFocusedLayout
+        let velocity = draggingList ? abs(scrollView.panGestureRecognizer.velocity(in: self).y) : 0
+        let target = min(1, Double(velocity) / 1250)
+        let dt = max(0, link.targetTimestamp - link.timestamp)
+        stretch += (target - stretch) * (1 - exp(-dt * (draggingList ? 14 : 9)))
+        if link.timestamp - motionStart >= 0.9 { startPoses.removeAll() }
+        if UIAccessibility.isReduceMotionEnabled || (!draggingList && stretch < 0.001 && startPoses.isEmpty) {
+            stopMotion()
+        }
+        applyComputedPosesToCards()
+    }
+
+    /// Merge the two ordered visible windows by absolute index. Their sizes
+    /// remain bounded even when the user jumps from one end of a long list to the other.
+    private func blendPoses(
+        from start: [MarcoPhysicalDeckCardPose], to end: [MarcoPhysicalDeckCardPose],
+        blend: (MarcoPhysicalDeckCardPose, MarcoPhysicalDeckCardPose) -> MarcoPhysicalDeckCardPose
+    ) -> [MarcoPhysicalDeckCardPose] {
+        var a = 0, b = 0
+        var output: [MarcoPhysicalDeckCardPose] = []
+        output.reserveCapacity(max(start.count, end.count))
+        func faded(_ pose: MarcoPhysicalDeckCardPose) -> MarcoPhysicalDeckCardPose {
+            var copy = pose
+            copy.alpha = 0
+            copy.scale *= 0.88
+            copy.isFocal = false
+            return copy
+        }
+        while a < start.count || b < end.count {
+            if b == end.count || (a < start.count && start[a].index < end[b].index) {
+                output.append(blend(start[a], faded(start[a])))
+                a += 1
+            } else if a == start.count || end[b].index < start[a].index {
+                output.append(blend(faded(end[b]), end[b]))
+                b += 1
+            } else {
+                output.append(blend(start[a], end[b]))
+                a += 1
+                b += 1
+            }
+        }
+        return output
+    }
+
+    private func applyComputedPosesToCards() {
+        guard !specs.isEmpty, bounds.width > 1, bounds.height > 1, pinch == nil else { return }
+        let target = computedPoses()
+        guard !startPoses.isEmpty else {
+            display(target)
+            return
+        }
+        let h = Double(resolvedCardSize().height)
+        let focal = target.first(where: \.isFocal)?.index ?? 0
+        let elapsed = CACurrentMediaTime() - motionStart
+        let scattering = currentSpacingMode == .scattered
+        let poses = blendPoses(from: startPoses, to: target) { start, end in
+            MarcoPhysicalDeckPhysics.transition(
+                from: start, to: end, elapsed: elapsed,
+                delay: min(0.16, Double(abs(end.index - focal)) * 0.021),
+                scattering: scattering, cardHeight: h
+            )
+        }
+        display(poses)
+    }
+
+    private func display(_ poses: [MarcoPhysicalDeckCardPose]) {
+        let cardSize = resolvedCardSize()
+        let scrollY = scrollView.contentOffset.y
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        // The mounted set is bounded. Detached controls are reused before we
+        // allocate another one, and the currently lifted card remains reserved.
+        let visible = Set(poses.map(\.index))
+        for (index, card) in cardViews where !visible.contains(index) {
+            if card.alpha != 0 { card.alpha = 0 }
+            guard reusesOffscreenCards, card !== activeLiftedSourceCard else { continue }
+            card.removeFromSuperview()
+            cardViews.removeValue(forKey: index)
+            if spareCards.count < 20 { spareCards.append(card) }
+        }
+        for pose in poses {
+            let card = cardView(at: pose.index)
+            if card.bounds.size != cardSize {
+                card.bounds = CGRect(origin: .zero, size: cardSize)
+                card.layoutIfNeeded()
+            }
+            card.center = CGPoint(x: bounds.midX + CGFloat(pose.offsetX),
+                                  y: scrollY + CGFloat(pose.viewportCenterY))
+            var transform = CATransform3DIdentity
+            transform.m34 = -1 / (cardSize.width * 2.15)
+            transform = CATransform3DRotate(transform, CGFloat(pose.rotationZRadians), 0, 0, 1)
+            transform = CATransform3DRotate(transform, CGFloat(pose.rotationYRadians), 0, 1, 0)
+            transform = CATransform3DRotate(transform, CGFloat(pose.rotationXRadians), 1, 0, 0)
+            transform = CATransform3DScale(transform, CGFloat(pose.scale), CGFloat(pose.scale), 1)
+            card.restingTransform3D = transform
+            card.layer.transform = transform
+            card.layer.zPosition = CGFloat(pose.zPosition)
+            card.layer.shadowOpacity = Float(pose.shadowOpacity) * (isDark ? 1.65 : 1)
+            card.alpha = CGFloat(pose.alpha)
+        }
+        lastPoses = poses
+        indexRail.updateActiveIndex(retainedIndex ?? poses.first(where: \.isFocal)?.index ?? 0)
     }
 
     // MARK: - Seamless Shared-Element Card Tap -> Top-Docked Detail Stage
 
     private func handleCardTapped(specId: String) {
-        guard let idx = specs.firstIndex(where: { $0.id == specId }),
-              idx < cardViews.count
+        guard pinch == nil, activeDetailOverlay == nil,
+              let idx = cardViews.first(where: { $0.value.cardId == specId })?.key,
+              let card = cardViews[idx]
         else {
             return
         }
@@ -1789,7 +1768,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             spec.onTap()
             return
         }
-        presentDockedDetail(for: spec, sourceCard: cardViews[idx], animated: true)
+        presentDockedDetail(for: spec, sourceCard: card, animated: true)
     }
 
     private func resolvedStageHost() -> UIView {
@@ -1809,94 +1788,79 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     }
 
     private func presentDockedDetail(
-        for spec: MarcoWalletCardSpec,
-        sourceCard: MarcoWalletCardView,
-        animated: Bool
+        for spec: MarcoWalletCardSpec, sourceCard: MarcoWalletCardView, animated: Bool
     ) {
-        guard !isTransitioningDetail else { return }
-        if liftedCardId == spec.id, activeDetailOverlay != nil { return }
-        if activeDetailOverlay != nil {
-            putBackLiftedCard(animated: false)
-        }
-        guard let bodyBuilder = spec.expandedBodyBuilder else { return }
-
-        isTransitioningDetail = true
-        spec.onTap()
-
+        guard activeDetailOverlay == nil, let bodyBuilder = spec.expandedBodyBuilder else { return }
         let host = resolvedStageHost()
         host.layoutIfNeeded()
-        layoutDeckCards(animated: false)
+        // Freeze the visible pose first, including a tap in the middle of a spring.
+        let center = canvasView.convert(sourceCard.center, to: host)
+        let transform = sourceCard.restingTransform3D
+        let size = sourceCard.bounds.size
+        let settleDeck = displayLink != nil || scrollView.isDecelerating
+        stopMotion()
+        adjustingScroll = true
+        scrollView.isScrollEnabled = false
+        adjustingScroll = false
 
-        let bodyView = bodyBuilder()
-        let cardSize = sourceCard.bounds.width > 10 ? sourceCard.bounds.size : resolvedCardSize()
-        let startCenterInHost = (sourceCard.superview != nil && host.bounds.width > 1)
-            ? canvasView.convert(sourceCard.center, to: host)
-            : CGPoint(x: host.bounds.midX, y: host.bounds.midY)
-        let startTransform = sourceCard.restingTransform3D
-
-        let overlay = DockedCardDetailOverlayView(
-            spec: spec,
-            bodyView: bodyView,
-            cardSize: cardSize,
-            onDismissRequested: { [weak self] in
-                self?.putBackLiftedCard(animated: true)
-            }
-        )
+        let overlay = DockedCardDetailOverlayView(spec: spec) { [weak self] in
+            self?.putBackLiftedCard(animated: true)
+        }
         overlay.frame = host.bounds
         overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        host.addSubview(overlay)
-        overlay.layoutIfNeeded()
-
         activeDetailOverlay = overlay
         activeLiftedSourceCard = sourceCard
         activePutBackCallback = spec.onPutBack
         activeDetailStageHost = host
         liftedCardId = spec.id
+        host.addSubview(overlay)
+        overlay.layoutIfNeeded()
         onCardExpansionChanged?(true, spec.id)
+        spec.onTap()
 
-        sourceCard.alpha = 0
-        let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        settleInterruptedLayout = { [weak self] in
+            guard let self, settleDeck else { return }
+            var offset = self.scrollView.contentOffset.y
+            if self.isFocusedLayout {
+                offset = (offset / self.cardStride).rounded() * self.cardStride
+            }
+            self.layoutDeckCards(animated: false, offset: offset)
+        }
 
-        guard animated && !reduceMotion && host.bounds.width > 1 else {
-            for card in cardViews { card.alpha = 0 }
-            indexRail.alpha = 0
+        guard animated, !UIAccessibility.isReduceMotionEnabled, host.window != nil else {
+            settleInterruptedLayout?()
+            settleInterruptedLayout = nil
+            overlay.installBody(bodyBuilder())
             overlay.snapToPresentedState()
-            isTransitioningDetail = false
             return
         }
 
-        // Start from the exact physical deck card position & 3D tilt, then spring-dock cleanly to the top!
-        overlay.prepareForPresentAnimation(
-            startCenter: startCenterInHost,
-            startSize: cardSize,
-            startTransform3D: startTransform
-        )
-
+        overlay.prepareForPresentAnimation(startCenter: center, startSize: size, startTransform3D: transform)
+        UIView.animate(withDuration: 0.12, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            overlay.alpha = 1
+        }
         UIView.animate(
-            withDuration: 0.48,
-            delay: 0,
-            usingSpringWithDamping: 0.84,
-            initialSpringVelocity: 0.55,
+            withDuration: 0.46, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0.3,
             options: [.allowUserInteraction, .beginFromCurrentState]
         ) {
             overlay.animateHeroCardToDockedState()
-            overlay.backgroundView.alpha = 1.0
-            for card in self.cardViews where card !== sourceCard {
-                card.alpha = 0.0
-            }
-            self.indexRail.alpha = 0.0
-        } completion: { [weak self] _ in
-            self?.isTransitioningDetail = false
+        } completion: { [weak self, weak overlay] _ in
+            guard let self, let overlay, self.activeDetailOverlay === overlay, !self.isReturningDetail else { return }
+            overlay.finishEntrance()
         }
-
-        UIView.animate(
-            withDuration: 0.36,
-            delay: 0.08,
-            usingSpringWithDamping: 0.88,
-            initialSpringVelocity: 0.4,
-            options: [.allowUserInteraction]
-        ) {
-            overlay.animateDetailChromeIn()
+        // Commit the flight to Core Animation before building input fields, QR
+        // panels and action bodies. An early back tap cancels that work altogether.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { [weak self, weak overlay] in
+            guard let self, let overlay, self.activeDetailOverlay === overlay, !self.isReturningDetail else { return }
+            self.settleInterruptedLayout?()
+            self.settleInterruptedLayout = nil
+            overlay.installBody(bodyBuilder())
+            UIView.animate(
+                withDuration: 0.31, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0.2,
+                options: [.allowUserInteraction, .beginFromCurrentState]
+            ) {
+                overlay.animateDetailChromeIn()
+            }
         }
     }
 
@@ -1999,41 +1963,28 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     }
 }
 
-// MARK: - Seamless Top-Docked Shared-Element Detail Stage (Exact Match to Reference Detail View)
+// MARK: - Docked detail
 
 private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDelegate {
-    let backgroundView = UIView()
-    private let scrollView = UIScrollView()
+    private let backgroundView = UIView()
+    private let scrollView = MarcoDeckScrollView()
     private let backButton = UIButton(type: .system)
     private let heroCardView = MarcoWalletCardView()
     private let detailContentContainer = UIView()
     private let detailStack = UIStackView()
     private let identityTitleLabel = UILabel()
     private let identitySubtitleLabel = UILabel()
-    private var quickActionsRow: MarcoWalletQuickActionTilesRow?
-    private let customBodyContainer = UIView()
     private let dismissPanGesture = UIPanGestureRecognizer()
 
-    private let cardSize: CGSize
     private let onDismissRequested: () -> Void
-    private var isCustomPanning = false
-
-    private var heroTopAnchorConstraint: NSLayoutConstraint?
-    private var heroCenterXConstraint: NSLayoutConstraint?
-    private var heroWidthConstraint: NSLayoutConstraint?
-    private var heroHeightConstraint: NSLayoutConstraint?
-    private var detailTopConstraint: NSLayoutConstraint?
 
     init(
         spec: MarcoWalletCardSpec,
-        bodyView: UIView,
-        cardSize: CGSize,
         onDismissRequested: @escaping () -> Void
     ) {
-        self.cardSize = cardSize
         self.onDismissRequested = onDismissRequested
         super.init(frame: .zero)
-        setup(spec: spec, bodyView: bodyView)
+        setup(spec: spec)
     }
 
     @available(*, unavailable)
@@ -2041,7 +1992,7 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
         fatalError("init(coder:) has not been implemented")
     }
 
-    private func setup(spec: MarcoWalletCardSpec, bodyView: UIView) {
+    private func setup(spec: MarcoWalletCardSpec) {
         backgroundColor = .clear
         accessibilityIdentifier = "marco.wallet.floating_card_overlay"
 
@@ -2051,6 +2002,7 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
 
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.backgroundColor = .clear
+        scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.alwaysBounceVertical = true
         scrollView.showsVerticalScrollIndicator = false
         scrollView.clipsToBounds = false
@@ -2064,7 +2016,7 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
         let tapBlank = UITapGestureRecognizer(target: self, action: #selector(handleBlankBackgroundTap(_:)))
         tapBlank.cancelsTouchesInView = false
         tapBlank.delegate = self
-        scrollView.addGestureRecognizer(tapBlank)
+        addGestureRecognizer(tapBlank)
 
         // Circular floating '<' back button matching reference video top-left
         backButton.translatesAutoresizingMaskIntoConstraints = false
@@ -2089,15 +2041,20 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
         heroCardView.isUserInteractionEnabled = true
         configureHeroCard(with: spec)
         scrollView.addSubview(heroCardView)
+        accessibilityViewIsModal = true
 
         dismissPanGesture.addTarget(self, action: #selector(handleHeroPan(_:)))
         dismissPanGesture.delegate = self
         heroCardView.addGestureRecognizer(dismissPanGesture)
+        scrollView.panGestureRecognizer.require(toFail: dismissPanGesture)
+        scrollView.delaysContentTouches = false
+        scrollView.isScrollEnabled = false
+        dismissPanGesture.isEnabled = false
 
         // Apple-style Detail Body directly underneath the docked card
         detailContentContainer.translatesAutoresizingMaskIntoConstraints = false
         detailContentContainer.backgroundColor = .clear
-        scrollView.addSubview(detailContentContainer)
+        scrollView.insertSubview(detailContentContainer, belowSubview: heroCardView)
 
         detailStack.translatesAutoresizingMaskIntoConstraints = false
         detailStack.axis = .vertical
@@ -2130,33 +2087,18 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
 
         if !spec.quickActions.isEmpty {
             let row = MarcoWalletQuickActionTilesRow(actions: spec.quickActions)
-            quickActionsRow = row
             detailStack.addArrangedSubview(row)
         }
 
-        customBodyContainer.translatesAutoresizingMaskIntoConstraints = false
-        customBodyContainer.backgroundColor = .clear
-        bodyView.translatesAutoresizingMaskIntoConstraints = false
-        customBodyContainer.addSubview(bodyView)
-        NSLayoutConstraint.activate([
-            bodyView.topAnchor.constraint(equalTo: customBodyContainer.topAnchor),
-            bodyView.leadingAnchor.constraint(equalTo: customBodyContainer.leadingAnchor),
-            bodyView.trailingAnchor.constraint(equalTo: customBodyContainer.trailingAnchor),
-            bodyView.bottomAnchor.constraint(equalTo: customBodyContainer.bottomAnchor),
-        ])
-        detailStack.addArrangedSubview(customBodyContainer)
-
         let guide = safeAreaLayoutGuide
-        let hWidth = heroCardView.widthAnchor.constraint(equalToConstant: cardSize.width)
-        let hHeight = heroCardView.heightAnchor.constraint(equalToConstant: cardSize.height)
+        let hWidth = heroCardView.widthAnchor.constraint(equalTo: guide.widthAnchor, multiplier: 0.90)
+        hWidth.priority = UILayoutPriority(999)
+        let hHeight = heroCardView.heightAnchor.constraint(
+            equalTo: heroCardView.widthAnchor, multiplier: 1 / CGFloat(MarcoPhysicalDeckPhysics.aspectRatio)
+        )
         let hTop = heroCardView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 58)
         let hCenter = heroCardView.centerXAnchor.constraint(equalTo: scrollView.contentLayoutGuide.centerXAnchor)
         let dTop = detailContentContainer.topAnchor.constraint(equalTo: heroCardView.bottomAnchor, constant: 18)
-        heroWidthConstraint = hWidth
-        heroHeightConstraint = hHeight
-        heroTopAnchorConstraint = hTop
-        heroCenterXConstraint = hCenter
-        detailTopConstraint = dTop
 
         NSLayoutConstraint.activate([
             backgroundView.topAnchor.constraint(equalTo: topAnchor),
@@ -2176,6 +2118,7 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
             backButton.heightAnchor.constraint(equalToConstant: 38),
 
             hWidth,
+            heroCardView.widthAnchor.constraint(lessThanOrEqualToConstant: 544),
             hHeight,
             hTop,
             hCenter,
@@ -2192,30 +2135,17 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
         ])
     }
 
+    func installBody(_ body: UIView) {
+        body.translatesAutoresizingMaskIntoConstraints = false
+        detailStack.addArrangedSubview(body)
+        layoutIfNeeded()
+    }
+
     private func configureHeroCard(with spec: MarcoWalletCardSpec) {
-        let headerSpec = MarcoWalletCardSpec(
-            id: spec.id,
-            title: spec.title,
-            tag: spec.tag,
-            subtitle: spec.subtitle,
-            footerText: spec.footerText,
-            statusText: spec.statusText,
-            statusTint: spec.statusTint,
-            statusBackground: spec.statusBackground,
-            gradientStart: spec.gradientStart,
-            gradientEnd: spec.gradientEnd,
-            isLightCard: spec.isLightCard,
-            symbolName: spec.symbolName,
-            brandIcon: spec.brandIcon,
-            watermarkSymbolName: spec.watermarkSymbolName,
-            monogramText: spec.monogramText,
-            posterPattern: spec.posterPattern,
-            accessibilityIdentifier: nil,
-            onTap: { [weak self] in
-                self?.onDismissRequested()
-            }
-        )
-        heroCardView.configure(with: headerSpec)
+        heroCardView.configure(with: spec) { [weak self] in
+            self?.onDismissRequested()
+        }
+        heroCardView.accessibilityIdentifier = nil
         heroCardView.setArrowHidden(true)
     }
 
@@ -2242,8 +2172,15 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
 
     // MARK: - Shared-Element Morph Lifecycle
 
+    func finishEntrance() {
+        scrollView.isScrollEnabled = true
+        scrollView.clipsToBounds = true
+        dismissPanGesture.isEnabled = !UIAccessibility.isReduceMotionEnabled
+    }
+
     func snapToPresentedState() {
-        backgroundView.alpha = 1.0
+        finishEntrance()
+        alpha = 1
         backButton.alpha = 1.0
         backButton.transform = .identity
         detailContentContainer.alpha = 1.0
@@ -2253,24 +2190,13 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
 
     func prepareForPresentAnimation(startCenter: CGPoint, startSize: CGSize, startTransform3D: CATransform3D) {
         layoutIfNeeded()
-        backgroundView.alpha = 0.0
+        alpha = 0
         backButton.alpha = 0.0
         backButton.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
         detailContentContainer.alpha = 0.0
         detailContentContainer.transform = CGAffineTransform(translationX: 0, y: 44)
 
-        let dockedCenterInSelf = scrollView.convert(heroCardView.center, to: self)
-        let dx = startCenter.x - dockedCenterInSelf.x
-        let dy = startCenter.y - dockedCenterInSelf.y
-        let sx = max(0.5, startSize.width / max(1.0, heroCardView.bounds.width))
-        let sy = max(0.5, startSize.height / max(1.0, heroCardView.bounds.height))
-
-        var t = CATransform3DMakeTranslation(dx, dy, 0)
-        t = CATransform3DConcat(startTransform3D, t)
-        if abs(sx - 1.0) > 0.01 || abs(sy - 1.0) > 0.01 {
-            t = CATransform3DScale(t, sx, sy, 1.0)
-        }
-        heroCardView.layer.transform = t
+        morphHeroCard(toCenter: startCenter, size: startSize, transform3D: startTransform3D)
     }
 
     func animateHeroCardToDockedState() {
@@ -2285,7 +2211,16 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
     }
 
     func prepareForDismissAnimation() {
+        endEditing(true)
+        dismissPanGesture.isEnabled = false
         scrollView.isScrollEnabled = false
+        scrollView.clipsToBounds = false
+        // A detail page may have scrolled the header several screens away.
+        // Bring it to just above the viewport while it is still fully hidden.
+        let bottom = heroCardView.convert(heroCardView.bounds, to: self).maxY
+        if bottom < -8 {
+            heroCardView.layer.transform = CATransform3DMakeTranslation(0, -bottom - 8, 0)
+        }
     }
 
     func animateDetailChromeOut() {
@@ -2318,10 +2253,7 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
     }
 
     @objc private func handleBlankBackgroundTap(_ recognizer: UITapGestureRecognizer) {
-        let pt = recognizer.location(in: scrollView)
-        if heroCardView.frame.contains(pt) || detailContentContainer.frame.contains(pt) {
-            return
-        }
+        guard recognizer.state == .ended else { return }
         MarcoHaptics.selection()
         onDismissRequested()
     }
@@ -2330,8 +2262,6 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
         let translation = recognizer.translation(in: self)
         let velocity = recognizer.velocity(in: self)
         switch recognizer.state {
-        case .began:
-            isCustomPanning = true
         case .changed:
             let dy = max(-18, translation.y)
             let progress = max(0, min(1, dy / 180))
@@ -2346,8 +2276,7 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
             detailContentContainer.transform = CGAffineTransform(translationX: 0, y: dy * 0.35)
             backButton.alpha = 1.0 - progress
         case .ended, .cancelled:
-            isCustomPanning = false
-            if translation.y > 68 || velocity.y > 480 {
+            if recognizer.state == .ended && (translation.y > 68 || velocity.y > 480) {
                 MarcoHaptics.selection()
                 onDismissRequested()
             } else {
@@ -2371,6 +2300,7 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === dismissPanGesture {
+            if UIAccessibility.isReduceMotionEnabled { return false }
             let v = dismissPanGesture.velocity(in: self)
             return v.y > abs(v.x) * 1.15 && scrollView.contentOffset.y <= 4
         }
@@ -2378,12 +2308,22 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if gestureRecognizer is UITapGestureRecognizer {
-            if let v = touch.view, v is UIControl || v is UITextView || v is UITextField {
-                return false
-            }
+        guard gestureRecognizer is UITapGestureRecognizer else { return true }
+        return isBlankSpace(touch.view)
+    }
+
+    func isBlankSpace(_ hit: UIView?) -> Bool {
+        // Empty margins and transparent stack gaps dismiss. Touches inside
+        // buttons (including their image views), text editors or panels do not.
+        var node = hit
+        while let view = node {
+            if view === self || view === scrollView || view === backgroundView { return true }
+            if view is UIControl || view is UITextView || view is UIScrollView || view is UILabel { return false }
+            if (view.backgroundColor?.cgColor.alpha ?? 0) > 0.01 { return false }
+            if view.gestureRecognizers?.contains(where: { $0 is UITapGestureRecognizer }) == true { return false }
+            node = view.superview
         }
-        return true
+        return false
     }
 
     deinit {

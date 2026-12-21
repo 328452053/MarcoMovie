@@ -4,14 +4,10 @@
 import MarcoIOSCore
 import UIKit
 
-// MARK: - 1. 订阅与片源管理（统一三合一物理卡包入口：默认定位「订阅」标签）
+// MARK: - 订阅与片源管理
 
-/// Entry view controller for **订阅与片源管理** hosting the unified full-canvas physical card wallet hub
-/// (`订阅 | 直播 | 网盘` floating bottom 3-way pill dock, two-finger pinch-to-zoom continuous stacking,
-/// shared-element top-docked detail expansion, top-right `+ 添加源` & `···` management menu),
-/// initialized cleanly on the `.subscriptions` tab.
+/// Embeds the same wallet and source actions as the iPad settings detail.
 public final class SourcesSettingsViewController: UIViewController {
-    private let store: AppStateStore
     private let walletHub: ConfigCenterViewController
 
     /// Exposed for simulator QA verifying physical card deck, pinch-to-zoom, and 3-way tab switching.
@@ -26,7 +22,6 @@ public final class SourcesSettingsViewController: UIViewController {
     }
 
     public init(store: AppStateStore = .shared, initialTab: MarcoWalletHubTab = .subscriptions) {
-        self.store = store
         self.walletHub = ConfigCenterViewController(store: store, initialTab: initialTab)
         super.init(nibName: nil, bundle: nil)
         self.title = "订阅与片源管理"
@@ -54,9 +49,6 @@ public final class SourcesSettingsViewController: UIViewController {
         ])
         walletHub.didMove(toParent: self)
 
-        walletHub.onNavigationItemsUpdated = { [weak self] items in
-            self?.navigationItem.rightBarButtonItems = items
-        }
         navigationItem.rightBarButtonItems = walletHub.makeNavigationRightBarButtonItems()
     }
 
@@ -71,6 +63,20 @@ public final class SourcesSettingsViewController: UIViewController {
 // MARK: - Built-in Runtime Graphic Mini-Card Sheet (QuickJS / CatPaw Node / CPython 3 / libmpv)
 
 internal final class SourcesRuntimeStatusSheetController: UIViewController {
+    static func presentSheet(from presenter: UIViewController) {
+        let vc = SourcesRuntimeStatusSheetController()
+        MarcoModalPresenter.present(
+            vc,
+            from: presenter,
+            options: MarcoModalOptions(
+                detents: [.medium],
+                preferredFormSheetSize: CGSize(width: 480, height: 390),
+                prefersGrabberVisible: true,
+                wrapInNavigationController: true
+            )
+        )
+    }
+
     private let containerStack = UIStackView()
     private var runtimeCardViews: [SourcesRuntimeMiniCardView] = []
 

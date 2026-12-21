@@ -5021,7 +5021,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "marco.source_config_center.header_card",
             "summaryCard.backgroundColor = MarcoColors.cardSurface",
             "headerCard.backgroundColor = MarcoColors.cardSurface",
-            "priorityStripView",
+            "self?.openDrivePriorityTapped()",
+            "marco.wallet.layout.",
             "highContrastBodyInk",
             "secondaryPillFillColor",
         ):
@@ -6276,7 +6277,13 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "public enum MarcoDeckSpacingMode",
             "public struct MarcoPhysicalDeckCardPose",
             "public enum MarcoPhysicalDeckPhysics",
+            "public static func transition(",
+            "public static func pinchTarget(",
+            "public static func interpolate(",
+            "visibleOnly: Bool",
             "public static func visualPitch(",
+            "rotationYRadians",
+            "rotationZRadians",
             "public static func adjustedScrollOffsetForPinch(",
         ):
             self.assertIn(token, physics_src, f"MarcoPhysicalDeckPhysics.swift missing {token}")
@@ -6294,6 +6301,11 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "public func setSpacingMode(",
             "public func setFanned(",
             "marco.wallet.detail.back_button",
+            "WalletCardFinish.finish(brand: spec.brandIcon",
+            "MarcoResourceBrandIcons.glyphImage(",
+            "visibleOnly: true",
+            "func isBlankSpace(",
+            "addGestureRecognizer(tapBlank)",
             "marco.wallet.floating_tab_bar",
         ):
             self.assertIn(token, wallet_src, f"MarcoWalletCardStackView.swift missing {token}")
@@ -6307,6 +6319,10 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "marco.settings.sources.add_resource_library",
             "marco.wallet.more_management_button",
             "marco.wallet.spacing_mode_pill",
+            "layoutPicker.menu = UIMenu(",
+            'action(.spacedGallery, "舒展")',
+            '"添加源"',
+            '"管理源"',
             "marco.settings.sources.batch_site_manager",
             "marco.settings.sources.spider_gateway_entry",
             "marco.settings.sources.subscriptions_wallet",

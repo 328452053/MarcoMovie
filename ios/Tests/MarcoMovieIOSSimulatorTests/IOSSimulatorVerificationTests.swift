@@ -3072,15 +3072,49 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         await settle(seconds: 0.55)
         window.layoutIfNeeded()
         let settingsVC = try XCTUnwrap(findDescendant(ofType: SettingsSplitViewController.self, in: coordinator))
-        XCTAssertEqual(settingsVC.settingsGroupCountForTesting, 5, "Settings must be organized into 5 clear groups")
+        XCTAssertEqual(settingsVC.settingsGroupCountForTesting, 4, "Settings must be organized into 4 clear groups")
         XCTAssertEqual(
             settingsVC.settingsGroupTitlesForTesting,
-            ["资源与云盘", "播放与弹幕", "外观与定制", "同步、AI 与安全", "关于"]
+            ["内容与资源", "观看体验", "界面定制", "通用"]
         )
         if let presented = coordinator.presentedViewController {
             presented.dismiss(animated: false)
             await settle(seconds: 0.2)
         }
+    }
+
+    func testSettingsWalletShortcutsAndSearchStayInSync() throws {
+        let categories = SettingsCategory.groupedSections.flatMap { $0.items }
+        XCTAssertEqual(Set(categories), Set(SettingsCategory.allCases))
+        XCTAssertEqual(categories.count, SettingsCategory.allCases.count)
+        XCTAssertEqual(SettingsCategory.groupedSections.first?.items, [.sources, .live, .netdisk, .mediaLibrary])
+
+        let settings = SettingsSplitViewController(store: .shared)
+        settings.prefersTwoColumnModalLayout = true
+        settings.view.frame = CGRect(x: 0, y: 0, width: 780, height: 660)
+        settings.view.layoutIfNeeded()
+        let table = try XCTUnwrap(settings.view.subviews.compactMap { $0 as? UITableView }.first)
+        let detail = try XCTUnwrap(settings.children.compactMap { $0 as? UINavigationController }.first)
+        let wallet = try XCTUnwrap(detail.topViewController as? ConfigCenterViewController)
+        wallet.loadViewIfNeeded()
+        XCTAssertEqual(wallet.activeWalletTabForTesting, .subscriptions)
+
+        let search = UISearchBar()
+        settings.searchBar(search, textDidChange: "IPTV")
+        XCTAssertEqual(settings.tableView(table, numberOfRowsInSection: 0), 1)
+        settings.tableView(table, didSelectRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertEqual(wallet.activeWalletTabForTesting, .live)
+        settings.searchBar(search, textDidChange: "")
+
+        settings.tableView(table, didSelectRowAt: IndexPath(row: 2, section: 0))
+        XCTAssertTrue(detail.topViewController === wallet)
+        XCTAssertEqual(wallet.activeWalletTabForTesting, .netdisk)
+        wallet.selectWalletTabForTesting(.live)
+        let liveRow = settings.tableView(table, cellForRowAt: IndexPath(row: 1, section: 0))
+        XCTAssertTrue(liveRow.accessibilityTraits.contains(.selected))
+        XCTAssertEqual(liveRow.accessibilityLabel, "直播源")
+        settings.tableView(table, didSelectRowAt: IndexPath(row: 3, section: 0))
+        XCTAssertTrue(detail.topViewController is MediaLibrarySettingsViewController)
     }
 
     // MARK: - Sim Test 10: V7 Singleton Unification, Privacy Space Stealth, TMDB Mirrors & Mine/Route Visual Hierarchy
@@ -3138,8 +3172,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         settingsVC.view.layoutIfNeeded()
 
-        let expectedGroupTitles = ["资源与云盘", "播放与弹幕", "外观与定制", "同步、AI 与安全", "关于"]
-        XCTAssertEqual(settingsVC.settingsGroupCountForTesting, 5, "Settings must expose exactly 5 groups")
+        let expectedGroupTitles = ["内容与资源", "观看体验", "界面定制", "通用"]
+        XCTAssertEqual(settingsVC.settingsGroupCountForTesting, expectedGroupTitles.count)
         XCTAssertEqual(settingsVC.settingsGroupTitlesForTesting, expectedGroupTitles)
 
         let masterTable = try XCTUnwrap(
@@ -3174,7 +3208,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
 
         masterTable.reloadData()
         masterTable.layoutIfNeeded()
-        XCTAssertEqual(settingsVC.numberOfSections(in: masterTable), 5)
+        XCTAssertEqual(settingsVC.numberOfSections(in: masterTable), expectedGroupTitles.count)
         let lockedRowTexts = collectAllRowTexts(in: masterTable, controller: settingsVC)
         XCTAssertFalse(
             lockedRowTexts.contains("隐私空间"),
@@ -3183,7 +3217,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertEqual(
             settingsVC.tableView(masterTable, numberOfRowsInSection: 3),
             2,
-            "Group 3 (同步、AI 与安全) must hide Privacy Space row while locked"
+            "Group 3 (通用) must hide Privacy Space row while locked"
         )
 
         let probeSearchBar = findSubview(ofType: UISearchBar.self, in: settingsVC.view) ?? UISearchBar()
@@ -3205,7 +3239,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "AiLabSettingsViewController section 0 footer must NOT reveal 隐私空间 while locked (got '\(lockedAiFooter)')"
         )
 
-        // Unlock Privacy Space -> verify row appears in group 3 ("同步、AI 与安全") & search matches
+        // Unlock Privacy Space -> verify row appears in group 3 ("通用") & search matches
         AppStateStore.shared.unlockPrivacySpace()
         await settle(seconds: 0.25)
         masterTable.reloadData()
@@ -3214,12 +3248,12 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertEqual(
             settingsVC.tableView(masterTable, numberOfRowsInSection: 3),
             3,
-            "Group 3 (同步、AI 与安全) must expose Privacy Space row when unlocked"
+            "Group 3 (通用) must expose Privacy Space row when unlocked"
         )
         let unlockedGroup3Texts = collectSectionRowTexts(3, in: masterTable, controller: settingsVC)
         XCTAssertTrue(
             unlockedGroup3Texts.contains("隐私空间"),
-            "Unlocked Group 3 (同步、AI 与安全) must display row titled 隐私空间"
+            "Unlocked Group 3 (通用) must display row titled 隐私空间"
         )
 
         settingsVC.searchBar(probeSearchBar, textDidChange: "隐私")
@@ -4848,8 +4882,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
 
         XCTAssertEqual(
             settingsVC.settingsGroupCountForTesting,
-            5,
-            "SettingsSplitViewController must keep exactly 5 grouped sections when Privacy header banner is mounted"
+            4,
+            "SettingsSplitViewController must keep exactly 4 grouped sections when Privacy header banner is mounted"
         )
         XCTAssertNotNil(
             findView(accessibilityIdentifier: "marco.privacy.import_outer_settings_button", in: settingsVC.view),
@@ -8292,6 +8326,30 @@ final class IOSSimulatorVerificationTests: XCTestCase {
     }
 
     @MainActor
+    func testWalletReusesOffscreenCardsAndRetainsLiftedIdentity() throws {
+        let deck = MarcoWalletCardStackView(frame: CGRect(x: 0, y: 0, width: 390, height: 760))
+        let cards = (0..<500).map { index in
+            MarcoWalletCardSpec(
+                id: "test-\(index)", title: "订阅 \(index)", expandedBodyBuilder: { UIView() }, onTap: {}
+            )
+        }
+        deck.setCards(cards)
+        deck.layoutIfNeeded()
+        XCTAssertEqual(deck.cardCountForTesting, 500)
+        for i in [0, 240, 499, 321] {
+            deck.scrollToCard(at: i, animated: false)
+            XCTAssertEqual(deck.focalCardIdForTesting, "test-\(i)")
+            XCTAssertLessThan(deck.mountedCardCountForTesting, 24)
+        }
+        XCTAssertTrue(deck.liftCard(withId: "test-321", animated: false))
+        deck.setCards(Array(cards.reversed()))
+        XCTAssertEqual(deck.liftedCardIdForTesting, "test-321")
+        deck.putBackLiftedCard(animated: false)
+        XCTAssertEqual(deck.focalCardIdForTesting, "test-321")
+        XCTAssertLessThan(deck.mountedCardCountForTesting, 24)
+    }
+
+    @MainActor
     func testSim26_FloatingWalletDeckLiftPutBackCustomSourceGroupsAndMultiRatings() async throws {
         let (_, isPad, _) = simEnvironment()
         let scene = try activeWindowScene()
@@ -8324,7 +8382,19 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertEqual(cfgVC.builtDetailCardCountForTesting, 0, "Collapsed wallet deck must lazily defer detail card construction")
         XCTAssertFalse(netdiskDeck.isFloatingCardVisibleForTesting, "No card should be expanded before user tap")
 
-        // Verify pinch-to-zoom continuous spacing transitions across Tight Deck -> Fanned Stack -> 3D Cascade -> Spaced Gallery
+        let picker = try XCTUnwrap(findView(
+            accessibilityIdentifier: "marco.wallet.spacing_mode_pill", in: cfgVC.view
+        ) as? UIButton)
+        XCTAssertTrue(picker.showsMenuAsPrimaryAction)
+        let menu = try XCTUnwrap(picker.menu)
+        XCTAssertEqual(menu.children.count, 3)
+        let spacing = try XCTUnwrap(menu.children.first as? UIMenu)
+        XCTAssertEqual(spacing.children.map(\.title), ["紧凑", "层叠", "舒展"])
+        XCTAssertEqual(menu.children.dropFirst().map(\.title), ["立体翻转", "散开"])
+        XCTAssertEqual((spacing.children.first as? UIAction)?.state, .on)
+        let quark = try XCTUnwrap(findView(
+            accessibilityIdentifier: "marco.config_center.wallet_card.quark", in: netdiskDeck
+        ) as? MarcoWalletCardView)
         netdiskDeck.setSpacingMode(.tightDeck, animated: false)
         netdiskDeck.resetScrollToTop(animated: false)
         cfgVC.view.layoutIfNeeded()
@@ -8333,22 +8403,57 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(tightYs.count, 2)
         XCTAssertLessThan(abs(tightYs[1] - tightYs[0]), 65.0, "Tight deck must keep cards tightly stacked")
 
-        netdiskDeck.setSpacingMode(.fannedStack, animated: false)
-        netdiskDeck.resetScrollToTop(animated: false)
-        cfgVC.view.layoutIfNeeded()
+        XCTAssertLessThan(tightYs[1], tightYs[0])
+        netdiskDeck.pinchForTesting(scale: 1.55, at: 120)
+        await settle(seconds: 0.95)
+        XCTAssertEqual(picker.accessibilityValue, "叠放，层叠")
         XCTAssertEqual(netdiskDeck.activeSpacingModeForTesting, .fannedStack)
         let fannedYs = netdiskDeck.cardViewportCenterYsForTesting
         XCTAssertGreaterThan(fannedYs[1] - fannedYs[0], 55.0, "Fanned stack must reveal upper card headers")
         XCTAssertLessThan(fannedYs[1] - fannedYs[0], 130.0, "Fanned stack must keep overlapping cascade")
 
-        netdiskDeck.setSpacingMode(.spacedGallery, animated: false)
+        netdiskDeck.scrollToCard(at: 2, animated: false)
+        netdiskDeck.pinchForTesting(scale: 0.61, at: 200, cancelled: true)
+        XCTAssertEqual(netdiskDeck.activeSpacingModeForTesting, .fannedStack)
+        netdiskDeck.setSpacingMode(.perspectiveCascade, animated: true)
+        await settle(seconds: 0.95)
+        XCTAssertEqual(netdiskDeck.focalCardIdForTesting, NetdiskProvider.defaultOrder[2].rawValue)
+        let poses3D = netdiskDeck.cardTransformsForTesting
+        XCTAssertGreaterThan(abs(poses3D[1].m13), 0.2)
+        XCTAssertEqual(poses3D[2].m13, 0, accuracy: 0.001)
+        netdiskDeck.setSpacingMode(.spacedGallery, animated: true)
+        await settle(seconds: 0.1)
+        netdiskDeck.setSpacingMode(.scattered, animated: true)
+        await settle(seconds: 0.95)
+        XCTAssertEqual(netdiskDeck.activeSpacingModeForTesting, .scattered)
+        XCTAssertEqual(netdiskDeck.focalCardIdForTesting, NetdiskProvider.defaultOrder[2].rawValue)
+        XCTAssertEqual(picker.currentTitle, "散开")
+        let centerBeforeDetail = quark.center
+        let angleBeforeDetail = quark.layer.transform.m12
+        XCTAssertGreaterThan(abs(angleBeforeDetail), 0.01)
+        // A single tap lifts even a background card. Its position, angle and
+        // surrounding card order must survive a complete return.
+        quark.sendActions(for: .touchUpInside)
+        await settle(seconds: 0.55)
+        XCTAssertEqual(netdiskDeck.liftedCardIdForTesting, "quark")
+        netdiskDeck.tapBlankSpaceToPutBackForTesting(animated: true)
+        await settle(seconds: 0.55)
+        XCTAssertFalse(netdiskDeck.isFloatingCardVisibleForTesting)
+        XCTAssertEqual(netdiskDeck.focalCardIdForTesting, NetdiskProvider.defaultOrder[2].rawValue)
+        XCTAssertEqual(quark.center, centerBeforeDetail)
+        XCTAssertEqual(quark.layer.transform.m12, angleBeforeDetail, accuracy: 0.001)
+        XCTAssertTrue(findView(accessibilityIdentifier: "marco.config_center.wallet_card.quark", in: netdiskDeck) === quark)
+
         netdiskDeck.resetScrollToTop(animated: false)
+        netdiskDeck.pinchForTesting(scale: 1.6, at: 130)
+        await settle(seconds: 0.95)
         cfgVC.view.layoutIfNeeded()
         XCTAssertEqual(netdiskDeck.activeSpacingModeForTesting, .spacedGallery)
         let galleryYs = netdiskDeck.cardViewportCenterYsForTesting
-        XCTAssertGreaterThan(galleryYs[1] - galleryYs[0], 185.0, "Spaced gallery must completely separate cards")
+        XCTAssertGreaterThan(galleryYs[1] - galleryYs[0], quark.bounds.height, "Spaced gallery must completely separate cards")
 
-        netdiskDeck.setSpacingMode(.fannedStack, animated: false)
+        netdiskDeck.pinchForTesting(scale: 0.65, at: 130)
+        XCTAssertEqual(netdiskDeck.activeSpacingModeForTesting, .fannedStack)
         netdiskDeck.resetScrollToTop(animated: false)
 
         // Verify shared-element top-docked card expansion & back button put-back
@@ -8366,11 +8471,31 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertFalse(netdiskDeck.isFloatingCardVisibleForTesting, "Dismissing docked card must smoothly return it to the deck")
         XCTAssertNil(netdiskDeck.liftedCardIdForTesting)
 
-        // Verify 3-way floating tab switching (网盘 -> 订阅 -> 直播 -> 网盘)
+        // Interrupt immediately, while the hero is still in flight. A second
+        // dismissal must not run a callback twice or leave a stale overlay.
+        quark.sendActions(for: .touchUpInside)
+        XCTAssertEqual(netdiskDeck.liftedCardIdForTesting, "quark")
+        netdiskDeck.tapBlankSpaceToPutBackForTesting(animated: true)
+        netdiskDeck.putBackLiftedCard(animated: true)
+        await settle(seconds: 0.65)
+        XCTAssertNil(netdiskDeck.liftedCardIdForTesting)
+        XCTAssertNil(findView(accessibilityIdentifier: "marco.wallet.floating_card_overlay", in: cfgNav.view))
+
+        // Opening a hidden card by ID should first bring it to the front. An
+        // immediate sidebar change must also remove an in-flight detail overlay.
+        netdiskDeck.setSpacingMode(.tightDeck, animated: false)
+        let lastDrive = try XCTUnwrap(NetdiskProvider.defaultOrder.last)
+        XCTAssertTrue(netdiskDeck.liftCard(withId: lastDrive.rawValue, animated: true))
+        XCTAssertEqual(netdiskDeck.focalCardIdForTesting, lastDrive.rawValue)
         cfgVC.selectWalletTabForTesting(.subscriptions, animated: false)
-        XCTAssertEqual(cfgVC.activeWalletTabForTesting, .subscriptions)
-        cfgVC.selectWalletTabForTesting(.live, animated: false)
-        XCTAssertEqual(cfgVC.activeWalletTabForTesting, .live)
+        XCTAssertNil(findView(accessibilityIdentifier: "marco.wallet.floating_card_overlay", in: cfgNav.view))
+        for tab in [MarcoWalletHubTab.subscriptions, .live] {
+            cfgVC.selectWalletTabForTesting(tab, animated: false)
+            XCTAssertEqual(cfgVC.activeWalletTabForTesting, tab)
+            let buttons = try XCTUnwrap(cfgVC.navigationItem.rightBarButtonItems).compactMap { $0.customView as? UIButton }
+            XCTAssertEqual(Set(buttons.compactMap(\.currentTitle)), Set(["添加源", "管理源"]))
+            XCTAssertTrue(buttons.allSatisfy { $0.showsMenuAsPrimaryAction && $0.menu?.children.isEmpty == false })
+        }
         cfgVC.selectWalletTabForTesting(.netdisk, animated: false)
         XCTAssertEqual(cfgVC.activeWalletTabForTesting, .netdisk)
         XCTAssertEqual(netdiskDeck.cardCountForTesting, 11)
