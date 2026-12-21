@@ -444,7 +444,7 @@ final class MarcoPhysicalDeckPhysicsTests: XCTestCase {
 
         reloaded.setBundledLiveSourceEnabled(false, for: remoteLive, isPrivate: true)
         XCTAssertFalse(reloaded.isBundledLiveSourceEnabled(remoteLive, isPrivate: true))
-        reloaded.resetAllData()
+        try reloaded.resetAllData()
         XCTAssertTrue(reloaded.isBundledLiveSourceEnabled(remoteLive, isPrivate: false))
         XCTAssertTrue(reloaded.isBundledLiveSourceEnabled(remoteLive, isPrivate: true))
         XCTAssertTrue(reloaded.isBundledLiveSourceEnabled(embeddedLive, isPrivate: false))
