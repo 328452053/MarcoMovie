@@ -914,22 +914,26 @@ public final class PhoneticSearchIndex {
                 out,
                 (x, y) -> {
                     if (pinyinInput) {
-                        boolean chineseX =
-                                !x.isEmpty()
-                                        && Character.UnicodeBlock.of(x.charAt(0))
-                                                == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS;
-                        boolean chineseY =
-                                !y.isEmpty()
-                                        && Character.UnicodeBlock.of(y.charAt(0))
-                                                == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS;
-                        if (chineseX != chineseY) return chineseX ? -1 : 1;
+                        boolean literalX = isLiteralAsciiStart(x, q);
+                        boolean literalY = isLiteralAsciiStart(y, q);
+                        if (!literalX && !literalY) {
+                            boolean chineseX =
+                                    !x.isEmpty()
+                                            && Character.UnicodeBlock.of(x.charAt(0))
+                                                    == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS;
+                            boolean chineseY =
+                                    !y.isEmpty()
+                                            && Character.UnicodeBlock.of(y.charAt(0))
+                                                    == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS;
+                            if (chineseX != chineseY) return chineseX ? -1 : 1;
+                        }
                     }
                     int rank = Integer.compare(ranks.get(y), ranks.get(x));
                     return rank != 0 ? rank : x.compareTo(y);
                 });
         List<String> deduped = new ArrayList<>();
         Set<String> seenKeys = new HashSet<>();
-        int maxOut = Math.min(8, limit);
+        int maxOut = Math.min(12, limit);
         for (String item : out) {
             if (!isValidLearnedTitle(item)) continue;
             String dk = suggestionDedupeKey(item);
@@ -938,6 +942,19 @@ public final class PhoneticSearchIndex {
             if (deduped.size() >= maxOut) break;
         }
         return deduped;
+    }
+
+    private static boolean isLiteralAsciiStart(String title, String normalizedQuery) {
+        if (title == null || title.isEmpty() || normalizedQuery == null || normalizedQuery.length() < 2) {
+            return false;
+        }
+        char first = title.charAt(0);
+        if (!((first >= 'a' && first <= 'z')
+                || (first >= 'A' && first <= 'Z')
+                || (first >= '0' && first <= '9'))) {
+            return false;
+        }
+        return normalize(title).startsWith(normalizedQuery);
     }
 
     private void scoreIndexedCandidates(String q, boolean suggestions, Map<String, Integer> ranks) {

@@ -625,10 +625,26 @@ public class MoviePlayer {
                     android.content.SharedPreferences initialPrefs =
                             this.context.getSharedPreferences(Prefs.FILE, 0);
                     int userDecoder = initialPrefs.getInt(Prefs.DECODER_MODE, 0);
+                    int memoryClassMb = 128;
+                    boolean lowRamDevice = false;
+                    try {
+                        android.app.ActivityManager am =
+                                (android.app.ActivityManager)
+                                        this.context.getSystemService(Context.ACTIVITY_SERVICE);
+                        if (am != null) {
+                            memoryClassMb = am.getMemoryClass();
+                            lowRamDevice =
+                                    android.os.Build.VERSION.SDK_INT >= 19 && am.isLowRamDevice();
+                        }
+                    } catch (Throwable ignored) {
+                    }
                     int decoderMode =
-                            requestedDecoder >= 0
-                                    ? requestedDecoder
-                                    : (this.ijkMode && userDecoder == 0 ? 3 : userDecoder);
+                            resolveEffectiveDecoderMode(
+                                    requestedDecoder,
+                                    userDecoder,
+                                    this.ijkMode,
+                                    memoryClassMb,
+                                    lowRamDevice);
                     audioEffects =
                             new TvAudioEffectProcessor(
                                     initialPrefs.getInt(Prefs.AUDIO_EFFECT, 0),
@@ -686,19 +702,6 @@ public class MoviePlayer {
                             this.context
                                     .getSharedPreferences(Prefs.FILE, 0)
                                     .getInt(Prefs.BUFFER_SECONDS, 30);
-                    int memoryClassMb = 128;
-                    boolean lowRamDevice = false;
-                    try {
-                        android.app.ActivityManager am =
-                                (android.app.ActivityManager)
-                                        this.context.getSystemService(Context.ACTIVITY_SERVICE);
-                        if (am != null) {
-                            memoryClassMb = am.getMemoryClass();
-                            lowRamDevice =
-                                    android.os.Build.VERSION.SDK_INT >= 19 && am.isLowRamDevice();
-                        }
-                    } catch (Throwable ignored) {
-                    }
                     LoadControlProfile loadProfile =
                             resolveLoadControlProfile(
                                     memoryClassMb, lowRamDevice, userBufferSec, this.ijkMode);
@@ -1463,9 +1466,19 @@ public class MoviePlayer {
     static final int PROBE_BUDGET_MS = MediaContentProbe.BUDGET_MS;
     static final int PROBE_MAX_BYTES = MediaContentProbe.MAX_BYTES;
 
-    private static Map<String, String> sanitizeHeadersForAddress(
+    static Map<String, String> sanitizeHeadersForAddress(
             Uri address, Map<String, String> sourceHeaders) {
-        Map<String, String> out = new LinkedHashMap<>(sourceHeaders);
+        Map<String, String> out =
+                sourceHeaders == null ? new LinkedHashMap<>() : new LinkedHashMap<>(sourceHeaders);
+        // Explicitly advertise Accept-Encoding: identity so OkHttp does not inject gzip on
+        // media byte-range requests (fixes HTTP 400 on Douyin/DLNA cast CDNs, Issue #305).
+        for (java.util.Iterator<Map.Entry<String, String>> it = out.entrySet().iterator();
+                it.hasNext(); ) {
+            if ("Accept-Encoding".equalsIgnoreCase(it.next().getKey())) {
+                it.remove();
+            }
+        }
+        out.put("Accept-Encoding", "identity");
         if (address != null && ProxyAddress.isLoopbackHost(address.getHost())) {
             String capturedOrigin = null;
             String capturedHost = null;
@@ -3240,6 +3253,28 @@ public class MoviePlayer {
             this.targetBufferBytes = targetBufferBytes;
             this.prioritizeTimeOverSize = prioritizeTimeOverSize;
         }
+    }
+
+    /**
+     * Resolves the effective Media3 decoder mode. In compat/IJK mode ({@code engine=2}) with Auto
+     * decoder ({@code 0}), keeps hardware-first {@code 0} ({@code EXTENSION_RENDERER_MODE_ON}) on
+     * {@code <=192MB} / low-RAM TVs so opening playback does not force {@code EXTENSION_RENDERER_MODE_PREFER}
+     * and eagerly load FFmpeg/software decoders ahead of platform hardware codecs (Issue #356).
+     */
+    static int resolveEffectiveDecoderMode(
+            int requestedDecoder,
+            int userDecoder,
+            boolean ijkMode,
+            int memoryClassMb,
+            boolean lowRamDevice) {
+        if (requestedDecoder >= 0) return requestedDecoder;
+        if (ijkMode && userDecoder == 0) {
+            if (lowRamDevice || (memoryClassMb > 0 && memoryClassMb <= 192)) {
+                return 0;
+            }
+            return 3;
+        }
+        return userDecoder;
     }
 
     /**

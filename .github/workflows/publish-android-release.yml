@@ -169,6 +169,7 @@ jobs:
                       "android-tv/tests/run_checks.py",
                       "android-tv/tests/run_guard_checks.py",
                       "android-tv/tests/run_conformance_checks.py",
+                      "android-tv/tests/run_tv_search_voice_intent_issue_checks.py",
                   ],
                   "tag_prefix": "android-tv-v",
                   "title_prefix": "Marco Movie Android TV",

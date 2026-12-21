@@ -711,16 +711,20 @@ final class HomeScreen {
                             shouldAllowCardAmbientFollow(
                                     fullBleedTvHero, sy, heroBackdropStageHeightPx);
                     if (ambient != null) {
+                        ambient.setNavigationPaused(false);
                         if (shouldSyncFocusedPosterAmbientOnSettle(
                                 fullBleedTvHero,
                                 sy,
                                 heroBackdropStageHeightPx,
                                 focusedPoster instanceof AmbientPoster)) {
-                            ambient.follow(focusedPoster);
+                            if (ambient.wanted == focusedPoster) {
+                                ambient.posterReady(focusedPoster);
+                            } else {
+                                ambient.follow(focusedPoster);
+                            }
                         } else if (!allowCardAmbient && fullBleedTvHero && heroUpdatePending) {
                             ambient.wanted = null;
                         }
-                        ambient.setNavigationPaused(false);
                         ambient.setScrollReveal(
                                 HomeAmbient.computeScrollReveal(sy, curatedHeroHeightPx));
                         if (!heroUpdatePending
@@ -4309,9 +4313,13 @@ final class HomeScreen {
         if (ambient == null || art == null) return;
         int sy = a.scroll != null ? a.scroll.getScrollY() : 0;
         if (shouldAllowCardAmbientFollow(fullBleedTvHero, sy, heroBackdropStageHeightPx)) {
-            ambient.follow(art);
             if (!isRapidKeyNavigating()) {
                 ambient.setNavigationPaused(false);
+            }
+            if (ambient.wanted == art) {
+                ambient.posterReady(art);
+            } else {
+                ambient.follow(art);
             }
         }
     }

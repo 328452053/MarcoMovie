@@ -90,6 +90,38 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
         return sdkInt >= 31;
     }
 
+    /**
+     * Skips relaxed {@code setCodecs(null)} hardware OMX probes on Android 6.0 (API 23), where
+     * legacy Amlogic/Rockchip vendor OMX HALs can natively abort when fed unsupported Main10/high-
+     * tier profiles omitted from {@code media_codecs.xml}.
+     */
+    static boolean shouldProbeRelaxedVideoCodecs(int sdkInt, int decoderMode) {
+        return decoderMode != 2 && sdkInt >= 24;
+    }
+
+    /**
+     * Defers eager {@code libffmpegJNI.so} {@code dlopen} for stereo AOSP-native audio (AAC/MP3/
+     * Opus/Vorbis/FLAC) on pre-API-26 or <=192MB devices under {@code EXTENSION_RENDERER_MODE_ON},
+     * while preserving automatic FFmpeg decoding for Dolby/DTS/TrueHD/multichannel tracks.
+     */
+    static boolean shouldDeferFfmpegForCommonAudio(
+            int sdkInt, int memoryClassMb, boolean lowRam, int extensionRendererMode) {
+        if (extensionRendererMode != EXTENSION_RENDERER_MODE_ON) return false;
+        return sdkInt <= 25 || lowRam || (memoryClassMb > 0 && memoryClassMb <= 192);
+    }
+
+    static boolean hasReliablePlatformAudioCodec(String mime, List<MediaCodecInfo> raw) {
+        if (mime == null || !mime.startsWith("audio/") || raw == null || raw.isEmpty()) {
+            return false;
+        }
+        for (MediaCodecInfo codec : raw) {
+            if (codec != null && !isSilentOrUnreliableVendorAudioCodec(codec.name, mime)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static boolean isSoftwareCodec(MediaCodecInfo info) {
         if (info == null) return false;
         if (info.softwareOnly) return true;
@@ -298,6 +330,13 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                                 }
                             }
                             if (!hasVendorFallback) return raw;
+                            if (hasReliablePlatformAudioCodec(mime, raw)) {
+                                // A clean AOSP audio codec (e.g. OMX.google.aac.decoder) already
+                                // exists alongside the unreliable vendor entry: strip the vendor
+                                // codec directly without triggering dlopen("libffmpegJNI.so").
+                                return filterAudioDecodersForFfmpegFallback(
+                                        mime, raw, tunneling, true);
+                            }
                             boolean sinkSupportsPcm =
                                     (audioSink.supportsFormat(
                                                     Util.getPcmFormat(
@@ -352,6 +391,28 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
             if (out.get(i) instanceof MediaCodecAudioRenderer) {
                 out.set(i, drmAwareAudioRenderer);
                 break;
+            }
+        }
+        int memClassMb = 0;
+        boolean lowRam = false;
+        try {
+            android.app.ActivityManager am =
+                    (android.app.ActivityManager)
+                            context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                memClassMb = am.getMemoryClass();
+                lowRam = Build.VERSION.SDK_INT >= 19 && am.isLowRamDevice();
+            }
+        } catch (Throwable ignored) {
+        }
+        if (shouldDeferFfmpegForCommonAudio(
+                Build.VERSION.SDK_INT, memClassMb, lowRam, extensionRendererMode)) {
+            for (int i = 0; i < out.size(); i++) {
+                Renderer r = out.get(i);
+                if (r instanceof androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer) {
+                    ((androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer) r)
+                            .setDeferStandardAospAudio(true);
+                }
             }
         }
     }
@@ -868,7 +929,7 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                                                 mediaCodecSelector,
                                                 resolvedFormat,
                                                 requiresSecureDecoder));
-                        if (mode != 2
+                        if (shouldProbeRelaxedVideoCodecs(Build.VERSION.SDK_INT, mode)
                                 && resolvedFormat != null
                                 && resolvedFormat.codecs != null
                                 && (MimeTypes.VIDEO_H265.equals(resolvedFormat.sampleMimeType)

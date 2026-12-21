@@ -154,6 +154,8 @@ final class Prefs {
     static final String TV_DETAIL_EPISODE_VIEW = "tv_detail_episode_view";
     static final String TV_HOME_CARD_TITLE_SIZE_SP = "tv_home_card_title_size_sp";
     static final String TV_HOME_CARD_TITLE_WEIGHT = "tv_home_card_title_weight";
+    static final String TV_SEARCH_EXACT_MATCH = "tv_search_exact_match";
+    static final String TV_EXTERNAL_SEARCH_ENABLED = "tv_external_search_enabled";
 
     // Appearance & playback settings exported/restored in backups; update the Prefs.KEYS.length
     // assertion in ReviewFixChecks.java whenever keys are added or removed.

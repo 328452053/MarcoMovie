@@ -96,6 +96,19 @@ final class CatalogScreen {
         }
         a.prefs.edit().putString(Prefs.SELECTED_SITE, s.key).apply();
         a.renderPage("", "");
+        final HomeAmbient catalogAmbient;
+        if (a.isTvDevice()) {
+            int tvBgMode = HomeAmbient.effectiveBgMode(a);
+            if (tvBgMode == Prefs.BG_MODE_ADAPTIVE || tvBgMode == Prefs.BG_MODE_GRADIENT) {
+                catalogAmbient = new HomeAmbient(a);
+                a.homeAmbient = catalogAmbient;
+                a.root.addView(catalogAmbient, 0, new FrameLayout.LayoutParams(-1, -1));
+            } else {
+                catalogAmbient = null;
+            }
+        } else {
+            catalogAmbient = null;
+        }
         a.body.setPadding(a.dp(48), a.dp(24), a.dp(48), a.dp(36));
         a.body.setClipChildren(false);
         a.body.setClipToPadding(false);
@@ -247,6 +260,19 @@ final class CatalogScreen {
             PlaybackControls.resetTvSessionSpeed();
         }
         a.renderPage("", "");
+        final HomeAmbient catalogAmbient;
+        if (a.isTvDevice()) {
+            int tvBgMode = HomeAmbient.effectiveBgMode(a);
+            if (tvBgMode == Prefs.BG_MODE_ADAPTIVE || tvBgMode == Prefs.BG_MODE_GRADIENT) {
+                catalogAmbient = new HomeAmbient(a);
+                a.homeAmbient = catalogAmbient;
+                a.root.addView(catalogAmbient, 0, new FrameLayout.LayoutParams(-1, -1));
+            } else {
+                catalogAmbient = null;
+            }
+        } else {
+            catalogAmbient = null;
+        }
         a.body.setPadding(a.dp(48), a.dp(24), a.dp(48), a.dp(36));
         a.body.setClipChildren(false);
         a.body.setClipToPadding(false);
@@ -334,7 +360,24 @@ final class CatalogScreen {
                         lp.setMargins(cellMarginH, a.dp(5), cellMarginH, a.dp(18));
                         cards.addView(card, lp);
 
-                        ImageView img = new ImageView(a);
+                        final ImageView img =
+                                catalogAmbient != null
+                                        ? new ImageView(a) {
+                                            @Override
+                                            public void setImageBitmap(
+                                                    android.graphics.Bitmap bm) {
+                                                super.setImageBitmap(bm);
+                                                catalogAmbient.posterReady(this);
+                                            }
+
+                                            @Override
+                                            public void setImageDrawable(
+                                                    android.graphics.drawable.Drawable d) {
+                                                super.setImageDrawable(d);
+                                                catalogAmbient.posterReady(this);
+                                            }
+                                        }
+                                        : new ImageView(a);
                         TvV17PosterCard.artwork(a, img);
                         FrameLayout art =
                                 TvV17PosterCard.wrapArtworkWithDoubanBadge(a, img, v, false);
@@ -378,7 +421,10 @@ final class CatalogScreen {
                         card.setClickable(true);
                         UiCompat.setDefaultFocusHighlightEnabled(card, false);
                         card.setTag(i == 0 ? "primary" : "video:" + v.id);
-                        if (i == 0) a.tvInitialFocus = card;
+                        if (i == 0) {
+                            a.tvInitialFocus = card;
+                            if (catalogAmbient != null) catalogAmbient.follow(img);
+                        }
                         card.setOnClickListener(view -> a.openListing(s, v));
                         if (a.isTvDevice()) {
                             TvV17PosterCard.focus(a, card, label, false);
@@ -387,6 +433,9 @@ final class CatalogScreen {
                                 (view, focus) -> {
                                     if (a.isTvDevice()) {
                                         TvV17PosterCard.focus(a, card, label, focus);
+                                        if (focus && catalogAmbient != null) {
+                                            catalogAmbient.follow(img);
+                                        }
                                     } else {
                                         FocusMotion.style(
                                                 a,

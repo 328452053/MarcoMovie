@@ -1082,6 +1082,11 @@ final class SettingsScreen {
                             new int[] {10, 20, 30},
                             20);
                     toggle(
+                            "允许外部语音 / Intent 搜索",
+                            Prefs.TV_EXTERNAL_SEARCH_ENABLED,
+                            true,
+                            null);
+                    toggle(
                             "内置 CPython 3.11 爬虫引擎",
                             Prefs.NATIVE_PYTHON_ENABLED,
                             true,
@@ -4078,6 +4083,9 @@ final class SettingsScreen {
                 new String[] {"10 秒", "20 秒", "30 秒"},
                 new int[] {10, 20, 30},
                 20);
+        if (a.isTvDevice()) {
+            toggle("允许外部语音 / Intent 搜索", Prefs.TV_EXTERNAL_SEARCH_ENABLED, true, null);
+        }
         link(
                 "导入或更新配置源",
                 a.isTvDevice()

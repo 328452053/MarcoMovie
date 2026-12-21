@@ -2958,7 +2958,7 @@ final class PlaybackController {
         else retained = null;
         releasePlayer(a, true);
         a.activeDanmuContext = pageDanmuCtx;
-        CrashReportStore.notePlayerState(a, CrashReportStore.ExitPhase.PLAYER_OPENING);
+        CrashReportStore.notePlayerOpeningStage(a, "ENTER_PAGE");
         try {
             android.app.ActivityManager am =
                     (android.app.ActivityManager)
@@ -2974,6 +2974,27 @@ final class PlaybackController {
                 ImageLoader.clearWallpaperCache();
                 ImmersivePoster.trimMemory(
                         android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW);
+                GlobalSearchScreen.trimMemory(
+                        android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL);
+                TvOnlineSuggest.clearCache();
+                TvMediaBadgePacks.clearCache();
+                if (a.retainedHistoryRoot != a.root) {
+                    a.detachRetainedHistoryRoot();
+                }
+                String activeSiteKey =
+                        a.prefs == null ? "" : a.prefs.getString(Prefs.SELECTED_SITE, "");
+                MainActivity.trimNonActiveHomeSnapshots(a.homeData, activeSiteKey);
+                for (MainActivity.Screen bs : a.back) {
+                    if (bs == null) continue;
+                    if (bs.retainedHome != null && bs.retainedHome.retainedRoot != a.root) {
+                        bs.retainedHome.trimOccludedCaches(
+                                android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL);
+                    }
+                    if (bs.retainedSearch != null && bs.retainedSearch.retainedRoot != a.root) {
+                        bs.retainedSearch.trimOccludedMemory(
+                                android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL);
+                    }
+                }
             } else if (trimMode == PRE_PLAYBACK_TRIM_SOFT) {
                 UiCompat.trimCache(a.images, a.images.maxSize() / 2);
                 ImmersivePoster.trimMemory(
@@ -3479,9 +3500,8 @@ final class PlaybackController {
                                                                 ready instanceof MpvPlayer,
                                                                 a.foreground);
                                                 a.player = ready;
-                                                CrashReportStore.notePlayerState(
-                                                        a,
-                                                        CrashReportStore.ExitPhase.PLAYER_OPENING);
+                                                CrashReportStore.notePlayerOpeningStage(
+                                                        a, "ATTACH_PREPARE");
                                                 if (a.isTvDevice()) {
                                                     ready.setOnPlayIntentListener(
                                                             wantsPlayback -> {
@@ -3828,6 +3848,15 @@ final class PlaybackController {
                                                                 surface.setHdrContent(hdr);
                                                                 VideoOutput.setWindowHdrMode(
                                                                         a, hdrSurface);
+                                                                outputState.setHighResolutionOrHdr(
+                                                                        a.isTvDevice()
+                                                                                && (hdr
+                                                                                        || mp
+                                                                                                        .getVideoWidth()
+                                                                                                >= 3840
+                                                                                        || mp
+                                                                                                        .getVideoHeight()
+                                                                                                >= 2160));
                                                                 outputState.onForegroundChanged(
                                                                         a.foreground,
                                                                         SystemClock
@@ -5727,6 +5756,13 @@ final class PlaybackController {
             Surface curSurface =
                     activeSurface != null && activeSurface.length > 0 ? activeSurface[0] : null;
             boolean mpvVoOk = isMpvVoConfigured(a.player, curSurface);
+            boolean uhdOrHdrTv =
+                    a.isTvDevice()
+                            && a.player != null
+                            && (a.player.isHdrVideo()
+                                    || a.player.getVideoWidth() >= 3840
+                                    || a.player.getVideoHeight() >= 2160);
+            outputState.setHighResolutionOrHdr(uhdOrHdrTv);
             outputState.onForegroundChanged(a.foreground, nowMs);
             PlaybackOutputState.WatchdogAction action =
                     outputState.evaluateWatchdog(nowMs, mpvVoOk);
@@ -5777,7 +5813,12 @@ final class PlaybackController {
                     } else if (surface != null
                             && surface.usesSurfaceView()
                             && !dvMpvSwDecode
-                            && !ep.media.optBoolean("_videoOutputFallback")) {
+                            && !ep.media.optBoolean("_videoOutputFallback")
+                            && shouldAllowBlackScreenTextureViewFallback(
+                                    a.isTvDevice(),
+                                    a.player != null && a.player.isHdrVideo(),
+                                    a.player != null ? a.player.getVideoWidth() : 0,
+                                    a.player != null ? a.player.getVideoHeight() : 0)) {
                         ep.media.put("_videoOutputFallback", true);
                         canFallback = true;
                     } else if (a.player instanceof SystemPlayer
@@ -6351,6 +6392,19 @@ final class PlaybackController {
                         : qualities.optJSONObject(episode.media.optInt("_qualityIdx", 0));
         String url = line == null ? episode.url : line.optString("url", episode.url);
         LiveController.openLiveLine(a, site, video, episode, url);
+    }
+
+    /**
+     * Guards TV 4K UHD and HDR hardware streams from auto-downgrading from {@code SurfaceView} to
+     * {@code TextureView} during black-screen watchdog recovery: on TV SoCs (MStar/OPPO/Amlogic/
+     * MediaTek), {@code TextureView} drops HDR10 hardware dataspace and forces 4K frames through
+     * GPU composition, causing severe frame drops (Issue #352).
+     */
+    static boolean shouldAllowBlackScreenTextureViewFallback(
+            boolean tvDevice, boolean hdrVideo, int videoWidth, int videoHeight) {
+        if (!tvDevice) return true;
+        if (hdrVideo) return false;
+        return videoWidth < 3840 && videoHeight < 2160;
     }
 
     static void showLivePlaybackFailure(MainActivity a, String reason) {

@@ -522,6 +522,32 @@ final class CrashReportStore {
             int versionCode,
             String versionName,
             CrashReport harvestTemplate) {
+        updatePreApi30PhaseBreadcrumb(
+                filesDir,
+                phase,
+                currentPid,
+                nowMs,
+                engine,
+                decoder,
+                output,
+                versionCode,
+                versionName,
+                harvestTemplate,
+                "");
+    }
+
+    static synchronized void updatePreApi30PhaseBreadcrumb(
+            File filesDir,
+            ExitPhase phase,
+            int currentPid,
+            long nowMs,
+            int engine,
+            int decoder,
+            int output,
+            int versionCode,
+            String versionName,
+            CrashReport harvestTemplate,
+            String stageNote) {
         if (filesDir == null || phase == null) return;
         File file = phaseBreadcrumbFile(filesDir);
         if (phase == ExitPhase.PLAYER_OPENING) {
@@ -530,6 +556,7 @@ final class CrashReportStore {
             if (file.isFile() && harvestTemplate != null) {
                 collectPreApi30Breadcrumb(filesDir, currentPid, nowMs, harvestTemplate);
             }
+            String cleanStage = safeStr(stageNote).replace('|', '_').replace('\n', ' ');
             String payload =
                     currentPid
                             + "|"
@@ -543,7 +570,8 @@ final class CrashReportStore {
                             + "|"
                             + versionCode
                             + "|"
-                            + safeStr(versionName).replace('|', '_');
+                            + safeStr(versionName).replace('|', '_')
+                            + (cleanStage.isEmpty() ? "" : "|" + cleanStage);
             File tmp = new File(filesDir, PHASE_BREADCRUMB_FILE + ".tmp");
             try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(payload.getBytes(StandardCharsets.UTF_8));
@@ -622,6 +650,7 @@ final class CrashReportStore {
         if (parts.length >= 7) {
             priorVerName = safeStr(parts[6]);
         }
+        String priorStageNote = parts.length >= 8 ? safeStr(parts[7]) : "";
         file.delete();
         if (ts <= 0L || (nowMs > ts && nowMs - ts > MAX_AGE_MS)) {
             return false;
@@ -646,10 +675,12 @@ final class CrashReportStore {
                         + template.sdkInt
                         + " 无系统 ExitReason, "
                         + template.playbackSnapshot
+                        + (priorStageNote.isEmpty() ? "" : ", " + priorStageNote)
                         + ")";
         template.stackTrace =
                 "PreApi30Breadcrumb: "
                         + (stateDesc.isEmpty() ? "PLAYER_OPENING" : stateDesc)
+                        + (priorStageNote.isEmpty() ? "" : "\nOpeningStage: " + priorStageNote)
                         + "\nPriorPid: "
                         + priorPid
                         + "\nPlaybackConfig: "
@@ -670,6 +701,7 @@ final class CrashReportStore {
 
     private static final java.util.concurrent.atomic.AtomicInteger exitStateSerial =
             new java.util.concurrent.atomic.AtomicInteger();
+    private static final Object PRE_API30_BREADCRUMB_LOCK = new Object();
     private static final java.util.concurrent.ExecutorService EXIT_STATE_POOL =
             java.util.concurrent.Executors.newSingleThreadExecutor(
                     r -> {
@@ -680,14 +712,104 @@ final class CrashReportStore {
 
     static void notePlayerState(MainActivity activity, ExitPhase phase) {
         if (activity == null || activity.prefs == null) return;
-        noteExitState(activity, phase, activity.prefs.getInt(Prefs.PLAYER_ENGINE, 0),
-                activity.prefs.getInt(Prefs.DECODER_MODE, 0));
+        noteExitState(
+                activity,
+                phase,
+                activity.prefs.getInt(Prefs.PLAYER_ENGINE, 0),
+                activity.prefs.getInt(Prefs.DECODER_MODE, 0),
+                "");
+    }
+
+    static void notePlayerOpeningStage(MainActivity activity, String stage) {
+        if (activity == null || activity.prefs == null) return;
+        Runtime rt = Runtime.getRuntime();
+        long usedMb = Math.max(0L, (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L));
+        long maxMb = Math.max(1L, rt.maxMemory() / (1024L * 1024L));
+        String note = safeStr(stage) + " heap=" + usedMb + "/" + maxMb + "MB";
+        noteExitState(
+                activity,
+                ExitPhase.PLAYER_OPENING,
+                activity.prefs.getInt(Prefs.PLAYER_ENGINE, 0),
+                activity.prefs.getInt(Prefs.DECODER_MODE, 0),
+                note);
+    }
+
+    /**
+     * Synchronously deletes a same-PID pre-API-30 {@code PLAYER_OPENING} breadcrumb so normal
+     * backgrounding/power-off in {@code onStop} or clean {@code releasePlayer} cannot race an
+     * async executor and leave a false crash report behind.
+     */
+    static void clearPreApi30BreadcrumbSyncIfSamePid(Context context) {
+        if (context == null || Build.VERSION.SDK_INT >= 30) return;
+        try {
+            File filesDir = context.getFilesDir();
+            if (filesDir == null) return;
+            synchronized (PRE_API30_BREADCRUMB_LOCK) {
+                exitStateSerial.incrementAndGet();
+                updatePreApi30PhaseBreadcrumb(
+                        filesDir,
+                        ExitPhase.PLAYER_RELEASE,
+                        android.os.Process.myPid(),
+                        System.currentTimeMillis(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        "",
+                        null,
+                        "");
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Serial-gated pre-API-30 breadcrumb helper: discards stale async updates whose serial was
+     * superseded by a later transition (such as synchronous {@link ExitPhase#PLAYER_RELEASE}).
+     */
+    static boolean updatePreApi30PhaseBreadcrumbIfCurrent(
+            int expectedSerial,
+            java.util.concurrent.atomic.AtomicInteger currentSerial,
+            File filesDir,
+            ExitPhase phase,
+            int pid,
+            long nowMs,
+            int engine,
+            int decoder,
+            int output,
+            int versionCode,
+            String versionName,
+            CrashReport earlyHarvestTemplate,
+            String stageNote) {
+        synchronized (PRE_API30_BREADCRUMB_LOCK) {
+            if (currentSerial != null && expectedSerial != currentSerial.get()) {
+                return false;
+            }
+            updatePreApi30PhaseBreadcrumb(
+                    filesDir,
+                    phase,
+                    pid,
+                    nowMs,
+                    engine,
+                    decoder,
+                    output,
+                    versionCode,
+                    versionName,
+                    earlyHarvestTemplate,
+                    stageNote);
+            return true;
+        }
     }
 
     private static volatile int cachedAppVersionCode = -1;
     private static volatile String cachedAppVersionName = null;
 
     static void noteExitState(MainActivity activity, ExitPhase phase, int engine, int decoder) {
+        noteExitState(activity, phase, engine, decoder, "");
+    }
+
+    static void noteExitState(
+            MainActivity activity, ExitPhase phase, int engine, int decoder, String stageNote) {
         if (activity == null || phase == null) return;
         if (Build.VERSION.SDK_INT < 30) {
             final File filesDir = activity.getFilesDir();
@@ -698,10 +820,34 @@ final class CrashReportStore {
             final int output =
                     activity.prefs != null ? activity.prefs.getInt(Prefs.VIDEO_OUTPUT, 0) : 0;
             final ExitPhase effectivePhase = isPrivate ? ExitPhase.HOME_READY : phase;
+            if (effectivePhase == ExitPhase.PLAYER_RELEASE) {
+                // Synchronously advance serial and delete same-PID breadcrumb under the same lock
+                // so any already-queued PLAYER_OPENING task on EXIT_STATE_POOL is discarded and
+                // cannot race behind power-off/onStop/releasePlayer to cause a false crash report.
+                synchronized (PRE_API30_BREADCRUMB_LOCK) {
+                    exitStateSerial.incrementAndGet();
+                    updatePreApi30PhaseBreadcrumb(
+                            filesDir,
+                            ExitPhase.PLAYER_RELEASE,
+                            pid,
+                            nowMs,
+                            engine,
+                            decoder,
+                            output,
+                            0,
+                            "",
+                            null,
+                            "");
+                }
+                return;
+            }
+            final int serial = exitStateSerial.incrementAndGet();
             final Context appContext = activity.getApplicationContext();
             final boolean isTv = activity.isTvDevice();
+            final String note = stageNote == null ? "" : stageNote;
             EXIT_STATE_POOL.execute(
                     () -> {
+                        if (serial != exitStateSerial.get()) return;
                         int verCode = cachedAppVersionCode;
                         String verName = cachedAppVersionName;
                         if ((verCode <= 0 || verName == null)
@@ -715,6 +861,7 @@ final class CrashReportStore {
                             } catch (Throwable ignored) {
                             }
                         }
+                        if (serial != exitStateSerial.get()) return;
                         CrashReport earlyHarvestTemplate = null;
                         if (!isPrivate
                                 && effectivePhase == ExitPhase.PLAYER_OPENING
@@ -725,7 +872,9 @@ final class CrashReportStore {
                                             Math.max(0, verCode),
                                             verName == null ? "" : verName);
                         }
-                        updatePreApi30PhaseBreadcrumb(
+                        updatePreApi30PhaseBreadcrumbIfCurrent(
+                                serial,
+                                exitStateSerial,
                                 filesDir,
                                 effectivePhase,
                                 pid,
@@ -735,7 +884,8 @@ final class CrashReportStore {
                                 output,
                                 Math.max(0, verCode),
                                 verName == null ? "" : verName,
-                                earlyHarvestTemplate);
+                                earlyHarvestTemplate,
+                                note);
                     });
             return;
         }

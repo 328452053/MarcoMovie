@@ -37,8 +37,12 @@ final class TvOnlineSuggest {
             "https://suggest.video.iqiyi.com/?if=mobile&key=";
     private static final String YOUKU_SUGGEST_URL =
             "https://tip.soku.com/search_tip_1?site=2&query=";
-    private static final int CONNECT_TIMEOUT_MS = 2200;
-    private static final int READ_TIMEOUT_MS = 2500;
+    private static final String SO360_SUGGEST_URL =
+            "https://api.so.360kan.com/index?kw=";
+    private static final int MIN_SUPPLEMENT_TITLES = 4;
+    private static final int CONNECT_TIMEOUT_MS = 1800;
+    private static final int READ_TIMEOUT_MS = 2000;
+    static final long MAX_FALLBACK_BUDGET_MS = 2200L;
     private static final int MAX_BODY_BYTES = 256 * 1024;
     private static final int MAX_CACHE_ENTRIES = 128;
     private static final long CACHE_TTL_MS = 10L * 60L * 1000L;
@@ -79,6 +83,12 @@ final class TvOnlineSuggest {
                     Pattern.CASE_INSENSITIVE);
     private static final Pattern TRAILER_NOISE_PATTERN =
             Pattern.compile("(预告片?|先导片|花絮|片花|幕后|发布会|首映礼|定档|杀青特辑|特辑)$");
+    private static final Pattern RECOVERABLE_SUFFIX_PATTERN =
+            Pattern.compile(
+                    "(?:电视剧|完整版|未删减版?|高清版?|超清版?|蓝光版?|普通话版?|国语版?|粤语版?)$");
+    private static final Pattern GENERIC_CATEGORY_STEM_PATTERN =
+            Pattern.compile(
+                    "(?:犯罪|动作|喜剧|恐怖|惊悚|悬疑|爱情|科幻|战争|动画|动漫|电影|视频|韩国|美国|日本|国产|香港|台湾|欧美|经典|最新|热门)$");
 
     static final class Result {
         static final Result EMPTY =
@@ -179,6 +189,14 @@ final class TvOnlineSuggest {
      * Youku Soku if iQIYI is unreachable or returns empty. Strictly returns empty and performs zero
      * network or cache activity when {@code privateMode} is true.
      */
+    static boolean shouldQueryNextSuggestBackend(
+            int currentCount, long elapsedMs, boolean interrupted) {
+        return !interrupted
+                && currentCount < MIN_SUPPLEMENT_TITLES
+                && elapsedMs >= 0L
+                && elapsedMs < MAX_FALLBACK_BUDGET_MS;
+    }
+
     static Result fetchDetailed(
             String query, boolean privateMode, PhoneticSearchIndex phonetic, int limit) {
         if (privateMode || limit <= 0) return Result.EMPTY;
@@ -193,18 +211,37 @@ final class TvOnlineSuggest {
         }
         if (Thread.currentThread().isInterrupted()) return Result.EMPTY;
 
-        int parseLimit = Math.max(8, limit);
+        final long startNs = System.nanoTime();
+        int parseLimit = Math.max(12, limit);
         Result parsed = Result.EMPTY;
         String iqiyiBody = httpGetSuggest(IQIYI_SUGGEST_URL, trimmed);
         if (iqiyiBody != null && !iqiyiBody.isEmpty() && !Thread.currentThread().isInterrupted()) {
             parsed = parseIqiyiSuggestDetailed(iqiyiBody, trimmed, phonetic, parseLimit);
         }
-        if (parsed.isEmpty() && !Thread.currentThread().isInterrupted()) {
+        long elapsedAfterPrimaryMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+        if (shouldQueryNextSuggestBackend(
+                parsed.titles.size(),
+                elapsedAfterPrimaryMs,
+                Thread.currentThread().isInterrupted())) {
             String youkuBody = httpGetSuggest(YOUKU_SUGGEST_URL, trimmed);
             if (youkuBody != null
                     && !youkuBody.isEmpty()
                     && !Thread.currentThread().isInterrupted()) {
-                parsed = parseYoukuSuggestDetailed(youkuBody, trimmed, phonetic, parseLimit);
+                Result youku = parseYoukuSuggestDetailed(youkuBody, trimmed, phonetic, parseLimit);
+                parsed = combineOnlineResults(parsed, youku, parseLimit);
+            }
+        }
+        long elapsedAfterSecondMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+        if (shouldQueryNextSuggestBackend(
+                parsed.titles.size(),
+                elapsedAfterSecondMs,
+                Thread.currentThread().isInterrupted())) {
+            String so360Body = httpGetSuggest(SO360_SUGGEST_URL, trimmed);
+            if (so360Body != null
+                    && !so360Body.isEmpty()
+                    && !Thread.currentThread().isInterrupted()) {
+                Result so360 = parse360KanSuggestDetailed(so360Body, trimmed, phonetic, parseLimit);
+                parsed = combineOnlineResults(parsed, so360, parseLimit);
             }
         }
         if (!parsed.isEmpty()) {
@@ -256,7 +293,8 @@ final class TvOnlineSuggest {
             for (int i = 0; i < data.length(); i++) {
                 JSONObject item = data.optJSONObject(i);
                 if (item == null || item.isNull("name")) continue;
-                String name = cleanSuggestTitle(item.optString("name", ""));
+                String rawName = item.optString("name", "");
+                String name = cleanSuggestTitle(rawName);
                 if (name.isEmpty()) continue;
 
                 String docId = item.isNull("doc_id") ? "" : item.optString("doc_id", "").trim();
@@ -266,11 +304,18 @@ final class TvOnlineSuggest {
                     // Skip uploader/creator/account suggestions (e.g. "GHJOK", "GHS动画")
                     continue;
                 }
+                boolean isCatalog = hasAidOrDoc || tagClass > 0;
+                boolean noise = isSeoNoise(name, queryMentionsTrailer);
+                if (noise) {
+                    String recovered = recoverCleanTitleFromNoise(name, queryMentionsTrailer);
+                    if (!recovered.isEmpty()) {
+                        name = recovered;
+                        noise = false;
+                    }
+                }
                 String dedupe = PhoneticSearchIndex.suggestionDedupeKey(name);
                 if (dedupe.isEmpty() || !seen.add(dedupe)) continue;
 
-                boolean isCatalog = hasAidOrDoc || tagClass > 0;
-                boolean noise = isSeoNoise(name, queryMentionsTrailer);
                 int tier = computeCandidateTier(name, q, qNorm, asciiQuery, isCatalog, phonetic);
                 Candidate cand = new Candidate(name, tier, isCatalog, i);
                 if (noise) {
@@ -322,12 +367,20 @@ final class TvOnlineSuggest {
                 if (item == null || item.isNull("w")) continue;
                 String name = cleanSuggestTitle(item.optString("w", ""));
                 if (name.isEmpty()) continue;
-                String dedupe = PhoneticSearchIndex.suggestionDedupeKey(name);
-                if (dedupe.isEmpty() || !seen.add(dedupe)) continue;
 
                 int kind = item.optInt("k", 0);
                 boolean isCatalog = (kind == 1 || kind == 5);
                 boolean noise = isSeoNoise(name, queryMentionsTrailer);
+                if (noise) {
+                    String recovered = recoverCleanTitleFromNoise(name, queryMentionsTrailer);
+                    if (!recovered.isEmpty()) {
+                        name = recovered;
+                        noise = false;
+                    }
+                }
+                String dedupe = PhoneticSearchIndex.suggestionDedupeKey(name);
+                if (dedupe.isEmpty() || !seen.add(dedupe)) continue;
+
                 int tier = computeCandidateTier(name, q, qNorm, asciiQuery, isCatalog, phonetic);
                 Candidate cand = new Candidate(name, tier, isCatalog, i);
                 if (noise) {
@@ -349,6 +402,163 @@ final class TvOnlineSuggest {
             String json, String query, PhoneticSearchIndex phonetic, int limit) {
         Result res = parseYoukuSuggestDetailed(json, query, phonetic, limit);
         return res.isEmpty() ? Collections.<String>emptyList() : new ArrayList<>(res.titles);
+    }
+
+    /**
+     * Pure-JVM parser and ranker for 360影视's zero-auth suggest API ({@code api.so.360kan.com}),
+     * used as a third-tier fallback/supplement alongside iQIYI and Youku Soku.
+     */
+    static Result parse360KanSuggestDetailed(
+            String json, String query, PhoneticSearchIndex phonetic, int limit) {
+        if (json == null || limit <= 0) return Result.EMPTY;
+        String trimmedJson = json.trim();
+        if (!trimmedJson.startsWith("{")) return Result.EMPTY;
+        String q = query == null ? "" : query.trim();
+        String qNorm = normalizeCacheKey(q);
+        boolean asciiQuery = isAsciiAlphaNumeric(qNorm);
+        boolean queryMentionsTrailer = q.contains("预告") || q.contains("花絮") || q.contains("片花");
+
+        try {
+            JSONObject root = new JSONObject(trimmedJson);
+            JSONObject data = root.optJSONObject("data");
+            if (data == null) return Result.EMPTY;
+
+            List<Candidate> ranked = new ArrayList<>();
+            List<Candidate> fallback = new ArrayList<>();
+            Set<String> seen = new LinkedHashSet<>();
+            int order = 0;
+
+            JSONObject longData = data.optJSONObject("longData");
+            JSONArray rows = longData == null ? null : longData.optJSONArray("rows");
+            if (rows != null) {
+                for (int i = 0; i < rows.length(); i++) {
+                    JSONObject item = rows.optJSONObject(i);
+                    if (item == null) continue;
+                    String raw =
+                            !item.isNull("titleTxt")
+                                    ? item.optString("titleTxt", "")
+                                    : (!item.isNull("title") ? item.optString("title", "") : "");
+                    order =
+                            addParsedCandidate(
+                                    raw,
+                                    true,
+                                    order,
+                                    q,
+                                    qNorm,
+                                    asciiQuery,
+                                    queryMentionsTrailer,
+                                    phonetic,
+                                    seen,
+                                    ranked,
+                                    fallback);
+                }
+            }
+
+            JSONArray suglist = data.optJSONArray("suglist");
+            if (suglist == null) suglist = data.optJSONArray("list");
+            if (suglist != null) {
+                for (int i = 0; i < suglist.length(); i++) {
+                    Object entry = suglist.opt(i);
+                    String raw = "";
+                    boolean isCatalog = false;
+                    if (entry instanceof JSONObject) {
+                        JSONObject obj = (JSONObject) entry;
+                        if (!obj.isNull("word")) raw = obj.optString("word", "");
+                        else if (!obj.isNull("titleTxt")) raw = obj.optString("titleTxt", "");
+                        else if (!obj.isNull("title")) raw = obj.optString("title", "");
+                        else if (!obj.isNull("name")) raw = obj.optString("name", "");
+                        isCatalog = !obj.isNull("en_id") && !obj.optString("en_id", "").isEmpty();
+                    } else if (entry instanceof String) {
+                        raw = (String) entry;
+                    }
+                    order =
+                            addParsedCandidate(
+                                    raw,
+                                    isCatalog,
+                                    order,
+                                    q,
+                                    qNorm,
+                                    asciiQuery,
+                                    queryMentionsTrailer,
+                                    phonetic,
+                                    seen,
+                                    ranked,
+                                    fallback);
+                }
+            }
+            return finalizeCandidates(ranked, fallback, limit);
+        } catch (Exception ignored) {
+            return Result.EMPTY;
+        }
+    }
+
+    static List<String> parse360KanSuggestJson(
+            String json, String query, PhoneticSearchIndex phonetic, int limit) {
+        Result res = parse360KanSuggestDetailed(json, query, phonetic, limit);
+        return res.isEmpty() ? Collections.<String>emptyList() : new ArrayList<>(res.titles);
+    }
+
+    private static int addParsedCandidate(
+            String raw,
+            boolean isCatalog,
+            int order,
+            String q,
+            String qNorm,
+            boolean asciiQuery,
+            boolean queryMentionsTrailer,
+            PhoneticSearchIndex phonetic,
+            Set<String> seen,
+            List<Candidate> ranked,
+            List<Candidate> fallback) {
+        String name = cleanSuggestTitle(raw);
+        if (name.isEmpty()) return order;
+        boolean noise = isSeoNoise(name, queryMentionsTrailer);
+        if (noise) {
+            String recovered = recoverCleanTitleFromNoise(name, queryMentionsTrailer);
+            if (!recovered.isEmpty()) {
+                name = recovered;
+                noise = false;
+            }
+        }
+        String dedupe = PhoneticSearchIndex.suggestionDedupeKey(name);
+        if (dedupe.isEmpty() || !seen.add(dedupe)) return order;
+        int tier = computeCandidateTier(name, q, qNorm, asciiQuery, isCatalog, phonetic);
+        Candidate cand = new Candidate(name, tier, isCatalog, order);
+        if (noise) {
+            if (isCatalog && name.length() <= 24) {
+                fallback.add(new Candidate(name, Math.max(0, tier - 2), true, order));
+            }
+        } else {
+            ranked.add(cand);
+        }
+        return order + 1;
+    }
+
+    static Result combineOnlineResults(Result primary, Result secondary, int limit) {
+        if (limit <= 0) return Result.EMPTY;
+        boolean hasPrimary = primary != null && !primary.isEmpty();
+        boolean hasSecondary = secondary != null && !secondary.isEmpty();
+        if (!hasPrimary && !hasSecondary) return Result.EMPTY;
+        if (!hasPrimary) return secondary.limit(limit);
+        if (!hasSecondary) return primary.limit(limit);
+        List<String> titles = new ArrayList<>(limit);
+        Set<String> seen = new LinkedHashSet<>();
+        Set<String> catalogKeys = new LinkedHashSet<>();
+        for (String t : primary.titles) {
+            String dk = PhoneticSearchIndex.suggestionDedupeKey(t);
+            if (dk.isEmpty() || !seen.add(dk)) continue;
+            titles.add(t);
+            if (primary.isCatalog(t) || secondary.isCatalog(t)) catalogKeys.add(dk);
+            if (titles.size() >= limit) break;
+        }
+        for (String t : secondary.titles) {
+            if (titles.size() >= limit) break;
+            String dk = PhoneticSearchIndex.suggestionDedupeKey(t);
+            if (dk.isEmpty() || !seen.add(dk)) continue;
+            titles.add(t);
+            if (secondary.isCatalog(t)) catalogKeys.add(dk);
+        }
+        return new Result(titles, catalogKeys);
     }
 
     /**
@@ -456,6 +666,7 @@ final class TvOnlineSuggest {
         boolean asciiQuery = isAsciiAlphaNumeric(qNorm);
 
         List<String> onlineCatalogExact = new ArrayList<>();
+        List<String> onlineCatalogSequel = new ArrayList<>();
         List<String> onlineOtherExact = new ArrayList<>();
         List<String> onlineCatalogRest = new ArrayList<>();
         List<String> onlineOtherRest = new ArrayList<>();
@@ -471,15 +682,39 @@ final class TvOnlineSuggest {
                 else onlineOtherRest.add(item);
             }
         }
+        // Promote online catalog sequels/extensions of top online catalog exact hits (e.g.
+        // "庆余年第二季" right behind "庆余年" for "qyn") so static offline dictionary entries
+        // never bury active multi-season dramas.
+        if (!onlineCatalogExact.isEmpty() && !onlineCatalogRest.isEmpty()) {
+            List<String> remainingRest = new ArrayList<>(onlineCatalogRest.size());
+            for (String item : onlineCatalogRest) {
+                boolean extendsTopCatalog = false;
+                for (String base : onlineCatalogExact) {
+                    if (base.length() >= 2 && item.startsWith(base)) {
+                        extendsTopCatalog = true;
+                        break;
+                    }
+                }
+                if (extendsTopCatalog) onlineCatalogSequel.add(item);
+                else remainingRest.add(item);
+            }
+            onlineCatalogRest = remainingRest;
+        }
 
-        List<String> localExact = new ArrayList<>();
+        List<String> localTopExact = new ArrayList<>();
+        List<String> localOtherExact = new ArrayList<>();
         List<String> localStrong = new ArrayList<>();
         if (hasLocal) {
             for (String item : local) {
                 if (item == null || item.trim().isEmpty()) continue;
                 int conf = phonetic == null ? 0 : phonetic.scoreTitleConfidence(item, q);
-                if (conf >= 18000 || (!asciiQuery && !q.isEmpty() && item.startsWith(q))) {
-                    localExact.add(item);
+                boolean cjkExact = !asciiQuery && !q.isEmpty() && item.equalsIgnoreCase(q);
+                boolean cjkPrefix = !asciiQuery && !q.isEmpty() && item.startsWith(q);
+                if (conf >= 18000 || cjkExact) {
+                    if (localTopExact.size() < 2) localTopExact.add(item);
+                    else localOtherExact.add(item);
+                } else if (cjkPrefix) {
+                    localOtherExact.add(item);
                 } else if (conf >= 3600) {
                     localStrong.add(item);
                 }
@@ -489,9 +724,11 @@ final class TvOnlineSuggest {
         List<String> merged = new ArrayList<>(limit);
         Set<String> seen = new LinkedHashSet<>();
         appendUnique(merged, seen, onlineCatalogExact, limit);
-        appendUnique(merged, seen, localExact, limit);
+        appendUnique(merged, seen, onlineCatalogSequel, limit);
+        appendUnique(merged, seen, localTopExact, limit);
         appendUnique(merged, seen, onlineOtherExact, limit);
         appendUnique(merged, seen, onlineCatalogRest, limit);
+        appendUnique(merged, seen, localOtherExact, limit);
         appendUnique(merged, seen, localStrong, limit);
         appendUnique(merged, seen, onlineOtherRest, limit);
         return merged;
@@ -707,9 +944,20 @@ final class TvOnlineSuggest {
                         || (t.startsWith("【") && t.endsWith("】")))) {
             t = t.substring(1, t.length() - 1).trim();
         }
-        if (t.length() < 2 || t.length() > 36) return "";
+        if (t.isEmpty() || t.length() > 36) return "";
+        if (t.length() == 1 && !containsCjk(t)) return "";
         if (!PhoneticSearchIndex.isValidLearnedTitle(t)) return "";
         return t;
+    }
+
+    static String recoverCleanTitleFromNoise(String title, boolean queryMentionsTrailer) {
+        if (title == null || title.isEmpty()) return "";
+        if (!queryMentionsTrailer && TRAILER_NOISE_PATTERN.matcher(title).find()) return "";
+        String stripped = RECOVERABLE_SUFFIX_PATTERN.matcher(title).replaceFirst("").trim();
+        if (stripped.equals(title) || stripped.length() < 2) return "";
+        if (isSeoNoise(stripped, queryMentionsTrailer)) return "";
+        if (GENERIC_CATEGORY_STEM_PATTERN.matcher(stripped).find()) return "";
+        return cleanSuggestTitle(stripped);
     }
 
     static boolean isSeoNoise(String title, boolean queryMentionsTrailer) {
