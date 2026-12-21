@@ -1218,14 +1218,13 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
             "panta", "panhu", "panso", "sopan", "aisou", "wandoupan",
             "hunhepan", "baidupansou", "xunleisou",
         ]
-        let combinedApi = "\(rawKey) \(key) \(api)".lowercased()
+        let combinedApi = "\(rawKey) \(key) \(api) \(originalKey ?? "") \(originalApi ?? "")".lowercased()
         if spiderTokens.contains(where: { combinedApi.contains($0) }) {
             return true
         }
 
-        for candidateName in [name, originalName] {
-            let trimmed = candidateName.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
+        let trimmed = name.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+        if !trimmed.isEmpty {
             let stripped = String(trimmed.drop(while: { scalar in
                 !scalar.isLetter && !scalar.isNumber
             }))
@@ -5667,7 +5666,7 @@ public enum PanSearchDriveClassifier {
     public static func detectDrive(for video: CmsVideo, fallback: NetdiskProvider? = nil) -> NetdiskProvider? {
         // 1. Direct share URL or `qp:<base64url>` JSON token embedded in `video.id`
         if let extracted = CmsClient.extractDirectCloudShareFromVideoId(video.id),
-           let providerKey = NetdiskShareResolver.detectProvider(fromShareUrl: extracted.url),
+           let providerKey = NetdiskShareResolver.detectDriveKey(for: extracted.url),
            let provider = NetdiskProvider.fromKey(providerKey)
         {
             return provider
@@ -5683,7 +5682,7 @@ public enum PanSearchDriveClassifier {
                 }
             }
         }
-        if let directFromId = NetdiskShareResolver.detectProvider(fromShareUrl: trimmedId),
+        if let directFromId = NetdiskShareResolver.detectDriveKey(for: trimmedId),
            let provider = NetdiskProvider.fromKey(directFromId)
         {
             return provider
@@ -5692,7 +5691,7 @@ public enum PanSearchDriveClassifier {
         // 3. Episode URLs or line names
         for line in video.lines {
             for ep in line.episodes {
-                if let key = NetdiskShareResolver.detectProvider(fromShareUrl: ep.url),
+                if let key = NetdiskShareResolver.detectDriveKey(for: ep.url, lineName: line.name),
                    let provider = NetdiskProvider.fromKey(key)
                 {
                     return provider

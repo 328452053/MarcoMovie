@@ -131,18 +131,14 @@ public final class PanSearchViewController: UIViewController,
                     name: "搜索|全盘",
                     type: 3,
                     api: "csp_PanSou",
-                    searchable: true,
-                    quickSearch: true,
-                    filterable: false
+                    searchable: true
                 ),
                 CmsSite(
                     key: "demo_pan_jiuqi",
                     name: "搜索|九七",
                     type: 3,
                     api: "csp_soaipansoo",
-                    searchable: true,
-                    quickSearch: true,
-                    filterable: false
+                    searchable: true
                 ),
             ]
         }
@@ -709,7 +705,7 @@ public final class PanSearchViewController: UIViewController,
         folderBuckets.removeAll()
         displayedHits.removeAll()
 
-        store.storage.recordSearchKeyword(q, isPrivateSpace: store.isPrivacySpaceUnlocked)
+        store.storage.addSearchKeyword(q, isPrivateSpace: store.isPrivacySpaceUnlocked)
 
         let sites = eligiblePanSites()
         guard !sites.isEmpty else {
@@ -781,7 +777,7 @@ public final class PanSearchViewController: UIViewController,
                             )) ?? []
                             let elapsedMs = (CFAbsoluteTimeGetCurrent() - started) * 1000
                             if !list.isEmpty {
-                                SiteLatencyTracker.shared.recordSuccess(siteKey: nextSite.key, latencyMs: elapsedMs)
+                                SiteLatencyTracker.shared.record(siteKey: nextSite.key, latencyMs: elapsedMs, succeeded: true)
                             }
                             return (nextSite, list)
                         }
@@ -821,7 +817,7 @@ public final class PanSearchViewController: UIViewController,
                             )) ?? []
                             let elapsedMs = (CFAbsoluteTimeGetCurrent() - started) * 1000
                             if !list.isEmpty {
-                                SiteLatencyTracker.shared.recordSuccess(siteKey: nextSite.key, latencyMs: elapsedMs)
+                                SiteLatencyTracker.shared.record(siteKey: nextSite.key, latencyMs: elapsedMs, succeeded: true)
                             }
                             return (nextSite, list)
                         }
@@ -838,7 +834,7 @@ public final class PanSearchViewController: UIViewController,
 
     private func canonicalDedupeKey(for video: CmsVideo, site: CmsSite) -> String {
         if let direct = CmsClient.extractDirectCloudShareFromVideoId(video.id) {
-            let pKey = NetdiskShareResolver.detectProvider(fromShareUrl: direct.url) ?? "cloud"
+            let pKey = NetdiskShareResolver.detectDriveKey(for: direct.url) ?? "cloud"
             return "share|\(pKey)|\(direct.url.lowercased())"
         }
         return "item|\(site.key)|\(video.id)"
@@ -931,7 +927,7 @@ public final class PanSearchViewController: UIViewController,
 
         let task = Task { @MainActor [weak self] in
             guard let self = self else { return }
-            let listing = try? await self.store.cmsClient.fetchFolderListing(
+            let result = try? await self.store.cmsClient.fetchFolderListing(
                 site: bucket.site,
                 folderId: bucket.folderVideo.id,
                 fallbackVideo: bucket.folderVideo,
@@ -941,13 +937,26 @@ public final class PanSearchViewController: UIViewController,
             guard !Task.isCancelled, self.searchGeneration == generation else { return }
             self.folderUnfoldTasks.removeValue(forKey: bucketId)
 
-            let items = listing?.videos ?? []
+            let items: [CmsVideo]
+            let resolvedPageCount: Int?
+            switch result {
+            case .listing(let cmsListing):
+                items = cmsListing.videos
+                resolvedPageCount = cmsListing.pageCount
+            case .playableVideo(let singleVideo):
+                items = [singleVideo]
+                resolvedPageCount = 1
+            case nil:
+                items = []
+                resolvedPageCount = nil
+            }
+
             if var current = self.folderBuckets[bucketId] {
                 current.isLoading = false
                 current.loadedPage = nextPage
                 if items.isEmpty {
                     current.hasMore = false
-                } else if let pageCount = listing?.pageCount, pageCount > 0 {
+                } else if let pageCount = resolvedPageCount, pageCount > 0 {
                     current.hasMore = nextPage < pageCount
                 } else {
                     current.hasMore = items.count >= 12
