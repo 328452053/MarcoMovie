@@ -85,7 +85,7 @@ public struct MarcoWalletQuickActionSpec {
 // MARK: - Wallet Card Descriptor
 
 /// Visual & interactive specification for a single physical poster card inside `MarcoWalletCardStackView`.
-/// In centered layouts the first tap focuses a background card. Tapping the face opens its detail.
+/// A single tap on any exposed face opens that card directly.
 public struct MarcoWalletCardSpec {
     public let id: String
     public let title: String
@@ -687,94 +687,9 @@ public final class MarcoWalletCardView: UIControl {
 
 // MARK: - Floating Bottom 3-Way Pill Switcher (订阅源 | 直播源 | 网盘)
 
-/// The moving selection clips an inverse copy of the tab labels.
-private final class MarcoWalletSegmentStrip: UIView {
-    private let selection = UIView()
-    private let inverseRow = UIView()
-    private var buttons: [UIButton] = []
-    private var inverseArtwork: [UIView] = []
-    private var selectedIndex = 0
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        translatesAutoresizingMaskIntoConstraints = false
-        selection.isUserInteractionEnabled = false
-        selection.accessibilityElementsHidden = true
-        selection.clipsToBounds = true
-        selection.backgroundColor = .label
-        selection.addSubview(inverseRow)
-        addSubview(selection)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func addSegment(_ button: UIButton) {
-        button.tintColor = .secondaryLabel
-        button.setTitleColor(.secondaryLabel, for: .normal)
-        insertSubview(button, belowSubview: selection)
-        buttons.append(button)
-
-        let inverse = UILabel()
-        inverse.text = button.title(for: .normal)
-        inverse.font = button.titleLabel?.font
-        inverse.adjustsFontForContentSizeCategory = true
-        inverse.textColor = .systemBackground
-        inverse.textAlignment = .center
-        inverseRow.addSubview(inverse)
-        inverseArtwork.append(inverse)
-    }
-
-    func select(_ index: Int, animated: Bool) {
-        guard buttons.indices.contains(index) else { return }
-        let changed = selectedIndex != index
-        selectedIndex = index
-        for (i, button) in buttons.enumerated() {
-            button.isSelected = i == index
-            button.accessibilityTraits = i == index ? [.button, .selected] : .button
-        }
-        guard changed else { return }
-        positionSelection(animated: animated && !UIAccessibility.isReduceMotionEnabled)
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard !buttons.isEmpty else { return }
-        let width = bounds.width / CGFloat(buttons.count)
-        for i in buttons.indices {
-            let frame = CGRect(x: CGFloat(i) * width, y: 0, width: width, height: bounds.height)
-            buttons[i].frame = frame
-            inverseArtwork[i].frame = frame
-        }
-        positionSelection(animated: false)
-    }
-
-    private func positionSelection(animated: Bool) {
-        let cell = buttons[selectedIndex].frame
-        guard cell.width > 0, cell.height > 0 else { return }
-        let height = cell.height - 6
-        let width = cell.width
-        let target = CGRect(x: cell.midX - width / 2, y: cell.midY - height / 2, width: width, height: height)
-        guard selection.frame != target else { return }
-        selection.layer.cornerRadius = height / 2
-        let move = {
-            self.selection.frame = target
-            self.inverseRow.frame = self.bounds.offsetBy(dx: -target.minX, dy: -target.minY)
-        }
-        if animated {
-            UIView.animate(
-                withDuration: 0.38, delay: 0, usingSpringWithDamping: 0.82,
-                initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState],
-                animations: move
-            )
-        } else {
-            move()
-        }
-    }
-}
-
+/// UIKit owns the selection lens, including dragging, rollback and VoiceOver.
 public final class MarcoFloatingDeckTabBarView: UIView {
-    private let segments = MarcoWalletSegmentStrip(frame: .zero)
+    private let segments = UISegmentedControl(items: MarcoWalletHubTab.allCases.map(\.title))
     public private(set) var selectedTab: MarcoWalletHubTab = .subscriptions
     public var onSelectTab: ((MarcoWalletHubTab) -> Void)?
 
@@ -783,51 +698,59 @@ public final class MarcoFloatingDeckTabBarView: UIView {
         translatesAutoresizingMaskIntoConstraints = false
         accessibilityIdentifier = "marco.wallet.floating_tab_bar"
 
-        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
-        blur.translatesAutoresizingMaskIntoConstraints = false
-        blur.layer.cornerRadius = 25
-        blur.clipsToBounds = true
-        blur.contentView.backgroundColor = MarcoColors.cardSurface.withAlphaComponent(0.34)
-        addSubview(blur)
-        blur.contentView.addSubview(segments)
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 232),
-            heightAnchor.constraint(equalToConstant: 50),
-            blur.leadingAnchor.constraint(equalTo: leadingAnchor),
-            blur.trailingAnchor.constraint(equalTo: trailingAnchor),
-            blur.topAnchor.constraint(equalTo: topAnchor),
-            blur.bottomAnchor.constraint(equalTo: bottomAnchor),
-            segments.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 3),
-            segments.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -3),
-            segments.topAnchor.constraint(equalTo: blur.contentView.topAnchor),
-            segments.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor),
-        ])
-
-        for tab in MarcoWalletHubTab.allCases {
-            let button = UIButton(type: .custom)
-            button.accessibilityIdentifier = tab.accessibilityIdentifier
-            button.setTitle(tab.title, for: .normal)
-            button.titleLabel?.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
-                for: .systemFont(ofSize: 14, weight: .semibold), maximumPointSize: 18
-            )
-            button.titleLabel?.adjustsFontForContentSizeCategory = true
-            button.addAction(UIAction { [weak self] _ in
-                guard let self = self, self.selectedTab != tab else { return }
-                MarcoHaptics.selection()
-                self.setSelectedTab(tab, animated: true)
-                self.onSelectTab?(tab)
-            }, for: .touchUpInside)
-            segments.addSegment(button)
+        let surface = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+        surface.translatesAutoresizingMaskIntoConstraints = false
+        surface.accessibilityIdentifier = "marco.wallet.tab_surface"
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            surface.effect = UIGlassEffect(style: .regular)
+            surface.cornerConfiguration = .capsule()
+        } else {
+            surface.layer.cornerRadius = 27
+            surface.clipsToBounds = true
         }
+        #else
+        surface.layer.cornerRadius = 27
+        surface.clipsToBounds = true
+        #endif
+        addSubview(surface)
+        segments.translatesAutoresizingMaskIntoConstraints = false
+        segments.accessibilityIdentifier = "marco.wallet.tab_selector"
+        segments.addTarget(self, action: #selector(selectionChanged), for: .valueChanged)
+        surface.contentView.addSubview(segments)
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 264),
+            heightAnchor.constraint(equalToConstant: 54),
+            surface.leadingAnchor.constraint(equalTo: leadingAnchor),
+            surface.trailingAnchor.constraint(equalTo: trailingAnchor),
+            surface.topAnchor.constraint(equalTo: topAnchor),
+            surface.bottomAnchor.constraint(equalTo: bottomAnchor),
+            segments.leadingAnchor.constraint(equalTo: surface.contentView.leadingAnchor, constant: 5),
+            segments.trailingAnchor.constraint(equalTo: surface.contentView.trailingAnchor, constant: -5),
+            segments.centerYAnchor.constraint(equalTo: surface.contentView.centerYAnchor),
+            segments.heightAnchor.constraint(equalToConstant: 44),
+        ])
         setSelectedTab(selectedTab, animated: false)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    @objc private func selectionChanged() {
+        guard let tab = MarcoWalletHubTab(rawValue: segments.selectedSegmentIndex), tab != selectedTab else { return }
+        MarcoHaptics.selection()
+        selectedTab = tab
+        onSelectTab?(tab)
+    }
+
     public func setSelectedTab(_ tab: MarcoWalletHubTab, animated: Bool) {
         selectedTab = tab
-        segments.select(tab.rawValue, animated: animated)
+        guard segments.selectedSegmentIndex != tab.rawValue else { return }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            segments.selectedSegmentIndex = tab.rawValue
+        } else {
+            UIView.performWithoutAnimation { self.segments.selectedSegmentIndex = tab.rawValue }
+        }
     }
 }
 

@@ -5017,9 +5017,11 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "SourceConfigCenterDetailViewController must not render header card on smoky MarcoGlassSurfaceView",
         )
         for token in (
-            "marco.config_center.summary_card",
+            "marco.wallet.header",
+            "UIButton.Configuration.glass()",
+            "config.image = image",
             "marco.source_config_center.header_card",
-            "summaryCard.backgroundColor = MarcoColors.cardSurface",
+            "button.backgroundColor = MarcoColors.cardSurface",
             "headerCard.backgroundColor = MarcoColors.cardSurface",
             "self?.openDrivePriorityTapped()",
             "marco.wallet.layout.",
@@ -6814,6 +6816,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoWalletCardStackView.swift"
         ).read_text(encoding="utf-8")
         self.assertNotIn("perspectiveCascade", wallet_src)
+        self.assertIn("UIGlassEffect(style: .regular)", wallet_src)
+        self.assertIn("UISegmentedControl(items:", wallet_src)
         self.assertIn("sourceCard.isHidden = true", wallet_src)
         self.assertIn("self.activeLiftedSourceCard?.isHidden = false", wallet_src)
 
@@ -6824,6 +6828,11 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertNotIn("立体翻转", cfg_src)
         self.assertIn("nav.setNavigationBarHidden(true, animated: animated)", cfg_src)
         self.assertIn("walletDeck.topAnchor.constraint(equalTo: view.topAnchor)", cfg_src)
+        self.assertNotIn("button.insertSubview(summaryCard", cfg_src)
+        nav_src = (IOS_DIR / "Sources/MarcoMovieIOS/App/RootNavigationCoordinator.swift").read_text(encoding="utf-8")
+        nav_policy = nav_src.split("let shouldHideNavBar =", 1)[1].split("setNavigationBarHidden", 1)[0]
+        for entry in ("ConfigCenterViewController", "SourcesSettingsViewController"):
+            self.assertIn(f"viewController is {entry}", nav_policy)
 
         models_src = (
             IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift"

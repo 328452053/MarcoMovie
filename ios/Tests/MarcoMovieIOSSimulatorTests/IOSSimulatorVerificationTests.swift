@@ -1287,7 +1287,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 "ConfigCenter (\(theme)) must expose one-tap sync button (marco.config_center.sync_all_button)"
             )
             XCTAssertFalse(syncAllBtn.isHidden, "ConfigCenter sync_all_button must stay visible in \(theme)")
-            XCTAssertGreaterThanOrEqual(syncAllBtn.bounds.width, 72, "ConfigCenter sync_all_button pill width collapsed: \(syncAllBtn.bounds)")
+            XCTAssertGreaterThanOrEqual(syncAllBtn.bounds.width, effectiveWidth >= 404 ? 72 : 44, "ConfigCenter sync_all_button pill width collapsed: \(syncAllBtn.bounds)")
             XCTAssertGreaterThanOrEqual(syncAllBtn.bounds.height, 28, "ConfigCenter sync_all_button pill height collapsed: \(syncAllBtn.bounds)")
             if theme == .light {
                 try await captureWindow(window, filename: "\(prefix)_10_config_center_light.png", settleSeconds: 0.35)
@@ -3355,23 +3355,14 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             XCTAssertEqual(cell.accessibilityIdentifier, expectedId)
         }
 
-        // 3C. ConfigCenterViewController top summary card must be opaque cardSurface (never dark smoky MarcoGlassSurfaceView)
-        let cfgContrastVC = ConfigCenterViewController(store: AppStateStore.shared)
-        cfgContrastVC.loadViewIfNeeded()
-        cfgContrastVC.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        cfgContrastVC.view.layoutIfNeeded()
-        let summaryCardView = try XCTUnwrap(
-            findView(accessibilityIdentifier: "marco.config_center.summary_card", in: cfgContrastVC.view),
-            "ConfigCenterViewController must mount opaque marco.config_center.summary_card"
-        )
-        XCTAssertFalse(
-            summaryCardView is MarcoGlassSurfaceView,
-            "ConfigCenterViewController top summary card must NOT use dark smoky MarcoGlassSurfaceView"
-        )
-        let lightBg = summaryCardView.backgroundColor?.resolvedColor(
-            with: UITraitCollection(userInterfaceStyle: .light)
-        )
-        XCTAssertEqual(lightBg?.cgColor.alpha ?? 0.0, 1.0, accuracy: 0.01, "ConfigCenter summary card must be opaque in Light Mode")
+        // 3C. Both full-screen entry points must suppress the system bar.
+        for controller in [ConfigCenterViewController(store: .shared) as UIViewController,
+                           SourcesSettingsViewController(store: .shared, initialTab: .netdisk)] {
+            let nav = UINavigationController(rootViewController: UIViewController())
+            nav.pushViewController(controller, animated: false)
+            coordinator.navigationController(nav, willShow: controller, animated: false)
+            XCTAssertTrue(nav.isNavigationBarHidden)
+        }
 
         // 4. Mine Profile KPI & Route Card Visual Hierarchy
         coordinator.presentDemoScreen("library")
@@ -8390,7 +8381,35 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             accessibilityIdentifier: "marco.wallet.spacing_mode_pill", in: cfgVC.view
         ) as? UIButton)
         XCTAssertTrue(picker.showsMenuAsPrimaryAction)
-        XCTAssertEqual(picker.currentTitle, "层叠")
+        XCTAssertTrue(cfgNav.isNavigationBarHidden)
+        XCTAssertEqual(cfgVC.mainContentStackForTesting.frame.minY, cfgVC.view.safeAreaInsets.top + 4, accuracy: 1)
+        XCTAssertEqual(picker.accessibilityValue, "叠放，层叠")
+        for id in ["marco.config_center.sync_all_button", "marco.wallet.spacing_mode_pill",
+                   "marco.settings.sources.add_resource_library", "marco.wallet.more_management_button"] {
+            let tool = try XCTUnwrap(findView(accessibilityIdentifier: id, in: cfgVC.view) as? UIButton)
+            XCTAssertFalse(tool.isHidden)
+            XCTAssertGreaterThanOrEqual(tool.bounds.width, 44)
+            XCTAssertGreaterThanOrEqual(tool.bounds.height, 44)
+            if #available(iOS 15.0, *) {
+                XCTAssertNotNil(tool.configuration?.image ?? tool.currentImage, id)
+            } else {
+                XCTAssertNotNil(tool.currentImage, id)
+            }
+        }
+        let selector = try XCTUnwrap(findView(
+            accessibilityIdentifier: "marco.wallet.tab_selector", in: cfgVC.view
+        ) as? UISegmentedControl)
+        XCTAssertEqual(selector.numberOfSegments, 3)
+        XCTAssertEqual(selector.selectedSegmentIndex, MarcoWalletHubTab.netdisk.rawValue)
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let surface = try XCTUnwrap(findView(
+                accessibilityIdentifier: "marco.wallet.tab_surface", in: cfgVC.view
+            ) as? UIVisualEffectView)
+            XCTAssertTrue(surface.effect is UIGlassEffect)
+            XCTAssertNotNil(picker.configuration?.image)
+        }
+        #endif
         let menu = try XCTUnwrap(picker.menu)
         XCTAssertEqual(menu.children.count, 2, "Layout menu must expose inline stack group + 散开 (no 立体翻转)")
         let spacing = try XCTUnwrap(menu.children.first as? UIMenu)
@@ -8434,7 +8453,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         await settle(seconds: 0.70)
         XCTAssertEqual(netdiskDeck.activeSpacingModeForTesting, .scattered)
         XCTAssertEqual(netdiskDeck.focalCardIdForTesting, NetdiskProvider.defaultOrder[2].rawValue)
-        XCTAssertEqual(picker.currentTitle, "散开")
+        XCTAssertEqual(picker.accessibilityValue, "散开")
         let centerBeforeDetail = quark.center
         let angleBeforeDetail = quark.layer.transform.m12
         XCTAssertGreaterThan(abs(angleBeforeDetail), 0.01)
@@ -8500,8 +8519,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertNil(findView(accessibilityIdentifier: "marco.wallet.floating_card_overlay", in: cfgNav.view))
 
         for tab in [MarcoWalletHubTab.subscriptions, .live, .netdisk] {
-            cfgVC.selectWalletTabForTesting(tab, animated: false)
+            selector.selectedSegmentIndex = tab.rawValue
+            selector.sendActions(for: .valueChanged)
             XCTAssertEqual(cfgVC.activeWalletTabForTesting, tab)
+            XCTAssertEqual(cfgVC.floatingTabBarForTesting.selectedTab, tab)
             let addBtn = try XCTUnwrap(
                 findView(accessibilityIdentifier: "marco.settings.sources.add_resource_library", in: cfgVC.view) as? UIButton
             )

@@ -1148,6 +1148,9 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
     private let walletTopFeatherView = UIView()
     private let walletTopFeatherGradient = CAGradientLayer()
     private let floatingLeadingButton = UIButton(type: .system)
+    private var showToolLabels = true
+    private var syncButtonWidth: NSLayoutConstraint?
+    private var layoutButtonWidth: NSLayoutConstraint?
     private var presentsModalCloseButton = false
     private let summaryTitleLabel = UILabel()
     private let privacyMark = UIImageView(image: UIImage(systemName: "lock.fill"))
@@ -1323,23 +1326,13 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
             ((nav?.presentingViewController ?? containerVC.presentingViewController) != nil && (nav?.viewControllers.count ?? 1) <= 1)
         )
 
-        if canPop {
-            floatingLeadingButton.isHidden = false
-            floatingLeadingButton.accessibilityLabel = "返回"
-            floatingLeadingButton.setImage(
-                MarcoSymbols.image("chevron.left", pointSize: 14, weight: .bold, hierarchicalColor: MarcoColors.primaryText),
-                for: .normal
-            )
-        } else if shouldShowModalClose {
-            floatingLeadingButton.isHidden = false
-            floatingLeadingButton.accessibilityLabel = "完成"
-            floatingLeadingButton.setImage(
-                MarcoSymbols.image("xmark", pointSize: 13, weight: .bold, hierarchicalColor: MarcoColors.primaryText),
-                for: .normal
-            )
-        } else {
-            floatingLeadingButton.isHidden = true
-        }
+        let hide = !canPop && !shouldShowModalClose
+        if floatingLeadingButton.isHidden != hide { floatingLeadingButton.isHidden = hide }
+        guard !hide else { return }
+        let label = canPop ? "返回" : "完成"
+        guard floatingLeadingButton.accessibilityLabel != label else { return }
+        floatingLeadingButton.accessibilityLabel = label
+        configureWalletButton(floatingLeadingButton, symbol: canPop ? "chevron.left" : "xmark")
     }
 
     @objc private func floatingLeadingButtonTapped() {
@@ -1398,8 +1391,8 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         syncWalletFloatingStageHost()
         updateFloatingLeadingActionButton()
         updateContentHorizontalMargins()
-        let headerAllowance: CGFloat = traitCollection.verticalSizeClass == .compact ? 50 : 58
-        let top = view.safeAreaInsets.top + headerAllowance
+        // Use the single floating row's actual bottom. No navigation-bar allowance.
+        let top = max(view.safeAreaInsets.top + 48, contentStack.frame.maxY) + 10
         let bottom = max(92, view.safeAreaInsets.bottom + 66)
         if walletDeck.deckTopInset != top { walletDeck.deckTopInset = top }
         if walletDeck.deckBottomInset != bottom { walletDeck.deckBottomInset = bottom }
@@ -1423,11 +1416,6 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         }
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
             refreshTopFeatherColors()
-            for pill in [floatingLeadingButton, syncAllButton, layoutPicker, addSourceNavButton, moreManageNavButton] {
-                if let capsule = pill.subviews.first(where: { !$0.isUserInteractionEnabled }) {
-                    capsule.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-                }
-            }
             syncReceiptBanner.applyHairlineBorder(color: MarcoColors.success.withAlphaComponent(0.36))
             renderActiveTabDeck(animated: false)
         }
@@ -1479,6 +1467,16 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
     private func updateContentHorizontalMargins() {
         let width = view.safeAreaLayoutGuide.layoutFrame.width
         guard width > 0 else { return }
+        let labelsFit = width >= (privacyMark.isHidden ? 378 : 404)
+        if showToolLabels != labelsFit {
+            showToolLabels = labelsFit
+            syncButtonWidth?.constant = labelsFit ? 74 : 44
+            layoutButtonWidth?.constant = labelsFit ? 74 : 44
+            configureWalletButton(syncAllButton, symbol: "arrow.triangle.2.circlepath", title: "同步")
+            updateLayoutPicker(walletDeck.currentSpacingMode)
+        }
+        let spacing: CGFloat = width < 350 ? 3 : 6
+        if contentStack.spacing != spacing { contentStack.spacing = spacing }
         let sideMargin: CGFloat
         if width > 860 {
             sideMargin = max(24, floor((width - 720) * 0.5))
@@ -1493,67 +1491,62 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         }
     }
 
-    // MARK: - Floating Pill Capsule Helper & Top Controls
+    // MARK: - Floating wallet controls
 
-    @discardableResult
-    private func installFloatingGlassBackdrop(
-        on button: UIButton,
-        cornerRadius: CGFloat = 18,
-        accessibilityId: String? = nil
-    ) -> UIView {
-        let summaryCard = UIView()
-        summaryCard.translatesAutoresizingMaskIntoConstraints = false
-        summaryCard.isUserInteractionEnabled = false
-        summaryCard.accessibilityIdentifier = accessibilityId
-        summaryCard.backgroundColor = MarcoColors.cardSurface
-        summaryCard.applyContinuousCorners(cornerRadius, clipsToBounds: true)
-        summaryCard.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-        button.insertSubview(summaryCard, at: 0)
-        NSLayoutConstraint.activate([
-            summaryCard.topAnchor.constraint(equalTo: button.topAnchor),
-            summaryCard.leadingAnchor.constraint(equalTo: button.leadingAnchor),
-            summaryCard.trailingAnchor.constraint(equalTo: button.trailingAnchor),
-            summaryCard.bottomAnchor.constraint(equalTo: button.bottomAnchor),
-        ])
-        button.layer.shadowColor = UIColor.black.cgColor
-        button.layer.shadowOpacity = 0.06
-        button.layer.shadowRadius = 8
-        button.layer.shadowOffset = CGSize(width: 0, height: 3)
-        return summaryCard
+    /// Keep the symbol and title in the same UIKit configuration. UIButton can
+    /// reorder its internal image view, so no custom subview covers the content.
+    private func configureWalletButton(_ button: UIButton, symbol: String, title: String? = nil) {
+        let text = showToolLabels ? title : nil
+        let style = UIImage.SymbolConfiguration(pointSize: text == nil ? 17 : 14, weight: .semibold)
+        let image = UIImage(systemName: symbol, withConfiguration: style)
+        let font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+        button.tintColor = .label
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            var config = UIButton.Configuration.glass()
+            config.cornerStyle = .capsule
+            config.baseForegroundColor = .label
+            config.image = image
+            config.title = text
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                var result = attributes
+                result.font = font
+                return result
+            }
+            config.imagePadding = text == nil ? 0 : 5
+            config.contentInsets = .init(top: 0, leading: 4, bottom: 0, trailing: 4)
+            button.configuration = config
+            return
+        }
+        #endif
+        button.backgroundColor = MarcoColors.cardSurface
+        button.applyContinuousCorners(22)
+        button.setImage(image, for: .normal)
+        button.setTitle(text, for: .normal)
+        button.titleLabel?.font = font
+        button.imageEdgeInsets = UIEdgeInsets(top: 0, left: text == nil ? 0 : -4, bottom: 0, right: 0)
     }
 
     private func configureNavigationButtons() {
-        floatingLeadingButton.translatesAutoresizingMaskIntoConstraints = false
         floatingLeadingButton.accessibilityIdentifier = "marco.wallet.header.back_button"
-        floatingLeadingButton.tintColor = MarcoColors.primaryText
         floatingLeadingButton.addTarget(self, action: #selector(floatingLeadingButtonTapped), for: .touchUpInside)
-        installFloatingGlassBackdrop(on: floatingLeadingButton, cornerRadius: 18)
-        NSLayoutConstraint.activate([
-            floatingLeadingButton.widthAnchor.constraint(equalToConstant: 36),
-            floatingLeadingButton.heightAnchor.constraint(equalToConstant: 36),
-        ])
-
-        let style = UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)
         addSourceNavButton.accessibilityIdentifier = "marco.settings.sources.add_resource_library"
-        addSourceNavButton.setImage(UIImage(systemName: "plus", withConfiguration: style), for: .normal)
-        addSourceNavButton.tintColor = MarcoColors.accentTint
-        installFloatingGlassBackdrop(on: addSourceNavButton, cornerRadius: 18)
-
+        configureWalletButton(addSourceNavButton, symbol: "plus")
         moreManageNavButton.accessibilityIdentifier = "marco.wallet.more_management_button"
-        moreManageNavButton.setImage(UIImage(systemName: "slider.horizontal.3", withConfiguration: style), for: .normal)
-        moreManageNavButton.tintColor = .label
-        installFloatingGlassBackdrop(on: moreManageNavButton, cornerRadius: 18)
+        configureWalletButton(moreManageNavButton, symbol: "slider.horizontal.3")
 
-        for button in [addSourceNavButton, moreManageNavButton] {
+        for button in [floatingLeadingButton, addSourceNavButton, moreManageNavButton, syncAllButton, layoutPicker] {
             button.translatesAutoresizingMaskIntoConstraints = false
-            button.showsMenuAsPrimaryAction = true
-            button.setContentHuggingPriority(.required, for: .horizontal)
-            button.setContentCompressionResistancePriority(.required, for: .horizontal)
-            NSLayoutConstraint.activate([
-                button.widthAnchor.constraint(equalToConstant: 36),
-                button.heightAnchor.constraint(equalToConstant: 36),
-            ])
+            button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            let width = button.widthAnchor.constraint(equalToConstant: button === syncAllButton || button === layoutPicker ? 74 : 44)
+            // UIStackView temporarily uses zero width when a tool is hidden.
+            width.priority = UILayoutPriority(999)
+            width.isActive = true
+            if button === syncAllButton { syncButtonWidth = width }
+            if button === layoutPicker { layoutButtonWidth = width }
         }
+        addSourceNavButton.showsMenuAsPrimaryAction = true
+        moreManageNavButton.showsMenuAsPrimaryAction = true
     }
 
     /// Build the individual source choices only if the user opens this submenu.
@@ -1758,9 +1751,7 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         ]
         let preset = spacing.first { $0.state == .on }?.title
         let title = mode.displayTitle
-        let style = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-        layoutPicker.setImage(UIImage(systemName: mode.symbolName, withConfiguration: style), for: .normal)
-        layoutPicker.setTitle(title, for: .normal)
+        configureWalletButton(layoutPicker, symbol: mode.symbolName, title: title)
         layoutPicker.accessibilityValue = preset.map { "叠放，" + $0 } ?? title
         layoutPicker.menu = UIMenu(title: "卡片布局", children: [
             UIMenu(
@@ -1797,8 +1788,9 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         view.addSubview(walletTopFeatherView)
 
         contentStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.accessibilityIdentifier = "marco.wallet.header"
         contentStack.axis = .horizontal
-        contentStack.spacing = 7
+        contentStack.spacing = 6
         contentStack.alignment = .center
         view.addSubview(contentStack)
 
@@ -1825,51 +1817,17 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         contentStack.addArrangedSubview(spacer)
 
-        syncAllButton.translatesAutoresizingMaskIntoConstraints = false
         syncAllButton.accessibilityIdentifier = "marco.config_center.sync_all_button"
         syncAllButton.accessibilityLabel = "同步网盘凭证至全部订阅源"
-        syncAllButton.setTitle(" 同步", for: .normal)
-        syncAllButton.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .semibold)
-        syncAllButton.tintColor = .label
-        syncAllButton.setImage(
-            UIImage(
-                systemName: "arrow.triangle.2.circlepath",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
-            ),
-            for: .normal
-        )
+        configureWalletButton(syncAllButton, symbol: "arrow.triangle.2.circlepath", title: "同步")
         syncAllButton.addTarget(self, action: #selector(syncAllNetdiskCredentialsTapped), for: .touchUpInside)
-        installFloatingGlassBackdrop(on: syncAllButton, cornerRadius: 18)
         contentStack.addArrangedSubview(syncAllButton)
 
-        layoutPicker.translatesAutoresizingMaskIntoConstraints = false
         layoutPicker.accessibilityIdentifier = "marco.wallet.spacing_mode_pill"
         layoutPicker.accessibilityLabel = "卡片布局"
         layoutPicker.accessibilityHint = "选择布局，也可以双指捏合调节叠放间距"
         layoutPicker.showsMenuAsPrimaryAction = true
-        layoutPicker.tintColor = .label
-        layoutPicker.titleLabel?.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
-            for: .systemFont(ofSize: 13.5, weight: .semibold), maximumPointSize: 16
-        )
-        layoutPicker.titleLabel?.adjustsFontForContentSizeCategory = true
-        layoutPicker.contentEdgeInsets = UIEdgeInsets(top: 0, left: 13, bottom: 0, right: 27)
-        layoutPicker.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
-        layoutPicker.titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
-        layoutPicker.setContentHuggingPriority(.required, for: .horizontal)
-        layoutPicker.setContentCompressionResistancePriority(.required, for: .horizontal)
-        installFloatingGlassBackdrop(
-            on: layoutPicker,
-            cornerRadius: 18,
-            accessibilityId: "marco.config_center.summary_card"
-        )
         updateLayoutPicker(walletDeck.currentSpacingMode)
-
-        let chevron = UIImageView(image: UIImage(
-            systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 9.5, weight: .bold)
-        ))
-        chevron.translatesAutoresizingMaskIntoConstraints = false
-        chevron.tintColor = .secondaryLabel
-        layoutPicker.addSubview(chevron)
         contentStack.addArrangedSubview(layoutPicker)
 
         contentStack.addArrangedSubview(addSourceNavButton)
@@ -1885,8 +1843,6 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         let trailing = contentStack.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16)
         contentLeadingConstraint = leading
         contentTrailingConstraint = trailing
-        let syncWidth = syncAllButton.widthAnchor.constraint(equalToConstant: 72)
-        syncWidth.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             // Full-bleed edge-to-edge card canvas — zero split navigation seam!
             walletDeck.topAnchor.constraint(equalTo: view.topAnchor),
@@ -1895,15 +1851,8 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
             walletDeck.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             leading, trailing,
-            contentStack.topAnchor.constraint(equalTo: guide.topAnchor, constant: 6),
-            contentStack.heightAnchor.constraint(equalToConstant: 40),
-
-            syncWidth,
-            syncAllButton.heightAnchor.constraint(equalToConstant: 36),
-
-            chevron.trailingAnchor.constraint(equalTo: layoutPicker.trailingAnchor, constant: -10),
-            chevron.centerYAnchor.constraint(equalTo: layoutPicker.centerYAnchor),
-            layoutPicker.heightAnchor.constraint(equalToConstant: 36),
+            contentStack.topAnchor.constraint(equalTo: guide.topAnchor, constant: 4),
+            contentStack.heightAnchor.constraint(equalToConstant: 44),
 
             floatingTabBar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             floatingTabBar.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -8),

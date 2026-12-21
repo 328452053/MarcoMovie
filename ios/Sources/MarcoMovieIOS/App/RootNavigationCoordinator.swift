@@ -3013,6 +3013,8 @@ public final class RootNavigationCoordinator: UIViewController,
             )
 
         let shouldHideNavBar = (viewController is HomeViewController)
+            || (viewController is ConfigCenterViewController)
+            || (viewController is SourcesSettingsViewController)
             || (viewController is CuratedPosterWallViewController)
             || (viewController is StudioRibbonHelixViewController)
             || (viewController is VideoDetailViewController)
