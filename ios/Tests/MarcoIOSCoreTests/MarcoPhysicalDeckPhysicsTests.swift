@@ -430,6 +430,7 @@ final class MarcoPhysicalDeckPhysicsTests: XCTestCase {
         XCTAssertTrue(storage.isBundledLiveSourceEnabled(embeddedLive, isPrivate: true))
 
         // Persisted disabled_bundled_lives.json must hash huge data: URLs so file stays compact (< 512 bytes)
+        storage.flushPendingDiskWrites()
         let persistedFile = dir.appendingPathComponent("disabled_bundled_lives.json")
         let persistedData = try Data(contentsOf: persistedFile)
         XCTAssertLessThan(persistedData.count, 512, "SHA-256 key truncation must prevent multi-KB data URLs from bloating disk")

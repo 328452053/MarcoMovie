@@ -1226,11 +1226,16 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             await settle(seconds: 0.45)
 
             let squircles = findAllSubviews(ofType: MarcoGradientSquircleView.self, in: addVC.view)
-            let minAddSquircles = (!isPad && wantLandscape) ? 6 : 12
+            let minAddSquircles = (!isPad && wantLandscape) ? 3 : 6
             XCTAssertGreaterThanOrEqual(
                 squircles.count,
                 minAddSquircles,
-                "AddResourceLibraryViewController (\(theme)) expected >= \(minAddSquircles) visible MarcoGradientSquircleView tiles, got \(squircles.count)"
+                "AddResourceLibraryViewController (\(theme)) expected >= \(minAddSquircles) visible MarcoGradientSquircleView mini-cards, got \(squircles.count)"
+            )
+            XCTAssertLessThanOrEqual(
+                squircles.count,
+                6,
+                "AddResourceLibraryViewController (\(theme)) must only display the 6 Media Server & Network Storage mini-cards, got \(squircles.count)"
             )
             for sq in squircles {
                 XCTAssertNotNil(sq.iconImageView.image, "AddResource tile icon missing in \(theme) mode")
