@@ -1172,6 +1172,18 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
     private let moreManageNavButton = UIButton(type: .system)
 
     // Backing Data — Subscriptions & Live Sources
+    typealias WalletSources = (
+        subscriptions: [SubscriptionEntry], standalone: [StandaloneLiveSource], bundled: [LiveSource]
+    )
+    var readWalletSources: @MainActor (AppStateStore) -> WalletSources = { store in
+        let isPrivate = store.isPrivacySpaceUnlocked
+        return (
+            store.storage.subscriptions().filter { $0.isEffectivelyPrivate == isPrivate },
+            store.storage.standaloneLiveSources(isPrivate: isPrivate),
+            isPrivate ? store.config.privateSupportedLives : store.config.publicSupportedLives
+        )
+    }
+
     private var subscriptions: [SubscriptionEntry] = []
     private var standaloneLives: [StandaloneLiveSource] = []
     private var bundledLives: [LiveSource] = []
@@ -1945,18 +1957,16 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
     // MARK: - Data Refresh
 
     private func refreshAllUI(refreshSourceCenters: Bool = true, animatedDeck: Bool = false) {
-        let isPriv = store.isPrivacySpaceUnlocked
-
         // 1. Subscriptions & Live Sources
-        subscriptions = store.storage.subscriptions().filter { $0.isEffectivelyPrivate == isPriv }
-        standaloneLives = store.storage.standaloneLiveSources(isPrivate: isPriv)
+        let sources = readWalletSources(store)
+        subscriptions = sources.subscriptions
+        standaloneLives = sources.standalone
         let standaloneUrls = Set(
             standaloneLives
                 .map { $0.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
                 .filter { !$0.isEmpty }
         )
-        let rawBundled = isPriv ? store.config.privateSupportedLives : store.config.publicSupportedLives
-        bundledLives = rawBundled.filter { live in
+        bundledLives = sources.bundled.filter { live in
             let normalized = live.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return normalized.isEmpty || !standaloneUrls.contains(normalized)
         }
@@ -2208,7 +2218,7 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         }
     }
 
-    private func buildLiveSourceCardSpecs() -> [MarcoWalletCardSpec] {
+    func buildLiveSourceCardSpecs() -> [MarcoWalletCardSpec] {
         let patterns = MarcoWalletPosterPattern.allCases
         var specs: [MarcoWalletCardSpec] = []
 
@@ -2264,12 +2274,20 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
             )
         }
 
-        let subNameById = Dictionary(uniqueKeysWithValues: subscriptions.map { ($0.id, $0.name) })
+        guard !bundledLives.isEmpty else { return specs }
+
+        // Imported entries can share an ID or have no ID. Only link a live source
+        // to its owner when the destination identifies exactly one subscription.
+        let owners = Dictionary(grouping: subscriptions, by: \.id).compactMapValues { entries -> SubscriptionEntry? in
+            guard entries.count == 1, let entry = entries.first,
+                  !entry.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return entry
+        }
         for (idx, live) in bundledLives.enumerated() {
             let pattern = patterns[specs.count % patterns.count]
 
-            let ownerName = subNameById[live.subscriptionId] ?? (live.origin.isEmpty ? "订阅内置" : live.origin)
-            let ownerSub = subscriptions.first(where: { $0.id == live.subscriptionId })
+            let ownerSub = owners[live.subscriptionId]
+            let ownerName = ownerSub?.name ?? (live.origin.isEmpty ? "订阅内置" : live.origin)
             let subtitle = "来自订阅：\(ownerName)"
 
             var quickActions: [MarcoWalletQuickActionSpec] = []

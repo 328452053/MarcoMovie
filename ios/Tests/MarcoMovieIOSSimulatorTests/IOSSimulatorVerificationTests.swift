@@ -3083,6 +3083,60 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         }
     }
 
+    func testLiveWalletHandlesDuplicateSubscriptionsFromBothEntryPoints() throws {
+        let subs = [
+            SubscriptionEntry(id: "same", name: "甲"), SubscriptionEntry(id: "same", name: "乙"),
+            SubscriptionEntry(id: "", name: "丙"), SubscriptionEntry(id: "", name: "丁"),
+            SubscriptionEntry(id: "   ", name: "空白编号"), SubscriptionEntry(id: "valid", name: "正常订阅"),
+        ]
+        let standalone = StandaloneLiveSource(id: "local", name: "本地频道", inlineContent: "#EXTM3U")
+        let bundled = [
+            LiveSource(name: "一", url: "", subscriptionId: "same", origin: "内置频道"),
+            LiveSource(name: "二", url: "", subscriptionId: ""),
+            LiveSource(name: "三", url: "", subscriptionId: "   "),
+            LiveSource(name: "四", url: "", subscriptionId: "valid"),
+        ]
+
+        let sources: [ConfigCenterViewController.WalletSources] = [
+            (subs, [], []), (subs, [standalone], []), (subs, [standalone], bundled),
+        ]
+        for snapshot in sources {
+            for initialTab in [MarcoWalletHubTab.live, .subscriptions] {
+                let wallet = ConfigCenterViewController(initialTab: initialTab)
+                wallet.readWalletSources = { _ in snapshot }
+                wallet.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+                wallet.view.layoutIfNeeded()
+                let selector = try XCTUnwrap(findView(
+                    accessibilityIdentifier: "marco.wallet.tab_selector", in: wallet.view
+                ) as? UISegmentedControl)
+                let deck = wallet.liveSourcesWalletDeckForTesting
+                if initialTab == .subscriptions {
+                    XCTAssertEqual(deck.cardCountForTesting, subs.count)
+                    selector.selectedSegmentIndex = MarcoWalletHubTab.live.rawValue
+                    selector.sendActions(for: .valueChanged)
+                }
+                wallet.view.layoutIfNeeded()
+                XCTAssertEqual(wallet.activeWalletTabForTesting, .live)
+                XCTAssertEqual(deck.cardCountForTesting, snapshot.standalone.count + snapshot.bundled.count)
+                XCTAssertEqual(deck.accessibilityIdentifier, "marco.settings.sources.live_wallet")
+                if !snapshot.bundled.isEmpty {
+                    let cards = wallet.buildLiveSourceCardSpecs().dropFirst()
+                    XCTAssertEqual(cards.map(\.subtitle), [
+                        "来自订阅：内置频道", "来自订阅：订阅内置", "来自订阅：订阅内置", "来自订阅：正常订阅",
+                    ])
+                    XCTAssertEqual(cards.filter { $0.quickActions.contains { $0.title == "所属订阅" } }.map(\.title), ["四"])
+                }
+                for tab in [MarcoWalletHubTab.netdisk, .live, .subscriptions, .live] {
+                    selector.selectedSegmentIndex = tab.rawValue
+                    selector.sendActions(for: .valueChanged)
+                    wallet.view.layoutIfNeeded()
+                    XCTAssertEqual(wallet.activeWalletTabForTesting, tab)
+                }
+                XCTAssertEqual(deck.cardCountForTesting, snapshot.standalone.count + snapshot.bundled.count)
+            }
+        }
+    }
+
     func testSettingsWalletShortcutsAndSearchStayInSync() throws {
         let categories = SettingsCategory.groupedSections.flatMap { $0.items }
         XCTAssertEqual(Set(categories), Set(SettingsCategory.allCases.map(\.settingsRow)))

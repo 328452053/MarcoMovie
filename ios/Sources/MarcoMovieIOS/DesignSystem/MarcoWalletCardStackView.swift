@@ -1107,13 +1107,18 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             indexRail.configure(names: newSpecs.map(\.title), activeIndex: oldIndex)
             return
         }
+        // A pending layout or scroll callback must never blend the old tab's
+        // indices into the new deck (which may be shorter or empty).
+        stopMotion()
+        lastPoses.removeAll()
+        lastSortedVisibleIndices.removeAll()
+        retainedIndex = nil
         var reusable: [String: MarcoWalletCardView] = [:]
         for card in cardViews.values {
             reusable.updateValue(card, forKey: card.cardId)?.removeFromSuperview()
         }
         specs = newSpecs
         needsCardSizing = true
-        stopMotion()
         cardViews.removeAll()
         emptyCardView?.removeFromSuperview()
         emptyCardView = nil
@@ -1121,8 +1126,6 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
 
         if newSpecs.isEmpty {
             for view in reusable.values { view.removeFromSuperview() }
-            lastPoses = []
-            retainedIndex = nil
             indexRail.configure(names: [], activeIndex: 0)
             if let empty = emptyState {
                 buildEmptyStateCard(
@@ -1147,7 +1150,6 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         }
         for view in reusable.values { view.removeFromSuperview() }
         retainedIndex = specs.firstIndex { $0.id == (liftedCardId ?? previousId) }
-        lastSortedVisibleIndices = []
         indexRail.configure(names: newSpecs.map(\.title), activeIndex: retainedIndex ?? 0)
         layoutDeckCards(animated: animatedTransition, offset: CGFloat(retainedIndex ?? 0) * cardStride, entering: true)
     }
