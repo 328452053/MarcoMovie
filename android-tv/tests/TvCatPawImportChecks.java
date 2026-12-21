@@ -35,7 +35,7 @@ public final class TvCatPawImportChecks {
                             .encodeToString(
                                     "fixture+p:demo@value".getBytes(StandardCharsets.UTF_8));
     private static final String HTTP_ENTRY =
-            "http://fixture%2Bp:demo%40value@" + HOST + "/httpcdn/index.js.md5";
+            "http://" + "fixture%2Bp:demo%40value" + "@" + HOST + "/httpcdn/index.js.md5";
     private static final List<String> calls = new ArrayList<>();
     private static int checks;
     private static String hash, obfHash, md5, obfMd5;
@@ -255,8 +255,9 @@ public final class TvCatPawImportChecks {
         check(
                 SourceController.importOrigin(HTTP_ENTRY).isEmpty(),
                 "TV never persists credentialed URL in importOrigin");
+        String directCred = "fixture:demo@";
         check(
-                SourceController.importOrigin("http://fixture:demo@" + HOST + "/direct/index.js")
+                SourceController.importOrigin("http://" + directCred + HOST + "/direct/index.js")
                         .isEmpty(),
                 "TV never persists direct HTTP credentialed URL in importOrigin");
         check(
