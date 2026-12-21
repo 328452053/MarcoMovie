@@ -729,4 +729,335 @@ final class SitePickerFastIndexAndCatpawReliabilityTests: XCTestCase {
         let unknownProviderTok = try encodeB64(["providerId": "unknown_pan", "shareId": "xyz123"])
         XCTAssertNil(CmsClient.decodeCatPawBase64NetdiskShareUrl(unknownProviderTok))
     }
+
+    // MARK: - 6. Non-ASCII Media URLs, Gzip/Query HLS Proxy, Geo-Block Diagnostics & Tier 4 Direct libmpv
+
+    func testNonAsciiMediaUrlPercentEncodingAndPresignedEscapePreservation() throws {
+        // 1. Chinese episode directory (`第01集`) must ALWAYS be percent-encoded deterministically on every iOS version
+        let rawChineseHls = "https://cdn.marco.test/video/drama/第01集/index.m3u8"
+        let normalizedChinese = CmsParser.normalizeUrl(rawChineseHls)
+        XCTAssertEqual(
+            normalizedChinese,
+            "https://cdn.marco.test/video/drama/%E7%AC%AC01%E9%9B%86/index.m3u8",
+            "CmsParser.normalizeUrl must percent-encode non-ASCII UTF-8 segments even when iOS 17+ URL(string:) accepts them"
+        )
+        XCTAssertNotNil(URLComponents(string: normalizedChinese), "Normalized URL must parse cleanly in URLComponents")
+        // Idempotency: re-normalizing must never double-encode `%E7`
+        XCTAssertEqual(CmsParser.normalizeUrl(normalizedChinese), normalizedChinese)
+
+        // 2. Relative resolution against a Chinese base path and Chinese segment name
+        let resolvedSeg = CmsParser.resolveUrl(base: rawChineseHls, relative: "分片 01.ts")
+        XCTAssertEqual(
+            resolvedSeg,
+            "https://cdn.marco.test/video/drama/%E7%AC%AC01%E9%9B%86/%E5%88%86%E7%89%87%2001.ts"
+        )
+
+        // 3. Pre-signed object-storage query escapes (`%3B`, `%20`, `%2A`, `%25E9`) must stay untouched bit-for-bit
+        let presigned = "https://eos.marco.test/e86e334f08754001b676?response-content-disposition=attachment%3B%20filename%2A%3DUTF-8%27%27%25E9%25A1%25B6.mp4&X-Amz-Signature=441f87a3"
+        XCTAssertEqual(CmsParser.normalizeUrl(presigned), presigned)
+    }
+
+    func testLocalHeaderProxyGzipM3u8QueryHlsNonAsciiRedirectAndGeoBlockDiagnostics() async throws {
+        let gzippedM3u8 = Data([
+            0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x03, 0x53, 0x76,
+            0x8D, 0x08, 0xF1, 0x35, 0x0E, 0xE5, 0x52, 0x06, 0xD2, 0xBA, 0x11, 0xBA,
+            0x61, 0xAE, 0x41, 0xC1, 0x9E, 0xFE, 0x7E, 0x56, 0xC6, 0x60, 0x01, 0x4F,
+            0x3F, 0x37, 0x2B, 0x53, 0x3D, 0x03, 0x1D, 0xAE, 0xE2, 0xD4, 0x74, 0x03,
+            0xBD, 0x92, 0x62, 0x98, 0x2A, 0x57, 0x3F, 0x17, 0x1F, 0xCF, 0xE0, 0x10,
+            0x2E, 0x00, 0xDF, 0x9B, 0x71, 0xA6, 0x3D, 0x00, 0x00, 0x00,
+        ])
+
+        let proxy = LocalHeaderProxyServer { url, _, _ in
+            let path = url.path
+            let query = url.query ?? ""
+            if path.contains("/redirect-cn") {
+                return ProxyUpstreamResponse(
+                    statusCode: 302,
+                    headers: ["Location": "/video/drama/第01集/index.m3u8"],
+                    body: Data()
+                )
+            }
+            if path.contains("/%E7%AC%AC01%E9%9B%86/index.m3u8") || url.absoluteString.contains("%E7%AC%AC01%E9%9B%86/index.m3u8") {
+                return ProxyUpstreamResponse(
+                    statusCode: 200,
+                    headers: ["Content-Type": "application/vnd.apple.mpegurl", "Content-Encoding": "gzip"],
+                    body: gzippedM3u8
+                )
+            }
+            if path == "/m.php" && query.contains(".m3u8") {
+                return ProxyUpstreamResponse(
+                    statusCode: 200,
+                    headers: ["Content-Type": "application/octet-stream", "Content-Encoding": "gzip"],
+                    body: gzippedM3u8
+                )
+            }
+            if path.contains("/geo-blocked") {
+                let html = "<html><body><h1>404</h1><div>请使用中国大陆网络访问，海外无法访问</div></body></html>"
+                return ProxyUpstreamResponse(
+                    statusCode: 404,
+                    headers: ["Content-Type": "text/html; charset=utf-8"],
+                    body: Data(html.utf8)
+                )
+            }
+            return ProxyUpstreamResponse(statusCode: 404, headers: [:], body: Data("not found".utf8))
+        }
+        defer { proxy.stop() }
+
+        // A. 302 redirect containing raw Chinese segment (`第01集`) + gzip-compressed M3U8 response
+        let redirectOrigin = try XCTUnwrap(URL(string: "https://cdn.marco.test/redirect-cn"))
+        let (sidA, proxiedA) = try await proxy.registerStreamWithId(
+            url: redirectOrigin,
+            headers: ["User-Agent": "okhttp/3.12.1"]
+        )
+        let (dataA, respA) = try await URLSession.shared.marcoData(from: proxiedA)
+        XCTAssertEqual((respA as? HTTPURLResponse)?.statusCode, 200)
+        let rewrittenA = String(decoding: dataA, as: UTF8.self)
+        XCTAssertTrue(rewrittenA.hasPrefix("#EXTM3U"), "Gzipped M3U8 after Chinese 302 redirect must decompress to #EXTM3U")
+        XCTAssertTrue(rewrittenA.contains("/proxy/\(sidA)/seg.ts?u="), "Rewritten playlist must route segments through proxy")
+
+        // B. Extensionless query-param `.m3u8` endpoint returning gzipped manifest with generic Content-Type
+        let queryHlsOrigin = try XCTUnwrap(URL(string: "https://cdn.marco.test/m.php?data=abc123&stream.m3u8"))
+        let (sidB, proxiedB) = try await proxy.registerStreamWithId(
+            url: queryHlsOrigin,
+            headers: ["User-Agent": "okhttp/3.12.1"]
+        )
+        let (dataB, respB) = try await URLSession.shared.marcoData(from: proxiedB)
+        XCTAssertEqual((respB as? HTTPURLResponse)?.statusCode, 200)
+        let rewrittenB = String(decoding: dataB, as: UTF8.self)
+        XCTAssertTrue(rewrittenB.hasPrefix("#EXTM3U"), "Query-param gzipped .m3u8 must decompress to #EXTM3U")
+        XCTAssertTrue(rewrittenB.contains("/proxy/\(sidB)/seg.ts?u="))
+
+        // C. Mainland geo-block HTML 404 must be classified into an actionable diagnostic on the session
+        let geoOrigin = try XCTUnwrap(URL(string: "https://cdn.marco.test/geo-blocked/index.m3u8"))
+        let (sidC, proxiedC) = try await proxy.registerStreamWithId(
+            url: geoOrigin,
+            headers: ["User-Agent": "okhttp/3.12.1"]
+        )
+        let (_, respC) = try await URLSession.shared.marcoData(from: proxiedC)
+        XCTAssertEqual((respC as? HTTPURLResponse)?.statusCode, 404)
+        let failureReason = try XCTUnwrap(proxy.lastUpstreamFailureReason(forSessionId: sidC))
+        XCTAssertTrue(failureReason.contains("中国大陆"), "Expected geo-block diagnostic, got: \(failureReason)")
+        XCTAssertTrue(failureReason.contains("404"))
+
+        // Direct classification helper for IP-forbidden 403
+        let ipBlockMsg = LocalHeaderProxyServer.describeUpstreamHttpFailure(
+            statusCode: 403,
+            bodyPreview: Data("the source ip is forbidden".utf8)
+        )
+        XCTAssertTrue(ipBlockMsg.contains("IP") && ipBlockMsg.contains("403"))
+    }
+
+    func testTier4DirectMpvBypassPolicyPresignedRoutingAndStreamLavfReconnectOptions() throws {
+        // 1. Extensionless S3/EOS attachment URL must route through LocalHeaderProxyServer on first attempt
+        let presignedAttachment = try XCTUnwrap(
+            URL(string: "https://eos.marco.test/e86e334f?response-content-disposition=attachment%3B%20filename%2A%3DUTF-8%27%27show.mp4&X-Amz-Signature=abc")
+        )
+        XCTAssertTrue(
+            CmsClient.shouldRouteThroughHeaderProxy(
+                url: presignedAttachment,
+                headers: ["User-Agent": "okhttp/3.12.1"],
+                stripHlsAds: true,
+                isLive: false
+            ),
+            "Extensionless presigned attachment URL must route through LocalHeaderProxyServer for immediate AVPlayer MIME resolution"
+        )
+
+        // 2. Tier 4 direct libmpv proxy-bypass allows public non-credentialed HLS streams (including Chinese paths)
+        XCTAssertTrue(
+            CmsClient.canBypassHeaderProxyForTier4DirectMpv(
+                originalUrlString: "https://cdn.marco.test/video/show/第01集/index.m3u8",
+                allowInvalidCert: false,
+                headers: ["User-Agent": "okhttp/3.12.1", "Referer": "https://origin.marco.test/"],
+                isNetdisk: false,
+                isOffline: false,
+                hasUnknownFormat: false
+            )
+        )
+        // Strictly refuse bypass for credentialed, netdisk, offline, data:, cert-bypass, or disguised-format streams
+        XCTAssertFalse(
+            CmsClient.canBypassHeaderProxyForTier4DirectMpv(
+                originalUrlString: "https://cdn.marco.test/video/index.m3u8",
+                headers: ["Cookie": "session=secret"]
+            )
+        )
+        XCTAssertFalse(
+            CmsClient.canBypassHeaderProxyForTier4DirectMpv(
+                originalUrlString: "https://cdn.marco.test/video/index.m3u8",
+                headers: ["Authorization": "Bearer secret"]
+            )
+        )
+        XCTAssertFalse(
+            CmsClient.canBypassHeaderProxyForTier4DirectMpv(
+                originalUrlString: "https://cdn.marco.test/video/index.m3u8",
+                isNetdisk: true
+            )
+        )
+        XCTAssertFalse(
+            CmsClient.canBypassHeaderProxyForTier4DirectMpv(
+                originalUrlString: "https://cdn.marco.test/video/index.m3u8",
+                allowInvalidCert: true
+            )
+        )
+        XCTAssertFalse(
+            CmsClient.canBypassHeaderProxyForTier4DirectMpv(
+                originalUrlString: "https://cdn.marco.test/video/index.m3u8",
+                hasUnknownFormat: true
+            )
+        )
+        XCTAssertFalse(
+            CmsClient.canBypassHeaderProxyForTier4DirectMpv(
+                originalUrlString: "data:application/vnd.apple.mpegurl,#EXTM3U"
+            )
+        )
+
+        // 3. IosMpvProfile emits stream-lavf-o reconnect & TLS resilience options
+        let mpvProps = IosMpvProfile.buildMpvProperties(physicalMemoryBytes: 6 * 1024 * 1024 * 1024)
+        let streamLavf = try XCTUnwrap(mpvProps["stream-lavf-o"])
+        XCTAssertTrue(streamLavf.contains("tls_verify=0"))
+        XCTAssertTrue(streamLavf.contains("reconnect=1"))
+        XCTAssertTrue(streamLavf.contains("reconnect_on_network_error=1"))
+    }
+
+    func testDirectNetdiskCdnPassThroughNonNetdiskLineNoHijackDashAndNonAsciiCatpaw() async throws {
+        // 1. Non-netdisk CDN streams MUST NEVER be hijacked into NetdiskShareResolver solely by line name
+        XCTAssertFalse(
+            NetdiskShareResolver.shouldInterceptForNativeNetdisk(
+                rawUrl: "https://cdn.marco.test/vod/index.m3u8",
+                lineName: "移动专线"
+            )
+        )
+        XCTAssertFalse(
+            NetdiskShareResolver.shouldInterceptForNativeNetdisk(
+                rawUrl: "https://cdn.marco.test/vod/index.m3u8",
+                lineName: "夸克秒播"
+            )
+        )
+        XCTAssertFalse(
+            NetdiskShareResolver.shouldInterceptForNativeNetdisk(
+                rawUrl: "https://cdn.marco.test/vod/index.m3u8",
+                lineName: "115超清"
+            )
+        )
+        XCTAssertFalse(
+            NetdiskShareResolver.shouldInterceptForNativeNetdisk(
+                rawUrl: "http://127.0.0.1:18080/proxy/quark/stream",
+                lineName: "夸克4K"
+            )
+        )
+        XCTAssertTrue(
+            NetdiskShareResolver.shouldInterceptForNativeNetdisk(
+                rawUrl: "https://pan.quark.cn/s/abc123def456",
+                lineName: "线路1"
+            )
+        )
+
+        // 2. Spider-resolved direct self-signed Quark CDN URL plays WITHOUT personal login & preserves spider auth
+        let sharedPoolQuarkUrl = "https://drive.quark.cn/path/item/file?abt=3_0_&auth_key=1797854218-1273003&token=5-abc123"
+        XCTAssertTrue(NetdiskShareResolver.shouldInterceptForNativeNetdisk(rawUrl: sharedPoolQuarkUrl, lineName: "夸克无限1集#1"))
+        XCTAssertTrue(NetdiskShareResolver.isSelfSignedDirectDownloadUrl(sharedPoolQuarkUrl))
+        XCTAssertFalse(NetdiskShareResolver.isSelfSignedDirectDownloadUrl("https://pan.quark.cn/s/abc123def456"))
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("marco_netdisk_cdn_test_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let storage = IOSStorageManager(baseDirectory: tempDir)
+        let resolver = NetdiskShareResolver()
+        let resolvedDirect = try await resolver.resolvePlayback(
+            rawUrl: sharedPoolQuarkUrl,
+            lineName: "夸克无限1集#1",
+            extraHeaders: ["User-Agent": "MarcoSpiderPool/1.0"],
+            storage: storage,
+            rangeProxy: nil,
+            headerProxy: nil
+        )
+        XCTAssertEqual(resolvedDirect.playableUrl.absoluteString, sharedPoolQuarkUrl)
+        XCTAssertEqual(resolvedDirect.headers["User-Agent"], "MarcoSpiderPool/1.0")
+        XCTAssertNil(resolvedDirect.headers["Cookie"])
+
+        // When spider supplies its own Cookie/Authorization, buildPolicy must preserve it over user's personal cookie
+        let spiderPoolPolicy = try XCTUnwrap(
+            NetdiskShareResolver.buildPolicy(
+                driveKey: "quark",
+                credential: "__puus=personal_user_cookie; __pus=personal",
+                extraHeaders: ["Cookie": "__puus=spider_vip_pool_cookie", "User-Agent": "SpiderPool/2.0"]
+            )
+        )
+        let outHeaders = spiderPoolPolicy.headers(for: try XCTUnwrap(URL(string: sharedPoolQuarkUrl)))
+        XCTAssertEqual(outHeaders["Cookie"], "__puus=spider_vip_pool_cookie")
+        XCTAssertEqual(outHeaders["User-Agent"], "SpiderPool/2.0")
+
+        // 3. Non-ASCII CatPaw spider APIs (e.g. Chinese spider names) normalize and survive /t4 parsing
+        let bundleHash = String(repeating: "a", count: 64)
+        let chineseApi = "catpaw://\(bundleHash)/api/spider/少儿教育/3"
+        let normalizedChineseApi = CmsParser.normalizeUrl(chineseApi)
+        XCTAssertTrue(normalizedChineseApi.contains("%E5%B0%91%E5%84%BF%E6%95%99%E8%82%B2"))
+        XCTAssertTrue(CmsClient.isCatPawHttpT4Api(chineseApi))
+        let chineseSite = CmsSite(key: "paw_edu", name: "少儿|教育", type: 4, api: chineseApi)
+        XCTAssertEqual(CmsClient.catpawSiteBundleHash(chineseSite), bundleHash)
+        let resolvedChineseProxy = try XCTUnwrap(
+            CatpawSourceHost.resolveLocalProxyUrlSync(
+                chineseApi,
+                activeBaseUrl: try XCTUnwrap(URL(string: "http://127.0.0.1:41234/secret")),
+                defaultBundleHash: bundleHash
+            )
+        )
+        XCTAssertTrue(resolvedChineseProxy.hasSuffix("/\(bundleHash)/api/spider/%E5%B0%91%E5%84%BF%E6%95%99%E8%82%B2/3"))
+
+        let rawT4 = #"{"sites":[{"key":"nodejs_edu","name":"少儿|教育","type":4,"api":"http://127.0.0.1:41234/\#(bundleHash)/\#(bundleHash)/api/spider/少儿教育/3"}]}"#
+        let normalizedT4 = try CatpawSourceHost.normalizeT4Config(rawT4, bundleHash: bundleHash)
+        XCTAssertTrue(normalizedT4.contains("%E5%B0%91%E5%84%BF%E6%95%99%E8%82%B2"))
+
+        // 4. Extensionless HLS/MPD leaf names, MPEG-DASH direct-to-libmpv routing, and custom-header proxy routing
+        let yueyueUrl = try XCTUnwrap(URL(string: "http://127.0.0.1:41234/sec/hash/spider/yue/3/proxy/yue/m3u8?type=demo.m3u8"))
+        XCTAssertEqual(LocalHeaderProxyServer.proxyLeafFileName(for: yueyueUrl), "master.m3u8")
+
+        let queryHlsUrl = try XCTUnwrap(URL(string: "https://stream.marco.test/m.php?data=abc123&xfy.m3u8"))
+        XCTAssertEqual(LocalHeaderProxyServer.proxyLeafFileName(for: queryHlsUrl), "master.m3u8")
+
+        let dashProxyUrl = try XCTUnwrap(URL(string: "http://127.0.0.1:41234/sec/hash/spider/bili/3/proxy/mpd/0?id=1"))
+        XCTAssertEqual(LocalHeaderProxyServer.proxyLeafFileName(for: dashProxyUrl), "manifest.mpd")
+        let dashFeature = StreamFeatureProfile(url: dashProxyUrl.absoluteString, episodeName: "第01集")
+        XCTAssertFalse(dashFeature.isAppleNativeFriendly, "MPEG-DASH /proxy/mpd/ stream must bypass AVPlayer and route to libmpv")
+
+        let customHeaderProxyUrl = try XCTUnwrap(URL(string: "http://127.0.0.1:41234/sec/hash/spider/hxq/3/proxy/hxq/aHR0cDovLw"))
+        XCTAssertTrue(
+            CmsClient.shouldRouteThroughHeaderProxy(
+                url: customHeaderProxyUrl,
+                headers: ["User-Agent": "tdc.8260"],
+                stripHlsAds: true,
+                isLive: false
+            ),
+            "Extensionless spider proxy URL carrying custom User-Agent must route through LocalHeaderProxyServer"
+        )
+    }
+
+    func testDramaScopedPlaybackSpeedResetsAcrossDramasAndPreservesWithinDrama() {
+        let dramaAScope = DramaPlaybackSpeedState.makeScopeKey(videoTitle: "顶楼 第一季", videoId: "1001", siteKey: "site_a")
+        let dramaASameOtherSource = DramaPlaybackSpeedState.makeScopeKey(videoTitle: "  顶楼 第一季 ", videoId: "9988", siteKey: "site_b")
+        let dramaBScope = DramaPlaybackSpeedState.makeScopeKey(videoTitle: "黑暗荣耀", videoId: "2002", siteKey: "site_a")
+        let dramaASeason2Scope = DramaPlaybackSpeedState.makeScopeKey(videoTitle: "顶楼 第二季", videoId: "1002", siteKey: "site_a")
+
+        var state = DramaPlaybackSpeedState(scopeKey: dramaAScope)
+        XCTAssertEqual(state.rate, 1.0, accuracy: 0.001)
+
+        // Adjusting speed during Drama A persists within Drama A (including switching sources/episodes of Drama A)
+        XCTAssertEqual(state.setRate(1.75), 1.75, accuracy: 0.001)
+        XCTAssertEqual(state.activateDrama(scopeKey: dramaASameOtherSource), 1.75, accuracy: 0.001)
+
+        // Opening a different drama resets playback speed to 1.0x
+        XCTAssertEqual(state.activateDrama(scopeKey: dramaBScope), 1.0, accuracy: 0.001)
+        XCTAssertEqual(state.rate, 1.0, accuracy: 0.001)
+
+        // Adjusting speed on Drama B and switching to another season resets back to 1.0x
+        _ = state.setRate(2.25)
+        XCTAssertEqual(state.rate, 2.25, accuracy: 0.001)
+        XCTAssertEqual(state.activateDrama(scopeKey: dramaASeason2Scope), 1.0, accuracy: 0.001)
+
+        _ = state.setRate(1.5)
+        state.resetToDefault(scopeKey: dramaAScope)
+        XCTAssertEqual(state.rate, 1.0, accuracy: 0.001)
+        XCTAssertEqual(state.scopeKey, dramaAScope)
+    }
 }
+

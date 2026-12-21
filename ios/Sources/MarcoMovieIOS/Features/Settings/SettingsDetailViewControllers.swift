@@ -1046,16 +1046,16 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                     self?.updatePlaybackPreference { $0.autoNext = on }
                 }
             case 1:
-                return makeSliderCell(
-                    title: "默认播放倍速",
-                    value: Float(PlayerSpeedGestureMath.clampAndQuantizeSpeed(prefs.playSpeed)),
-                    min: Float(PlayerSpeedGestureMath.minSpeed),
-                    max: Float(PlayerSpeedGestureMath.maxSpeed),
-                    format: { PlayerSpeedGestureMath.formatSpeed(Double($0)) }
-                ) { [weak self] raw in
-                    let quantized = PlayerSpeedGestureMath.clampAndQuantizeSpeed(Double(raw))
-                    self?.updatePlaybackPreference { $0.playSpeed = quantized }
-                }
+                let cell = makeIconValueCell(
+                    title: "倍速仅当剧生效",
+                    detail: "新剧自动 1.0x",
+                    symbol: "speedometer",
+                    tint: UIColor(red: 0.16, green: 0.56, blue: 0.94, alpha: 1.0),
+                    accessory: .none
+                )
+                cell.selectionStyle = .none
+                cell.accessibilityIdentifier = "marco.settings.playback.speed_scope"
+                return cell
             case 2:
                 return makeValueCell(title: "默认画面缩放", detail: MarcoVideoAspectMode.fromPreference(prefs.defaultAspectMode).displayTitle, accessory: .disclosureIndicator)
             case 3:

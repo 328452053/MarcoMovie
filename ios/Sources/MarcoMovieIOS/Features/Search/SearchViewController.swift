@@ -708,7 +708,7 @@ public final class SearchViewController: UIViewController,
     private let sourceScopeStack = UIStackView()
     private let modeAndAiRow = UIStackView()
     private let modeSegment = UISegmentedControl(items: ["智能聚合", "全部海报"])
-    private let aiGlassPill = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 17, isInteractive: true)
+    private let aiGlassPill = UIView()
     private let aiPillButton = UIButton(type: .system)
 
     private let aiSuggestionsScroll = UIScrollView()
@@ -1016,6 +1016,9 @@ public final class SearchViewController: UIViewController,
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         guard isViewLoaded else { return }
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) ?? true {
+            applyAiPillTheme()
+        }
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
             || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
         {
@@ -1023,6 +1026,25 @@ public final class SearchViewController: UIViewController,
             updateBottomInsets()
             collectionView?.collectionViewLayout.invalidateLayout()
         }
+    }
+
+    private func applyAiPillTheme() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let fillColor: UIColor = isDark
+            ? UIColor(red: 0.13, green: 0.21, blue: 0.36, alpha: 1.0)
+            : UIColor(red: 0.90, green: 0.95, blue: 1.0, alpha: 1.0)
+        let borderColor: UIColor = isDark
+            ? UIColor(red: 0.50, green: 0.76, blue: 1.0, alpha: 0.42)
+            : UIColor(red: 0.04, green: 0.38, blue: 0.88, alpha: 0.26)
+        let foregroundColor: UIColor = isDark
+            ? UIColor(red: 0.68, green: 0.87, blue: 1.0, alpha: 1.0)
+            : UIColor(red: 0.02, green: 0.29, blue: 0.80, alpha: 1.0)
+
+        aiGlassPill.backgroundColor = fillColor
+        aiGlassPill.layer.borderColor = borderColor.resolvedColor(with: traitCollection).cgColor
+        aiPillButton.tintColor = foregroundColor
+        aiPillButton.setTitleColor(foregroundColor, for: .normal)
+        aiPillButton.setTitleColor(foregroundColor.withAlphaComponent(0.65), for: .highlighted)
     }
 
     public override func viewWillTransition(
@@ -1297,30 +1319,34 @@ public final class SearchViewController: UIViewController,
         ])
         topControlsStack.addArrangedSubview(sourceScopeScroll)
 
-        // 2. Mode Segmented Control (`智能聚合 | 全部海报`) + Trailing `AI 找片` Glass Pill
+        // 2. Mode Segmented Control (`智能聚合 | 全部海报`) + Trailing `AI 找片` High-Contrast Adaptive Pill
         modeSegment.selectedSegmentIndex = 0
         modeSegment.addTarget(self, action: #selector(handleModeChanged), for: .valueChanged)
 
         aiGlassPill.translatesAutoresizingMaskIntoConstraints = false
+        aiGlassPill.accessibilityIdentifier = "marco.search.ai_find_pill"
+        aiGlassPill.applyContinuousCorners(17, clipsToBounds: true)
+        aiGlassPill.layer.borderWidth = 1.0
+
         aiPillButton.translatesAutoresizingMaskIntoConstraints = false
+        aiPillButton.accessibilityIdentifier = "marco.search.ai_find_button"
         aiPillButton.setTitle("AI 找片", for: .normal)
         aiPillButton.setImage(MarcoSymbols.image("sparkles", pointSize: 12.5, weight: .semibold), for: .normal)
         aiPillButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .bold)
-        aiPillButton.tintColor = MarcoColors.accentTint
-        aiPillButton.setTitleColor(MarcoColors.accentTint, for: .normal)
         aiPillButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 11, bottom: 6, right: 12)
         aiPillButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
         aiPillButton.setContentHuggingPriority(.required, for: .horizontal)
         aiPillButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         aiPillButton.addTarget(self, action: #selector(handleAiFindTapped), for: .touchUpInside)
-        aiGlassPill.contentView.addSubview(aiPillButton)
+        aiGlassPill.addSubview(aiPillButton)
         NSLayoutConstraint.activate([
-            aiPillButton.topAnchor.constraint(equalTo: aiGlassPill.contentView.topAnchor),
-            aiPillButton.bottomAnchor.constraint(equalTo: aiGlassPill.contentView.bottomAnchor),
-            aiPillButton.leadingAnchor.constraint(equalTo: aiGlassPill.contentView.leadingAnchor),
-            aiPillButton.trailingAnchor.constraint(equalTo: aiGlassPill.contentView.trailingAnchor),
+            aiPillButton.topAnchor.constraint(equalTo: aiGlassPill.topAnchor),
+            aiPillButton.bottomAnchor.constraint(equalTo: aiGlassPill.bottomAnchor),
+            aiPillButton.leadingAnchor.constraint(equalTo: aiGlassPill.leadingAnchor),
+            aiPillButton.trailingAnchor.constraint(equalTo: aiGlassPill.trailingAnchor),
             aiGlassPill.heightAnchor.constraint(equalToConstant: 34),
         ])
+        applyAiPillTheme()
 
         modeAndAiRow.axis = .horizontal
         modeAndAiRow.spacing = 10

@@ -139,6 +139,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private var hasTriedMpvForCurrentLoad: Bool = false
     private var hasRetriedNetdiskTranscodeForCurrentLoad: Bool = false
     private var hasSeenUnknownFormatForCurrentLoad: Bool = false
+    private var lastProxyUpstreamFailureForCurrentLoad: String?
     private var hasPlaybackErroredForCurrentLoad: Bool = false
     private var isShowingPlaybackErrorOverlay: Bool = false
     private var lastPlaybackErrorMessage: String = ""
@@ -3376,13 +3377,34 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 pendingNetdiskAuthWasExpired = false
                 pendingNetdiskAuthInitialCredential = store.storage.netdiskCredential(for: dk)
             }
+            let activeProxyUpstreamFailure: String? = {
+                if let sid = session.activeHeaderProxySessionId,
+                   let reason = session.headerProxy.lastUpstreamFailureReason(forSessionId: sid),
+                   !reason.isEmpty
+                {
+                    return reason
+                }
+                if let cached = lastProxyUpstreamFailureForCurrentLoad, !cached.isEmpty {
+                    return cached
+                }
+                return nil
+            }()
+            let effectiveDiagnosticInput: String = {
+                let lower = trimmedReason.lowercased()
+                if (trimmedReason.isEmpty || lower == "loading failed" || lower.contains("loading failed")),
+                   let upstreamReason = activeProxyUpstreamFailure
+                {
+                    return upstreamReason
+                }
+                return trimmedReason
+            }()
             let friendlyReason = MarcoError.friendlyPlaybackDiagnostic(
-                trimmedReason,
+                effectiveDiagnosticInput,
                 site: activeSite,
                 lineName: currentActiveLine?.name ?? ""
             )
             let displayMsg: String
-            if trimmedReason.isEmpty {
+            if effectiveDiagnosticInput.isEmpty {
                 displayMsg = "所有解码器与可用线路均播放失败，请重试或切换线路"
             } else if friendlyReason.count > 72 {
                 displayMsg = String(friendlyReason.prefix(72)) + "…"
@@ -3783,6 +3805,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         hasTriedMpvForCurrentLoad = false
         hasRetriedNetdiskTranscodeForCurrentLoad = (qualityPreferenceOverride?.lowercased() == "transcode")
         hasSeenUnknownFormatForCurrentLoad = false
+        lastProxyUpstreamFailureForCurrentLoad = nil
         hasPlaybackErroredForCurrentLoad = false
         attemptedLineIndicesForCurrentEpisode.insert(lineIndex)
         hideNetdiskAuthOverlay()
@@ -4277,7 +4300,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         session.mpvMetalView.delegate = self
 
         let prefs = store.storage.preferences()
-        let rate = Float(prefs.playSpeed)
+        let rate = session.currentPlaybackRate
         let aspect = MarcoVideoAspectMode.fromPreference(prefs.defaultAspectMode)
 
         switch tier.engineMode {
@@ -4534,8 +4557,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
         }
 
         // Proxy Unwrap for Tiers 3 & 4 (libmpv Metal Hardware / Multi-Core Software):
-        // Preserve LocalHeaderProxyServer wrapper for netdisk sessions, HLS/disguised-TS sessions,
-        // and cert-bypass sessions; only unwrap explicit direct byte-range container files.
+        // Preserve LocalHeaderProxyServer wrapper for netdisk sessions, HLS/disguised-TS sessions (Tier 3),
+        // and cert-bypass sessions; on Tier 4 fallback after proxied Tier 3 fails to load, allow direct
+        // FFmpeg/libmpv transport (HTTP/1.1 + tls-verify=no + stream-lavf-o reconnect) for public streams.
         let playUrl: URL
         if targetTier == .mpvMetalHardware || targetTier == .mpvMultiCoreSoftware {
             let activeLine = self.currentActiveLine
@@ -4549,7 +4573,20 @@ public final class SplitMiniPlayerViewController: UIViewController,
                         NetdiskShareResolver.detectDriveKey(for: $0.url, lineName: activeLine?.name ?? "") != nil
                     } ?? false)
             )
-            let activeShouldRetainHlsOrProxy = session.activeHeaderProxySessionId != nil
+            let allowTier4DirectBypass = targetTier == .mpvMultiCoreSoftware
+                && session.activeHeaderProxySessionId != nil
+                && session.activeRangeProxyResourceId == nil
+                && session.activeOfflineHlsLease == nil
+                && CmsClient.canBypassHeaderProxyForTier4DirectMpv(
+                    originalUrlString: session.currentOriginalStreamURL,
+                    allowInvalidCert: session.currentResolvedPlayback?.allowInvalidCert ?? false,
+                    headers: headers,
+                    isNetdisk: activeIsNetdiskHeaderProxy,
+                    isOffline: session.activeOfflineHlsLease != nil,
+                    hasUnknownFormat: hasSeenUnknownFormatForCurrentLoad
+                )
+            let activeShouldRetainHlsOrProxy = !allowTier4DirectBypass
+                && session.activeHeaderProxySessionId != nil
                 && CmsClient.shouldRetainHeaderProxyForDirectOrMpv(
                     originalUrlString: session.currentOriginalStreamURL,
                     containerHint: session.currentResolvedPlayback?.containerHint ?? "",
@@ -4563,11 +4600,14 @@ public final class SplitMiniPlayerViewController: UIViewController,
             {
                 playUrl = session.currentResolvedURL ?? baseUrl
             } else if !session.currentOriginalStreamURL.isEmpty,
-                      let unwrapped = URL(string: session.currentOriginalStreamURL),
+                      let unwrapped = URL(string: CmsParser.normalizeUrl(session.currentOriginalStreamURL)),
                       let unwrappedScheme = unwrapped.scheme?.lowercased(),
                       (unwrappedScheme == "http" || unwrappedScheme == "https")
             {
                 if let sid = session.activeHeaderProxySessionId {
+                    if let cachedErr = session.headerProxy.lastUpstreamFailureReason(forSessionId: sid), !cachedErr.isEmpty {
+                        lastProxyUpstreamFailureForCurrentLoad = cachedErr
+                    }
                     session.headerProxy.revokeSession(sid)
                     session.activeHeaderProxySessionId = nil
                 }
@@ -6462,6 +6502,13 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private func switchToSiblingSeason(_ item: DetailSiblingSeasonItem) {
         guard !(item.video.id == video.id && item.site.key == activeSite.key) else { return }
         MarcoHaptics.selection()
+        sharedPlaybackSession.resetPlaybackRateForNewDrama(
+            scopeKey: DramaPlaybackSpeedState.makeScopeKey(
+                videoTitle: item.video.title,
+                videoId: item.video.id,
+                siteKey: item.site.key
+            )
+        )
         if item.video.poster != video.poster {
             initialPosterImage = nil
             currentPosterImage = nil

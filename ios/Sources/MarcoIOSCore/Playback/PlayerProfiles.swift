@@ -83,6 +83,10 @@ public enum IosMpvProfile {
     public static let defaultDemuxerLavfOptions =
         "seg_max_retry=5,strict=experimental,allowed_extensions=ALL,protocol_whitelist=[udp,rtp,tcp,tls,data,file,http,https,crypto]"
 
+    /// FFmpeg/libavformat stream-level reconnect & TLS tolerance matching macOS native libmpv engine.
+    public static let defaultStreamLavfOptions =
+        "tls_verify=0,reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=3"
+
     public static func isHighRamDevice(_ physicalMemoryBytes: UInt64?) -> Bool {
         guard let bytes = physicalMemoryBytes, bytes > 0 else { return false }
         return bytes >= highRamPhysicalBytesThreshold
@@ -183,6 +187,7 @@ public enum IosMpvProfile {
             "target-colorspace-hint": "no",
         ]
         props["demuxer-lavf-o"] = Self.defaultDemuxerLavfOptions
+        props["stream-lavf-o"] = Self.defaultStreamLavfOptions
         props["cache-pause-initial"] = "no"
         props["cache-pause-wait"] = "1"
         props["network-timeout"] = "15"
@@ -859,7 +864,14 @@ public struct StreamFeatureProfile: Equatable, Sendable {
     }
 
     fileprivate var isDashManifest: Bool {
-        urlPathLower.hasSuffix(".mpd") || Self.matches(Self.dashManifestExtensionRegex, in: urlPathAndQueryLower)
+        let cleanContainer = containerHint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if cleanContainer == "mpd" || cleanContainer.contains("dash") {
+            return true
+        }
+        return urlPathLower.hasSuffix(".mpd")
+            || urlPathLower.hasSuffix("/mpd")
+            || urlPathLower.contains("/mpd/")
+            || Self.matches(Self.dashManifestExtensionRegex, in: urlPathAndQueryLower)
     }
 
     /// True when the URL, query, or `containerHint` identifies an HLS (`.m3u8` / `.m3u` / `hls` / `mpegurl`) stream.

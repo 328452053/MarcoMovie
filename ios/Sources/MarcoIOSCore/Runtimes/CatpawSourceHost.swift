@@ -1391,7 +1391,7 @@ public actor CatpawSourceHost {
 
         // 1. `catpaw://<64-hex>/<path>[?<query>]`
         if lower.hasPrefix("catpaw://") {
-            guard let comps = URLComponents(string: trimmed),
+            guard let comps = URLComponents(string: CmsParser.normalizeUrl(trimmed)),
                   let host = comps.host?.lowercased(),
                   isValidBundleHash(host)
             else {
@@ -1410,7 +1410,7 @@ public actor CatpawSourceHost {
 
         // 2. Stale loopback `http://127.0.0.1:<port>/<64-hex-secret>/<64-hex-hash>/<tail>` (or `localhost`)
         if lower.hasPrefix("http://127.0.0.1:") || lower.hasPrefix("http://localhost:") {
-            guard let comps = URLComponents(string: trimmed) else { return nil }
+            guard let comps = URLComponents(string: CmsParser.normalizeUrl(trimmed)) else { return nil }
             let encodedPath = comps.percentEncodedPath
             let segments = encodedPath.split(separator: "/", omittingEmptySubsequences: true)
             if segments.count >= 3 {
@@ -1544,7 +1544,7 @@ public actor CatpawSourceHost {
             let lower = trimmed.lowercased()
 
             if lower.hasPrefix("catpaw://") {
-                guard let comps = URLComponents(string: trimmed),
+                guard let comps = URLComponents(string: CmsParser.normalizeUrl(trimmed)),
                       let host = comps.host?.lowercased(),
                       host == lowerHash
                 else {
@@ -1562,7 +1562,7 @@ public actor CatpawSourceHost {
             }
 
             if lower.hasPrefix("http://127.0.0.1:") || lower.hasPrefix("http://localhost:") {
-                guard let comps = URLComponents(string: trimmed) else { return nil }
+                guard let comps = URLComponents(string: CmsParser.normalizeUrl(trimmed)) else { return nil }
                 let encodedPath = comps.percentEncodedPath
                 let segs = encodedPath.split(separator: "/", omittingEmptySubsequences: true)
                 let apiTail: String
@@ -2756,7 +2756,7 @@ public actor CatpawSourceHost {
             let siteSpider = (siteDict["spider"] as? String) ?? ""
 
             if siteApi.lowercased().hasPrefix("catpaw://"),
-               let comps = URLComponents(string: siteApi),
+               let comps = URLComponents(string: CmsParser.normalizeUrl(siteApi)),
                let host = comps.host, !host.isEmpty
             {
                 siteAliasHost = host

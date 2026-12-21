@@ -182,6 +182,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private var hasSniffedFallbackForCurrentLoad = false
     private var hasRetriedNetdiskTranscodeForCurrentLoad = false
     private var hasSeenUnknownFormatForCurrentLoad = false
+    private var lastProxyUpstreamFailureForCurrentLoad: String?
     private var isEscalatingSilently = false
 
     // MARK: Playback & Settings State
@@ -1286,7 +1287,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func loadPreferencesSnapshot() {
         let prefs = storage.preferences()
-        currentRate = Float(prefs.playSpeed)
+        currentRate = playbackSession.currentPlaybackRate
         aspectMode = MarcoVideoAspectMode.fromPreference(prefs.defaultAspectMode)
         anime4kEnabled = prefs.anime4kLightweight
         vocalLoudness = prefs.vocalLoudness
@@ -1346,6 +1347,8 @@ public final class CinemaPlayerViewController: UIViewController,
             playbackSession.setMuted(false)
         }
 
+        currentRate = playbackSession.currentPlaybackRate
+        vodToolbarButtonsById["speed"]?.setContent(title: Self.formatRate(currentRate), symbolName: "speedometer")
         activeDecoderTier = playbackSession.activeDecoderTier
         activeHeaderProxySessionId = playbackSession.activeHeaderProxySessionId
         activeRangeProxyResourceId = playbackSession.activeRangeProxyResourceId
@@ -4572,6 +4575,7 @@ public final class CinemaPlayerViewController: UIViewController,
         hasSniffedFallbackForCurrentLoad = false
         hasRetriedNetdiskTranscodeForCurrentLoad = (qualityPreferenceOverride?.lowercased() == "transcode")
         hasSeenUnknownFormatForCurrentLoad = false
+        lastProxyUpstreamFailureForCurrentLoad = nil
         isEscalatingSilently = false
         fallbackEscalator = nil
         playbackSession.isStreamLoaded = false
@@ -4897,23 +4901,40 @@ public final class CinemaPlayerViewController: UIViewController,
 
     /// Unified unwrap helper for Tier 1 (AVPlayer direct), Tier 3 (libmpv Metal hardware),
     /// and Tier 4 (libmpv multi-core software): preserves active netdisk range proxy, offline
-    /// HLS leases, netdisk header-proxied HLS sessions, and HLS/disguised-TS header-proxy sessions;
-    /// only unwraps explicit direct byte-range containers back to `currentOriginalStreamURL`.
-    private func unwrappedTargetForDirectOrMpv() -> (url: URL, headers: [String: String])? {
+    /// HLS leases, netdisk header-proxied HLS sessions, and Tier-3 HLS/disguised-TS header-proxy sessions;
+    /// on Tier 4 fallback after proxied Tier 3 fails to load, allows direct FFmpeg/libmpv transport for
+    /// non-credentialed public streams.
+    private func unwrappedTargetForDirectOrMpv(allowTier4DirectBypass: Bool = false) -> (url: URL, headers: [String: String])? {
+        let allowCert = playbackSession.currentResolvedPlayback?.allowInvalidCert ?? currentEpisode()?.allowInvalidCert ?? false
+        let canBypassForTier4 = allowTier4DirectBypass
+            && activeHeaderProxySessionId != nil
+            && activeRangeProxyResourceId == nil
+            && activeOfflineHlsLease == nil
+            && CmsClient.canBypassHeaderProxyForTier4DirectMpv(
+                originalUrlString: currentOriginalStreamURL,
+                allowInvalidCert: allowCert,
+                headers: currentResolvedHeaders,
+                isNetdisk: isActiveNetdiskHeaderProxySession,
+                isOffline: activeOfflineHlsLease != nil,
+                hasUnknownFormat: hasSeenUnknownFormatForCurrentLoad
+            )
         if activeRangeProxyResourceId != nil
             || activeOfflineHlsLease != nil
             || isActiveNetdiskHeaderProxySession
-            || shouldRetainActiveHeaderProxySession
+            || (!canBypassForTier4 && shouldRetainActiveHeaderProxySession)
         {
             guard let retained = currentResolvedURL else { return nil }
             return (retained, currentResolvedHeaders)
         }
         if let sid = activeHeaderProxySessionId {
+            if let cachedErr = headerProxy.lastUpstreamFailureReason(forSessionId: sid), !cachedErr.isEmpty {
+                lastProxyUpstreamFailureForCurrentLoad = cachedErr
+            }
             headerProxy.revokeSession(sid)
             activeHeaderProxySessionId = nil
         }
         let trimmedOriginal = currentOriginalStreamURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedOriginal.isEmpty, let directUrl = URL(string: trimmedOriginal) {
+        if !trimmedOriginal.isEmpty, let directUrl = URL(string: CmsParser.normalizeUrl(trimmedOriginal)) {
             return (directUrl, currentResolvedHeaders)
         }
         guard let fallback = currentResolvedURL else { return nil }
@@ -5988,7 +6009,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         // Immediate < 80ms silent escalation into libmpv Metal Hardware (Tier 3) or Multi-Core Software (Tier 4):
         // ALWAYS unwrap back to direct upstream URL + headers and revoke any stale Tier-2 header-proxy session.
-        guard let unwrapped = unwrappedTargetForDirectOrMpv() else { return false }
+        guard let unwrapped = unwrappedTargetForDirectOrMpv(allowTier4DirectBypass: step.nextTier == .mpvMultiCoreSoftware) else { return false }
 
         currentResolvedURL = unwrapped.url
         mpvMetalView.applyDecoderTier(step.nextTier)
@@ -6378,7 +6399,7 @@ public final class CinemaPlayerViewController: UIViewController,
             }
         }
         if persist {
-            storage.updatePreferences { $0.playSpeed = Double(clamped) }
+            _ = playbackSession.setDramaPlaybackRate(clamped)
         }
         refreshHudButtonLabelsOnly()
     }
@@ -12339,8 +12360,24 @@ public final class CinemaPlayerViewController: UIViewController,
         pendingNetdiskAuthIssue = nil
         pendingNetdiskAuthPriorCredential = ""
         errorTitleLabel.text = "播放暂时遇到问题"
+        let effectiveDetail: String = {
+            let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = trimmed.lowercased()
+            if trimmed.isEmpty || lower == "loading failed" || lower.contains("loading failed") {
+                if let sid = activeHeaderProxySessionId,
+                   let upstream = headerProxy.lastUpstreamFailureReason(forSessionId: sid),
+                   !upstream.isEmpty
+                {
+                    return upstream
+                }
+                if let cached = lastProxyUpstreamFailureForCurrentLoad, !cached.isEmpty {
+                    return cached
+                }
+            }
+            return detail
+        }()
         errorDetailLabel.text = MarcoError.friendlyPlaybackDiagnostic(
-            detail,
+            effectiveDetail,
             site: context.site,
             lineName: currentLine()?.name ?? ""
         )

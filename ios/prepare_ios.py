@@ -1780,6 +1780,30 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
     )
     text = _patch_replace_once(text, err503_anchor, err503_replacement, "host.cjs 503 allowlisted reason")
 
+    # 11. Stop recordPlayedUrls URL token scan cleanly before XML CDATA terminator `]]>` so MPEG-DASH
+    #     `<BaseURL><![CDATA[http://127.0.0.1:.../proxy/seg/...]]></BaseURL>` grants the exact segment path.
+    cdata_anchor = "if (ch === '\"' || ch === \"'\" || ch === '\\\\' || ch === '\\r' || ch === '\\n' || ch === ' ' || ch === '\\t' || ch === '<' || ch === '>') break;"
+    cdata_replacement = (
+        "if (ch === '\"' || ch === \"'\" || ch === '\\\\' || ch === '\\r' || ch === '\\n' || ch === ' ' || ch === '\\t' || ch === '<' || ch === '>' || "
+        "(ch === ']' && normalizedText[end + 1] === ']' && normalizedText[end + 2] === '>')) break;"
+    )
+    text = _patch_replace_once(text, cdata_anchor, cdata_replacement, "host.cjs recordPlayedUrls XML CDATA boundary")
+
+    # 12. Transform and allowlist `application/dash+xml` (<MPD>) manifests proxied from spiders
+    #     (e.g. Bilibili / education spiders emitting internal loopback `/proxy/seg/...` `<BaseURL>` entries).
+    dash_transform_anchor = "const transformed = /json|mpegurl/i.test(type) || (/text\\//i.test(type) && !isPartial);"
+    dash_transform_replacement = "const transformed = /json|mpegurl|dash\\+xml/i.test(type) || (/text\\//i.test(type) && !isPartial);"
+    text = _patch_replace_once(text, dash_transform_anchor, dash_transform_replacement, "host.cjs dash+xml transform")
+
+    dash_record_anchor = "              if (mediaProxy) recordPlayedUrls(instance, body, publicBase);\n            }"
+    dash_record_replacement = (
+        "              if (mediaProxy) recordPlayedUrls(instance, body, publicBase);\n"
+        "            } else if (/dash\\+xml/i.test(type) && mediaProxy) {\n"
+        "              recordPlayedUrls(instance, body, publicBase);\n"
+        "            }"
+    )
+    text = _patch_replace_once(text, dash_record_anchor, dash_record_replacement, "host.cjs dash+xml recordPlayedUrls")
+
     host_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
 
 

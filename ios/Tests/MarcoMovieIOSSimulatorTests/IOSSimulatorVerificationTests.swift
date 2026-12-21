@@ -815,6 +815,47 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 "iPhone SearchViewController must hide the floating root Dock (alpha=\(dock.alpha))"
             )
         }
+        // Verify `AI 找片` pill uses adaptive high-contrast capsule styling (never dark smoked MarcoGlassSurfaceView)
+        let aiPill = try XCTUnwrap(
+            findView(accessibilityIdentifier: "marco.search.ai_find_pill", in: searchVC.view),
+            "marco.search.ai_find_pill missing in SearchViewController"
+        )
+        XCTAssertFalse(
+            aiPill is MarcoGlassSurfaceView,
+            "marco.search.ai_find_pill must NOT use dark smoked MarcoGlassSurfaceView"
+        )
+        let aiButton = try XCTUnwrap(
+            findView(accessibilityIdentifier: "marco.search.ai_find_button", in: aiPill) as? UIButton,
+            "marco.search.ai_find_button missing inside marco.search.ai_find_pill"
+        )
+        func relativeLuminance(_ color: UIColor) -> CGFloat {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            color.getRed(&r, green: &g, blue: &b, alpha: &a)
+            func lin(_ c: CGFloat) -> CGFloat {
+                c <= 0.03928 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        }
+        let savedOverrideStyle = searchVC.overrideUserInterfaceStyle
+        for style in [UIUserInterfaceStyle.light, UIUserInterfaceStyle.dark] {
+            searchVC.overrideUserInterfaceStyle = style
+            searchVC.view.layoutIfNeeded()
+            let bg = (aiPill.backgroundColor ?? .clear).resolvedColor(with: searchVC.traitCollection)
+            let fg = (aiButton.titleColor(for: .normal) ?? .clear).resolvedColor(with: searchVC.traitCollection)
+            let lBg = relativeLuminance(bg)
+            let lFg = relativeLuminance(fg)
+            let contrast = (max(lBg, lFg) + 0.05) / (min(lBg, lFg) + 0.05)
+            XCTAssertGreaterThanOrEqual(
+                contrast,
+                4.5,
+                "Search AI pill contrast must be >= 4.5:1 in \(style == .dark ? "dark" : "light") mode (got \(contrast))"
+            )
+            if style == .light {
+                XCTAssertGreaterThan(lBg, 0.70, "Search AI pill background in light mode must be light, not dark (L=\(lBg))")
+            }
+        }
+        searchVC.overrideUserInterfaceStyle = savedOverrideStyle
+        searchVC.view.layoutIfNeeded()
         try await captureWindow(window, filename: "\(prefix)_03_search.png", settleSeconds: 0.4)
         if !isPad {
             popAllNavigationStacks(under: coordinator)

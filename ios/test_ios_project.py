@@ -6510,6 +6510,218 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             self.assertNotIn("SourceResourceTitleBarView", detail_src, f"{detail_rel} must not mount SourceResourceTitleBarView")
             self.assertNotIn("source_resource_title_bar", detail_src, f"{detail_rel} must not mount source_resource_title_bar")
 
+    def test_search_ai_pill_contrast_and_catpaw_playback_hardening(self) -> None:
+        """Guardrails for Search AI pill Light/Dark contrast and CatPaw/HLS playback hardening."""
+        search_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Search" / "SearchViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn('aiGlassPill.accessibilityIdentifier = "marco.search.ai_find_pill"', search_src)
+        self.assertIn("private func applyAiPillTheme()", search_src)
+        self.assertNotIn(
+            "private let aiGlassPill = MarcoGlassSurfaceView(",
+            search_src,
+            "SearchViewController AI pill must NOT use dark smoked MarcoGlassSurfaceView",
+        )
+
+        parser_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Parser" / "CmsParser.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("isStrictlyEncodedUriTail(", parser_src)
+
+        proxy_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "LocalHeaderProxyServer.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "decodeManifestDataIfGzipped(",
+            "hasQueryHlsMarker(",
+            "isTlsHandshakeOrCertificateError(",
+            "resolveRedirectUrl(",
+            "lastUpstreamFailureReason(",
+            "describeUpstreamHttpFailure(",
+        ):
+            self.assertIn(token, proxy_src, f"LocalHeaderProxyServer.swift missing {token}")
+
+        cms_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "CmsClient.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("canBypassHeaderProxyForTier4DirectMpv(", cms_src)
+        self.assertIn('lowerQuery.contains("response-content-disposition=")', cms_src)
+
+        profiles_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "PlayerProfiles.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("defaultStreamLavfOptions", profiles_src)
+        self.assertIn('props["stream-lavf-o"]', profiles_src)
+
+        mpv_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoMpvMetalView.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn('target.setPropertyString("stream-lavf-o", value: Self.defaultStreamLavfOptions)', mpv_src)
+
+        mini_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "SplitMiniPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("canBypassHeaderProxyForTier4DirectMpv(", mini_src)
+        self.assertIn("lastUpstreamFailureReason(", mini_src)
+
+        cinema_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "CinemaPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("canBypassHeaderProxyForTier4DirectMpv(", cinema_src)
+        self.assertIn("lastUpstreamFailureReason(", cinema_src)
+
+        # Direct netdisk CDN pass-through, non-netdisk line protection, DASH routing, & non-ASCII catpaw://
+        netdisk_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "NetdiskShareResolver.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("func shouldInterceptForNativeNetdisk(", netdisk_src)
+        self.assertIn("func isSelfSignedDirectDownloadUrl(", netdisk_src)
+        self.assertIn("spiderSuppliedAuth", netdisk_src)
+        self.assertIn("shouldInterceptForNativeNetdisk(", cms_src)
+        self.assertIn('urlPathLower.contains("/mpd/")', profiles_src)
+        self.assertIn('return "manifest.mpd"', proxy_src)
+        self.assertIn('scheme == "catpaw"', parser_src)
+
+        host_cjs_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "catpaw" / "host.cjs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("dash\\+xml", host_cjs_src)
+        self.assertIn("normalizedText[end + 1] === ']' && normalizedText[end + 2] === '>'", host_cjs_src)
+
+    def test_drama_scoped_playback_speed_and_host_dash_rewrite(self) -> None:
+        """Playback speed must be strictly drama-scoped (never leaking across shows), and host.cjs must rewrite DASH MPD BaseURL."""
+        speed_math_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "PlayerSpeedGestureMath.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("public struct DramaPlaybackSpeedState", speed_math_src)
+
+        session_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoSharedPlaybackSession.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("public var dramaSpeedState: DramaPlaybackSpeedState", session_src)
+        self.assertIn("func setDramaPlaybackRate(", session_src)
+        self.assertIn("func resetPlaybackRateForNewDrama(", session_src)
+
+        cinema_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "CinemaPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("currentRate = playbackSession.currentPlaybackRate", cinema_src)
+        self.assertIn("playbackSession.setDramaPlaybackRate(clamped)", cinema_src)
+        self.assertNotIn("prefs.playSpeed", cinema_src, "CinemaPlayerViewController must NOT read global prefs.playSpeed")
+        self.assertNotIn("$0.playSpeed", cinema_src, "CinemaPlayerViewController must NOT persist global playSpeed")
+
+        mini_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "SplitMiniPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("let rate = session.currentPlaybackRate", mini_src)
+        self.assertIn("sharedPlaybackSession.resetPlaybackRateForNewDrama(", mini_src)
+        self.assertNotIn("prefs.playSpeed", mini_src, "SplitMiniPlayerViewController must NOT read global prefs.playSpeed")
+
+        settings_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("marco.settings.playback.speed_scope", settings_src)
+        self.assertNotIn("$0.playSpeed", settings_src, "Settings must NOT expose global cross-drama playSpeed mutation")
+
+        # Live Node.js regression: verify host.cjs rewrites application/dash+xml CDATA <BaseURL> and grants /proxy/seg/...
+        import shutil
+        node_bin = shutil.which("node")
+        if node_bin:
+            import hashlib
+            import http.client
+            import time
+
+            with tempfile.TemporaryDirectory(prefix="marco_dash_host_") as tmp:
+                tmp_path = Path(tmp)
+                bundle_code = (
+                    "let srv;\n"
+                    "async function start() {\n"
+                    "  srv = global.catServerFactory((req, res) => {\n"
+                    "    const port = srv.address().port;\n"
+                    "    const rawUrl = req.url || '/';\n"
+                    "    const urlPath = rawUrl.split('?')[0];\n"
+                    "    const chunks = [];\n"
+                    "    req.on('data', c => chunks.push(c));\n"
+                    "    req.on('end', () => {\n"
+                    "      if (urlPath === '/t4') {\n"
+                    "        res.writeHead(200, {'Content-Type': 'application/json'});\n"
+                    "        res.end(JSON.stringify({sites: []}));\n"
+                    "      } else if (urlPath === '/spider/bili/3/init') {\n"
+                    "        res.writeHead(200, {'Content-Type': 'application/json'}); res.end('{}');\n"
+                    "      } else if (urlPath === '/spider/bili/3/play') {\n"
+                    "        res.writeHead(200, {'Content-Type': 'application/json'});\n"
+                    "        res.end(JSON.stringify({parse: 0, url: `http://127.0.0.1:${port}/spider/bili/3/proxy/mpd/0?id=1`}));\n"
+                    "      } else if (urlPath === '/spider/bili/3/proxy/mpd/0') {\n"
+                    "        res.writeHead(200, {'Content-Type': 'application/dash+xml; charset=utf-8'});\n"
+                    "        res.end(`<MPD><BaseURL><![CDATA[http://127.0.0.1:${port}/spider/bili/3/proxy/seg/abc123]]></BaseURL></MPD>`);\n"
+                    "      } else if (urlPath === '/spider/bili/3/proxy/seg/abc123') {\n"
+                    "        res.writeHead(200, {'Content-Type': 'video/iso.segment'});\n"
+                    "        res.end('SEG_OK');\n"
+                    "      } else {\n"
+                    "        res.writeHead(404); res.end('nope');\n"
+                    "      }\n"
+                    "    });\n"
+                    "  });\n"
+                    "  await new Promise((r, j) => { srv.once('error', j); srv.listen(3000, '0.0.0.0', r); });\n"
+                    "}\n"
+                    "async function stop() { if (srv) await new Promise(r => srv.close(r)); }\n"
+                    "module.exports = { start, stop };\n"
+                ).encode("utf-8")
+                h = hashlib.sha256(bundle_code).hexdigest()
+                (tmp_path / h).mkdir(parents=True, exist_ok=True)
+                (tmp_path / h / "index.cjs").write_bytes(bundle_code)
+                ready_file = tmp_path / "ready.json"
+                host_script = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "catpaw" / "host.cjs"
+                proc = subprocess.Popen(
+                    [node_bin, "--no-expose-wasm", str(host_script), str(tmp_path), str(ready_file), "--embedded"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                try:
+                    for _ in range(100):
+                        if ready_file.is_file():
+                            break
+                        time.sleep(0.05)
+                    self.assertTrue(ready_file.is_file(), "host.cjs failed to emit ready.json")
+                    ready = json.loads(ready_file.read_text(encoding="utf-8"))
+                    port, secret = int(ready["port"]), str(ready["secret"])
+
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    conn.request("GET", f"/{secret}/{h}/api/spider/bili/3?play=1&flag=B")
+                    r1 = conn.getresponse()
+                    play_json = json.loads(r1.read().decode("utf-8"))
+                    mpd_url = play_json["url"]
+                    self.assertIn(f"127.0.0.1:{port}/{secret}/{h}/spider/bili/3/proxy/mpd/0", mpd_url)
+
+                    mpd_path = mpd_url.split(f"127.0.0.1:{port}", 1)[1]
+                    conn.request("GET", mpd_path)
+                    r2 = conn.getresponse()
+                    self.assertEqual(r2.status, 200)
+                    mpd_body = r2.read().decode("utf-8")
+                    expected_seg = f"http://127.0.0.1:{port}/{secret}/{h}/spider/bili/3/proxy/seg/abc123"
+                    self.assertIn(f"<![CDATA[{expected_seg}]]>", mpd_body, f"DASH BaseURL must be rewritten to publicBase, got: {mpd_body}")
+
+                    seg_path = f"/{secret}/{h}/spider/bili/3/proxy/seg/abc123"
+                    conn.request("GET", seg_path)
+                    r3 = conn.getresponse()
+                    seg_body = r3.read().decode("utf-8")
+                    self.assertEqual(r3.status, 200, f"DASH segment must NOT be 403 route_not_exposed, got HTTP {r3.status}: {seg_body}")
+                    self.assertEqual(seg_body, "SEG_OK")
+                    conn.close()
+                finally:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except Exception:
+                        proc.kill()
+                    for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                        if pipe:
+                            try:
+                                pipe.close()
+                            except Exception:
+                                pass
+
 
 if __name__ == "__main__":
     unittest.main()

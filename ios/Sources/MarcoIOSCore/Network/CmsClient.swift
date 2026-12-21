@@ -2510,7 +2510,7 @@ public final class CmsClient: @unchecked Sendable {
         let trimmed = api.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
         guard lower.hasPrefix("catpaw://"),
-              let comps = URLComponents(string: trimmed),
+              let comps = URLComponents(string: CmsParser.normalizeUrl(trimmed)),
               let host = comps.host?.lowercased(),
               CatpawSourceHost.isValidBundleHash(host)
         else {
@@ -2526,7 +2526,7 @@ public final class CmsClient: @unchecked Sendable {
     public static func catpawSiteBundleHash(_ site: CmsSite) -> String? {
         let trimmed = site.api.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.lowercased().hasPrefix("catpaw://"),
-              let comps = URLComponents(string: trimmed),
+              let comps = URLComponents(string: CmsParser.normalizeUrl(trimmed)),
               let host = comps.host?.lowercased(),
               CatpawSourceHost.isValidBundleHash(host)
         else {
@@ -5403,6 +5403,11 @@ public final class CmsClient: @unchecked Sendable {
                             if !extra.isEmpty {
                                 mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, extra])
                             }
+                            if let pUrl = (obj["playUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !pUrl.isEmpty
+                            {
+                                spiderPlayUrl = pUrl
+                            }
                             if let rawSubs = obj["subs"] as? [[String: Any]] {
                                 let normalizedSubs = rawSubs.map { entry -> [String: String] in
                                     var out: [String: String] = [:]
@@ -5971,7 +5976,7 @@ public final class CmsClient: @unchecked Sendable {
 
         if !Self.isLoopbackHttpUrl(urlStr),
            !Self.isEmptyOrPlaceholderPlayUrl(urlStr),
-           NetdiskShareResolver.detectDriveKey(for: urlStr, lineName: lineName) != nil
+           NetdiskShareResolver.shouldInterceptForNativeNetdisk(rawUrl: urlStr, lineName: lineName)
         {
             return try await resolveViaNativeNetdisk(
                 rawUrl: urlStr,
@@ -6719,6 +6724,30 @@ public final class CmsClient: @unchecked Sendable {
             return true
         }
 
+        // Extensionless object-storage presigned links (e.g. S3/EOS `response-content-disposition=attachment; filename*=...mp4`)
+        // frequently return `application/octet-stream` / `binary/octet-stream`, which AVPlayer rejects directly unless wrapped.
+        if !isExplicitDirectContainer
+            && ext.isEmpty
+            && (lowerQuery.contains("response-content-disposition=") || lowerQuery.contains("content-disposition="))
+        {
+            return true
+        }
+
+        // Extensionless CatPaw spider local proxy streams or extensionless streams with custom headers
+        // (e.g. `User-Agent: tdc.8260`, `qqlive`, or custom tokens like `Badci`) must pass through
+        // LocalHeaderProxyServer so cross-host segments keep required headers and disguised MIME types get washed.
+        if !isExplicitDirectContainer && ext.isEmpty && !isLive {
+            let hasCustomStreamHeader = headers.contains { key, value in
+                let lowerKey = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let cleanVal = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleanVal.isEmpty else { return false }
+                return lowerKey != "accept" && lowerKey != "accept-language" && lowerKey != "accept-encoding"
+            }
+            if hasCustomStreamHeader || lowerPath.contains("/proxy/") {
+                return true
+            }
+        }
+
         let hasStrictAntiHotlinkHeader = headers.contains { key, value in
             let lowerKey = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let cleanVal = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -6801,6 +6830,44 @@ public final class CmsClient: @unchecked Sendable {
             return lk == "origin" || lk == "cookie" || (lk == "authorization" && val.lowercased().hasPrefix("basic "))
         }
         return hasStrictProxyHeader
+    }
+
+    /// Returns `true` when Tier 4 (`mpvMultiCoreSoftware`) may safely unwrap an active
+    /// `LocalHeaderProxyServer` HLS/HTTP session back to direct FFmpeg/libmpv transport
+    /// (`tls-verify=no` + HTTP/1.1 + `stream-lavf-o` reconnect) after proxied Tier 3 already
+    /// failed with a loading/network error (never bypassing netdisk, offline, `data:`,
+    /// disguised-format, or credentialed `Cookie`/`Authorization` sessions).
+    public static func canBypassHeaderProxyForTier4DirectMpv(
+        originalUrlString: String,
+        allowInvalidCert: Bool = false,
+        headers: [String: String] = [:],
+        isNetdisk: Bool = false,
+        isOffline: Bool = false,
+        hasUnknownFormat: Bool = false
+    ) -> Bool {
+        if isNetdisk || isOffline || allowInvalidCert || hasUnknownFormat {
+            return false
+        }
+        let normalized = CmsParser.normalizeUrl(originalUrlString)
+        guard let url = URL(string: normalized),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !host.isEmpty,
+              host != "127.0.0.1", host != "localhost", host != "::1"
+        else {
+            return false
+        }
+        let sensitiveKeys: Set<String> = [
+            "cookie", "cookie2", "authorization", "proxy-authorization",
+            "x-emby-token", "x-emby-authorization", "x-plex-token",
+        ]
+        let hasCredentials = headers.contains { key, value in
+            let lk = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !clean.isEmpty && sensitiveKeys.contains(lk)
+        }
+        return !hasCredentials
     }
 
     /// Decodes a spider-synthesized `data:` URI containing an `#EXTM3U` HLS playlist (base64 or percent-encoded).

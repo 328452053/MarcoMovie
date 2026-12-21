@@ -237,6 +237,7 @@ public final class MarcoMpvMetalView: UIView {
 
     private static let defaultDemuxerLavfOptions =
         "seg_max_retry=5,strict=experimental,allowed_extensions=ALL,protocol_whitelist=[udp,rtp,tcp,tls,data,file,http,https,crypto]"
+    private static let defaultStreamLavfOptions = IosMpvProfile.defaultStreamLavfOptions
 
     // Metal pipeline state (zero external .metallib required).
     private let metalRenderQueue = DispatchQueue(
@@ -1448,6 +1449,7 @@ public final class MarcoMpvMetalView: UIView {
         target.setPropertyString("cache-pause-wait", value: "1")
         target.setPropertyString("demuxer-readahead-secs", value: isLiveStream ? "5" : "20")
         target.setPropertyString("demuxer-lavf-o", value: Self.defaultDemuxerLavfOptions)
+        target.setPropertyString("stream-lavf-o", value: Self.defaultStreamLavfOptions)
 
         // RAM-tiered demuxer cache sizing matching physical iOS device memory.
         let memGiB = Double(ProcessInfo.processInfo.physicalMemory) / (1024.0 * 1024.0 * 1024.0)
@@ -1830,6 +1832,7 @@ public final class MarcoMpvMetalView: UIView {
         target.setPropertyString("cache-pause-wait", value: "1")
         target.setPropertyString("demuxer-readahead-secs", value: isLive ? "5" : "20")
         target.setPropertyString("demuxer-lavf-o", value: Self.defaultDemuxerLavfOptions)
+        target.setPropertyString("stream-lavf-o", value: Self.defaultStreamLavfOptions)
         target.setPropertyString("cache-secs", value: isLive ? "6" : "28")
         if let plan = adaptivePlan ?? activeAdaptivePlan {
             applyAdaptivePlanToBridge(plan, target: target)
@@ -1839,6 +1842,7 @@ public final class MarcoMpvMetalView: UIView {
         }
         // Re-assert fast-start & resilient demuxer options after adaptive plan application.
         target.setPropertyString("demuxer-lavf-o", value: Self.defaultDemuxerLavfOptions)
+        target.setPropertyString("stream-lavf-o", value: Self.defaultStreamLavfOptions)
         target.setPropertyString("cache-pause-initial", value: "no")
         target.setPropertyString("cache-pause-wait", value: "1")
         target.setPropertyString("demuxer-readahead-secs", value: isLive ? "5" : "20")

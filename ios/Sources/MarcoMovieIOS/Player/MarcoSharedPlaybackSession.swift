@@ -87,6 +87,20 @@ public final class MarcoSharedPlaybackSession {
         }
     }
     public var isMuted: Bool = false
+    public var dramaSpeedState: DramaPlaybackSpeedState
+
+    public var currentPlaybackRate: Float {
+        dramaSpeedState.rate
+    }
+
+    @discardableResult
+    public func setDramaPlaybackRate(_ rate: Float) -> Float {
+        dramaSpeedState.setRate(rate)
+    }
+
+    public func resetPlaybackRateForNewDrama(scopeKey: String = "") {
+        dramaSpeedState.resetToDefault(scopeKey: scopeKey)
+    }
 
     public var currentResolvedPlayback: ResolvedPlayback?
     public var currentResolvedURL: URL?
@@ -143,6 +157,14 @@ public final class MarcoSharedPlaybackSession {
         rangeProxy: NetdiskRangeProxyServer? = nil
     ) {
         self.currentContext = context
+        self.dramaSpeedState = DramaPlaybackSpeedState(
+            scopeKey: DramaPlaybackSpeedState.makeScopeKey(
+                videoTitle: context.video.title,
+                videoId: context.video.id,
+                siteKey: context.site?.key
+            ),
+            rate: DramaPlaybackSpeedState.defaultRate
+        )
         self.headerProxy = headerProxy ?? AppStateStore.shared.headerProxy
         self.rangeProxy = rangeProxy ?? AppStateStore.shared.rangeProxy
         self.currentLineIndex = context.initialLineIndex
