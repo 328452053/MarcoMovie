@@ -1173,7 +1173,7 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
 
     // Backing Data — Subscriptions & Live Sources
     typealias WalletSources = (
-        subscriptions: [SubscriptionEntry], standalone: [StandaloneLiveSource], bundled: [LiveSource]
+        subscriptions: [SubscriptionEntry], standalone: [StandaloneLiveSource], merged: [LiveSource]
     )
     var readWalletSources: @MainActor (AppStateStore) -> WalletSources = { store in
         let isPrivate = store.isPrivacySpaceUnlocked
@@ -1730,7 +1730,7 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
             if !bundledLives.isEmpty {
                 sections.append(sourcePickerMenu(title: "查看订阅内置直播源", symbol: "tv") { controller in
                     controller.bundledLives.enumerated().map { index, source in
-                        (source.name, "live_bundled_\(index)_\(source.id)")
+                        (source.name, Self.bundledCardID(source, at: index))
                     }
                 })
             }
@@ -1956,20 +1956,40 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
 
     // MARK: - Data Refresh
 
+    private static func isEmbeddedPlaylist(_ address: String) -> Bool {
+        address.prefix(5).lowercased() == "data:"
+    }
+
+    // These IDs only join a menu item to its current deck. LiveSource.id includes
+    // the entire URL, which can itself be a multi-megabyte base64 playlist.
+    private static func bundledCardID(_ live: LiveSource, at index: Int) -> String {
+        var identity = Hasher()
+        identity.combine(live.subscriptionId)
+        identity.combine(live.name)
+        identity.combine(live.url)
+        return "live_bundled_\(index)_\(identity.finalize())"
+    }
+
+    private static func bundledSources(in sources: WalletSources) -> [LiveSource] {
+        func addressKey(_ raw: String) -> String {
+            // Base64 is case sensitive. Preserve the original string buffer.
+            if isEmbeddedPlaylist(raw) { return raw }
+            return raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        let standaloneURLs = Set(sources.standalone.lazy.map { addressKey($0.url) }.filter { !$0.isEmpty })
+        return sources.merged.filter { live in
+            // buildOwnershipConfig includes enabled imports, even local files with no URL.
+            guard !live.subscriptionId.hasPrefix("standalone_live:") else { return false }
+            return standaloneURLs.isEmpty || !standaloneURLs.contains(addressKey(live.url))
+        }
+    }
+
     private func refreshAllUI(refreshSourceCenters: Bool = true, animatedDeck: Bool = false) {
         // 1. Subscriptions & Live Sources
         let sources = readWalletSources(store)
         subscriptions = sources.subscriptions
         standaloneLives = sources.standalone
-        let standaloneUrls = Set(
-            standaloneLives
-                .map { $0.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-                .filter { !$0.isEmpty }
-        )
-        bundledLives = sources.bundled.filter { live in
-            let normalized = live.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            return normalized.isEmpty || !standaloneUrls.contains(normalized)
-        }
+        bundledLives = Self.bundledSources(in: sources)
 
         // 2. 11 Personal Netdisks snapshot
         let snapshots = snapshotDriveCredentials(for: Self.displayProviders)
@@ -2225,7 +2245,7 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         for live in standaloneLives {
             let pattern = patterns[specs.count % patterns.count]
 
-            let isLocalInline = live.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let isLocalInline = Self.isEmbeddedPlaylist(live.url) || live.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let subtitle = isLocalInline
                 ? "本地文件导入 · \(live.logoTemplate.isEmpty ? "默认台标" : "自定义台标")"
                 : (live.logoTemplate.isEmpty ? "远程 M3U / TXT 直播频道源" : "自定义台标模板已配置")
@@ -2287,7 +2307,8 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
             let pattern = patterns[specs.count % patterns.count]
 
             let ownerSub = owners[live.subscriptionId]
-            let ownerName = ownerSub?.name ?? (live.origin.isEmpty ? "订阅内置" : live.origin)
+            let origin = live.origin.isEmpty || Self.isEmbeddedPlaylist(live.origin) ? "订阅内置" : live.origin
+            let ownerName = ownerSub?.name ?? origin
             let subtitle = "来自订阅：\(ownerName)"
 
             var quickActions: [MarcoWalletQuickActionSpec] = []
@@ -2312,7 +2333,7 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
 
             specs.append(
                 MarcoWalletCardSpec(
-                    id: "live_bundled_\(idx)_\(live.id)",
+                    id: Self.bundledCardID(live, at: idx),
                     title: live.name.isEmpty ? "订阅直播源" : live.name,
                     tag: "订阅内置",
                     subtitle: subtitle,
@@ -2779,14 +2800,19 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         toggleRow.addArrangedSubview(toggleLbl)
         toggleRow.addArrangedSubview(sw)
 
-        let addrText = currentLive.url.isEmpty
-            ? "内联本地直播列表（约 \(max(1, currentLive.inlineContent.count / 1024)) KB）"
-            : currentLive.url
+        let addrText: String
+        if currentLive.url.isEmpty {
+            addrText = "内联本地直播列表（约 \(max(1, currentLive.inlineContent.utf8.count / 1024)) KB）"
+        } else if Self.isEmbeddedPlaylist(currentLive.url) {
+            addrText = "内嵌播放列表"
+        } else {
+            addrText = currentLive.url
+        }
         var rows: [UIView] = [
             toggleRow,
             makeKeyValueRow(
                 label: "来源类型",
-                value: currentLive.url.isEmpty ? "本地文件导入（M3U / TXT）" : "独立远程直播源"
+                value: currentLive.url.isEmpty || Self.isEmbeddedPlaylist(currentLive.url) ? "本地播放列表（M3U / TXT）" : "独立远程直播源"
             ),
             makeKeyValueRow(label: "直播源地址", value: addrText, monospaced: true),
         ]
@@ -2810,7 +2836,11 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
 
         let rows: [UIView] = [
             makeKeyValueRow(label: "所属订阅源", value: ownerName),
-            makeKeyValueRow(label: "直播源地址", value: live.url.isEmpty ? "订阅内嵌直播源" : live.url, monospaced: true),
+            makeKeyValueRow(
+                label: "直播源地址",
+                value: live.url.isEmpty || Self.isEmbeddedPlaylist(live.url) ? "订阅内嵌直播源" : live.url,
+                monospaced: true
+            ),
             makeKeyValueRow(
                 label: "同步说明",
                 value: "订阅内置直播源随对应订阅自动更新与启停，如需独立控制可在所属订阅卡片中管理。"

@@ -3117,9 +3117,9 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 }
                 wallet.view.layoutIfNeeded()
                 XCTAssertEqual(wallet.activeWalletTabForTesting, .live)
-                XCTAssertEqual(deck.cardCountForTesting, snapshot.standalone.count + snapshot.bundled.count)
+                XCTAssertEqual(deck.cardCountForTesting, snapshot.standalone.count + snapshot.merged.count)
                 XCTAssertEqual(deck.accessibilityIdentifier, "marco.settings.sources.live_wallet")
-                if !snapshot.bundled.isEmpty {
+                if !snapshot.merged.isEmpty {
                     let cards = wallet.buildLiveSourceCardSpecs().dropFirst()
                     XCTAssertEqual(cards.map(\.subtitle), [
                         "来自订阅：内置频道", "来自订阅：订阅内置", "来自订阅：订阅内置", "来自订阅：正常订阅",
@@ -3132,9 +3132,37 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                     wallet.view.layoutIfNeeded()
                     XCTAssertEqual(wallet.activeWalletTabForTesting, tab)
                 }
-                XCTAssertEqual(deck.cardCountForTesting, snapshot.standalone.count + snapshot.bundled.count)
+                XCTAssertEqual(deck.cardCountForTesting, snapshot.standalone.count + snapshot.merged.count)
             }
         }
+    }
+
+    func testMixedLiveWalletSkipsMergedImportsAndKeepsInlineCardsDistinct() throws {
+        let file = StandaloneLiveSource(id: "a", name: "本地", inlineContent: "#EXTM3U")
+        let remote = StandaloneLiveSource(id: "b", name: "远程", url: "https://example.invalid/list.m3u")
+        let dataURL = "data:text/plain;base64," + String(repeating: "QUJD", count: 65536)
+        let merged = [
+            file.toLiveSource(), remote.toLiveSource(),
+            LiveSource(name: "同地址", url: remote.url, subscriptionId: "sub"),
+            LiveSource(name: "内嵌频道", url: "", subscriptionId: "sub", inlineContent: "#EXTM3U"),
+            LiveSource(name: "内嵌频道", url: dataURL, subscriptionId: "sub"),
+        ]
+        let wallet = ConfigCenterViewController(initialTab: .live)
+        wallet.readWalletSources = { _ in
+            ([SubscriptionEntry(id: "sub", name: "频道订阅")], [file, remote], merged)
+        }
+        wallet.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        wallet.view.layoutIfNeeded()
+        let cards = wallet.buildLiveSourceCardSpecs()
+        XCTAssertEqual(cards.map(\.title), ["本地", "远程", "内嵌频道", "内嵌频道"])
+        XCTAssertEqual(Set(cards.map(\.id)).count, 4)
+        XCTAssertTrue(cards.allSatisfy { $0.id.utf8.count < 128 })
+        XCTAssertEqual(wallet.liveSourcesWalletDeckForTesting.cardCountForTesting, 4)
+        wallet.selectWalletTabForTesting(.subscriptions)
+        wallet.selectWalletTabForTesting(.live)
+        XCTAssertEqual(wallet.buildLiveSourceCardSpecs().map(\.id), cards.map(\.id))
+        let embedded = try XCTUnwrap(cards.last)
+        XCTAssertNotNil(embedded.expandedBodyBuilder?())
     }
 
     func testSettingsWalletShortcutsAndSearchStayInSync() throws {
