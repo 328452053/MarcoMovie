@@ -937,6 +937,8 @@ public actor CatpawSourceHost {
             || code.contains("module['exports']")
             || code.contains("module[\"exports\"]")
             || code.contains("exports.start")
+            || code.contains("Object.assign(exports")
+            || code.contains("Object.assign(module.exports")
         let exportsStartAndStop = hasCjsExport
             && (code.contains("'start':start")
                 || code.contains("\"start\":start")

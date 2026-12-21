@@ -1321,7 +1321,7 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
             alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
                 guard let self = self else { return }
                 self.liveSourcesWalletDeck.putBackLiftedCard(animated: false)
-                self.store.storage.removeStandaloneLiveSource(id: currentLive.id)
+                self.store.storage.deleteStandaloneLiveSource(id: currentLive.id)
                 self.store.reloadConfig()
                 if !currentLive.isPrivate {
                     self.store.scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
