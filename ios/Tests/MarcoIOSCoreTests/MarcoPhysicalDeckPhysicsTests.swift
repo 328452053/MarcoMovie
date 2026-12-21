@@ -39,21 +39,46 @@ final class MarcoPhysicalDeckPhysicsTests: XCTestCase {
         // Gentle single-step pinch from tightDeck -> fannedStack
         let gentleExpand = Physics.continuousLinearPinchProgress(from: MarcoDeckSpacingMode.tightDeck.presetProgress, scale: 1.55)
         XCTAssertEqual(
-            Physics.resolvedPinchTargetMode(from: .tightDeck, liveLinearProgress: gentleExpand, scale: 1.55),
+            Physics.linearMode(for: gentleExpand),
             .fannedStack
         )
         // Wide continuous pinch from tightDeck -> spacedGallery in a single sweep
         let wideExpand = Physics.continuousLinearPinchProgress(from: MarcoDeckSpacingMode.tightDeck.presetProgress, scale: 2.8)
         XCTAssertEqual(
-            Physics.resolvedPinchTargetMode(from: .tightDeck, liveLinearProgress: wideExpand, scale: 2.8),
+            Physics.linearMode(for: wideExpand),
             .spacedGallery
         )
         // Micro accidental pinch stays on current mode
         let microPinch = Physics.continuousLinearPinchProgress(from: MarcoDeckSpacingMode.fannedStack.presetProgress, scale: 1.08)
         XCTAssertEqual(
-            Physics.resolvedPinchTargetMode(from: .fannedStack, liveLinearProgress: microPinch, scale: 1.08),
+            Physics.linearMode(for: microPinch),
             .fannedStack
         )
+    }
+
+    func testPinchKeepsFingerAnchorAndNeverEntersTabletop() {
+        let initial = 0.46
+        let oldPitch = Physics.visualPitch(for: initial, cardHeight: 200)
+        for step in 0...100 {
+            let scale = 0.65 + Double(step) / 100
+            let progress = Physics.continuousLinearPinchProgress(from: initial, scale: scale)
+            XCTAssertTrue(Physics.linearMode(for: progress).isLinearStack)
+            if progress > 0.04 && progress < 0.98 {
+                XCTAssertEqual(Physics.continuousLinearPinchProgress(from: progress, scale: 1 / scale), initial, accuracy: 1e-9)
+            }
+            let offset = Physics.adjustedScrollOffsetForLinearPinch(
+                oldLinearProgress: initial, newLinearProgress: progress, oldOffset: oldPitch * 12,
+                cardCount: 500, cardHeight: 200, viewportHeight: 850, topInset: 100,
+                bottomInset: 90, anchorViewportY: 358
+            )
+            let cards = Physics.layoutLinearStackCards(
+                cardCount: 500, linearProgress: progress, scrollOffset: offset, cardHeight: 200,
+                viewportHeight: 850, topInset: 100, bottomInset: 90, visibleOnly: true
+            )
+            let anchor = cards.first { $0.index == 15 }
+            XCTAssertEqual((anchor?.viewportCenterY ?? 0) - 100, 358, accuracy: 1e-7)
+            XCTAssertTrue(cards.allSatisfy { $0.rotationZRadians == 0 })
+        }
     }
 
     func testWindowIncludesAllFadingCardsAndPreservesAbsoluteIndices() {

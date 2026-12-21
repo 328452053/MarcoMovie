@@ -8443,8 +8443,21 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertGreaterThan(fannedYs[1] - fannedYs[0], 55.0, "Fanned stack must reveal upper card headers")
         XCTAssertLessThan(fannedYs[1] - fannedYs[0], 130.0, "Fanned stack must keep overlapping cascade")
 
+        // A gentle pinch must survive release, a cancelled pinch and a tab change.
+        let startProgress = netdiskDeck.spacingProgress
+        netdiskDeck.pinchForTesting(scale: 1.08, at: 160)
+        let adjusted = netdiskDeck.spacingProgress
+        XCTAssertGreaterThan(adjusted, startProgress)
+        XCTAssertEqual(adjusted, MarcoPhysicalDeckPhysics.continuousLinearPinchProgress(
+            from: startProgress, scale: 1.08
+        ), accuracy: 1e-7)
+        netdiskDeck.setSpacingProgress(0.74, animated: false)
+        XCTAssertTrue(netdiskDeck.currentSpacingMode.isLinearStack)
+        XCTAssertEqual(netdiskDeck.cardTransformsForTesting[1].m12, 0, accuracy: 0.0001)
+        netdiskDeck.setSpacingProgress(adjusted, animated: false)
         netdiskDeck.scrollToCard(at: 2, animated: false)
         netdiskDeck.pinchForTesting(scale: 0.61, at: 200, cancelled: true)
+        XCTAssertEqual(netdiskDeck.spacingProgress, adjusted)
         XCTAssertEqual(netdiskDeck.activeSpacingModeForTesting, .fannedStack)
 
         netdiskDeck.setSpacingMode(.spacedGallery, animated: true)

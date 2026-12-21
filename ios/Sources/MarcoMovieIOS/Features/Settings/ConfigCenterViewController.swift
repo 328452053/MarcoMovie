@@ -1738,7 +1738,8 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
                 identifier: UIAction.Identifier(rawValue: "marco.wallet.layout.\(target.rawValue)"),
                 state: target == mode ? .on : .off
             ) { [weak self] _ in
-                guard let self = self, self.walletDeck.spacingProgress != target.presetProgress else { return }
+                guard let self, self.walletDeck.currentSpacingMode != target ||
+                    self.walletDeck.spacingProgress != target.presetProgress else { return }
                 MarcoHaptics.selection()
                 self.walletDeck.setSpacingMode(target, animated: true)
             }

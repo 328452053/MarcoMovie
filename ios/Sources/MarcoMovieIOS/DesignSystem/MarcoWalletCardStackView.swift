@@ -905,12 +905,10 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     /// Fired when a card smoothly expands into the docked detail view (`true`) or returns to the deck (`false`).
     public var onCardExpansionChanged: ((Bool, String?) -> Void)?
 
-    /// The selected detent. A live pinch interpolates poses until it settles.
+    /// Stack density is independent of the tabletop, even at the same numeric value.
     public private(set) var spacingProgress: Double = MarcoPhysicalDeckPhysics.defaultSpacingProgress
 
-    public var currentSpacingMode: MarcoDeckSpacingMode {
-        MarcoPhysicalDeckPhysics.mode(for: spacingProgress)
-    }
+    public private(set) var currentSpacingMode: MarcoDeckSpacingMode = .fannedStack
 
     /// Legacy compatibility property (`true` when spaced out to flat gallery list).
     public var isFanned: Bool {
@@ -1179,16 +1177,23 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     }
 
     public func setSpacingMode(_ mode: MarcoDeckSpacingMode, animated: Bool, showHud: Bool = false) {
-        setSpacingProgress(mode.presetProgress, animated: animated, showHud: showHud)
+        applySpacing(mode, progress: mode.presetProgress, animated: animated, showHud: showHud)
     }
 
+    /// Set a continuous vertical spacing. Use setSpacingMode(.scattered, ...) for the tabletop.
     public func setSpacingProgress(_ progress: Double, animated: Bool, showHud: Bool = false) {
-        let oldMode = currentSpacingMode
+        let value = MarcoPhysicalDeckPhysics.clamp(progress, min: 0, max: 1)
+        applySpacing(MarcoPhysicalDeckPhysics.linearMode(for: value), progress: value, animated: animated, showHud: showHud)
+    }
+
+    private func applySpacing(_ mode: MarcoDeckSpacingMode, progress: Double, animated: Bool, showHud: Bool) {
+        let changed = currentSpacingMode != mode || spacingProgress != progress
         let index = retainedIndex ?? lastPoses.first(where: \.isFocal)?.index ?? 0
         retainedIndex = index
-        spacingProgress = MarcoPhysicalDeckPhysics.clamp(progress, min: 0, max: 1)
+        currentSpacingMode = mode
+        spacingProgress = progress
         layoutDeckCards(animated: animated, offset: CGFloat(index) * cardStride)
-        if oldMode != currentSpacingMode {
+        if changed {
             onSpacingModeChanged?(currentSpacingMode, spacingProgress)
         }
         if showHud { showPinchHud(for: currentSpacingMode, autoHide: true) }
@@ -1331,6 +1336,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         switch recognizer.state {
         case .began:
             beginPinch(at: recognizer.location(in: self).y)
+            updatePinch(scale: Double(recognizer.scale))
         case .changed:
             updatePinch(scale: Double(recognizer.scale))
         case .ended, .cancelled, .failed:
@@ -1392,22 +1398,16 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
                 bottomInset: Double(deckBottomInset),
                 anchorViewportY: gesture.anchorY
             ))
-            let resolved = MarcoPhysicalDeckPhysics.resolvedPinchTargetMode(
-                from: gesture.startMode,
-                liveLinearProgress: liveProgress,
-                scale: scale,
-                committed: gesture.committed
-            )
+            let resolved = MarcoPhysicalDeckPhysics.linearMode(for: liveProgress)
             gesture.liveLinearProgress = liveProgress
             gesture.liveOffset = liveOffset
             if resolved != gesture.candidateMode {
                 gesture.candidateMode = resolved
-                gesture.committed = resolved != gesture.startMode
                 MarcoHaptics.selection()
                 showPinchHud(for: resolved, autoHide: false)
             }
+            updateSpacingReadout(mode: resolved, progress: liveProgress)
             pinch = gesture
-            guard !UIAccessibility.isReduceMotionEnabled else { return }
             let poses = MarcoPhysicalDeckPhysics.layoutLinearStackCards(
                 cardCount: specs.count,
                 linearProgress: liveProgress,
@@ -1435,13 +1435,15 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
                 bottomInset: Double(deckBottomInset),
                 anchorViewportY: gesture.anchorY
             ))
-            let willCommit = fraction >= (gesture.committed ? 0.36 : 0.48)
-            let resolved = willCommit ? target : .scattered
+            let resolved = MarcoPhysicalDeckPhysics.resolvedPinchTargetMode(
+                from: .scattered, liveLinearProgress: target.presetProgress,
+                scale: scale, committed: gesture.committed
+            )
             gesture.liveLinearProgress = target.presetProgress
             gesture.liveOffset = targetOffset
             if resolved != gesture.candidateMode {
                 gesture.candidateMode = resolved
-                gesture.committed = willCommit
+                gesture.committed = resolved != .scattered
                 MarcoHaptics.selection()
                 showPinchHud(for: resolved, autoHide: false)
             }
@@ -1459,33 +1461,26 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         guard let gesture = pinch else { return }
         pinch = nil
         let target = cancelled ? gesture.startMode : gesture.candidateMode
-        let changed = target != gesture.startMode
-        let cardHeight = Double(resolvedCardSize().height)
-        let finalOffset: CGFloat
-        if changed {
-            if gesture.startMode.isLinearStack {
-                finalOffset = CGFloat(MarcoPhysicalDeckPhysics.adjustedScrollOffsetForLinearPinch(
-                    oldLinearProgress: gesture.liveLinearProgress,
-                    newLinearProgress: target.presetProgress,
-                    oldOffset: Double(gesture.liveOffset),
-                    cardCount: specs.count,
-                    cardHeight: cardHeight,
-                    viewportHeight: Double(bounds.height),
-                    topInset: Double(deckTopInset),
-                    bottomInset: Double(deckBottomInset),
-                    anchorViewportY: gesture.anchorY
-                ))
-            } else {
-                finalOffset = gesture.liveOffset
-            }
-            spacingProgress = target.presetProgress
+        let keepPreview = !cancelled && target.isLinearStack
+        if keepPreview {
+            currentSpacingMode = target
+            spacingProgress = gesture.liveLinearProgress
             retainedIndex = nil
             onSpacingModeChanged?(target, spacingProgress)
-        } else {
-            finalOffset = gesture.startOffset
         }
-        layoutDeckCards(animated: true, offset: finalOffset)
+        // The linear preview already has its final geometry. Commit its exact
+        // scroll offset without a second spring or a jump to the nearest preset.
+        layoutDeckCards(
+            animated: cancelled || !gesture.startMode.isLinearStack,
+            offset: keepPreview ? gesture.liveOffset : gesture.startOffset
+        )
         showPinchHud(for: target, autoHide: true)
+    }
+
+    private func updateSpacingReadout(mode: MarcoDeckSpacingMode, progress: Double) {
+        let percent = Int((100 * MarcoPhysicalDeckPhysics.visualPitch(for: progress, cardHeight: 200) / 200).rounded())
+        let text = "\(mode.displayTitle)  \(percent)%"
+        if pinchHudLabel.text != text { pinchHudLabel.text = text }
     }
 
     func pinchForTesting(scale: Double, at y: CGFloat, cancelled: Bool = false) {
@@ -1502,7 +1497,11 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             weight: .semibold,
             hierarchicalColor: MarcoColors.primaryText
         )
-        pinchHudLabel.text = mode.displayTitle
+        if mode.isLinearStack {
+            updateSpacingReadout(mode: mode, progress: spacingProgress)
+        } else {
+            pinchHudLabel.text = mode.displayTitle
+        }
         if pinchHudPill.alpha < 0.99 {
             UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
                 self.pinchHudPill.alpha = 1.0
@@ -1553,9 +1552,11 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     }
 
     private var cardStride: CGFloat {
-        CGFloat(MarcoPhysicalDeckPhysics.scrollStride(
-            for: spacingProgress, cardHeight: Double(resolvedCardSize().height)
-        ))
+        let height = Double(resolvedCardSize().height)
+        if isFocusedLayout {
+            return CGFloat(MarcoPhysicalDeckPhysics.scrollStride(for: spacingProgress, cardHeight: height))
+        }
+        return CGFloat(MarcoPhysicalDeckPhysics.linearScrollStride(for: spacingProgress, cardHeight: height))
     }
 
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -1603,10 +1604,12 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
                 card.layoutIfNeeded()
             }
         }
-        let height = CGFloat(MarcoPhysicalDeckPhysics.contentHeight(
-            cardCount: specs.count, spacingProgress: spacingProgress,
-            cardHeight: Double(cardSize.height), viewportHeight: Double(bounds.height),
-            topInset: Double(deckTopInset), bottomInset: Double(deckBottomInset)
+        let heightForMode = isFocusedLayout
+            ? MarcoPhysicalDeckPhysics.contentHeight
+            : MarcoPhysicalDeckPhysics.linearContentHeight
+        let height = CGFloat(heightForMode(
+            specs.count, spacingProgress, Double(cardSize.height), Double(bounds.height),
+            Double(deckTopInset), Double(deckBottomInset)
         ))
         let y = min(max(0, offset ?? scrollView.contentOffset.y), max(0, height - bounds.height))
         let snapshotBeforeStop = lastPoses
@@ -1650,11 +1653,14 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     }
 
     private func computedPoses(progress: Double? = nil, offset: CGFloat? = nil) -> [MarcoPhysicalDeckCardPose] {
-        MarcoPhysicalDeckPhysics.layoutCards(
-            cardCount: specs.count, spacingProgress: progress ?? spacingProgress,
-            scrollOffset: Double(offset ?? scrollView.contentOffset.y), cardHeight: Double(resolvedCardSize().height),
-            viewportHeight: Double(bounds.height), topInset: Double(deckTopInset),
-            bottomInset: Double(deckBottomInset), stretch: stretch, visibleOnly: true
+        // An explicit progress is the destination of a pinch out of the tabletop.
+        let layout = isFocusedLayout && progress == nil
+            ? MarcoPhysicalDeckPhysics.layoutCards
+            : MarcoPhysicalDeckPhysics.layoutLinearStackCards
+        return layout(
+            specs.count, progress ?? spacingProgress, Double(offset ?? scrollView.contentOffset.y),
+            Double(resolvedCardSize().height), Double(bounds.height), Double(deckTopInset),
+            Double(deckBottomInset), stretch, true
         )
     }
 

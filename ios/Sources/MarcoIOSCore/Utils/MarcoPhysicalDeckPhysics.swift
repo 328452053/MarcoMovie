@@ -121,37 +121,27 @@ public enum MarcoPhysicalDeckPhysics {
         guard scale.isFinite, scale > 0 else {
             return clamp(startLinearProgress, min: 0.04, max: 0.98)
         }
-        let clampedScale = clamp(scale, min: 0.22, max: 4.5)
-        let delta = log2(clampedScale) * 0.62
-        return clamp(startLinearProgress + delta, min: 0.04, max: 0.98)
+        // Scaling the shifted value preserves fine control near the compact
+        // end and lets an inverse pinch retrace the same path until clamped.
+        let live = (1 + startLinearProgress) * pow(scale, 0.64) - 1
+        return clamp(live, min: 0.04, max: 0.98)
     }
 
-    /// Resolves the target stack mode after releasing a pinch gesture.
-    /// Supports both gentle single-step pinches and wide multi-step pinches in one continuous motion.
+    /// A label for a continuous spacing value. The tabletop is a separate
+    /// presentation, never an intermediate step when fingers spread apart.
+    public static func linearMode(for progress: Double) -> MarcoDeckSpacingMode {
+        if progress <= 0.28 { return .tightDeck }
+        return progress < 0.70 ? .fannedStack : .spacedGallery
+    }
+
     public static func resolvedPinchTargetMode(
-        from startMode: MarcoDeckSpacingMode,
-        liveLinearProgress: Double,
-        scale: Double,
-        committed: Bool = false
+        from startMode: MarcoDeckSpacingMode, liveLinearProgress: Double,
+        scale: Double, committed: Bool = false
     ) -> MarcoDeckSpacingMode {
         guard scale.isFinite, scale > 0 else { return startMode }
-        let threshold = committed ? log2(1.16) : log2(1.24)
-        let logScale = log2(scale)
-        guard abs(logScale) >= threshold else { return startMode }
-
-        let expanding = logScale > 0
-        switch startMode {
-        case .tightDeck:
-            guard expanding else { return .tightDeck }
-            return liveLinearProgress >= 0.72 ? .spacedGallery : .fannedStack
-        case .fannedStack:
-            return expanding ? .spacedGallery : .tightDeck
-        case .spacedGallery:
-            guard !expanding else { return .spacedGallery }
-            return liveLinearProgress <= 0.26 ? .tightDeck : .fannedStack
-        case .scattered:
-            return expanding ? .spacedGallery : .tightDeck
-        }
+        if startMode.isLinearStack { return linearMode(for: liveLinearProgress) }
+        guard pinchFraction(scale: scale) >= (committed ? 0.36 : 0.48) else { return .scattered }
+        return pinchTarget(from: .scattered, expanding: scale > 1)
     }
 
     /// Legacy single-step helper kept for direct directional queries.
@@ -273,7 +263,9 @@ public enum MarcoPhysicalDeckPhysics {
         guard cardCount > 1 else { return 0 }
         let oldStride = linearScrollStride(for: oldLinearProgress, cardHeight: cardHeight)
         let newStride = linearScrollStride(for: newLinearProgress, cardHeight: cardHeight)
-        let anchor = max(0, min(viewportHeight - bottomInset, anchorViewportY) - topInset - cardHeight * 0.5)
+        // Anchor to the exposed top edges. In a tight stack the geometric
+        // center of a card can be several rows below the user's fingers.
+        let anchor = max(0, min(viewportHeight - bottomInset, anchorViewportY) - topInset)
         let index = (oldOffset + anchor) / max(1, oldStride)
         let newOffset = index * newStride - anchor
         let height = linearContentHeight(
