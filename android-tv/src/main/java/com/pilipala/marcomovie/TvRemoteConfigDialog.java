@@ -587,7 +587,10 @@ final class TvRemoteConfigDialog {
                         !rowObj.optString("_warehouseRoot", "").isEmpty()
                                 ? rowObj.optString("_warehouseRoot", "")
                                 : (a.config.warehouse == null ? "" : a.config.warehouse);
-                Cms.Config selected = Cms.parseConfig(SourceController.fetchImport(a, url), url);
+                Cms.Config selected =
+                        Cms.parseConfig(
+                                SourceController.fetchImport(a, url),
+                                SourceController.importOrigin(url));
                 if (a.multiSourceStore != null
                         && a.configStore != null
                         && !a.privateMode

@@ -80,12 +80,16 @@ final class SourceController {
     }
 
     static String importOrigin(String address) {
-        return com.pilipala.emby.CheckedScript.matches(address) ? "" : address;
+        if (address == null) return "";
+        return (com.pilipala.emby.CheckedScript.matches(address)
+                        || com.pilipala.emby.CheckedScript.hasCredentials(address))
+                ? ""
+                : address;
     }
 
-    static String fetchImport(android.content.Context context, String address) throws Exception {
-        if (!com.pilipala.emby.CheckedScript.matches(address)) return Cms.fetchImport(address);
-        com.pilipala.emby.CheckedScript script = com.pilipala.emby.CheckedScript.read(address);
+    private static String installOrWrapCheckedScript(
+            android.content.Context context, com.pilipala.emby.CheckedScript script)
+            throws Exception {
         if (com.pilipala.catpaw.CatPawHost.isBundle(script.code))
             return new com.pilipala.catpaw.CatPawHost(context).install(script.code);
         if (!Cms.looksLikeJsSpider(script.code, "")) throw new IOException("已校验的文件没有兼容的来源入口");
@@ -99,6 +103,46 @@ final class SourceController {
         return new org.json.JSONObject()
                 .put("sites", new org.json.JSONArray().put(site))
                 .toString();
+    }
+
+    static String fetchImport(android.content.Context context, String address) throws Exception {
+        if (com.pilipala.emby.CheckedScript.matches(address)) {
+            return installOrWrapCheckedScript(
+                    context, com.pilipala.emby.CheckedScript.read(address));
+        }
+        if (com.pilipala.emby.CheckedScript.isConfigJs(address)) {
+            boolean hasAuth = com.pilipala.emby.CheckedScript.hasCredentials(address);
+            Exception lastErr = null;
+            for (String candidate :
+                    com.pilipala.emby.CheckedScript.companionBundleCandidates(address)) {
+                try {
+                    if (com.pilipala.emby.CheckedScript.matches(candidate)) {
+                        return installOrWrapCheckedScript(
+                                context, com.pilipala.emby.CheckedScript.read(candidate));
+                    }
+                    String raw = Cms.fetchImport(candidate);
+                    if (com.pilipala.catpaw.CatPawHost.isBundle(raw)) {
+                        return new com.pilipala.catpaw.CatPawHost(context).install(raw);
+                    }
+                } catch (Exception err) {
+                    lastErr = err;
+                }
+            }
+            if (hasAuth) {
+                throw new IOException("猫源配置文件未找到可用的同目录入口，请改用 .js.md5 或检查账号密码");
+            }
+            if (lastErr != null) {
+                AppLog.w(
+                        "SourceController",
+                        "CatPaw config.js companion resolution fallback: "
+                                + lastErr.getClass().getSimpleName());
+            }
+        }
+        String raw = Cms.fetchImport(address);
+        if (raw != null && com.pilipala.catpaw.CatPawHost.isBundle(raw)) {
+            return new com.pilipala.catpaw.CatPawHost(context).install(raw);
+        }
+        return raw;
     }
 
     static boolean available(MainActivity a, Cms.Site s) {
@@ -2075,7 +2119,7 @@ final class SourceController {
                     Future<FetchedSpecOutcome> f = futures.get(i);
                     FetchedSpecOutcome o = new FetchedSpecOutcome(spec);
                     try {
-                        o = f.get(20L, java.util.concurrent.TimeUnit.SECONDS);
+                        o = f.get(55L, java.util.concurrent.TimeUnit.SECONDS);
                     } catch (Exception err) {
                         f.cancel(true);
                         o.error =
