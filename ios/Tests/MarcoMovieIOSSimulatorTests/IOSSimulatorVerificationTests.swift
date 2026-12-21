@@ -8516,7 +8516,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         // 2. Custom Source Group Persistence, Pan-Search Isolation & Dedicated PanSearchViewController
         let syntheticJson = """
         {"sites":[
-          {"key":"sim26_demo","name":"分组回归片源","type":3,"api":"csp_Demo","searchable":1},
+          {"key":"sim26_demo","name":"分组回归片源","type":1,"api":"https://cms.marco.test/api.php/provide/vod/","searchable":1},
           {"key":"sim26_quanpan","name":"搜索|全盘","type":3,"api":"csp_PanSou","searchable":1}
         ]}
         """
@@ -8546,6 +8546,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         store.isSimulatorDemoMode = false
         let regularVodPool = SearchViewController.eligibleSearchableSites(store: store)
         let panOnlyPool = PanSearchViewController.eligiblePanSearchSites(store: store)
+        XCTAssertTrue(
+            regularVodPool.contains(where: { $0.rawKey == "sim26_demo" }),
+            "Regular VOD search must retain supported movie/TV VOD sites"
+        )
         XCTAssertFalse(
             regularVodPool.contains(where: { $0.rawKey == "sim26_quanpan" }),
             "Regular VOD search must exclude dedicated pan-search lines (`搜索|全盘`)"
@@ -8553,6 +8557,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertTrue(
             panOnlyPool.contains(where: { $0.rawKey == "sim26_quanpan" }),
             "PanSearchViewController must surface dedicated pan-search lines (`搜索|全盘`)"
+        )
+        XCTAssertFalse(
+            panOnlyPool.contains(where: { $0.rawKey == "sim26_demo" }),
+            "PanSearchViewController must exclude regular movie/TV VOD sites"
         )
         store.isSimulatorDemoMode = true
 

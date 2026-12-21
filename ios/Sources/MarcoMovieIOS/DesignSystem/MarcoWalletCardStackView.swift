@@ -1016,7 +1016,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         activeLiftedSourceCard?.isHidden == true
     }
     var focalCardIdForTesting: String? {
-        guard let index = lastPoses.first(where: \.isFocal)?.index else { return nil }
+        guard let index = retainedIndex ?? lastPoses.first(where: \.isFocal)?.index else { return nil }
         return cardViews[index]?.cardId
     }
 

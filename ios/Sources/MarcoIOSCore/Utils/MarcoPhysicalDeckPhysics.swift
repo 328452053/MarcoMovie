@@ -216,8 +216,8 @@ public enum MarcoPhysicalDeckPhysics {
         let h = max(120, cardHeight.isFinite ? cardHeight : 196)
         let p = clamp(spacingProgress, min: 0, max: 1)
         if p < 0.46 {
-            // 0.0 -> 0.13*h (~25pt), 0.10 (.tightDeck) -> 0.195*h (~38pt), 0.46 (.fannedStack) -> 0.43*h (~84pt)
-            return h * (0.13 + 0.30 * (p / 0.46))
+            // 0.0 -> 0.105*h (~21pt), 0.10 (.tightDeck) -> 0.176*h (~33pt iPhone / ~49.9pt iPad), 0.46 (.fannedStack) -> 0.43*h
+            return h * (0.105 + 0.325 * (p / 0.46))
         }
         if p < 0.94 {
             // 0.46 -> 0.43*h, 0.94 (.spacedGallery) -> 1.08*h (cardHeight + 16pt full separation)
@@ -244,8 +244,10 @@ public enum MarcoPhysicalDeckPhysics {
     ) -> Double {
         let vh = max(1, viewportHeight)
         guard cardCount > 1 else { return vh }
-        let travel = Double(cardCount - 1) * linearScrollStride(for: linearProgress, cardHeight: cardHeight)
-        let spare = max(0, vh - topInset - bottomInset - cardHeight - 12)
+        let stride = linearScrollStride(for: linearProgress, cardHeight: cardHeight)
+        let travel = Double(cardCount - 1) * stride
+        let rawSpare = max(0, vh - topInset - bottomInset - cardHeight - 12)
+        let spare = min(rawSpare, 11.5 * stride)
         return vh + travel - min(spare, travel)
     }
 
@@ -256,8 +258,10 @@ public enum MarcoPhysicalDeckPhysics {
         let vh = max(1, viewportHeight)
         guard cardCount > 1 else { return vh }
         let regime = LayoutRegime(spacingProgress)
-        let travel = Double(cardCount - 1) * scrollStride(for: spacingProgress, cardHeight: cardHeight)
-        let spare = max(0, vh - topInset - bottomInset - cardHeight - 12)
+        let stride = scrollStride(for: spacingProgress, cardHeight: cardHeight)
+        let travel = Double(cardCount - 1) * stride
+        let rawSpare = max(0, vh - topInset - bottomInset - cardHeight - 12)
+        let spare = min(rawSpare, 11.5 * visualPitch(for: regime.linearProgress, cardHeight: cardHeight))
         return vh + travel - min(spare, travel) * regime.listWeight
     }
 

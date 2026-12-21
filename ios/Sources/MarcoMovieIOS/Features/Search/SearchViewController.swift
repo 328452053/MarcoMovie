@@ -1930,9 +1930,8 @@ public final class SearchViewController: UIViewController,
                 && !CuratedDiscoveryService.isCuratedSite(site)
         }
         let nonPanCandidates = candidates.filter { !$0.isPanSearchSite }
-        let filtered = nonPanCandidates.isEmpty ? candidates : nonPanCandidates
         let pinnedKeys = Set(store.storage.pickerSiteOrder())
-        return SiteLatencyTracker.shared.sortBySpeed(filtered, pinnedKeys: pinnedKeys)
+        return SiteLatencyTracker.shared.sortBySpeed(nonPanCandidates, pinnedKeys: pinnedKeys)
     }
 
     private func eligibleSearchableSites() -> [CmsSite] {
