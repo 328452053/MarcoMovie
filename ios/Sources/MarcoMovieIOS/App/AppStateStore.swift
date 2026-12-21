@@ -800,8 +800,11 @@ public final class AppStateStore {
         let availableForSub = visibleAvailableSites().filter {
             $0.subscriptionId == subscription.id && !$0.isConfigCenterSite && !$0.isBannerNoticeSite
         }
-        let allForSub = visibleSites().filter {
-            $0.subscriptionId == subscription.id && !$0.isConfigCenterSite
+        let inPrivacy = isPrivacySpaceUnlocked
+        let allForSub = config.sites.filter {
+            $0.isEffectivelyPrivate == inPrivacy
+                && $0.subscriptionId == subscription.id
+                && !$0.isConfigCenterSite
         }
         let chosen = (!prefKey.isEmpty ? availableForSub.first(where: { $0.key == prefKey }) : nil)
             ?? availableForSub.first(where: { !$0.isPickerHiddenUtilitySite })
