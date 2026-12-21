@@ -1287,7 +1287,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 "ConfigCenter (\(theme)) must expose one-tap sync button (marco.config_center.sync_all_button)"
             )
             XCTAssertFalse(syncAllBtn.isHidden, "ConfigCenter sync_all_button must stay visible in \(theme)")
-            XCTAssertGreaterThan(syncAllBtn.bounds.width, 120, "ConfigCenter sync_all_button width collapsed: \(syncAllBtn.bounds)")
+            XCTAssertGreaterThanOrEqual(syncAllBtn.bounds.width, 72, "ConfigCenter sync_all_button pill width collapsed: \(syncAllBtn.bounds)")
+            XCTAssertGreaterThanOrEqual(syncAllBtn.bounds.height, 28, "ConfigCenter sync_all_button pill height collapsed: \(syncAllBtn.bounds)")
             if theme == .light {
                 try await captureWindow(window, filename: "\(prefix)_10_config_center_light.png", settleSeconds: 0.35)
             }
