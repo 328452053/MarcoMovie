@@ -1908,22 +1908,9 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
     }
 
     private func handleDeckExpansionChanged(isExpanded: Bool) {
-        let targetAlpha: CGFloat = isExpanded ? 0 : 1
-        let reduceMotion = UIAccessibility.isReduceMotionEnabled
-        let bottomTransform = isExpanded && !reduceMotion ? CGAffineTransform(translationX: 0, y: 18) : .identity
-        let topTransform = isExpanded && !reduceMotion ? CGAffineTransform(translationX: 0, y: -12) : .identity
-        UIView.animate(
-            withDuration: reduceMotion || view.window == nil ? 0 : 0.24,
-            delay: 0,
-            options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
-        ) {
-            self.floatingTabBar.alpha = targetAlpha
-            self.floatingTabBar.transform = bottomTransform
-            self.contentStack.alpha = targetAlpha
-            self.contentStack.transform = topTransform
-            self.walletTopFeatherView.alpha = targetAlpha
-            self.syncReceiptBanner.alpha = targetAlpha
-        }
+        // Keep the original wallet and glass controls visible under the dimmer.
+        floatingTabBar.accessibilityElementsHidden = isExpanded
+        contentStack.accessibilityElementsHidden = isExpanded
         floatingTabBar.isUserInteractionEnabled = !isExpanded
         contentStack.isUserInteractionEnabled = !isExpanded
     }

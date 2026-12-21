@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-// Marco Movie iOS — Tactile Physical Card Deck, Poster Cards, Shared-Element Detail Dock & Floating 3-Way Pill Bar
+// Marco Movie iOS — Tactile Physical Card Deck, Poster Cards, Card Popup & Floating 3-Way Pill Bar
 
 import MarcoIOSCore
 import UIKit
@@ -906,9 +906,9 @@ private final class MarcoDeckIndexRailView: UIControl {
     }
 }
 
-// MARK: - Full-Canvas Interactive Physical Card Deck (Pinch-to-Zoom + Shared-Element Detail Dock)
+// MARK: - Full-Canvas Interactive Physical Card Deck (Pinch-to-Zoom + Card Popup)
 
-/// The deck, its five arrangements and the detail stage share a single card identity.
+/// The deck and its floating popup share a single card identity.
 public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     // Legacy properties retained for source compatibility
     public var collapsedPeekHeight: CGFloat = 54
@@ -924,13 +924,13 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     }
 
     /// Host view covering the full screen (typically `viewController.view`) where the seamless
-    /// shared-element docked card detail stage mounts. Falls back to `self` if nil.
+    /// shared-element card popup mounts. Falls back to `self` if nil.
     public weak var floatingStageHostView: UIView?
 
     /// Fired whenever pinch-to-zoom or preset changes the active spacing mode / progress.
     public var onSpacingModeChanged: ((MarcoDeckSpacingMode, Double) -> Void)?
 
-    /// Fired when a card smoothly expands into the docked detail view (`true`) or returns to the deck (`false`).
+    /// Fired when a card smoothly expands into the floating popup (`true`) or returns to the deck (`false`).
     public var onCardExpansionChanged: ((Bool, String?) -> Void)?
 
     /// Stack density is independent of the tabletop, even at the same numeric value.
@@ -943,7 +943,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         currentSpacingMode == .spacedGallery
     }
 
-    /// Currently docked/expanded card ID, or `nil` when browsing the deck.
+    /// Currently expanded card ID, or `nil` when browsing the deck.
     public private(set) var liftedCardId: String?
 
     // Testing inspection hooks
@@ -1006,8 +1006,8 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     private var lastCardSize: CGSize = .zero
     private var needsCardSizing = true
 
-    // Seamless Shared-Element Docked Detail Stage
-    private var activeDetailOverlay: DockedCardDetailOverlayView?
+    // Floating popup state
+    private var activeDetailOverlay: WalletCardPopupView?
     private weak var activeLiftedSourceCard: MarcoWalletCardView?
     private var activePutBackCallback: (() -> Void)?
     private weak var activeDetailStageHost: UIView?
@@ -1264,7 +1264,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             (pose?.viewportCenterY ?? 0) > Double(bounds.height - deckBottomInset) {
             scrollToCard(at: idx, animated: false)
         }
-        presentDockedDetail(for: spec, sourceCard: cardView(at: idx), animated: animated)
+        presentPopup(for: spec, sourceCard: cardView(at: idx), animated: animated)
         return liftedCardId == id
     }
 
@@ -1286,6 +1286,9 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             guard let self, self.activeDetailOverlay === overlay else { return }
             self.activeLiftedSourceCard?.isHidden = false
             overlay.removeFromSuperview()
+            if self.window != nil {
+                UIAccessibility.post(notification: .layoutChanged, argument: self.activeLiftedSourceCard)
+            }
             self.activeDetailOverlay = nil
             self.activeLiftedSourceCard = nil
             self.activePutBackCallback = nil
@@ -1845,7 +1848,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         indexRail.updateActiveIndex(retainedIndex ?? poses.first(where: \.isFocal)?.index ?? 0)
     }
 
-    // MARK: - Seamless Shared-Element Card Tap -> Top-Docked Detail Stage
+    // MARK: - Card popup presentation
 
     private func handleCardTapped(specId: String) {
         guard pinch == nil, activeDetailOverlay == nil,
@@ -1859,7 +1862,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             spec.onTap()
             return
         }
-        presentDockedDetail(for: spec, sourceCard: card, animated: true)
+        presentPopup(for: spec, sourceCard: card, animated: true)
     }
 
     private func resolvedStageHost() -> UIView {
@@ -1878,7 +1881,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         return deepestValid
     }
 
-    private func presentDockedDetail(
+    private func presentPopup(
         for spec: MarcoWalletCardSpec, sourceCard: MarcoWalletCardView, animated: Bool
     ) {
         guard activeDetailOverlay == nil, let bodyBuilder = spec.expandedBodyBuilder else { return }
@@ -1895,7 +1898,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         scrollView.isScrollEnabled = false
         adjustingScroll = false
 
-        let overlay = DockedCardDetailOverlayView(spec: spec) { [weak self] in
+        let overlay = WalletCardPopupView(spec: spec) { [weak self] in
             self?.putBackLiftedCard(animated: true)
         }
         overlay.frame = host.bounds
@@ -1940,7 +1943,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.35,
             options: [.allowUserInteraction, .beginFromCurrentState]
         ) {
-            overlay.animateHeroCardToDockedState()
+            overlay.animateHeroToPopup()
         } completion: { [weak self, weak overlay] _ in
             guard let self, let overlay, self.activeDetailOverlay === overlay, !self.isReturningDetail else { return }
             overlay.finishEntrance()
@@ -2052,356 +2055,289 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     }
 }
 
-// MARK: - Docked detail
+// MARK: - In-place card popup
 
-private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDelegate {
-    private let backgroundView = UIView()
+/// The backdrop alone fills the host. The card flies in the host's coordinate
+/// space, independently of the rounded panel and its scrolling form.
+private final class WalletCardPopupView: UIView, UIGestureRecognizerDelegate {
+    private let backdrop = UIView()
+    private let panel = UIView()
     private let scrollView = MarcoDeckScrollView()
-    private let backButton = UIButton(type: .system)
-    private let heroCardView = MarcoWalletCardView()
-    private let detailContentContainer = UIView()
-    private let detailStack = UIStackView()
-    private let identityTitleLabel = UILabel()
-    private let identitySubtitleLabel = UILabel()
-    private let dismissPanGesture = UIPanGestureRecognizer()
-
+    private let closeButton = UIButton(type: .system)
+    private let hero = MarcoWalletCardView()
+    private let content = UIStackView()
+    private let titleLabel = UILabel()
+    private let subtitleLabel = UILabel()
+    private let dismissPan = UIPanGestureRecognizer()
+    private var availableBottom: NSLayoutConstraint!
     private let onDismissRequested: () -> Void
+    private var returning = false
 
-    init(
-        spec: MarcoWalletCardSpec,
-        onDismissRequested: @escaping () -> Void
-    ) {
+    init(spec: MarcoWalletCardSpec, onDismissRequested: @escaping () -> Void) {
         self.onDismissRequested = onDismissRequested
         super.init(frame: .zero)
-        setup(spec: spec)
+        accessibilityIdentifier = "marco.wallet.floating_card_overlay"
+        accessibilityViewIsModal = true
+        backgroundColor = .clear
+
+        backdrop.accessibilityIdentifier = "marco.wallet.popup.backdrop"
+        backdrop.backgroundColor = UIColor.black.withAlphaComponent(0.44)
+        panel.accessibilityIdentifier = "marco.wallet.popup.panel"
+        panel.backgroundColor = .secondarySystemGroupedBackground
+        panel.layer.cornerCurve = .continuous
+        panel.layer.cornerRadius = 34
+        panel.layer.shadowColor = UIColor.black.cgColor
+        panel.layer.shadowOffset = CGSize(width: 0, height: 14)
+        panel.layer.shadowRadius = 28
+        panel.layer.shadowOpacity = 0.24
+
+        scrollView.accessibilityIdentifier = "marco.wallet.popup.scroll"
+        scrollView.backgroundColor = .clear
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.showsVerticalScrollIndicator = true
+        scrollView.clipsToBounds = true
+        scrollView.keyboardDismissMode = .interactive
+        scrollView.delaysContentTouches = false
+        scrollView.isScrollEnabled = false
+
+        for view in [backdrop, panel, hero, closeButton] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        panel.addSubview(scrollView)
+        content.translatesAutoresizingMaskIntoConstraints = false
+        content.axis = .vertical
+        content.spacing = 14
+        scrollView.addSubview(content)
+
+        closeButton.accessibilityIdentifier = "marco.wallet.detail.back_button"
+        closeButton.accessibilityLabel = "关闭弹窗"
+        closeButton.setImage(UIImage(systemName: "xmark.circle.fill", withConfiguration:
+            UIImage.SymbolConfiguration(pointSize: 26, weight: .semibold)), for: .normal)
+        closeButton.tintColor = .label
+        closeButton.backgroundColor = .secondarySystemGroupedBackground
+        closeButton.layer.cornerRadius = 22
+        closeButton.layer.shadowColor = UIColor.black.cgColor
+        closeButton.layer.shadowOpacity = 0.45
+        closeButton.layer.shadowRadius = 5
+        closeButton.layer.shadowOffset = CGSize(width: 0, height: 1)
+        closeButton.addTarget(self, action: #selector(close), for: .touchUpInside)
+
+        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.textColor = .label
+        subtitleLabel.font = .preferredFont(forTextStyle: .subheadline)
+        subtitleLabel.textColor = .secondaryLabel
+        for label in [titleLabel, subtitleLabel] {
+            label.adjustsFontForContentSizeCategory = true
+            label.numberOfLines = 0
+            content.addArrangedSubview(label)
+        }
+        content.setCustomSpacing(4, after: titleLabel)
+        updateHeader(with: spec)
+        if !spec.quickActions.isEmpty {
+            content.addArrangedSubview(MarcoWalletQuickActionTilesRow(actions: spec.quickActions))
+        }
+        constrainPopup()
+
+        let tapBlank = UITapGestureRecognizer(target: self, action: #selector(close))
+        tapBlank.delegate = self
+        addGestureRecognizer(tapBlank)
+        dismissPan.addTarget(self, action: #selector(dragPopup(_:)))
+        dismissPan.delegate = self
+        dismissPan.isEnabled = false
+        addGestureRecognizer(dismissPan)
+        scrollView.panGestureRecognizer.require(toFail: dismissPan)
+
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(updateKeyboard(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        nc.addObserver(self, selector: #selector(updateKeyboard(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func constrainPopup() {
+        let safe = safeAreaLayoutGuide
+        let area = UILayoutGuide()
+        addLayoutGuide(area)
+        availableBottom = area.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
+        let width = panel.widthAnchor.constraint(equalTo: area.widthAnchor, constant: -36)
+        width.priority = UILayoutPriority(999)
+        let heroWidth = hero.widthAnchor.constraint(equalTo: panel.widthAnchor, constant: -24)
+        heroWidth.priority = UILayoutPriority(998)
+        let fitForm = scrollView.heightAnchor.constraint(equalTo: scrollView.contentLayoutGuide.heightAnchor)
+        fitForm.priority = UILayoutPriority(740)
+        // Leave the wallet visible on all four sides, including in iPad split view.
+        // Short forms size to their contents. Only the body of a long form scrolls.
+        NSLayoutConstraint.activate([
+            area.topAnchor.constraint(equalTo: safe.topAnchor),
+            area.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            area.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+            availableBottom,
+            backdrop.topAnchor.constraint(equalTo: topAnchor),
+            backdrop.bottomAnchor.constraint(equalTo: bottomAnchor),
+            backdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
+            backdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+            panel.centerXAnchor.constraint(equalTo: area.centerXAnchor),
+            panel.centerYAnchor.constraint(equalTo: area.centerYAnchor),
+            width,
+            panel.widthAnchor.constraint(lessThanOrEqualToConstant: 500),
+            panel.heightAnchor.constraint(lessThanOrEqualToConstant: 740),
+            panel.heightAnchor.constraint(lessThanOrEqualTo: area.heightAnchor, multiplier: 0.81),
+
+            heroWidth,
+            hero.widthAnchor.constraint(lessThanOrEqualTo: area.heightAnchor, multiplier: 0.56),
+            hero.heightAnchor.constraint(equalTo: hero.widthAnchor, multiplier: 1 / CGFloat(MarcoPhysicalDeckPhysics.aspectRatio)),
+            hero.centerXAnchor.constraint(equalTo: panel.centerXAnchor),
+            hero.topAnchor.constraint(equalTo: panel.topAnchor, constant: 12),
+            closeButton.topAnchor.constraint(equalTo: panel.topAnchor, constant: 8),
+            closeButton.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -8),
+            closeButton.heightAnchor.constraint(equalToConstant: 44),
+            closeButton.widthAnchor.constraint(equalToConstant: 44),
+
+            scrollView.topAnchor.constraint(equalTo: hero.bottomAnchor, constant: 12),
+            scrollView.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 14),
+            scrollView.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -14),
+            scrollView.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -18),
+            fitForm,
+            content.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            content.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+            content.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            content.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
+        ])
     }
 
-    private func setup(spec: MarcoWalletCardSpec) {
-        backgroundColor = .clear
-        accessibilityIdentifier = "marco.wallet.floating_card_overlay"
-
-        backgroundView.translatesAutoresizingMaskIntoConstraints = false
-        backgroundView.backgroundColor = MarcoColors.canvasBackground
-        addSubview(backgroundView)
-
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.backgroundColor = .clear
-        scrollView.contentInsetAdjustmentBehavior = .never
-        scrollView.alwaysBounceVertical = true
-        scrollView.showsVerticalScrollIndicator = false
-        scrollView.clipsToBounds = false
-        scrollView.keyboardDismissMode = .interactive
-        addSubview(scrollView)
-
-        let nc = NotificationCenter.default
-        nc.addObserver(self, selector: #selector(handleDetailKeyboardFrame(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
-        nc.addObserver(self, selector: #selector(handleDetailKeyboardHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
-
-        let tapBlank = UITapGestureRecognizer(target: self, action: #selector(handleBlankBackgroundTap(_:)))
-        tapBlank.cancelsTouchesInView = false
-        tapBlank.delegate = self
-        addGestureRecognizer(tapBlank)
-
-        // Circular floating '<' back button matching reference video top-left
-        backButton.translatesAutoresizingMaskIntoConstraints = false
-        backButton.accessibilityIdentifier = "marco.wallet.detail.back_button"
-        backButton.accessibilityLabel = "返回卡包"
-        backButton.setImage(
-            MarcoSymbols.image("chevron.left", pointSize: 15, weight: .bold, hierarchicalColor: MarcoColors.primaryText),
-            for: .normal
-        )
-        backButton.backgroundColor = MarcoColors.cardSurface
-        backButton.applyContinuousCorners(19)
-        backButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-        backButton.layer.shadowColor = UIColor.black.cgColor
-        backButton.layer.shadowOpacity = 0.08
-        backButton.layer.shadowRadius = 8
-        backButton.layer.shadowOffset = CGSize(width: 0, height: 3)
-        backButton.addTarget(self, action: #selector(handleBackTapped), for: .touchUpInside)
-        addSubview(backButton)
-
-        // Shared-element Hero Card docked cleanly at top of the scroll canvas
-        heroCardView.translatesAutoresizingMaskIntoConstraints = false
-        heroCardView.isUserInteractionEnabled = true
-        configureHeroCard(with: spec)
-        scrollView.addSubview(heroCardView)
-        accessibilityViewIsModal = true
-
-        dismissPanGesture.addTarget(self, action: #selector(handleHeroPan(_:)))
-        dismissPanGesture.delegate = self
-        heroCardView.addGestureRecognizer(dismissPanGesture)
-        scrollView.panGestureRecognizer.require(toFail: dismissPanGesture)
-        scrollView.delaysContentTouches = false
-        scrollView.isScrollEnabled = false
-        dismissPanGesture.isEnabled = false
-
-        // Apple-style Detail Body directly underneath the docked card
-        detailContentContainer.translatesAutoresizingMaskIntoConstraints = false
-        detailContentContainer.backgroundColor = .clear
-        scrollView.insertSubview(detailContentContainer, belowSubview: heroCardView)
-
-        detailStack.translatesAutoresizingMaskIntoConstraints = false
-        detailStack.axis = .vertical
-        detailStack.spacing = 14
-        detailStack.alignment = .fill
-        detailContentContainer.addSubview(detailStack)
-
-        // Identity Title & Subtitle block (like "Felix Young / Surf instructor · Low Tide")
-        let resolvedTitle = (spec.detailTitle?.isEmpty == false) ? spec.detailTitle! : spec.title
-        let resolvedSub = (spec.detailSubtitle?.isEmpty == false) ? spec.detailSubtitle! : spec.subtitle
-        let identityBlock = UIStackView()
-        identityBlock.axis = .vertical
-        identityBlock.spacing = 3
-        identityBlock.alignment = .leading
-
-        identityTitleLabel.text = resolvedTitle
-        identityTitleLabel.font = UIFont.systemFont(ofSize: 24, weight: .bold)
-        identityTitleLabel.textColor = MarcoColors.primaryText
-        identityTitleLabel.numberOfLines = 2
-
-        identitySubtitleLabel.text = resolvedSub
-        identitySubtitleLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .regular)
-        identitySubtitleLabel.textColor = MarcoColors.secondaryText
-        identitySubtitleLabel.numberOfLines = 2
-        identitySubtitleLabel.isHidden = resolvedSub.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-
-        identityBlock.addArrangedSubview(identityTitleLabel)
-        identityBlock.addArrangedSubview(identitySubtitleLabel)
-        detailStack.addArrangedSubview(identityBlock)
-
-        if !spec.quickActions.isEmpty {
-            let row = MarcoWalletQuickActionTilesRow(actions: spec.quickActions)
-            detailStack.addArrangedSubview(row)
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if panel.layer.shadowPath?.boundingBox != panel.bounds {
+            panel.layer.shadowPath = UIBezierPath(roundedRect: panel.bounds, cornerRadius: 34).cgPath
         }
-
-        let guide = safeAreaLayoutGuide
-        let hWidth = heroCardView.widthAnchor.constraint(equalTo: guide.widthAnchor, multiplier: 0.90)
-        hWidth.priority = UILayoutPriority(999)
-        let hHeight = heroCardView.heightAnchor.constraint(
-            equalTo: heroCardView.widthAnchor, multiplier: 1 / CGFloat(MarcoPhysicalDeckPhysics.aspectRatio)
-        )
-        let hTop = heroCardView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 58)
-        let hCenter = heroCardView.centerXAnchor.constraint(equalTo: scrollView.contentLayoutGuide.centerXAnchor)
-        let dTop = detailContentContainer.topAnchor.constraint(equalTo: heroCardView.bottomAnchor, constant: 18)
-
-        NSLayoutConstraint.activate([
-            backgroundView.topAnchor.constraint(equalTo: topAnchor),
-            backgroundView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            backgroundView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            backgroundView.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            scrollView.topAnchor.constraint(equalTo: guide.topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            scrollView.contentLayoutGuide.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
-
-            backButton.topAnchor.constraint(equalTo: guide.topAnchor, constant: 10),
-            backButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            backButton.widthAnchor.constraint(equalToConstant: 38),
-            backButton.heightAnchor.constraint(equalToConstant: 38),
-
-            hWidth,
-            heroCardView.widthAnchor.constraint(lessThanOrEqualToConstant: 544),
-            hHeight,
-            hTop,
-            hCenter,
-
-            dTop,
-            detailContentContainer.widthAnchor.constraint(equalTo: heroCardView.widthAnchor),
-            detailContentContainer.centerXAnchor.constraint(equalTo: scrollView.contentLayoutGuide.centerXAnchor),
-            detailContentContainer.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -40),
-
-            detailStack.topAnchor.constraint(equalTo: detailContentContainer.topAnchor),
-            detailStack.leadingAnchor.constraint(equalTo: detailContentContainer.leadingAnchor),
-            detailStack.trailingAnchor.constraint(equalTo: detailContentContainer.trailingAnchor),
-            detailStack.bottomAnchor.constraint(equalTo: detailContentContainer.bottomAnchor),
-        ])
     }
 
     func installBody(_ body: UIView) {
         body.translatesAutoresizingMaskIntoConstraints = false
-        detailStack.addArrangedSubview(body)
+        content.addArrangedSubview(body)
         layoutIfNeeded()
     }
 
-    private func configureHeroCard(with spec: MarcoWalletCardSpec) {
-        heroCardView.configure(with: spec) { [weak self] in
-            self?.onDismissRequested()
-        }
-        heroCardView.accessibilityIdentifier = nil
-        heroCardView.setArrowHidden(true)
-    }
-
     func updateHeader(with spec: MarcoWalletCardSpec) {
-        configureHeroCard(with: spec)
-        let resolvedTitle = (spec.detailTitle?.isEmpty == false) ? spec.detailTitle! : spec.title
-        let resolvedSub = (spec.detailSubtitle?.isEmpty == false) ? spec.detailSubtitle! : spec.subtitle
-        identityTitleLabel.text = resolvedTitle
-        identitySubtitleLabel.text = resolvedSub
-        identitySubtitleLabel.isHidden = resolvedSub.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        hero.configure(with: spec) { [weak self] in self?.close() }
+        hero.accessibilityIdentifier = "marco.wallet.popup.card"
+        hero.accessibilityHint = "轻点收回卡片"
+        hero.setArrowHidden(true)
+        let title = spec.detailTitle ?? ""
+        titleLabel.text = title
+        titleLabel.isHidden = title.isEmpty || title == spec.title
+        let detail = spec.detailSubtitle ?? ""
+        let subtitle = detail.isEmpty ? spec.subtitle : detail
+        subtitleLabel.text = subtitle
+        subtitleLabel.isHidden = subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func refreshDetailContentLayout(animated: Bool) {
         let update = {
-            self.detailContentContainer.setNeedsLayout()
-            self.scrollView.layoutIfNeeded()
+            self.content.setNeedsLayout()
+            self.layoutIfNeeded()
         }
         if animated && !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: update)
+            UIView.animate(withDuration: 0.24, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: update)
         } else {
             update()
         }
     }
 
-    // MARK: - Shared-Element Morph Lifecycle
-
     func finishEntrance() {
         scrollView.isScrollEnabled = true
-        scrollView.clipsToBounds = true
-        dismissPanGesture.isEnabled = !UIAccessibility.isReduceMotionEnabled
+        dismissPan.isEnabled = true
+        UIAccessibility.post(notification: .screenChanged, argument: closeButton)
     }
 
     func snapToPresentedState() {
+        restorePopup()
         finishEntrance()
-        alpha = 1.0
-        backgroundView.alpha = 1.0
-        heroCardView.alpha = 1.0
-        backButton.alpha = 1.0
-        backButton.transform = .identity
-        detailContentContainer.alpha = 1.0
-        detailContentContainer.transform = .identity
-        heroCardView.layer.transform = CATransform3DIdentity
     }
 
     func prepareForPresentAnimation(startCenter: CGPoint, startSize: CGSize,
                                     startTransform3D: CATransform3D, exposure: CGFloat) {
         layoutIfNeeded()
-        alpha = 1.0
-        backgroundView.alpha = 0.0
-        heroCardView.alpha = 1.0
-        backButton.alpha = 0.0
-        backButton.transform = CGAffineTransform(scaleX: 0.76, y: 0.76)
-        detailContentContainer.alpha = 0.0
-        detailContentContainer.transform = CGAffineTransform(translationX: 0, y: 32)
-
+        backdrop.alpha = 0
+        panel.alpha = 0
+        panel.transform = CGAffineTransform(translationX: 0, y: 22).scaledBy(x: 0.94, y: 0.87)
+        closeButton.alpha = 0
         morphHeroCard(toCenter: startCenter, size: startSize, transform3D: startTransform3D, exposure: exposure)
     }
 
-    func animateBackdropIn() {
-        backgroundView.alpha = 1.0
-    }
+    func animateBackdropIn() { backdrop.alpha = 1 }
+    func animateBackdropOut() { backdrop.alpha = 0 }
+    func fadeHeroForDeckSettle() { hero.alpha = 0 }
 
-    func animateBackdropOut() {
-        backgroundView.alpha = 0.0
-    }
-
-    func fadeHeroForDeckSettle() {
-        heroCardView.alpha = 0.0
-    }
-
-    func animateHeroCardToDockedState() {
-        heroCardView.exposedHeightRatio = 1
-        heroCardView.layer.transform = CATransform3DIdentity
+    func animateHeroToPopup() {
+        hero.exposedHeightRatio = 1
+        hero.layer.transform = CATransform3DIdentity
     }
 
     func animateDetailChromeIn() {
-        backButton.alpha = 1.0
-        backButton.transform = .identity
-        detailContentContainer.alpha = 1.0
-        detailContentContainer.transform = .identity
+        panel.alpha = 1
+        panel.transform = .identity
+        closeButton.alpha = 1
+        closeButton.transform = .identity
     }
 
     func prepareForDismissAnimation() {
-        endEditing(true)
-        dismissPanGesture.isEnabled = false
+        returning = true
+        dismissPan.isEnabled = false
         scrollView.isScrollEnabled = false
-        scrollView.clipsToBounds = false
-        // A detail page may have scrolled the header several screens away.
-        // Bring it to just above the viewport while it is still fully hidden.
-        let bottom = heroCardView.convert(heroCardView.bounds, to: self).maxY
-        if bottom < -8 {
-            heroCardView.layer.transform = CATransform3DMakeTranslation(0, -bottom - 8, 0)
-        }
+        endEditing(true)
     }
 
     func animateDetailChromeOut() {
-        backButton.alpha = 0.0
-        backButton.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
-        detailContentContainer.alpha = 0.0
-        detailContentContainer.transform = CGAffineTransform(translationX: 0, y: 28)
+        panel.alpha = 0
+        panel.transform = panel.transform.translatedBy(x: 0, y: 14).scaledBy(x: 0.95, y: 0.90)
+        closeButton.alpha = 0
     }
 
-    func morphHeroCard(toCenter targetCenterInSelf: CGPoint, size targetSize: CGSize,
-                       transform3D: CATransform3D, exposure: CGFloat) {
-        heroCardView.exposedHeightRatio = exposure
-        let dockedCenterInSelf = scrollView.convert(heroCardView.center, to: self)
-        let dx = targetCenterInSelf.x - dockedCenterInSelf.x
-        let dy = targetCenterInSelf.y - dockedCenterInSelf.y
-        let sx = max(0.5, targetSize.width / max(1.0, heroCardView.bounds.width))
-        let sy = max(0.5, targetSize.height / max(1.0, heroCardView.bounds.height))
-
-        var t = CATransform3DMakeTranslation(dx, dy, 0)
-        t = CATransform3DConcat(transform3D, t)
-        if abs(sx - 1.0) > 0.01 || abs(sy - 1.0) > 0.01 {
-            t = CATransform3DScale(t, sx, sy, 1.0)
-        }
-        heroCardView.layer.transform = t
+    func morphHeroCard(toCenter target: CGPoint, size: CGSize, transform3D: CATransform3D, exposure: CGFloat) {
+        hero.exposedHeightRatio = exposure
+        // Both card centers are in overlay coordinates, even after scrolling
+        // a long credential form or interrupting a downward drag.
+        let translation = CATransform3DMakeTranslation(target.x - hero.center.x, target.y - hero.center.y, 0)
+        let scaleX = size.width / max(1, hero.bounds.width)
+        let scaleY = size.height / max(1, hero.bounds.height)
+        hero.layer.transform = CATransform3DScale(CATransform3DConcat(transform3D, translation), scaleX, scaleY, 1)
     }
 
-    // MARK: - Interactive Dismiss Gestures
-
-    @objc private func handleBackTapped() {
+    @objc private func close() {
+        guard !returning else { return }
         MarcoHaptics.selection()
         onDismissRequested()
     }
 
-    @objc private func handleBlankBackgroundTap(_ recognizer: UITapGestureRecognizer) {
-        guard recognizer.state == .ended else { return }
-        MarcoHaptics.selection()
-        onDismissRequested()
+    override func accessibilityPerformEscape() -> Bool {
+        close()
+        return true
     }
 
-    @objc private func handleHeroPan(_ recognizer: UIPanGestureRecognizer) {
-        let translation = recognizer.translation(in: self)
-        let velocity = recognizer.velocity(in: self)
-        switch recognizer.state {
+    @objc private func dragPopup(_ gesture: UIPanGestureRecognizer) {
+        guard !returning else { return }
+        let distance = max(0, gesture.translation(in: self).y)
+        switch gesture.state {
         case .changed:
-            let dy = max(-18, translation.y)
-            let progress = max(0, min(1, dy / 180))
-            let scale = 1.0 - progress * 0.05
-            heroCardView.layer.transform = CATransform3DScale(
-                CATransform3DMakeTranslation(0, dy * 0.85, 0),
-                scale,
-                scale,
-                1.0
-            )
-            backgroundView.alpha = 1.0 - progress * 0.50
-            detailContentContainer.alpha = 1.0 - progress * 0.85
-            detailContentContainer.transform = CGAffineTransform(translationX: 0, y: dy * 0.35)
-            backButton.alpha = 1.0 - progress
-        case .ended, .cancelled:
-            if recognizer.state == .ended && (translation.y > 68 || velocity.y > 480) {
-                MarcoHaptics.selection()
-                onDismissRequested()
-            } else {
-                UIView.animate(
-                    withDuration: 0.36,
-                    delay: 0,
-                    usingSpringWithDamping: 0.82,
-                    initialSpringVelocity: 0.5,
-                    options: [.allowUserInteraction]
-                ) {
-                    self.heroCardView.layer.transform = CATransform3DIdentity
-                    self.backgroundView.alpha = 1.0
-                    self.detailContentContainer.alpha = 1.0
-                    self.detailContentContainer.transform = .identity
-                    self.backButton.alpha = 1.0
+            guard !UIAccessibility.isReduceMotionEnabled else { return }
+            let offset = CGAffineTransform(translationX: 0, y: distance * 0.84)
+            panel.transform = offset
+            closeButton.transform = offset
+            hero.layer.transform = CATransform3DMakeAffineTransform(offset)
+            backdrop.alpha = 1 - min(0.6, distance / 320)
+        case .ended, .cancelled, .failed:
+            if gesture.state == .ended && (distance > 68 || gesture.velocity(in: self).y > 480) {
+                close()
+            } else if !UIAccessibility.isReduceMotionEnabled {
+                UIView.animate(withDuration: 0.32, delay: 0, usingSpringWithDamping: 0.88,
+                               initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+                    self.restorePopup()
                 }
             }
         default:
@@ -2409,56 +2345,59 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
         }
     }
 
+    private func restorePopup() {
+        animateBackdropIn()
+        animateHeroToPopup()
+        animateDetailChromeIn()
+    }
+
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === dismissPanGesture {
-            if UIAccessibility.isReduceMotionEnabled { return false }
-            let v = dismissPanGesture.velocity(in: self)
-            return v.y > abs(v.x) * 1.15 && scrollView.contentOffset.y <= 4
+        guard gestureRecognizer === dismissPan else { return true }
+        let velocity = dismissPan.velocity(in: self)
+        return velocity.y > abs(velocity.x) * 1.15 && scrollView.contentOffset.y <= 0.5
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer is UITapGestureRecognizer { return isBlankSpace(touch.view) }
+        if gestureRecognizer === dismissPan {
+            var node = touch.view
+            while let view = node, view !== self {
+                if view === hero { return true }
+                if view is UIControl || view is UITextView { return false }
+                if view === panel { return true }
+                node = view.superview
+            }
+            return false
         }
         return true
     }
 
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard gestureRecognizer is UITapGestureRecognizer else { return true }
-        return isBlankSpace(touch.view)
-    }
-
     func isBlankSpace(_ hit: UIView?) -> Bool {
-        // Empty margins and transparent stack gaps dismiss. Touches inside
-        // buttons (including their image views), text editors or panels do not.
-        var node = hit
-        while let view = node {
-            if view === self || view === scrollView || view === backgroundView { return true }
-            if view is UIControl || view is UITextView || view is UIScrollView || view is UILabel { return false }
-            if (view.backgroundColor?.cgColor.alpha ?? 0) > 0.01 { return false }
-            if view.gestureRecognizers?.contains(where: { $0 is UITapGestureRecognizer }) == true { return false }
-            node = view.superview
+        hit === backdrop || hit === self
+    }
+
+    @objc private func updateKeyboard(_ note: Notification) {
+        guard !returning, window != nil,
+              let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let keyboard = convert(frame, from: nil)
+        let safe = safeAreaLayoutGuide.layoutFrame
+        let docked = keyboard.maxY >= bounds.maxY - 1 && note.name != UIResponder.keyboardWillHideNotification
+        let overlap = docked ? max(0, safe.maxY - keyboard.minY) : 0
+        availableBottom.constant = -min(overlap, max(0, safe.height - 156))
+        let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+        UIView.animate(withDuration: duration, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.layoutIfNeeded()
+            if let input = self.firstResponder(in: self.content) {
+                self.scrollView.scrollRectToVisible(input.convert(input.bounds, to: self.scrollView).insetBy(dx: 0, dy: -8), animated: false)
+            }
         }
-        return false
     }
 
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
-
-    @objc private func handleDetailKeyboardFrame(_ note: Notification) {
-        guard let endFrame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-        let localFrame = convert(endFrame, from: nil)
-        let overlap = max(0, bounds.maxY - localFrame.minY - safeAreaInsets.bottom)
-        let bottomInset = max(24, overlap + 18)
-        scrollView.contentInset.bottom = bottomInset
-        scrollView.verticalScrollIndicatorInsets.bottom = bottomInset
-    }
-
-    @objc private func handleDetailKeyboardHide(_ note: Notification) {
-        scrollView.contentInset.bottom = 0
-        scrollView.verticalScrollIndicatorInsets.bottom = 0
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            backButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+    private func firstResponder(in view: UIView) -> UIView? {
+        if view.isFirstResponder { return view }
+        for child in view.subviews {
+            if let match = firstResponder(in: child) { return match }
         }
+        return nil
     }
 }

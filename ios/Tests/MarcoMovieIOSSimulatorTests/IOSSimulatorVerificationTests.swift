@@ -8358,6 +8358,50 @@ final class IOSSimulatorVerificationTests: XCTestCase {
     }
 
     @MainActor
+    func testWalletPopupLeavesTheDeckVisibleAndScrollsOnlyItsForm() throws {
+        for size in [CGSize(width: 320, height: 568), CGSize(width: 844, height: 390),
+                     CGSize(width: 1024, height: 1366)] {
+            let deck = MarcoWalletCardStackView(frame: CGRect(origin: .zero, size: size))
+            deck.floatingStageHostView = deck
+            var returns = 0
+            let specs = [CGFloat(64), CGFloat(1400)].enumerated().map { index, height in
+                MarcoWalletCardSpec(id: "popup-\(index)", title: "弹窗测试", expandedBodyBuilder: {
+                    let form = UIView()
+                    form.heightAnchor.constraint(equalToConstant: height).isActive = true
+                    return form
+                }, onPutBack: { returns += 1 }, onTap: {})
+            }
+            deck.setCards(specs)
+            deck.layoutIfNeeded()
+            for (index, spec) in specs.enumerated() {
+                XCTAssertTrue(deck.liftCard(withId: spec.id, animated: false))
+                let panel = try XCTUnwrap(findView(accessibilityIdentifier: "marco.wallet.popup.panel", in: deck))
+                let backdrop = try XCTUnwrap(findView(accessibilityIdentifier: "marco.wallet.popup.backdrop", in: deck))
+                let scroll = try XCTUnwrap(findView(accessibilityIdentifier: "marco.wallet.popup.scroll", in: panel) as? UIScrollView)
+                let hero = try XCTUnwrap(findView(accessibilityIdentifier: "marco.wallet.popup.card", in: deck))
+                XCTAssertLessThan(backdrop.backgroundColor?.cgColor.alpha ?? 1, 1)
+                XCTAssertTrue(deck.bounds.insetBy(dx: 16, dy: 16).contains(panel.frame))
+                XCTAssertEqual(panel.center.x, deck.bounds.midX, accuracy: 1)
+                XCTAssertEqual(panel.center.y, deck.bounds.midY, accuracy: 1)
+                XCTAssertGreaterThan(panel.layer.cornerRadius, 20)
+                XCTAssertGreaterThan(scroll.bounds.height, 40)
+                XCTAssertTrue(panel.frame.contains(hero.frame))
+                if index == 0 {
+                    XCTAssertEqual(scroll.bounds.height, 64, accuracy: 1)
+                } else {
+                    XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height)
+                    let cardFrame = hero.frame
+                    scroll.contentOffset.y = 100
+                    XCTAssertEqual(hero.frame, cardFrame)
+                }
+                deck.tapBlankSpaceToPutBackForTesting(animated: false)
+                XCTAssertFalse(deck.isFloatingCardVisibleForTesting)
+                XCTAssertEqual(returns, index + 1)
+            }
+        }
+    }
+
+    @MainActor
     func testSim26_FloatingWalletDeckLiftPutBackCustomSourceGroupsAndMultiRatings() async throws {
         let (_, isPad, _) = simEnvironment()
         let scene = try activeWindowScene()
@@ -8531,12 +8575,18 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertTrue(netdiskDeck.isLiftedSourceCardHiddenForTesting)
         XCTAssertEqual(netdiskDeck.liftedCardIdForTesting, "quark")
         XCTAssertEqual(cfgVC.builtDetailCardCountForTesting, 1, "Expanding a single netdisk pass must lazily construct only that card")
-        XCTAssertNotNil(
-            findView(accessibilityIdentifier: "marco.wallet.detail.back_button", in: cfgNav.view),
-            "Docked detail stage must render top-left circular '<' back button"
-        )
-
-        netdiskDeck.tapBlankSpaceToPutBackForTesting(animated: false)
+        XCTAssertTrue(cfgNav.topViewController === cfgVC)
+        XCTAssertEqual(cfgNav.viewControllers.count, 1)
+        XCTAssertEqual(cfgVC.floatingTabBarForTesting.alpha, 1)
+        XCTAssertEqual(cfgVC.mainContentStackForTesting.alpha, 1)
+        let popup = try XCTUnwrap(findView(accessibilityIdentifier: "marco.wallet.popup.panel", in: cfgNav.view))
+        XCTAssertLessThan(popup.bounds.height, cfgNav.view.bounds.height * 0.85)
+        let closePopup = try XCTUnwrap(findView(
+            accessibilityIdentifier: "marco.wallet.detail.back_button", in: cfgNav.view
+        ) as? UIButton)
+        XCTAssertEqual(closePopup.accessibilityLabel, "关闭弹窗")
+        closePopup.sendActions(for: .touchUpInside)
+        await settle(seconds: 0.55)
         XCTAssertFalse(netdiskDeck.isFloatingCardVisibleForTesting, "Dismissing docked card must smoothly return it to the deck")
         XCTAssertNil(netdiskDeck.liftedCardIdForTesting)
 
