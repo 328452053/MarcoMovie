@@ -747,8 +747,10 @@ public final class RootNavigationCoordinator: UIViewController,
         if let active = activeFloatingSearchController, active.presentingViewController != nil {
             return
         }
-        // If user is already inside the full SearchViewController, avoid stacking a redundant overlay.
-        if let nav = currentActiveNavigationController(), nav.topViewController is SearchViewController {
+        // If user is already inside the full SearchViewController or PanSearchViewController, avoid stacking a redundant overlay.
+        if let nav = currentActiveNavigationController(),
+           nav.topViewController is SearchViewController || nav.topViewController is PanSearchViewController
+        {
             return
         }
 
@@ -794,6 +796,12 @@ public final class RootNavigationCoordinator: UIViewController,
                     scope: payload.scope,
                     animated: animated
                 )
+            }
+            overlay.onOpenPanSearch = { [weak self] query in
+                guard let self = self else { return }
+                self.activeFloatingSearchController = nil
+                let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.pushPanSearch(query: trimmed.isEmpty ? nil : trimmed, animated: animated)
             }
             overlay.onDismissed = { [weak self] in
                 self?.activeFloatingSearchController = nil
@@ -1915,6 +1923,29 @@ public final class RootNavigationCoordinator: UIViewController,
         return searchVC
     }
 
+    @discardableResult
+    public func pushPanSearch(
+        query: String? = nil,
+        animated: Bool = true
+    ) -> PanSearchViewController? {
+        guard let nav = currentActiveNavigationController() else { return nil }
+        if let existing = nav.topViewController as? PanSearchViewController {
+            if let q = query, !q.isEmpty {
+                existing.applyPanSearchQuery(q)
+            }
+            reconcileNavigationChrome(for: nav, animated: animated)
+            return existing
+        }
+        let panVC = PanSearchViewController(
+            store: AppStateStore.shared,
+            initialQuery: query
+        )
+        nav.setNavigationBarHidden(false, animated: animated)
+        nav.pushViewController(panVC, animated: animated)
+        reconcileNavigationChrome(for: nav, animated: animated)
+        return panVC
+    }
+
     private func isPushedOrImmersiveContent(in nav: UINavigationController) -> Bool {
         if nav.viewControllers.count > 1 {
             return true
@@ -1925,6 +1956,7 @@ public final class RootNavigationCoordinator: UIViewController,
             || (top is SplitMiniPlayerViewController)
             || (top is DynamicIslandSplitStageTransitionable)
             || (top is SearchViewController)
+            || (top is PanSearchViewController)
             || (top is CuratedPosterWallViewController)
     }
 
@@ -3001,6 +3033,7 @@ public final class RootNavigationCoordinator: UIViewController,
                 || (viewController is DynamicIslandSplitStageTransitionable)
                 || navigationController.viewControllers.count > 1
                 || (viewController is SearchViewController)
+                || (viewController is PanSearchViewController)
             {
                 dockOwner = .hidden
             } else if navigationController === sectionNavControllers[.home] {

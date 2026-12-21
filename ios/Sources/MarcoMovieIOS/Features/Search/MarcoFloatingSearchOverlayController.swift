@@ -31,6 +31,7 @@ public final class MarcoFloatingSearchOverlayController: UIViewController,
     public var onPrepareFullSearchForMorph: ((HandoffPayload) -> CGRect?)?
     public var onCompleteFullSearchMorph: (() -> Void)?
     public var onExpandToFullSearch: ((HandoffPayload) -> Void)?
+    public var onOpenPanSearch: ((String) -> Void)?
     public var onDismissed: (() -> Void)?
 
     // MARK: - Subviews
@@ -44,6 +45,7 @@ public final class MarcoFloatingSearchOverlayController: UIViewController,
     private let grabHeaderView = UIView()
     private let grabberPill = UIView()
     private let grabHintLabel = UILabel()
+    private let panSearchButton = UIButton(type: .system)
     private let expandButton = UIButton(type: .system)
 
     // Floating search input row
@@ -243,6 +245,22 @@ public final class MarcoFloatingSearchOverlayController: UIViewController,
         grabHintLabel.textColor = MarcoColors.secondaryText
         grabHeaderView.addSubview(grabHintLabel)
 
+        panSearchButton.translatesAutoresizingMaskIntoConstraints = false
+        panSearchButton.setTitle("盘搜", for: .normal)
+        panSearchButton.setImage(
+            MarcoSymbols.image("externaldrive.badge.icloud", pointSize: 11, weight: .semibold),
+            for: .normal
+        )
+        panSearchButton.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        panSearchButton.tintColor = MarcoColors.accentTint
+        panSearchButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+        panSearchButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
+        panSearchButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 6, bottom: 4, right: 8)
+        panSearchButton.accessibilityIdentifier = "marco.floating_search.pan_search_button"
+        panSearchButton.accessibilityLabel = "打开专属盘搜页"
+        panSearchButton.addTarget(self, action: #selector(handlePanSearchButtonTapped), for: .touchUpInside)
+        grabHeaderView.addSubview(panSearchButton)
+
         expandButton.translatesAutoresizingMaskIntoConstraints = false
         expandButton.setTitle("完整页", for: .normal)
         expandButton.setImage(MarcoSymbols.image("chevron.up", pointSize: 11, weight: .bold), for: .normal)
@@ -266,6 +284,9 @@ public final class MarcoFloatingSearchOverlayController: UIViewController,
 
             grabHintLabel.bottomAnchor.constraint(equalTo: grabHeaderView.bottomAnchor, constant: -2),
             grabHintLabel.centerXAnchor.constraint(equalTo: grabHeaderView.centerXAnchor),
+
+            panSearchButton.centerYAnchor.constraint(equalTo: grabHintLabel.centerYAnchor),
+            panSearchButton.leadingAnchor.constraint(equalTo: grabHeaderView.leadingAnchor),
 
             expandButton.centerYAnchor.constraint(equalTo: grabHintLabel.centerYAnchor),
             expandButton.trailingAnchor.constraint(equalTo: grabHeaderView.trailingAnchor),
@@ -934,6 +955,35 @@ public final class MarcoFloatingSearchOverlayController: UIViewController,
             options: [.curveEaseIn, .beginFromCurrentState],
             animations: {
                 self.cardShadowContainer.transform = CGAffineTransform(translationX: 0, y: 48).scaledBy(x: 0.96, y: 0.96)
+                self.cardShadowContainer.alpha = 0.0
+                self.backdropView.alpha = 0.0
+            },
+            completion: { _ in finish() }
+        )
+    }
+
+    @objc private func handlePanSearchButtonTapped() {
+        guard !isTransitioningOut else { return }
+        MarcoHaptics.selection()
+        isTransitioningOut = true
+        let query = inputTextField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        inputTextField.resignFirstResponder()
+        let handler = onOpenPanSearch
+        let finish = { [weak self] in
+            self?.dismiss(animated: false) {
+                handler?(query)
+            }
+        }
+        if !animateEntrance || UIAccessibility.isReduceMotionEnabled || view.window == nil {
+            finish()
+            return
+        }
+        UIView.animate(
+            withDuration: 0.20,
+            delay: 0,
+            options: [.curveEaseInOut, .beginFromCurrentState],
+            animations: {
+                self.cardShadowContainer.transform = CGAffineTransform(translationX: 0, y: -36)
                 self.cardShadowContainer.alpha = 0.0
                 self.backdropView.alpha = 0.0
             },

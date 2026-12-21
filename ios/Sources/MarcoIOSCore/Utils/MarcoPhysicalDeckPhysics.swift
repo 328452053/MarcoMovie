@@ -2,15 +2,17 @@
 
 import Foundation
 
-/// Raw values identify the presets. Pinching uses the separate density order below.
+/// Physical card deck layout presets.
+/// `.tightDeck`, `.fannedStack`, and `.spacedGallery` form one continuous, monotonic
+/// Apple-Wallet vertical cascade (zero Z-order reversals), while `.scattered` arranges
+/// cards on a flat 2D tabletop around the upright focal card.
 public enum MarcoDeckSpacingMode: Int, CaseIterable, Sendable {
-    case tightDeck, fannedStack, perspectiveCascade, scattered, spacedGallery
+    case tightDeck, fannedStack, scattered, spacedGallery
 
     public var displayTitle: String {
         switch self {
         case .tightDeck: return "紧凑"
         case .fannedStack: return "层叠"
-        case .perspectiveCascade: return "立体翻转"
         case .scattered: return "散开"
         case .spacedGallery: return "舒展"
         }
@@ -20,7 +22,6 @@ public enum MarcoDeckSpacingMode: Int, CaseIterable, Sendable {
         switch self {
         case .tightDeck: return "tray.full"
         case .fannedStack: return "rectangle.stack"
-        case .perspectiveCascade: return "square.stack.3d.down.right"
         case .scattered: return "circle.grid.2x2"
         case .spacedGallery: return "rectangle.grid.1x2"
         }
@@ -29,10 +30,18 @@ public enum MarcoDeckSpacingMode: Int, CaseIterable, Sendable {
     public var presetProgress: Double {
         switch self {
         case .tightDeck: return 0.10
-        case .fannedStack: return 0.44
-        case .perspectiveCascade: return 0.69
-        case .scattered: return 0.81
+        case .fannedStack: return 0.46
+        case .scattered: return 0.74
         case .spacedGallery: return 0.94
+        }
+    }
+
+    public var isLinearStack: Bool {
+        switch self {
+        case .tightDeck, .fannedStack, .spacedGallery:
+            return true
+        case .scattered:
+            return false
         }
     }
 
@@ -64,20 +73,11 @@ public struct MarcoPhysicalDeckCardPose: Equatable, Sendable {
         result.offsetX = mix(offsetX, other.offsetX)
         result.scale = mix(scale, other.scale)
         result.rotationXRadians = mix(rotationXRadians, other.rotationXRadians)
-        // A spring can carry the almost edge-on faces past 90° and mirror their text.
-        result.rotationYRadians = max(-1.52, min(1.52, mix(rotationYRadians, other.rotationYRadians)))
+        result.rotationYRadians = 0
         result.rotationZRadians = mix(rotationZRadians, other.rotationZRadians)
         result.alpha = max(0, min(1, mix(alpha, other.alpha)))
         result.shadowOpacity = max(0, min(1, mix(shadowOpacity, other.shadowOpacity)))
-        // In a pile row n is behind the face at -n. In a list it covers earlier
-        // rows at +n. A linear blend makes every card swap order on the same frame.
-        // Let the first rows unfold first and retrace that path when closing.
-        var z = depthFraction
-        if zPosition < 0 && other.zPosition > 0 {
-            z = MarcoPhysicalDeckPhysics.smoothstep(0.12 + 0.09 * min(6, -zPosition), 1, z)
-        } else if zPosition > 0 && other.zPosition < 0 {
-            z = 1 - MarcoPhysicalDeckPhysics.smoothstep(0.12 + 0.09 * min(6, -other.zPosition), 1, 1 - z)
-        }
+        let z = MarcoPhysicalDeckPhysics.clamp(depthFraction, min: 0, max: 1)
         result.zPosition = z >= 1 ? other.zPosition : zPosition + (other.zPosition - zPosition) * z
         result.isFocal = fraction < 0.5 ? isFocal : other.isFocal
         return result
@@ -85,14 +85,19 @@ public struct MarcoPhysicalDeckCardPose: Equatable, Sendable {
 }
 
 public enum MarcoPhysicalDeckPhysics {
-    public static let defaultSpacingProgress = MarcoDeckSpacingMode.tightDeck.presetProgress
+    public static let defaultSpacingProgress = MarcoDeckSpacingMode.fannedStack.presetProgress
     public static let aspectRatio = 1.76
+    /// Z separation between adjacent card ranks in Core Animation layer space.
+    /// Exceeds the maximum local 3D tilt excursion (~4pt) by >15x so sibling card
+    /// planes can never intersect in Core Animation's 3D depth buffer ("穿模").
+    public static let zLayerStep = 64.0
 
     public static func clamp(_ value: Double, min lo: Double, max hi: Double) -> Double {
         value.isFinite ? Swift.max(lo, Swift.min(hi, value)) : lo
     }
 
     fileprivate static func smoothstep(_ low: Double, _ high: Double, _ x: Double) -> Double {
+        guard high > low else { return x >= high ? 1 : 0 }
         let t = clamp((x - low) / (high - low), min: 0, max: 1)
         return t * t * (3 - 2 * t)
     }
@@ -100,19 +105,55 @@ public enum MarcoPhysicalDeckPhysics {
     public static func mode(for spacingProgress: Double) -> MarcoDeckSpacingMode {
         let p = clamp(spacingProgress, min: 0, max: 1)
         if p <= 0.28 { return .tightDeck }
-        if p <= 0.58 { return .fannedStack }
-        if p <= 0.75 { return .perspectiveCascade }
-        if p <= 0.875 { return .scattered }
+        if p <= 0.62 { return .fannedStack }
+        if p <= 0.83 { return .scattered }
         return .spacedGallery
     }
 
-    /// Pinching adjusts the gap between cards without passing through the two
-    /// spatial layouts. A pinch in either spatial layout returns to a linear one.
+    /// Maps a pinch gesture onto the continuous linear stack density (`紧凑 <-> 层叠 <-> 舒展`).
+    public static func continuousLinearPinchProgress(from startLinearProgress: Double, scale: Double) -> Double {
+        guard scale.isFinite, scale > 0 else {
+            return clamp(startLinearProgress, min: 0.04, max: 0.98)
+        }
+        let clampedScale = clamp(scale, min: 0.22, max: 4.5)
+        let delta = log2(clampedScale) * 0.62
+        return clamp(startLinearProgress + delta, min: 0.04, max: 0.98)
+    }
+
+    /// Resolves the target stack mode after releasing a pinch gesture.
+    /// Supports both gentle single-step pinches and wide multi-step pinches in one continuous motion.
+    public static func resolvedPinchTargetMode(
+        from startMode: MarcoDeckSpacingMode,
+        liveLinearProgress: Double,
+        scale: Double,
+        committed: Bool = false
+    ) -> MarcoDeckSpacingMode {
+        guard scale.isFinite, scale > 0 else { return startMode }
+        let threshold = committed ? log2(1.16) : log2(1.24)
+        let logScale = log2(scale)
+        guard abs(logScale) >= threshold else { return startMode }
+
+        let expanding = logScale > 0
+        switch startMode {
+        case .tightDeck:
+            guard expanding else { return .tightDeck }
+            return liveLinearProgress >= 0.72 ? .spacedGallery : .fannedStack
+        case .fannedStack:
+            return expanding ? .spacedGallery : .tightDeck
+        case .spacedGallery:
+            guard !expanding else { return .spacedGallery }
+            return liveLinearProgress <= 0.26 ? .tightDeck : .fannedStack
+        case .scattered:
+            return expanding ? .spacedGallery : .tightDeck
+        }
+    }
+
+    /// Legacy single-step helper kept for direct directional queries.
     public static func pinchTarget(from mode: MarcoDeckSpacingMode, expanding: Bool) -> MarcoDeckSpacingMode {
         switch mode {
         case .tightDeck: return expanding ? .fannedStack : .tightDeck
         case .spacedGallery: return expanding ? .spacedGallery : .fannedStack
-        case .fannedStack, .perspectiveCascade, .scattered:
+        case .fannedStack, .scattered:
             return expanding ? .spacedGallery : .tightDeck
         }
     }
@@ -122,79 +163,84 @@ public enum MarcoPhysicalDeckPhysics {
         return min(1, abs(log2(scale)) / log2(1.5))
     }
 
-    /// Direct manipulation has no spring or delay. Both endpoints are viewport
-    /// poses, so reversing the pinch retraces the same path even after a scroll.
+    /// Direct pose interpolation with zero artificial 3D X/Y wobble so cards never clip mid-pinch.
     public static func interpolate(
         from start: MarcoPhysicalDeckCardPose, to end: MarcoPhysicalDeckCardPose,
         fraction: Double, cardHeight: Double
     ) -> MarcoPhysicalDeckCardPose {
+        _ = cardHeight
         let t = clamp(fraction, min: 0, max: 1)
         guard t > 0 else { return start }
         guard t < 1 else { return end }
-        var card = start.blended(to: end, fraction: t, depthFraction: t)
-        let travel = abs(end.viewportCenterY - start.viewportCenterY) / max(1, cardHeight)
-        card.rotationXRadians -= 0.18 * sin(.pi * t) * min(1, travel)
-        return card
+        return start.blended(to: end, fraction: t, depthFraction: t)
     }
 
-    /// Keep the continuous progress API for callers that supply intermediate
-    /// values. Gesture interpolation uses just the selected pair of layouts.
-    private struct Blend {
-        let from: MarcoDeckSpacingMode
-        let to: MarcoDeckSpacingMode
-        let t: Double
+    /// Maps general `spacingProgress` (including `.scattered` at `0.74`) into a blend
+    /// between the unified linear stack density and the 2D `.scattered` tabletop layout.
+    private struct LayoutRegime {
+        let linearProgress: Double
+        let scatterWeight: Double
 
         init(_ progress: Double) {
             let p = clamp(progress, min: 0, max: 1)
-            switch p {
-            case ..<0.44:
-                from = .tightDeck
-                to = .fannedStack
-                t = smoothstep(0.12, 0.44, p)
-            case ..<0.69:
-                from = .fannedStack
-                to = .perspectiveCascade
-                t = smoothstep(0.47, 0.69, p)
-            case ..<0.81:
-                from = .perspectiveCascade
-                to = .scattered
-                t = smoothstep(0.69, 0.81, p)
-            default:
-                from = .scattered
-                to = .spacedGallery
-                t = smoothstep(0.81, 0.94, p)
+            if p <= 0.56 {
+                linearProgress = p
+                scatterWeight = 0
+            } else if p < 0.74 {
+                let t = smoothstep(0.56, 0.74, p)
+                linearProgress = 0.46 + (0.68 - 0.46) * t
+                scatterWeight = t
+            } else if p < 0.90 {
+                let t = smoothstep(0.74, 0.90, p)
+                linearProgress = 0.68 + (0.90 - 0.68) * t
+                scatterWeight = 1 - t
+            } else {
+                linearProgress = p
+                scatterWeight = 0
             }
         }
 
         var listWeight: Double {
-            let a = from == .fannedStack || from == .spacedGallery ? 1.0 : 0.0
-            let b = to == .fannedStack || to == .spacedGallery ? 1.0 : 0.0
-            return a + (b - a) * t
+            1 - scatterWeight
         }
     }
 
-    /// Card edge spacing in the two linear layouts. Use the same proportions on iPad.
+    /// Monotonic vertical pitch between adjacent cards across the linear stack continuum (`0...1`).
     public static func visualPitch(for spacingProgress: Double, cardHeight: Double) -> Double {
         let h = max(120, cardHeight.isFinite ? cardHeight : 196)
         let p = clamp(spacingProgress, min: 0, max: 1)
-        if p < 0.44 { return h * (0.07 + 0.325 * p / 0.44) }
-        if p < 0.94 { return h * (0.395 + 0.685 * (p - 0.44) / 0.5) }
-        return h * (1.08 + 0.25 * (p - 0.94))
+        if p < 0.46 {
+            // 0.0 -> 0.13*h (~25pt), 0.10 (.tightDeck) -> 0.195*h (~38pt), 0.46 (.fannedStack) -> 0.43*h (~84pt)
+            return h * (0.13 + 0.30 * (p / 0.46))
+        }
+        if p < 0.94 {
+            // 0.46 -> 0.43*h, 0.94 (.spacedGallery) -> 1.08*h (cardHeight + 16pt full separation)
+            return h * (0.43 + 0.65 * ((p - 0.46) / 0.48))
+        }
+        return h * (1.08 + 0.18 * (p - 0.94))
+    }
+
+    public static func linearScrollStride(for linearProgress: Double, cardHeight: Double) -> Double {
+        visualPitch(for: linearProgress, cardHeight: cardHeight)
     }
 
     public static func scrollStride(for spacingProgress: Double, cardHeight: Double) -> Double {
         let h = max(120, cardHeight.isFinite ? cardHeight : 196)
-        let blend = Blend(spacingProgress)
-        func stride(_ mode: MarcoDeckSpacingMode) -> Double {
-            switch mode {
-            case .tightDeck: return h * 0.62
-            case .perspectiveCascade, .scattered: return h * 0.75
-            case .fannedStack, .spacedGallery:
-                return visualPitch(for: mode.presetProgress, cardHeight: h)
-            }
-        }
-        let a = stride(blend.from)
-        return a + (stride(blend.to) - a) * blend.t
+        let regime = LayoutRegime(spacingProgress)
+        let linearStride = visualPitch(for: regime.linearProgress, cardHeight: h)
+        let scatterStride = h * 0.72
+        return linearStride + (scatterStride - linearStride) * regime.scatterWeight
+    }
+
+    public static func linearContentHeight(
+        cardCount: Int, linearProgress: Double, cardHeight: Double, viewportHeight: Double,
+        topInset: Double, bottomInset: Double
+    ) -> Double {
+        let vh = max(1, viewportHeight)
+        guard cardCount > 1 else { return vh }
+        let travel = Double(cardCount - 1) * linearScrollStride(for: linearProgress, cardHeight: cardHeight)
+        let spare = max(0, vh - topInset - bottomInset - cardHeight - 12)
+        return vh + travel - min(spare, travel)
     }
 
     public static func contentHeight(
@@ -203,11 +249,28 @@ public enum MarcoPhysicalDeckPhysics {
     ) -> Double {
         let vh = max(1, viewportHeight)
         guard cardCount > 1 else { return vh }
+        let regime = LayoutRegime(spacingProgress)
         let travel = Double(cardCount - 1) * scrollStride(for: spacingProgress, cardHeight: cardHeight)
-        // Centered layouts let both end cards reach the same focal position. Lists
-        // stop with the last card just clear of the floating tab bar.
         let spare = max(0, vh - topInset - bottomInset - cardHeight - 12)
-        return vh + travel - min(spare, travel) * Blend(spacingProgress).listWeight
+        return vh + travel - min(spare, travel) * regime.listWeight
+    }
+
+    public static func adjustedScrollOffsetForLinearPinch(
+        oldLinearProgress: Double, newLinearProgress: Double, oldOffset: Double, cardCount: Int,
+        cardHeight: Double, viewportHeight: Double, topInset: Double, bottomInset: Double,
+        anchorViewportY: Double
+    ) -> Double {
+        guard cardCount > 1 else { return 0 }
+        let oldStride = linearScrollStride(for: oldLinearProgress, cardHeight: cardHeight)
+        let newStride = linearScrollStride(for: newLinearProgress, cardHeight: cardHeight)
+        let anchor = max(0, min(viewportHeight - bottomInset, anchorViewportY) - topInset - cardHeight * 0.5)
+        let index = (oldOffset + anchor) / max(1, oldStride)
+        let newOffset = index * newStride - anchor
+        let height = linearContentHeight(
+            cardCount: cardCount, linearProgress: newLinearProgress, cardHeight: cardHeight,
+            viewportHeight: viewportHeight, topInset: topInset, bottomInset: bottomInset
+        )
+        return clamp(newOffset, min: 0, max: max(0, height - viewportHeight))
     }
 
     public static func adjustedScrollOffsetForPinch(
@@ -216,33 +279,86 @@ public enum MarcoPhysicalDeckPhysics {
         anchorViewportY: Double
     ) -> Double {
         guard cardCount > 1 else { return 0 }
+        let oldRegime = LayoutRegime(oldProgress)
+        let newRegime = LayoutRegime(newProgress)
         let oldStride = scrollStride(for: oldProgress, cardHeight: cardHeight)
         let newStride = scrollStride(for: newProgress, cardHeight: cardHeight)
         let anchor = max(0, min(viewportHeight - bottomInset, anchorViewportY) - topInset - cardHeight * 0.5)
-        let index = (oldOffset + anchor * Blend(oldProgress).listWeight) / oldStride
-        let newOffset = index * newStride - anchor * Blend(newProgress).listWeight
+        let index = (oldOffset + anchor * oldRegime.listWeight) / max(1, oldStride)
+        let newOffset = index * newStride - anchor * newRegime.listWeight
         let height = contentHeight(
             cardCount: cardCount, spacingProgress: newProgress, cardHeight: cardHeight,
             viewportHeight: viewportHeight, topInset: topInset, bottomInset: bottomInset
         )
-        return clamp(newOffset, min: 0, max: height - viewportHeight)
+        return clamp(newOffset, min: 0, max: max(0, height - viewportHeight))
     }
 
-    // Each card owns a stable slot. Focusing a different card leaves the rest of
-    // the composition in place. Values are normalized to card width and stage height.
+    // Stable 2D tabletop slots for `.scattered`. Values are normalized to card width and stage height.
     private static let slots: [(x: Double, y: Double, angle: Double)] = [
-        (-0.38, 0.81, 0.38), (0.08, 0.18, -0.16), (0.43, 0.45, 0.06),
-        (-0.17, 0.61, -0.42), (0.39, 0.80, -0.28), (-0.42, 0.23, -0.38),
-        (0.36, 0.20, 0.23), (-0.08, 0.16, -0.06), (-0.40, 0.44, 0.29),
-        (0.14, 0.86, -0.21), (-0.08, 0.73, 0.14), (-0.29, 0.32, -0.16),
-        (0.40, 0.65, -0.29), (-0.42, 0.62, -0.35), (0.13, 0.64, 0.15),
-        (0.25, 0.33, 0.38)
+        (-0.36, 0.80, 0.30), (0.08, 0.19, -0.14), (0.40, 0.45, 0.06),
+        (-0.17, 0.61, -0.34), (0.37, 0.79, -0.24), (-0.39, 0.24, -0.30),
+        (0.34, 0.21, 0.20), (-0.08, 0.17, -0.06), (-0.38, 0.44, 0.24),
+        (0.14, 0.84, -0.18), (-0.08, 0.72, 0.12), (-0.28, 0.32, -0.14),
+        (0.38, 0.65, -0.24), (-0.39, 0.62, -0.28), (0.13, 0.64, 0.13),
+        (0.24, 0.33, 0.30)
     ]
+
+    /// Pure linear stack layout (`紧凑 <-> 层叠 <-> 舒展`) used for direct 1:1 continuous pinch scrubbing
+    /// without passing through `.scattered`.
+    public static func layoutLinearStackCards(
+        cardCount: Int, linearProgress: Double, scrollOffset: Double, cardHeight: Double,
+        viewportHeight: Double, topInset: Double, bottomInset: Double, stretch: Double = 0,
+        visibleOnly: Bool = false
+    ) -> [MarcoPhysicalDeckCardPose] {
+        computeCards(
+            cardCount: cardCount,
+            linearProgress: clamp(linearProgress, min: 0, max: 1),
+            scatterWeight: 0,
+            stride: linearScrollStride(for: linearProgress, cardHeight: cardHeight),
+            scrollOffset: scrollOffset,
+            cardHeight: cardHeight,
+            viewportHeight: viewportHeight,
+            topInset: topInset,
+            bottomInset: bottomInset,
+            stretch: stretch,
+            visibleOnly: visibleOnly
+        )
+    }
 
     public static func layoutCards(
         cardCount: Int, spacingProgress: Double, scrollOffset: Double, cardHeight: Double,
         viewportHeight: Double, topInset: Double, bottomInset: Double, stretch: Double = 0,
         visibleOnly: Bool = false
+    ) -> [MarcoPhysicalDeckCardPose] {
+        let progress = clamp(spacingProgress, min: 0, max: 1)
+        let regime = LayoutRegime(progress)
+        return computeCards(
+            cardCount: cardCount,
+            linearProgress: regime.linearProgress,
+            scatterWeight: regime.scatterWeight,
+            stride: scrollStride(for: progress, cardHeight: cardHeight),
+            scrollOffset: scrollOffset,
+            cardHeight: cardHeight,
+            viewportHeight: viewportHeight,
+            topInset: topInset,
+            bottomInset: bottomInset,
+            stretch: stretch,
+            visibleOnly: visibleOnly
+        )
+    }
+
+    private static func computeCards(
+        cardCount: Int,
+        linearProgress: Double,
+        scatterWeight: Double,
+        stride: Double,
+        scrollOffset: Double,
+        cardHeight: Double,
+        viewportHeight: Double,
+        topInset: Double,
+        bottomInset: Double,
+        stretch: Double,
+        visibleOnly: Bool
     ) -> [MarcoPhysicalDeckCardPose] {
         guard cardCount > 0 else { return [] }
         let h = max(120, cardHeight.isFinite ? cardHeight : 196)
@@ -250,148 +366,131 @@ public enum MarcoPhysicalDeckPhysics {
         let top = max(0, topInset)
         let stageHeight = max(h, viewportHeight - top - max(0, bottomInset))
         let center = top + h * 0.5 + (stageHeight - h) * 0.36
-        let progress = clamp(spacingProgress, min: 0, max: 1)
-        let blend = Blend(progress)
-        let stride = scrollStride(for: progress, cardHeight: h)
-        let index = clamp(scrollOffset / stride, min: -1.5, max: Double(cardCount) + 0.5)
+        let safeStride = max(1, stride)
+        let index = clamp(scrollOffset / safeStride, min: -1.5, max: Double(cardCount) + 0.5)
         let clipped = clamp(index, min: 0, max: Double(cardCount - 1))
         let focal = clipped >= Double(cardCount - 1) ? cardCount - 1 : Int(clipped.rounded())
-        let pull = (clipped - index) * stride * 0.45
+        let pull = (clipped - index) * safeStride * 0.45
         let extensionFactor = clamp(stretch, min: 0, max: 1)
+        let pitch = visualPitch(for: linearProgress, cardHeight: h)
         let span = Double(slots.count - 1)
         let firstSlot = clamp(clipped - span / 2, min: 0, max: max(0, Double(cardCount - slots.count)))
 
-        // Include the fading edge cards, the tucked rows, and the first row just
-        // beyond the viewport. Stretch only pushes later rows farther offscreen.
-        func visibleRange(_ mode: MarcoDeckSpacingMode) -> ClosedRange<Int> {
-            func bounded(_ value: Double) -> Int {
-                if value >= Double(cardCount - 1) { return cardCount - 1 }
-                return value > 0 ? Int(value) : 0
-            }
-            switch mode {
-            case .tightDeck:
-                return bounded(clipped - 1)...bounded(ceil(clipped + 5.5))
-            case .perspectiveCascade:
-                return bounded(clipped - 3.05)...bounded(ceil(clipped + 3.05))
-            case .scattered:
-                return bounded(firstSlot)...bounded(ceil(firstSlot + span))
-            case .fannedStack, .spacedGallery:
-                let pitch = visualPitch(for: mode.presetProgress, cardHeight: h)
-                let rows = max(0, (viewportHeight - top + h * 0.5) / pitch)
-                return bounded(index - 4)...max(focal, bounded(ceil(index + rows)))
-            }
+        func bounded(_ value: Double) -> Int {
+            if value >= Double(cardCount - 1) { return cardCount - 1 }
+            return value > 0 ? Int(value) : 0
         }
 
-        func pose(_ mode: MarcoDeckSpacingMode, _ i: Int) -> MarcoPhysicalDeckCardPose {
+        func linearVisibleRange() -> ClosedRange<Int> {
+            let rows = max(0, (viewportHeight - top + h * 0.5) / max(12, pitch))
+            // Cap visible window in ultra-dense tight decks so 1,000,000-card decks mount < 24 cards
+            let maxBelow = min(rows, 15)
+            return bounded(index - 4)...max(focal, bounded(ceil(index + maxBelow)))
+        }
+
+        func scatterVisibleRange() -> ClosedRange<Int> {
+            bounded(firstSlot)...bounded(ceil(firstSlot + span))
+        }
+
+        func linearPose(_ i: Int) -> MarcoPhysicalDeckCardPose {
+            let row = Double(i) - index
+            let tucked = min(4, max(0, -row))
+            let spread = 0.15 - 0.08 * smoothstep(0.46, 0.94, linearProgress)
+            let gap = min(6, max(0, row)) * h * extensionFactor * spread
+            let tuckStep = min(pitch * 0.42, h * 0.042)
+
+            var card = MarcoPhysicalDeckCardPose(
+                index: i,
+                viewportCenterY: top + h * 0.5 + max(0, row) * pitch + gap - tucked * tuckStep
+            )
+            card.isFocal = i == focal
+            card.scale = 1 - tucked * 0.028
+            // Subtle elastic tilt during fast scroll only; strictly bounded so Z excursion < 4pt << zLayerStep (64pt).
+            card.rotationXRadians = -extensionFactor * 0.038 * min(1, abs(row))
+            card.rotationYRadians = 0
+            card.rotationZRadians = 0
+            let belowStage = card.viewportCenterY > viewportHeight + h
+            let pastWindow = row > 14.5
+            if belowStage || pastWindow {
+                card.alpha = 0
+            } else if pastWindow || row > 12.5 {
+                card.alpha = (1 - smoothstep(12.5, 14.5, row)) * (1 - smoothstep(2.8, 4, -row))
+            } else {
+                card.alpha = 1 - smoothstep(2.8, 4, -row)
+            }
+            // Monotonic Apple-Wallet ascending depth: card `i` always sits cleanly in front of `i - 1`.
+            card.zPosition = Double(i) * zLayerStep
+            card.shadowOpacity = 0.06 + 0.03 * (1 - smoothstep(0.46, 0.94, linearProgress))
+            return card
+        }
+
+        func scatterPose(_ i: Int) -> MarcoPhysicalDeckCardPose {
             let d = Double(i) - clipped
             let distance = abs(d)
-            var card = MarcoPhysicalDeckCardPose(index: i, viewportCenterY: center + pull)
+            let slot = slots[i % slots.count]
+            let away = smoothstep(0, 1, distance)
+            let relativeY = top + slot.y * stageHeight - center
+
+            var card = MarcoPhysicalDeckCardPose(index: i, viewportCenterY: center + pull + relativeY * away)
             card.isFocal = i == focal
-            switch mode {
-            case .tightDeck:
-                // A single face in front, with a diminishing stack peeking above.
-                // As the face peels away the next card grows into the same slot.
-                let depth = min(5, distance)
-                let peel = min(1, max(0, -d))
-                card.viewportCenterY -= h * (0.088 * depth + 0.96 * peel)
-                card.offsetX = -w * 0.10 * peel
-                card.scale = 1 - 0.039 * depth
-                card.rotationXRadians = 0.35 * peel
-                card.rotationZRadians = -0.13 * peel
-                card.alpha = d < 0 ? 1 - smoothstep(0.15, 0.92, peel) : 1 - smoothstep(3.5, 5.5, distance)
-                card.zPosition = d < -0.93 ? d : -d
-            case .fannedStack, .spacedGallery:
-                let row = Double(i) - index
-                let pitch = visualPitch(for: mode.presetProgress, cardHeight: h)
-                let tucked = min(4, max(0, -row))
-                let spread = mode == .fannedStack ? 0.16 : 0.08
-                let gap = min(6, max(0, row)) * h * extensionFactor * spread
-                card.viewportCenterY = top + h * 0.5 + max(0, row) * pitch + gap - tucked * h * 0.046
-                card.scale = 1 - tucked * 0.032
-                card.rotationXRadians = -extensionFactor * 0.2 * min(1, abs(row))
-                let belowStage = card.viewportCenterY > viewportHeight + h
-                card.alpha = belowStage ? 0 : 1 - smoothstep(2.8, 4, -row)
-                card.zPosition = row
-            case .perspectiveCascade:
-                // Travel on a diagonal arc. Both neighbors turn edge-on about the
-                // vertical axis while the card crossing the center faces the reader.
-                let angle = min(1.46, 0.85 * distance - 0.075 * min(4, distance * distance))
-                let sign = d < 0 ? -1.0 : 1.0
-                // Separate the two faces as their depth order crosses mid-swipe.
-                let crossing = sin(.pi * min(1, distance))
-                card.offsetX = w * sign * (0.355 * sin(angle) + 0.046 * crossing)
-                // At half a step the two nearest cards exchange depth. Their
-                // projected faces clear each other at a full card height apart.
-                let near = 0.525 * sin(.pi * min(0.5, distance))
-                let far = max(0, distance - 0.5)
-                card.viewportCenterY += h * sign * min(1.32, near + 0.5 * far * far / (1.5 + far))
-                card.scale = 1 - 0.43 * smoothstep(0, 2.25, distance)
-                card.rotationYRadians = angle
-                card.rotationXRadians = max(-0.08, min(0.08, -0.04 * d))
-                card.alpha = 1 - smoothstep(1.75, 3.05, distance)
-                card.zPosition = -distance
-            case .scattered:
-                let slot = slots[i % slots.count]
-                let away = smoothstep(0, 1, distance)
-                let relativeY = top + slot.y * stageHeight - center
-                card.offsetX = slot.x * w * away
-                card.viewportCenterY += relativeY * away
-                card.scale = 1 - 0.43 * away
-                card.rotationZRadians = slot.angle * away
-                card.zPosition = (1 - away) * 20 + Double(((i % slots.count) * 7) % slots.count) / 16
-                let overflow = max(firstSlot - Double(i), Double(i) - firstSlot - span)
-                card.alpha = 1 - smoothstep(0, 1, overflow)
-            }
+            card.offsetX = slot.x * w * away
+            card.scale = 1 - 0.41 * away
+            card.rotationXRadians = 0
+            card.rotationYRadians = 0
+            card.rotationZRadians = slot.angle * away
+            // Background cards preserve the exact same ascending Z order (`i * zLayerStep`) as the stack,
+            // while ONLY the focal card lifts cleanly onto the top plane — zero Z-order swaps!
+            card.zPosition = Double(i) * zLayerStep + (1 - away) * Double(cardCount + 2) * zLayerStep
+            let overflow = max(firstSlot - Double(i), Double(i) - firstSlot - span)
+            card.alpha = 1 - smoothstep(0, 1, overflow)
+            card.shadowOpacity = 0.07 + 0.05 * (1 - away)
             return card
         }
 
         var indices = 0...(cardCount - 1)
         if visibleOnly {
-            indices = visibleRange(blend.t == 1 ? blend.to : blend.from)
-            if blend.t > 0 && blend.t < 1 {
-                let other = visibleRange(blend.to)
-                indices = min(indices.lowerBound, other.lowerBound)...max(indices.upperBound, other.upperBound)
+            if scatterWeight <= 0 {
+                indices = linearVisibleRange()
+            } else if scatterWeight >= 1 {
+                indices = scatterVisibleRange()
+            } else {
+                let a = linearVisibleRange()
+                let b = scatterVisibleRange()
+                indices = min(a.lowerBound, b.lowerBound)...max(a.upperBound, b.upperBound)
             }
         }
+
         return indices.map { i in
-            if blend.t == 0 { return pose(blend.from, i) }
-            if blend.t == 1 { return pose(blend.to, i) }
-            return interpolate(from: pose(blend.from, i), to: pose(blend.to, i), fraction: blend.t, cardHeight: h)
+            if scatterWeight <= 0 { return linearPose(i) }
+            if scatterWeight >= 1 { return scatterPose(i) }
+            return interpolate(from: linearPose(i), to: scatterPose(i), fraction: scatterWeight, cardHeight: h)
         }
     }
 
-    /// Analytic damped spring sampled at display refresh rate. A delayed card starts
-    /// at its original pose, including when a second selection interrupts a spring.
+    /// Silky near-critically-damped Apple spring sampled at display refresh rate.
+    /// Eliminates artificial sinusoidal X/Z flapping so layout transitions glide smoothly without 3D clipping.
     public static func transition(
         from start: MarcoPhysicalDeckCardPose, to end: MarcoPhysicalDeckCardPose,
         elapsed: Double, delay: Double, scattering: Bool, cardHeight: Double
     ) -> MarcoPhysicalDeckCardPose {
+        _ = scattering
+        _ = cardHeight
         guard start != end else { return end }
         let time = elapsed - delay
         guard time > 0 else { return start }
-        guard time < 0.72 else { return end }
-        // The first overshoot lands about 0.30 s after each card starts moving.
-        let phase = time * 10.5
-        let decay = exp(-8.3 * time)
-        let amount = 1 - decay * (cos(phase) + 8.3 / 10.5 * sin(phase))
-        // Only the spatial motion bounces. Depth reaches its destination once
-        // and stays there, even during the spring's second oscillation.
-        let depth = phase >= .pi ? 1 : clamp(amount, min: 0, max: 1)
-        var card = start.blended(to: end, fraction: amount, depthFraction: depth)
-        let impulse = 2.5 * sin(phase) * decay
-        let travel = (end.viewportCenterY - start.viewportCenterY) / max(1, cardHeight)
-        card.rotationXRadians += impulse * 0.32 * clamp(travel, min: -1, max: 1)
-        if scattering {
-            if end.isFocal && start.isFocal {
-                // The held face leans clockwise while the other cards fan out,
-                // then levels out after they have reached their slots.
-                let lean = sin(.pi * min(1, time / 0.62))
-                card.rotationZRadians += 0.44 * lean * lean
-            } else {
-                let sign = end.index.isMultiple(of: 2) ? 1.0 : -1.0
-                card.rotationZRadians += impulse * sign * (end.isFocal ? 0.14 : 0.48)
-            }
-        }
-        return card
+        let duration = 0.54
+        guard time < duration else { return end }
+
+        // Near-critically-damped spring (zeta = 0.94, omega_n = 14.5): immediate response,
+        // silky deceleration, <0.4% micro-settle, zero oscillation wobble or Z-bounce.
+        let omega = 14.5
+        let zeta = 0.94
+        let omegaD = omega * sqrt(1 - zeta * zeta)
+        let decay = exp(-zeta * omega * time)
+        let rawAmount = 1 - decay * (cos(omegaD * time) + (zeta * omega / omegaD) * sin(omegaD * time))
+        let tail = smoothstep(duration - 0.10, duration, time)
+        let amount = rawAmount + (1 - rawAmount) * tail
+        let depth = clamp(amount, min: 0, max: 1)
+        return start.blended(to: end, fraction: amount, depthFraction: depth)
     }
 }

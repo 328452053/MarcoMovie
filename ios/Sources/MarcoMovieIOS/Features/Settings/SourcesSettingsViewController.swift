@@ -48,14 +48,27 @@ public final class SourcesSettingsViewController: UIViewController {
             walletHub.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
         walletHub.didMove(toParent: self)
+    }
 
-        navigationItem.rightBarButtonItems = walletHub.makeNavigationRightBarButtonItems()
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if let nav = navigationController {
+            MarcoInteractivePopCoordinator.install(on: nav)
+            if !nav.isNavigationBarHidden {
+                nav.setNavigationBarHidden(true, animated: animated)
+            }
+        }
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         if isMovingFromParent || isBeingDismissed {
             walletHub.subscriptionsWalletDeckForTesting.putBackLiftedCard(animated: false)
+        }
+        if let nav = navigationController,
+           !(nav.topViewController is SourcesSettingsViewController || nav.topViewController is ConfigCenterViewController)
+        {
+            nav.setNavigationBarHidden(false, animated: animated)
         }
     }
 }

@@ -6801,6 +6801,57 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertIn("if video.isBrowsableFolderItem {", home_src)
         self.assertIn("let heroCandidates = videos.filter { !$0.isBrowsableFolderItem }", home_src)
 
+    def test_full_bleed_wallet_zero_clipping_and_dedicated_pan_search_guardrails(self):
+        physics_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Utils" / "MarcoPhysicalDeckPhysics.swift"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("perspectiveCascade", physics_src)
+        self.assertNotIn("立体翻转", physics_src)
+        self.assertIn("public static let zLayerStep = 64.0", physics_src)
+        self.assertIn("public static func continuousLinearPinchProgress(", physics_src)
+
+        wallet_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoWalletCardStackView.swift"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("perspectiveCascade", wallet_src)
+        self.assertIn("sourceCard.isHidden = true", wallet_src)
+        self.assertIn("self.activeLiftedSourceCard?.isHidden = false", wallet_src)
+
+        cfg_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "ConfigCenterViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("perspectiveCascade", cfg_src)
+        self.assertNotIn("立体翻转", cfg_src)
+        self.assertIn("nav.setNavigationBarHidden(true, animated: animated)", cfg_src)
+        self.assertIn("walletDeck.topAnchor.constraint(equalTo: view.topAnchor)", cfg_src)
+
+        models_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("public var isPanSearchSite: Bool", models_src)
+        self.assertIn("public enum PanSearchDriveClassifier", models_src)
+
+        pan_vc_path = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Search" / "PanSearchViewController.swift"
+        )
+        self.assertTrue(pan_vc_path.is_file(), "PanSearchViewController.swift must exist")
+        pan_src = pan_vc_path.read_text(encoding="utf-8")
+        for token in (
+            "public final class PanSearchViewController",
+            "public static func eligiblePanSearchSites(",
+            "marco.pan_search.root",
+            "marco.pan_search.line_strip",
+            "marco.pan_search.drive_strip",
+            "store.cmsClient.fetchFolderListing(",
+        ):
+            self.assertIn(token, pan_src, f"PanSearchViewController.swift missing {token}")
+
+        search_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Search" / "SearchViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("let nonPanCandidates = candidates.filter { !$0.isPanSearchSite }", search_src)
+        self.assertIn("marco.search.pan_search_button", search_src)
+
 
 if __name__ == "__main__":
     unittest.main()

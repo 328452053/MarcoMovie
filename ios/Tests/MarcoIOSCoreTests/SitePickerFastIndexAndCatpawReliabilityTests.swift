@@ -1276,6 +1276,83 @@ final class SitePickerFastIndexAndCatpawReliabilityTests: XCTestCase {
         XCTAssertNil(CmsClient.extractDirectCloudShareFromVideoId("qp:\(groupB64)"), "Group/folder token must NOT be treated as leaf share URL")
         XCTAssertNil(CmsClient.extractDirectCloudShareFromVideoId("123456"))
     }
+
+    func testPanSearchSiteIsolationAnd11DriveClassification() throws {
+        // 1. Dedicated pan-search spiders across CatPaw, CSP/JAR, JS, and Python MUST return `isPanSearchSite == true`
+        let panSpiders: [CmsSite] = [
+            CmsSite(key: "soaiquanpan", name: "搜索|全盘", type: 4, api: "catpaw://local/api/spider/soaiquanpan/3"),
+            CmsSite(key: "soaihaiyin", name: "搜索|盘搜", type: 4, api: "catpaw://local/api/spider/soaihaiyin/3"),
+            CmsSite(key: "soaiqupanshe", name: "搜索|百度", type: 4, api: "catpaw://local/api/spider/soaiqupanshe/3"),
+            CmsSite(key: "soaipansoo", name: "搜索|九七", type: 4, api: "catpaw://local/api/spider/soaipansoo/3"),
+            CmsSite(key: "sokaka", name: "搜索|泽索", type: 4, api: "catpaw://local/api/spider/sokaka/3"),
+            CmsSite(key: "pansou_csp", name: "盘搜直达", type: 3, api: "csp_PanSou"),
+            CmsSite(key: "yiso_csp", name: "易搜云盘", type: 3, api: "csp_YiSo"),
+            CmsSite(key: "emoji_pan", name: "🔍搜索｜夸克聚合", type: 3, api: "csp_Custom"),
+        ]
+        for site in panSpiders {
+            XCTAssertTrue(site.isPanSearchSite, "Expected pan-search site '\(site.name)' (\(site.key)) to be classified as isPanSearchSite")
+        }
+
+        // 2. Regular movie/TV VOD & multi-category poster catalogue sites MUST return `isPanSearchSite == false`
+        let regularVodSites: [CmsSite] = [
+            CmsSite(key: "wogg", name: "玩偶哥哥", type: 3, api: "csp_WoGG"),
+            CmsSite(key: "guazi", name: "👀瓜子 | 不卡", type: 3, api: "csp_AppGZGuard"),
+            CmsSite(key: "douban", name: "豆瓣推荐", type: 3, api: "csp_Douban"),
+            CmsSite(key: "vod_cms", name: "极速4K影视", type: 1, api: "https://vod.marco.test/api.php/provide/vod/"),
+            CmsSite(key: "config_center", name: "配置中心", type: 3, api: "csp_Config"),
+        ]
+        for site in regularVodSites {
+            XCTAssertFalse(site.isPanSearchSite, "Regular VOD/utility site '\(site.name)' (\(site.key)) must NOT be treated as pan-search")
+        }
+
+        // 3. PanSearchDriveClassifier accurately detects all 11 drives from share URLs, qp: tokens, dir: buckets, and titles
+        XCTAssertEqual(
+            PanSearchDriveClassifier.detectDrive(for: CmsVideo(id: "https://pan.quark.cn/s/demo123456", title: "青铜护卫队 4K")),
+            .quark
+        )
+        XCTAssertEqual(
+            PanSearchDriveClassifier.detectDrive(for: CmsVideo(id: "https://pan.baidu.com/s/1demoKey99", title: "青铜护卫队 1080P")),
+            .baidu
+        )
+        XCTAssertEqual(
+            PanSearchDriveClassifier.detectDrive(for: CmsVideo(id: "https://drive.uc.cn/s/ucdemo1234", title: "青铜护卫队 UC")),
+            .uc
+        )
+        XCTAssertEqual(
+            PanSearchDriveClassifier.detectDrive(for: CmsVideo(id: "https://www.alipan.com/s/alidemo999", title: "青铜护卫队 Ali")),
+            .ali
+        )
+        XCTAssertEqual(
+            PanSearchDriveClassifier.detectDrive(for: CmsVideo(id: "dir:xunlei:drama", title: "迅雷 (18)", tag: "folder")),
+            .xunlei
+        )
+        XCTAssertEqual(
+            PanSearchDriveClassifier.detectDrive(for: CmsVideo(id: "dir:guangya:drama", title: "光鸭 (4)", tag: "folder")),
+            .guangya
+        )
+        XCTAssertEqual(
+            PanSearchDriveClassifier.detectDrive(for: CmsVideo(id: "folder_115", title: "115 (9)", tag: "folder")),
+            .drive115
+        )
+        XCTAssertEqual(
+            PanSearchDriveClassifier.detectDrive(for: CmsVideo(id: "folder_ty", title: "天翼云盘 (12)", tag: "folder")),
+            .tianyi
+        )
+        XCTAssertEqual(
+            PanSearchDriveClassifier.detectDrive(for: CmsVideo(id: "folder_yd", title: "移动云盘 (6)", tag: "folder")),
+            .yidong
+        )
+        XCTAssertEqual(
+            PanSearchDriveClassifier.detectDrive(for: CmsVideo(id: "folder_123", title: "123云盘 (15)", tag: "folder")),
+            .pan123
+        )
+        XCTAssertEqual(
+            PanSearchDriveClassifier.detectDrive(for: CmsVideo(id: "folder_pp", title: "PikPak (3)", tag: "folder")),
+            .pikpak
+        )
+        XCTAssertEqual(PanSearchDriveClassifier.estimatedFolderCount(from: "夸克 (300)"), 300)
+        XCTAssertEqual(PanSearchDriveClassifier.estimatedFolderCount(from: "迅雷（18）"), 18)
+    }
 }
 
 

@@ -1009,6 +1009,12 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     public var cardTransformsForTesting: [CATransform3D] {
         specs.indices.map { cardViews[$0]?.layer.transform ?? CATransform3DIdentity }
     }
+    public var cardZPositionsForTesting: [CGFloat] {
+        specs.indices.map { cardViews[$0]?.layer.zPosition ?? 0 }
+    }
+    public var isLiftedSourceCardHiddenForTesting: Bool {
+        activeLiftedSourceCard?.isHidden == true
+    }
     var focalCardIdForTesting: String? {
         guard let index = lastPoses.first(where: \.isFocal)?.index else { return nil }
         return cardViews[index]?.cardId
@@ -1044,6 +1050,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     private var spareCards: [MarcoWalletCardView] = []
     private var reusesOffscreenCards: Bool { specs.count > 20 }
     private var lastPoses: [MarcoPhysicalDeckCardPose] = []
+    private var lastSortedVisibleIndices: [Int] = []
     private var emptyCardView: UIControl?
     private var emptyTapHandler: (() -> Void)?
     private var lastViewportSize: CGSize = .zero
@@ -1131,7 +1138,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             indexRail.widthAnchor.constraint(equalToConstant: 26),
             indexRail.heightAnchor.constraint(equalTo: heightAnchor, multiplier: 0.5),
 
-            pinchHudPill.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            pinchHudPill.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 52),
             pinchHudPill.centerXAnchor.constraint(equalTo: centerXAnchor),
             pinchHudPill.heightAnchor.constraint(equalToConstant: 32),
 
@@ -1212,7 +1219,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         }
         for view in reusable.values { view.removeFromSuperview() }
         retainedIndex = specs.firstIndex { $0.id == (liftedCardId ?? previousId) }
-        lastPoses = []
+        lastSortedVisibleIndices = []
         indexRail.configure(names: newSpecs.map(\.title), activeIndex: retainedIndex ?? 0)
         layoutDeckCards(animated: animatedTransition, offset: CGFloat(retainedIndex ?? 0) * cardStride, entering: true)
     }
@@ -1222,12 +1229,18 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         card.configure(with: spec) { [weak self, id = spec.id] in
             self?.handleCardTapped(specId: id)
         }
-        if spec.id == liftedCardId { activeLiftedSourceCard = card }
+        if spec.id == liftedCardId {
+            activeLiftedSourceCard = card
+            card.isHidden = activeDetailOverlay != nil
+        } else if card.isHidden {
+            card.isHidden = false
+        }
     }
 
     private func cardView(at index: Int) -> MarcoWalletCardView {
         if let existing = cardViews[index] { return existing }
         let card = spareCards.popLast() ?? MarcoWalletCardView()
+        card.isHidden = false
         configure(card, at: index)
         canvasView.addSubview(card)
         cardViews[index] = card
@@ -1291,7 +1304,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         }
         // Search and linked live sources may open a card beyond the visible stack.
         let pose = lastPoses.first { $0.index == idx }
-        if isFocusedLayout || (pose?.alpha ?? 0) < 1 ||
+        if isFocusedLayout || (pose?.alpha ?? 0) < 0.99 ||
             (pose?.viewportCenterY ?? 0) > Double(bounds.height - deckBottomInset) {
             scrollToCard(at: idx, animated: false)
         }
@@ -1299,8 +1312,9 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         return liftedCardId == id
     }
 
-    /// A return can interrupt the entrance. The original card stays in the
-    /// canvas at its real depth, including when most of it is covered by a neighbor.
+    /// Smoothly returns the lifted hero card back to its resting slot in the deck.
+    /// Keeps the hero opaque throughout flight while hiding the duplicate source card,
+    /// then cross-melts during the final 130ms settle so partially covered cards never pop in Z.
     public func putBackLiftedCard(animated: Bool, completion: (() -> Void)? = nil) {
         guard let overlay = activeDetailOverlay else {
             completion?()
@@ -1314,6 +1328,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         let callback = activePutBackCallback
         let finish = { [weak self] in
             guard let self, self.activeDetailOverlay === overlay else { return }
+            self.activeLiftedSourceCard?.isHidden = false
             overlay.removeFromSuperview()
             self.activeDetailOverlay = nil
             self.activeLiftedSourceCard = nil
@@ -1342,18 +1357,25 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         ) {
             overlay.animateDetailChromeOut()
         }
-        // The artwork and the source cross-fade once they coincide. A covered
-        // face thus settles underneath its neighbor without a final z-order pop.
         UIView.animate(
-            withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.92, initialSpringVelocity: 0.2,
+            withDuration: 0.28, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]
+        ) {
+            overlay.animateBackdropOut()
+        }
+        UIView.animate(
+            withDuration: 0.38, delay: 0, usingSpringWithDamping: 0.88, initialSpringVelocity: 0.24,
             options: [.beginFromCurrentState, .allowUserInteraction]
         ) {
             overlay.morphHeroCard(toCenter: center, size: card.bounds.size, transform3D: card.restingTransform3D)
-        }
-        UIView.animate(withDuration: 0.20, delay: 0.21, options: [.beginFromCurrentState, .curveEaseInOut]) {
-            overlay.alpha = 0
         } completion: { _ in
             finish()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self, weak overlay, weak card] in
+            guard let self, let overlay, self.activeDetailOverlay === overlay else { return }
+            card?.isHidden = false
+            UIView.animate(withDuration: 0.13, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                overlay.fadeHeroForDeckSettle()
+            }
         }
     }
 
@@ -1368,18 +1390,18 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         activeDetailOverlay?.refreshDetailContentLayout(animated: animated)
     }
 
-    // MARK: - Interactive spacing
+    // MARK: - Interactive Continuous Pinch Spacing
 
-    /// Both endpoints use viewport coordinates. During a pinch the scroll view
-    /// stays put, so UIKit cannot start a second scroll or clamp an intermediate offset.
     private struct Pinch {
-        let start: [MarcoPhysicalDeckCardPose]
+        let startMode: MarcoDeckSpacingMode
+        let startLinearProgress: Double
+        let startPoses: [MarcoPhysicalDeckCardPose]
         let anchorY: Double
-        let offset: CGFloat
-        var target: MarcoDeckSpacingMode?
-        var targetOffset: CGFloat = 0
-        var end: [MarcoPhysicalDeckCardPose] = []
-        var commit = false
+        let startOffset: CGFloat
+        var liveLinearProgress: Double
+        var liveOffset: CGFloat
+        var candidateMode: MarcoDeckSpacingMode
+        var committed = false
     }
 
     @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
@@ -1405,61 +1427,141 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     private func beginPinch(at y: CGFloat) {
         guard activeDetailOverlay == nil, specs.count > 1, !lastPoses.isEmpty else { return }
         stopMotion()
-        // Cancel any single-finger deceleration once the second finger takes over.
         adjustingScroll = true
         scrollView.panGestureRecognizer.isEnabled = false
         scrollView.setContentOffset(scrollView.contentOffset, animated: false)
         scrollView.panGestureRecognizer.isEnabled = true
         adjustingScroll = false
-        pinch = Pinch(start: lastPoses, anchorY: Double(y), offset: scrollView.contentOffset.y)
-        showPinchHud(for: currentSpacingMode, autoHide: false)
+
+        let mode = currentSpacingMode
+        let linearStart = mode.isLinearStack ? spacingProgress : MarcoDeckSpacingMode.fannedStack.presetProgress
+        pinch = Pinch(
+            startMode: mode,
+            startLinearProgress: linearStart,
+            startPoses: lastPoses,
+            anchorY: Double(y),
+            startOffset: scrollView.contentOffset.y,
+            liveLinearProgress: linearStart,
+            liveOffset: scrollView.contentOffset.y,
+            candidateMode: mode
+        )
+        showPinchHud(for: mode, autoHide: false)
     }
 
     private func updatePinch(scale: Double) {
         guard var gesture = pinch else { return }
-        let mode = MarcoPhysicalDeckPhysics.pinchTarget(from: currentSpacingMode, expanding: scale > 1)
-        let fraction = mode == currentSpacingMode ? 0 : MarcoPhysicalDeckPhysics.pinchFraction(scale: scale)
-        if gesture.target != mode {
-            let cardHeight = Double(resolvedCardSize().height)
-            let offset = MarcoPhysicalDeckPhysics.adjustedScrollOffsetForPinch(
-                oldProgress: spacingProgress, newProgress: mode.presetProgress,
-                oldOffset: Double(gesture.offset), cardCount: specs.count,
-                cardHeight: cardHeight, viewportHeight: Double(bounds.height),
-                topInset: Double(deckTopInset), bottomInset: Double(deckBottomInset),
-                anchorViewportY: gesture.anchorY
+        let cardHeight = Double(resolvedCardSize().height)
+
+        if gesture.startMode.isLinearStack {
+            // Direct 1:1 continuous scrubbing across the full [紧凑 <-> 层叠 <-> 舒展] continuum
+            let liveProgress = MarcoPhysicalDeckPhysics.continuousLinearPinchProgress(
+                from: gesture.startLinearProgress,
+                scale: scale
             )
-            let stride = MarcoPhysicalDeckPhysics.scrollStride(for: mode.presetProgress, cardHeight: cardHeight)
-            gesture.target = mode
-            gesture.targetOffset = CGFloat(mode == .tightDeck ? (offset / stride).rounded() * stride : offset)
-            gesture.end = computedPoses(progress: mode.presetProgress, offset: gesture.targetOffset)
+            let liveOffset = CGFloat(MarcoPhysicalDeckPhysics.adjustedScrollOffsetForLinearPinch(
+                oldLinearProgress: gesture.startLinearProgress,
+                newLinearProgress: liveProgress,
+                oldOffset: Double(gesture.startOffset),
+                cardCount: specs.count,
+                cardHeight: cardHeight,
+                viewportHeight: Double(bounds.height),
+                topInset: Double(deckTopInset),
+                bottomInset: Double(deckBottomInset),
+                anchorViewportY: gesture.anchorY
+            ))
+            let resolved = MarcoPhysicalDeckPhysics.resolvedPinchTargetMode(
+                from: gesture.startMode,
+                liveLinearProgress: liveProgress,
+                scale: scale,
+                committed: gesture.committed
+            )
+            gesture.liveLinearProgress = liveProgress
+            gesture.liveOffset = liveOffset
+            if resolved != gesture.candidateMode {
+                gesture.candidateMode = resolved
+                gesture.committed = resolved != gesture.startMode
+                MarcoHaptics.selection()
+                showPinchHud(for: resolved, autoHide: false)
+            }
+            pinch = gesture
+            guard !UIAccessibility.isReduceMotionEnabled else { return }
+            let poses = MarcoPhysicalDeckPhysics.layoutLinearStackCards(
+                cardCount: specs.count,
+                linearProgress: liveProgress,
+                scrollOffset: Double(liveOffset),
+                cardHeight: cardHeight,
+                viewportHeight: Double(bounds.height),
+                topInset: Double(deckTopInset),
+                bottomInset: Double(deckBottomInset),
+                stretch: 0,
+                visibleOnly: true
+            )
+            display(poses)
+        } else {
+            // Pinching from `.scattered` gathers smoothly into `.spacedGallery` or `.tightDeck`
+            let target = MarcoPhysicalDeckPhysics.pinchTarget(from: .scattered, expanding: scale >= 1)
+            let fraction = MarcoPhysicalDeckPhysics.pinchFraction(scale: scale)
+            let targetOffset = CGFloat(MarcoPhysicalDeckPhysics.adjustedScrollOffsetForPinch(
+                oldProgress: spacingProgress,
+                newProgress: target.presetProgress,
+                oldOffset: Double(gesture.startOffset),
+                cardCount: specs.count,
+                cardHeight: cardHeight,
+                viewportHeight: Double(bounds.height),
+                topInset: Double(deckTopInset),
+                bottomInset: Double(deckBottomInset),
+                anchorViewportY: gesture.anchorY
+            ))
+            let willCommit = fraction >= (gesture.committed ? 0.36 : 0.48)
+            let resolved = willCommit ? target : .scattered
+            gesture.liveLinearProgress = target.presetProgress
+            gesture.liveOffset = targetOffset
+            if resolved != gesture.candidateMode {
+                gesture.candidateMode = resolved
+                gesture.committed = willCommit
+                MarcoHaptics.selection()
+                showPinchHud(for: resolved, autoHide: false)
+            }
+            pinch = gesture
+            guard !UIAccessibility.isReduceMotionEnabled else { return }
+            let endPoses = computedPoses(progress: target.presetProgress, offset: targetOffset)
+            let poses = blendPoses(from: gesture.startPoses, to: endPoses) { from, to in
+                MarcoPhysicalDeckPhysics.interpolate(from: from, to: to, fraction: fraction, cardHeight: cardHeight)
+            }
+            display(poses)
         }
-        // Small hysteresis prevents repeated selections and haptics near a detent.
-        let commit = fraction >= (gesture.commit ? 0.42 : 0.55)
-        if commit != gesture.commit {
-            gesture.commit = commit
-            MarcoHaptics.selection()
-            showPinchHud(for: commit ? mode : currentSpacingMode, autoHide: false)
-        }
-        pinch = gesture
-        guard !UIAccessibility.isReduceMotionEnabled else { return }
-        let h = Double(resolvedCardSize().height)
-        let poses = blendPoses(from: gesture.start, to: gesture.end) { from, to in
-            MarcoPhysicalDeckPhysics.interpolate(from: from, to: to, fraction: fraction, cardHeight: h)
-        }
-        display(poses)
     }
 
     private func finishPinch(cancelled: Bool) {
         guard let gesture = pinch else { return }
         pinch = nil
-        let commit = !cancelled && gesture.commit
-        let target = commit ? (gesture.target ?? currentSpacingMode) : currentSpacingMode
-        if commit {
+        let target = cancelled ? gesture.startMode : gesture.candidateMode
+        let changed = target != gesture.startMode
+        let cardHeight = Double(resolvedCardSize().height)
+        let finalOffset: CGFloat
+        if changed {
+            if gesture.startMode.isLinearStack {
+                finalOffset = CGFloat(MarcoPhysicalDeckPhysics.adjustedScrollOffsetForLinearPinch(
+                    oldLinearProgress: gesture.liveLinearProgress,
+                    newLinearProgress: target.presetProgress,
+                    oldOffset: Double(gesture.liveOffset),
+                    cardCount: specs.count,
+                    cardHeight: cardHeight,
+                    viewportHeight: Double(bounds.height),
+                    topInset: Double(deckTopInset),
+                    bottomInset: Double(deckBottomInset),
+                    anchorViewportY: gesture.anchorY
+                ))
+            } else {
+                finalOffset = gesture.liveOffset
+            }
             spacingProgress = target.presetProgress
             retainedIndex = nil
             onSpacingModeChanged?(target, spacingProgress)
+        } else {
+            finalOffset = gesture.startOffset
         }
-        layoutDeckCards(animated: true, offset: commit ? gesture.targetOffset : gesture.offset)
+        layoutDeckCards(animated: true, offset: finalOffset)
         showPinchHud(for: target, autoHide: true)
     }
 
@@ -1518,14 +1620,13 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     }
 
     private var showsIndexRail: Bool {
-        currentSpacingMode != .scattered && currentSpacingMode != .perspectiveCascade
+        currentSpacingMode != .scattered
     }
 
+    /// Only `.scattered` centers one upright card at a time; all stack modes
+    /// (`.tightDeck`, `.fannedStack`, `.spacedGallery`) use silky continuous UIScrollView momentum.
     private var isFocusedLayout: Bool {
-        switch currentSpacingMode {
-        case .tightDeck, .perspectiveCascade, .scattered: return true
-        case .fannedStack, .spacedGallery: return false
-        }
+        currentSpacingMode == .scattered
     }
 
     private var cardStride: CGFloat {
@@ -1562,7 +1663,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         let available = bounds.height - deckTopInset - deckBottomInset
         let aspect = CGFloat(MarcoPhysicalDeckPhysics.aspectRatio)
         let maxWidth: CGFloat = available > 1 ? max(238, available * aspect) : 500
-        let cardWidth = min(500, maxWidth, width * 0.80)
+        let cardWidth = min(500, maxWidth, width * 0.84)
         return CGSize(width: cardWidth, height: cardWidth / aspect)
     }
 
@@ -1585,6 +1686,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             topInset: Double(deckTopInset), bottomInset: Double(deckBottomInset)
         ))
         let y = min(max(0, offset ?? scrollView.contentOffset.y), max(0, height - bounds.height))
+        let snapshotBeforeStop = lastPoses
         adjustingScroll = true
         scrollView.decelerationRate = isFocusedLayout ? .fast : .normal
         scrollView.contentSize = CGSize(width: bounds.width, height: height)
@@ -1608,14 +1710,13 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             if entering {
                 startPoses = computedPoses().map { pose in
                     var initial = pose
-                    initial.viewportCenterY += Double(cardSize.height) * 0.24
-                    initial.rotationXRadians += 0.24
-                    initial.scale *= 0.87
+                    initial.viewportCenterY += Double(cardSize.height) * 0.18
+                    initial.scale *= 0.94
                     initial.alpha = 0
                     return initial
                 }
             } else {
-                startPoses = lastPoses
+                startPoses = snapshotBeforeStop
             }
             if !startPoses.isEmpty {
                 motionStart = CACurrentMediaTime()
@@ -1637,6 +1738,9 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     private func startDisplayLink() {
         guard displayLink == nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(stepMotion(_:)))
+        if #available(iOS 15.0, *) {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        }
         displayLink = link
         link.add(to: .main, forMode: .common)
     }
@@ -1655,18 +1759,17 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     @objc private func stepMotion(_ link: CADisplayLink) {
         let draggingList = scrollView.isDragging && !isFocusedLayout
         let velocity = draggingList ? abs(scrollView.panGestureRecognizer.velocity(in: self).y) : 0
-        let target = min(1, Double(velocity) / 1250)
+        let target = min(1, Double(velocity) / 1400)
         let dt = max(0, link.targetTimestamp - link.timestamp)
-        stretch += (target - stretch) * (1 - exp(-dt * (draggingList ? 14 : 9)))
-        if link.timestamp - motionStart >= 0.9 { startPoses.removeAll() }
+        stretch += (target - stretch) * (1 - exp(-dt * (draggingList ? 16 : 11)))
+        if link.timestamp - motionStart >= 0.64 { startPoses.removeAll() }
         if UIAccessibility.isReduceMotionEnabled || (!draggingList && stretch < 0.001 && startPoses.isEmpty) {
             stopMotion()
         }
         applyComputedPosesToCards()
     }
 
-    /// Merge the two ordered visible windows by absolute index. Their sizes
-    /// remain bounded even when the user jumps from one end of a long list to the other.
+    /// Merge the two ordered visible windows by absolute index.
     private func blendPoses(
         from start: [MarcoPhysicalDeckCardPose], to end: [MarcoPhysicalDeckCardPose],
         blend: (MarcoPhysicalDeckCardPose, MarcoPhysicalDeckCardPose) -> MarcoPhysicalDeckCardPose
@@ -1677,7 +1780,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         func faded(_ pose: MarcoPhysicalDeckCardPose) -> MarcoPhysicalDeckCardPose {
             var copy = pose
             copy.alpha = 0
-            copy.scale *= 0.88
+            copy.scale *= 0.92
             copy.isFocal = false
             return copy
         }
@@ -1711,7 +1814,7 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         let poses = blendPoses(from: startPoses, to: target) { start, end in
             MarcoPhysicalDeckPhysics.transition(
                 from: start, to: end, elapsed: elapsed,
-                delay: min(0.16, Double(abs(end.index - focal)) * 0.021),
+                delay: min(0.075, Double(abs(end.index - focal)) * 0.010),
                 scattering: scattering, cardHeight: h
             )
         }
@@ -1722,29 +1825,40 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         let cardSize = resolvedCardSize()
         let scrollY = scrollView.contentOffset.y
         let isDark = traitCollection.userInterfaceStyle == .dark
-        // The mounted set is bounded. Detached controls are reused before we
-        // allocate another one, and the currently lifted card remains reserved.
         let visible = Set(poses.map(\.index))
         for (index, card) in cardViews where !visible.contains(index) {
             if card.alpha != 0 { card.alpha = 0 }
             guard reusesOffscreenCards, card !== activeLiftedSourceCard else { continue }
+            card.isHidden = false
             card.removeFromSuperview()
             cardViews.removeValue(forKey: index)
             if spareCards.count < 20 { spareCards.append(card) }
+            lastSortedVisibleIndices = []
         }
+
         for pose in poses {
             let card = cardView(at: pose.index)
             if card.bounds.size != cardSize {
                 card.bounds = CGRect(origin: .zero, size: cardSize)
                 card.layoutIfNeeded()
             }
-            card.center = CGPoint(x: bounds.midX + CGFloat(pose.offsetX),
-                                  y: scrollY + CGFloat(pose.viewportCenterY))
+            card.center = CGPoint(
+                x: bounds.midX + CGFloat(pose.offsetX),
+                y: scrollY + CGFloat(pose.viewportCenterY)
+            )
             var transform = CATransform3DIdentity
-            transform.m34 = -1 / (cardSize.width * 2.15)
-            transform = CATransform3DRotate(transform, CGFloat(pose.rotationZRadians), 0, 0, 1)
-            transform = CATransform3DRotate(transform, CGFloat(pose.rotationYRadians), 0, 1, 0)
-            transform = CATransform3DRotate(transform, CGFloat(pose.rotationXRadians), 1, 0, 0)
+            if abs(pose.rotationXRadians) > 0.0005 || abs(pose.rotationYRadians) > 0.0005 {
+                transform.m34 = -1 / (cardSize.width * 2.4)
+            }
+            if abs(pose.rotationZRadians) > 0.0001 {
+                transform = CATransform3DRotate(transform, CGFloat(pose.rotationZRadians), 0, 0, 1)
+            }
+            if abs(pose.rotationYRadians) > 0.0001 {
+                transform = CATransform3DRotate(transform, CGFloat(pose.rotationYRadians), 0, 1, 0)
+            }
+            if abs(pose.rotationXRadians) > 0.0001 {
+                transform = CATransform3DRotate(transform, CGFloat(pose.rotationXRadians), 1, 0, 0)
+            }
             transform = CATransform3DScale(transform, CGFloat(pose.scale), CGFloat(pose.scale), 1)
             card.restingTransform3D = transform
             card.layer.transform = transform
@@ -1752,6 +1866,22 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             card.layer.shadowOpacity = Float(pose.shadowOpacity) * (isDark ? 1.65 : 1)
             card.alpha = CGFloat(pose.alpha)
         }
+
+        // Keep UIKit subview hierarchy strictly aligned with ascending zPosition so both
+        // painter's order and touch hit-testing match Core Animation depth without Z-conflicts.
+        let sortedIndices = poses.sorted {
+            if $0.zPosition == $1.zPosition { return $0.index < $1.index }
+            return $0.zPosition < $1.zPosition
+        }.map(\.index)
+        if sortedIndices != lastSortedVisibleIndices {
+            for idx in sortedIndices {
+                if let card = cardViews[idx] {
+                    canvasView.bringSubviewToFront(card)
+                }
+            }
+            lastSortedVisibleIndices = sortedIndices
+        }
+
         lastPoses = poses
         indexRail.updateActiveIndex(retainedIndex ?? poses.first(where: \.isFocal)?.index ?? 0)
     }
@@ -1815,8 +1945,11 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         activePutBackCallback = spec.onPutBack
         activeDetailStageHost = host
         liftedCardId = spec.id
+        // Hide the backing deck card while the shared-element hero card is lifted so two copies never overlap!
+        sourceCard.isHidden = true
         host.addSubview(overlay)
-        overlay.layoutIfNeeded()
+        // Build & lay out detail controls up-front before starting the spring so zero main-thread layout stalls mid-flight.
+        overlay.installBody(bodyBuilder())
         onCardExpansionChanged?(true, spec.id)
         spec.onTap()
 
@@ -1832,17 +1965,18 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
         guard animated, !UIAccessibility.isReduceMotionEnabled, host.window != nil else {
             settleInterruptedLayout?()
             settleInterruptedLayout = nil
-            overlay.installBody(bodyBuilder())
             overlay.snapToPresentedState()
             return
         }
 
+        settleInterruptedLayout?()
+        settleInterruptedLayout = nil
         overlay.prepareForPresentAnimation(startCenter: center, startSize: size, startTransform3D: transform)
-        UIView.animate(withDuration: 0.12, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-            overlay.alpha = 1
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            overlay.animateBackdropIn()
         }
         UIView.animate(
-            withDuration: 0.46, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0.3,
+            withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.35,
             options: [.allowUserInteraction, .beginFromCurrentState]
         ) {
             overlay.animateHeroCardToDockedState()
@@ -1850,19 +1984,11 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
             guard let self, let overlay, self.activeDetailOverlay === overlay, !self.isReturningDetail else { return }
             overlay.finishEntrance()
         }
-        // Commit the flight to Core Animation before building input fields, QR
-        // panels and action bodies. An early back tap cancels that work altogether.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { [weak self, weak overlay] in
-            guard let self, let overlay, self.activeDetailOverlay === overlay, !self.isReturningDetail else { return }
-            self.settleInterruptedLayout?()
-            self.settleInterruptedLayout = nil
-            overlay.installBody(bodyBuilder())
-            UIView.animate(
-                withDuration: 0.31, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0.2,
-                options: [.allowUserInteraction, .beginFromCurrentState]
-            ) {
-                overlay.animateDetailChromeIn()
-            }
+        UIView.animate(
+            withDuration: 0.34, delay: 0.05, usingSpringWithDamping: 0.88, initialSpringVelocity: 0.2,
+            options: [.allowUserInteraction, .beginFromCurrentState]
+        ) {
+            overlay.animateDetailChromeIn()
         }
     }
 
@@ -2182,7 +2308,9 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
 
     func snapToPresentedState() {
         finishEntrance()
-        alpha = 1
+        alpha = 1.0
+        backgroundView.alpha = 1.0
+        heroCardView.alpha = 1.0
         backButton.alpha = 1.0
         backButton.transform = .identity
         detailContentContainer.alpha = 1.0
@@ -2192,13 +2320,27 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
 
     func prepareForPresentAnimation(startCenter: CGPoint, startSize: CGSize, startTransform3D: CATransform3D) {
         layoutIfNeeded()
-        alpha = 0
+        alpha = 1.0
+        backgroundView.alpha = 0.0
+        heroCardView.alpha = 1.0
         backButton.alpha = 0.0
-        backButton.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
+        backButton.transform = CGAffineTransform(scaleX: 0.76, y: 0.76)
         detailContentContainer.alpha = 0.0
-        detailContentContainer.transform = CGAffineTransform(translationX: 0, y: 44)
+        detailContentContainer.transform = CGAffineTransform(translationX: 0, y: 32)
 
         morphHeroCard(toCenter: startCenter, size: startSize, transform3D: startTransform3D)
+    }
+
+    func animateBackdropIn() {
+        backgroundView.alpha = 1.0
+    }
+
+    func animateBackdropOut() {
+        backgroundView.alpha = 0.0
+    }
+
+    func fadeHeroForDeckSettle() {
+        heroCardView.alpha = 0.0
     }
 
     func animateHeroCardToDockedState() {
@@ -2229,7 +2371,7 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
         backButton.alpha = 0.0
         backButton.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
         detailContentContainer.alpha = 0.0
-        detailContentContainer.transform = CGAffineTransform(translationX: 0, y: 36)
+        detailContentContainer.transform = CGAffineTransform(translationX: 0, y: 28)
     }
 
     func morphHeroCard(toCenter targetCenterInSelf: CGPoint, size targetSize: CGSize, transform3D: CATransform3D) {
@@ -2274,6 +2416,7 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
                 scale,
                 1.0
             )
+            backgroundView.alpha = 1.0 - progress * 0.50
             detailContentContainer.alpha = 1.0 - progress * 0.85
             detailContentContainer.transform = CGAffineTransform(translationX: 0, y: dy * 0.35)
             backButton.alpha = 1.0 - progress
@@ -2290,6 +2433,7 @@ private final class DockedCardDetailOverlayView: UIView, UIGestureRecognizerDele
                     options: [.allowUserInteraction]
                 ) {
                     self.heroCardView.layer.transform = CATransform3DIdentity
+                    self.backgroundView.alpha = 1.0
                     self.detailContentContainer.alpha = 1.0
                     self.detailContentContainer.transform = .identity
                     self.backButton.alpha = 1.0

@@ -1194,6 +1194,61 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         NetdiskSearchSource.supports(self)
     }
 
+    /// Identifies pure netdisk-search / pan-search aggregators (`搜索|全盘`, `搜索|盘搜`, `搜索|百度`,
+    /// `搜索|九七`, `搜索|泽索`, `csp_PanSou`, `易搜`, etc.) so they are surfaced inside the dedicated
+    /// `PanSearchViewController` ("盘搜") instead of polluting regular movie/TV poster grids.
+    /// Multi-category VOD + netdisk catalogue sites with real posters (such as `玩偶哥哥` / `木偶` / `至臻`)
+    /// intentionally return `false` so they remain in regular movie search.
+    public var isPanSearchSite: Bool {
+        if isBannerNoticeSite || isPickerHiddenUtilitySite || isConfigCenterSite || isExternalLibrarySite {
+            return false
+        }
+        if isWoggNetdiskSource {
+            return false
+        }
+        if isNetdiskSearchSource {
+            return true
+        }
+
+        let spiderTokens = [
+            "soaiquanpan", "soaihaiyin", "soaiqupanshe", "soaipansoo", "sokaka",
+            "pansou", "pansearch", "quanpan", "qupanshe", "yiso", "upyunso",
+            "qkpanso", "alipansou", "quarkpanso", "yunpansou", "sobaipan",
+            "pan666", "funletu", "tgyunpan", "tgsearch", "gitcafe", "dovx",
+            "panta", "panhu", "panso", "sopan", "aisou", "wandoupan",
+            "hunhepan", "baidupansou", "xunleisou",
+        ]
+        let combinedApi = "\(rawKey) \(key) \(api)".lowercased()
+        if spiderTokens.contains(where: { combinedApi.contains($0) }) {
+            return true
+        }
+
+        for candidateName in [name, originalName] {
+            let trimmed = candidateName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let stripped = String(trimmed.drop(while: { scalar in
+                !scalar.isLetter && !scalar.isNumber
+            }))
+            let lower = stripped.lowercased()
+            let rawLower = trimmed.lowercased()
+            let prefixes = [
+                "搜索|", "搜索｜", "搜索-", "搜索·", "搜索:", "搜索：",
+                "搜盘", "盘搜", "网盘搜", "云盘搜", "全盘搜",
+            ]
+            if prefixes.contains(where: { lower.hasPrefix($0) || rawLower.hasPrefix($0) }) {
+                return true
+            }
+            let keywords = [
+                "盘搜", "搜盘", "全盘搜", "网盘搜索", "云盘搜索",
+                "易搜", "up云搜", "趣盘搜", "海绵盘", "混合盘", "皮皮虾盘",
+            ]
+            if keywords.contains(where: { rawLower.contains($0) }) {
+                return true
+            }
+        }
+        return false
+    }
+
     public var isMacCmsHtmlFallbackSource: Bool {
         MacCmsHtmlFallbackSource.supports(self)
     }
@@ -5587,6 +5642,160 @@ public enum NetdiskProvider: String, Codable, CaseIterable, Hashable, Identifiab
         default:
             return nil
         }
+    }
+
+    public var shortFilterName: String {
+        switch self {
+        case .quark: return "夸克"
+        case .uc: return "UC"
+        case .ali: return "阿里"
+        case .baidu: return "百度"
+        case .drive115: return "115"
+        case .xunlei: return "迅雷"
+        case .guangya: return "光鸭"
+        case .tianyi: return "天翼"
+        case .yidong: return "移动"
+        case .pan123: return "123"
+        case .pikpak: return "PikPak"
+        }
+    }
+}
+
+/// Classifies pan-search `CmsVideo` items (direct share links, `qp:` base64url tokens,
+/// and `dir:<drive>:<kw>` / `夸克 (300)` folder buckets) across all 11 supported cloud drives.
+public enum PanSearchDriveClassifier {
+    public static func detectDrive(for video: CmsVideo, fallback: NetdiskProvider? = nil) -> NetdiskProvider? {
+        // 1. Direct share URL or `qp:<base64url>` JSON token embedded in `video.id`
+        if let extracted = CmsClient.extractDirectCloudShareFromVideoId(video.id),
+           let providerKey = NetdiskShareResolver.detectProvider(fromShareUrl: extracted.url),
+           let provider = NetdiskProvider.fromKey(providerKey)
+        {
+            return provider
+        }
+
+        // 2. Folder bucket ID prefixes like `dir:quark:%E9%9D%92...` or `pan:baidu:...`
+        let trimmedId = video.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let idParts = trimmedId.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: true)
+        if idParts.count >= 2 {
+            for token in idParts.prefix(2) {
+                if let provider = NetdiskProvider.fromKey(String(token)) {
+                    return provider
+                }
+            }
+        }
+        if let directFromId = NetdiskShareResolver.detectProvider(fromShareUrl: trimmedId),
+           let provider = NetdiskProvider.fromKey(directFromId)
+        {
+            return provider
+        }
+
+        // 3. Episode URLs or line names
+        for line in video.lines {
+            for ep in line.episodes {
+                if let key = NetdiskShareResolver.detectProvider(fromShareUrl: ep.url),
+                   let provider = NetdiskProvider.fromKey(key)
+                {
+                    return provider
+                }
+            }
+            if let provider = detectFromText(line.name) {
+                return provider
+            }
+        }
+
+        // 4. Remarks, tag, or title (e.g. `夸克 (300)`, `迅雷 (18)`, `[百度网盘]`)
+        for field in [video.remarks, video.tag, video.title] {
+            if let provider = detectFromText(field) {
+                return provider
+            }
+        }
+        return fallback
+    }
+
+    public static func detectFromText(_ raw: String) -> NetdiskProvider? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+
+        if lower.contains("夸克") || lower.contains("夸父") || lower.contains("quark") {
+            return .quark
+        }
+        if lower.contains("百度") || lower.contains("度盘") || lower.contains("嘟嘟") || lower.contains("baidu") {
+            return .baidu
+        }
+        if lower == "uc"
+            || lower.hasPrefix("uc ")
+            || lower.hasPrefix("uc(")
+            || lower.hasPrefix("uc（")
+            || lower.contains("uc网盘")
+            || lower.contains("uc 网盘")
+            || lower.contains("uc云")
+            || lower.contains("优汐")
+            || lower.contains("[uc]")
+            || lower.contains("【uc】")
+        {
+            return .uc
+        }
+        if lower.contains("阿里") || lower.contains("阿狸") || lower.contains("alipan") || lower.contains("aliyundrive") {
+            return .ali
+        }
+        if lower.contains("迅雷") || lower.contains("xunlei") {
+            return .xunlei
+        }
+        if lower.contains("光鸭") || lower.contains("guangya") {
+            return .guangya
+        }
+        if lower == "115"
+            || lower.hasPrefix("115 ")
+            || lower.hasPrefix("115(")
+            || lower.hasPrefix("115（")
+            || lower.contains("115网盘")
+            || lower.contains("115 网盘")
+            || lower.contains("115云")
+            || lower.contains("[115]")
+            || lower.contains("【115】")
+        {
+            return .drive115
+        }
+        if lower.contains("天翼") || lower.contains("189云") || lower.contains("cloud.189") || lower.contains("tianyi") {
+            return .tianyi
+        }
+        if lower.contains("移动云") || lower.contains("中国移动") || lower.contains("和彩云") || lower.contains("caiyun") || lower == "移动" || lower.hasPrefix("移动 ") || lower.hasPrefix("移动(") || lower.hasPrefix("移动（") {
+            return .yidong
+        }
+        if lower == "123"
+            || lower.hasPrefix("123 ")
+            || lower.hasPrefix("123(")
+            || lower.hasPrefix("123（")
+            || lower.contains("123云")
+            || lower.contains("123 云")
+            || lower.contains("123网盘")
+            || lower.contains("123pan")
+            || lower.contains("pan123")
+        {
+            return .pan123
+        }
+        if lower.contains("pikpak") {
+            return .pikpak
+        }
+        return nil
+    }
+
+    /// Parses bucket counts from folder titles such as `"夸克 (300)"` or `"迅雷（18）"`.
+    public static func estimatedFolderCount(from title: String) -> Int? {
+        let normalized = title
+            .replacingOccurrences(of: "（", with: "(")
+            .replacingOccurrences(of: "）", with: ")")
+        guard let open = normalized.lastIndex(of: "("),
+              let close = normalized.lastIndex(of: ")"),
+              open < close
+        else {
+            return nil
+        }
+        let digits = normalized[normalized.index(after: open)..<close]
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let count = Int(digits), count > 0 else { return nil }
+        return count
     }
 }
 

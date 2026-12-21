@@ -716,6 +716,8 @@ public final class SearchViewController: UIViewController,
     private let modeSegment = UISegmentedControl(items: ["智能聚合", "全部海报"])
     private let aiGlassPill = UIView()
     private let aiPillButton = UIButton(type: .system)
+    private let panSearchGlassPill = UIView()
+    private let panSearchPillButton = UIButton(type: .system)
 
     private let aiSuggestionsScroll = UIScrollView()
     private let aiSuggestionsStack = UIStackView()
@@ -1051,6 +1053,22 @@ public final class SearchViewController: UIViewController,
         aiPillButton.tintColor = foregroundColor
         aiPillButton.setTitleColor(foregroundColor, for: .normal)
         aiPillButton.setTitleColor(foregroundColor.withAlphaComponent(0.65), for: .highlighted)
+
+        let panFill: UIColor = isDark
+            ? UIColor(red: 0.10, green: 0.25, blue: 0.24, alpha: 1.0)
+            : UIColor(red: 0.89, green: 0.97, blue: 0.95, alpha: 1.0)
+        let panBorder: UIColor = isDark
+            ? UIColor(red: 0.36, green: 0.88, blue: 0.78, alpha: 0.44)
+            : UIColor(red: 0.04, green: 0.56, blue: 0.46, alpha: 0.28)
+        let panForeground: UIColor = isDark
+            ? UIColor(red: 0.62, green: 0.95, blue: 0.88, alpha: 1.0)
+            : UIColor(red: 0.02, green: 0.46, blue: 0.38, alpha: 1.0)
+
+        panSearchGlassPill.backgroundColor = panFill
+        panSearchGlassPill.layer.borderColor = panBorder.resolvedColor(with: traitCollection).cgColor
+        panSearchPillButton.tintColor = panForeground
+        panSearchPillButton.setTitleColor(panForeground, for: .normal)
+        panSearchPillButton.setTitleColor(panForeground.withAlphaComponent(0.65), for: .highlighted)
     }
 
     public override func viewWillTransition(
@@ -1352,12 +1370,40 @@ public final class SearchViewController: UIViewController,
             aiPillButton.trailingAnchor.constraint(equalTo: aiGlassPill.trailingAnchor),
             aiGlassPill.heightAnchor.constraint(equalToConstant: 34),
         ])
+        panSearchGlassPill.translatesAutoresizingMaskIntoConstraints = false
+        panSearchGlassPill.accessibilityIdentifier = "marco.search.pan_search_pill"
+        panSearchGlassPill.applyContinuousCorners(17, clipsToBounds: true)
+        panSearchGlassPill.layer.borderWidth = 1.0
+
+        panSearchPillButton.translatesAutoresizingMaskIntoConstraints = false
+        panSearchPillButton.accessibilityIdentifier = "marco.search.pan_search_button"
+        panSearchPillButton.setTitle("盘搜", for: .normal)
+        panSearchPillButton.setImage(
+            MarcoSymbols.image("externaldrive.badge.icloud", pointSize: 12.5, weight: .semibold),
+            for: .normal
+        )
+        panSearchPillButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .bold)
+        panSearchPillButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 11)
+        panSearchPillButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
+        panSearchPillButton.setContentHuggingPriority(.required, for: .horizontal)
+        panSearchPillButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        panSearchPillButton.addTarget(self, action: #selector(handlePanSearchTapped), for: .touchUpInside)
+        panSearchGlassPill.addSubview(panSearchPillButton)
+        NSLayoutConstraint.activate([
+            panSearchPillButton.topAnchor.constraint(equalTo: panSearchGlassPill.topAnchor),
+            panSearchPillButton.bottomAnchor.constraint(equalTo: panSearchGlassPill.bottomAnchor),
+            panSearchPillButton.leadingAnchor.constraint(equalTo: panSearchGlassPill.leadingAnchor),
+            panSearchPillButton.trailingAnchor.constraint(equalTo: panSearchGlassPill.trailingAnchor),
+            panSearchGlassPill.heightAnchor.constraint(equalToConstant: 34),
+        ])
+
         applyAiPillTheme()
 
         modeAndAiRow.axis = .horizontal
-        modeAndAiRow.spacing = 10
+        modeAndAiRow.spacing = 7
         modeAndAiRow.alignment = .center
         modeAndAiRow.addArrangedSubview(modeSegment)
+        modeAndAiRow.addArrangedSubview(panSearchGlassPill)
         modeAndAiRow.addArrangedSubview(aiGlassPill)
         topControlsStack.addArrangedSubview(wrapHorizontal(modeAndAiRow, inset: 16))
 
@@ -1875,7 +1921,7 @@ public final class SearchViewController: UIViewController,
             return [SimulatorDemoFixtures.demoSite, SimulatorDemoFixtures.demoSiteAlt]
         }
         #endif
-        let filtered = store.visibleAvailableSites().filter { site in
+        let candidates = store.visibleAvailableSites().filter { site in
             site.supported
                 && site.searchable
                 && !site.isBannerNoticeSite
@@ -1883,6 +1929,8 @@ public final class SearchViewController: UIViewController,
                 && !site.isConfigCenterSite
                 && !CuratedDiscoveryService.isCuratedSite(site)
         }
+        let nonPanCandidates = candidates.filter { !$0.isPanSearchSite }
+        let filtered = nonPanCandidates.isEmpty ? candidates : nonPanCandidates
         let pinnedKeys = Set(store.storage.pickerSiteOrder())
         return SiteLatencyTracker.shared.sortBySpeed(filtered, pinnedKeys: pinnedKeys)
     }
@@ -2749,6 +2797,35 @@ public final class SearchViewController: UIViewController,
         historyRevision &+= 1
         if !hasPerformedSearch {
             applySnapshot()
+        }
+    }
+
+    @discardableResult
+    public func openPanSearchForTesting() -> PanSearchViewController {
+        let typed = (searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let keyword = !typed.isEmpty ? typed : currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let vc = PanSearchViewController(
+            store: store,
+            initialQuery: keyword.isEmpty ? nil : keyword
+        )
+        navigationController?.pushViewController(vc, animated: false)
+        return vc
+    }
+
+    @objc private func handlePanSearchTapped() {
+        MarcoHaptics.selection()
+        searchBar.resignFirstResponder()
+        let typed = (searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let keyword = !typed.isEmpty ? typed : currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let vc = PanSearchViewController(
+            store: store,
+            initialQuery: keyword.isEmpty ? nil : keyword
+        )
+        if let nav = navigationController {
+            nav.pushViewController(vc, animated: true)
+        } else {
+            let nav = UINavigationController(rootViewController: vc)
+            present(nav, animated: true)
         }
     }
 

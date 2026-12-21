@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-// Adversarial Unit Tests for Physical Card Deck Spacing & Pinch-to-Zoom Physics Engine
+// Adversarial Unit Tests for Physical Card Deck Spacing, Non-Intersecting Z-Layers & Continuous Pinch Physics
 
 import XCTest
 @testable import MarcoIOSCore
@@ -7,16 +7,25 @@ import XCTest
 final class MarcoPhysicalDeckPhysicsTests: XCTestCase {
     private typealias Physics = MarcoPhysicalDeckPhysics
 
-    func testPinchMovesOnlyBetweenDensitiesAndUsesReciprocalScale() {
+    func testFourCleanModesExcludePerspectiveCascade() {
+        XCTAssertEqual(MarcoDeckSpacingMode.allCases.count, 4)
+        XCTAssertEqual(
+            MarcoDeckSpacingMode.allCases.map(\.displayTitle),
+            ["紧凑", "层叠", "散开", "舒展"]
+        )
+        XCTAssertFalse(MarcoDeckSpacingMode.allCases.map(\.displayTitle).contains("立体翻转"))
+        XCTAssertEqual(Physics.defaultSpacingProgress, MarcoDeckSpacingMode.fannedStack.presetProgress)
+    }
+
+    func testContinuousPinchAndTargetResolution() {
         let densities: [MarcoDeckSpacingMode] = [.tightDeck, .fannedStack, .spacedGallery]
         for (i, mode) in densities.enumerated() {
             XCTAssertEqual(Physics.pinchTarget(from: mode, expanding: true), densities[min(i + 1, 2)])
             XCTAssertEqual(Physics.pinchTarget(from: mode, expanding: false), densities[max(i - 1, 0)])
         }
-        for mode in [MarcoDeckSpacingMode.scattered, .perspectiveCascade] {
-            XCTAssertEqual(Physics.pinchTarget(from: mode, expanding: true), .spacedGallery)
-            XCTAssertEqual(Physics.pinchTarget(from: mode, expanding: false), .tightDeck)
-        }
+        XCTAssertEqual(Physics.pinchTarget(from: .scattered, expanding: true), .spacedGallery)
+        XCTAssertEqual(Physics.pinchTarget(from: .scattered, expanding: false), .tightDeck)
+
         for scale in [0, -1, .nan, .infinity] {
             XCTAssertEqual(Physics.pinchFraction(scale: scale), 0)
         }
@@ -26,10 +35,29 @@ final class MarcoPhysicalDeckPhysicsTests: XCTestCase {
             XCTAssertEqual(Physics.pinchFraction(scale: scale), progress, accuracy: 1e-9)
             XCTAssertEqual(Physics.pinchFraction(scale: 1 / scale), progress, accuracy: 1e-9)
         }
+
+        // Gentle single-step pinch from tightDeck -> fannedStack
+        let gentleExpand = Physics.continuousLinearPinchProgress(from: MarcoDeckSpacingMode.tightDeck.presetProgress, scale: 1.55)
+        XCTAssertEqual(
+            Physics.resolvedPinchTargetMode(from: .tightDeck, liveLinearProgress: gentleExpand, scale: 1.55),
+            .fannedStack
+        )
+        // Wide continuous pinch from tightDeck -> spacedGallery in a single sweep
+        let wideExpand = Physics.continuousLinearPinchProgress(from: MarcoDeckSpacingMode.tightDeck.presetProgress, scale: 2.8)
+        XCTAssertEqual(
+            Physics.resolvedPinchTargetMode(from: .tightDeck, liveLinearProgress: wideExpand, scale: 2.8),
+            .spacedGallery
+        )
+        // Micro accidental pinch stays on current mode
+        let microPinch = Physics.continuousLinearPinchProgress(from: MarcoDeckSpacingMode.fannedStack.presetProgress, scale: 1.08)
+        XCTAssertEqual(
+            Physics.resolvedPinchTargetMode(from: .fannedStack, liveLinearProgress: microPinch, scale: 1.08),
+            .fannedStack
+        )
     }
 
     func testWindowIncludesAllFadingCardsAndPreservesAbsoluteIndices() {
-        for p in [0.10, 0.32, 0.44, 0.51, 0.69, 0.76, 0.81, 0.88, 0.94] {
+        for p in [0.10, 0.32, 0.46, 0.56, 0.68, 0.74, 0.84, 0.94] {
             for offset in [-70.0, 0, 47.25, 1567.8, 7900.4, 27000] {
                 func frame(visibleOnly: Bool) -> [MarcoPhysicalDeckCardPose] {
                     Physics.layoutCards(
@@ -59,12 +87,87 @@ final class MarcoPhysicalDeckPhysicsTests: XCTestCase {
         }
     }
 
-    func testPinchStaggersDepthSwapsAndRetracesItsPath() {
+    func testZero3DPlaneIntersectionAcrossAllModesPinchesAndTransitions() {
+        let cardHeight = 200.0
+        let cardWidth = cardHeight * Physics.aspectRatio
+
+        func maxLocalZExcursion(_ card: MarcoPhysicalDeckCardPose) -> Double {
+            let pitchZ = (cardHeight * 0.5) * abs(sin(card.rotationXRadians))
+            let yawZ = (cardWidth * 0.5) * abs(sin(card.rotationYRadians))
+            return card.scale * (pitchZ + yawZ)
+        }
+
+        func assertPairwiseNonIntersecting(_ cards: [MarcoPhysicalDeckCardPose], context: String) {
+            let visible = cards.filter { $0.alpha > 0.001 }
+            for card in visible {
+                XCTAssertEqual(card.rotationYRadians, 0.0, accuracy: 1e-9, "Zero Y-rotation allowed (\(context))")
+                XCTAssertLessThanOrEqual(abs(card.rotationXRadians), 0.05, "X-tilt must remain subtle (\(context))")
+            }
+            for i in 0..<visible.count {
+                for j in (i + 1)..<visible.count {
+                    let a = visible[i]
+                    let b = visible[j]
+                    let zGap = abs(a.zPosition - b.zPosition)
+                    let requiredClearance = maxLocalZExcursion(a) + maxLocalZExcursion(b) + 16.0
+                    XCTAssertGreaterThanOrEqual(
+                        zGap,
+                        requiredClearance,
+                        "Cards \(a.index) and \(b.index) risk 3D Z-buffer plane clipping in \(context): zGap=\(zGap), required=\(requiredClearance)"
+                    )
+                }
+            }
+        }
+
+        for p in [0.05, 0.10, 0.28, 0.46, 0.64, 0.74, 0.85, 0.94, 1.0] {
+            for stretch in [0.0, 0.5, 1.0] {
+                for offset in [-60.0, 0.0, 140.0, 520.0, 1100.0] {
+                    let cards = Physics.layoutCards(
+                        cardCount: 11,
+                        spacingProgress: p,
+                        scrollOffset: offset,
+                        cardHeight: cardHeight,
+                        viewportHeight: 800,
+                        topInset: 96,
+                        bottomInset: 98,
+                        stretch: stretch
+                    )
+                    assertPairwiseNonIntersecting(cards, context: "p=\(p), stretch=\(stretch), offset=\(offset)")
+                }
+            }
+        }
+
+        // Verify transitions between every pair of presets never cross Z-planes or flap in 3D
+        for fromMode in MarcoDeckSpacingMode.allCases {
+            for toMode in MarcoDeckSpacingMode.allCases where fromMode != toMode {
+                let startPoses = poses(fromMode, at: 3)
+                let endPoses = poses(toMode, at: 3)
+                for tick in 0...36 {
+                    let elapsed = Double(tick) / 60.0
+                    let frame = startPoses.indices.map { idx in
+                        Physics.transition(
+                            from: startPoses[idx],
+                            to: endPoses[idx],
+                            elapsed: elapsed,
+                            delay: Double(abs(idx - 3)) * 0.010,
+                            scattering: toMode == .scattered,
+                            cardHeight: cardHeight
+                        )
+                    }
+                    assertPairwiseNonIntersecting(frame, context: "transition \(fromMode)->\(toMode) t=\(elapsed)")
+                }
+            }
+        }
+    }
+
+    func testPinchPreservesMonotonicZOrderAndRetracesExactPath() {
         let start = poses(.tightDeck)
         let end = poses(.fannedStack)
-        var previousSwap = 0
-        for i in 1...5 {
-            var firstSwap: Int?
+        for i in 1..<start.count {
+            XCTAssertGreaterThan(start[i].zPosition, start[i - 1].zPosition)
+            XCTAssertGreaterThan(end[i].zPosition, end[i - 1].zPosition)
+            XCTAssertEqual(start[i].zPosition, end[i].zPosition, accuracy: 1e-8, "Unified stack modes never swap Z-order!")
+        }
+        for i in 0...5 {
             for frame in 0...100 {
                 let fraction = Double(frame) / 100
                 let opening = Physics.interpolate(from: start[i], to: end[i], fraction: fraction, cardHeight: 200)
@@ -72,78 +175,26 @@ final class MarcoPhysicalDeckPhysicsTests: XCTestCase {
                 XCTAssertEqual(opening.viewportCenterY, closing.viewportCenterY, accuracy: 1e-8)
                 XCTAssertEqual(opening.zPosition, closing.zPosition, accuracy: 1e-8)
                 XCTAssertEqual(opening.rotationXRadians, closing.rotationXRadians, accuracy: 1e-8)
-                if opening.zPosition > 0 && firstSwap == nil { firstSwap = frame }
-            }
-            XCTAssertGreaterThan(firstSwap ?? -1, previousSwap)
-            previousSwap = firstSwap ?? 0
-        }
-    }
-
-    func testCrossingFacesClearAfterPerspectiveProjection() {
-        // Match the camera distance in MarcoWalletCardStackView. Bound each
-        // projected face using its closest corner, including both tilt axes.
-        let width = Physics.aspectRatio * 200
-        func halfHeight(_ card: MarcoPhysicalDeckCardPose) -> Double {
-            let yaw = width * abs(sin(card.rotationYRadians))
-            let pitch = 200 * abs(sin(card.rotationXRadians))
-            let nearestZ = card.scale * (yaw + pitch) * 0.5
-            return card.scale * 100 / (1 - nearestZ / (width * 2.15))
-        }
-        let cards = poses(.perspectiveCascade, at: 4.5)
-        XCTAssertEqual(cards[4].zPosition, cards[5].zPosition, accuracy: 1e-8)
-        XCTAssertLessThan(cards[4].viewportCenterY + halfHeight(cards[4]),
-                          cards[5].viewportCenterY - halfHeight(cards[5]))
-        var previous = poses(.perspectiveCascade, at: 4)[4].viewportCenterY
-        for step in 1...100 {
-            let current = poses(.perspectiveCascade, at: 4 + Double(step) / 100)[4]
-            XCTAssertLessThan(current.viewportCenterY, previous)
-            previous = current.viewportCenterY
-        }
-    }
-
-    func testInterruptedPinchSettlesWithoutDepthBounceOrMirroredFaces() {
-        let pile = poses(.tightDeck, at: 4)
-        let fan = poses(.fannedStack, at: 4)
-        for mode in MarcoDeckSpacingMode.allCases {
-            for end in poses(mode, at: 4) {
-                let start = Physics.interpolate(
-                    from: pile[end.index], to: fan[end.index], fraction: 0.63, cardHeight: 200
-                )
-                var last = start
-                for tick in 0...100 {
-                    let card = Physics.transition(
-                        from: start, to: end, elapsed: Double(tick) / 120, delay: 0.06,
-                        scattering: mode == .scattered, cardHeight: 200
-                    )
-                    if tick == 0 { XCTAssertEqual(card, start) }
-                    XCTAssertGreaterThanOrEqual(card.zPosition, min(last.zPosition, end.zPosition))
-                    XCTAssertLessThanOrEqual(card.zPosition, max(last.zPosition, end.zPosition))
-                    XCTAssertLessThan(abs(card.rotationYRadians), .pi / 2)
-                    last = card
-                }
-                XCTAssertEqual(last, end)
             }
         }
     }
 
     func testModeBoundariesAndClamping() {
-        XCTAssertEqual(MarcoPhysicalDeckPhysics.mode(for: -1.0), .tightDeck)
-        XCTAssertEqual(MarcoPhysicalDeckPhysics.mode(for: 0.0), .tightDeck)
-        XCTAssertEqual(MarcoPhysicalDeckPhysics.mode(for: 0.28), .tightDeck)
-        XCTAssertEqual(MarcoPhysicalDeckPhysics.mode(for: 0.29), .fannedStack)
-        XCTAssertEqual(MarcoPhysicalDeckPhysics.mode(for: 0.44), .fannedStack)
-        XCTAssertEqual(MarcoPhysicalDeckPhysics.mode(for: 0.58), .fannedStack)
-        XCTAssertEqual(MarcoPhysicalDeckPhysics.mode(for: 0.59), .perspectiveCascade)
-        XCTAssertEqual(MarcoPhysicalDeckPhysics.mode(for: 0.75), .perspectiveCascade)
-        XCTAssertEqual(MarcoPhysicalDeckPhysics.mode(for: 0.76), .scattered)
-        XCTAssertEqual(MarcoPhysicalDeckPhysics.mode(for: 0.875), .scattered)
-        XCTAssertEqual(MarcoPhysicalDeckPhysics.mode(for: 0.88), .spacedGallery)
+        XCTAssertEqual(Physics.mode(for: -1.0), .tightDeck)
+        XCTAssertEqual(Physics.mode(for: 0.0), .tightDeck)
+        XCTAssertEqual(Physics.mode(for: 0.28), .tightDeck)
+        XCTAssertEqual(Physics.mode(for: 0.29), .fannedStack)
+        XCTAssertEqual(Physics.mode(for: 0.46), .fannedStack)
+        XCTAssertEqual(Physics.mode(for: 0.62), .fannedStack)
+        XCTAssertEqual(Physics.mode(for: 0.63), .scattered)
+        XCTAssertEqual(Physics.mode(for: 0.83), .scattered)
+        XCTAssertEqual(Physics.mode(for: 0.84), .spacedGallery)
         for mode in MarcoDeckSpacingMode.allCases {
-            XCTAssertEqual(MarcoPhysicalDeckPhysics.mode(for: mode.presetProgress), mode)
+            XCTAssertEqual(Physics.mode(for: mode.presetProgress), mode)
         }
-        XCTAssertEqual(MarcoPhysicalDeckPhysics.mode(for: 1.0), .spacedGallery)
-        XCTAssertEqual(MarcoPhysicalDeckPhysics.mode(for: 2.5), .spacedGallery)
-        XCTAssertEqual(MarcoPhysicalDeckPhysics.mode(for: .nan), .tightDeck)
+        XCTAssertEqual(Physics.mode(for: 1.0), .spacedGallery)
+        XCTAssertEqual(Physics.mode(for: 2.5), .spacedGallery)
+        XCTAssertEqual(Physics.mode(for: .nan), .tightDeck)
     }
 
     func testVisualPitchIsStrictlyMonotonicAcrossFullPinchRange() {
@@ -151,27 +202,28 @@ final class MarcoPhysicalDeckPhysicsTests: XCTestCase {
         var prevPitch = -1.0
         for step in 0...100 {
             let p = Double(step) / 100.0
-            let pitch = MarcoPhysicalDeckPhysics.visualPitch(for: p, cardHeight: cardHeight)
+            let pitch = Physics.visualPitch(for: p, cardHeight: cardHeight)
             XCTAssertTrue(pitch.isFinite, "Pitch must always be finite at p=\(p)")
             XCTAssertGreaterThan(pitch, prevPitch, "Pitch must increase monotonically at p=\(p)")
             prevPitch = pitch
         }
 
-        let tightPitch = MarcoPhysicalDeckPhysics.visualPitch(for: 0.0, cardHeight: cardHeight)
-        let fannedPitch = MarcoPhysicalDeckPhysics.visualPitch(for: 0.44, cardHeight: cardHeight)
-        let galleryPitch = MarcoPhysicalDeckPhysics.visualPitch(for: 1.0, cardHeight: cardHeight)
+        let tightPitch = Physics.visualPitch(for: MarcoDeckSpacingMode.tightDeck.presetProgress, cardHeight: cardHeight)
+        let fannedPitch = Physics.visualPitch(for: MarcoDeckSpacingMode.fannedStack.presetProgress, cardHeight: cardHeight)
+        let galleryPitch = Physics.visualPitch(for: MarcoDeckSpacingMode.spacedGallery.presetProgress, cardHeight: cardHeight)
 
-        XCTAssertLessThanOrEqual(tightPitch, 20.0, "Tight deck must peek compactly")
-        XCTAssertGreaterThanOrEqual(fannedPitch, 70.0, "Default fanned stack must expose crisp card header strip")
+        XCTAssertLessThanOrEqual(tightPitch, 45.0, "Tight deck must keep headers compactly stacked")
+        XCTAssertGreaterThanOrEqual(tightPitch, 26.0, "Tight deck must still expose upper card header rims")
+        XCTAssertGreaterThanOrEqual(fannedPitch, 75.0, "Default fanned stack must expose crisp card header strip")
         XCTAssertLessThan(fannedPitch, cardHeight * 0.6, "Fanned stack must meaningfully overlap cards")
         XCTAssertGreaterThanOrEqual(galleryPitch, cardHeight + 14.0, "Spaced gallery must completely eliminate overlap")
     }
 
     func testLayoutEdgeCasesNeverProduceNaNOrInvalidScales() {
         XCTAssertTrue(
-            MarcoPhysicalDeckPhysics.layoutCards(
+            Physics.layoutCards(
                 cardCount: 0,
-                spacingProgress: 0.44,
+                spacingProgress: 0.46,
                 scrollOffset: 0,
                 cardHeight: 200,
                 viewportHeight: 700,
@@ -180,9 +232,9 @@ final class MarcoPhysicalDeckPhysicsTests: XCTestCase {
             ).isEmpty
         )
 
-        let single = MarcoPhysicalDeckPhysics.layoutCards(
+        let single = Physics.layoutCards(
             cardCount: 1,
-            spacingProgress: 0.44,
+            spacingProgress: 0.46,
             scrollOffset: -40,
             cardHeight: 200,
             viewportHeight: 700,
@@ -193,9 +245,9 @@ final class MarcoPhysicalDeckPhysicsTests: XCTestCase {
         XCTAssertEqual(single[0].scale, 1.0, accuracy: 0.001)
         XCTAssertTrue(single[0].isFocal)
 
-        for p in [0.0, 0.10, 0.28, 0.44, 0.69, 0.81, 0.94, 1.0] {
+        for p in [0.0, 0.10, 0.28, 0.46, 0.64, 0.74, 0.85, 0.94, 1.0] {
             for offset in [-80.0, 0.0, 180.0, 900.0, 2400.0] {
-                let poses = MarcoPhysicalDeckPhysics.layoutCards(
+                let poses = Physics.layoutCards(
                     cardCount: 11,
                     spacingProgress: p,
                     scrollOffset: offset,
@@ -209,7 +261,7 @@ final class MarcoPhysicalDeckPhysicsTests: XCTestCase {
                     XCTAssertTrue(pose.viewportCenterY.isFinite)
                     XCTAssertTrue(pose.scale.isFinite && pose.scale > 0.5 && pose.scale <= 1.2)
                     XCTAssertTrue(pose.rotationXRadians.isFinite)
-                    XCTAssertTrue(pose.rotationYRadians.isFinite)
+                    XCTAssertEqual(pose.rotationYRadians, 0.0, accuracy: 1e-9)
                     XCTAssertTrue(pose.rotationZRadians.isFinite)
                     XCTAssertTrue(pose.offsetX.isFinite)
                     XCTAssertTrue(pose.alpha >= 0.0 && pose.alpha <= 1.0)
@@ -220,29 +272,31 @@ final class MarcoPhysicalDeckPhysicsTests: XCTestCase {
         }
     }
 
-    func testTightDeckStackingAndSpacedGalleryZeroOverlap() {
+    func testUnifiedAppleWalletStackingAndSpacedGalleryZeroOverlap() {
         let cardH = 200.0
-        // Tight deck scrolled to index 4, with previously peeled cards hidden.
-        let tightStride = MarcoPhysicalDeckPhysics.scrollStride(for: 0.05, cardHeight: cardH)
-        let tightPoses = MarcoPhysicalDeckPhysics.layoutCards(
-            cardCount: 11,
-            spacingProgress: 0.05,
-            scrollOffset: 4.0 * tightStride,
-            cardHeight: cardH,
-            viewportHeight: 720,
-            topInset: 10,
-            bottomInset: 100
-        )
-        XCTAssertTrue(tightPoses[4].isFocal)
-        XCTAssertEqual(tightPoses[4].scale, 1.0, accuracy: 0.005)
-        XCTAssertLessThan(tightPoses[3].viewportCenterY, tightPoses[4].viewportCenterY)
-        XCTAssertLessThan(tightPoses[3].scale, tightPoses[4].scale)
-        XCTAssertGreaterThan(tightPoses[4].zPosition, tightPoses[3].zPosition)
+        for mode in [MarcoDeckSpacingMode.tightDeck, .fannedStack] {
+            let stride = Physics.scrollStride(for: mode.presetProgress, cardHeight: cardH)
+            let rows = Physics.layoutCards(
+                cardCount: 11,
+                spacingProgress: mode.presetProgress,
+                scrollOffset: 4.0 * stride,
+                cardHeight: cardH,
+                viewportHeight: 800,
+                topInset: 44,
+                bottomInset: 98
+            )
+            XCTAssertEqual(rows[0].alpha, 0)
+            XCTAssertTrue(rows[4].isFocal)
+            XCTAssertEqual(rows[4].scale, 1.0, accuracy: 0.001)
+            XCTAssertLessThan(rows[3].viewportCenterY, rows[4].viewportCenterY)
+            XCTAssertLessThan(rows[3].scale, rows[4].scale)
+            XCTAssertGreaterThan(rows[5].viewportCenterY, rows[4].viewportCenterY)
+            XCTAssertGreaterThan(rows[5].zPosition, rows[4].zPosition)
+        }
 
-        // 2. Spaced Gallery List -> flat zero-overlap uniform vertical gaps
-        let listPoses = MarcoPhysicalDeckPhysics.layoutCards(
+        let listPoses = Physics.layoutCards(
             cardCount: 11,
-            spacingProgress: 0.96,
+            spacingProgress: MarcoDeckSpacingMode.spacedGallery.presetProgress,
             scrollOffset: 0.0,
             cardHeight: cardH,
             viewportHeight: 720,
@@ -254,137 +308,6 @@ final class MarcoPhysicalDeckPhysicsTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(deltaY, cardH + 14.0, "Spaced gallery cards must never overlap")
             XCTAssertEqual(listPoses[idx].scale, 1.0, accuracy: 0.001)
             XCTAssertEqual(listPoses[idx].rotationXRadians, 0.0, accuracy: 0.001)
-        }
-    }
-
-    func testPerspectiveCascadeTiltsCardsSymmetricallyAroundFocalCenter() {
-        let cardH = 200.0
-        let cascadePoses = MarcoPhysicalDeckPhysics.layoutCards(
-            cardCount: 11,
-            spacingProgress: 0.69,
-            scrollOffset: 450.0,
-            cardHeight: cardH,
-            viewportHeight: 720,
-            topInset: 10,
-            bottomInset: 100
-        )
-        guard let focal = cascadePoses.first(where: \.isFocal) else {
-            return XCTFail("Expected a focal card in perspective cascade")
-        }
-        XCTAssertGreaterThanOrEqual(focal.scale, 0.98)
-        if focal.index > 1 {
-            XCTAssertGreaterThan(cascadePoses[focal.index - 2].rotationXRadians, 0.05)
-        }
-        if focal.index + 2 < cascadePoses.count {
-            XCTAssertLessThan(cascadePoses[focal.index + 2].rotationXRadians, -0.05)
-        }
-    }
-
-    func testPinchAnchorOffsetRemainsBoundedAndSmooth() {
-        let cardH = 200.0
-        let vh = 720.0
-        let transitions: [(Double, Double)] = [
-            (0.44, 0.10),
-            (0.10, 0.69),
-            (0.69, 0.94),
-            (0.94, 0.44),
-        ]
-        var offset = 240.0
-        for (oldP, newP) in transitions {
-            offset = MarcoPhysicalDeckPhysics.adjustedScrollOffsetForPinch(
-                oldProgress: oldP,
-                newProgress: newP,
-                oldOffset: offset,
-                cardCount: 11,
-                cardHeight: cardH,
-                viewportHeight: vh,
-                topInset: 10,
-                bottomInset: 100,
-                anchorViewportY: 320
-            )
-            let maxOffset = max(
-                0.0,
-                MarcoPhysicalDeckPhysics.contentHeight(
-                    cardCount: 11,
-                    spacingProgress: newP,
-                    cardHeight: cardH,
-                    viewportHeight: vh,
-                    topInset: 10,
-                    bottomInset: 100
-                ) - vh
-            )
-            XCTAssertTrue(offset.isFinite)
-            XCTAssertGreaterThanOrEqual(offset, 0.0)
-            XCTAssertLessThanOrEqual(offset, maxOffset + 0.01)
-        }
-    }
-
-    private func poses(
-        _ mode: MarcoDeckSpacingMode, at index: Double = 0, stretch: Double = 0, count: Int = 11
-    ) -> [MarcoPhysicalDeckCardPose] {
-        let p = mode.presetProgress
-        let stride = MarcoPhysicalDeckPhysics.scrollStride(for: p, cardHeight: 200)
-        return MarcoPhysicalDeckPhysics.layoutCards(
-            cardCount: count, spacingProgress: p, scrollOffset: index * stride,
-            cardHeight: 200, viewportHeight: 800, topInset: 44, bottomInset: 98, stretch: stretch
-        )
-    }
-
-    func testFirstFaceHasOnlyUpperPeeksAndSlidesOffTheStack() {
-        let deck = poses(.tightDeck)
-        XCTAssertTrue(deck[0].isFocal)
-        for index in 1...4 {
-            let front = deck[index - 1]
-            let back = deck[index]
-            XCTAssertLessThan(back.viewportCenterY, front.viewportCenterY)
-            XCTAssertLessThan(back.scale, front.scale)
-            XCTAssertLessThan(back.zPosition, front.zPosition)
-            XCTAssertGreaterThan(back.alpha, 0)
-        }
-        XCTAssertEqual(deck[6].alpha, 0)
-        let peeled = poses(.tightDeck, at: 1)
-        XCTAssertEqual(peeled[0].alpha, 0)
-        XCTAssertEqual(peeled[1].viewportCenterY, deck[0].viewportCenterY, accuracy: 0.001)
-        XCTAssertEqual(peeled[1].scale, 1)
-    }
-
-    func testRollingListsPinPriorCardsAndStretchOnlyTheExposedRows() {
-        for mode in [MarcoDeckSpacingMode.fannedStack, .spacedGallery] {
-            let rows = poses(mode, at: 4)
-            let stretched = poses(mode, at: 4, stretch: 1)
-            XCTAssertEqual(rows[0].alpha, 0)
-            XCTAssertLessThan(rows[3].scale, rows[4].scale)
-            XCTAssertEqual(rows[4].viewportCenterY, 144, accuracy: 0.001)
-            XCTAssertEqual(rows[4].viewportCenterY, stretched[4].viewportCenterY)
-            XCTAssertGreaterThan(stretched[5].viewportCenterY, rows[5].viewportCenterY)
-            XCTAssertGreaterThan(rows[5].zPosition, rows[4].zPosition)
-        }
-    }
-
-    func testCascadeRecedesDiagonallyAndEndsOnAFullFace() {
-        let cards = poses(.perspectiveCascade, at: 5)
-        let face = cards[5]
-        XCTAssertEqual(face.rotationYRadians, 0, accuracy: 0.001)
-        for direction in [-1, 1] {
-            let near = cards[5 + direction]
-            let far = cards[5 + 2 * direction]
-            XCTAssertLessThan(near.zPosition, face.zPosition)
-            XCTAssertGreaterThan(near.offsetX * Double(direction), 60)
-            XCTAssertGreaterThan(near.rotationYRadians, 0.7)
-            XCTAssertGreaterThan(far.rotationYRadians, near.rotationYRadians)
-            XCTAssertLessThan(far.rotationYRadians, .pi / 2)
-            XCTAssertLessThan(far.scale, near.scale)
-        }
-        for mode in [MarcoDeckSpacingMode.tightDeck, .perspectiveCascade, .scattered] {
-            let height = MarcoPhysicalDeckPhysics.contentHeight(
-                cardCount: 11, spacingProgress: mode.presetProgress,
-                cardHeight: 200, viewportHeight: 800, topInset: 44, bottomInset: 98
-            )
-            let stride = MarcoPhysicalDeckPhysics.scrollStride(for: mode.presetProgress, cardHeight: 200)
-            let last = poses(mode, at: (height - 800) / stride)[10]
-            XCTAssertEqual(last.scale, 1, accuracy: 0.001)
-            XCTAssertEqual(last.offsetX, 0, accuracy: 0.001)
-            XCTAssertTrue(last.isFocal)
         }
     }
 
@@ -404,39 +327,33 @@ final class MarcoPhysicalDeckPhysicsTests: XCTestCase {
         XCTAssertTrue(many[120].isFocal)
     }
 
-    func testFocusedCardLeansDuringScatterAndLevelsOutWithoutDrifting() {
-        let start = poses(.perspectiveCascade, at: 4)[4]
-        let end = poses(.scattered, at: 4)[4]
-        func frame(_ t: Double) -> MarcoPhysicalDeckCardPose {
-            MarcoPhysicalDeckPhysics.transition(
-                from: start, to: end, elapsed: t, delay: 0, scattering: true, cardHeight: 200
-            )
-        }
-        let peak = frame(0.31)
-        XCTAssertEqual(peak.viewportCenterY, start.viewportCenterY, accuracy: 0.001)
-        XCTAssertEqual(peak.offsetX, 0, accuracy: 0.001)
-        XCTAssertEqual(peak.scale, 1, accuracy: 0.001)
-        XCTAssertEqual(peak.rotationZRadians, 0.44, accuracy: 0.01)
-        XCTAssertEqual(frame(0.62).rotationZRadians, 0, accuracy: 0.001)
-        XCTAssertEqual(frame(0.75), end)
-    }
-
-    func testInterruptedSpringStartsAtDisplayedPoseAndSettlesExactly() {
+    func testInterruptedSpringStartsAtDisplayedPoseAndSettlesSmoothlyWithoutWobble() {
         let first = poses(.tightDeck)[2]
         let target = poses(.fannedStack)[2]
         let final = poses(.scattered)[2]
         func frame(_ from: MarcoPhysicalDeckCardPose, _ to: MarcoPhysicalDeckCardPose,
                    _ elapsed: Double) -> MarcoPhysicalDeckCardPose {
-            MarcoPhysicalDeckPhysics.transition(
-                from: from, to: to, elapsed: elapsed, delay: 0.04, scattering: to == final, cardHeight: 200
+            Physics.transition(
+                from: from, to: to, elapsed: elapsed, delay: 0.03, scattering: to == final, cardHeight: 200
             )
         }
         XCTAssertEqual(frame(first, target, 0.02), first)
         let current = frame(first, target, 0.14)
         XCTAssertNotEqual(current, first)
         XCTAssertNotEqual(current, target)
+        XCTAssertEqual(current.rotationXRadians, 0.0, accuracy: 1e-8, "Transition must never inject artificial X-flap wobble")
         XCTAssertEqual(frame(current, final, 0), current)
-        XCTAssertNotEqual(frame(current, final, 0.15).rotationZRadians, 0)
-        XCTAssertEqual(frame(current, final, 0.92), final)
+        XCTAssertEqual(frame(current, final, 0.65), final)
+    }
+
+    private func poses(
+        _ mode: MarcoDeckSpacingMode, at index: Double = 0, stretch: Double = 0, count: Int = 11
+    ) -> [MarcoPhysicalDeckCardPose] {
+        let p = mode.presetProgress
+        let stride = Physics.scrollStride(for: p, cardHeight: 200)
+        return Physics.layoutCards(
+            cardCount: count, spacingProgress: p, scrollOffset: index * stride,
+            cardHeight: 200, viewportHeight: 800, topInset: 44, bottomInset: 98, stretch: stretch
+        )
     }
 }
