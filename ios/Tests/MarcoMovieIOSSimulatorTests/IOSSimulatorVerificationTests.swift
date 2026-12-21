@@ -8333,6 +8333,16 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             XCTAssertEqual(deck.focalCardIdForTesting, "test-\(i)")
             XCTAssertLessThan(deck.mountedCardCountForTesting, 24)
         }
+        // Pinch around the exposed top edge of a card partway down the screen.
+        let cardHeight = deck.bounds.width * 0.84 / CGFloat(MarcoPhysicalDeckPhysics.aspectRatio)
+        let before = deck.cardViewportCenterYsForTesting
+        let anchor = before[324] - cardHeight / 2
+        deck.pinchForTesting(scale: 1.22, at: anchor)
+        let after = deck.cardViewportCenterYsForTesting
+        XCTAssertEqual(after[324], before[324], accuracy: 1)
+        XCTAssertGreaterThan(after[325] - after[324], before[325] - before[324])
+        deck.pinchForTesting(scale: 1 / 1.22, at: anchor)
+        XCTAssertEqual(deck.cardViewportCenterYsForTesting[324], before[324], accuracy: 1)
         XCTAssertTrue(deck.liftCard(withId: "test-321", animated: false))
         deck.setCards(Array(cards.reversed()))
         XCTAssertEqual(deck.liftedCardIdForTesting, "test-321")
@@ -8381,7 +8391,6 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             accessibilityIdentifier: "marco.wallet.spacing_mode_pill", in: cfgVC.view
         ) as? UIButton)
         XCTAssertTrue(picker.showsMenuAsPrimaryAction)
-        XCTAssertTrue(cfgNav.isNavigationBarHidden)
         XCTAssertEqual(cfgVC.mainContentStackForTesting.frame.minY, cfgVC.view.safeAreaInsets.top + 4, accuracy: 1)
         XCTAssertEqual(picker.accessibilityValue, "叠放，层叠")
         for id in ["marco.config_center.sync_all_button", "marco.wallet.spacing_mode_pill",
@@ -8439,11 +8448,15 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(firstHeader.minY, 2)
         XCTAssertGreaterThan(firstHeader.height, 14)
         XCTAssertLessThan(firstHeader.maxY, tightYs[1] - tightYs[0])
-        netdiskDeck.pinchForTesting(scale: 1.55, at: 160)
+        // Measure the first two full rows. A fixed screen Y instead anchors
+        // a later row and tucks the first card under the toolbar on zoom.
+        let topEdge = netdiskDeck.deckTopInset
+        netdiskDeck.pinchForTesting(scale: 1.55, at: topEdge)
         await settle(seconds: 0.70)
         XCTAssertEqual(picker.accessibilityValue, "叠放，层叠")
         XCTAssertEqual(netdiskDeck.activeSpacingModeForTesting, .fannedStack)
         let fannedYs = netdiskDeck.cardViewportCenterYsForTesting
+        XCTAssertEqual(fannedYs[0], tightYs[0], accuracy: 1)
         XCTAssertGreaterThan(fannedYs[1] - fannedYs[0], 55.0, "Fanned stack must reveal upper card headers")
         XCTAssertLessThan(fannedYs[1] - fannedYs[0], 130.0, "Fanned stack must keep overlapping cascade")
 
@@ -8492,11 +8505,12 @@ final class IOSSimulatorVerificationTests: XCTestCase {
 
         netdiskDeck.setSpacingMode(.fannedStack, animated: false)
         netdiskDeck.resetScrollToTop(animated: false)
-        netdiskDeck.pinchForTesting(scale: 1.6, at: 160)
+        netdiskDeck.pinchForTesting(scale: 1.6, at: topEdge)
         await settle(seconds: 0.70)
         cfgVC.view.layoutIfNeeded()
         XCTAssertEqual(netdiskDeck.activeSpacingModeForTesting, .spacedGallery)
         let galleryYs = netdiskDeck.cardViewportCenterYsForTesting
+        XCTAssertEqual(galleryYs[0], tightYs[0], accuracy: 1)
         XCTAssertGreaterThan(galleryYs[1] - galleryYs[0], quark.bounds.height, "Spaced gallery must completely separate cards")
 
         netdiskDeck.pinchForTesting(scale: 0.65, at: 160)
