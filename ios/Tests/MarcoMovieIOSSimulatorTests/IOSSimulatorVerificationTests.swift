@@ -2070,18 +2070,45 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 )
             }
 
+            XCTAssertEqual(
+                addVC.sectionTitlesForTesting,
+                ["媒体服务器", "网络存储"],
+                "AddResourceLibraryViewController must ONLY expose 媒体服务器 and 网络存储 (no 网盘 / 订阅与本地)"
+            )
+            let allAddTexts = findAllSubviews(ofType: UILabel.self, in: addVC.view)
+                .compactMap(\.text)
+                .joined(separator: " | ")
+            for forbidden in ["个人网盘", "11 大网盘", "订阅与本地", "本地文件夹", "百度网盘", "夸克网盘"] {
+                XCTAssertFalse(
+                    allAddTexts.contains(forbidden),
+                    "AddResourceLibraryViewController must not display removed item '\(forbidden)', got: \(allAddTexts)"
+                )
+            }
+            let addCollection = try XCTUnwrap(findSubview(ofType: UICollectionView.self, in: addVC.view))
+            XCTAssertEqual(addCollection.numberOfSections, 2)
+            XCTAssertEqual(addCollection.numberOfItems(inSection: 0), 3, "媒体服务器 must contain Emby, Jellyfin, Plex")
+            XCTAssertEqual(addCollection.numberOfItems(inSection: 1), 3, "网络存储 must contain WebDAV, SMB, AList")
+            for visibleKey in ["emby", "jellyfin"] {
+                let miniCard = try XCTUnwrap(
+                    findView(accessibilityIdentifier: "marco.add_resource.card.\(visibleKey)", in: addVC.view),
+                    "AddResourceLibraryViewController must mount visible top mini-card marco.add_resource.card.\(visibleKey)"
+                )
+                XCTAssertGreaterThanOrEqual(miniCard.bounds.width, 130.0, "Mini-card width must fill tactile card column")
+                XCTAssertGreaterThanOrEqual(miniCard.bounds.height, 108.0, "Mini-card height must be >= 108pt (116pt spec)")
+            }
+
             let squircles = findAllSubviews(ofType: MarcoGradientSquircleView.self, in: addVC.view)
-            XCTAssertFalse(squircles.isEmpty, "AddResourceLibrary sheet must display visible MarcoGradientSquircleView tiles")
+            XCTAssertFalse(squircles.isEmpty, "AddResourceLibrary sheet must display visible MarcoGradientSquircleView emblems inside mini-cards")
             for sq in squircles {
                 XCTAssertGreaterThanOrEqual(
                     sq.bounds.width,
-                    60.0,
-                    "AddResourceLibrary enlarged squircle width must be >= 60pt (64x64), got \(sq.bounds)"
+                    44.0,
+                    "AddResourceLibrary mini-card squircle width must be >= 44pt (48x48), got \(sq.bounds)"
                 )
                 XCTAssertGreaterThanOrEqual(
                     sq.bounds.height,
-                    60.0,
-                    "AddResourceLibrary enlarged squircle height must be >= 60pt (64x64), got \(sq.bounds)"
+                    44.0,
+                    "AddResourceLibrary mini-card squircle height must be >= 44pt (48x48), got \(sq.bounds)"
                 )
             }
 
@@ -8865,6 +8892,235 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 "MediaBadgeRowView must render extended score badge '\(expected)', got: \(renderedTexts)"
             )
         }
+    }
+
+    func testSim27_ResourceMiniCardsWalletStarLiveToggleNetdiskOriginAndVisualSettings() async throws {
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+        let originalRoot = window.rootViewController
+        let store = AppStateStore.shared
+        let origDemo = store.isSimulatorDemoMode
+        let origSubs = store.storage.subscriptions()
+        let origPrefs = store.storage.preferences()
+        let origDanmu = store.storage.danmuSettings()
+
+        defer {
+            store.storage.saveSubscriptions(origSubs)
+            store.storage.updatePreferences { $0 = origPrefs }
+            store.storage.saveDanmuSettings(origDanmu)
+            store.isSimulatorDemoMode = origDemo
+            store.reloadConfig()
+            if let originalRoot = originalRoot {
+                window.rootViewController = originalRoot
+                window.makeKeyAndVisible()
+            }
+        }
+
+        // 1. AddResourceLibraryViewController: ONLY 媒体服务器 + 网络存储 in Mini-Card layout (NO 网盘 / 订阅与本地)
+        let addVC = AddResourceLibraryViewController(store: store)
+        let addNav = UINavigationController(rootViewController: addVC)
+        _ = await mountInWindow(addNav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        await settle(seconds: 0.2)
+        window.layoutIfNeeded()
+        XCTAssertEqual(addVC.sectionTitlesForTesting, ["媒体服务器", "网络存储"])
+        let addCollection = try XCTUnwrap(findSubview(ofType: UICollectionView.self, in: addVC.view))
+        XCTAssertEqual(addCollection.numberOfSections, 2)
+        XCTAssertEqual(addCollection.numberOfItems(inSection: 0), 3)
+        XCTAssertEqual(addCollection.numberOfItems(inSection: 1), 3)
+        let expectedCards: [(IndexPath, String)] = [
+            (IndexPath(item: 0, section: 0), "emby"),
+            (IndexPath(item: 1, section: 0), "jellyfin"),
+            (IndexPath(item: 2, section: 0), "plex"),
+            (IndexPath(item: 0, section: 1), "webdav"),
+            (IndexPath(item: 1, section: 1), "smb"),
+            (IndexPath(item: 2, section: 1), "alist"),
+        ]
+        for (ip, key) in expectedCards {
+            addCollection.scrollToItem(at: ip, at: .centeredVertically, animated: false)
+            addVC.view.layoutIfNeeded()
+            let card = try XCTUnwrap(findView(accessibilityIdentifier: "marco.add_resource.card.\(key)", in: addVC.view))
+            XCTAssertGreaterThanOrEqual(card.bounds.height, 108.0)
+            XCTAssertGreaterThanOrEqual(card.bounds.width, 130.0)
+        }
+        let addLabels = findAllSubviews(ofType: UILabel.self, in: addVC.view).compactMap(\.text).joined(separator: "|")
+        XCTAssertFalse(addLabels.contains("个人网盘"))
+        XCTAssertFalse(addLabels.contains("订阅与本地"))
+        XCTAssertFalse(addLabels.contains("本地文件夹"))
+
+        // 2. Netdisk card tap lift origin (NEVER top-left (0,0)) & mid-flight Z-ordered stacked return (no full-card flash)
+        let cfgVC = ConfigCenterViewController(store: store, initialTab: .netdisk)
+        let cfgNav = UINavigationController(rootViewController: cfgVC)
+        _ = await mountInWindow(cfgNav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        await settle(seconds: 0.2)
+        window.layoutIfNeeded()
+
+        let deck = cfgVC.netdiskWalletDeckForTesting
+        XCTAssertTrue(deck.liftCard(withId: "quark", animated: true), "Lifting Netdisk card 'quark' animated must succeed")
+        let initialHeroCenter = try XCTUnwrap(deck.lastPopupInitialHeroCenterForTesting)
+        XCTAssertGreaterThan(
+            initialHeroCenter.x,
+            80.0,
+            "Netdisk popup hero must originate from tapped card's actual X center, NEVER top-left (0, 0) — got \(initialHeroCenter)"
+        )
+        XCTAssertGreaterThan(
+            initialHeroCenter.y,
+            100.0,
+            "Netdisk popup hero must originate from tapped card's actual Y center, NEVER top-left (0, 0) — got \(initialHeroCenter)"
+        )
+        XCTAssertTrue(deck.isLiftedSourceCardHiddenForTesting, "While lifted, deck sourceCard stays hidden")
+
+        await settle(seconds: 0.15)
+        deck.putBackLiftedCard(animated: true)
+        if !UIAccessibility.isReduceMotionEnabled {
+            // Mid-flight immediately after starting putBackLiftedCard:
+            // sourceCard inside Z-ordered canvasView MUST ALREADY be unhidden (tucked behind foreground neighbors > idx),
+            // and the unoccluded overlay.hero target alpha MUST be 0 so it dissolves mid-flight instead of landing as a full card!
+            XCTAssertFalse(
+                deck.isLiftedSourceCardHiddenForTesting,
+                "putBackLiftedCard must unhide Z-ordered deck sourceCard at start of return flight to prevent post-settle stack pop"
+            )
+            XCTAssertEqual(
+                Double(deck.overlayHeroAlphaForTesting ?? 0),
+                0.0,
+                accuracy: 0.01,
+                "Unoccluded overlay hero must dissolve to alpha 0 during flight rather than landing uncovered on top of foreground cards"
+            )
+        }
+        await settle(seconds: 0.42)
+        XCTAssertFalse(deck.isFloatingCardVisibleForTesting)
+        XCTAssertNil(deck.liftedCardIdForTesting)
+
+        // 3. Subscription deduplication + Active subscription auto-floats to index 0 with Star (★ 当前) + Bundled Live enable/disable
+        store.isSimulatorDemoMode = false
+        let rawSubAlpha = #"""
+        {"sites":[{"key":"s27_alpha","name":"甲源站","type":1,"api":"https://alpha.marco.test/api.php/provide/vod/"}],"lives":[{"name":"甲直播","url":"https://alpha.marco.test/live.m3u"}]}
+        """#
+        let rawSubBeta = #"""
+        {"sites":[{"key":"s27_beta","name":"乙源站","type":1,"api":"https://beta.marco.test/api.php/provide/vod/"}],"lives":[{"name":"乙内置一","url":"https://beta.marco.test/live1.m3u"},{"name":"乙内置二","url":"https://beta.marco.test/live2.m3u"}]}
+        """#
+        let subAlpha = try store.storage.upsertSubscription(
+            id: "sim27_sub_alpha",
+            name: "甲订阅",
+            url: "https://alpha.marco.test/sub.json",
+            rawContent: rawSubAlpha
+        ).entry
+        let subBeta = try store.storage.upsertSubscription(
+            id: "sim27_sub_beta",
+            name: "乙当前订阅",
+            url: "https://beta.marco.test/sub.json",
+            rawContent: rawSubBeta
+        ).entry
+        store.reloadConfig()
+
+        let betaSite = try XCTUnwrap(store.config.sites.first(where: { $0.subscriptionId == subBeta.id }))
+        store.selectSite(betaSite, postStateNotification: false)
+
+        // Adversarial duplicate injection (simulating legacy duplicate record with trailing slash in snapshot)
+        var dupBeta = subBeta
+        dupBeta.id = "sim27_sub_beta_dup"
+        dupBeta.url = "https://beta.marco.test/sub.json/"
+
+        let walletVC = ConfigCenterViewController(store: store, initialTab: .subscriptions)
+        walletVC.readWalletSources = { st in
+            (
+                [subAlpha, dupBeta, subBeta],
+                [],
+                st.config.publicSupportedLives
+            )
+        }
+        let walletNav = UINavigationController(rootViewController: walletVC)
+        _ = await mountInWindow(walletNav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        await settle(seconds: 0.2)
+        window.layoutIfNeeded()
+
+        let subDeck = walletVC.subscriptionsWalletDeckForTesting
+        XCTAssertEqual(subDeck.cardCountForTesting, 2, "Duplicate subscription card sharing canonical URL must collapse to 1 card")
+        XCTAssertEqual(
+            subDeck.cardIdsForTesting,
+            ["sub_\(subBeta.id)", "sub_\(subAlpha.id)"],
+            "Currently selected subscription must automatically float to index 0 (topmost card)"
+        )
+        XCTAssertEqual(
+            subDeck.starredCardIdsForTesting,
+            ["sub_\(subBeta.id)"],
+            "Only the currently selected subscription at index 0 must carry the Star badge"
+        )
+        let topCardView = try XCTUnwrap(findView(accessibilityIdentifier: "marco.settings.sources.sub_card.0", in: subDeck))
+        let starBadgeView = try XCTUnwrap(findView(accessibilityIdentifier: "marco.wallet.card.star_badge", in: topCardView))
+        XCTAssertFalse(starBadgeView.isHidden, "Top active subscription card must display visible ★ 当前 star badge")
+
+        // Verify SitePickerViewController also floats active site to section 0 row 0 with ★ 当前 and zero duplication
+        let pickerVC = SitePickerViewController(store: store)
+        pickerVC.loadViewIfNeeded()
+        pickerVC.view.frame = window.bounds
+        pickerVC.view.layoutIfNeeded()
+        let enabledKeys = pickerVC.visibleEnabledSiteKeysForTesting
+        XCTAssertEqual(enabledKeys.first, betaSite.key, "Active site must float to the very first slot in SitePickerViewController")
+        XCTAssertEqual(enabledKeys.filter { $0 == betaSite.key }.count, 1, "Active site must NEVER appear twice in SitePickerViewController")
+
+        // Verify Bundled Live source independent enable/disable toggle filters visibleLiveSources while staying manageable in 直播源 deck
+        let betaLive1 = try XCTUnwrap(store.config.publicSupportedLives.first(where: { $0.name == "乙内置一" }))
+        defer { store.storage.setBundledLiveSourceEnabled(true, for: betaLive1, isPrivate: false) }
+        XCTAssertTrue(store.visibleLiveSources().contains(where: { $0.name == "乙内置一" }))
+
+        store.storage.setBundledLiveSourceEnabled(false, for: betaLive1, isPrivate: false)
+        XCTAssertFalse(
+            store.visibleLiveSources().contains(where: { $0.name == "乙内置一" }),
+            "Disabling bundled live source must exclude it from store.visibleLiveSources()"
+        )
+        XCTAssertTrue(
+            store.visibleLiveSources().contains(where: { $0.name == "乙内置二" }),
+            "Other bundled live sources in the same subscription must remain enabled"
+        )
+
+        walletVC.selectWalletTabForTesting(.live, animated: false)
+        window.layoutIfNeeded()
+        let liveSpecs = walletVC.buildLiveSourceCardSpecs()
+        let disabledSpec = try XCTUnwrap(liveSpecs.first(where: { $0.title == "乙内置一" }))
+        XCTAssertEqual(disabledSpec.statusText, "已停用")
+        XCTAssertTrue(disabledSpec.quickActions.contains(where: { $0.title == "启用" }))
+        let detailBody = try XCTUnwrap(disabledSpec.expandedBodyBuilder?())
+        let bundledSwitch = try XCTUnwrap(
+            findView(accessibilityIdentifier: "marco.settings.sources.bundled_live.enable_switch", in: detailBody) as? UISwitch
+        )
+        XCTAssertFalse(bundledSwitch.isOn)
+
+        // 4. Visual Card & Graphic Dashboards across all 7 Settings subpages (Zero overflow & interactive card mutation)
+        let visualPages: [(MarcoBaseSettingsTableController, String)] = [
+            (MediaLibrarySettingsViewController(store: store), "marco.settings.media.visual_dashboard"),
+            (PlaybackSettingsViewController(store: store), "marco.settings.playback.visual_dashboard"),
+            (DanmuSettingsViewController(store: store), "marco.settings.danmu.visual_dashboard"),
+            (CloudSyncAndLanSettingsViewController(store: store), "marco.settings.cloud.visual_dashboard"),
+            (AppearanceSettingsViewController(store: store), "marco.settings.appearance.visual_dashboard"),
+            (HeroRatingsSettingsViewController(store: store), "marco.settings.hero.visual_dashboard"),
+            (PrivacySpaceSettingsViewController(store: store), "marco.settings.privacy.visual_dashboard"),
+        ]
+        for (vc, dashId) in visualPages {
+            let nav = UINavigationController(rootViewController: vc)
+            _ = await mountInWindow(nav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+            await settle(seconds: 0.08)
+            window.layoutIfNeeded()
+            let header = try XCTUnwrap(vc.tableView.tableHeaderView, "\(type(of: vc)) must mount visual card tableHeaderView")
+            XCTAssertEqual(header.accessibilityIdentifier, dashId)
+            XCTAssertGreaterThanOrEqual(header.frame.height, 140.0, "\(dashId) visual dashboard height collapsed: \(header.frame)")
+            XCTAssertLessThanOrEqual(
+                header.frame.width,
+                vc.tableView.bounds.width + 1.0,
+                "\(dashId) must never overflow tableView width"
+            )
+        }
+
+        // Verify tapping an interactive visual card mutates the underlying preference immediately
+        let appearanceVC = AppearanceSettingsViewController(store: store)
+        appearanceVC.loadViewIfNeeded()
+        appearanceVC.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        appearanceVC.view.layoutIfNeeded()
+        let compactCard = try XCTUnwrap(
+            findView(accessibilityIdentifier: "marco.settings.appearance.density_card.compact", in: appearanceVC.view) as? UIControl
+        )
+        compactCard.sendActions(for: .touchUpInside)
+        XCTAssertEqual(store.storage.preferences().gridDensity, "compact")
     }
 }
 #endif

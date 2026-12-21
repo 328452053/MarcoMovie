@@ -23,6 +23,7 @@ private enum ResourceWizardTileId: Hashable {
 private struct ResourceWizardTileSpec: Hashable {
     let id: ResourceWizardTileId
     let title: String
+    let subtitle: String
     let brand: MarcoResourceBrandIcon
 }
 
@@ -36,53 +37,64 @@ private struct ResourceWizardSectionSpec {
             title: "媒体服务器",
             subtitle: "直连个人影音库与海报墙",
             tiles: [
-                ResourceWizardTileSpec(id: .emby, title: "Emby", brand: .emby),
-                ResourceWizardTileSpec(id: .jellyfin, title: "Jellyfin", brand: .jellyfin),
-                ResourceWizardTileSpec(id: .plex, title: "Plex", brand: .plex),
+                ResourceWizardTileSpec(
+                    id: .emby,
+                    title: "Emby",
+                    subtitle: "海报墙 · 原画硬解直出",
+                    brand: .emby
+                ),
+                ResourceWizardTileSpec(
+                    id: .jellyfin,
+                    title: "Jellyfin",
+                    subtitle: "开源私有影音媒体中心",
+                    brand: .jellyfin
+                ),
+                ResourceWizardTileSpec(
+                    id: .plex,
+                    title: "Plex",
+                    subtitle: "跨端个人媒体库与元数据",
+                    brand: .plex
+                ),
             ]
         ),
         ResourceWizardSectionSpec(
             title: "网络存储",
-            subtitle: "局域网 NAS 与聚合目录直播",
+            subtitle: "局域网 NAS 与远程聚合目录挂载",
             tiles: [
-                ResourceWizardTileSpec(id: .webdav, title: "WebDAV", brand: .webdav),
-                ResourceWizardTileSpec(id: .smb, title: "SMB", brand: .smb),
-                ResourceWizardTileSpec(id: .alist, title: "AList", brand: .alist),
-            ]
-        ),
-        ResourceWizardSectionSpec(
-            title: "个人网盘（11 大网盘）",
-            subtitle: "一次扫码授权 · 支持原画直出与目录浏览",
-            tiles: NetdiskProvider.defaultOrder.map { provider in
                 ResourceWizardTileSpec(
-                    id: .netdisk(provider),
-                    title: provider.displayName,
-                    brand: MarcoResourceBrandIcon.from(provider: provider)
-                )
-            }
-        ),
-        ResourceWizardSectionSpec(
-            title: "订阅与本地",
-            subtitle: "导入片源订阅、跨端快传或本地文件",
-            tiles: [
-                ResourceWizardTileSpec(id: .addSubscription, title: "添加片源订阅", brand: .addSubscription),
-                ResourceWizardTileSpec(id: .lanQrTransfer, title: "局域网扫码快传", brand: .lanQrTransfer),
-                ResourceWizardTileSpec(id: .importLocalFile, title: "导入本地文件", brand: .localDevice),
+                    id: .webdav,
+                    title: "WebDAV",
+                    subtitle: "HTTPS 云端与远程磁盘挂载",
+                    brand: .webdav
+                ),
+                ResourceWizardTileSpec(
+                    id: .smb,
+                    title: "SMB",
+                    subtitle: "局域网 NAS 高速文件共享",
+                    brand: .smb
+                ),
+                ResourceWizardTileSpec(
+                    id: .alist,
+                    title: "AList",
+                    subtitle: "OpenList 多存储聚合目录",
+                    brand: .alist
+                ),
             ]
         ),
     ]
 }
 
-// MARK: - Squircle Icon Tile Cell
+// MARK: - Protocol Mini-Card Cell
 
-private final class ResourceSquircleTileCell: UICollectionViewCell, UIPointerInteractionDelegate {
-    static let reuseIdentifier = "ResourceSquircleTileCell"
+private final class ResourceProtocolMiniCardCell: UICollectionViewCell, UIPointerInteractionDelegate {
+    static let reuseIdentifier = "ResourceProtocolMiniCardCell"
 
-    private let squircleView = MarcoGradientSquircleView(cornerRadius: 16, iconSize: 44)
-    private let statusBadge = UIImageView()
-    private let countBadgeContainer = UIView()
-    private let countBadgeLabel = UILabel()
+    private let cardView = UIView()
+    private let squircleView = MarcoGradientSquircleView(cornerRadius: 14, iconSize: 30)
+    private let actionBadgeContainer = UIView()
+    private let actionBadgeLabel = UILabel()
     private let titleLabel = UILabel()
+    private let subtitleLabel = UILabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -96,97 +108,107 @@ private final class ResourceSquircleTileCell: UICollectionViewCell, UIPointerInt
     }
 
     private func setup() {
+        cardView.translatesAutoresizingMaskIntoConstraints = false
+        cardView.backgroundColor = MarcoColors.cardSurface
+        cardView.applyContinuousCorners(18)
+        cardView.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        contentView.addSubview(cardView)
+
         squircleView.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(squircleView)
+        cardView.addSubview(squircleView)
 
-        statusBadge.translatesAutoresizingMaskIntoConstraints = false
-        statusBadge.image = MarcoSymbols.image(
-            "checkmark.circle.fill",
-            pointSize: 16,
-            weight: .bold,
-            hierarchicalColor: MarcoColors.success
-        )
-        statusBadge.backgroundColor = MarcoColors.canvasBackground
-        statusBadge.applyContinuousCorners(9)
-        statusBadge.isHidden = true
-        contentView.addSubview(statusBadge)
+        actionBadgeContainer.translatesAutoresizingMaskIntoConstraints = false
+        actionBadgeContainer.applyContinuousCorners(10)
+        cardView.addSubview(actionBadgeContainer)
 
-        countBadgeContainer.translatesAutoresizingMaskIntoConstraints = false
-        countBadgeContainer.backgroundColor = MarcoColors.success
-        countBadgeContainer.applyContinuousCorners(9)
-        countBadgeContainer.layer.borderWidth = 1.5
-        countBadgeContainer.layer.borderColor = MarcoColors.canvasBackground.cgColor
-        countBadgeContainer.isHidden = true
-        contentView.addSubview(countBadgeContainer)
-
-        countBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        countBadgeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold)
-        countBadgeLabel.textColor = .white
-        countBadgeLabel.textAlignment = .center
-        countBadgeContainer.addSubview(countBadgeLabel)
+        actionBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        actionBadgeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        actionBadgeLabel.textAlignment = .center
+        actionBadgeContainer.addSubview(actionBadgeLabel)
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = MarcoTypography.caption
+        titleLabel.font = UIFont.systemFont(ofSize: 15, weight: .bold)
         titleLabel.textColor = MarcoColors.primaryText
-        titleLabel.textAlignment = .center
-        titleLabel.numberOfLines = 2
+        titleLabel.numberOfLines = 1
         titleLabel.lineBreakMode = .byTruncatingTail
-        contentView.addSubview(titleLabel)
+
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
+        subtitleLabel.textColor = MarcoColors.secondaryText
+        subtitleLabel.numberOfLines = 1
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+
+        let textStack = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        textStack.axis = .vertical
+        textStack.spacing = 2.5
+        textStack.alignment = .leading
+        cardView.addSubview(textStack)
 
         NSLayoutConstraint.activate([
-            squircleView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
-            squircleView.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-            squircleView.widthAnchor.constraint(equalToConstant: 64),
-            squircleView.heightAnchor.constraint(equalToConstant: 64),
+            cardView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            cardView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            cardView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            cardView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
 
-            statusBadge.topAnchor.constraint(equalTo: squircleView.topAnchor, constant: -4),
-            statusBadge.trailingAnchor.constraint(equalTo: squircleView.trailingAnchor, constant: 4),
-            statusBadge.widthAnchor.constraint(equalToConstant: 18),
-            statusBadge.heightAnchor.constraint(equalToConstant: 18),
+            squircleView.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 12),
+            squircleView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12),
+            squircleView.widthAnchor.constraint(equalToConstant: 48),
+            squircleView.heightAnchor.constraint(equalToConstant: 48),
 
-            countBadgeContainer.topAnchor.constraint(equalTo: squircleView.topAnchor, constant: -5),
-            countBadgeContainer.trailingAnchor.constraint(equalTo: squircleView.trailingAnchor, constant: 6),
-            countBadgeContainer.heightAnchor.constraint(equalToConstant: 18),
-            countBadgeContainer.widthAnchor.constraint(greaterThanOrEqualToConstant: 18),
+            actionBadgeContainer.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 14),
+            actionBadgeContainer.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -12),
+            actionBadgeContainer.heightAnchor.constraint(equalToConstant: 22),
+            actionBadgeContainer.leadingAnchor.constraint(greaterThanOrEqualTo: squircleView.trailingAnchor, constant: 8),
 
-            countBadgeLabel.leadingAnchor.constraint(equalTo: countBadgeContainer.leadingAnchor, constant: 4),
-            countBadgeLabel.trailingAnchor.constraint(equalTo: countBadgeContainer.trailingAnchor, constant: -4),
-            countBadgeLabel.centerYAnchor.constraint(equalTo: countBadgeContainer.centerYAnchor),
+            actionBadgeLabel.leadingAnchor.constraint(equalTo: actionBadgeContainer.leadingAnchor, constant: 8),
+            actionBadgeLabel.trailingAnchor.constraint(equalTo: actionBadgeContainer.trailingAnchor, constant: -8),
+            actionBadgeLabel.centerYAnchor.constraint(equalTo: actionBadgeContainer.centerYAnchor),
 
-            titleLabel.topAnchor.constraint(equalTo: squircleView.bottomAnchor, constant: 6),
-            titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2),
-            titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
-            titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor),
+            textStack.topAnchor.constraint(greaterThanOrEqualTo: squircleView.bottomAnchor, constant: 10),
+            textStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12),
+            textStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -12),
+            textStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -12),
         ])
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            cardView.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        }
     }
 
     override var isHighlighted: Bool {
         didSet {
             UIView.animate(withDuration: 0.14, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
-                self.squircleView.transform = self.isHighlighted
-                    ? CGAffineTransform(scaleX: 0.92, y: 0.92)
+                self.cardView.transform = self.isHighlighted
+                    ? CGAffineTransform(scaleX: 0.96, y: 0.96)
                     : .identity
-                self.squircleView.alpha = self.isHighlighted ? 0.85 : 1.0
+                self.cardView.alpha = self.isHighlighted ? 0.88 : 1.0
             }
         }
     }
 
-    func configure(spec: ResourceWizardTileSpec, showConnectedBadge: Bool, mountedCount: Int = 0) {
-        squircleView.configure(brand: spec.brand, iconSize: 44, cornerRadius: 16)
+    func configure(spec: ResourceWizardTileSpec, mountedCount: Int = 0) {
+        squircleView.configure(brand: spec.brand, iconSize: 30, cornerRadius: 14)
         titleLabel.text = spec.title
+        subtitleLabel.text = spec.subtitle
+        accessibilityIdentifier = "marco.add_resource.card.\(spec.title.lowercased())"
         if mountedCount > 0 {
-            statusBadge.isHidden = true
-            countBadgeContainer.isHidden = false
-            countBadgeLabel.text = mountedCount > 99 ? "99+" : "\(mountedCount)"
-            countBadgeContainer.layer.borderColor = MarcoColors.canvasBackground.cgColor
+            let countText = mountedCount > 99 ? "99+" : "\(mountedCount)"
+            actionBadgeLabel.text = "已挂载 \(countText)"
+            actionBadgeLabel.textColor = MarcoColors.success
+            actionBadgeContainer.backgroundColor = MarcoColors.success.withAlphaComponent(0.15)
         } else {
-            countBadgeContainer.isHidden = true
-            statusBadge.isHidden = !showConnectedBadge
+            actionBadgeLabel.text = "+ 连接"
+            actionBadgeLabel.textColor = MarcoColors.accentTint
+            actionBadgeContainer.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
         }
     }
 
     func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
-        UIPointerStyle(effect: .lift(UITargetedPreview(view: squircleView)))
+        UIPointerStyle(effect: .lift(UITargetedPreview(view: cardView)))
     }
 }
 
@@ -2001,16 +2023,10 @@ public final class AddResourceLibraryViewController: UIViewController,
 
         let layout = UICollectionViewCompositionalLayout { _, env in
             let availW = max(env.container.effectiveContentSize.width - 32, 280)
-            let cols: Int
-            if availW >= 500 {
-                cols = 5
-            } else if availW >= 340 {
-                cols = 4
-            } else {
-                cols = 3
-            }
+            let cols: Int = availW >= 490 ? 3 : 2
+            let spacing: CGFloat = 10
+            let itemHeight: CGFloat = 116
 
-            let itemHeight: CGFloat = 102
             let item = NSCollectionLayoutItem(
                 layoutSize: NSCollectionLayoutSize(
                     widthDimension: .fractionalWidth(1.0 / CGFloat(cols)),
@@ -2018,18 +2034,21 @@ public final class AddResourceLibraryViewController: UIViewController,
                 )
             )
             let group = NSCollectionLayoutGroup.horizontal(
-                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(itemHeight)),
+                layoutSize: NSCollectionLayoutSize(
+                    widthDimension: .fractionalWidth(1.0),
+                    heightDimension: .absolute(itemHeight)
+                ),
                 subitem: item,
                 count: cols
             )
-            group.interItemSpacing = .fixed(availW >= 500 ? 10 : 8)
+            group.interItemSpacing = .fixed(spacing)
 
             let section = NSCollectionLayoutSection(group: group)
-            section.interGroupSpacing = 10
-            section.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 16, bottom: 12, trailing: 16)
+            section.interGroupSpacing = spacing
+            section.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 16, bottom: 16, trailing: 16)
             section.boundarySupplementaryItems = [
                 NSCollectionLayoutBoundarySupplementaryItem(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(42)),
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(44)),
                     elementKind: WizardSectionHeaderView.elementKind,
                     alignment: .top
                 ),
@@ -2045,7 +2064,10 @@ public final class AddResourceLibraryViewController: UIViewController,
         collectionView.verticalScrollIndicatorInsets.bottom = 16
         collectionView.dataSource = self
         collectionView.delegate = self
-        collectionView.register(ResourceSquircleTileCell.self, forCellWithReuseIdentifier: ResourceSquircleTileCell.reuseIdentifier)
+        collectionView.register(
+            ResourceProtocolMiniCardCell.self,
+            forCellWithReuseIdentifier: ResourceProtocolMiniCardCell.reuseIdentifier
+        )
         collectionView.register(
             WizardSectionHeaderView.self,
             forSupplementaryViewOfKind: WizardSectionHeaderView.elementKind,
@@ -2072,6 +2094,10 @@ public final class AddResourceLibraryViewController: UIViewController,
 
     public func badgeCountForTesting(kind: MediaLibraryKind) -> Int {
         mountedCount(forKind: kind)
+    }
+
+    public var sectionTitlesForTesting: [String] {
+        sections.map(\.title)
     }
 
     private func mountedCount(forKind kind: MediaLibraryKind) -> Int {
@@ -2108,18 +2134,12 @@ public final class AddResourceLibraryViewController: UIViewController,
 
     public func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = collectionView.dequeueReusableCell(
-            withReuseIdentifier: ResourceSquircleTileCell.reuseIdentifier,
+            withReuseIdentifier: ResourceProtocolMiniCardCell.reuseIdentifier,
             for: indexPath
-        ) as! ResourceSquircleTileCell
+        ) as! ResourceProtocolMiniCardCell
         let spec = sections[indexPath.section].tiles[indexPath.item]
-        let connected: Bool = {
-            if case .netdisk(let provider) = spec.id {
-                return store.storage.isNetdiskLoggedIn(provider.rawValue)
-            }
-            return false
-        }()
         let count = mountedCount(forTile: spec.id)
-        cell.configure(spec: spec, showConnectedBadge: connected, mountedCount: count)
+        cell.configure(spec: spec, mountedCount: count)
         return cell
     }
 

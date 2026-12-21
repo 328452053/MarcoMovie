@@ -1095,6 +1095,8 @@ public final class IOSStorageManager: @unchecked Sendable {
     private var videoSkipRecordsCache: [String: VideoSkipRecord] = [:]
     private var privateVideoSkipRecordsCache: [String: VideoSkipRecord] = [:]
     private var standaloneLivesCache: [StandaloneLiveSource] = []
+    private var disabledBundledLivesCache: Set<String> = []
+    private var privateDisabledBundledLivesCache: Set<String> = []
     private var siteOverridesCache: [String: SiteOverride] = [:]
     private var privateSiteOverridesCache: [String: SiteOverride] = [:]
     private var pickerSiteOrderCache: [String] = []
@@ -1311,6 +1313,8 @@ public final class IOSStorageManager: @unchecked Sendable {
         tombstonesCache = readCodable(from: file("tombstones.json")) ?? [:]
         videoSkipRecordsCache = readCodable(from: file("video_skip_records.json")) ?? [:]
         standaloneLivesCache = readCodable(from: file("standalone_lives.json")) ?? []
+        disabledBundledLivesCache = Set(readCodable(from: file("disabled_bundled_lives.json")) as [String]? ?? [])
+        privateDisabledBundledLivesCache = Set(readCodable(from: file("private_disabled_bundled_lives.json")) as [String]? ?? [])
         siteOverridesCache = readCodable(from: file("site_overrides.json")) ?? [:]
         privateSiteOverridesCache = readCodable(from: file("private_site_overrides.json")) ?? [:]
         pickerSiteOrderCache = readCodable(from: file("picker_site_order.json")) ?? []
@@ -1440,24 +1444,48 @@ public final class IOSStorageManager: @unchecked Sendable {
             }
             return groupImpliesPrivate
         }()
+        func canonicalSubAddress(_ raw: String) -> String {
+            var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            while trimmed.count > 1 && trimmed.hasSuffix("/") {
+                trimmed.removeLast()
+            }
+            return trimmed.lowercased()
+        }
+        let normWarehouse = canonicalSubAddress(cleanWarehouse)
+        let normUrl = canonicalSubAddress(cleanUrl)
+        let normDepot = canonicalSubAddress(cleanDepotUrl)
+
         let existingSnapshot: SubscriptionEntry? = {
             if let byId = targetById {
                 return byId
             }
-            if !cleanWarehouse.isEmpty,
+            if !normWarehouse.isEmpty,
                let byWh = subscriptionsCache.first(where: {
                    $0.isEffectivelyPrivate == targetEffectivePrivate
-                       && ($0.warehouseUrl == cleanWarehouse || $0.url == cleanWarehouse)
+                       && (canonicalSubAddress($0.warehouseUrl) == normWarehouse
+                           || canonicalSubAddress($0.url) == normWarehouse)
                })
             {
                 return byWh
             }
-            if !cleanUrl.isEmpty,
+            if !normUrl.isEmpty,
                let byUrl = subscriptionsCache.first(where: {
-                   $0.isEffectivelyPrivate == targetEffectivePrivate && $0.url == cleanUrl
+                   guard $0.isEffectivelyPrivate == targetEffectivePrivate else { return false }
+                   if canonicalSubAddress($0.url) == normUrl { return true }
+                   if normWarehouse.isEmpty && canonicalSubAddress($0.activeDepotUrl) == normUrl { return true }
+                   if normWarehouse.isEmpty && canonicalSubAddress($0.warehouseUrl) == normUrl { return true }
+                   return false
                })
             {
                 return byUrl
+            }
+            if !normDepot.isEmpty, normWarehouse.isEmpty,
+               let byActiveDepot = subscriptionsCache.first(where: {
+                   $0.isEffectivelyPrivate == targetEffectivePrivate
+                       && (canonicalSubAddress($0.activeDepotUrl) == normDepot || canonicalSubAddress($0.url) == normDepot)
+               })
+            {
+                return byActiveDepot
             }
             return nil
         }()
@@ -3451,6 +3479,57 @@ public final class IOSStorageManager: @unchecked Sendable {
         standaloneLivesCache.removeAll { $0.id == id }
         bumpConfigVersionLocked()
         writeCodableAtomically(standaloneLivesCache, to: file("standalone_lives.json"))
+    }
+
+    public static func bundledLiveDisableKey(for live: LiveSource) -> String {
+        let trimmedUrl = live.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let urlToken: String
+        if trimmedUrl.count > 256 || trimmedUrl.prefix(5).lowercased() == "data:" {
+            let digest = SHA256.hash(data: Data(trimmedUrl.utf8))
+                .prefix(16)
+                .map { String(format: "%02x", $0) }
+                .joined()
+            urlToken = "sha256:\(digest)"
+        } else {
+            urlToken = trimmedUrl.lowercased()
+        }
+        let cleanSub = live.subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanName = live.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(cleanSub)|\(cleanName)|\(urlToken)"
+    }
+
+    public func isBundledLiveSourceEnabled(_ live: LiveSource, isPrivate: Bool? = nil) -> Bool {
+        let key = Self.bundledLiveDisableKey(for: live)
+        lock.lock()
+        defer { lock.unlock() }
+        let usePrivate = isPrivate ?? isPrivateSpaceEffective
+        return usePrivate
+            ? !privateDisabledBundledLivesCache.contains(key)
+            : !disabledBundledLivesCache.contains(key)
+    }
+
+    public func setBundledLiveSourceEnabled(_ enabled: Bool, for live: LiveSource, isPrivate: Bool? = nil) {
+        let key = Self.bundledLiveDisableKey(for: live)
+        lock.lock()
+        defer { lock.unlock() }
+        let usePrivate = isPrivate ?? isPrivateSpaceEffective
+        if usePrivate {
+            if enabled {
+                privateDisabledBundledLivesCache.remove(key)
+            } else {
+                privateDisabledBundledLivesCache.insert(key)
+            }
+            bumpConfigVersionLocked()
+            writeCodableAtomically(Array(privateDisabledBundledLivesCache).sorted(), to: file("private_disabled_bundled_lives.json"))
+        } else {
+            if enabled {
+                disabledBundledLivesCache.remove(key)
+            } else {
+                disabledBundledLivesCache.insert(key)
+            }
+            bumpConfigVersionLocked()
+            writeCodableAtomically(Array(disabledBundledLivesCache).sorted(), to: file("disabled_bundled_lives.json"))
+        }
     }
 
     public func publicSiteOverrides() -> [String: SiteOverride] {
@@ -5872,6 +5951,8 @@ public final class IOSStorageManager: @unchecked Sendable {
         videoSkipRecordsCache = [:]
         privateVideoSkipRecordsCache = [:]
         standaloneLivesCache = []
+        disabledBundledLivesCache = []
+        privateDisabledBundledLivesCache = []
         siteOverridesCache = [:]
         privateSiteOverridesCache = [:]
         pickerSiteOrderCache = []

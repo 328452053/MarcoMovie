@@ -5629,7 +5629,7 @@ private final class HomeMountedLibraryPillCell: UICollectionViewCell, UIPointerI
         brandIconView.isHidden = true
         addIconCircle.isHidden = false
         titleLabel.text = "添加资源库"
-        subtitleLabel.text = "Emby / NAS / 网盘"
+        subtitleLabel.text = "Emby / Jellyfin / NAS"
         chevronView.isHidden = true
         accessibilityIdentifier = "marco.home.mounted_library.add_trigger"
     }

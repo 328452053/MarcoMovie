@@ -145,7 +145,7 @@ private final class SitePickerRowCell: UITableViewCell {
         privateLockView.isHidden = true
 
         activeTagContainer.translatesAutoresizingMaskIntoConstraints = false
-        activeTagContainer.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.18)
+        activeTagContainer.backgroundColor = MarcoColors.ratingGold.withAlphaComponent(0.18)
         activeTagContainer.applyContinuousCorners(6)
         activeTagContainer.setContentHuggingPriority(.required, for: .horizontal)
         activeTagContainer.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -153,9 +153,9 @@ private final class SitePickerRowCell: UITableViewCell {
         activeTagContainer.accessibilityIdentifier = "marco.sitepicker.active_tag"
 
         activeTagLabel.translatesAutoresizingMaskIntoConstraints = false
-        activeTagLabel.text = "当前"
+        activeTagLabel.text = "★ 当前"
         activeTagLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .bold)
-        activeTagLabel.textColor = MarcoColors.accentTint
+        activeTagLabel.textColor = MarcoColors.ratingGold
         activeTagLabel.numberOfLines = 1
         activeTagContainer.addSubview(activeTagLabel)
 
@@ -1171,7 +1171,7 @@ public final class SitePickerViewController: UIViewController,
                     self?.handleOpenSubscriptionImport()
                 },
                 UIAction(
-                    title: "连接 Emby / NAS / 网盘 / 本地影视",
+                    title: "连接 Emby / Jellyfin / NAS 媒体库",
                     image: MarcoSymbols.image("externaldrive.connected.to.line.below", pointSize: 15, weight: .medium)
                 ) { [weak self] _ in
                     guard let self = self else { return }
@@ -2199,9 +2199,11 @@ public final class SitePickerViewController: UIViewController,
         }
 
         let queryTokens = SitePickerSearchMatcher.normalizedTokens(for: searchQuery)
+        let activeKey = store.activeSite?.key ?? ""
         var nextSections: [SiteSection] = []
 
         if statusFilter != .disabled {
+            var activeTopSite: CmsSite? = nil
             var pinnedSites: [CmsSite] = []
             var availableByGroup: [String: [CmsSite]] = [:]
             var availableGroupOrder: [String] = []
@@ -2216,6 +2218,10 @@ public final class SitePickerViewController: UIViewController,
                     continue
                 }
 
+                if !activeKey.isEmpty && site.key == activeKey {
+                    activeTopSite = site
+                    continue
+                }
                 if pinnedKeySet.contains(site.key) {
                     pinnedSites.append(site)
                     continue
@@ -2234,11 +2240,26 @@ public final class SitePickerViewController: UIViewController,
                 pinnedSites.sort { (snapshot.orderIndex[$0.key] ?? Int.max) < (snapshot.orderIndex[$1.key] ?? Int.max) }
             }
 
-            if !pinnedSites.isEmpty {
+            var starredAndPinned: [CmsSite] = []
+            if let activeTopSite {
+                starredAndPinned.append(activeTopSite)
+            }
+            starredAndPinned.append(contentsOf: pinnedSites)
+
+            if !starredAndPinned.isEmpty {
+                let topTitle: String = {
+                    if activeTopSite != nil && !pinnedSites.isEmpty {
+                        return "★ 当前与置顶 (\(starredAndPinned.count))"
+                    }
+                    if activeTopSite != nil && !pinnedKeySet.contains(activeKey) {
+                        return "★ 当前片源 (1)"
+                    }
+                    return "已置顶 (\(starredAndPinned.count))"
+                }()
                 nextSections.append(
                     SiteSection(
-                        title: "已置顶 (\(pinnedSites.count))",
-                        items: pinnedSites.map { .enabled($0) }
+                        title: topTitle,
+                        items: starredAndPinned.map { .enabled($0) }
                     )
                 )
             }

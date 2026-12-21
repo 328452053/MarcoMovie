@@ -10,6 +10,8 @@ import UniformTypeIdentifiers
 
 public class MarcoBaseSettingsTableController: UITableViewController {
     public let store: AppStateStore
+    private var visualDashboardHost: MarcoSettingsTableHeaderHostView?
+    private var lastSizedDashboardWidth: CGFloat = 0
 
     public init(pageTitle: String, store: AppStateStore = .shared) {
         self.store = store
@@ -30,6 +32,42 @@ public class MarcoBaseSettingsTableController: UITableViewController {
         tableView.contentInset.bottom = 24
         tableView.verticalScrollIndicatorInsets.bottom = 24
         navigationItem.largeTitleDisplayMode = .never
+    }
+
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        resizeVisualDashboardHeaderIfNeeded(force: false)
+    }
+
+    func installVisualDashboard(_ dashboardView: UIView, accessibilityIdentifier: String) {
+        let host = MarcoSettingsTableHeaderHostView(content: dashboardView)
+        host.accessibilityIdentifier = accessibilityIdentifier
+        visualDashboardHost = host
+        tableView.tableHeaderView = host
+        lastSizedDashboardWidth = 0
+        resizeVisualDashboardHeaderIfNeeded(force: true)
+    }
+
+    func resizeVisualDashboardHeaderIfNeeded(force: Bool = false) {
+        guard let host = visualDashboardHost else { return }
+        let targetWidth = tableView.bounds.width
+        guard targetWidth > 40 else { return }
+        let inset = max(16, min(24, tableView.directionalLayoutMargins.leading))
+        host.updateHorizontalInset(inset)
+        if !force && abs(targetWidth - lastSizedDashboardWidth) < 0.5 {
+            return
+        }
+        lastSizedDashboardWidth = targetWidth
+        let fitting = host.systemLayoutSizeFitting(
+            CGSize(width: targetWidth, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        )
+        let nextHeight = ceil(max(44, fitting.height))
+        if abs(host.frame.height - nextHeight) > 0.5 || abs(host.frame.width - targetWidth) > 0.5 {
+            host.frame = CGRect(x: 0, y: 0, width: targetWidth, height: nextHeight)
+            tableView.tableHeaderView = host
+        }
     }
 
     private static var settingsRowTitleFont: UIFont {
@@ -591,6 +629,7 @@ public final class NetdiskAccountsSettingsViewController: MarcoBaseSettingsTable
 public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableController {
     private var embyAccounts: [EmbyAccount] = []
     private var otherAccounts: [MediaLibraryAccount] = []
+    private let visualDashboard = MediaLibraryVisualDashboardView()
 
     public init(store: AppStateStore = .shared) {
         super.init(pageTitle: "媒体库与局域网", store: store)
@@ -602,6 +641,11 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        visualDashboard.onSelectProtocol = { [weak self] kind in
+            self?.presentDirectConnectionForm(for: kind)
+        }
+        installVisualDashboard(visualDashboard, accessibilityIdentifier: "marco.settings.media.visual_dashboard")
+
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(handlePrivacyOrStateChanged), name: .marcoPrivacyDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handlePrivacyOrStateChanged), name: .marcoStateDidChange, object: nil)
@@ -621,7 +665,48 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
         let isPriv = store.isPrivacySpaceUnlocked
         embyAccounts = store.storage.embyAccounts(isPrivate: isPriv)
         otherAccounts = store.storage.mediaLibraryAccounts(isPrivate: isPriv)
+        visualDashboard.update(embyCount: embyAccounts.count, mediaAccounts: otherAccounts)
+        resizeVisualDashboardHeaderIfNeeded(force: true)
         tableView.reloadData()
+    }
+
+    private func presentDirectConnectionForm(for kind: MediaLibraryKind) {
+        let form = MediaServerConnectionFormViewController(store: store, kind: kind) { [weak self] in
+            self?.reloadAccounts()
+        }
+        if let nav = navigationController {
+            nav.pushViewController(form, animated: true)
+        } else {
+            MarcoModalPresenter.present(
+                form,
+                from: self,
+                options: MarcoModalOptions(
+                    detents: [.large],
+                    preferredFormSheetSize: CGSize(width: 560, height: 640),
+                    prefersGrabberVisible: true,
+                    wrapInNavigationController: true
+                )
+            )
+        }
+    }
+
+    private static func protocolBadgeStyle(for kind: MediaLibraryKind) -> (symbol: String, tint: UIColor) {
+        switch kind {
+        case .emby:
+            return ("tv.fill", UIColor(red: 0.24, green: 0.68, blue: 0.28, alpha: 1))
+        case .jellyfin:
+            return ("film.fill", UIColor(red: 0.54, green: 0.38, blue: 0.90, alpha: 1))
+        case .plex:
+            return ("play.rectangle.fill", UIColor(red: 0.92, green: 0.60, blue: 0.08, alpha: 1))
+        case .webdav:
+            return ("externaldrive.connected.to.line.below.fill", UIColor(red: 0.16, green: 0.56, blue: 0.92, alpha: 1))
+        case .smb:
+            return ("server.rack", UIColor(red: 0.20, green: 0.58, blue: 0.68, alpha: 1))
+        case .alist:
+            return ("square.stack.3d.up.fill", UIColor(red: 0.16, green: 0.64, blue: 0.54, alpha: 1))
+        default:
+            return ("folder.fill", MarcoColors.accentTint)
+        }
     }
 
     public override func numberOfSections(in tableView: UITableView) -> Int { 3 }
@@ -646,9 +731,11 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
 
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         if indexPath.section == 0 {
-            return makeSubtitleCell(
+            return makeIconSubtitleCell(
                 title: "打开资源库添加向导",
-                subtitle: "支持 Emby、Jellyfin、Plex、WebDAV、SMB、AList、本地文件夹",
+                subtitle: "支持 Emby、Jellyfin、Plex、WebDAV、SMB、AList",
+                symbol: "plus.rectangle.on.folder.fill",
+                tint: MarcoColors.accentTint,
                 accessory: .disclosureIndicator
             )
         }
@@ -660,7 +747,14 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
                 return c
             }
             let acc = embyAccounts[indexPath.row]
-            return makeSubtitleCell(title: acc.label.isEmpty ? "Emby" : acc.label, subtitle: "\(acc.baseUrl) · 点击进入浏览（左滑编辑/测速/移除）", accessory: .disclosureIndicator)
+            let badge = Self.protocolBadgeStyle(for: .emby)
+            return makeIconSubtitleCell(
+                title: acc.label.isEmpty ? "Emby" : acc.label,
+                subtitle: "\(acc.baseUrl) · 点击进入浏览（左滑编辑/测速/移除）",
+                symbol: badge.symbol,
+                tint: badge.tint,
+                accessory: .disclosureIndicator
+            )
         }
         if otherAccounts.isEmpty {
             let c = makeValueCell(title: "未添加其他媒体库或 SMB 共享")
@@ -670,7 +764,14 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
         }
         let acc = otherAccounts[indexPath.row]
         let addr = acc.baseUrl.isEmpty ? (acc.host.isEmpty ? acc.path : "\(acc.host)/\(acc.shareName)") : acc.baseUrl
-        return makeSubtitleCell(title: "[\(acc.kind.displayName)] \(acc.label)", subtitle: "\(addr) · 点击进入浏览（左滑编辑/测速/移除）", accessory: .disclosureIndicator)
+        let badge = Self.protocolBadgeStyle(for: acc.kind)
+        return makeIconSubtitleCell(
+            title: "[\(acc.kind.displayName)] \(acc.label)",
+            subtitle: "\(addr) · 点击进入浏览（左滑编辑/测速/移除）",
+            symbol: badge.symbol,
+            tint: badge.tint,
+            accessory: .disclosureIndicator
+        )
     }
 
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -859,6 +960,8 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
 // MARK: - 4. 播放与解码内核
 
 public final class PlaybackSettingsViewController: MarcoBaseSettingsTableController {
+    private let visualDashboard = PlaybackVisualDashboardView()
+
     public init(store: AppStateStore = .shared) {
         super.init(pageTitle: "播放与解码内核", store: store)
     }
@@ -869,6 +972,35 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        visualDashboard.onSelectEngine = { [weak self] mode in
+            guard let self = self else { return }
+            self.updatePlaybackPreference { $0.iosEngineMode = mode }
+            self.refreshPlaybackDashboardAndTable()
+        }
+        visualDashboard.onTapScreenZone = { [weak self] zone, anchor in
+            guard let self = self else { return }
+            self.presentDoubleTapActionPicker(
+                forZone: zone,
+                indexPath: IndexPath(row: zone, section: 1),
+                sourceView: anchor
+            )
+        }
+        visualDashboard.onToggleEnhancement = { [weak self] index in
+            guard let self = self else { return }
+            self.updatePlaybackPreference { prefs in
+                switch index {
+                case 0: prefs.anime4kLightweight.toggle()
+                case 1: prefs.iosMpvLargeBuffer.toggle()
+                case 2: prefs.playerKernel = (prefs.playerKernel == "range_proxy") ? "avkit" : "range_proxy"
+                default: prefs.hlsAdStripEnabled.toggle()
+                }
+            }
+            self.refreshPlaybackDashboardAndTable()
+        }
+        installVisualDashboard(visualDashboard, accessibilityIdentifier: "marco.settings.playback.visual_dashboard")
+        visualDashboard.update(with: store.storage.preferences())
+        resizeVisualDashboardHeaderIfNeeded(force: true)
+
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleExternalStateChanged),
@@ -877,18 +1009,27 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
         )
     }
 
+    private func refreshPlaybackDashboardAndTable() {
+        visualDashboard.update(with: store.storage.preferences())
+        resizeVisualDashboardHeaderIfNeeded(force: true)
+        tableView.reloadData()
+    }
+
     @objc private func handleExternalStateChanged() {
         guard isViewLoaded else { return }
-        tableView.reloadData()
+        refreshPlaybackDashboardAndTable()
     }
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        tableView.reloadData()
+        refreshPlaybackDashboardAndTable()
     }
 
     private func updatePlaybackPreference(_ mutation: (inout PlaybackPreferences) -> Void) {
         store.storage.updatePreferences(mutation)
+        if isViewLoaded {
+            visualDashboard.update(with: store.storage.preferences())
+        }
         NotificationCenter.default.post(name: .marcoStateDidChange, object: nil)
     }
 
@@ -1042,7 +1183,12 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
         case 3:
             switch indexPath.row {
             case 0:
-                return makeToggleCell(title: "自动连播下一集", isOn: prefs.autoNext) { [weak self] on in
+                return makeIconToggleCell(
+                    title: "自动连播下一集",
+                    symbol: "forward.end.fill",
+                    tint: UIColor(red: 0.20, green: 0.64, blue: 0.46, alpha: 1.0),
+                    isOn: prefs.autoNext
+                ) { [weak self] on in
                     self?.updatePlaybackPreference { $0.autoNext = on }
                 }
             case 1:
@@ -1057,35 +1203,57 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                 cell.accessibilityIdentifier = "marco.settings.playback.speed_scope"
                 return cell
             case 2:
-                return makeValueCell(title: "默认画面缩放", detail: MarcoVideoAspectMode.fromPreference(prefs.defaultAspectMode).displayTitle, accessory: .disclosureIndicator)
+                return makeIconValueCell(
+                    title: "默认画面缩放",
+                    detail: MarcoVideoAspectMode.fromPreference(prefs.defaultAspectMode).displayTitle,
+                    symbol: "aspectratio.fill",
+                    tint: UIColor(red: 0.42, green: 0.44, blue: 0.88, alpha: 1.0),
+                    accessory: .disclosureIndicator
+                )
             case 3:
-                return makeStepperCell(title: "默认跳过片头", valueSec: prefs.skipIntroSec) { [weak self] sec in
+                return makeStepperCell(
+                    title: "默认跳过片头",
+                    symbol: "forward.frame.fill",
+                    tint: UIColor(red: 0.90, green: 0.54, blue: 0.14, alpha: 1.0),
+                    valueSec: prefs.skipIntroSec
+                ) { [weak self] sec in
                     self?.updatePlaybackPreference { $0.skipIntroSec = sec }
                 }
             case 4:
-                return makeStepperCell(title: "默认跳过片尾", valueSec: prefs.skipOutroSec) { [weak self] sec in
+                return makeStepperCell(
+                    title: "默认跳过片尾",
+                    symbol: "backward.frame.fill",
+                    tint: UIColor(red: 0.84, green: 0.36, blue: 0.28, alpha: 1.0),
+                    valueSec: prefs.skipOutroSec
+                ) { [weak self] sec in
                     self?.updatePlaybackPreference { $0.skipOutroSec = sec }
                 }
             case 5:
-                return makeToggleCell(
+                return makeIconToggleCell(
                     title: "常驻播放时间与当前时钟",
                     subtitle: "无 HUD 播放时在右上角简洁显示播放进度、总时长与当前时间",
+                    symbol: "clock.fill",
+                    tint: UIColor(red: 0.22, green: 0.56, blue: 0.86, alpha: 1.0),
                     isOn: prefs.playerAlwaysShowClock
                 ) { [weak self] on in
                     self?.updatePlaybackPreference { $0.playerAlwaysShowClock = on }
                 }
             case 6:
-                let cell = makeValueCell(
+                let cell = makeIconValueCell(
                     title: "播放页剧名艺术字显示",
                     detail: prefs.playerClearLogoVisibilityMode.labelZh,
+                    symbol: "sparkles.rectangle.stack.fill",
+                    tint: UIColor(red: 0.58, green: 0.36, blue: 0.88, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
                 cell.accessibilityIdentifier = "marco.settings.playback.clear_logo_visibility"
                 return cell
             case 7:
-                let cell = makeValueCell(
+                let cell = makeIconValueCell(
                     title: "播放页剧名艺术字位置",
                     detail: prefs.playerClearLogoPosition.labelZh,
+                    symbol: "rectangle.inset.topleft.filled",
+                    tint: UIColor(red: 0.26, green: 0.52, blue: 0.88, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
                 cell.accessibilityIdentifier = "marco.settings.playback.clear_logo_position"
@@ -1095,9 +1263,11 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                 let ox = Int(PlaybackPreferences.clampPlayerClearLogoOffset(prefs.playerClearLogoOffsetX).rounded())
                 let oy = Int(PlaybackPreferences.clampPlayerClearLogoOffset(prefs.playerClearLogoOffsetY).rounded())
                 let summary = (ox == 0 && oy == 0) ? "\(pct)%" : "\(pct)% · (\(ox), \(oy))"
-                let cell = makeValueCell(
+                let cell = makeIconValueCell(
                     title: "剧名艺术字大小与位置微调",
                     detail: summary,
+                    symbol: "arrow.up.left.and.down.right.and.arrow.up.right.and.down.left",
+                    tint: UIColor(red: 0.16, green: 0.62, blue: 0.66, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
                 cell.accessibilityIdentifier = "marco.settings.playback.clear_logo_tuning"
@@ -1106,9 +1276,11 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                 let fontSize = Int(PlaybackPreferences.clampSubtitleFontSize(prefs.subtitleFontSize).rounded())
                 let offsetY = Int(PlaybackPreferences.clampSubtitleBottomOffset(prefs.subtitleBottomOffsetPt).rounded())
                 let posSummary = offsetY == 0 ? "默认位置" : (offsetY > 0 ? "上移 \(offsetY) pt" : "下移 \(-offsetY) pt")
-                let cell = makeValueCell(
+                let cell = makeIconValueCell(
                     title: "字幕大小与位置（纯文字无背景框）",
                     detail: "\(fontSize) pt · \(posSummary)",
+                    symbol: "captions.bubble.fill",
+                    tint: UIColor(red: 0.14, green: 0.58, blue: 0.86, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
                 cell.accessibilityIdentifier = "marco.settings.playback.subtitle_appearance"
@@ -1118,30 +1290,46 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
         default:
             switch indexPath.row {
             case 0:
-                return makeToggleCell(
+                return makeIconToggleCell(
                     title: "网盘 4K 并发分片缓冲代理",
                     subtitle: "启用本地 Range Proxy 以提升高码率网盘拖动与起播速度",
+                    symbol: "bolt.horizontal.circle.fill",
+                    tint: UIColor(red: 0.90, green: 0.52, blue: 0.14, alpha: 1.0),
                     isOn: prefs.playerKernel == "range_proxy"
                 ) { [weak self] on in
                     self?.updatePlaybackPreference { $0.playerKernel = on ? "range_proxy" : "avkit" }
                 }
             case 1:
-                return makeToggleCell(
+                return makeIconToggleCell(
                     title: "HLS 切片去广告过滤",
                     subtitle: "自动剥离 M3U8 中混入的第三方插播广告切片",
+                    symbol: "shield.lefthalf.filled",
+                    tint: UIColor(red: 0.18, green: 0.64, blue: 0.44, alpha: 1.0),
                     isOn: prefs.hlsAdStripEnabled
                 ) { [weak self] on in
                     self?.updatePlaybackPreference { $0.hlsAdStripEnabled = on }
                 }
             default:
                 let capText = prefs.diskCacheMaxMb == 0 ? "关闭磁盘预缓" : "\(prefs.diskCacheMaxMb) MB"
-                return makeValueCell(title: "磁盘流媒体缓存上限", detail: capText, accessory: .disclosureIndicator)
+                return makeIconValueCell(
+                    title: "磁盘流媒体缓存上限",
+                    detail: capText,
+                    symbol: "internaldrive.fill",
+                    tint: UIColor(red: 0.36, green: 0.46, blue: 0.84, alpha: 1.0),
+                    accessory: .disclosureIndicator
+                )
             }
         }
     }
 
-    private func makeStepperCell(title: String, valueSec: Int, onChange: @escaping (Int) -> Void) -> UITableViewCell {
-        let cell = makeValueCell(title: title, detail: "\(valueSec) 秒")
+    private func makeStepperCell(
+        title: String,
+        symbol: String,
+        tint: UIColor,
+        valueSec: Int,
+        onChange: @escaping (Int) -> Void
+    ) -> UITableViewCell {
+        let cell = makeIconValueCell(title: title, detail: "\(valueSec) 秒", symbol: symbol, tint: tint)
         cell.selectionStyle = .none
         let stepper = UIStepper()
         stepper.minimumValue = 0
@@ -1939,12 +2127,49 @@ private final class DanmuBlockRulesViewController: MarcoBaseSettingsTableControl
 }
 
 public final class DanmuSettingsViewController: MarcoBaseSettingsTableController {
+    private let visualDashboard = DanmuVisualDashboardView()
+
     public init(store: AppStateStore = .shared) {
         super.init(pageTitle: "弹幕与字幕", store: store)
     }
 
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        visualDashboard.onToggleTrackCard = { [weak self] idx in
+            guard let self = self else { return }
+            switch idx {
+            case 0:
+                self.updateDanmuSettings { $0.enabled.toggle() }
+            case 1:
+                self.updateDanmuSettings { $0.showScroll.toggle() }
+            case 2:
+                self.updateDanmuSettings { ds in
+                    let next = !(ds.showTop && ds.showBottom)
+                    ds.showTop = next
+                    ds.showBottom = next
+                }
+            default:
+                self.updateAiSubtitleConfig { $0.subtitleTranslateEnabled.toggle() }
+            }
+            self.refreshDanmuDashboardAndTable()
+        }
+        installVisualDashboard(visualDashboard, accessibilityIdentifier: "marco.settings.danmu.visual_dashboard")
+        refreshDanmuDashboard()
+    }
+
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        refreshDanmuDashboardAndTable()
+    }
+
+    private func refreshDanmuDashboard() {
+        guard isViewLoaded else { return }
+        visualDashboard.update(danmu: store.storage.danmuSettings(), aiCfg: store.storage.aiConfig())
+        resizeVisualDashboardHeaderIfNeeded(force: true)
+    }
+
+    private func refreshDanmuDashboardAndTable() {
+        refreshDanmuDashboard()
         tableView.reloadData()
     }
 
@@ -1952,6 +2177,7 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
         var next = store.storage.danmuSettings()
         mutation(&next)
         store.storage.saveDanmuSettings(next)
+        refreshDanmuDashboard()
         NotificationCenter.default.post(name: .marcoStateDidChange, object: nil)
     }
 
@@ -2183,6 +2409,7 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
         var next = store.storage.aiConfig()
         mutation(&next)
         store.storage.saveAiConfig(next)
+        refreshDanmuDashboard()
         NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
     }
 
@@ -2285,6 +2512,7 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
         ("自定义 WebDAV 地址", "", "填写任意兼容 WebDAV 的 HTTPS/HTTP 目录地址"),
     ]
 
+    private let visualDashboard = CloudSyncVisualDashboardView()
     private var activeLanBindUrl: String?
     private var activeLanWebUrl: String?
     private var syncStatusNote: String = ""
@@ -2293,6 +2521,41 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
 
     public init(store: AppStateStore = .shared) {
         super.init(pageTitle: "云同步与局域网快传", store: store)
+    }
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        visualDashboard.onTapWebDavCard = { [weak self] in
+            guard let self = self else { return }
+            if self.store.storage.loadWebDavConfig().isConfigured {
+                self.runSyncNow()
+            } else {
+                self.promptWebDavConfig(prefillUrl: nil, hint: nil)
+            }
+        }
+        visualDashboard.onTapLanCard = { [weak self] in
+            self?.startLanTransferServer()
+        }
+        visualDashboard.onTapExportCard = { [weak self] anchor in
+            self?.exportBackupFileNow(sourceView: anchor)
+        }
+        visualDashboard.onTapImportCard = { [weak self] in
+            self?.presentBackupFileImporter()
+        }
+        installVisualDashboard(visualDashboard, accessibilityIdentifier: "marco.settings.cloud.visual_dashboard")
+        refreshCloudDashboard()
+    }
+
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshCloudDashboard()
+        tableView.reloadData()
+    }
+
+    private func refreshCloudDashboard() {
+        guard isViewLoaded else { return }
+        visualDashboard.update(webDav: store.storage.loadWebDavConfig(), isLanActive: activeLanBindUrl != nil)
+        resizeVisualDashboardHeaderIfNeeded(force: true)
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
@@ -2324,26 +2587,45 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
 
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cfg = store.storage.loadWebDavConfig()
+        if indexPath.section == 0 && indexPath.row == 0 {
+            visualDashboard.update(webDav: cfg, isLanActive: activeLanBindUrl != nil)
+        }
 
         switch indexPath.section {
         case 0:
             switch indexPath.row {
             case 0:
-                return makeSubtitleCell(
+                return makeIconSubtitleCell(
                     title: "常用 WebDAV 预设模板",
                     subtitle: "坚果云 / Nextcloud / 群晖 NAS / AList / 自定义",
+                    symbol: "square.grid.2x2.fill",
+                    tint: UIColor(red: 0.16, green: 0.56, blue: 0.92, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
             case 1:
-                return makeValueCell(title: "WebDAV 地址与账号", detail: cfg.isConfigured ? cfg.url : "未配置", accessory: .disclosureIndicator)
+                return makeIconValueCell(
+                    title: "WebDAV 地址与账号",
+                    detail: cfg.isConfigured ? cfg.url : "未配置",
+                    symbol: "externaldrive.connected.to.line.below.fill",
+                    tint: UIColor(red: 0.24, green: 0.50, blue: 0.88, alpha: 1.0),
+                    accessory: .disclosureIndicator
+                )
             case 2:
-                return makeSubtitleCell(
+                return makeIconSubtitleCell(
                     title: isTestingWebDav ? "正在测试 WebDAV 连通性…" : "一键测试 WebDAV 连通性",
                     subtitle: testStatusNote,
+                    symbol: "bolt.horizontal.circle.fill",
+                    tint: UIColor(red: 0.18, green: 0.64, blue: 0.46, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
             case 3:
-                return makeToggleCell(title: "自动同步", subtitle: "启动及收藏、观看记录、订阅变动时自动与 WebDAV 双向同步", isOn: cfg.autoSync) { [weak self] on in
+                return makeIconToggleCell(
+                    title: "自动同步",
+                    subtitle: "启动及收藏、观看记录、订阅变动时自动与 WebDAV 双向同步",
+                    symbol: "icloud.and.arrow.up",
+                    tint: UIColor(red: 0.14, green: 0.58, blue: 0.88, alpha: 1.0),
+                    isOn: cfg.autoSync
+                ) { [weak self] on in
                     guard let self = self else { return }
                     var next = self.store.storage.loadWebDavConfig()
                     next.autoSync = on
@@ -2353,7 +2635,12 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
                     }
                 }
             case 4:
-                return makeToggleCell(title: "同步弹幕源清单（.danmu.json）", isOn: cfg.syncDanmu) { [weak self] on in
+                return makeIconToggleCell(
+                    title: "同步弹幕源清单（.danmu.json）",
+                    symbol: "text.bubble.fill",
+                    tint: UIColor(red: 0.90, green: 0.52, blue: 0.14, alpha: 1.0),
+                    isOn: cfg.syncDanmu
+                ) { [weak self] on in
                     guard let self = self else { return }
                     var next = self.store.storage.loadWebDavConfig()
                     next.syncDanmu = on
@@ -2361,14 +2648,22 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
                 }
             default:
                 let status = !syncStatusNote.isEmpty ? syncStatusNote : (cfg.lastSyncStatus.isEmpty ? "就绪" : cfg.lastSyncStatus)
-                return makeSubtitleCell(title: "立即同步到 WebDAV", subtitle: status, accessory: .disclosureIndicator)
+                return makeIconSubtitleCell(
+                    title: "立即同步到 WebDAV",
+                    subtitle: status,
+                    symbol: "icloud.and.arrow.up.fill",
+                    tint: MarcoColors.accentTint,
+                    accessory: .disclosureIndicator
+                )
             }
 
         case 1:
             if indexPath.row == 0 {
-                return makeSubtitleCell(
+                return makeIconSubtitleCell(
                     title: activeLanBindUrl == nil ? "启动局域网快传与接收码" : "刷新局域网接收码",
                     subtitle: activeLanWebUrl ?? "开启本机临时 HTTP 服务，支持电视/电脑扫码互传配置",
+                    symbol: "wifi.router.fill",
+                    tint: UIColor(red: 0.16, green: 0.64, blue: 0.50, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
             }
@@ -2406,41 +2701,51 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
                 ])
                 return cell
             }
-            return makeSubtitleCell(
+            return makeIconSubtitleCell(
                 title: "扫描电视 / 电脑端绑定二维码",
                 subtitle: "调用原生相机扫码绑定 WebDAV 或接收配置",
+                symbol: "qrcode.viewfinder",
+                tint: UIColor(red: 0.52, green: 0.36, blue: 0.88, alpha: 1.0),
                 accessory: .disclosureIndicator
             )
 
         default:
             switch indexPath.row {
             case 0:
-                let cell = makeSubtitleCell(
+                let cell = makeIconSubtitleCell(
                     title: "一键导出备份文件（.json）",
                     subtitle: "导出订阅、收藏、历史与偏好为 JSON 文件，可一键存至「文件」/ iCloud / 隔空投送",
+                    symbol: "square.and.arrow.up.fill",
+                    tint: MarcoColors.accentTint,
                     accessory: .disclosureIndicator
                 )
                 cell.textLabel?.textColor = MarcoColors.accentTint
-                cell.imageView?.image = MarcoSymbols.image("square.and.arrow.up", pointSize: 16, weight: .semibold)?
-                    .withRenderingMode(.alwaysTemplate)
-                cell.imageView?.tintColor = MarcoColors.accentTint
                 cell.accessibilityIdentifier = "marco.settings.backup.export_file"
                 return cell
             case 1:
-                let cell = makeSubtitleCell(
+                let cell = makeIconSubtitleCell(
                     title: "从备份文件一键恢复（.json）",
                     subtitle: "从「文件」或 iCloud 选择 Marco Movie JSON 备份文件立即还原",
+                    symbol: "square.and.arrow.down.fill",
+                    tint: UIColor(red: 0.90, green: 0.54, blue: 0.14, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
-                cell.imageView?.image = MarcoSymbols.image("square.and.arrow.down", pointSize: 16, weight: .semibold)?
-                    .withRenderingMode(.alwaysTemplate)
-                cell.imageView?.tintColor = MarcoColors.accentTint
                 cell.accessibilityIdentifier = "marco.settings.backup.import_file"
                 return cell
             case 2:
-                return makeValueCell(title: "复制公开备份 JSON 到剪贴板", accessory: .disclosureIndicator)
+                return makeIconValueCell(
+                    title: "复制公开备份 JSON 到剪贴板",
+                    symbol: "doc.on.clipboard.fill",
+                    tint: UIColor(red: 0.24, green: 0.56, blue: 0.86, alpha: 1.0),
+                    accessory: .disclosureIndicator
+                )
             default:
-                return makeValueCell(title: "从剪贴板恢复备份 JSON", accessory: .disclosureIndicator)
+                return makeIconValueCell(
+                    title: "从剪贴板恢复备份 JSON",
+                    symbol: "arrow.down.doc.fill",
+                    tint: UIColor(red: 0.42, green: 0.44, blue: 0.86, alpha: 1.0),
+                    accessory: .disclosureIndicator
+                )
             }
         }
     }
@@ -5627,6 +5932,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         ("none", "隐藏副标题（极简）"),
     ]
 
+    private let visualDashboard = AppearanceVisualDashboardView()
     private var cacheSizeText = "计算中…"
     private var tmdbConnectivitySummary = "点击检测"
     private var isTestingTmdbConnectivity = false
@@ -5642,12 +5948,40 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        visualDashboard.onSelectTheme = { [weak self] mode in
+            guard let self = self else { return }
+            self.store.applyThemeMode(mode, animated: true)
+            self.refreshAppearanceDashboard()
+            self.tableView.reloadData()
+        }
+        visualDashboard.onSelectGridDensity = { [weak self] densityId in
+            guard let self = self else { return }
+            self.store.storage.updatePreferences { $0.gridDensity = densityId }
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+            self.refreshAppearanceDashboard()
+            self.tableView.reloadData()
+        }
+        visualDashboard.onSelectDockStyle = { [weak self] style in
+            guard let self = self else { return }
+            self.store.savePlaybackPreferences { $0.iosBottomDockStyle = style }
+            self.refreshAppearanceDashboard()
+            self.tableView.reloadData()
+        }
+        installVisualDashboard(visualDashboard, accessibilityIdentifier: "marco.settings.appearance.visual_dashboard")
+        refreshAppearanceDashboard()
         refreshCacheSize()
     }
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        refreshAppearanceDashboard()
         tableView.reloadData()
+    }
+
+    private func refreshAppearanceDashboard() {
+        guard isViewLoaded else { return }
+        visualDashboard.update(with: store.storage.preferences())
+        resizeVisualDashboardHeaderIfNeeded(force: true)
     }
 
     private func refreshCacheSize() {
@@ -5690,6 +6024,9 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
 
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let prefs = store.storage.preferences()
+        if indexPath.section == 0 && indexPath.row == 0 {
+            visualDashboard.update(with: prefs)
+        }
 
         switch indexPath.section {
         case 0:
@@ -6203,6 +6540,7 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
         ("omdb_first", "OMDb 优先", "优先直连 OMDb 获取 IMDb / 烂番茄 / Metacritic，再由 MDBList 与 Trakt 补充"),
     ]
 
+    private let visualDashboard = HeroRatingsVisualDashboardView()
     private var tmdbConnectivitySummary = ""
     private var isTestingTmdbConnectivity = false
     private var tmdbConnectivityTask: Task<Void, Never>?
@@ -6228,10 +6566,58 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
         mdblistConnectivityTask?.cancel()
         omdbConnectivityTask?.cancel()
         traktConnectivityTask?.cancel()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        visualDashboard.onToggleMetricIndex = { [weak self] idx in
+            guard let self = self else { return }
+            self.store.savePlaybackPreferences { prefs in
+                switch idx {
+                case 0: prefs.heroShowDoubanRating.toggle()
+                case 1: prefs.heroShowTmdbRating.toggle()
+                case 2: prefs.heroShowRottenTomatoesRating.toggle()
+                case 3: prefs.heroShowRtAudienceRating.toggle()
+                case 4: prefs.heroShowImdbRating.toggle()
+                case 5: prefs.heroShowMetacriticRating.toggle()
+                case 6: prefs.heroShowTraktRating.toggle()
+                default: prefs.heroShowLetterboxdRating.toggle()
+                }
+            }
+            self.refreshHeroRatingsDashboard()
+            self.tableView.reloadData()
+        }
+        installVisualDashboard(visualDashboard, accessibilityIdentifier: "marco.settings.hero.visual_dashboard")
+        refreshHeroRatingsDashboard()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleRatingsStateDidChange),
+            name: .marcoStateDidChange,
+            object: nil
+        )
+    }
+
+    @objc private func handleRatingsStateDidChange() {
+        guard isViewLoaded else { return }
+        refreshHeroRatingsDashboard()
+    }
+
+    private func refreshHeroRatingsDashboard() {
+        guard isViewLoaded else { return }
+        visualDashboard.update(
+            prefs: store.storage.preferences(),
+            hasTmdbKey: store.storage.hasTmdbApiKey,
+            hasMdblistKey: store.storage.hasMdblistApiKey,
+            hasOmdbKey: store.storage.hasOmdbApiKey,
+            hasTraktId: store.storage.hasTraktClientId
+        )
+        resizeVisualDashboardHeaderIfNeeded(force: true)
     }
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        refreshHeroRatingsDashboard()
         tableView.reloadData()
     }
 
@@ -6270,6 +6656,9 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
 
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let prefs = store.storage.preferences()
+        if indexPath.section == 0 && indexPath.row == 0 {
+            refreshHeroRatingsDashboard()
+        }
 
         switch indexPath.section {
         case 0:
@@ -7225,6 +7614,8 @@ public final class PrivacySpaceSettingsViewController: MarcoBaseSettingsTableCon
         (-1, "仅手动锁定"),
     ]
 
+    private let visualDashboard = PrivacySpaceVisualDashboardView()
+
     public init(store: AppStateStore = .shared) {
         super.init(pageTitle: "隐私空间", store: store)
     }
@@ -7235,13 +7626,62 @@ public final class PrivacySpaceSettingsViewController: MarcoBaseSettingsTableCon
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        visualDashboard.onToggleVaultLock = { [weak self] in
+            guard let self = self else { return }
+            if self.store.isPrivacySpaceUnlocked {
+                self.store.lockPrivacySpace()
+                self.refreshPrivacyDashboardAndTable()
+            } else {
+                self.store.promptUnlockPrivacySpace(from: self) { [weak self] _ in
+                    self?.refreshPrivacyDashboardAndTable()
+                }
+            }
+        }
+        visualDashboard.onTapCloneOuter = { [weak self] anchor in
+            guard let self = self else { return }
+            self.store.presentImportOuterSettingsSheet(from: self, sourceView: anchor) { [weak self] _ in
+                self?.refreshPrivacyDashboardAndTable()
+            }
+        }
+        visualDashboard.onToggleBiometric = { [weak self] in
+            guard let self = self else { return }
+            let bio = BiometricPrivacyAuth.availableBiometry()
+            guard bio != .none else { return }
+            self.store.isBiometricUnlockEnabled.toggle()
+            self.refreshPrivacyDashboardAndTable()
+        }
+        installVisualDashboard(visualDashboard, accessibilityIdentifier: "marco.settings.privacy.visual_dashboard")
+        refreshPrivacyDashboard()
+
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(handleSpaceOrStateChanged), name: .marcoPrivacyDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleSpaceOrStateChanged), name: .marcoStateDidChange, object: nil)
     }
 
-    @objc private func handleSpaceOrStateChanged() {
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshPrivacyDashboardAndTable()
+    }
+
+    private func refreshPrivacyDashboard() {
+        guard isViewLoaded else { return }
+        let bio = BiometricPrivacyAuth.availableBiometry()
+        visualDashboard.update(
+            isUnlocked: store.isPrivacySpaceUnlocked,
+            hasPin: store.storage.hasPrivacyPin(),
+            biometryName: bio.displayName,
+            biometricEnabled: store.isBiometricUnlockEnabled && bio != .none
+        )
+        resizeVisualDashboardHeaderIfNeeded(force: true)
+    }
+
+    private func refreshPrivacyDashboardAndTable() {
+        refreshPrivacyDashboard()
         tableView.reloadData()
+    }
+
+    @objc private func handleSpaceOrStateChanged() {
+        refreshPrivacyDashboardAndTable()
     }
 
     private var selectedAutoLockSeconds: Int {
@@ -7296,21 +7736,17 @@ public final class PrivacySpaceSettingsViewController: MarcoBaseSettingsTableCon
 
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         if indexPath.section == 0 {
-            let cell = makeSubtitleCell(
+            refreshPrivacyDashboard()
+            let cell = makeIconSubtitleCell(
                 title: "一键读取外部空间设置",
                 subtitle: "读取外部外观、首页板块、播放、弹幕、网盘授权与 TMDB，或克隆片源副本",
+                symbol: "square.and.arrow.down.fill",
+                tint: MarcoColors.ratingGold,
                 accessory: .disclosureIndicator
             )
             cell.accessibilityIdentifier = "marco.privacy.import_outer_settings_button"
             cell.textLabel?.font = MarcoTypography.bodySemibold
             cell.textLabel?.textColor = MarcoColors.ratingGold
-            cell.imageView?.image = MarcoSymbols.image(
-                "square.and.arrow.down",
-                pointSize: 18,
-                weight: .semibold,
-                hierarchicalColor: MarcoColors.ratingGold
-            )
-            cell.imageView?.tintColor = MarcoColors.ratingGold
             return cell
         }
 
@@ -7318,29 +7754,52 @@ public final class PrivacySpaceSettingsViewController: MarcoBaseSettingsTableCon
         case 0:
             let title = store.isPrivacySpaceUnlocked ? "立即锁定隐私空间" : "解锁进入隐私空间"
             let detail = store.isPrivacySpaceUnlocked ? "当前已解锁" : "当前已锁定"
-            let cell = makeValueCell(title: title, detail: detail, accessory: .disclosureIndicator)
+            let cell = makeIconValueCell(
+                title: title,
+                detail: detail,
+                symbol: store.isPrivacySpaceUnlocked ? "lock.open.fill" : "lock.fill",
+                tint: store.isPrivacySpaceUnlocked ? MarcoColors.ratingGold : MarcoColors.accentTint,
+                accessory: .disclosureIndicator
+            )
             cell.detailTextLabel?.textColor = store.isPrivacySpaceUnlocked ? MarcoColors.ratingGold : MarcoColors.secondaryText
             return cell
         case 1:
             let autoLabel = Self.autoLockOptions.first(where: { $0.seconds == selectedAutoLockSeconds })?.label ?? "切入后台立即锁定"
-            return makeValueCell(title: "自动锁定超时", detail: autoLabel, accessory: .disclosureIndicator)
+            return makeIconValueCell(
+                title: "自动锁定超时",
+                detail: autoLabel,
+                symbol: "timer",
+                tint: UIColor(red: 0.20, green: 0.56, blue: 0.90, alpha: 1.0),
+                accessory: .disclosureIndicator
+            )
         case 2:
-            return makeValueCell(title: "PIN 密码位数", detail: "\(preferredPinLength) 位数字", accessory: .disclosureIndicator)
+            return makeIconValueCell(
+                title: "PIN 密码位数",
+                detail: "\(preferredPinLength) 位数字",
+                symbol: "number.square.fill",
+                tint: UIColor(red: 0.48, green: 0.38, blue: 0.88, alpha: 1.0),
+                accessory: .disclosureIndicator
+            )
         case 3:
             let hasPin = store.storage.hasPrivacyPin()
-            return makeValueCell(
+            return makeIconValueCell(
                 title: hasPin ? "修改 PBKDF2 PIN 密码" : "设置 PBKDF2 PIN 密码",
                 detail: hasPin ? "已设置" : "未设置",
+                symbol: "key.shield.fill",
+                tint: UIColor(red: 0.90, green: 0.52, blue: 0.14, alpha: 1.0),
                 accessory: .disclosureIndicator
             )
         default:
             let bio = BiometricPrivacyAuth.availableBiometry()
-            return makeToggleCell(
+            return makeIconToggleCell(
                 title: "使用 \(bio.displayName) 快速解锁",
                 subtitle: bio == .none ? "当前设备未启用生物识别" : "验证 PIN 时自动触发 \(bio.displayName)",
+                symbol: "faceid",
+                tint: UIColor(red: 0.18, green: 0.64, blue: 0.48, alpha: 1.0),
                 isOn: store.isBiometricUnlockEnabled && bio != .none
             ) { [weak self] on in
                 self?.store.isBiometricUnlockEnabled = on
+                self?.refreshPrivacyDashboard()
             }
         }
     }

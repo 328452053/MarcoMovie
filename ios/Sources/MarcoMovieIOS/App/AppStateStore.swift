@@ -748,7 +748,8 @@ public final class AppStateStore {
             return SimulatorDemoFixtures.liveSources
         }
         #endif
-        let mergedLives = isPrivacySpaceUnlocked ? config.privateSupportedLives : config.publicSupportedLives
+        let mergedLives = (isPrivacySpaceUnlocked ? config.privateSupportedLives : config.publicSupportedLives)
+            .filter { storage.isBundledLiveSourceEnabled($0, isPrivate: isPrivacySpaceUnlocked) }
         let standalone = storage.standaloneLiveSources(isPrivate: isPrivacySpaceUnlocked)
             .filter { $0.enabled }
             .map { $0.toLiveSource() }
@@ -783,6 +784,32 @@ public final class AppStateStore {
             NotificationCenter.default.post(name: .marcoSiteDidChange, object: self)
             NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
         }
+    }
+
+    /// Selects the preferred or first available regular VOD site belonging to `subscription`,
+    /// making `subscription` the currently active & starred top subscription.
+    @discardableResult
+    public func activateSubscription(_ subscription: SubscriptionEntry) -> Bool {
+        guard subscription.enabled, !subscription.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        if activeSite?.subscriptionId == subscription.id {
+            return true
+        }
+        let prefKey = storage.preferences().preferredSiteKey
+        let availableForSub = visibleAvailableSites().filter {
+            $0.subscriptionId == subscription.id && !$0.isConfigCenterSite && !$0.isBannerNoticeSite
+        }
+        let allForSub = visibleSites().filter {
+            $0.subscriptionId == subscription.id && !$0.isConfigCenterSite
+        }
+        let chosen = (!prefKey.isEmpty ? availableForSub.first(where: { $0.key == prefKey }) : nil)
+            ?? availableForSub.first(where: { !$0.isPickerHiddenUtilitySite })
+            ?? availableForSub.first
+            ?? allForSub.first
+        guard let target = chosen else { return false }
+        selectSite(target, postStateNotification: true)
+        return true
     }
 
     /// Returns all currently enabled & visible subscriptions that contain a multi-depot warehouse directory.

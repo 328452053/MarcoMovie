@@ -1718,7 +1718,15 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         case .subscriptions:
             if !subscriptions.isEmpty {
                 sections.append(sourcePickerMenu(title: "编辑订阅源", symbol: "pencil") { controller in
-                    controller.subscriptions.map { ($0.name, "sub_\($0.id)") }
+                    var counts: [String: Int] = [:]
+                    for s in controller.subscriptions {
+                        let clean = s.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !clean.isEmpty { counts[clean, default: 0] += 1 }
+                    }
+                    return controller.subscriptions.enumerated().map { idx, s in
+                        let title = s.name.isEmpty ? "未命名订阅" : s.name
+                        return (title, Self.subscriptionCardID(s, at: idx, idOccurrences: counts))
+                    }
                 })
             }
         case .live:
@@ -1984,10 +1992,126 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         }
     }
 
+    private static func canonicalSubAddress(_ raw: String) -> String {
+        if isEmbeddedPlaylist(raw) { return raw }
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.count > 1 && trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        return trimmed.lowercased()
+    }
+
+    private static func primarySubAddresses(for sub: SubscriptionEntry) -> Set<String> {
+        var out = Set<String>()
+        for candidate in [sub.warehouseUrl, sub.url, sub.activeDepotUrl] {
+            let norm = canonicalSubAddress(candidate)
+            if !norm.isEmpty { out.insert(norm) }
+        }
+        return out
+    }
+
+    private func resolvedActiveSubscriptionId(in entries: [SubscriptionEntry]) -> String? {
+        guard !entries.isEmpty else { return nil }
+        if let siteSubId = store.activeSite?.subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines),
+           !siteSubId.isEmpty,
+           entries.contains(where: { $0.id == siteSubId })
+        {
+            return siteSubId
+        }
+        if let activeKey = store.activeSite?.key, !activeKey.isEmpty,
+           let ownerSubId = store.config.siteOwners.first(where: { $0.canonicalKey == activeKey && $0.isEnabled })?.subscriptionId,
+           !ownerSubId.isEmpty,
+           entries.contains(where: { $0.id == ownerSubId })
+        {
+            return ownerSubId
+        }
+        let enabledEntries = entries.filter(\.enabled)
+        if store.activeSite != nil, enabledEntries.count == 1 {
+            let candidateId = enabledEntries[0].id.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !candidateId.isEmpty { return candidateId }
+        }
+        return nil
+    }
+
+    private func prefersSubscriptionCandidate(
+        _ lhs: SubscriptionEntry,
+        over rhs: SubscriptionEntry,
+        activeId: String?
+    ) -> Bool {
+        let lhsActive = (activeId != nil && lhs.id == activeId)
+        let rhsActive = (activeId != nil && rhs.id == activeId)
+        if lhsActive != rhsActive { return lhsActive }
+        if (!lhs.depots.isEmpty) != (!rhs.depots.isEmpty) { return !lhs.depots.isEmpty }
+        if lhs.enabled != rhs.enabled { return lhs.enabled }
+        return lhs.updatedAt > rhs.updatedAt
+    }
+
+    /// Deduplicates duplicate subscription cards (e.g. re-imported trailing-slash / active-depot URL collisions)
+    /// while preserving distinct synthetic entries, and automatically floats the currently active subscription
+    /// to `index 0` (the topmost card in the deck) for starred display.
+    private func orderedAndDeduplicatedSubscriptions(_ raw: [SubscriptionEntry]) -> [SubscriptionEntry] {
+        guard raw.count > 1 else { return raw }
+        let initialActiveId = resolvedActiveSubscriptionId(in: raw)
+        var deduped: [SubscriptionEntry] = []
+        deduped.reserveCapacity(raw.count)
+
+        for candidate in raw {
+            let candAddresses = Self.primarySubAddresses(for: candidate)
+            let candId = candidate.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            let candName = candidate.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let candRaw = candidate.rawContent.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if let existingIdx = deduped.firstIndex(where: { existing in
+                guard existing.isEffectivelyPrivate == candidate.isEffectivelyPrivate else { return false }
+                let existAddresses = Self.primarySubAddresses(for: existing)
+                if !candAddresses.isEmpty && !existAddresses.isEmpty && !candAddresses.isDisjoint(with: existAddresses) {
+                    return true
+                }
+                let existId = existing.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                let existName = existing.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let existRaw = existing.rawContent.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !candId.isEmpty && candId == existId && (candName == existName || !candAddresses.isEmpty || !candRaw.isEmpty) {
+                    return true
+                }
+                if candAddresses.isEmpty && existAddresses.isEmpty && !candRaw.isEmpty && candRaw == existRaw && candName == existName {
+                    return true
+                }
+                return false
+            }) {
+                if prefersSubscriptionCandidate(candidate, over: deduped[existingIdx], activeId: initialActiveId) {
+                    deduped[existingIdx] = candidate
+                }
+            } else {
+                deduped.append(candidate)
+            }
+        }
+
+        if let activeId = resolvedActiveSubscriptionId(in: deduped),
+           let activeIdx = deduped.firstIndex(where: { $0.id == activeId }),
+           activeIdx > 0
+        {
+            let activeEntry = deduped.remove(at: activeIdx)
+            deduped.insert(activeEntry, at: 0)
+        }
+        return deduped
+    }
+
+    private static func subscriptionCardID(
+        _ sub: SubscriptionEntry,
+        at index: Int,
+        idOccurrences: [String: Int]
+    ) -> String {
+        let cleanId = sub.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanId.isEmpty, (idOccurrences[cleanId] ?? 0) == 1 {
+            return "sub_\(cleanId)"
+        }
+        return "sub_\(index)_\(cleanId)"
+    }
+
     private func refreshAllUI(refreshSourceCenters: Bool = true, animatedDeck: Bool = false) {
-        // 1. Subscriptions & Live Sources
+        // 1. Subscriptions & Live Sources (deduplicated + active subscription floated to index 0)
         let sources = readWalletSources(store)
-        subscriptions = sources.subscriptions
+        subscriptions = orderedAndDeduplicatedSubscriptions(sources.subscriptions)
         standaloneLives = sources.standalone
         bundledLives = Self.bundledSources(in: sources)
 
@@ -2016,7 +2140,12 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         case .subscriptions:
             status = "已启用 \(subscriptions.filter(\.enabled).count)/\(subscriptions.count) 条订阅"
         case .live:
-            status = "独立 \(standaloneLives.count) 个，订阅内置 \(bundledLives.count) 个"
+            let enabledStandalone = standaloneLives.filter(\.enabled).count
+            let enabledBundled = bundledLives.filter {
+                store.storage.isBundledLiveSourceEnabled($0, isPrivate: isPrivate)
+            }.count
+            let totalLive = standaloneLives.count + bundledLives.count
+            status = "已启用 \(enabledStandalone + enabledBundled)/\(totalLive) 个（独立 \(standaloneLives.count)，订阅内置 \(bundledLives.count)）"
         case .netdisk:
             let count = lastDriveSnapshots.values.filter(\.isLoggedIn).count
             let centers = sourceCenterStatuses.isEmpty ? "" : "，\(sourceCenterStatuses.count) 个配置中心"
@@ -2044,9 +2173,37 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
             guard let self = self else { return }
             let statuses = await self.store.loadVisibleSourceConfigCenterStatuses(includeMaskedExtPreview: false)
             guard !Task.isCancelled, self.sourceCentersLoadGeneration == generation else { return }
-            self.sourceCenterStatuses = statuses
+            self.sourceCenterStatuses = self.deduplicatedAndOrderedSourceCenters(statuses)
             self.renderSourceConfigCenterRows()
         }
+    }
+
+    private func deduplicatedAndOrderedSourceCenters(_ raw: [SourceConfigCenterStatus]) -> [SourceConfigCenterStatus] {
+        guard raw.count > 1 else { return raw }
+        let activeSubId = resolvedActiveSubscriptionId(in: subscriptions)
+        var deduped: [SourceConfigCenterStatus] = []
+        var seenSignatures: [String: Int] = [:]
+        for status in raw {
+            let apiNorm = status.site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let nameNorm = status.site.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let sig = (!apiNorm.isEmpty || !nameNorm.isEmpty) ? "\(apiNorm)|\(nameNorm)" : status.site.key
+            if let existIdx = seenSignatures[sig] {
+                if let activeSubId, status.site.subscriptionId == activeSubId, deduped[existIdx].site.subscriptionId != activeSubId {
+                    deduped[existIdx] = status
+                }
+            } else {
+                seenSignatures[sig] = deduped.count
+                deduped.append(status)
+            }
+        }
+        if let activeSubId,
+           let activeIdx = deduped.firstIndex(where: { $0.site.subscriptionId == activeSubId }),
+           activeIdx > 0
+        {
+            let activeItem = deduped.remove(at: activeIdx)
+            deduped.insert(activeItem, at: 0)
+        }
+        return deduped
     }
 
     private func renderSourceConfigCenterRows() {
@@ -2102,7 +2259,17 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
 
     private func buildSubscriptionCardSpecs() -> [MarcoWalletCardSpec] {
         let patterns = MarcoWalletPosterPattern.allCases
+        let activeSubId = resolvedActiveSubscriptionId(in: subscriptions)
+        var idOccurrences: [String: Int] = [:]
+        for sub in subscriptions {
+            let cleanId = sub.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanId.isEmpty {
+                idOccurrences[cleanId, default: 0] += 1
+            }
+        }
+
         return subscriptions.enumerated().map { idx, sub in
+            let isActive = (activeSubId != nil && sub.id == activeSubId)
             let resolvedGroup = sub.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? (sub.isEffectivelyPrivate ? "隐私分组" : "默认分组")
                 : sub.group.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2122,12 +2289,13 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
             let statusText = sub.enabled ? "\(sub.siteCount) 站 · \(sub.liveCount) 播" : "已停用"
 
             let subtitle: String = {
+                let activePrefix = isActive ? "当前生效片源所属订阅 · " : ""
                 if !sub.depots.isEmpty {
                     let active = sub.activeDepotName.isEmpty ? "默认子仓" : sub.activeDepotName
-                    return "当前子仓：\(active)"
+                    return "\(activePrefix)当前子仓：\(active)"
                 }
                 return sub.enabled
-                    ? "\(sub.siteCount) 个影视片源站点 · \(sub.liveCount) 个内置直播"
+                    ? "\(activePrefix)\(sub.siteCount) 个影视片源站点 · \(sub.liveCount) 个内置直播"
                     : "当前已停用 · 轻点展开恢复启用或编辑"
             }()
 
@@ -2144,6 +2312,25 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
                 || !sub.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
             var quickActions: [MarcoWalletQuickActionSpec] = []
+            if !isActive && sub.enabled && sub.siteCount > 0 {
+                quickActions.append(
+                    MarcoWalletQuickActionSpec(
+                        title: "设为当前",
+                        symbolName: "star.fill",
+                        tint: MarcoColors.ratingGold,
+                        accessibilityIdentifier: "marco.settings.sources.sub_floating.set_active"
+                    ) { [weak self] in
+                        guard let self = self else { return }
+                        if self.store.activateSubscription(sub) {
+                            MarcoHaptics.success()
+                            self.walletDeck.putBackLiftedCard(animated: false)
+                            self.refreshAllUI(refreshSourceCenters: false, animatedDeck: true)
+                            self.walletDeck.resetScrollToTop(animated: true)
+                            self.showSyncReceiptBanner("已将「\(sub.name)」置顶并设为当前源")
+                        }
+                    }
+                )
+            }
             if hasRemoteUrl {
                 quickActions.append(
                     MarcoWalletQuickActionSpec(
@@ -2201,7 +2388,7 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
                         self?.openMultiDepotPicker(for: sub)
                     }
                 )
-            } else if hasRemoteUrl {
+            } else if hasRemoteUrl && quickActions.count < 4 {
                 quickActions.append(
                     MarcoWalletQuickActionSpec(
                         title: "复制",
@@ -2217,21 +2404,24 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
                 )
             }
 
+            let cardId = Self.subscriptionCardID(sub, at: idx, idOccurrences: idOccurrences)
+            let detailSubPrefix = isActive ? "★ 当前选择 · " : ""
             return MarcoWalletCardSpec(
-                id: "sub_\(sub.id)",
+                id: cardId,
                 title: sub.name.isEmpty ? "未命名订阅" : sub.name,
                 tag: tag,
                 subtitle: subtitle,
                 statusText: statusText,
+                isStarred: isActive,
                 monogramText: monogram,
                 posterPattern: patterns[idx % patterns.count],
                 detailTitle: sub.name.isEmpty ? "未命名订阅" : sub.name,
-                detailSubtitle: "\(resolvedGroup) · \(statusText)",
+                detailSubtitle: "\(detailSubPrefix)\(resolvedGroup) · \(statusText)",
                 quickActions: quickActions,
                 accessibilityIdentifier: "marco.settings.sources.sub_card.\(idx)",
                 expandedBodyBuilder: { [weak self] in
                     guard let self = self else { return UIView() }
-                    return self.buildSubscriptionDetailBody(for: sub, detectedCenter: detectedCenter)
+                    return self.buildSubscriptionDetailBody(for: sub, detectedCenter: detectedCenter, isActive: isActive)
                 },
                 onTap: {}
             )
@@ -2240,6 +2430,7 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
 
     func buildLiveSourceCardSpecs() -> [MarcoWalletCardSpec] {
         let patterns = MarcoWalletPosterPattern.allCases
+        let isPrivate = store.isPrivacySpaceUnlocked
         var specs: [MarcoWalletCardSpec] = []
 
         for live in standaloneLives {
@@ -2251,13 +2442,29 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
                 : (live.logoTemplate.isEmpty ? "远程 M3U / TXT 直播频道源" : "自定义台标模板已配置")
 
             var quickActions: [MarcoWalletQuickActionSpec] = [
+                MarcoWalletQuickActionSpec(
+                    title: live.enabled ? "停用" : "启用",
+                    symbolName: live.enabled ? "pause.circle.fill" : "checkmark.circle.fill",
+                    tint: live.enabled ? MarcoColors.secondaryText : MarcoColors.success,
+                    accessibilityIdentifier: "marco.settings.sources.live_floating.toggle_standalone_enabled"
+                ) { [weak self] in
+                    guard let self = self else { return }
+                    var next = live
+                    next.enabled.toggle()
+                    next.updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
+                    MarcoHaptics.selection()
+                    self.store.storage.upsertStandaloneLiveSource(next)
+                    self.store.reloadConfig()
+                    self.refreshAllUI(refreshSourceCenters: false, animatedDeck: false)
+                    self.showSyncReceiptBanner("直播源「\(next.name)」已\(next.enabled ? "启用" : "停用")")
+                },
                 MarcoWalletQuickActionSpec(title: "编辑", symbolName: "pencil", tint: MarcoColors.accentTint) { [weak self] in
                     guard let self = self else { return }
                     self.walletDeck.putBackLiftedCard(animated: false)
                     self.promptStandaloneLiveEditor(existing: live)
                 },
             ]
-            if !live.url.isEmpty {
+            if !live.url.isEmpty && !Self.isEmbeddedPlaylist(live.url) {
                 quickActions.append(
                     MarcoWalletQuickActionSpec(title: "复制地址", symbolName: "doc.on.doc", tint: MarcoColors.primaryText) { [weak self] in
                         UIPasteboard.general.string = live.url
@@ -2305,14 +2512,35 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         }
         for (idx, live) in bundledLives.enumerated() {
             let pattern = patterns[specs.count % patterns.count]
+            let isEnabled = store.storage.isBundledLiveSourceEnabled(live, isPrivate: isPrivate)
 
             let ownerSub = owners[live.subscriptionId]
             let origin = live.origin.isEmpty || Self.isEmbeddedPlaylist(live.origin) ? "订阅内置" : live.origin
             let ownerName = ownerSub?.name ?? origin
             let subtitle = "来自订阅：\(ownerName)"
+            let statusText: String = {
+                if !isEnabled { return "已停用" }
+                return live.group.isEmpty ? "已启用" : "\(live.group) · 已启用"
+            }()
 
-            var quickActions: [MarcoWalletQuickActionSpec] = []
-            if !live.url.isEmpty {
+            var quickActions: [MarcoWalletQuickActionSpec] = [
+                MarcoWalletQuickActionSpec(
+                    title: isEnabled ? "停用" : "启用",
+                    symbolName: isEnabled ? "pause.circle.fill" : "checkmark.circle.fill",
+                    tint: isEnabled ? MarcoColors.secondaryText : MarcoColors.success,
+                    accessibilityIdentifier: "marco.settings.sources.live_floating.toggle_bundled_enabled"
+                ) { [weak self] in
+                    guard let self = self else { return }
+                    let nextEnabled = !self.store.storage.isBundledLiveSourceEnabled(live, isPrivate: isPrivate)
+                    MarcoHaptics.selection()
+                    self.store.storage.setBundledLiveSourceEnabled(nextEnabled, for: live, isPrivate: isPrivate)
+                    NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                    self.refreshAllUI(refreshSourceCenters: false, animatedDeck: false)
+                    let displayTitle = live.name.isEmpty ? "订阅直播源" : live.name
+                    self.showSyncReceiptBanner("直播源「\(displayTitle)」已\(nextEnabled ? "启用" : "停用")")
+                },
+            ]
+            if !live.url.isEmpty && !Self.isEmbeddedPlaylist(live.url) {
                 quickActions.append(
                     MarcoWalletQuickActionSpec(title: "复制地址", symbolName: "doc.on.doc", tint: MarcoColors.accentTint) { [weak self] in
                         UIPasteboard.general.string = live.url
@@ -2337,7 +2565,7 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
                     title: live.name.isEmpty ? "订阅直播源" : live.name,
                     tag: "订阅内置",
                     subtitle: subtitle,
-                    statusText: live.group.isEmpty ? "生效中" : live.group,
+                    statusText: statusText,
                     monogramText: "IPTV",
                     posterPattern: pattern,
                     detailTitle: live.name.isEmpty ? "订阅直播源" : live.name,
@@ -2358,10 +2586,12 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
 
     private func buildNetdiskAndSourceCenterCardSpecs() -> [MarcoWalletCardSpec] {
         let patterns = MarcoWalletPosterPattern.allCases
+        let activeSubId = resolvedActiveSubscriptionId(in: subscriptions)
         var specs: [MarcoWalletCardSpec] = []
 
         // 1. Auto-detected Per-Source Config Centers (rendered seamlessly at the front of the Netdisk deck)
         for (idx, status) in sourceCenterStatuses.enumerated() {
+            let isActiveCenter = (activeSubId != nil && status.site.subscriptionId == activeSubId)
             let (pillText, _, _) = Self.syncSummaryPillStyle(for: status)
             let syncedDrives = status.driveEntries.filter { $0.isSyncedToSource }
             let pendingDrives = status.driveEntries.filter { $0.channel == .pendingSync }
@@ -2417,6 +2647,7 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
                     tag: "源配置中心 · \(status.kind.badgeTitle)",
                     subtitle: bodySubtitle,
                     statusText: pillText,
+                    isStarred: isActiveCenter,
                     brandIcon: nil,
                     monogramText: Self.sourceMonogram(for: status.kind),
                     posterPattern: patterns[idx % patterns.count],
@@ -2674,7 +2905,8 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
 
     private func buildSubscriptionDetailBody(
         for initialSub: SubscriptionEntry,
-        detectedCenter: SourceConfigCenterStatus?
+        detectedCenter: SourceConfigCenterStatus?,
+        isActive: Bool = false
     ) -> UIView {
         var currentSub = initialSub
         let root = UIStackView()
@@ -2720,6 +2952,10 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
 
         var rows: [UIView] = [
             toggleRow,
+            makeKeyValueRow(
+                label: "当前状态",
+                value: isActive ? "★ 当前选择（自动置顶标星）" : (currentSub.enabled ? "已启用（可设为当前源）" : "已停用")
+            ),
             makeKeyValueRow(label: "订阅地址", value: displayUrl, monospaced: true),
             makeKeyValueRow(
                 label: "收录统计与分组",
@@ -2731,6 +2967,26 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
             rows.append(makeKeyValueRow(label: "多仓模式（共 \(currentSub.depots.count) 仓）", value: "当前激活子仓：\(active)"))
         }
         root.addArrangedSubview(makeGroupedDetailCard(title: "订阅详情", arrangedSubviews: rows))
+
+        if !isActive && currentSub.enabled && currentSub.siteCount > 0 {
+            let setActiveBtn = makeDetailActionButton(
+                title: "设为当前源并置顶标星",
+                symbol: "star.fill",
+                primary: currentSub.depots.isEmpty && detectedCenter == nil
+            )
+            setActiveBtn.accessibilityIdentifier = "marco.settings.sources.sub_detail.set_active"
+            setActiveBtn.addAction(UIAction { [weak self] _ in
+                guard let self = self else { return }
+                if self.store.activateSubscription(currentSub) {
+                    MarcoHaptics.success()
+                    self.walletDeck.putBackLiftedCard(animated: false)
+                    self.refreshAllUI(refreshSourceCenters: false, animatedDeck: true)
+                    self.walletDeck.resetScrollToTop(animated: true)
+                    self.showSyncReceiptBanner("已将「\(currentSub.name)」置顶并设为当前源")
+                }
+            }, for: .touchUpInside)
+            root.addArrangedSubview(setActiveBtn)
+        }
 
         // 2. Multi-depot switch button (when multi-depot)
         if !currentSub.depots.isEmpty {
@@ -2788,6 +3044,7 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         let sw = UISwitch()
         sw.isOn = currentLive.enabled
         sw.onTintColor = MarcoColors.accentTint
+        sw.accessibilityIdentifier = "marco.settings.sources.standalone_live.enable_switch"
         sw.addAction(UIAction { [weak self, weak sw] _ in
             guard let self = self, let sw = sw else { return }
             MarcoHaptics.selection()
@@ -2833,8 +3090,31 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         root.axis = .vertical
         root.spacing = 14
         root.alignment = .fill
+        let isPrivate = store.isPrivacySpaceUnlocked
+
+        let toggleRow = UIStackView()
+        toggleRow.axis = .horizontal
+        toggleRow.alignment = .center
+        let toggleLbl = UILabel()
+        toggleLbl.text = "在直播频道中启用"
+        toggleLbl.font = UIFont.systemFont(ofSize: 14.5, weight: .semibold)
+        toggleLbl.textColor = MarcoColors.primaryText
+        let sw = UISwitch()
+        sw.isOn = store.storage.isBundledLiveSourceEnabled(live, isPrivate: isPrivate)
+        sw.onTintColor = MarcoColors.accentTint
+        sw.accessibilityIdentifier = "marco.settings.sources.bundled_live.enable_switch"
+        sw.addAction(UIAction { [weak self, weak sw] _ in
+            guard let self = self, let sw = sw else { return }
+            MarcoHaptics.selection()
+            self.store.storage.setBundledLiveSourceEnabled(sw.isOn, for: live, isPrivate: isPrivate)
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+            self.refreshAllUI(refreshSourceCenters: false, animatedDeck: false)
+        }, for: .valueChanged)
+        toggleRow.addArrangedSubview(toggleLbl)
+        toggleRow.addArrangedSubview(sw)
 
         let rows: [UIView] = [
+            toggleRow,
             makeKeyValueRow(label: "所属订阅源", value: ownerName),
             makeKeyValueRow(
                 label: "直播源地址",
@@ -2842,8 +3122,8 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
                 monospaced: true
             ),
             makeKeyValueRow(
-                label: "同步说明",
-                value: "订阅内置直播源随对应订阅自动更新与启停，如需独立控制可在所属订阅卡片中管理。"
+                label: "独立启停说明",
+                value: "可在此单独开启或停用该订阅内置直播源，无需关闭整条影视订阅源。"
             ),
         ]
         root.addArrangedSubview(makeGroupedDetailCard(title: "订阅内置直播源", arrangedSubviews: rows))

@@ -6865,6 +6865,82 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertIn("let nonPanCandidates = candidates.filter { !$0.isPanSearchSite }", search_src)
         self.assertIn("marco.search.pan_search_button", search_src)
 
+    def test_resource_minicards_wallet_star_live_toggle_and_visual_settings_guardrails(self):
+        # 1 & 2. AddResourceLibraryViewController: ONLY 媒体服务器 + 网络存储 in ResourceProtocolMiniCardCell mini-cards
+        add_res_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Library" / "AddResourceLibraryViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("ResourceProtocolMiniCardCell", add_res_src)
+        self.assertIn("marco.add_resource.card.", add_res_src)
+        self.assertIn('title: "媒体服务器"', add_res_src)
+        self.assertIn('title: "网络存储"', add_res_src)
+        wizard_block = add_res_src.split("static let allSections: [ResourceWizardSectionSpec] =", 1)[1].split(
+            "private final class ResourceProtocolMiniCardCell", 1
+        )[0]
+        for forbidden in ("个人网盘", "11 大网盘", "订阅与本地", "本地文件夹"):
+            self.assertNotIn(forbidden, wizard_block, f"AddResourceLibrary wizard must not include {forbidden}")
+
+        # 3 & 4c. MarcoWalletCardStackView: performWithoutAnimation body build before liftedCardId + Z-slot return + star badge
+        wallet_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoWalletCardStackView.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public let isStarred: Bool",
+            "marco.wallet.card.star_badge",
+            "builtBody = bodyBuilder()",
+            "hasCompletedInitialLayout",
+            "fadeHeroForDeckSettle()",
+            "lastPopupInitialHeroCenterForTesting",
+        ):
+            self.assertIn(token, wallet_src, f"MarcoWalletCardStackView.swift missing {token}")
+
+        # 4a & 4b. Active subscription dedupe/top-star + universal bundled live source enable/disable
+        storage_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Storage" / "IOSStorageManager.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("public func isBundledLiveSourceEnabled(", storage_src)
+        self.assertIn("public func setBundledLiveSourceEnabled(", storage_src)
+
+        store_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "App" / "AppStateStore.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("storage.isBundledLiveSourceEnabled($0, isPrivate: isPrivacySpaceUnlocked)", store_src)
+        self.assertIn("public func activateSubscription(", store_src)
+
+        cfg_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "ConfigCenterViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "orderedAndDeduplicatedSubscriptions(",
+            "isStarred: isActive",
+            "marco.settings.sources.sub_floating.set_active",
+            "marco.settings.sources.live_floating.toggle_bundled_enabled",
+            "marco.settings.sources.bundled_live.enable_switch",
+        ):
+            self.assertIn(token, cfg_src, f"ConfigCenterViewController.swift missing {token}")
+
+        # 5. Visual Card & Graphic Illustration Dashboards across Settings pages
+        dash_path = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsVisualDashboardViews.swift"
+        )
+        self.assertTrue(dash_path.is_file(), "SettingsVisualDashboardViews.swift must exist")
+        dash_src = dash_path.read_text(encoding="utf-8")
+        for cls in (
+            "MediaLibraryVisualDashboardView",
+            "PlaybackVisualDashboardView",
+            "DanmuVisualDashboardView",
+            "AppearanceVisualDashboardView",
+            "HeroRatingsVisualDashboardView",
+            "CloudSyncVisualDashboardView",
+            "PrivacySpaceVisualDashboardView",
+        ):
+            self.assertIn(f"final class {cls}", dash_src, f"SettingsVisualDashboardViews.swift missing {cls}")
+
+        sim_src = (
+            IOS_DIR / "Tests" / "MarcoMovieIOSSimulatorTests" / "IOSSimulatorVerificationTests.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("func testSim27_ResourceMiniCardsWalletStarLiveToggleNetdiskOriginAndVisualSettings()", sim_src)
+
 
 if __name__ == "__main__":
     unittest.main()

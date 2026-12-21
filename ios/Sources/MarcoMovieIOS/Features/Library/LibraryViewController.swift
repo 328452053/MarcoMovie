@@ -3327,7 +3327,7 @@ private final class MineMediaLibraryRowCell: UITableViewCell {
         titleLabel.text = "添加个人资源库"
         titleLabel.font = MarcoTypography.bodySemibold
         titleLabel.textColor = MarcoColors.accentTint
-        subtitleLabel.text = "Emby · Jellyfin · Plex · WebDAV · SMB · AList · 网盘"
+        subtitleLabel.text = "Emby · Jellyfin · Plex · WebDAV · SMB · AList"
         subtitleLabel.isHidden = false
         statusLabel.text = nil
         statusPillView.isHidden = true

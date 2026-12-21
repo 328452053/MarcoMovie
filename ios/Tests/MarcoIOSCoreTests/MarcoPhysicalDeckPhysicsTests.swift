@@ -397,4 +397,100 @@ final class MarcoPhysicalDeckPhysicsTests: XCTestCase {
             cardHeight: 200, viewportHeight: 800, topInset: 44, bottomInset: 98, stretch: stretch
         )
     }
+
+    func testBundledLiveEnableTogglePersistenceHugeDataUrlAndPrivacyIsolation() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MarcoBundledLiveToggle_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let storage = IOSStorageManager(storageDirectory: dir, keychain: InMemoryKeychainStore())
+        let remoteLive = LiveSource(
+            name: "央卫高清",
+            url: "https://iptv.marco.test/live.m3u",
+            subscriptionId: "sub_main"
+        )
+        let hugeDataUrl = "data:text/plain;base64," + String(repeating: "QUJDREVGR0hJ", count: 8192)
+        let embeddedLive = LiveSource(
+            name: "内嵌频道",
+            url: hugeDataUrl,
+            subscriptionId: "sub_main"
+        )
+
+        XCTAssertTrue(storage.isBundledLiveSourceEnabled(remoteLive, isPrivate: false))
+        XCTAssertTrue(storage.isBundledLiveSourceEnabled(embeddedLive, isPrivate: false))
+
+        storage.setBundledLiveSourceEnabled(false, for: remoteLive, isPrivate: false)
+        storage.setBundledLiveSourceEnabled(false, for: embeddedLive, isPrivate: false)
+
+        XCTAssertFalse(storage.isBundledLiveSourceEnabled(remoteLive, isPrivate: false))
+        XCTAssertFalse(storage.isBundledLiveSourceEnabled(embeddedLive, isPrivate: false))
+        // Must remain completely isolated from Privacy Space
+        XCTAssertTrue(storage.isBundledLiveSourceEnabled(remoteLive, isPrivate: true))
+        XCTAssertTrue(storage.isBundledLiveSourceEnabled(embeddedLive, isPrivate: true))
+
+        // Persisted disabled_bundled_lives.json must hash huge data: URLs so file stays compact (< 512 bytes)
+        let persistedFile = dir.appendingPathComponent("disabled_bundled_lives.json")
+        let persistedData = try Data(contentsOf: persistedFile)
+        XCTAssertLessThan(persistedData.count, 512, "SHA-256 key truncation must prevent multi-KB data URLs from bloating disk")
+
+        // Reloading a fresh IOSStorageManager on the same directory must preserve disable state
+        let reloaded = IOSStorageManager(storageDirectory: dir, keychain: InMemoryKeychainStore())
+        XCTAssertFalse(reloaded.isBundledLiveSourceEnabled(remoteLive, isPrivate: false))
+        XCTAssertFalse(reloaded.isBundledLiveSourceEnabled(embeddedLive, isPrivate: false))
+
+        reloaded.setBundledLiveSourceEnabled(true, for: remoteLive, isPrivate: false)
+        XCTAssertTrue(reloaded.isBundledLiveSourceEnabled(remoteLive, isPrivate: false))
+
+        reloaded.setBundledLiveSourceEnabled(false, for: remoteLive, isPrivate: true)
+        XCTAssertFalse(reloaded.isBundledLiveSourceEnabled(remoteLive, isPrivate: true))
+        reloaded.resetAllData()
+        XCTAssertTrue(reloaded.isBundledLiveSourceEnabled(remoteLive, isPrivate: false))
+        XCTAssertTrue(reloaded.isBundledLiveSourceEnabled(remoteLive, isPrivate: true))
+        XCTAssertTrue(reloaded.isBundledLiveSourceEnabled(embeddedLive, isPrivate: false))
+    }
+
+    func testUpsertSubscriptionCanonicalTrailingSlashAndActiveDepotDeduplication() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MarcoSubDedupe_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let storage = IOSStorageManager(storageDirectory: dir, keychain: InMemoryKeychainStore())
+        let rawJson = #"{"sites":[{"key":"s1","name":"测试站","type":1,"api":"https://cms.marco.test/api.php/provide/vod/"}]}"#
+
+        let first = try storage.upsertSubscription(
+            name: "主仓",
+            url: "https://depot.marco.test/sub-a.json",
+            rawContent: rawJson,
+            warehouseUrl: "https://warehouse.marco.test/dc.json",
+            activeDepotUrl: "https://depot.marco.test/sub-a.json",
+            activeDepotName: "线路A",
+            depots: [
+                CmsDepot(name: "线路A", url: "https://depot.marco.test/sub-a.json"),
+                CmsDepot(name: "线路B", url: "https://depot.marco.test/sub-b.json"),
+            ]
+        )
+        XCTAssertEqual(storage.subscriptions().count, 1)
+
+        // Re-importing warehouse URL with trailing slash & mixed case must update in place instead of duplicating
+        let second = try storage.upsertSubscription(
+            name: "主仓更新",
+            url: "https://depot.marco.test/sub-b.json",
+            rawContent: rawJson,
+            warehouseUrl: "HTTPS://WAREHOUSE.MARCO.TEST/dc.json/",
+            activeDepotUrl: "https://depot.marco.test/sub-b.json"
+        )
+        XCTAssertEqual(storage.subscriptions().count, 1)
+        XCTAssertEqual(second.entry.id, first.entry.id)
+
+        // Importing the active depot URL directly as a single-depot URL must also match instead of creating a duplicate card
+        let third = try storage.upsertSubscription(
+            name: "单仓同址",
+            url: "https://depot.marco.test/sub-b.json/",
+            rawContent: rawJson
+        )
+        XCTAssertEqual(storage.subscriptions().count, 1)
+        XCTAssertEqual(third.entry.id, first.entry.id)
+    }
 }
