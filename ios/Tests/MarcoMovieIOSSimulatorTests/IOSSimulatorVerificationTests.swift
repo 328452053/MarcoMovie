@@ -8335,6 +8335,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         }
         deck.setCards(cards)
         deck.layoutIfNeeded()
+        XCTAssertEqual(deck.bounds.size, CGSize(width: 390, height: 760))
         XCTAssertEqual(deck.cardCountForTesting, 500)
         for i in [0, 240, 499, 321] {
             deck.scrollToCard(at: i, animated: false)

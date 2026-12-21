@@ -1070,7 +1070,9 @@ public final class MarcoWalletCardStackView: UIView, UIScrollViewDelegate, UIGes
     }
 
     private func setup() {
-        translatesAutoresizingMaskIntoConstraints = false
+        if frame == .zero {
+            translatesAutoresizingMaskIntoConstraints = false
+        }
         backgroundColor = .clear
         clipsToBounds = false
 
