@@ -1136,12 +1136,48 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
             stack.addArrangedSubview(copyBtn)
         }
 
-        // 4. Edit subscription group button
+        // 4. Edit subscription remark name & group row
+        let remarkBtn = makeFloatingActionButton(
+            title: "修改备注名称",
+            symbol: "pencil",
+            style: .secondary
+        )
+        remarkBtn.accessibilityIdentifier = "marco.settings.sources.sub_floating.edit_remark"
+        remarkBtn.addAction(UIAction { [weak self, weak statusBanner] _ in
+            guard let self = self else { return }
+            MarcoHaptics.selection()
+            let alert = UIAlertController(
+                title: "修改订阅备注名称",
+                message: "自定义此订阅源的展示备注名称（仅用于本机识别，不会影响源接口）。",
+                preferredStyle: .alert
+            )
+            alert.addTextField { tf in
+                tf.placeholder = "例如：主用4K源、网盘合集"
+                tf.text = currentSub.name
+                tf.clearButtonMode = .whileEditing
+            }
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+            alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+                guard let self = self else { return }
+                let raw = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !raw.isEmpty else { return }
+                self.store.updateSubscriptionName(raw, for: currentSub.id)
+                currentSub.name = raw
+                MarcoHaptics.success()
+                statusBanner?.textColor = MarcoColors.success
+                statusBanner?.text = "✓ 已修改备注为「\(raw)」"
+                statusBanner?.isHidden = false
+                self.reloadAllData()
+                self.subscriptionsWalletDeck.refreshFloatingCardLayout(animated: true)
+            })
+            self.present(alert, animated: true)
+        }, for: .touchUpInside)
+
         let resolvedGroup = currentSub.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? (currentSub.isEffectivelyPrivate ? "隐私分组" : "默认分组")
             : currentSub.group.trimmingCharacters(in: .whitespacesAndNewlines)
         let groupBtn = makeFloatingActionButton(
-            title: "修改所属分组（\(resolvedGroup)）",
+            title: "分组：\(resolvedGroup)",
             symbol: "folder.fill",
             style: .secondary
         )
@@ -1168,7 +1204,8 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
                 let nextGroup = raw.isEmpty ? defaultGroup : raw
                 self.store.updateSubscriptionGroup(nextGroup, for: currentSub.id)
                 currentSub.group = nextGroup
-                groupBtn?.setTitle(" 修改所属分组（\(nextGroup)）", for: .normal)
+                groupBtn?.setTitle(" 分组：\(nextGroup)", for: .normal)
+                MarcoHaptics.success()
                 statusBanner?.textColor = MarcoColors.success
                 statusBanner?.text = "✓ 已切换分组为「\(nextGroup)」"
                 statusBanner?.isHidden = false
@@ -1177,7 +1214,12 @@ public final class SourcesSettingsViewController: UIViewController, UIDocumentPi
             })
             self.present(alert, animated: true)
         }, for: .touchUpInside)
-        stack.addArrangedSubview(groupBtn)
+
+        let metaEditRow = UIStackView(arrangedSubviews: [remarkBtn, groupBtn])
+        metaEditRow.axis = .horizontal
+        metaEditRow.spacing = 8
+        metaEditRow.distribution = .fillEqually
+        stack.addArrangedSubview(metaEditRow)
 
         // 5. Delete button
         let deleteBtn = makeFloatingActionButton(title: "删除此订阅源", symbol: "trash", style: .destructive)
@@ -2276,6 +2318,11 @@ private final class SubscriptionCardDetailSheetController: UIViewController {
             stack.addArrangedSubview(copyBtn)
         }
 
+        let remarkBtn = makeActionButton(title: "修改备注名称", symbol: "pencil", style: .secondary)
+        remarkBtn.accessibilityIdentifier = "marco.settings.sources.sub_detail.edit_remark"
+        remarkBtn.addTarget(self, action: #selector(editRemarkTapped), for: .touchUpInside)
+        stack.addArrangedSubview(remarkBtn)
+
         let currentGroup = subscription.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? (subscription.isEffectivelyPrivate ? "隐私分组" : "默认分组")
             : subscription.group.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2287,6 +2334,35 @@ private final class SubscriptionCardDetailSheetController: UIViewController {
         let deleteBtn = makeActionButton(title: "删除此订阅源", symbol: "trash", style: .destructive)
         deleteBtn.addTarget(self, action: #selector(deleteTapped), for: .touchUpInside)
         stack.addArrangedSubview(deleteBtn)
+    }
+
+    @objc private func editRemarkTapped() {
+        MarcoHaptics.selection()
+        let alert = UIAlertController(
+            title: "修改订阅备注名称",
+            message: "自定义此订阅源的展示备注名称（仅用于本机识别）。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { [weak self] tf in
+            tf.placeholder = "例如：主用4K源、网盘合集"
+            tf.text = self?.subscription.name
+            tf.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let raw = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else { return }
+            self.store.updateSubscriptionName(raw, for: self.subscription.id)
+            self.subscription.name = raw
+            self.navigationItem.title = raw
+            MarcoHaptics.success()
+            self.statusBanner.text = "✓ 已修改备注为「\(raw)」"
+            self.statusBanner.textColor = MarcoColors.success
+            self.statusBanner.isHidden = false
+            self.onMutated()
+        })
+        present(alert, animated: true)
     }
 
     @objc private func editGroupTapped() {

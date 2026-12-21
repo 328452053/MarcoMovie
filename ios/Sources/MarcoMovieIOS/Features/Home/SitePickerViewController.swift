@@ -3769,7 +3769,14 @@ public final class SitePickerViewController: UIViewController,
             disableAction.backgroundColor = UIColor.systemOrange
             disableAction.image = UIImage(systemName: "eye.slash")
 
-            let cfg = UISwipeActionsConfiguration(actions: [deleteAction, disableAction])
+            let remarkAction = UIContextualAction(style: .normal, title: "改备注") { [weak self] _, _, done in
+                self?.promptEditSiteRemark(for: site)
+                done(true)
+            }
+            remarkAction.backgroundColor = MarcoColors.accentTint
+            remarkAction.image = UIImage(systemName: "pencil")
+
+            let cfg = UISwipeActionsConfiguration(actions: [deleteAction, disableAction, remarkAction])
             cfg.performsFirstActionWithFullSwipe = false
             return cfg
 
@@ -3787,7 +3794,14 @@ public final class SitePickerViewController: UIViewController,
             enableAction.backgroundColor = MarcoColors.accentTint
             enableAction.image = UIImage(systemName: "eye")
 
-            let cfg = UISwipeActionsConfiguration(actions: [deleteAction, enableAction])
+            let remarkAction = UIContextualAction(style: .normal, title: "改备注") { [weak self] _, _, done in
+                self?.promptEditDisabledSiteRemark(for: entry)
+                done(true)
+            }
+            remarkAction.backgroundColor = UIColor.systemIndigo
+            remarkAction.image = UIImage(systemName: "pencil")
+
+            let cfg = UISwipeActionsConfiguration(actions: [deleteAction, enableAction, remarkAction])
             cfg.performsFirstActionWithFullSwipe = false
             return cfg
         }
@@ -3804,6 +3818,12 @@ public final class SitePickerViewController: UIViewController,
         case .enabled(let site):
             let isPinned = pinnedKeySet.contains(site.key)
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                let remarkAction = UIAction(
+                    title: "修改备注与分组",
+                    image: UIImage(systemName: "pencil")
+                ) { _ in
+                    self?.promptEditSiteRemark(for: site)
+                }
                 let reprobeAction = UIAction(
                     title: "重新单源核验",
                     image: UIImage(systemName: "arrow.clockwise")
@@ -3847,13 +3867,19 @@ public final class SitePickerViewController: UIViewController,
                 ) { _ in
                     self?.performDelete(items: [.enabled(site)])
                 }
-                let inspectMenu = UIMenu(title: "", options: .displayInline, children: [reprobeAction, verifyWebAction])
+                let inspectMenu = UIMenu(title: "", options: .displayInline, children: [remarkAction, reprobeAction, verifyWebAction])
                 let manageMenu = UIMenu(title: "", options: .displayInline, children: [pinAction, defaultAction, disableAction, copyAction])
                 return UIMenu(title: site.name, children: [inspectMenu, manageMenu, deleteAction])
             }
 
         case .disabled(let entry):
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                let remarkAction = UIAction(
+                    title: "修改备注与分组",
+                    image: UIImage(systemName: "pencil")
+                ) { _ in
+                    self?.promptEditDisabledSiteRemark(for: entry)
+                }
                 let enableAction = UIAction(
                     title: "重新启用",
                     image: UIImage(systemName: "eye")
@@ -3867,8 +3893,100 @@ public final class SitePickerViewController: UIViewController,
                 ) { _ in
                     self?.performDelete(items: [.disabled(entry)])
                 }
-                return UIMenu(title: entry.name, children: [enableAction, deleteAction])
+                return UIMenu(title: entry.name, children: [remarkAction, enableAction, deleteAction])
             }
         }
+    }
+
+    // MARK: - Edit Site Remark & Group
+
+    private func promptEditSiteRemark(for site: CmsSite) {
+        MarcoHaptics.selection()
+        let suggested = store.suggestedSubscriptionGroups().prefix(5).joined(separator: " / ")
+        let alert = UIAlertController(
+            title: "修改片源备注与分组",
+            message: "自定义备注名与分组仅作用于本机（刷新订阅不会覆盖）。留空可恢复源默认名称/分组。\n常用分组：\(suggested)",
+            preferredStyle: .alert
+        )
+        alert.addTextField { tf in
+            tf.placeholder = "自定义备注名称（留空恢复原名）"
+            tf.text = site.name
+            tf.clearButtonMode = .whileEditing
+        }
+        alert.addTextField { tf in
+            tf.placeholder = "所属分组（留空恢复默认分组）"
+            tf.text = site.group
+            tf.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "恢复默认", style: .destructive) { [weak self] _ in
+            guard let self = self else { return }
+            self.applySiteRemarkUpdate(for: site, name: "", group: "")
+        })
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self, let fields = alert?.textFields else { return }
+            let rawName = fields.indices.contains(0) ? (fields[0].text ?? "") : ""
+            let rawGroup = fields.indices.contains(1) ? (fields[1].text ?? "") : ""
+            self.applySiteRemarkUpdate(for: site, name: rawName, group: rawGroup)
+        })
+        present(alert, animated: true)
+    }
+
+    private func applySiteRemarkUpdate(for site: CmsSite, name: String?, group: String?) {
+        store.updateSiteRemark(name: name, group: group, for: site)
+        cachedPoolSnapshot = nil
+        rebuildData()
+        MarcoHaptics.success()
+        let trimmedName = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedName.isEmpty && (group ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            showInlineFeedbackToast("已恢复默认片源名称与分组")
+        } else if !trimmedName.isEmpty {
+            showInlineFeedbackToast("已更新片源备注为「\(trimmedName)」")
+        } else {
+            showInlineFeedbackToast("已更新片源分组")
+        }
+    }
+
+    private func promptEditDisabledSiteRemark(for entry: DisabledSiteEntry) {
+        MarcoHaptics.selection()
+        let suggested = store.suggestedSubscriptionGroups().prefix(5).joined(separator: " / ")
+        let alert = UIAlertController(
+            title: "修改停用片源备注与分组",
+            message: "自定义备注名与分组在重新启用后依然生效。\n常用分组：\(suggested)",
+            preferredStyle: .alert
+        )
+        alert.addTextField { tf in
+            tf.placeholder = "自定义备注名称（留空恢复原名）"
+            tf.text = entry.name
+            tf.clearButtonMode = .whileEditing
+        }
+        alert.addTextField { tf in
+            tf.placeholder = "所属分组（留空恢复默认分组）"
+            tf.text = entry.group
+            tf.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self, let fields = alert?.textFields else { return }
+            let rawName = fields.indices.contains(0) ? (fields[0].text ?? "") : ""
+            let rawGroup = fields.indices.contains(1) ? (fields[1].text ?? "") : ""
+            self.store.updateSiteRemark(
+                name: rawName,
+                group: rawGroup,
+                overrideKeys: entry.overrideKeys,
+                primaryKey: entry.key,
+                isPrivate: entry.isPrivate
+            )
+            self.cachedPoolSnapshot = nil
+            self.rebuildData()
+            MarcoHaptics.success()
+            self.showInlineFeedbackToast("已更新片源备注")
+        })
+        present(alert, animated: true)
+    }
+
+    public func updateSiteRemarkForTesting(site: CmsSite, name: String?, group: String?) {
+        loadViewIfNeeded()
+        applySiteRemarkUpdate(for: site, name: name, group: group)
     }
 }

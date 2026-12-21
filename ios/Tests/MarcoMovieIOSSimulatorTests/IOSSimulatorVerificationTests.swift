@@ -8308,8 +8308,32 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
 
         store.updateSubscriptionGroup("极速网盘组", for: importedSub.id)
+        store.updateSubscriptionName("我的主用4K订阅", for: importedSub.id)
         let updatedSub = store.storage.subscriptions().first(where: { $0.id == importedSub.id })
         XCTAssertEqual(updatedSub?.group, "极速网盘组", "updateSubscriptionGroup must persist updated group")
+        XCTAssertEqual(updatedSub?.name, "我的主用4K订阅", "updateSubscriptionName must persist updated subscription remark")
+
+        // Verify per-site remark & group editing in SitePickerViewController persists across reloadConfig and restores cleanly
+        let importedSite = try XCTUnwrap(
+            store.config.sites.first(where: { $0.subscriptionId == importedSub.id && $0.rawKey == "sim26_demo" }),
+            "Imported synthetic site must appear in merged store.config.sites"
+        )
+        let pickerForRemark = SitePickerViewController(store: store)
+        pickerForRemark.updateSiteRemarkForTesting(site: importedSite, name: "自建极速片源备注", group: "精选4K组")
+        let renamedSite = try XCTUnwrap(
+            store.config.sites.first(where: { $0.key == importedSite.key }),
+            "Renamed site must remain present in merged config"
+        )
+        XCTAssertEqual(renamedSite.name, "自建极速片源备注", "Site remark override must apply immediately after reloadConfig")
+        XCTAssertEqual(renamedSite.group, "精选4K组", "Site group override must apply immediately after reloadConfig")
+
+        pickerForRemark.updateSiteRemarkForTesting(site: renamedSite, name: "", group: "")
+        let restoredSite = try XCTUnwrap(
+            store.config.sites.first(where: { $0.key == importedSite.key }),
+            "Restored site must remain present in merged config"
+        )
+        XCTAssertEqual(restoredSite.name, "分组回归片源", "Clearing site remark override must restore original upstream site name")
+        XCTAssertNil(store.storage.publicSiteOverrides()[importedSite.key], "Clearing all override fields must remove empty SiteOverride")
 
         let sourcesVC = SourcesSettingsViewController(store: store)
         let sourcesNav = UINavigationController(rootViewController: sourcesVC)
@@ -8337,7 +8361,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             traktScore: 8.5,
             letterboxdScore: 4.3
         )
-        let badgeRow = MediaBadgeRowView(frame: CGRect(x: 0, y: 0, width: 360, height: 32))
+        let badgeRow = MediaBadgeRowView(layoutMode: .wrappingFlow)
+        badgeRow.frame = CGRect(x: 0, y: 0, width: 360, height: 64)
         badgeRow.configure(video: ratedVideo, maxBadges: 10, compact: false)
         badgeRow.layoutIfNeeded()
         let renderedTexts = findAllSubviews(ofType: UILabel.self, in: badgeRow)

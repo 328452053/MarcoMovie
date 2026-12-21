@@ -1102,16 +1102,147 @@ public final class AppStateStore {
 
     /// Updates a subscription's group label and reloads merged site configuration immediately.
     public func updateSubscriptionGroup(_ rawGroup: String, for subscriptionId: String) {
-        let trimmed = rawGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+        updateSubscriptionRemark(name: nil, group: rawGroup, for: subscriptionId)
+    }
+
+    /// Updates a subscription's display name (remark) and reloads merged site configuration immediately.
+    public func updateSubscriptionName(_ rawName: String, for subscriptionId: String) {
+        updateSubscriptionRemark(name: rawName, group: nil, for: subscriptionId)
+    }
+
+    /// Updates a subscription's remark name and/or group label, persisting immediately and triggering config reload.
+    public func updateSubscriptionRemark(
+        name rawName: String?,
+        group rawGroup: String?,
+        for subscriptionId: String
+    ) {
         var subs = storage.subscriptions()
         guard let idx = subs.firstIndex(where: { $0.id == subscriptionId }) else { return }
-        let fallback = subs[idx].isEffectivelyPrivate ? "隐私分组" : "默认分组"
-        let normalized = trimmed.isEmpty ? fallback : trimmed
-        guard subs[idx].group != normalized else { return }
-        subs[idx].group = normalized
+        var changed = false
+
+        if let rawName = rawName {
+            let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedName.isEmpty && subs[idx].name != trimmedName {
+                subs[idx].name = trimmedName
+                changed = true
+            }
+        }
+        if let rawGroup = rawGroup {
+            let trimmedGroup = rawGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallback = subs[idx].isEffectivelyPrivate ? "隐私分组" : "默认分组"
+            let normalizedGroup = trimmedGroup.isEmpty ? fallback : trimmedGroup
+            if subs[idx].group != normalizedGroup {
+                subs[idx].group = normalizedGroup
+                changed = true
+            }
+        }
+
+        guard changed else { return }
+        let isPriv = subs[idx].isEffectivelyPrivate
         subs[idx].updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
         storage.saveSubscriptions(subs)
         reloadConfig()
+        if !isPriv {
+            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+        }
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+    }
+
+    /// Updates an individual site's custom remark name and/or group override via `SiteOverride`.
+    /// Passing an empty string for `name` or `group` clears that override and restores the upstream default.
+    public func updateSiteRemark(
+        name rawName: String?,
+        group rawGroup: String?,
+        for site: CmsSite
+    ) {
+        let isPriv = site.isEffectivelyPrivate
+        var overrides = isPriv ? storage.privateSiteOverrides() : storage.publicSiteOverrides()
+        let identities = IOSStorageManager.sitePickerIdentities(for: site)
+        var merged = SiteOverride()
+        for key in identities {
+            if let existing = overrides[key] {
+                if merged.hidden == nil { merged.hidden = existing.hidden }
+                if merged.name == nil { merged.name = existing.name }
+                if merged.group == nil { merged.group = existing.group }
+                if merged.api == nil { merged.api = existing.api }
+                if merged.playUrl == nil { merged.playUrl = existing.playUrl }
+                if merged.ext == nil { merged.ext = existing.ext }
+                if merged.searchable == nil { merged.searchable = existing.searchable }
+                if merged.jar == nil { merged.jar = existing.jar }
+                if merged.isPrivate == nil { merged.isPrivate = existing.isPrivate }
+                if key != site.key {
+                    overrides.removeValue(forKey: key)
+                }
+            }
+        }
+        if let rawName = rawName {
+            let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            merged.name = trimmed.isEmpty ? nil : trimmed
+        }
+        if let rawGroup = rawGroup {
+            let trimmed = rawGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+            merged.group = trimmed.isEmpty ? nil : trimmed
+        }
+        if merged.isEmpty {
+            overrides.removeValue(forKey: site.key)
+        } else {
+            overrides[site.key] = merged
+        }
+
+        if isPriv {
+            storage.savePrivateSiteOverrides(overrides)
+        } else {
+            storage.savePublicSiteOverrides(overrides)
+        }
+        let wasActive = (activeSite?.key == site.key)
+        reloadConfig()
+        if !isPriv {
+            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+        }
+        if wasActive {
+            NotificationCenter.default.post(name: .marcoSiteDidChange, object: self)
+        }
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+    }
+
+    /// Updates a disabled site's custom remark name and/or group override via `SiteOverride`.
+    public func updateSiteRemark(
+        name rawName: String?,
+        group rawGroup: String?,
+        overrideKeys: [String],
+        primaryKey: String,
+        isPrivate: Bool
+    ) {
+        var overrides = isPrivate ? storage.privateSiteOverrides() : storage.publicSiteOverrides()
+        var candidateKeys = overrideKeys
+        if !candidateKeys.contains(primaryKey) {
+            candidateKeys.insert(primaryKey, at: 0)
+        }
+        var targetKey = candidateKeys.first(where: { overrides[$0] != nil }) ?? primaryKey
+        if targetKey.isEmpty { targetKey = primaryKey }
+        var ov = overrides[targetKey] ?? SiteOverride(hidden: true, isPrivate: isPrivate ? true : nil)
+        if let rawName = rawName {
+            let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            ov.name = trimmed.isEmpty ? nil : trimmed
+        }
+        if let rawGroup = rawGroup {
+            let trimmed = rawGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+            ov.group = trimmed.isEmpty ? nil : trimmed
+        }
+        if ov.isEmpty {
+            overrides.removeValue(forKey: targetKey)
+        } else {
+            overrides[targetKey] = ov
+        }
+        if isPrivate {
+            storage.savePrivateSiteOverrides(overrides)
+        } else {
+            storage.savePublicSiteOverrides(overrides)
+        }
+        reloadConfig()
+        if !isPrivate {
+            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+        }
         NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
     }
 

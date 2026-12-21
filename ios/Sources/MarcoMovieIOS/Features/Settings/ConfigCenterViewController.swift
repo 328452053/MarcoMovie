@@ -2142,14 +2142,16 @@ public final class ConfigCenterViewController: UIViewController {
         }, for: .touchUpInside)
         rootStack.addArrangedSubview(openFullBtn)
 
-        // 3. Secondary CTA: Sync All Netdisk Cookies Immediately
+        // 3. Secondary CTA Row: Sync Cookie + Edit Source Remark
         let syncBtn = UIButton(type: .system)
-        syncBtn.setTitle(" 一键同步本机网盘 Cookie 到此源", for: .normal)
+        syncBtn.setTitle(" 同步网盘 Cookie", for: .normal)
         syncBtn.setTitleColor(MarcoColors.primaryText, for: .normal)
         syncBtn.tintColor = MarcoColors.accentTint
-        syncBtn.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+        syncBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        syncBtn.titleLabel?.adjustsFontSizeToFitWidth = true
+        syncBtn.titleLabel?.minimumScaleFactor = 0.85
         syncBtn.setImage(
-            MarcoSymbols.image("arrow.triangle.2.circlepath", pointSize: 13.5, weight: .semibold, hierarchicalColor: MarcoColors.accentTint),
+            MarcoSymbols.image("arrow.triangle.2.circlepath", pointSize: 13, weight: .semibold, hierarchicalColor: MarcoColors.accentTint),
             for: .normal
         )
         syncBtn.backgroundColor = MarcoColors.cardSurface
@@ -2159,9 +2161,74 @@ public final class ConfigCenterViewController: UIViewController {
         syncBtn.addAction(UIAction { [weak self] _ in
             self?.syncAllNetdiskCredentialsTapped()
         }, for: .touchUpInside)
-        rootStack.addArrangedSubview(syncBtn)
+
+        let remarkBtn = UIButton(type: .system)
+        remarkBtn.accessibilityIdentifier = "marco.config_center.floating.edit_remark.\(status.site.key)"
+        remarkBtn.setTitle(" 修改源备注", for: .normal)
+        remarkBtn.setTitleColor(MarcoColors.primaryText, for: .normal)
+        remarkBtn.tintColor = MarcoColors.accentTint
+        remarkBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        remarkBtn.titleLabel?.adjustsFontSizeToFitWidth = true
+        remarkBtn.titleLabel?.minimumScaleFactor = 0.85
+        remarkBtn.setImage(
+            MarcoSymbols.image("pencil", pointSize: 13, weight: .semibold, hierarchicalColor: MarcoColors.accentTint),
+            for: .normal
+        )
+        remarkBtn.backgroundColor = MarcoColors.cardSurface
+        remarkBtn.applyContinuousCorners(12)
+        remarkBtn.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        remarkBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        remarkBtn.addAction(UIAction { [weak self] _ in
+            self?.promptEditSourceCenterRemark(for: status)
+        }, for: .touchUpInside)
+
+        let secondaryRow = UIStackView(arrangedSubviews: [syncBtn, remarkBtn])
+        secondaryRow.axis = .horizontal
+        secondaryRow.spacing = 8
+        secondaryRow.distribution = .fillEqually
+        rootStack.addArrangedSubview(secondaryRow)
 
         return rootStack
+    }
+
+    private func promptEditSourceCenterRemark(for status: SourceConfigCenterStatus) {
+        MarcoHaptics.selection()
+        let subId = status.site.subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentSub = subId.isEmpty ? nil : store.storage.subscriptions().first(where: { $0.id == subId })
+        let alert = UIAlertController(
+            title: "修改源备注名称",
+            message: currentSub != nil
+                ? "可同时修改该配置中心卡片的备注名与所属订阅备注名称。"
+                : "自定义此源配置中心的展示备注名称（留空恢复默认原名）。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { tf in
+            tf.placeholder = "配置中心备注名称（留空恢复原名）"
+            tf.text = status.site.name
+            tf.clearButtonMode = .whileEditing
+        }
+        if let sub = currentSub {
+            alert.addTextField { tf in
+                tf.placeholder = "所属订阅备注名称"
+                tf.text = sub.name
+                tf.clearButtonMode = .whileEditing
+            }
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self, let fields = alert?.textFields else { return }
+            let siteRemark = fields.indices.contains(0) ? (fields[0].text ?? "") : ""
+            self.store.updateSiteRemark(name: siteRemark, group: nil, for: status.site)
+            if let sub = currentSub, fields.indices.contains(1) {
+                let subRemark = (fields[1].text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !subRemark.isEmpty && subRemark != sub.name {
+                    self.store.updateSubscriptionName(subRemark, for: sub.id)
+                }
+            }
+            MarcoHaptics.success()
+            self.refreshAllUI(refreshSourceCenters: true)
+        })
+        present(alert, animated: true)
     }
 
     private static func walletPalette(
@@ -3539,12 +3606,20 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
         navigationItem.largeTitleDisplayMode = .never
         view.backgroundColor = MarcoColors.canvasBackground
 
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
+        let allDrivesItem = UIBarButtonItem(
             title: "全部网盘",
             style: .plain,
             target: self,
             action: #selector(openGlobalConfigCenterTapped)
         )
+        let editRemarkItem = UIBarButtonItem(
+            title: "改备注",
+            style: .plain,
+            target: self,
+            action: #selector(editSourceRemarkTapped)
+        )
+        editRemarkItem.accessibilityIdentifier = "marco.source_config_center.edit_remark"
+        navigationItem.rightBarButtonItems = [allDrivesItem, editRemarkItem]
 
         setupLayout()
         buildHeaderCard()
@@ -4442,6 +4517,52 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
                 self.syncReceiptBanner.isHidden = false
             }
         }
+    }
+
+    @objc private func editSourceRemarkTapped() {
+        MarcoHaptics.selection()
+        let subId = site.subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentSub = subId.isEmpty ? nil : store.storage.subscriptions().first(where: { $0.id == subId })
+        let alert = UIAlertController(
+            title: "修改源备注名称",
+            message: currentSub != nil
+                ? "可同时修改当前配置中心与所属订阅的备注名称。"
+                : "自定义此源配置中心的展示备注名称（留空恢复默认原名）。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { [weak self] tf in
+            tf.placeholder = "配置中心备注名称（留空恢复原名）"
+            tf.text = self?.site.name
+            tf.clearButtonMode = .whileEditing
+        }
+        if let sub = currentSub {
+            alert.addTextField { tf in
+                tf.placeholder = "所属订阅备注名称"
+                tf.text = sub.name
+                tf.clearButtonMode = .whileEditing
+            }
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self, let fields = alert?.textFields else { return }
+            let siteRemark = fields.indices.contains(0) ? (fields[0].text ?? "") : ""
+            self.store.updateSiteRemark(name: siteRemark, group: nil, for: self.site)
+            if let sub = currentSub, fields.indices.contains(1) {
+                let subRemark = (fields[1].text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !subRemark.isEmpty && subRemark != sub.name {
+                    self.store.updateSubscriptionName(subRemark, for: sub.id)
+                }
+            }
+            if let refreshed = self.store.config.sites.first(where: { $0.key == self.site.key }) {
+                self.site = refreshed
+            }
+            let displayTitle = self.site.name.isEmpty ? "源配置中心" : self.site.name
+            self.navigationItem.title = displayTitle
+            self.titleLabel.text = displayTitle
+            MarcoHaptics.success()
+            self.refreshAuditUI()
+        })
+        present(alert, animated: true)
     }
 
     @objc private func openGlobalConfigCenterTapped() {
