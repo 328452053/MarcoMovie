@@ -78,7 +78,13 @@ public struct MarcoPhysicalDeckCardPose: Equatable, Sendable {
         result.alpha = max(0, min(1, mix(alpha, other.alpha)))
         result.shadowOpacity = max(0, min(1, mix(shadowOpacity, other.shadowOpacity)))
         let z = MarcoPhysicalDeckPhysics.clamp(depthFraction, min: 0, max: 1)
-        result.zPosition = z >= 1 ? other.zPosition : zPosition + (other.zPosition - zPosition) * z
+        if abs(zPosition - other.zPosition) < 1e-6 {
+            result.zPosition = other.zPosition
+        } else if abs(z - 0.5) < 1e-9 {
+            result.zPosition = Swift.max(zPosition, other.zPosition)
+        } else {
+            result.zPosition = z < 0.5 ? zPosition : other.zPosition
+        }
         result.isFocal = fraction < 0.5 ? isFocal : other.isFocal
         return result
     }
@@ -413,7 +419,7 @@ public enum MarcoPhysicalDeckPhysics {
             let pastWindow = row > 14.5
             if belowStage || pastWindow {
                 card.alpha = 0
-            } else if pastWindow || row > 12.5 {
+            } else if row > 12.5 {
                 card.alpha = (1 - smoothstep(12.5, 14.5, row)) * (1 - smoothstep(2.8, 4, -row))
             } else {
                 card.alpha = 1 - smoothstep(2.8, 4, -row)
@@ -438,9 +444,9 @@ public enum MarcoPhysicalDeckPhysics {
             card.rotationXRadians = 0
             card.rotationYRadians = 0
             card.rotationZRadians = slot.angle * away
-            // Background cards preserve the exact same ascending Z order (`i * zLayerStep`) as the stack,
-            // while ONLY the focal card lifts cleanly onto the top plane — zero Z-order swaps!
-            card.zPosition = Double(i) * zLayerStep + (1 - away) * Double(cardCount + 2) * zLayerStep
+            // Background cards preserve `i * zLayerStep` while the focal card occupies a disjoint upper band
+            // `(cardCount + 2 + i) * zLayerStep`, guaranteeing `|z_i - z_j| >= 64pt` for all `i != j` on every frame.
+            card.zPosition = Double(i == focal ? (cardCount + 2 + i) : i) * zLayerStep
             let overflow = max(firstSlot - Double(i), Double(i) - firstSlot - span)
             card.alpha = 1 - smoothstep(0, 1, overflow)
             card.shadowOpacity = 0.07 + 0.05 * (1 - away)
