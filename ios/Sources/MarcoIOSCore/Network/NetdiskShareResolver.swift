@@ -258,7 +258,16 @@ public final class NetdiskShareResolver: @unchecked Sendable {
         }
         let lower = trimmed.lowercased()
         if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
-            return detectDriveKey(for: trimmed, lineName: "") != nil
+            if detectDriveKey(for: trimmed, lineName: "") != nil {
+                return true
+            }
+            let lowerLine = lineName.lowercased()
+            let isExclusiveNetdiskAlias = lowerLine.contains("夸父")
+                || lowerLine.contains("优汐")
+                || lowerLine.contains("嘟嘟")
+                || lowerLine.contains("阿狸")
+            let looksLikeHls = lower.contains(".m3u8") || lower.contains(".m3u")
+            return isExclusiveNetdiskAlias && !looksLikeHls
         }
         return detectDriveKey(for: trimmed, lineName: lineName) != nil
     }

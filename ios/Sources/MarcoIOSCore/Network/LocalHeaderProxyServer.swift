@@ -2303,7 +2303,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 || pathLower.hasSuffix(".m3u8") || pathLower.hasSuffix(".m3u")
             {
                 suffix = "sub.m3u8"
-            } else if isRawKeyOrMapAsset {
+            } else if isRawKeyOrMapAsset && rawExt.isEmpty {
                 suffix = "asset.bin"
             } else if Self.hlsKnownSegmentExtensions.contains(rawExt) {
                 suffix = "seg.\(rawExt)"

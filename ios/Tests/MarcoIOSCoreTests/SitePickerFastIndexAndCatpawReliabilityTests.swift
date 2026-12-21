@@ -1192,7 +1192,7 @@ final class SitePickerFastIndexAndCatpawReliabilityTests: XCTestCase {
         )
         let bodyA = String(decoding: dataA, as: UTF8.self)
         XCTAssertTrue(bodyA.hasPrefix("#EXTM3U") && bodyA.contains("#EXT-X-ENDLIST"), "Manifest must not be truncated: \(bodyA)")
-        XCTAssertTrue(bodyA.contains("/proxy/\(sidA)/asset.bin?u=") && bodyA.contains("&raw=1"), "AES-128 .key URI must use asset.bin&raw=1, got: \(bodyA)")
+        XCTAssertTrue(bodyA.contains("/proxy/\(sidA)/seg.key?u=") && bodyA.contains("&raw=1"), "AES-128 .key URI must use seg.key&raw=1, got: \(bodyA)")
         XCTAssertTrue(bodyA.contains("/proxy/\(sidA)/seg.ts?u=") && bodyA.contains("&enc=1"), "Encrypted segment must carry &enc=1, got: \(bodyA)")
 
         // B. Extensionless URL returning 206 Partial Content with `#EXTM3U` prefix MUST re-fetch full 200 playlist

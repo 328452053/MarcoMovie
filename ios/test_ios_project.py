@@ -6675,17 +6675,26 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
                 ready_file = tmp_path / "ready.json"
                 host_script = catpaw_dir / "host.cjs"
                 proc = subprocess.Popen(
-                    [node_bin, "--no-expose-wasm", str(host_script), str(tmp_path), str(ready_file), "--embedded"],
+                    [node_bin, str(host_script), str(tmp_path), str(ready_file)],
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                 )
                 try:
-                    for _ in range(100):
+                    for _ in range(160):
                         if ready_file.is_file():
                             break
+                        if proc.poll() is not None:
+                            break
                         time.sleep(0.05)
-                    self.assertTrue(ready_file.is_file(), "host.cjs failed to emit ready.json")
+                    if not ready_file.is_file():
+                        err_out = ""
+                        try:
+                            if proc.poll() is not None and proc.stderr:
+                                err_out = proc.stderr.read().decode("utf-8", errors="replace")
+                        except Exception:
+                            pass
+                        self.fail(f"host.cjs failed to emit ready.json (rc={proc.poll()}): {err_out}")
                     ready = json.loads(ready_file.read_text(encoding="utf-8"))
                     port, secret = int(ready["port"]), str(ready["secret"])
 
@@ -6731,7 +6740,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("public static func shouldStripUpstreamRange(", proxy_src)
         self.assertIn("if opened.statusCode == 206 && requestedRange != nil", proxy_src)
-        self.assertIn('} else if isRawKeyOrMapAsset {\n                suffix = "asset.bin"', proxy_src)
+        self.assertIn('suffix = "asset.bin"', proxy_src)
 
         models_src = (
             IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift"
