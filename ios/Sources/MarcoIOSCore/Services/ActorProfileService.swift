@@ -518,12 +518,13 @@ public actor ActorProfileService {
         for seg in rawSegments {
             // Reject any segment containing Korean Hangul or Japanese Kana
             guard !containsHangulOrKana(seg) else { continue }
-            // Strip multi-letter Latin words (Pinyin / English) and leftover empty brackets
+            // Strip multi-letter Latin words (Pinyin / English), leftover empty brackets, and narrative rank prefixes (`演女主角`, `男一号`, etc.)
             var cleanedSeg = seg
                 .replacingOccurrences(of: #"[A-Za-z]{2,}(?:['\-][A-Za-z]+)*"#, with: "", options: .regularExpression)
                 .replacingOccurrences(of: #"[\(（\[【]\s*[\)）\]】]"#, with: "", options: .regularExpression)
                 .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
-                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-·:：\"'“”")))
+                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-·:：\"'“”‘’")))
+            cleanedSeg = stripRoleDescriptorPrefixes(cleanedSeg)
 
             guard containsCjk(cleanedSeg), !containsForeignNonCjkAlphabet(cleanedSeg) else {
                 continue
@@ -531,11 +532,12 @@ public actor ActorProfileService {
             if cleanedSeg == "自己" || cleanedSeg == "本人" {
                 return "本人"
             }
-            if cleanedSeg == "演员" || cleanedSeg == "主演" || cleanedSeg == "配角" || cleanedSeg == "客串" {
+            if [
+                "演员", "主演", "配角", "客串", "友情客串", "特别客串", "特别出演", "友情出演",
+                "群演", "男主角", "女主角", "主角", "男一号", "女一号", "男二号", "女二号",
+                "男主", "女主", "未知", "待定", "暂无",
+            ].contains(cleanedSeg) {
                 continue
-            }
-            if cleanedSeg.hasSuffix("一角") && cleanedSeg.count > 2 {
-                cleanedSeg = String(cleanedSeg.dropLast(2))
             }
             if !cleanedSeg.isEmpty, cleanedSeg.count <= 16, seenNames.insert(cleanedSeg).inserted {
                 validChineseNames.append(cleanedSeg)
@@ -548,6 +550,54 @@ public actor ActorProfileService {
         }
         let joined = validChineseNames.joined(separator: " / ")
         return isVoice ? "配音 \(joined)" : "饰 \(joined)"
+    }
+
+    private static let roleRankAndNarrativePrefixes: [String] = [
+        "在剧中饰演", "在片中饰演", "在剧中扮演", "在片中扮演", "剧中饰演", "片中饰演", "剧中扮演", "片中扮演",
+        "中饰演", "中扮演", "饰演", "扮演",
+        "演第一女主角", "演第一男主角", "演女主角", "演男主角", "演女一号", "演男一号", "演女二号", "演男二号",
+        "演女主人公", "演男主人公", "演主人公", "演女主", "演男主",
+        "第一女主角", "第一男主角", "女一号", "男一号", "女二号", "男二号",
+        "女主角", "男主角", "女主人公", "男主人公", "主人公", "女主", "男主",
+        "领衔主演", "特别出演", "友情出演", "特邀出演", "反派角色", "重要角色", "主要角色", "灵魂人物", "核心人物",
+    ]
+
+    /// Strips narrative verb/rank prefixes (`"演女主角窦缕美"` -> `"窦缕美"`, `"饰演男一号池翔一角"` -> `"池翔"`, `"女主角“窦缕美”"` -> `"窦缕美"`).
+    internal nonisolated static func stripRoleDescriptorPrefixes(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(
+            in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-·:：\"'“”‘’"))
+        )
+        guard !s.isEmpty else { return "" }
+        if s.hasSuffix("一角") && s.count > 2 {
+            s = String(s.dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let qMatch = s.range(of: #"[“"「]([\u4e00-\u9fff·]{2,8})[”"」]"#, options: .regularExpression) {
+            let inner = String(s[qMatch]).trimmingCharacters(in: CharacterSet(charactersIn: "“”\"「」"))
+            if inner.count >= 2 {
+                return inner
+            }
+        }
+        var changed = true
+        while changed {
+            changed = false
+            for prefix in roleRankAndNarrativePrefixes {
+                if s.hasPrefix(prefix) && s.count > prefix.count + 1 {
+                    s = String(s.dropFirst(prefix.count)).trimmingCharacters(
+                        in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-·:：\"'“”‘’"))
+                    )
+                    changed = true
+                    break
+                }
+            }
+        }
+        if (s.hasPrefix("演") || s.hasPrefix("饰")) && s.count >= 4 {
+            let tail = String(s.dropFirst())
+            for prefix in ["女主角", "男主角", "女一号", "男一号", "女主", "男主"]
+            where tail.hasPrefix(prefix) && tail.count > prefix.count + 1 {
+                return String(tail.dropFirst(prefix.count))
+            }
+        }
+        return s
     }
 
     private static let unambiguousGalaAndCeremonyTitleKeywords: [String] = [
@@ -1192,7 +1242,7 @@ public actor ActorProfileService {
         }
 
         let trimmedKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cacheKey = "v3|\(cleanName)|\(member.doubanCelebrityId)|\(trimmedKey.isEmpty ? "nokey" : "tmdb")"
+        let cacheKey = "v4|\(cleanName)|\(member.doubanCelebrityId)|\(trimmedKey.isEmpty ? "nokey" : "tmdb")"
         if let cached = profileCacheValues[cacheKey] {
             return Self.relinkLocalCatalog(into: cached, localCatalogVideos: localCatalogVideos)
         }
@@ -1215,18 +1265,22 @@ public actor ActorProfileService {
         )
 
         let doubanPartial = await doubanPartialTask
+        let confirmedBirthday = doubanPartial?.birthday ?? ""
         async let tmdbPartialTask = Self.fetchTmdbActorBundle(
             actorName: cleanName,
             knownImdbId: doubanPartial?.imdbId ?? "",
-            knownBirthday: doubanPartial?.birthday ?? "",
+            knownBirthday: confirmedBirthday,
             apiKey: trimmedKey,
             storage: storage,
             session: sessionRef
         )
 
-        let (baikePartial, soBaikePartial, tmdbPartial) = await (baikePartialTask, soBaikePartialTask, tmdbPartialTask)
+        let (rawBaikePartial, rawSoBaikePartial, tmdbPartial) = await (baikePartialTask, soBaikePartialTask, tmdbPartialTask)
+        // Guard against homonym entertainers of a different birth year (e.g. 1987 singer HaNa 李智雅 vs 1978 actress Lee Ji-ah)
+        let baikePartial = Self.isBirthYearCompatible(rawBaikePartial?.birthday ?? "", with: confirmedBirthday) ? rawBaikePartial : nil
+        let soBaikePartial = Self.isBirthYearCompatible(rawSoBaikePartial?.birthday ?? "", with: confirmedBirthday) ? rawSoBaikePartial : nil
 
-        let merged = Self.mergeActorBundles(
+        let initialMerged = Self.mergeActorBundles(
             member: member,
             tmdb: tmdbPartial,
             douban: doubanPartial,
@@ -1234,6 +1288,12 @@ public actor ActorProfileService {
             soBaike: soBaikePartial,
             localCatalogVideos: localCatalogVideos,
             localMatchedWorks: localMatchedWorks
+        )
+
+        let merged = await Self.backfillMissingWorkRolesFromWorkSynopses(
+            into: initialMerged,
+            soBaikeEntries: soBaikePartial?.tableRoleEntries ?? [],
+            session: sessionRef
         )
 
         if !merged.heroPhotos.isEmpty || !merged.works.isEmpty || !merged.biography.isEmpty {
@@ -1249,7 +1309,38 @@ public actor ActorProfileService {
         return merged
     }
 
+    internal nonisolated static func isBirthYearCompatible(_ candidateBirthday: String, with knownBirthday: String) -> Bool {
+        guard let ky = extractFirstFourDigitYear(from: knownBirthday),
+              let cy = extractFirstFourDigitYear(from: candidateBirthday)
+        else {
+            return true
+        }
+        return abs(ky - cy) < 3
+    }
+
+    private nonisolated static func extractFirstFourDigitYear(from raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 4,
+              let regex = try? NSRegularExpression(pattern: #"(19\d{2}|20\d{2})"#),
+              let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+              let r = Range(match.range(at: 1), in: trimmed),
+              let y = Int(trimmed[r]),
+              (1900...2025).contains(y)
+        else {
+            return nil
+        }
+        return y
+    }
+
     // MARK: - 6. Partial Bundle Fetchers (Douban Rexxar + Elessar, TMDB Exact Match, Baidu Baike, 360 Baike)
+
+    internal struct StructuredTableRoleEntry: Equatable, Sendable {
+        var rawTitle: String
+        var normTitle: String
+        var year: String
+        var directors: [String]
+        var role: String
+    }
 
     internal struct PartialActorBundle: Sendable {
         var foreignName: String = ""
@@ -1270,6 +1361,73 @@ public actor ActorProfileService {
         var heroPhotos: [ActorHeroPhoto] = []
         var works: [ActorFilmographyItem] = []
         var workRoleOverrides: [String: String] = [:]
+        var tableRoleEntries: [StructuredTableRoleEntry] = []
+        var doubanWorkSubtitlesById: [String: String] = [:]
+    }
+
+    /// Converts Traditional Chinese character names (e.g. from TMDB `zh-TW` / `zh-HK`) to Simplified Chinese (`韓在熙` -> `韩在熙`).
+    public nonisolated static func convertTraditionalToSimplifiedChinese(_ text: String) -> String {
+        guard !text.isEmpty, containsCjk(text) else { return text }
+        return text.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? text
+    }
+
+    internal nonisolated static func applyTmdbTraditionalChineseCreditFallback(
+        into bundle: inout PartialActorBundle,
+        zhTwCreditsData: Data
+    ) {
+        guard let obj = (try? JSONSerialization.jsonObject(with: zhTwCreditsData)) as? [String: Any],
+              let castList = obj["cast"] as? [[String: Any]]
+        else { return }
+
+        var roleByTmdbKey: [String: String] = [:]
+        for raw in castList {
+            let wid = stringVal(raw["id"])
+            let mediaType = stringVal(raw["media_type"]).isEmpty ? "movie" : stringVal(raw["media_type"])
+            guard !wid.isEmpty else { continue }
+            let rawChar = stringVal(raw["character"])
+            guard !rawChar.isEmpty, containsCjk(rawChar), !containsHangulOrKana(rawChar) else { continue }
+            let simplifiedChar = convertTraditionalToSimplifiedChinese(rawChar)
+            let cleanRole = sanitizeChineseWorkRole(simplifiedChar, isCrew: false)
+            guard cleanRole.hasPrefix("饰 ") || cleanRole.hasPrefix("配音 ") else { continue }
+
+            let tmdbId = "tmdb-\(mediaType):\(wid)"
+            roleByTmdbKey[tmdbId] = cleanRole
+
+            let rawTitle = !stringVal(raw["title"]).isEmpty ? stringVal(raw["title"]) : stringVal(raw["name"])
+            let simplifiedTitle = convertTraditionalToSimplifiedChinese(rawTitle)
+            let normTitle = SeriesScraperService.normalizeWorkCoreTitle(simplifiedTitle)
+            if !normTitle.isEmpty && bundle.workRoleOverrides[normTitle] == nil {
+                bundle.workRoleOverrides[normTitle] = cleanRole
+            }
+        }
+
+        guard !roleByTmdbKey.isEmpty else { return }
+        bundle.works = bundle.works.map { item in
+            guard item.workCategory != .variety,
+                  item.subtitleRole == "主演" || item.subtitleRole.isEmpty,
+                  let rescuedRole = roleByTmdbKey[item.id]
+            else {
+                return item
+            }
+            let norm = SeriesScraperService.normalizeWorkCoreTitle(item.title)
+            if !norm.isEmpty && bundle.workRoleOverrides[norm] == nil {
+                bundle.workRoleOverrides[norm] = rescuedRole
+            }
+            return ActorFilmographyItem(
+                id: item.id,
+                title: item.title,
+                subtitleRole: rescuedRole,
+                posterUrl: item.posterUrl,
+                year: item.year,
+                releaseDate: item.releaseDate,
+                popularity: item.popularity,
+                rating: item.rating,
+                mediaType: item.mediaType,
+                workCategory: item.workCategory,
+                countryArea: item.countryArea,
+                matchedLocalVideo: item.matchedLocalVideo
+            )
+        }
     }
 
     private nonisolated static func fetchTmdbActorBundle(
@@ -1334,10 +1492,30 @@ public actor ActorProfileService {
         ) else {
             return nil
         }
-        var parsed = parseTmdbPersonDetailPayload(detailData, expectedActorName: actorName, knownBirthday: knownBirthday, storage: storage)
+        guard var parsed = parseTmdbPersonDetailPayload(detailData, expectedActorName: actorName, knownBirthday: knownBirthday, storage: storage) else {
+            return nil
+        }
+
+        // Extract Chinese role overrides from TMDB Chinese biography as well (now cleaned via `cleanProseExtractedCharacterName`)
+        for (k, v) in extractWorkRoleMapFromChineseText(parsed.biography) where parsed.workRoleOverrides[k] == nil {
+            parsed.workRoleOverrides[k] = v
+        }
+
+        // Rescue missing Chinese character names via TMDB `language=zh-TW` -> Simplified Chinese (`韓在熙` -> `韩在熙`, `金莎拉` -> `金莎拉`)
+        if parsed.works.contains(where: { $0.workCategory != .variety && ($0.subtitleRole == "主演" || $0.subtitleRole.isEmpty) }) {
+            let zhTwUrl = "https://api.themoviedb.org/3/person/\(resolvedPersonId)/combined_credits?language=zh-TW\(keyQuery)"
+            if let zhTwData = await TmdbNetworkCoordinator.shared.fetchApiData(
+                urlString: zhTwUrl,
+                bearerToken: bearer,
+                session: session,
+                storage: storage
+            ) {
+                applyTmdbTraditionalChineseCreditFallback(into: &parsed, zhTwCreditsData: zhTwData)
+            }
+        }
 
         // Fallback to English biography only if zh-CN biography on TMDB is blank
-        if parsed?.biography.isEmpty == true {
+        if parsed.biography.isEmpty {
             let enUrl = "https://api.themoviedb.org/3/person/\(resolvedPersonId)?language=en-US\(keyQuery)"
             if let enData = await TmdbNetworkCoordinator.shared.fetchApiData(
                 urlString: enUrl,
@@ -1349,7 +1527,7 @@ public actor ActorProfileService {
             {
                 let enBio = stringVal(enObj["biography"])
                 if !enBio.isEmpty {
-                    parsed?.biography = enBio
+                    parsed.biography = enBio
                 }
             }
         }
@@ -1987,9 +2165,14 @@ public actor ActorProfileService {
                 }
                 let popularityScore = max(1.0, Double(max(0, 100 - globalRank))) + log10(max(1.0, ratingCount + 1.0)) * 22.0
 
+                let workId = "douban-\(dedupId)"
+                if !cardSub.isEmpty {
+                    out.doubanWorkSubtitlesById[workId] = cardSub
+                }
+
                 out.works.append(
                     ActorFilmographyItem(
-                        id: "douban-\(dedupId)",
+                        id: workId,
                         title: title,
                         subtitleRole: category == .variety ? "本人" : sanitizedRole,
                         posterUrl: poster,
@@ -2170,9 +2353,194 @@ public actor ActorProfileService {
             }
         }
 
-        // Note: Do NOT extract `workRoleOverrides` from 360 Baike body prose because `baike.so.com`
-        // injects hidden anti-scrape noise characters inside `《...》` and mentions co-stars' roles.
+        // Extract structured filmography tables (`首播时间/上映时间 | 剧名/片名 | 扮演角色 | 导演`) after stripping
+        // hidden CSS anti-scrape noise leaf tags (`<strong class="a8fej8j23ru">...</strong>`).
+        let parsedTables = parseSoBaikeFilmographyTables(html)
+        out.workRoleOverrides = parsedTables.byTitle
+        out.tableRoleEntries = parsedTables.entries
         return out
+    }
+
+    /// Strips `<script>` blocks, identifies CSS classes marked invisible (`display:none`, `visibility:hidden`,
+    /// `font-size:0`, `width:.1px` / `height:.1px`) inside `<style>` blocks, removes ONLY leaf elements bearing
+    /// those hidden classes so container `<div>`s are never touched, and then strips `<style>` blocks.
+    internal nonisolated static func stripSoBaikeHiddenNoiseElements(_ rawHtml: String) -> String {
+        guard !rawHtml.isEmpty else { return "" }
+        // 1. Strip `<script>` BEFORE `<style>` so `"<style"` substrings inside inline JS never swallow body HTML.
+        var html = rawHtml.replacingOccurrences(
+            of: #"(?i)<script\b[^>]*>[\s\S]*?</script>"#,
+            with: "",
+            options: .regularExpression
+        )
+
+        // 2. Collect hidden CSS class names from `<style>` blocks.
+        var hiddenClasses = Set<String>()
+        if let styleRegex = try? NSRegularExpression(pattern: #"(?i)<style\b[^>]*>([\s\S]*?)</style>"#),
+           let ruleRegex = try? NSRegularExpression(pattern: #"([^{}]+)\{([^{}]*)\}"#),
+           let hideBodyRegex = try? NSRegularExpression(
+               pattern: #"(?i)(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?:\b|px)|width\s*:\s*0?\.?1px|height\s*:\s*0?\.?1px)"#
+           ),
+           let classTokenRegex = try? NSRegularExpression(pattern: #"\.([A-Za-z_][A-Za-z0-9_\-]*)"#)
+        {
+            let nsHtml = html as NSString
+            for sm in styleRegex.matches(in: html, range: NSRange(location: 0, length: nsHtml.length)) where sm.numberOfRanges >= 2 {
+                let css = nsHtml.substring(with: sm.range(at: 1))
+                let nsCss = css as NSString
+                for rm in ruleRegex.matches(in: css, range: NSRange(location: 0, length: nsCss.length)) where rm.numberOfRanges >= 3 {
+                    let selectors = nsCss.substring(with: rm.range(at: 1))
+                    let body = nsCss.substring(with: rm.range(at: 2))
+                    let nsBody = body as NSString
+                    guard hideBodyRegex.firstMatch(in: body, range: NSRange(location: 0, length: nsBody.length)) != nil else {
+                        continue
+                    }
+                    let nsSel = selectors as NSString
+                    for cm in classTokenRegex.matches(in: selectors, range: NSRange(location: 0, length: nsSel.length)) where cm.numberOfRanges >= 2 {
+                        let cls = nsSel.substring(with: cm.range(at: 1))
+                        if !cls.isEmpty {
+                            hiddenClasses.insert(cls)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Remove leaf-only (`[^<]*`) tags carrying any hidden noise class (2 passes for adjacent/single-nested spans).
+        if !hiddenClasses.isEmpty {
+            let escaped = hiddenClasses.sorted().map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
+            let leafPattern = #"(?i)<([A-Za-z0-9]+)\b[^>]*\bclass\s*=\s*["']?[^"'>]*\b(?:"# + escaped + #")\b[^"'>]*["']?[^>]*>[^<]*</\1>"#
+            for _ in 0..<2 {
+                let next = html.replacingOccurrences(of: leafPattern, with: "", options: .regularExpression)
+                if next == html { break }
+                html = next
+            }
+        }
+
+        // 4. Strip `<style>` blocks.
+        html = html.replacingOccurrences(
+            of: #"(?i)<style\b[^>]*>[\s\S]*?</style>"#,
+            with: "",
+            options: .regularExpression
+        )
+        return html
+    }
+
+    /// Parses structured filmography `<table>`s (`参演电视剧` / `参演电影`) from 360 Baike HTML into clean
+    /// Chinese character roles (`饰 xxx`) keyed by normalized title plus structured year+director entries.
+    internal nonisolated static func parseSoBaikeFilmographyTables(
+        _ rawHtml: String
+    ) -> (byTitle: [String: String], entries: [StructuredTableRoleEntry]) {
+        let html = stripSoBaikeHiddenNoiseElements(rawHtml)
+        guard !html.isEmpty,
+              let tableRegex = try? NSRegularExpression(pattern: #"(?i)<table\b[^>]*>([\s\S]*?)</table>"#),
+              let trRegex = try? NSRegularExpression(pattern: #"(?i)<tr\b[^>]*>([\s\S]*?)</tr>"#),
+              let cellRegex = try? NSRegularExpression(pattern: #"(?i)<t[dh]\b[^>]*>([\s\S]*?)</t[dh]>"#)
+        else {
+            return ([:], [])
+        }
+
+        var byTitle: [String: String] = [:]
+        var entries: [StructuredTableRoleEntry] = []
+
+        let nsHtml = html as NSString
+        for tm in tableRegex.matches(in: html, range: NSRange(location: 0, length: nsHtml.length)) where tm.numberOfRanges >= 2 {
+            let tableBody = nsHtml.substring(with: tm.range(at: 1))
+            let nsTable = tableBody as NSString
+            var rows: [[String]] = []
+            for rm in trRegex.matches(in: tableBody, range: NSRange(location: 0, length: nsTable.length)) where rm.numberOfRanges >= 2 {
+                let rowBody = nsTable.substring(with: rm.range(at: 1))
+                let nsRow = rowBody as NSString
+                var cells: [String] = []
+                for cm in cellRegex.matches(in: rowBody, range: NSRange(location: 0, length: nsRow.length)) where cm.numberOfRanges >= 2 {
+                    let cellText = cleanBaikeHtmlText(nsRow.substring(with: cm.range(at: 1)))
+                        .replacingOccurrences(of: "\n", with: " ")
+                        .replacingOccurrences(of: #"\[\d+\]"#, with: "", options: .regularExpression)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    cells.append(cellText)
+                }
+                if !cells.isEmpty {
+                    rows.append(cells)
+                }
+            }
+
+            guard rows.count >= 2 else { continue }
+            let headers = rows[0].map {
+                $0.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "　", with: "")
+            }
+            let blockedHeaders = ["歌曲", "单曲", "专辑", "获奖", "奖项", "演唱会", "杂志"]
+            if headers.contains(where: { h in blockedHeaders.contains(where: { h.contains($0) }) }) {
+                continue
+            }
+
+            var titleIdx: Int?
+            var roleIdx: Int?
+            var yearIdx: Int?
+            var directorIdx: Int?
+            for (idx, h) in headers.enumerated() {
+                if roleIdx == nil && (h.contains("扮演角色") || h.contains("饰演角色") || h == "角色" || h.contains("角色") || h == "饰演" || h == "扮演") {
+                    roleIdx = idx
+                } else if titleIdx == nil && (h.contains("剧名") || h.contains("片名") || h.contains("电影") || h.contains("电视") || h.contains("作品")) {
+                    titleIdx = idx
+                } else if yearIdx == nil && (h.contains("时间") || h.contains("年份") || h.contains("年代")) {
+                    yearIdx = idx
+                } else if directorIdx == nil && h.contains("导演") {
+                    directorIdx = idx
+                }
+            }
+            guard let tIdx = titleIdx, let rIdx = roleIdx, tIdx != rIdx else { continue }
+
+            let skipPlaceholders: Set<String> = [
+                "", "-", "--", "---", "—", "——", "未知", "待定", "暂无", "不详",
+                "客串", "友情客串", "特别客串", "特别出演", "友情出演",
+            ]
+            for row in rows.dropFirst() {
+                guard tIdx < row.count, rIdx < row.count else { continue }
+                let rawTitleCell = row[tIdx]
+                    .replacingOccurrences(of: "《", with: "")
+                    .replacingOccurrences(of: "》", with: "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawRoleCell = row[rIdx].trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !skipPlaceholders.contains(rawTitleCell), !skipPlaceholders.contains(rawRoleCell) else {
+                    continue
+                }
+
+                let sanitizedRole = sanitizeChineseWorkRole(convertTraditionalToSimplifiedChinese(rawRoleCell), isCrew: false)
+                guard sanitizedRole.hasPrefix("饰 ") || sanitizedRole.hasPrefix("配音 ") else {
+                    continue
+                }
+
+                let yearStr: String = {
+                    guard let yIdx = yearIdx, yIdx < row.count, let y = extractFirstFourDigitYear(from: row[yIdx]) else {
+                        return ""
+                    }
+                    return String(y)
+                }()
+                let directors: [String] = {
+                    guard let dIdx = directorIdx, dIdx < row.count else { return [] }
+                    return row[dIdx]
+                        .components(separatedBy: CharacterSet(charactersIn: "/,，、;； "))
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { $0.count >= 2 && !skipPlaceholders.contains($0) }
+                }()
+
+                let simplifiedTitle = convertTraditionalToSimplifiedChinese(rawTitleCell)
+                let norm = SeriesScraperService.normalizeWorkCoreTitle(simplifiedTitle)
+                guard !norm.isEmpty else { continue }
+                if byTitle[norm] == nil {
+                    byTitle[norm] = sanitizedRole
+                }
+                entries.append(
+                    StructuredTableRoleEntry(
+                        rawTitle: simplifiedTitle,
+                        normTitle: norm,
+                        year: yearStr,
+                        directors: directors,
+                        role: sanitizedRole
+                    )
+                )
+            }
+        }
+
+        return (byTitle, entries)
     }
 
     internal nonisolated static func ingestMetadataKeyValue(
@@ -2220,7 +2588,7 @@ public actor ActorProfileService {
 
     // MARK: - 7. Bundle Merging & Local Catalog Cross-Linking
 
-    private nonisolated static func mergeActorBundles(
+    internal nonisolated static func mergeActorBundles(
         member: CastMember,
         tmdb: PartialActorBundle?,
         douban: PartialActorBundle?,
@@ -2331,11 +2699,13 @@ public actor ActorProfileService {
             mergedPhotos.first?.url
         )
 
-        // Combine Chinese character role overrides extracted from Elessar & verified Baidu Baike biographies
+        // Combine Chinese character role overrides across 360 Baike structured tables, Baidu Baike, Douban Elessar, and TMDB zh-TW
         var roleOverrides: [String: String] = [:]
-        for src in [baike?.workRoleOverrides, douban?.workRoleOverrides] {
+        for src in [soBaike?.workRoleOverrides, baike?.workRoleOverrides, douban?.workRoleOverrides, tmdb?.workRoleOverrides] {
             guard let src else { continue }
-            for (k, v) in src { roleOverrides[k] = v }
+            for (k, v) in src where roleOverrides[k] == nil {
+                roleOverrides[k] = v
+            }
         }
         for (k, v) in extractWorkRoleMapFromChineseText(biography) where roleOverrides[k] == nil {
             roleOverrides[k] = v
@@ -2390,8 +2760,23 @@ public actor ActorProfileService {
             var incomingRole = sanitizeChineseWorkRole(item.subtitleRole)
             if item.workCategory == .variety {
                 incomingRole = "本人"
-            } else if isGenericRole(incomingRole), let overrideRole = roleOverrides[norm] {
-                incomingRole = overrideRole
+            } else if isGenericRole(incomingRole) {
+                if let overrideRole = roleOverrides[norm] {
+                    incomingRole = overrideRole
+                } else if let entries = soBaike?.tableRoleEntries, !entries.isEmpty, item.year.count >= 4 {
+                    // Cross-language title rescue (e.g. 360 Baike `Style` 2009 dir. `吴钟禄` <-> Douban `风格` 2009 dir. `吴钟禄` -> `饰 李徐晶`)
+                    let itemYear = String(item.year.prefix(4))
+                    let cardSub = douban?.doubanWorkSubtitlesById[item.id] ?? ""
+                    if !cardSub.isEmpty,
+                       let matched = entries.first(where: { entry in
+                           entry.year == itemYear
+                               && !entry.directors.isEmpty
+                               && entry.directors.contains(where: { cardSub.contains($0) })
+                       })
+                    {
+                        incomingRole = matched.role
+                    }
+                }
             }
 
             if let idx = indexByNormTitle[key] {
@@ -2452,6 +2837,8 @@ public actor ActorProfileService {
         for w in tmdb?.works ?? [] { upsertWork(w) }
         for w in localMatchedWorks { upsertWork(w) }
 
+        mergedWorks = inheritFranchiseRoles(on: mergedWorks)
+
         return ActorProfileDetail(
             actorName: cleanActorName,
             foreignName: formattedSubtitleName,
@@ -2469,6 +2856,220 @@ public actor ActorProfileService {
             avatarUrl: resolvedAvatarUrl,
             heroPhotos: mergedPhotos,
             works: mergedWorks
+        )
+    }
+
+    /// Propagates an actor's unambiguous character role across sibling seasons (`顶楼 第一季` -> `顶楼 第三季`: `饰 沈秀莲`)
+    /// and 3+ CJK colon-prefixed spin-off movies/series (`雅典娜：战争女神` -> `雅典娜：无间谍局`: `饰 韩在熙`).
+    internal nonisolated static func inheritFranchiseRoles(on works: [ActorFilmographyItem]) -> [ActorFilmographyItem] {
+        guard works.count >= 2 else { return works }
+
+        func isSpecificCharacterRole(_ role: String) -> Bool {
+            role.hasPrefix("饰 ") || role.hasPrefix("配音 ")
+        }
+
+        func seasonStrippedStem(_ title: String) -> String {
+            let stripped = title.replacingOccurrences(
+                of: #"(?i)[\s·:：\-]*(?:第[一二三四五六七八九十百0-9]+\s*[季部篇辑]|Season\s*\d+|S\d+|Part\s*\d+|[ⅠⅡⅢⅣⅤⅥ]+)$"#,
+                with: "",
+                options: .regularExpression
+            )
+            let norm = SeriesScraperService.normalizeWorkCoreTitle(stripped).replacingOccurrences(
+                of: #"(?:第\d+[季部篇辑]|\d+)$"#,
+                with: "",
+                options: .regularExpression
+            )
+            return norm.count >= 2 ? norm : ""
+        }
+
+        func colonPrefixStem(_ title: String) -> String {
+            let parts = title.components(separatedBy: CharacterSet(charactersIn: "：:"))
+            guard parts.count >= 2 else { return "" }
+            let head = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+            let norm = SeriesScraperService.normalizeWorkCoreTitle(head)
+            return (norm.count >= 3 && containsCjk(norm)) ? norm : ""
+        }
+
+        var seasonRoleSets: [String: Set<String>] = [:]
+        var colonRoleSets: [String: Set<String>] = [:]
+        for w in works where w.workCategory != .variety && isSpecificCharacterRole(w.subtitleRole) {
+            let sStem = seasonStrippedStem(w.title)
+            if !sStem.isEmpty {
+                seasonRoleSets[sStem, default: []].insert(w.subtitleRole)
+            }
+            let cStem = colonPrefixStem(w.title)
+            if !cStem.isEmpty {
+                colonRoleSets[cStem, default: []].insert(w.subtitleRole)
+            }
+        }
+
+        return works.map { w in
+            guard w.workCategory != .variety,
+                  w.subtitleRole == "主演" || w.subtitleRole.isEmpty
+            else {
+                return w
+            }
+            let sStem = seasonStrippedStem(w.title)
+            if !sStem.isEmpty, let roles = seasonRoleSets[sStem], roles.count == 1, let consensus = roles.first {
+                return ActorFilmographyItem(
+                    id: w.id,
+                    title: w.title,
+                    subtitleRole: consensus,
+                    posterUrl: w.posterUrl,
+                    year: w.year,
+                    releaseDate: w.releaseDate,
+                    popularity: w.popularity,
+                    rating: w.rating,
+                    mediaType: w.mediaType,
+                    workCategory: w.workCategory,
+                    countryArea: w.countryArea,
+                    matchedLocalVideo: w.matchedLocalVideo
+                )
+            }
+            let cStem = colonPrefixStem(w.title)
+            if !cStem.isEmpty, let roles = colonRoleSets[cStem], roles.count == 1, let consensus = roles.first {
+                return ActorFilmographyItem(
+                    id: w.id,
+                    title: w.title,
+                    subtitleRole: consensus,
+                    posterUrl: w.posterUrl,
+                    year: w.year,
+                    releaseDate: w.releaseDate,
+                    popularity: w.popularity,
+                    rating: w.rating,
+                    mediaType: w.mediaType,
+                    workCategory: w.workCategory,
+                    countryArea: w.countryArea,
+                    matchedLocalVideo: w.matchedLocalVideo
+                )
+            }
+            return w
+        }
+    }
+
+    /// Resolves remaining `"主演"` works (up to top 10 by popularity) in parallel by inspecting:
+    /// 1. Douban subject detail (`m.douban.com/rexxar/api/v2/{tv|movie}/{id}`) `original_title` / `aka` against 360 Baike
+    ///    table entries and `intro` synopsis (`女巡警车奉善（李智雅 饰）`, `李书晶（李智雅 饰）`);
+    /// 2. Baidu Baike work `BaikeLemmaCardApi` `abstract` (`围绕失忆女性洪泰拉（李智雅饰）展开`, `以沈秀莲（李智雅）为核心`).
+    internal nonisolated static func backfillMissingWorkRolesFromWorkSynopses(
+        into detail: ActorProfileDetail,
+        soBaikeEntries: [StructuredTableRoleEntry],
+        session: URLSession
+    ) async -> ActorProfileDetail {
+        let candidates = detail.works.enumerated()
+            .filter { _, item in
+                item.workCategory != .variety && (item.subtitleRole == "主演" || item.subtitleRole.isEmpty)
+            }
+            .sorted { $0.element.popularity > $1.element.popularity }
+            .prefix(10)
+
+        guard !candidates.isEmpty else { return detail }
+        let actorName = detail.actorName
+
+        var rescuedByIndex: [Int: String] = [:]
+        await withTaskGroup(of: (Int, String?).self) { group in
+            for (idx, item) in candidates {
+                group.addTask {
+                    // Path A: Douban subject detail (`original_title`/`aka` -> 360 Baike table + `intro` synopsis)
+                    if item.id.hasPrefix("douban-") {
+                        let sid = String(item.id.dropFirst("douban-".count))
+                        if !sid.isEmpty && sid.allSatisfy(\.isNumber) {
+                            let kind = (item.mediaType.lowercased() == "tv") ? "tv" : "movie"
+                            if let dUrl = URL(string: "https://m.douban.com/rexxar/api/v2/\(kind)/\(sid)"),
+                               let dData = await getDoubanJson(url: dUrl, referer: "https://m.douban.com/movie/subject/\(sid)/", session: session),
+                               let sj = (try? JSONSerialization.jsonObject(with: dData)) as? [String: Any]
+                            {
+                                let origTitle = stringVal(sj["original_title"])
+                                let akaList = ((sj["aka"] as? [Any]) ?? []).map { stringVal($0) }
+                                if !soBaikeEntries.isEmpty {
+                                    let itemYear = item.year.count >= 4 ? String(item.year.prefix(4)) : ""
+                                    for alt in ([origTitle] + akaList) where !alt.isEmpty {
+                                        let altNorm = SeriesScraperService.normalizeWorkCoreTitle(convertTraditionalToSimplifiedChinese(alt))
+                                        if !altNorm.isEmpty,
+                                           let matchedEntry = soBaikeEntries.first(where: { entry in
+                                               entry.normTitle == altNorm
+                                                   && (entry.year.isEmpty || itemYear.isEmpty || entry.year == itemYear)
+                                           })
+                                        {
+                                            return (idx, matchedEntry.role)
+                                        }
+                                    }
+                                }
+                                let intro = cleanBaikeHtmlText(stringVal(sj["intro"]))
+                                if let role = extractActorRoleFromWorkSynopsis(intro, actorName: actorName) {
+                                    return (idx, role)
+                                }
+                            }
+                        }
+                    }
+
+                    // Path B: Baidu Baike work `BaikeLemmaCardApi` `abstract`
+                    var queryTitles: [String] = [item.title]
+                    let compactTitle = item.title.replacingOccurrences(of: " ", with: "")
+                    if compactTitle != item.title && !compactTitle.isEmpty {
+                        queryTitles.append(compactTitle)
+                    }
+                    for qTitle in queryTitles.prefix(2) {
+                        let enc = encodeQuery(qTitle)
+                        if let bUrl = URL(string: "https://baike.baidu.com/api/openapi/BaikeLemmaCardApi?scope=103&format=json&appid=379020&bk_key=\(enc)"),
+                           let bData = await getDoubanJson(url: bUrl, referer: "https://baike.baidu.com/", session: session),
+                           let bObj = (try? JSONSerialization.jsonObject(with: bData)) as? [String: Any]
+                        {
+                            let abstract = cleanBaikeHtmlText(stringVal(bObj["abstract"]))
+                            if let role = extractActorRoleFromWorkSynopsis(abstract, actorName: actorName) {
+                                return (idx, role)
+                            }
+                        }
+                    }
+
+                    return (idx, nil)
+                }
+            }
+            for await (idx, role) in group {
+                if let role, !role.isEmpty {
+                    rescuedByIndex[idx] = role
+                }
+            }
+        }
+
+        guard !rescuedByIndex.isEmpty else { return detail }
+        var updatedWorks = detail.works
+        for (idx, rescuedRole) in rescuedByIndex where idx >= 0 && idx < updatedWorks.count {
+            let prev = updatedWorks[idx]
+            updatedWorks[idx] = ActorFilmographyItem(
+                id: prev.id,
+                title: prev.title,
+                subtitleRole: rescuedRole,
+                posterUrl: prev.posterUrl,
+                year: prev.year,
+                releaseDate: prev.releaseDate,
+                popularity: prev.popularity,
+                rating: prev.rating,
+                mediaType: prev.mediaType,
+                workCategory: prev.workCategory,
+                countryArea: prev.countryArea,
+                matchedLocalVideo: prev.matchedLocalVideo
+            )
+        }
+        updatedWorks = inheritFranchiseRoles(on: updatedWorks)
+
+        return ActorProfileDetail(
+            actorName: detail.actorName,
+            foreignName: detail.foreignName,
+            profession: detail.profession,
+            birthday: detail.birthday,
+            birthplace: detail.birthplace,
+            constellation: detail.constellation,
+            height: detail.height,
+            weight: detail.weight,
+            measurements: detail.measurements,
+            bloodType: detail.bloodType,
+            mbti: detail.mbti,
+            almaMater: detail.almaMater,
+            biography: detail.biography,
+            avatarUrl: detail.avatarUrl,
+            heroPhotos: detail.heroPhotos,
+            works: updatedWorks
         )
     }
 
@@ -2644,41 +3245,171 @@ public actor ActorProfileService {
         return lines.joined(separator: "\n")
     }
 
-    internal nonisolated static func extractWorkRoleMapFromChineseText(_ text: String) -> [String: String] {
-        guard !text.isEmpty,
-              let regex = try? NSRegularExpression(
-                  pattern: #"《([^》]{1,26})》[^《》。；\n]{0,16}?(?:饰演|扮演|出演|中饰)\s*([\u4e00-\u9fff·]{1,10}?)(?:一角|[，。；、\s]|$)"#,
-                  options: []
-              )
-        else { return [:] }
+    private static let commonPersonalNameSurnames: Set<Character> = Set(
+        "李王张刘陈杨赵黄周吴徐孙胡朱高林何郭马罗梁宋郑谢韩唐冯于董萧程曹袁邓许傅沈曾彭吕苏卢蒋蔡贾丁魏薛叶阎余潘杜戴夏钟汪田任姜范方石姚谭廖邹熊金陆郝孔白崔康毛邱秦江史顾侯邵孟龙万段雷钱汤尹黎易常武乔贺赖龚文朴申权安柳全洪裴河成车禹具辛闵严元千奉池边廉秋都鲁慎宣奇表明滕肖楚窦霍纪季莫慕宁齐曲商盛施时陶温卫席向闫颜晏殷尤游虞岳詹章庄卓"
+    )
 
-        var out: [String: String] = [:]
-        let ns = text as NSString
-        for m in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) where m.numberOfRanges >= 3 {
-            let workTitle = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
-            var roleName = ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
-            if roleName.hasSuffix("一角") && roleName.count > 2 {
-                roleName = String(roleName.dropLast(2))
-            }
-            for rankPrefix in ["男主角", "女主角", "男一号", "女一号"] {
-                if roleName.hasPrefix(rankPrefix) && roleName.count > rankPrefix.count + 1 {
-                    roleName = String(roleName.dropFirst(rankPrefix.count))
-                    break
+    private static let occupationAndModifierPrefixes: [String] = [
+        "失忆女性", "失忆女子", "离婚解决师", "建筑设计师", "外科医生", "女检察官", "男检察官",
+        "解决师", "女巡警", "男巡警", "女警察", "男警察", "女特工", "男特工", "女律师", "男律师",
+        "女医生", "男医生", "女记者", "男记者", "设计师", "检察官", "董事长", "大将军", "算呆子",
+        "巡警", "刑警", "警察", "女警", "特工", "律师", "医生", "护士", "记者", "主播",
+        "总裁", "社长", "会长", "院长", "局长", "队长", "组长", "科长", "部长", "厅长",
+        "教授", "老师", "教师", "学生", "少女", "少年", "青年", "女子", "男子", "女性", "男性",
+        "女孩", "男孩", "女人", "男人", "歌手", "演员", "作家", "画家", "厨师", "杀手", "间谍",
+        "卧底", "皇帝", "皇后", "公主", "王子", "世子", "将军", "大侠", "捕快", "书生", "状元", "讼师",
+    ]
+
+    /// Cleans a prose-extracted Chinese character candidate, stripping narrative rank prefixes (`演女主角窦缕美` -> `窦缕美`),
+    /// clause particles (`其貌不扬的李书晶` -> `李书晶`, `以沈秀莲` -> `沈秀莲`), and occupation modifiers (`失忆女性洪泰拉` -> `洪泰拉`),
+    /// while rejecting generic nouns or descriptive non-name clauses.
+    internal nonisolated static func cleanProseExtractedCharacterName(_ raw: String) -> String? {
+        var s = stripRoleDescriptorPrefixes(raw)
+        guard !s.isEmpty else { return nil }
+
+        // Reject descriptive clauses that clearly aren't a character's personal name
+        for badPrefix in ["了一", "一个", "一位", "一名", "该剧", "本片", "剧中", "片中", "同名"] {
+            if s.hasPrefix(badPrefix) { return nil }
+        }
+
+        // If clause particles precede the name (`...的李书晶`, `围绕失忆女性洪泰拉`, `以沈秀莲`), keep only the trailing noun phrase
+        for sep in ["围绕", "讲述", "名为", "叫做", "饰演", "扮演", "的", "之", "以", "由", "与", "和", "及", "为", "是", "叫"] {
+            if let range = s.range(of: sep, options: .backwards) {
+                let tail = String(s[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if tail.count >= 2 {
+                    s = tail
+                } else if sep == "的" {
+                    return nil
                 }
             }
-            // Reject generic nouns and descriptive prose clauses (e.g. `"了一位..."`, `"...的..."`)
-            if ["男主角", "女主角", "主角", "男一号", "女一号", "重要角色", "主要角色", "自己", "本人"].contains(roleName) {
-                continue
-            }
-            if roleName.contains("的") || roleName.hasPrefix("了一") || roleName.hasPrefix("一个") || roleName.hasPrefix("一位") {
-                continue
-            }
-            let norm = SeriesScraperService.normalizeWorkCoreTitle(workTitle)
-            if !norm.isEmpty && !roleName.isEmpty {
-                out[norm] = "饰 \(roleName)"
+        }
+
+        s = stripRoleDescriptorPrefixes(s)
+
+        for occ in occupationAndModifierPrefixes {
+            if s.hasPrefix(occ) && s.count >= occ.count + 2 {
+                s = String(s.dropFirst(occ.count))
+                break
             }
         }
+
+        // If still >= 5 CJK chars (e.g. `<未知职业修饰><3字姓名>` like `财阀千金韩宥拉`), check if trailing 3 chars start with a common surname
+        let chars = Array(s)
+        if chars.count >= 5 && chars.count <= 8 {
+            let tail3 = Array(chars.suffix(3))
+            if commonPersonalNameSurnames.contains(tail3[0]) {
+                s = String(tail3)
+            }
+        }
+
+        let genericBlocked: Set<String> = [
+            "男主角", "女主角", "主角", "男一号", "女一号", "男二号", "女二号", "男主", "女主",
+            "重要角色", "主要角色", "自己", "本人", "演员", "主演", "客串", "配角",
+            "电影", "电视剧", "作品", "故事", "角色", "人物", "特工", "警察", "医生", "律师",
+        ]
+        guard s.count >= 2, s.count <= 8, !genericBlocked.contains(s), containsCjk(s), !containsHangulOrKana(s) else {
+            return nil
+        }
+        return s
+    }
+
+    internal nonisolated static func extractWorkRoleMapFromChineseText(_ text: String) -> [String: String] {
+        guard !text.isEmpty else { return [:] }
+        var out: [String: String] = [:]
+        let ns = text as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+
+        // Pattern 1: `《作品名》...(中饰演|中扮演|饰演|扮演|中饰(?![演])) 角色名`
+        // Note: `中饰演` MUST precede `饰演`, and `中饰(?![演])` MUST NOT match `中饰` inside `中饰演`!
+        if let regex1 = try? NSRegularExpression(
+            pattern: #"《([^》]{1,26})》[^《》。；\n]{0,20}?(?:中饰演|中扮演|饰演|扮演|中饰(?![演]))\s*([\u4e00-\u9fff·“”"'「」]{2,14}?)(?:一角|[，。；、\s]|$)"#,
+            options: []
+        ) {
+            for m in regex1.matches(in: text, range: fullRange) where m.numberOfRanges >= 3 {
+                let workTitle = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawRole = ns.substring(with: m.range(at: 2))
+                let norm = SeriesScraperService.normalizeWorkCoreTitle(workTitle)
+                if !norm.isEmpty, let cleanRole = cleanProseExtractedCharacterName(rawRole) {
+                    out[norm] = "饰 \(cleanRole)"
+                }
+            }
+        }
+
+        // Pattern 2: `《作品名》（饰 角色名）` / `《作品名》(饰演 角色名)`
+        if let regex2 = try? NSRegularExpression(
+            pattern: #"《([^》]{1,26})》\s*[\(（]\s*(?:饰演|饰|扮演)\s*([\u4e00-\u9fff·]{2,8})\s*[\)）]"#,
+            options: []
+        ) {
+            for m in regex2.matches(in: text, range: fullRange) where m.numberOfRanges >= 3 {
+                let workTitle = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawRole = ns.substring(with: m.range(at: 2))
+                let norm = SeriesScraperService.normalizeWorkCoreTitle(workTitle)
+                if !norm.isEmpty, out[norm] == nil, let cleanRole = cleanProseExtractedCharacterName(rawRole) {
+                    out[norm] = "饰 \(cleanRole)"
+                }
+            }
+        }
+
         return out
+    }
+
+    /// Extracts an actor's Chinese character role from a specific work's own synopsis/abstract
+    /// (e.g. `"女巡警车奉善（李智雅 饰）"`, `"围绕失忆女性洪泰拉（李智雅饰）"`, `"以沈秀莲（李智雅）为核心"`,
+    /// `"李智雅在剧中扮演离婚解决师金莎拉一角"`).
+    public nonisolated static func extractActorRoleFromWorkSynopsis(
+        _ synopsis: String,
+        actorName: String
+    ) -> String? {
+        let cleanActor = actorName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !synopsis.isEmpty, !cleanActor.isEmpty, synopsis.contains(cleanActor) else {
+            return nil
+        }
+        let escapedActor = NSRegularExpression.escapedPattern(for: cleanActor)
+        let ns = synopsis as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+
+        // 1. `角色名（演员名 饰）` / `角色名(演员名饰演)` / `角色名（演员名）`
+        if let parenRegex = try? NSRegularExpression(
+            pattern: #"([\u4e00-\u9fff·]{2,12})\s*[\(（]\s*"# + escapedActor + #"\s*(?:饰演|饰|扮演|配音|配)?\s*[\)）]"#,
+            options: []
+        ) {
+            for m in parenRegex.matches(in: synopsis, range: fullRange) where m.numberOfRanges >= 2 {
+                let rawBefore = ns.substring(with: m.range(at: 1))
+                let fullMatch = ns.substring(with: m.range)
+                let isVoice = fullMatch.contains("配") && !fullMatch.contains("饰")
+                if let cleanRole = cleanProseExtractedCharacterName(rawBefore), cleanRole != cleanActor {
+                    return isVoice ? "配音 \(cleanRole)" : "饰 \(cleanRole)"
+                }
+            }
+        }
+
+        // 2. `演员名...(在剧中|剧中)?(饰演|扮演) 角色名`
+        if let forwardRegex = try? NSRegularExpression(
+            pattern: escapedActor + #"[^，。；\n\(（\)）]{0,12}?(?:在剧中|在片中|剧中|片中)?(?:饰演|扮演)\s*([\u4e00-\u9fff·“”"'「」]{2,14}?)(?:一角|[，。；、\s]|$)"#,
+            options: []
+        ) {
+            for m in forwardRegex.matches(in: synopsis, range: fullRange) where m.numberOfRanges >= 2 {
+                let rawAfter = ns.substring(with: m.range(at: 1))
+                if let cleanRole = cleanProseExtractedCharacterName(rawAfter), cleanRole != cleanActor {
+                    return "饰 \(cleanRole)"
+                }
+            }
+        }
+
+        // 3. `演员名 饰 角色名`
+        if let shortRegex = try? NSRegularExpression(
+            pattern: escapedActor + #"\s+饰\s+([\u4e00-\u9fff·]{2,6})"#,
+            options: []
+        ) {
+            if let m = shortRegex.firstMatch(in: synopsis, range: fullRange), m.numberOfRanges >= 2 {
+                let rawAfter = ns.substring(with: m.range(at: 1))
+                if let cleanRole = cleanProseExtractedCharacterName(rawAfter), cleanRole != cleanActor {
+                    return "饰 \(cleanRole)"
+                }
+            }
+        }
+
+        return nil
     }
 
     private nonisolated static func extractAlmaMater(fromBiography bio: String) -> String {

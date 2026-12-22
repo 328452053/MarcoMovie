@@ -9359,6 +9359,116 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Rating (评分) sort order mismatch"
         )
 
+        // Verify narrative prefix cleanup (`饰 演女主角窦缕美` -> `剧集 · 饰 窦缕美`) & 2-line long title (`显微镜下的大明之丝绢案`) non-clipping!
+        XCTAssertEqual(
+            ActorFilmographyItem(
+                id: "ak_beethoven",
+                title: "贝多芬病毒",
+                subtitleRole: "演女主角窦缕美",
+                year: "2008",
+                mediaType: "tv",
+                workCategory: .series
+            ).formattedCardSubtitle,
+            "剧集 · 饰 窦缕美",
+            "Narrative rank prefix '演女主角' must never leak into formattedCardSubtitle"
+        )
+
+        var longTitleDetail = syntheticDetail
+        longTitleDetail.works = [
+            ActorFilmographyItem(
+                id: "ak_long_daming",
+                title: "显微镜下的大明之丝绢案",
+                subtitleRole: "饰 程仁清",
+                year: "2023",
+                releaseDate: "2023-02-09",
+                popularity: 500,
+                rating: 7.9,
+                mediaType: "tv",
+                workCategory: .series
+            ),
+            ActorFilmographyItem(
+                id: "ak_short_neighbor",
+                title: "庆余年",
+                subtitleRole: "饰 滕梓荆",
+                year: "2019",
+                releaseDate: "2019-11-26",
+                popularity: 480,
+                rating: 7.9,
+                mediaType: "tv",
+                workCategory: .series
+            ),
+        ]
+        actorVC.selectSortOrderForTesting(.popularity)
+        actorVC.injectProfileForTesting(longTitleDetail)
+        window.layoutIfNeeded()
+
+        let liveLongCell = try XCTUnwrap(
+            actorVC.workPosterCellForTesting(at: 0),
+            "Live 3-column PosterCardCell for '显微镜下的大明之丝绢案' must mount in ActorProfileViewController"
+        )
+        let liveShortCell = try XCTUnwrap(
+            actorVC.workPosterCellForTesting(at: 1),
+            "Live 3-column neighbor PosterCardCell for '庆余年' must mount in ActorProfileViewController"
+        )
+        XCTAssertLessThan(
+            abs(liveLongCell.zoomSourceView.bounds.height - liveShortCell.zoomSourceView.bounds.height),
+            1.5,
+            "2-line title card and 1-line neighbor in ActorProfileViewController must preserve uniform 2:3 poster heights"
+        )
+        XCTAssertGreaterThanOrEqual(
+            liveLongCell.subtitleFrameForTesting.height,
+            14.0,
+            "Live ActorProfileViewController subtitle ('剧集 · 饰 程仁清') must never be vertically compressed (got \(liveLongCell.subtitleFrameForTesting))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            liveLongCell.subtitleFrameForTesting.minY,
+            liveLongCell.titleFrameForTesting.maxY + 1.0,
+            "Subtitle must sit cleanly below 2-line title without overlap (title=\(liveLongCell.titleFrameForTesting), subtitle=\(liveLongCell.subtitleFrameForTesting))"
+        )
+        XCTAssertLessThanOrEqual(
+            liveLongCell.subtitleFrameForTesting.maxY,
+            liveLongCell.contentView.bounds.height + 0.5,
+            "Subtitle ('剧集 · 饰 程仁清') must fit completely inside card bounds without bottom clipping (subtitle.maxY=\(liveLongCell.subtitleFrameForTesting.maxY), cardH=\(liveLongCell.contentView.bounds.height))"
+        )
+
+        // Guaranteed compact 3-column iPhone width (`109pt`) probe so 2-line CJK wrapping is verified even on iPad simulator runs
+        let compactPhoneCardW: CGFloat = 109.0
+        let compactPhoneFooterH = PosterCardCell.recommendedFooterHeight(isPad: false)
+        XCTAssertGreaterThanOrEqual(compactPhoneFooterH, 70.0)
+        let compactPhoneCardH = ceil(compactPhoneCardW * 1.50 + compactPhoneFooterH)
+        let compactLongProbe = PosterCardCell(frame: CGRect(x: 0, y: 0, width: compactPhoneCardW, height: compactPhoneCardH))
+        window.addSubview(compactLongProbe)
+        compactLongProbe.configure(with: PosterCardModel(
+            id: "sim28_compact_2line_probe",
+            title: "显微镜下的大明之丝绢案",
+            subtitle: "剧集 · 饰 程仁清",
+            badge: "2023",
+            rating: "7.9"
+        ))
+        compactLongProbe.setNeedsLayout()
+        compactLongProbe.layoutIfNeeded()
+        XCTAssertGreaterThanOrEqual(
+            compactLongProbe.titleFrameForTesting.height,
+            30.0,
+            "11-CJK title '显微镜下的大明之丝绢案' at 109pt 3-column iPhone width must wrap cleanly to 2 lines (got \(compactLongProbe.titleFrameForTesting))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            compactLongProbe.subtitleFrameForTesting.height,
+            14.0,
+            "2-line compact PosterCardCell subtitle must maintain full line height without compression"
+        )
+        XCTAssertGreaterThanOrEqual(
+            compactLongProbe.subtitleFrameForTesting.minY,
+            compactLongProbe.titleFrameForTesting.maxY + 1.0,
+            "2-line compact PosterCardCell subtitle must sit below 2nd title line without overlap"
+        )
+        XCTAssertLessThanOrEqual(
+            compactLongProbe.subtitleFrameForTesting.maxY,
+            compactLongProbe.contentView.bounds.height + 0.5,
+            "2-line compact PosterCardCell subtitle must not clip at card bottom"
+        )
+        compactLongProbe.removeFromSuperview()
+
         // 4. CinemaPlayerViewController: Full 4-CJK Error Button Sizing ("重试播放" & "切换线路", never truncated to "重"/"切")
         //    + Background Switch-Out / Foreground Return Silent Auto-Recovery (no "播放暂时遇到问题 · 无法连接服务器。" popup!)
         let retryProbeBtn = MarcoPrimaryButton(title: "重试播放", symbolName: "arrow.clockwise", appearance: .heroWhite)

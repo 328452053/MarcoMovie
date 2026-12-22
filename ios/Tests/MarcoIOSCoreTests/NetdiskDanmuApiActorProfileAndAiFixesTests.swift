@@ -978,4 +978,219 @@ final class NetdiskDanmuApiActorProfileAndAiFixesTests: XCTestCase {
             "Exact-title work matching year (2019) and region (中国大陆) must succeed even when supporting actor is omitted from top-3 CMS cast"
         )
     }
+
+    // MARK: - 5. Adversarial Role Prefix Pollution Cleanup ("演女主角窦缕美") & Multi-Source Character Role Backfill (Eliminating Blank "主演")
+
+    func testAdversarialRolePrefixPollutionCleanupAndMultiSourceCharacterRoleBackfill() async throws {
+        // 1. Regression for "剧集 · 饰 演女主角窦缕美" (`中饰` must NEVER match inside `中饰演`, and rank prefixes must strip)
+        let leeBio = "2007年出演《太王四神记》中饰演秀芝妮。2008年，在电视剧《贝多芬病毒》中饰演女主角窦缕美，获MBC演技大赏新人奖；后参演《我的大叔》（饰 姜允熙）。"
+        let proseMap = ActorProfileService.extractWorkRoleMapFromChineseText(leeBio)
+        XCTAssertEqual(proseMap["贝多芬病毒"], "饰 窦缕美", "Must strip '演女主角' and never produce '饰 演女主角窦缕美'")
+        XCTAssertEqual(proseMap["太王四神记"], "饰 秀芝妮")
+        XCTAssertEqual(proseMap["我的大叔"], "饰 姜允熙")
+
+        XCTAssertEqual(ActorProfileService.sanitizeChineseWorkRole("演女主角窦缕美"), "饰 窦缕美")
+        XCTAssertEqual(ActorProfileService.sanitizeChineseWorkRole("饰演第一男主角池翔一角"), "饰 池翔")
+        XCTAssertEqual(
+            ActorProfileService.formatWorkCardSubtitle(category: .series, rawRole: "饰 演女主角窦缕美"),
+            "剧集 · 饰 窦缕美"
+        )
+
+        // 2. Birth-year homonym guard (`1978` actress Lee Ji-ah vs `1987` homonym singer HaNa 李智雅)
+        XCTAssertFalse(ActorProfileService.isBirthYearCompatible("1987年8月6日", with: "1978-08-06"))
+        XCTAssertTrue(ActorProfileService.isBirthYearCompatible("1978年8月6日", with: "1978-08-06"))
+
+        // 3. 360 Baike hidden anti-scrape CSS leaf noise stripping & structured filmography table parsing
+        let soBaikeHtml = """
+        <html>
+        <head>
+          <title>李智雅(韩国女演员)_360百科</title>
+          <script>var inlineNoise = "<style>.shouldNotBreakBody{display:none}</style>";</script>
+          <style>
+            .a8fej8j23ru, .x7hidden0 { display:inline-block; width:.1px; height:.1px; overflow:hidden; visibility:hidden; }
+            .zfont0 { font-size:0px; }
+          </style>
+        </head>
+        <body>
+          <table>
+            <tr><th>首播时间</th><th>剧名</th><th>扮演角色</th><th>导演</th><th>合作演员</th></tr>
+            <tr>
+              <td>2009</td>
+              <td>《<span class="zfont0">乱码干扰</span>情人眼里出西施》</td>
+              <td><strong class="a8fej8j23ru">经粉我弦弱片困调</strong>李书晶[1]</td>
+              <td>李长秀</td>
+              <td>姜至奂</td>
+            </tr>
+            <tr>
+              <td>2009</td>
+              <td>Style</td>
+              <td><span class="x7hidden0">噪词</span>李徐晶</td>
+              <td>吴钟禄</td>
+              <td>金惠秀、柳时元</td>
+            </tr>
+            <tr>
+              <td>2010</td>
+              <td>雅典娜:战争女神</td>
+              <td>韩在熙</td>
+              <td>金英俊</td>
+              <td>郑雨盛、车胜元</td>
+            </tr>
+            <tr>
+              <td>2014</td>
+              <td>未定名短片</td>
+              <td>---</td>
+              <td>---</td>
+              <td>---</td>
+            </tr>
+            <tr>
+              <td>2015</td>
+              <td>某客串剧</td>
+              <td>友情客串</td>
+              <td>金某</td>
+              <td>---</td>
+            </tr>
+          </table>
+          <table>
+            <tr><th>歌曲名称</th><th>发行时间</th><th>扮演角色</th></tr>
+            <tr><td>Love Virus</td><td>2008</td><td>主唱</td></tr>
+          </table>
+        </body>
+        </html>
+        """
+        let parsedTable = ActorProfileService.parseSoBaikeFilmographyTables(soBaikeHtml)
+        XCTAssertEqual(parsedTable.byTitle["情人眼里出西施"], "饰 李书晶")
+        XCTAssertEqual(parsedTable.byTitle["style"], "饰 李徐晶")
+        XCTAssertEqual(parsedTable.byTitle["雅典娜战争女神"], "饰 韩在熙")
+        XCTAssertNil(parsedTable.byTitle["未定名短片"])
+        XCTAssertNil(parsedTable.byTitle["某客串剧"])
+        XCTAssertNil(parsedTable.byTitle["lovevirus"], "Music/song tables must never be ingested as acting roles")
+
+        // 4. TMDB `language=zh-TW` Traditional -> Simplified Chinese role fallback
+        var tmdbBundle = ActorProfileService.PartialActorBundle(
+            works: [
+                ActorFilmographyItem(
+                    id: "tmdb-tv:215001",
+                    title: "绝佳的解决师",
+                    subtitleRole: "主演",
+                    year: "2024",
+                    mediaType: "tv",
+                    workCategory: .series
+                ),
+                ActorFilmographyItem(
+                    id: "tmdb-tv:35002",
+                    title: "雅典娜：战争女神",
+                    subtitleRole: "主演",
+                    year: "2010",
+                    mediaType: "tv",
+                    workCategory: .series
+                ),
+            ]
+        )
+        let zhTwCredits = Data("""
+        {
+          "cast": [
+            {"id": 215001, "media_type": "tv", "name": "絕佳的解決師", "character": "金莎拉"},
+            {"id": 35002, "media_type": "tv", "name": "雅典娜：戰爭女神", "character": "韓在熙"}
+          ]
+        }
+        """.utf8)
+        ActorProfileService.applyTmdbTraditionalChineseCreditFallback(into: &tmdbBundle, zhTwCreditsData: zhTwCredits)
+        XCTAssertEqual(tmdbBundle.works[0].formattedCardSubtitle, "剧集 · 饰 金莎拉")
+        XCTAssertEqual(tmdbBundle.works[1].formattedCardSubtitle, "剧集 · 饰 韩在熙")
+
+        // 5. Work synopsis character extraction + Year/Director cross-language rescue + Franchise inheritance + Parallel synopsis backfill
+        XCTAssertEqual(
+            ActorProfileService.extractActorRoleFromWorkSynopsis("该剧围绕失忆女性洪泰拉（李智雅饰）展开复仇。", actorName: "李智雅"),
+            "饰 洪泰拉"
+        )
+        XCTAssertEqual(
+            ActorProfileService.extractActorRoleFromWorkSynopsis("性格古怪的女巡警车奉善（李智雅 饰）与徐载熙相识。", actorName: "李智雅"),
+            "饰 车奉善"
+        )
+        XCTAssertEqual(
+            ActorProfileService.extractActorRoleFromWorkSynopsis("第三季以沈秀莲（李智雅）与朱丹泰的对决为核心。", actorName: "李智雅"),
+            "饰 沈秀莲"
+        )
+        XCTAssertEqual(
+            ActorProfileService.extractActorRoleFromWorkSynopsis("李智雅在剧中扮演离婚解决师金莎拉一角。", actorName: "李智雅"),
+            "饰 金莎拉"
+        )
+
+        let doubanBundle = ActorProfileService.PartialActorBundle(
+            foreignName: "Lee Ji-ah",
+            nationality: "韩国",
+            birthday: "1978-08-06",
+            birthplace: "韩国首尔",
+            works: [
+                ActorFilmographyItem(id: "douban-351801", title: "顶楼 第一季", subtitleRole: "饰 沈秀莲", year: "2020", popularity: 95, mediaType: "tv", workCategory: .series, countryArea: "韩国"),
+                ActorFilmographyItem(id: "douban-354003", title: "顶楼 3", subtitleRole: "主演", year: "2021", popularity: 90, mediaType: "tv", workCategory: .series, countryArea: "韩国"),
+                ActorFilmographyItem(id: "douban-3874975", title: "风格", subtitleRole: "主演", year: "2009", popularity: 85, mediaType: "tv", workCategory: .series, countryArea: "韩国"),
+                ActorFilmographyItem(id: "douban-4821001", title: "雅典娜：战争女神", subtitleRole: "主演", year: "2010", popularity: 84, mediaType: "tv", workCategory: .series, countryArea: "韩国"),
+                ActorFilmographyItem(id: "douban-6012002", title: "雅典娜：无间谍局", subtitleRole: "主演", year: "2011", popularity: 80, mediaType: "movie", workCategory: .movie, countryArea: "韩国"),
+                ActorFilmographyItem(id: "douban-6873101", title: "我也是花", subtitleRole: "主演", year: "2011", popularity: 79, mediaType: "tv", workCategory: .series, countryArea: "韩国"),
+                ActorFilmographyItem(id: "douban-3610011", title: "潘多拉：被操纵的乐园", subtitleRole: "主演", year: "2023", popularity: 78, mediaType: "tv", workCategory: .series, countryArea: "韩国"),
+                ActorFilmographyItem(id: "douban-3669022", title: "绝佳的解决师", subtitleRole: "主演", year: "2024", popularity: 77, mediaType: "tv", workCategory: .series, countryArea: "韩国"),
+            ],
+            doubanWorkSubtitlesById: [
+                "douban-3874975": "2009 / 韩国 / 喜剧 爱情 / 吴钟禄 / 金惠秀 柳时元 李智雅",
+            ]
+        )
+
+        let soBaikeBundle = ActorProfileService.PartialActorBundle(
+            birthday: "1978年8月6日",
+            workRoleOverrides: parsedTable.byTitle,
+            tableRoleEntries: parsedTable.entries
+        )
+
+        let initialMerged = ActorProfileService.mergeActorBundles(
+            member: CastMember(name: "李智雅", role: "演员", doubanCelebrityId: "1276081"),
+            tmdb: nil,
+            douban: doubanBundle,
+            baike: nil,
+            soBaike: soBaikeBundle,
+            localCatalogVideos: [],
+            localMatchedWorks: []
+        )
+
+        let initialByTitle = Dictionary(uniqueKeysWithValues: initialMerged.works.map { ($0.title, $0.formattedCardSubtitle) })
+        XCTAssertEqual(initialByTitle["风格"], "剧集 · 饰 李徐晶", "Year (2009) + Director (吴钟禄) must cross-match 360 Baike 'Style' to Douban '风格'")
+        XCTAssertEqual(initialByTitle["雅典娜：战争女神"], "剧集 · 饰 韩在熙")
+        XCTAssertEqual(initialByTitle["雅典娜：无间谍局"], "电影 · 饰 韩在熙", "Spin-off movie sharing 3+ CJK franchise prefix '雅典娜' must inherit '饰 韩在熙'")
+        XCTAssertEqual(initialByTitle["顶楼 3"], "剧集 · 饰 沈秀莲", "Sequel season must inherit '饰 沈秀莲' from sibling season")
+
+        V28MockURLProtocol.setHandler { req in
+            let url = req.url!
+            let u = url.absoluteString
+            if u.contains("m.douban.com/rexxar/api/v2/tv/6873101") {
+                let json = #"{"id":"6873101","title":"我也是花","original_title":"나도, 꽃!","intro":"性格古怪的女巡警车奉善（李智雅 饰）因心理创伤与隐瞒身世的徐载熙相遇。"}"#
+                return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            if url.host == "baike.baidu.com" {
+                let q = url.query?.removingPercentEncoding ?? ""
+                if q.contains("潘多拉：被操纵的乐园") {
+                    let json = #"{"title":"潘多拉：被操纵的乐园","abstract":"《潘多拉：被操纵的乐园》是由崔英勋执导的悬疑剧，围绕失忆女性洪泰拉（李智雅饰）展开。"}"#
+                    return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                }
+                if q.contains("绝佳的解决师") {
+                    let json = #"{"title":"绝佳的解决师","abstract":"该剧讲述韩国顶级离婚解决师的故事，李智雅在剧中扮演离婚解决师金莎拉一角。"}"#
+                    return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                }
+            }
+            return (Data("{}".utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+
+        let finalMerged = await ActorProfileService.backfillMissingWorkRolesFromWorkSynopses(
+            into: initialMerged,
+            soBaikeEntries: soBaikeBundle.tableRoleEntries,
+            session: makeMockSession()
+        )
+        let finalByTitle = Dictionary(uniqueKeysWithValues: finalMerged.works.map { ($0.title, $0.formattedCardSubtitle) })
+        XCTAssertEqual(finalByTitle["我也是花"], "剧集 · 饰 车奉善")
+        XCTAssertEqual(finalByTitle["潘多拉：被操纵的乐园"], "剧集 · 饰 洪泰拉")
+        XCTAssertEqual(finalByTitle["绝佳的解决师"], "剧集 · 饰 金莎拉")
+        XCTAssertFalse(
+            finalMerged.works.contains(where: { $0.formattedCardSubtitle.hasSuffix("· 主演") }),
+            "All 8 works for 李智雅 must resolve to specific Chinese character names without any leftover blank '主演'"
+        )
+    }
 }

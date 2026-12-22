@@ -6997,6 +6997,12 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "public enum ActorWorkCategory",
             "public nonisolated static func chineseNameToStandardPinyin(",
             "public nonisolated static func sanitizeChineseWorkRole(",
+            "internal nonisolated static func stripRoleDescriptorPrefixes(",
+            "public nonisolated static func extractActorRoleFromWorkSynopsis(",
+            "internal nonisolated static func parseSoBaikeFilmographyTables(",
+            "internal nonisolated static func applyTmdbTraditionalChineseCreditFallback(",
+            "internal nonisolated static func inheritFranchiseRoles(",
+            "internal nonisolated static func backfillMissingWorkRolesFromWorkSynopses(",
             "public nonisolated static func formatWorkCardSubtitle(",
             "public nonisolated static func shouldExcludeSpuriousActorWork(",
             "public nonisolated static func selectAdaptiveHeroPhoto(",
@@ -7005,6 +7011,16 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "public func fetchActorProfile(",
         ):
             self.assertIn(token, actor_svc_src, f"ActorProfileService.swift missing {token}")
+
+        poster_cell_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "PosterCardCell.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public static func recommendedFooterHeight(",
+            "public var titleFrameForTesting: CGRect",
+            "public var subtitleFrameForTesting: CGRect",
+        ):
+            self.assertIn(token, poster_cell_src, f"PosterCardCell.swift missing {token}")
 
         cast_svc_src = (
             IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "CastAvatarService.swift"
@@ -7041,11 +7057,14 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "marco.actor_profile.floating_actor_avatar",
             "marco.actor_profile.sort_control",
             "subitem: item, count: 3",
+            "PosterCardCell.recommendedFooterHeight(",
             "applyAdaptiveHeroFraming()",
             "navigationItem.hidesBackButton = true",
             "work.formattedCardSubtitle",
+            "public func workPosterCellForTesting(",
         ):
             self.assertIn(token, actor_vc_src, f"ActorProfileViewController.swift missing {token}")
+        self.assertNotIn("cardW * 1.50 + 46", actor_vc_src, "Cramped +46pt footer height must be removed from ActorProfileViewController.swift")
         self.assertNotIn("全网搜TA", actor_vc_src, "全网搜TA button must be removed from ActorProfileViewController.swift")
         self.assertNotIn("marco.actor_profile.search_all_button", actor_vc_src)
 

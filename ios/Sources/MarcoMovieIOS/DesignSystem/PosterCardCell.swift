@@ -115,6 +115,33 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
         posterImageView.image
     }
 
+    public var titleFrameForTesting: CGRect {
+        titleLabel.frame
+    }
+
+    public var subtitleFrameForTesting: CGRect {
+        subtitleLabel.frame
+    }
+
+    /// Computes the vertical footer allowance below the `2:3` (`width * 1.5`) poster container required to display
+    /// a full 2-line CJK title + 1-line category/role subtitle without compression or bottom clipping.
+    public static func recommendedFooterHeight(isPad: Bool = UIDevice.current.userInterfaceIdiom == .pad) -> CGFloat {
+        let titleFont: UIFont = isPad
+            ? UIFontMetrics(forTextStyle: .callout).scaledFont(
+                for: UIFont.systemFont(ofSize: 16.5, weight: .semibold),
+                maximumPointSize: 21.0
+            )
+            : MarcoTypography.cardTitle
+        let subtitleFont: UIFont = isPad
+            ? UIFontMetrics(forTextStyle: .footnote).scaledFont(
+                for: UIFont.systemFont(ofSize: 13.5, weight: .regular),
+                maximumPointSize: 17.0
+            )
+            : MarcoTypography.cardSubtitle
+        let measured = 8.0 + ceil(titleFont.lineHeight * 2.0) + 3.0 + ceil(subtitleFont.lineHeight) + 6.0
+        return max(isPad ? 82.0 : 70.0, ceil(measured))
+    }
+
     public override init(frame: CGRect) {
         super.init(frame: frame)
         setupHierarchy()
@@ -215,6 +242,8 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
         titleLabel.textColor = MarcoColors.primaryText
         titleLabel.numberOfLines = 2
         titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(UILayoutPriority(997), for: .vertical)
+        titleLabel.setContentHuggingPriority(.defaultHigh, for: .vertical)
         contentView.addSubview(titleLabel)
 
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -227,6 +256,8 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
         subtitleLabel.textColor = MarcoColors.secondaryText
         subtitleLabel.numberOfLines = 1
         subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        subtitleLabel.setContentHuggingPriority(.required, for: .vertical)
         contentView.addSubview(subtitleLabel)
 
         let aspectConstraint = shadowContainerView.heightAnchor.constraint(

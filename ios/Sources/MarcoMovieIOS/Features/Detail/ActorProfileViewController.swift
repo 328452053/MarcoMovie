@@ -1031,7 +1031,8 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
             let interItemSpacing: CGFloat = containerW >= 640 ? 16 : 10
             let availableW = max(180, containerW - margin * 2 - interItemSpacing * 2)
             let cardW = floor(availableW / 3.0)
-            let cardH = ceil(cardW * 1.50 + 46)
+            let footerH = PosterCardCell.recommendedFooterHeight(isPad: UIDevice.current.userInterfaceIdiom == .pad)
+            let cardH = ceil(cardW * 1.50 + footerH)
 
             let itemSize = NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1.0 / 3.0),
@@ -1046,7 +1047,7 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
             group.interItemSpacing = .fixed(interItemSpacing)
 
             let section = NSCollectionLayoutSection(group: group)
-            section.interGroupSpacing = containerW >= 640 ? 18 : 14
+            section.interGroupSpacing = containerW >= 640 ? 20 : 16
             section.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: margin, bottom: 40, trailing: margin)
             return section
         }
@@ -1621,5 +1622,20 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         UIView.performWithoutAnimation {
             collectionView.layoutIfNeeded()
         }
+    }
+
+    public func workPosterCellForTesting(at itemIndex: Int) -> PosterCardCell? {
+        loadViewIfNeeded()
+        guard itemIndex >= 0, itemIndex < sortedWorks.count else { return nil }
+        let indexPath = IndexPath(item: itemIndex, section: 1)
+        UIView.performWithoutAnimation {
+            collectionView.layoutIfNeeded()
+            collectionView.scrollToItem(at: indexPath, at: .centeredVertically, animated: false)
+            collectionView.layoutIfNeeded()
+        }
+        let cell = collectionView.cellForItem(at: indexPath) as? PosterCardCell
+        cell?.setNeedsLayout()
+        cell?.layoutIfNeeded()
+        return cell
     }
 }
