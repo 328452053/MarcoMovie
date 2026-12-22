@@ -1186,10 +1186,7 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
 
         avatarBadgeTask?.cancel()
         avatarBadgeTask = Task { [weak self] in
-            var data = await CastAvatarService.shared.fetchPortraitBytes(
-                url: clean,
-                isPrivacySpaceUnlocked: false
-            )
+            var data = await CastAvatarService.shared.fetchPortraitBytes(url: clean)
             if data == nil {
                 data = await ActorProfileService.shared.fetchHdHeroImageBytes(url: clean, storage: storageRef)
             }
