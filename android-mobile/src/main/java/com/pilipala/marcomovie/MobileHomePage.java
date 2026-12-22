@@ -59,6 +59,21 @@ final class MobileHomePage {
     private static Cms.Site sQaFixtureSite = null;
     private static List<Cms.Video> sQaFixtureVideos = null;
 
+    private static final java.util.WeakHashMap<ViewGroup, Runnable> HISTORY_REFRESHERS =
+            new java.util.WeakHashMap<>();
+
+    /**
+     * Incrementally refreshes ONLY the Continue Watching strip inside a warm Home tab container
+     * without tearing down or rebuilding the Hero billboard, curated shelves, or poster wall.
+     */
+    static boolean refreshHistoryStripIfAttached(ViewGroup container) {
+        if (container == null || !UiCompat.isAttached(container)) return false;
+        Runnable refresher = HISTORY_REFRESHERS.get(container);
+        if (refresher == null) return false;
+        refresher.run();
+        return true;
+    }
+
     static void setQaFixture(Cms.Site site, List<Cms.Video> videos) {
         sQaFixtureSite = site;
         sQaFixtureVideos = videos == null ? null : new ArrayList<>(videos);
@@ -1831,6 +1846,26 @@ final class MobileHomePage {
         final LinearLayout historyWrap = a.vertical();
         body.addView(historyWrap, new LinearLayout.LayoutParams(-1, -2));
         renderContinueWatchingStrip(a, historyWrap);
+        HISTORY_REFRESHERS.put(
+                container,
+                () -> {
+                    if (!UiCompat.isAttached(historyWrap)) return;
+                    boolean allow =
+                            selectedCategoryId.isEmpty()
+                                    && MobileHomeSections.isVisible(
+                                            a, MobileHomeSections.ID_WATCH_HISTORY);
+                    if (!allow) {
+                        historyWrap.setVisibility(View.GONE);
+                        return;
+                    }
+                    renderContinueWatchingStrip(a, historyWrap);
+                    Object liveAtmoObj = heroHolder.getTag();
+                    if (heroHolder.getChildCount() > 0 && liveAtmoObj instanceof Integer) {
+                        boolean lightInk = useLightInkForHeroAtmo((Integer) liveAtmoObj, p.isDark);
+                        applyFirstShelfInk(
+                                historyWrap, p, historyWrap.getVisibility() == View.VISIBLE, lightInk);
+                    }
+                });
 
         // Fixed iOS-style 6-module Curated Editorial Discovery (光影风向标 / 月度策划 / 热播剧影榜 /
         // 灵感片单 / 影业档案室 / 口碑典藏馆) — always displayed on Home regardless of source switcher
@@ -3047,17 +3082,13 @@ final class MobileHomePage {
             return;
         }
         List<Cms.Site> availableSites = a.config != null ? a.config.sites : null;
-        List<WatchHistory.Entry> rawItems = a.watchHistory();
         boolean mergeAcrossSources = CrossSourceHistoryMerger.isEnabled(a);
-        List<WatchHistory.Entry> items =
-                mergeAcrossSources
-                        ? CrossSourceHistoryMerger.collapseForDisplay(
-                                rawItems, availableSites, true)
-                        : WatchHistory.collapseCrossDeviceDuplicates(rawItems, availableSites);
+        List<WatchHistory.Entry> items = a.collapsedWatchHistory(mergeAcrossSources);
         if (items.isEmpty()) {
             parent.setVisibility(View.GONE);
             return;
         }
+        List<WatchHistory.Entry> rawItems = a.watchHistory();
         parent.setVisibility(View.VISIBLE);
 
         MobileTheme.Palette p = MobileTheme.of(a);
@@ -5121,6 +5152,22 @@ final class MobileHomePage {
         } else {
             historyWrap.setVisibility(View.GONE);
         }
+        HISTORY_REFRESHERS.put(
+                container,
+                () -> {
+                    if (!UiCompat.isAttached(historyWrap)) return;
+                    if (!MobileHomeSections.isVisible(a, MobileHomeSections.ID_WATCH_HISTORY)) {
+                        historyWrap.setVisibility(View.GONE);
+                        return;
+                    }
+                    renderContinueWatchingStrip(a, historyWrap);
+                    Object liveAtmoObj = heroHolder.getTag();
+                    if (heroHolder.getChildCount() > 0 && liveAtmoObj instanceof Integer) {
+                        boolean lightInk = useLightInkForHeroAtmo((Integer) liveAtmoObj, p.isDark);
+                        applyFirstShelfInk(
+                                historyWrap, p, historyWrap.getVisibility() == View.VISIBLE, lightInk);
+                    }
+                });
 
         final LinearLayout curatedWrap = a.vertical();
         curatedWrap.setPadding(0, a.dp(8), 0, a.dp(12));

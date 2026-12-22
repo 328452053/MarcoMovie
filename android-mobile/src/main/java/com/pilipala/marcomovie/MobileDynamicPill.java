@@ -1310,10 +1310,8 @@ final class MobileDynamicPill {
 
             if (rev != lastBoundHistoryRev) {
                 lastBoundHistoryRev = rev;
-                List<Cms.Site> sites = a.config != null ? a.config.sites : null;
                 List<WatchHistory.Entry> history =
-                        CrossSourceHistoryMerger.collapseForDisplay(
-                                a.watchHistory(), sites, CrossSourceHistoryMerger.isEnabled(a));
+                        a.collapsedWatchHistory(CrossSourceHistoryMerger.isEnabled(a));
                 cachedLatestHistory =
                         (history != null && !history.isEmpty()) ? history.get(0) : null;
                 if (cachedLatestHistory == null) {

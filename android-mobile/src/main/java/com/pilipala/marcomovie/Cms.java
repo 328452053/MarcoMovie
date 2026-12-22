@@ -244,9 +244,26 @@ public final class Cms {
         public final List<String> flags = new ArrayList<>();
         public final List<String> danmakuUrls = new ArrayList<>();
         public String raw;
+        public volatile String cachedRawDigest;
         public String spider;
         public String origin = "", warehouse = "";
         public JSONArray depots = new JSONArray();
+
+        String rawDigest() throws Exception {
+            String d = cachedRawDigest;
+            if (d != null && !d.isEmpty()) return d;
+            if (raw == null) return "";
+            byte[] bytes =
+                    java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder out = new StringBuilder(64);
+            for (byte b : bytes) {
+                out.append(String.format(Locale.ROOT, "%02x", b & 255));
+            }
+            d = out.toString();
+            cachedRawDigest = d;
+            return d;
+        }
     }
 
     public static final class Site {

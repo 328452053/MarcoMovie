@@ -4052,12 +4052,12 @@ public final class MainActivity extends Activity {
     }
 
     void openSearch(String initial) {
-        if (config == null) {
-            importDialog();
-            return;
-        }
         if (!isTvDevice()) {
             MobileShell.openSearchTab(this, initial);
+            return;
+        }
+        if (config == null) {
+            importDialog();
             return;
         }
         GlobalSearchScreen screen = new GlobalSearchScreen(this, initial);
@@ -4434,7 +4434,62 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private static final class CachedCollapsedHistory {
+        final SharedPreferences prefsRef;
+        final long rev;
+        final Cms.Config configRef;
+        final int sitesCount;
+        final boolean mergeAcrossSources;
+        final java.util.List<WatchHistory.Entry> entries;
+
+        CachedCollapsedHistory(
+                SharedPreferences prefsRef,
+                long rev,
+                Cms.Config configRef,
+                int sitesCount,
+                boolean mergeAcrossSources,
+                java.util.List<WatchHistory.Entry> entries) {
+            this.prefsRef = prefsRef;
+            this.rev = rev;
+            this.configRef = configRef;
+            this.sitesCount = sitesCount;
+            this.mergeAcrossSources = mergeAcrossSources;
+            this.entries = entries;
+        }
+    }
+
     private volatile CachedWatchHistory cachedWatchHistory;
+    private volatile CachedCollapsedHistory cachedCollapsedHistory;
+
+    java.util.List<WatchHistory.Entry> collapsedWatchHistory(boolean mergeAcrossSources) {
+        if (privateMode) return java.util.Collections.emptyList();
+        final SharedPreferences curPrefs = prefs;
+        if (curPrefs == null) return java.util.Collections.emptyList();
+        final long rev = WatchHistory.revision();
+        final Cms.Config curCfg = config;
+        final java.util.List<Cms.Site> sites = curCfg != null ? curCfg.sites : null;
+        final int sitesCount = sites != null ? sites.size() : 0;
+        CachedCollapsedHistory snap = cachedCollapsedHistory;
+        if (snap != null
+                && snap.prefsRef == curPrefs
+                && snap.rev == rev
+                && snap.configRef == curCfg
+                && snap.sitesCount == sitesCount
+                && snap.mergeAcrossSources == mergeAcrossSources) {
+            return snap.entries;
+        }
+        java.util.List<WatchHistory.Entry> raw = watchHistory();
+        java.util.List<WatchHistory.Entry> collapsed =
+                mergeAcrossSources
+                        ? CrossSourceHistoryMerger.collapseForDisplay(raw, sites, true)
+                        : WatchHistory.collapseCrossDeviceDuplicates(raw, sites);
+        java.util.List<WatchHistory.Entry> frozen =
+                java.util.Collections.unmodifiableList(new java.util.ArrayList<>(collapsed));
+        cachedCollapsedHistory =
+                new CachedCollapsedHistory(
+                        curPrefs, rev, curCfg, sitesCount, mergeAcrossSources, frozen);
+        return frozen;
+    }
 
     java.util.List<WatchHistory.Entry> watchHistory() {
         if (privateMode) return java.util.Collections.emptyList();

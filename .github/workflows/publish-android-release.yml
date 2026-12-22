@@ -150,6 +150,7 @@ jobs:
                       "android-mobile/tests/run_mobile_pinyin_suggest_checks.py",
                       "android-mobile/tests/run_phonetic_privacy_checks.py",
                       "android-mobile/tests/run_catpaw_import_checks.py",
+                      "android-mobile/tests/run_mobile_tablet_speed_perf_playlist_checks.py",
                   ],
                   "tag_prefix": "android-mobile-v",
                   "title_prefix": "Marco Movie Android 手机 / 平板",

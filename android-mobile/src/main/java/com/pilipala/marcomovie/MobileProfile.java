@@ -192,13 +192,29 @@ final class MobileProfile {
         return iv;
     }
 
+    private static volatile String sCachedAvatarEncoded = "";
+    private static volatile Bitmap sCachedAvatarBitmap = null;
+
     private static Bitmap decodeCustomAvatar(SharedPreferences prefs) {
         if (prefs == null) return null;
         String encoded = prefs.getString(AVATAR, "");
-        if (encoded == null || encoded.isEmpty()) return null;
+        if (encoded == null || encoded.isEmpty()) {
+            sCachedAvatarEncoded = "";
+            sCachedAvatarBitmap = null;
+            return null;
+        }
+        Bitmap cached = sCachedAvatarBitmap;
+        if (cached != null && !cached.isRecycled() && encoded.equals(sCachedAvatarEncoded)) {
+            return cached;
+        }
         try {
             byte[] bytes = Base64.decode(encoded, Base64.DEFAULT);
-            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            Bitmap decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            if (decoded != null) {
+                sCachedAvatarEncoded = encoded;
+                sCachedAvatarBitmap = decoded;
+            }
+            return decoded;
         } catch (Throwable ignored) {
             return null;
         }
