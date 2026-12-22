@@ -9273,10 +9273,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 ActorHeroPhoto(url: "https://image.tmdb.org/t/p/original/sim28_landscape.jpg", width: 1920, height: 1080, source: "tmdb-tagged"),
             ],
             works: [
-                ActorFilmographyItem(id: "ak1", title: "警察荣誉", subtitleRole: "演员 (饰 李大为)", year: "2022", releaseDate: "2022-05-28", popularity: 120, rating: 8.5),
-                ActorFilmographyItem(id: "ak2", title: "庆余年第二季", subtitleRole: "饰 范闲 / Fan Xian", year: "2024", releaseDate: "2024-05-16", popularity: 380, rating: 7.3),
-                ActorFilmographyItem(id: "ak3", title: "庆余年第一季", subtitleRole: "饰 范闲", year: "2019", releaseDate: "2019-11-26", popularity: 310, rating: 7.9),
-                ActorFilmographyItem(id: "ak4", title: "待映新作", subtitleRole: "Fan Xian", year: "2026", releaseDate: "2026-12-01", popularity: 85, rating: 0.0),
+                ActorFilmographyItem(id: "ak1", title: "警察荣誉", subtitleRole: "演员 (饰 李大为)", year: "2022", releaseDate: "2022-05-28", popularity: 120, rating: 8.5, mediaType: "tv"),
+                ActorFilmographyItem(id: "ak2", title: "庆余年第二季", subtitleRole: "饰 范闲 / Fan Xian", year: "2024", releaseDate: "2024-05-16", popularity: 380, rating: 7.3, mediaType: "tv"),
+                ActorFilmographyItem(id: "ak3", title: "庆余年第一季", subtitleRole: "饰 范闲", year: "2019", releaseDate: "2019-11-26", popularity: 310, rating: 7.9, mediaType: "tv"),
+                ActorFilmographyItem(id: "ak4", title: "待映新作", subtitleRole: "Fan Xian", year: "2026", releaseDate: "2026-12-01", popularity: 85, rating: 0.0, mediaType: "movie"),
             ]
         )
         actorVC.injectProfileForTesting(syntheticDetail)
@@ -9302,8 +9302,20 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         XCTAssertEqual(
             actorVC.displayedWorkSubtitlesForTesting,
-            ["饰 范闲", "饰 范闲", "饰 李大为", "主演"],
-            "Work card subtitles must sanitize roles to pure Chinese character names and never render Pinyin ('Fan Xian')"
+            ["剧集 · 饰 范闲", "剧集 · 饰 范闲", "剧集 · 饰 李大为", "电影 · 主演"],
+            "Work card subtitles must render unified '电影/剧集/综艺 · 饰 xxx / 本人' format and never render Pinyin ('Fan Xian')"
+        )
+        XCTAssertEqual(
+            ActorFilmographyItem(
+                id: "ak_var",
+                title: "明星大侦探",
+                subtitleRole: "常驻嘉宾",
+                year: "2023",
+                mediaType: "tv",
+                workCategory: .variety
+            ).formattedCardSubtitle,
+            "综艺 · 本人",
+            "Variety works must always display '综艺 · 本人'"
         )
 
         // Verify downward scroll reveals top-right floating actor photo avatar badge + name (instead of centered text bar)

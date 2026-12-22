@@ -1228,7 +1228,8 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
                 self.profileDetail = fetched
                 self.floatingTitleLabel.text = fetched.actorName
                 self.floatingAvatarMonogramLabel.text = fetched.actorName.first.map { String($0).uppercased() } ?? "★"
-                if self.loadedBadgeAvatarImage == nil && !fetched.avatarUrl.isEmpty {
+                let normSeedAvatar = CastAvatarService.normalizePortraitUrl(self.seedMember.avatarUrl)
+                if !fetched.avatarUrl.isEmpty && (self.loadedBadgeAvatarImage == nil || fetched.avatarUrl != normSeedAvatar) {
                     self.loadFloatingBadgeAvatar(from: fetched.avatarUrl)
                 }
                 self.sortedWorks = ActorProfileService.sortWorks(fetched.works, by: self.sortOrder)
@@ -1383,9 +1384,11 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
             title: item.title,
             poster: item.posterUrl,
             remarks: item.rating > 0 ? String(format: "%.1f", item.rating) : item.year,
+            typeName: item.workCategory.displayTitle,
             year: item.year,
+            area: item.countryArea,
             actor: profileDetail.actorName,
-            description: ActorProfileService.sanitizeChineseWorkRole(item.subtitleRole)
+            description: item.formattedCardSubtitle
         )
         let detailVC = VideoDetailViewController(
             store: store,
@@ -1470,14 +1473,11 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         ) as! PosterCardCell
         let work = sortedWorks[indexPath.item]
         let ratingText = work.rating > 0 ? String(format: "%.1f", work.rating) : nil
-        let badgeText = !work.year.isEmpty ? work.year : (work.mediaType == "tv" ? "剧集" : nil)
-        let chineseSubtitle = work.subtitleRole.isEmpty
-            ? nil
-            : ActorProfileService.sanitizeChineseWorkRole(work.subtitleRole)
+        let badgeText = !work.year.isEmpty ? work.year : work.workCategory.displayTitle
         let model = PosterCardModel(
             id: work.id,
             title: work.title,
-            subtitle: chineseSubtitle,
+            subtitle: work.formattedCardSubtitle,
             badge: badgeText,
             rating: ratingText,
             posterURL: work.posterUrl.isEmpty ? nil : work.posterUrl,
@@ -1536,7 +1536,7 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
     }
 
     public var displayedWorkSubtitlesForTesting: [String] {
-        sortedWorks.map { ActorProfileService.sanitizeChineseWorkRole($0.subtitleRole) }
+        sortedWorks.map(\.formattedCardSubtitle)
     }
 
     public var worksGridColumnCountForTesting: Int {

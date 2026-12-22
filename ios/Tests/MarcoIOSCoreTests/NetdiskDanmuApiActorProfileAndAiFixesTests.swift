@@ -664,4 +664,318 @@ final class NetdiskDanmuApiActorProfileAndAiFixesTests: XCTestCase {
         XCTAssertTrue(sawIdentityEncodingOnListSo, "Bilibili list.so must request Accept-Encoding: identity to prevent URLSession -1015")
         XCTAssertEqual(ugcComments.first?.text, "B站UGC回退弹幕")
     }
+
+    // MARK: - 4. Adversarial Cast Homonym Official Rejection, Director Backfill, Gala Filtering, Unified Category Subtitles & Cross-Site Guard
+
+    func testAdversarialCastHomonymRejectionDirectorBackfillGalaFilteringWorkCategorySubtitlesAndCrossSiteGuard() async throws {
+        // 1. Baidu Baike homonym rejection: reject politicians/officials (even when bio mentions "主持工作")
+        //    and non-person ballet works, while accepting real actors & directors!
+        let officialWangXinjun: [String: Any] = [
+            "title": "王新军",
+            "desc": "宁夏回族自治区水利厅党委书记、厅长",
+            "abstract": "王新军，男，汉族，现任宁夏回族自治区水利厅党委书记、厅长，主持自治区水利厅全面工作。",
+            "card": [
+                ["name": "职务", "value": ["自治区水利厅党委书记、厅长"]],
+            ],
+        ]
+        XCTAssertFalse(
+            CastAvatarService.isVerifiedEntertainmentBaikePayload(officialWangXinjun, expectedName: "王新军"),
+            "Homonym government official 王新军 must NEVER be accepted as an actor portrait even when bio contains '主持'"
+        )
+
+        let balletGiselle: [String: Any] = [
+            "title": "吉赛尔",
+            "desc": "浪漫主义芭蕾舞剧",
+            "abstract": "《吉赛尔》是浪漫主义芭蕾舞剧的代表作，由多位芭蕾演员主演。",
+        ]
+        XCTAssertFalse(
+            CastAvatarService.isVerifiedEntertainmentBaikePayload(balletGiselle, expectedName: "吉赛尔"),
+            "Non-person ballet work sharing a name must be rejected"
+        )
+
+        let realActorWangXinjun: [String: Any] = [
+            "title": "王新军",
+            "desc": "中国内地影视男演员",
+            "abstract": "王新军，出生于甘肃省兰州市，毕业于北京电影学院表演系，中国内地影视男演员。",
+            "card": [
+                ["name": "职业", "value": ["演员"]],
+                ["name": "代表作品", "value": ["黄河绝恋", "历史的天空"]],
+            ],
+        ]
+        XCTAssertTrue(
+            CastAvatarService.isVerifiedEntertainmentBaikePayload(realActorWangXinjun, expectedName: "王新军")
+        )
+
+        let realDirectorWangZhi: [String: Any] = [
+            "title": "王之",
+            "desc": "中国内地导演、编剧",
+            "abstract": "王之，中国内地男导演、编剧，执导都市剧《你是我的荣耀》《心诉》。",
+            "card": [
+                ["name": "职业", "value": ["导演", "编剧"]],
+            ],
+        ]
+        XCTAssertTrue(
+            CastAvatarService.isVerifiedEntertainmentBaikePayload(realDirectorWangZhi, expectedName: "王之")
+        )
+
+        // 2. Detail-page cast & director portrait backfill (`rawDirector` included + Desktop UA on `movie.douban.com`)
+        var sawDesktopAjaxOnDoubanSuggest = false
+        V28MockURLProtocol.setHandler { req in
+            let url = req.url!
+            let u = url.absoluteString
+            if url.host == "movie.douban.com" && u.contains("subject_suggest") {
+                let ua = req.value(forHTTPHeaderField: "User-Agent") ?? ""
+                let xhr = req.value(forHTTPHeaderField: "X-Requested-With") ?? ""
+                if ua.contains("Macintosh") && xhr == "XMLHttpRequest" {
+                    sawDesktopAjaxOnDoubanSuggest = true
+                }
+                let q = url.query?.removingPercentEncoding ?? ""
+                if q.contains("q=王之") {
+                    let body = #"[{"id":"1330177","title":"王之","type":"celebrity","img":"https://img1.doubanio.com/view/celebrity/s_ratio_celebrity/public/p15001.jpg"}]"#
+                    return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                }
+                if q.contains("q=王阳") {
+                    let body = #"[{"id":"1323174","title":"王阳","type":"celebrity","img":"https://img2.doubanio.com/view/personage/m/public/94eb3609.jpg"}]"#
+                    return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                }
+                if q.contains("q=孙千") {
+                    let body = #"[{"id":"1382522","title":"孙千","type":"celebrity","img":"https://img3.doubanio.com/view/personage/m/public/p223344.jpg"}]"#
+                    return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                }
+                return (Data("[]".utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            return (Data("{}".utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+
+        let castService = CastAvatarService(session: makeMockSession())
+        let resolvedCast = await castService.fetchCast(
+            title: "心诉",
+            year: "2026",
+            rawActors: "王阳, 孙千",
+            rawDirector: "王之"
+        )
+        XCTAssertTrue(sawDesktopAjaxOnDoubanSuggest, "movie.douban.com/j/subject_suggest must send Desktop UA + XMLHttpRequest")
+        XCTAssertEqual(resolvedCast.map(\.name), ["王之", "王阳", "孙千"])
+        XCTAssertEqual(resolvedCast.first?.role, "导演")
+        XCTAssertTrue(
+            resolvedCast.allSatisfy { !$0.avatarUrl.isEmpty && !$0.doubanCelebrityId.isEmpty },
+            "Directors and actors must all receive verified Douban entertainment portraits and celebrity IDs"
+        )
+
+        // 3. Gala / brief guest cameo / foreign homonym filtering & "电影/剧集/综艺 · 饰 xxx / 本人" formatting:
+        // 3a. Korean actress 李智雅 (`1276081`): filter out homonym `我要上春晚2015` while keeping `突击的吉赛尔` (2025, 韩国, 剧集)
+        let leeInfo = Data(#"{"id":"1276081","name":"李智雅","latin_title":"Lee Ji-ah","born_place":"韩国首尔"}"#.utf8)
+        let leeWorks = Data("""
+        {
+          "works": [
+            {
+              "roles": ["演员 (饰 沈秀莲)"],
+              "work": {
+                "id": "351801",
+                "title": "顶楼",
+                "year": "2020",
+                "subtype": "tv",
+                "card_subtitle": "2020 / 韩国 / 剧情 悬疑 / 朱东民 / 李智雅 金素妍 柳真",
+                "rating": {"value": 7.7, "count": 98000}
+              }
+            },
+            {
+              "roles": ["演员"],
+              "work": {
+                "id": "369901",
+                "title": "突击的吉赛尔",
+                "year": "2025",
+                "subtype": "tv",
+                "card_subtitle": "2025 / 韩国 / 剧情 动作 / 李智雅 姜其永",
+                "rating": {"value": 0, "count": 0}
+              }
+            },
+            {
+              "roles": ["演员 - 自己"],
+              "work": {
+                "id": "263001",
+                "title": "我要上春晚2015",
+                "year": "2015",
+                "subtype": "tv",
+                "card_subtitle": "2015 / 中国大陆 / 音乐 歌舞 真人秀 / 朴芝妍 董卿",
+                "rating": {"value": 6.1, "count": 320}
+              }
+            }
+          ]
+        }
+        """.utf8)
+        let parsedLee = ActorProfileService.parseDoubanCelebrityBundlePayloads(
+            infoData: leeInfo,
+            worksDataPages: [leeWorks],
+            actorName: "李智雅"
+        )
+        XCTAssertEqual(parsedLee.works.map(\.title), ["顶楼", "突击的吉赛尔"], "我要上春晚2015 must be filtered out of 李智雅's works")
+        XCTAssertEqual(parsedLee.works.first?.formattedCardSubtitle, "剧集 · 饰 沈秀莲")
+        let giselleItem = try XCTUnwrap(parsedLee.works.first(where: { $0.title == "突击的吉赛尔" }))
+        XCTAssertEqual(giselleItem.workCategory, .series)
+        XCTAssertEqual(giselleItem.countryArea, "韩国")
+        XCTAssertEqual(giselleItem.formattedCardSubtitle, "剧集 · 主演")
+
+        // 3b. Actor 王阳 (`1978-03-13`): filter out `1983 中央广播电视总台春节联欢晚会` & 1-episode `种地吧`,
+        //     keep regular multi-episode variety `奔跑吧` (`综艺 · 本人`), movie (`电影 · 饰 韩明`), drama (`剧集 · 饰 滕梓荆`)
+        let wangTmdbPayload = Data("""
+        {
+          "id": 1590922,
+          "name": "王阳",
+          "birthday": "1978-03-13",
+          "place_of_birth": "Harbin, Heilongjiang, China",
+          "known_for_department": "Acting",
+          "profile_path": "/wangyang.jpg",
+          "combined_credits": {
+            "cast": [
+              {"id": 101, "media_type": "tv", "name": "中央广播电视总台春节联欢晚会", "first_air_date": "1983-02-12", "character": "Self", "genre_ids": [10764], "episode_count": 3, "poster_path": "/gala.jpg"},
+              {"id": 102, "media_type": "tv", "name": "种地吧", "first_air_date": "2023-02-04", "character": "Self - Guest", "genre_ids": [10764], "episode_count": 1, "poster_path": "/farm.jpg"},
+              {"id": 103, "media_type": "tv", "name": "奔跑吧", "first_air_date": "2024-04-26", "character": "常驻嘉宾", "genre_ids": [10764], "episode_count": 12, "origin_country": ["CN"], "poster_path": "/run.jpg"},
+              {"id": 104, "media_type": "tv", "name": "庆余年", "first_air_date": "2019-11-26", "character": "滕梓荆", "genre_ids": [18], "episode_count": 46, "origin_country": ["CN"], "poster_path": "/qyn.jpg"},
+              {"id": 105, "media_type": "movie", "title": "第二十条", "release_date": "2024-02-10", "character": "韩明", "genre_ids": [18], "origin_country": ["CN"], "poster_path": "/art20.jpg"}
+            ]
+          }
+        }
+        """.utf8)
+        let parsedWang = try XCTUnwrap(
+            ActorProfileService.parseTmdbPersonDetailPayload(
+                wangTmdbPayload,
+                expectedActorName: "王阳",
+                knownBirthday: "1978-03-13"
+            )
+        )
+        XCTAssertEqual(
+            parsedWang.works.map(\.title),
+            ["奔跑吧", "庆余年", "第二十条"],
+            "1983 春节联欢晚会 and 1-episode 种地吧 cameo must be excluded while keeping regular variety, drama, and movie works"
+        )
+        let byTitle = Dictionary(uniqueKeysWithValues: parsedWang.works.map { ($0.title, $0) })
+        XCTAssertEqual(byTitle["奔跑吧"]?.formattedCardSubtitle, "综艺 · 本人")
+        XCTAssertEqual(byTitle["庆余年"]?.formattedCardSubtitle, "剧集 · 饰 滕梓荆")
+        XCTAssertEqual(byTitle["第二十条"]?.formattedCardSubtitle, "电影 · 饰 韩明")
+        XCTAssertEqual(
+            ActorProfileService.formatWorkCardSubtitle(category: .variety, rawRole: "主演"),
+            "综艺 · 本人",
+            "Variety works must ALWAYS display '综艺 · 本人'"
+        )
+
+        // 4. Cross-site prefix & homonym collision guard (`《突击的吉赛尔》` 2025 韩国 vs `《突击》` 2023 中国)
+        XCTAssertEqual(
+            CuratedDiscoveryService.titleMatchScore(targetTitle: "突击的吉赛尔", candidateTitle: "突击"),
+            0,
+            "Short 2-char unrelated prefix '突击' must NEVER score >= 80 against '突击的吉赛尔'"
+        )
+        XCTAssertEqual(
+            CuratedDiscoveryService.titleMatchScore(targetTitle: "突击", candidateTitle: "突击的吉赛尔"),
+            0
+        )
+        XCTAssertGreaterThanOrEqual(
+            CuratedDiscoveryService.titleMatchScore(targetTitle: "庆余年第一季", candidateTitle: "庆余年"),
+            80,
+            "Legitimate season suffix ('庆余年第一季' vs '庆余年') must still match at >= 80"
+        )
+        XCTAssertGreaterThanOrEqual(
+            CuratedDiscoveryService.titleMatchScore(targetTitle: "繁花", candidateTitle: "繁花沪语版"),
+            80,
+            "Legitimate language edition suffix ('繁花' vs '繁花沪语版') must still match at >= 80"
+        )
+
+        let targetGiselle = CmsVideo(
+            id: "curated_douban-369901",
+            title: "突击的吉赛尔",
+            typeName: "剧集",
+            year: "2025",
+            area: "韩国",
+            actor: "李智雅"
+        )
+        let chineseTuji2023 = CmsVideo(
+            id: "9981",
+            title: "突击",
+            typeName: "电影",
+            year: "2023",
+            area: "中国",
+            actor: "徐佳, 吴京安, 王新军"
+        )
+        XCTAssertFalse(
+            CmsClient.isCompatibleCrossSiteCandidate(target: targetGiselle, candidate: chineseTuji2023, titleScore: 80),
+            "2023 Chinese military movie 《突击》 must be rejected for 2025 Korean drama 《突击的吉赛尔》"
+        )
+
+        // Even an exact-title cross-country/cross-year collision (`2025 韩国 《突击》` vs `2023 中国 《突击》`) must be rejected
+        // post-`fetchDetailFastTwoStage` when search hit omitted year/area and detail revealed `2023 / 中国`!
+        let exactTitleKoreanTarget = CmsVideo(
+            id: "curated_douban-777",
+            title: "突击",
+            typeName: "剧集",
+            year: "2025",
+            area: "韩国",
+            actor: "李智雅"
+        )
+        V28MockURLProtocol.setHandler { req in
+            let url = req.url!
+            let q = url.query?.removingPercentEncoding ?? ""
+            if q.contains("wd=") {
+                // Lightweight CMS search response omits vod_year / vod_area
+                let searchJson = #"{"code":1,"list":[{"vod_id":9981,"vod_name":"突击","vod_pic":"https://cms.marco.test/tuji.jpg","vod_remarks":"HD"}]}"#
+                return (Data(searchJson.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            if q.contains("ids=9981") {
+                let detailJson = """
+                {
+                  "code": 1,
+                  "list": [{
+                    "vod_id": 9981,
+                    "vod_name": "突击",
+                    "vod_year": "2023",
+                    "vod_area": "中国大陆",
+                    "vod_actor": "徐佳,吴京安,王新军",
+                    "vod_play_from": "ffm3u8",
+                    "vod_play_url": "正片$https://cdn.marco.test/tuji2023.m3u8"
+                  }]
+                }
+                """
+                return (Data(detailJson.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            return (Data("{}".utf8), HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+        }
+
+        let cmsClient = CmsClient(session: makeMockSession())
+        let mockSite = CmsSite(
+            key: "mock_cms",
+            name: "测试采集站",
+            type: 1,
+            api: "https://cms.marco.test/api.php/provide/vod/",
+            searchable: true
+        )
+        let mismatchedWinner = await cmsClient.fetchPlayableDetailAcrossSites(
+            video: exactTitleKoreanTarget,
+            sites: [mockSite]
+        )
+        XCTAssertNil(
+            mismatchedWinner,
+            "Post-detail year/region verification must reject 2023 Mainland Chinese 《突击》 when target is 2025 Korean work"
+        )
+
+        // Meanwhile, a supporting actor's real Chinese drama (`王阳 -> 2019 中国大陆 《庆余年》`) whose CMS cast only lists top-3 leads must PASS!
+        let targetQingYuNian = CmsVideo(
+            id: "curated_douban-301",
+            title: "庆余年",
+            typeName: "剧集",
+            year: "2019",
+            area: "中国大陆",
+            actor: "王阳"
+        )
+        let cmsQingYuNian = CmsVideo(
+            id: "5501",
+            title: "庆余年",
+            typeName: "国产剧",
+            year: "2019",
+            area: "大陆",
+            actor: "张若昀, 李沁, 陈道明"
+        )
+        XCTAssertTrue(
+            CmsClient.isCompatibleCrossSiteCandidate(target: targetQingYuNian, candidate: cmsQingYuNian, titleScore: 100),
+            "Exact-title work matching year (2019) and region (中国大陆) must succeed even when supporting actor is omitted from top-3 CMS cast"
+        )
+    }
 }

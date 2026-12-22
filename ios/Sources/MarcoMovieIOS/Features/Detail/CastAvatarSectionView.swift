@@ -388,17 +388,19 @@ public final class CastAvatarSectionView: UIView, UICollectionViewDataSource, UI
         self.allowPortraitNetwork = !effectivePrivate
 
         let signature = "\(video.id)|\(video.title)|\(video.year)|\(video.director)|\(video.actor)|\(effectivePrivate)"
-        if signature == lastSignature && !members.isEmpty {
+        let hasAnyResolvedAvatar = members.contains(where: { !$0.avatarUrl.isEmpty })
+        if signature == lastSignature && !members.isEmpty && (loadTask != nil || hasAnyResolvedAvatar || effectivePrivate) {
             return
         }
         lastSignature = signature
 
         loadTask?.cancel()
+        loadTask = nil
         loadGeneration &+= 1
         let expectedGen = loadGeneration
 
         // Build immediate local placeholders (director first, then actors) so there is zero empty flash.
-        let initialLocal = buildLocalCastFallback(director: video.director, actors: video.actor)
+        let initialLocal = CastAvatarService.buildCombinedSeedCast(rawDirector: video.director, rawActors: video.actor)
         members = initialLocal
         updateVisibilityAndCounts(isLoading: !effectivePrivate && !video.title.isEmpty)
         collectionView.reloadData()
@@ -424,47 +426,22 @@ public final class CastAvatarSectionView: UIView, UICollectionViewDataSource, UI
                 title: cleanTitle,
                 year: year,
                 rawActors: rawActors,
+                rawDirector: rawDirector,
                 doubanId: nil,
                 isPrivate: false
             )
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self = self, self.loadGeneration == expectedGen else { return }
+                self.loadTask = nil
                 self.loadingIndicator.stopAnimating()
                 if !resolved.isEmpty {
-                    self.members = self.mergeDirectorIfNeeded(rawDirector: rawDirector, resolved: resolved)
+                    self.members = resolved
                 }
                 self.updateVisibilityAndCounts(isLoading: false)
                 self.collectionView.reloadData()
             }
         }
-    }
-
-    private func buildLocalCastFallback(director: String, actors: String) -> [CastMember] {
-        var result: [CastMember] = []
-        var seen = Set<String>()
-        for d in CastAvatarService.parseRawActors(director) {
-            if seen.insert(d.name).inserted {
-                result.append(CastMember(name: d.name, role: "导演", avatarUrl: ""))
-            }
-        }
-        for a in CastAvatarService.parseRawActors(actors) {
-            if seen.insert(a.name).inserted {
-                result.append(a)
-            }
-            if result.count >= 16 { break }
-        }
-        return result
-    }
-
-    private func mergeDirectorIfNeeded(rawDirector: String, resolved: [CastMember]) -> [CastMember] {
-        var merged = resolved
-        var seen = Set(merged.map(\.name))
-        let directors = CastAvatarService.parseRawActors(rawDirector)
-        for d in directors.reversed() where seen.insert(d.name).inserted {
-            merged.insert(CastMember(name: d.name, role: "导演", avatarUrl: ""), at: 0)
-        }
-        return Array(merged.prefix(16))
     }
 
     private func updateVisibilityAndCounts(isLoading: Bool) {

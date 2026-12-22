@@ -4601,11 +4601,117 @@ public final class CmsClient: @unchecked Sendable {
         }
     }
 
+    /// Verifies that a cross-site search hit or fetched detail record actually belongs to the same work
+    /// as `target`, preventing homonym / prefix cross-year & cross-country collisions
+    /// (e.g. 2025 Korean drama `《突击的吉赛尔》` starring `李智雅` vs 2023 Chinese military movie `《突击》`).
+    public static func isCompatibleCrossSiteCandidate(
+        target: CmsVideo,
+        candidate: CmsVideo,
+        titleScore: Int = 100
+    ) -> Bool {
+        // 1. Strict release year compatibility (`abs(y1 - y2) <= 1`) whenever both carry a valid 4-digit year
+        if let y1 = parseCrossSiteValidYear(target.year),
+           let y2 = parseCrossSiteValidYear(candidate.year),
+           abs(y1 - y2) > 1
+        {
+            return false
+        }
+
+        // 2. Country / region bucket conflict check (`韩国` vs `中国大陆`, `日本` vs `欧美`, etc.)
+        //    Uses set intersection so multi-region co-productions (`中国大陆 / 香港`) never false-fail.
+        let targetRegions = extractCrossSiteRegionBuckets(target.area)
+        let candidateRegions = extractCrossSiteRegionBuckets(candidate.area)
+        if !targetRegions.isEmpty && !candidateRegions.isEmpty && targetRegions.isDisjoint(with: candidateRegions) {
+            return false
+        }
+
+        // 3. Cast / director guard for curated / actor-profile items:
+        //    - When `titleScore < 100` (non-exact fuzzy/prefix title), reject if `candidate` carries real cast
+        //      metadata that does not mention any target actor/director.
+        //    - Even when `titleScore == 100` (exact same title), if `candidate` omits BOTH `year` and `area`
+        //      while `target` expects a specific foreign region (`韩国`/`日本`/`欧美`) and `candidate` lists >= 2
+        //      cast members with zero overlap, reject the homonym collision.
+        let rawTargetPeople = "\(target.actor) \(target.director)".trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawCandActor = candidate.actor.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candHasRealCast = rawCandActor.count >= 2
+            && !["未知", "内详", "暂无", "佚名", "不详"].contains(rawCandActor)
+
+        if !rawTargetPeople.isEmpty && candHasRealCast {
+            let targetTokens = rawTargetPeople
+                .components(separatedBy: CharacterSet(charactersIn: ",，/、;| \t\n"))
+                .map { $0.replacingOccurrences(of: "·", with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { $0.count >= 2 }
+            if !targetTokens.isEmpty {
+                let hay = "\(candidate.actor) \(candidate.director) \(candidate.description)"
+                    .replacingOccurrences(of: "·", with: "")
+                let hasAnyPersonOverlap = targetTokens.contains { hay.contains($0) }
+                if !hasAnyPersonOverlap {
+                    if titleScore < 100 {
+                        return false
+                    }
+                    let isCuratedActorTarget = target.id.hasPrefix("curated_") || target.id.hasPrefix("curated:")
+                    if isCuratedActorTarget,
+                       parseCrossSiteValidYear(candidate.year) == nil,
+                       candidateRegions.isEmpty,
+                       !targetRegions.isEmpty,
+                       !targetRegions.contains("cn_mainland")
+                    {
+                        return false
+                    }
+                }
+            }
+        }
+
+        return true
+    }
+
+    private static func parseCrossSiteValidYear(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 4,
+              let regex = try? NSRegularExpression(pattern: #"\b(19\d{2}|20\d{2})\b"#),
+              let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+              let range = Range(match.range(at: 1), in: trimmed),
+              let y = Int(trimmed[range]),
+              (1900...2100).contains(y)
+        else {
+            return nil
+        }
+        return y
+    }
+
+    private static func extractCrossSiteRegionBuckets(_ rawArea: String) -> Set<String> {
+        let s = rawArea.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !s.isEmpty, s != "未知", s != "其他", s != "其它", s != "内详" else { return [] }
+        var buckets = Set<String>()
+        if s.contains("韩国") || s.contains("南韩") || s.contains("korea") || s.contains("韩剧") {
+            buckets.insert("kr")
+        }
+        if s.contains("日本") || s.contains("japan") || s.contains("日剧") {
+            buckets.insert("jp")
+        }
+        if s.contains("香港") || s.contains("台湾") || s.contains("澳门") || s.contains("港台") {
+            buckets.insert("hk_tw")
+        }
+        if s.contains("大陆") || s.contains("内地") || s.contains("国产") {
+            buckets.insert("cn_mainland")
+        } else if s.contains("中国") && !s.contains("香港") && !s.contains("台湾") && !s.contains("澳门") {
+            buckets.insert("cn_mainland")
+        }
+        for w in ["美国", "英国", "法国", "德国", "加拿大", "澳大利亚", "意大利", "西班牙", "俄罗斯", "欧美"] where s.contains(w) {
+            buckets.insert("western")
+        }
+        for a in ["泰国", "新加坡", "马来西亚", "印度", "越南"] where s.contains(a) {
+            buckets.insert("asia_other")
+        }
+        return buckets
+    }
+
     private static func matchCrossSiteProbeCandidates(
         hits: [CmsVideo],
         site: CmsSite,
         siteOrder: Int,
         query: String,
+        targetVideo: CmsVideo,
         targetIdentity: WorkIdentity,
         targetIsTrailerOrClip: Bool
     ) -> [RankedProbeCandidate] {
@@ -4646,6 +4752,14 @@ public final class CmsClient: @unchecked Sendable {
             }
 
             let effectiveScore = sameIdentity ? max(rawTitleScore, 95) : rawTitleScore
+            guard Self.isCompatibleCrossSiteCandidate(
+                target: targetVideo,
+                candidate: hit,
+                titleScore: effectiveScore
+            ) else {
+                continue
+            }
+
             matched.append(
                 RankedProbeCandidate(
                     site: site,
@@ -4690,6 +4804,8 @@ public final class CmsClient: @unchecked Sendable {
         guard !laneSites.isEmpty else { return false }
         let workerLimit = max(1, min(laneConcurrency, laneSites.count))
         var laneClaimedFirst = false
+        let targetHasYearOrArea = Self.parseCrossSiteValidYear(video.year) != nil
+            || !Self.extractCrossSiteRegionBuckets(video.area).isEmpty
 
         await withTaskGroup(of: Bool.self) { group in
             var nextIndex = 0
@@ -4731,18 +4847,30 @@ public final class CmsClient: @unchecked Sendable {
                         site: site,
                         siteOrder: siteOrder,
                         query: query,
+                        targetVideo: video,
                         targetIdentity: targetIdentity,
                         targetIsTrailerOrClip: targetIsTrailerOrClip
                     )
                     guard !matched.isEmpty else { return false }
 
                     let topHit = matched[0]
-                    if let emitFirstCard = onFirstMatchedCard, raceState.tryClaimFirstMatchedCard() {
-                        emitFirstCard(site, topHit.video)
+                    let topHitAlreadyCarriesYearOrArea = Self.parseCrossSiteValidYear(topHit.video.year) != nil
+                        || !Self.extractCrossSiteRegionBuckets(topHit.video.area).isEmpty
+                    // Only emit `onFirstMatchedCard` / `onAdditionalSource` ahead of `fetchDetailFastTwoStage`
+                    // when the search hit already carries verifying `year`/`area` (or `target` didn't specify them);
+                    // otherwise defer until `detail` confirms year/area compatibility!
+                    if !targetHasYearOrArea || topHitAlreadyCarriesYearOrArea {
+                        if let emitFirstCard = onFirstMatchedCard, raceState.tryClaimFirstMatchedCard() {
+                            emitFirstCard(site, topHit.video)
+                        }
                     }
 
                     if let emitAdditional = onAdditionalSource {
                         for cand in matched {
+                            let hitVerified = !targetHasYearOrArea
+                                || Self.parseCrossSiteValidYear(cand.video.year) != nil
+                                || !Self.extractCrossSiteRegionBuckets(cand.video.area).isEmpty
+                            guard hitVerified else { continue }
                             let ref = WorkSourceRef(
                                 site: site,
                                 video: cand.video,
@@ -4755,12 +4883,16 @@ public final class CmsClient: @unchecked Sendable {
                         }
                     }
 
-                    if raceState.hasWinner {
+                    let needsPostWinnerVerification = targetHasYearOrArea
+                        && !topHitAlreadyCarriesYearOrArea
+                        && onAdditionalSource != nil
+                    if raceState.hasWinner && (cancelAfterFirstHit || !needsPostWinnerVerification) {
                         return false
                     }
 
-                    for cand in matched.prefix(3) {
-                        if Task.isCancelled || raceState.hasWinner {
+                    let probeLimit = raceState.hasWinner ? 1 : 3
+                    for cand in matched.prefix(probeLimit) {
+                        if Task.isCancelled || (raceState.hasWinner && (cancelAfterFirstHit || !needsPostWinnerVerification)) {
                             return false
                         }
                         let detailOpt: CmsVideo? = try? await Self.withTimeout(
@@ -4779,6 +4911,32 @@ public final class CmsClient: @unchecked Sendable {
                            !detail.lines.isEmpty,
                            detail.lines.contains(where: { !$0.episodes.isEmpty })
                         {
+                            // Re-verify `detail` against `video` because lightweight search `hit` often omits `year`,
+                            // `area`, and `actor` until `fetchDetailFastTwoStage` loads full metadata!
+                            guard Self.isCompatibleCrossSiteCandidate(
+                                target: video,
+                                candidate: detail,
+                                titleScore: cand.titleMatchScore
+                            ) else {
+                                continue
+                            }
+
+                            if let emitFirstCard = onFirstMatchedCard, raceState.tryClaimFirstMatchedCard() {
+                                emitFirstCard(cand.site, detail)
+                            }
+                            if let emitAdditional = onAdditionalSource {
+                                let verifiedIdentity = WorkAggregationService.extractIdentity(from: detail)
+                                let ref = WorkSourceRef(
+                                    site: cand.site,
+                                    video: detail,
+                                    identity: verifiedIdentity,
+                                    qualityScore: cand.titleMatchScore
+                                )
+                                if raceState.markSourceEmitted(ref.id) {
+                                    emitAdditional(ref)
+                                }
+                            }
+
                             let merged = self.mergeVideoFallback(primary: detail, fallback: video)
                             if raceState.tryClaimWinner(site: cand.site, detail: merged) {
                                 onFirstPlayable?(cand.site, merged)

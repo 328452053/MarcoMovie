@@ -6987,21 +6987,48 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertIn("public final class DanmuApiGatewayConfigViewController", settings_src)
         self.assertIn("marco.settings.danmu.danmu_api_row", settings_src)
 
-        # 3. ActorProfileService (UIKit-free in MarcoIOSCore) + ActorProfileViewController (3-column sortable poster wall)
+        # 3. ActorProfileService (UIKit-free in MarcoIOSCore) + CastAvatarService + Cross-Site Guard + ActorProfileViewController
         actor_svc_path = IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "ActorProfileService.swift"
         self.assertTrue(actor_svc_path.is_file(), "ActorProfileService.swift must exist in MarcoIOSCore")
         actor_svc_src = actor_svc_path.read_text(encoding="utf-8")
         self.assertNotIn("import UIKit", actor_svc_src, "ActorProfileService in MarcoIOSCore must remain strictly UIKit-free")
         for token in (
             "public enum ActorWorksSortOrder",
+            "public enum ActorWorkCategory",
             "public nonisolated static func chineseNameToStandardPinyin(",
             "public nonisolated static func sanitizeChineseWorkRole(",
+            "public nonisolated static func formatWorkCardSubtitle(",
+            "public nonisolated static func shouldExcludeSpuriousActorWork(",
             "public nonisolated static func selectAdaptiveHeroPhoto(",
             "public func pickNextAdaptiveHeroPhoto(",
             "public nonisolated static func sortWorks(",
             "public func fetchActorProfile(",
         ):
             self.assertIn(token, actor_svc_src, f"ActorProfileService.swift missing {token}")
+
+        cast_svc_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "CastAvatarService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public nonisolated static func isVerifiedEntertainmentBaikePayload(",
+            "rawDirector: String = \"\"",
+            "lookupDoubanCelebrityPortrait(",
+            "lookupTmdbPersonPortrait(",
+        ):
+            self.assertIn(token, cast_svc_src, f"CastAvatarService.swift missing {token}")
+
+        cast_view_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "CastAvatarSectionView.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("rawDirector: rawDirector", cast_view_src)
+
+        cms_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "CmsClient.swift").read_text(encoding="utf-8")
+        self.assertIn("public static func isCompatibleCrossSiteCandidate(", cms_src)
+
+        curated_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "CuratedDiscoveryService.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("isEditionOrSeasonSuffix(", curated_src)
 
         actor_vc_path = IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "ActorProfileViewController.swift"
         self.assertTrue(actor_vc_path.is_file(), "ActorProfileViewController.swift must exist")
@@ -7016,6 +7043,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "subitem: item, count: 3",
             "applyAdaptiveHeroFraming()",
             "navigationItem.hidesBackButton = true",
+            "work.formattedCardSubtitle",
         ):
             self.assertIn(token, actor_vc_src, f"ActorProfileViewController.swift missing {token}")
         self.assertNotIn("全网搜TA", actor_vc_src, "全网搜TA button must be removed from ActorProfileViewController.swift")

@@ -63,6 +63,20 @@ public struct ActorHeroPhoto: Equatable, Hashable, Identifiable, Sendable {
     }
 }
 
+public enum ActorWorkCategory: String, Codable, CaseIterable, Sendable {
+    case movie = "movie"
+    case series = "series"
+    case variety = "variety"
+
+    public var displayTitle: String {
+        switch self {
+        case .movie: return "电影"
+        case .series: return "剧集"
+        case .variety: return "综艺"
+        }
+    }
+}
+
 public struct ActorFilmographyItem: Equatable, Hashable, Identifiable, Sendable {
     public let id: String
     public let title: String
@@ -73,6 +87,8 @@ public struct ActorFilmographyItem: Equatable, Hashable, Identifiable, Sendable 
     public let popularity: Double
     public let rating: Double
     public let mediaType: String
+    public let workCategory: ActorWorkCategory
+    public let countryArea: String
     public let matchedLocalVideo: CmsVideo?
 
     public init(
@@ -85,6 +101,8 @@ public struct ActorFilmographyItem: Equatable, Hashable, Identifiable, Sendable 
         popularity: Double = 0,
         rating: Double = 0,
         mediaType: String = "movie",
+        workCategory: ActorWorkCategory? = nil,
+        countryArea: String = "",
         matchedLocalVideo: CmsVideo? = nil
     ) {
         self.id = id
@@ -96,7 +114,20 @@ public struct ActorFilmographyItem: Equatable, Hashable, Identifiable, Sendable 
         self.popularity = popularity
         self.rating = rating
         self.mediaType = mediaType
+        self.workCategory = workCategory ?? ActorProfileService.inferWorkCategory(
+            mediaType: mediaType,
+            title: title,
+            rawRole: subtitleRole
+        )
+        self.countryArea = countryArea
         self.matchedLocalVideo = matchedLocalVideo
+    }
+
+    public var formattedCardSubtitle: String {
+        ActorProfileService.formatWorkCardSubtitle(
+            category: workCategory,
+            rawRole: subtitleRole
+        )
     }
 }
 
@@ -517,6 +548,204 @@ public actor ActorProfileService {
         }
         let joined = validChineseNames.joined(separator: " / ")
         return isVoice ? "配音 \(joined)" : "饰 \(joined)"
+    }
+
+    private static let unambiguousGalaAndCeremonyTitleKeywords: [String] = [
+        "春节联欢晚会", "我要上春晚", "直通春晚", "央视春晚", "卫视春晚", "网络春晚", "喜剧春晚",
+        "少儿春晚", "戏曲春晚", "元宵晚会", "元宵喜乐会", "中秋晚会",
+        "跨年晚会", "跨年演唱会", "跨年盛典", "百花迎春", "毕业歌会", "网络视听盛典",
+        "微博之夜", "微博视界大会", "微博电影之夜", "尖叫之夜", "星光大赏",
+        "品质盛典", "国剧盛典", "影视盛典", "颁奖典礼", "颁奖盛典", "颁奖晚会", "红毯盛典",
+        "演技大赏", "演艺大赏", "歌谣大战", "歌谣大祝祭", "歌谣大祭典",
+        "百想艺术大赏", "青龙电影奖", "大钟奖",
+    ]
+
+    private static let varietyCategoryKeywords: [String] = [
+        "真人秀", "脱口秀", "选秀", "综艺", "访谈", "歌舞晚会", "游戏秀", "reality", "variety", "talk show",
+    ]
+
+    /// Classifies an actor's work into `.movie` (`电影`), `.series` (`剧集`), or `.variety` (`综艺`).
+    public nonisolated static func inferWorkCategory(
+        mediaType: String,
+        title: String = "",
+        rawRole: String = "",
+        genres: [String] = [],
+        tmdbGenreIds: [Int] = [],
+        cardSubtitle: String = "",
+        typeName: String = ""
+    ) -> ActorWorkCategory {
+        let lowerMedia = mediaType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let combinedMeta = "\(genres.joined(separator: " ")) \(cardSubtitle) \(typeName)".lowercased()
+        let isDocumentary = combinedMeta.contains("纪录")
+            || combinedMeta.contains("documentary")
+            || tmdbGenreIds.contains(99)
+
+        if tmdbGenreIds.contains(10764) || tmdbGenreIds.contains(10767) {
+            return .variety
+        }
+        if varietyCategoryKeywords.contains(where: { combinedMeta.contains($0) }) {
+            return .variety
+        }
+
+        let cleanRole = sanitizeChineseWorkRole(rawRole)
+        if (lowerMedia == "tv" || lowerMedia == "series" || lowerMedia == "variety") && !isDocumentary {
+            if cleanRole == "本人" || rawRole.contains("嘉宾") || rawRole.contains("主持") {
+                return .variety
+            }
+        }
+        if lowerMedia == "variety" {
+            return .variety
+        }
+
+        let cleanType = typeName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanType.contains("综艺") || cleanType.contains("真人秀") {
+            return .variety
+        }
+        if cleanType.contains("剧") || cleanType.contains("动漫") || cleanType.contains("番") {
+            return .series
+        }
+        if cleanType.contains("电影") || cleanType.contains("影片") {
+            return .movie
+        }
+        if lowerMedia == "tv" || lowerMedia == "series" {
+            return .series
+        }
+        return .movie
+    }
+
+    /// Formats the subtitle under each work poster card strictly as:
+    /// - Variety (`综艺`): ALWAYS `"综艺 · 本人"`
+    /// - Movie (`电影`) / Series (`剧集`): `"电影 · 饰 xxx"` / `"剧集 · 饰 xxx"` (or `"电影 · 主演"` / `"剧集 · 导演"`).
+    public nonisolated static func formatWorkCardSubtitle(
+        category: ActorWorkCategory,
+        rawRole: String,
+        isCrew: Bool = false
+    ) -> String {
+        if category == .variety {
+            return "综艺 · 本人"
+        }
+        var stripped = rawRole.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["电影 · ", "剧集 · ", "综艺 · ", "电影·", "剧集·", "综艺·"] {
+            if stripped.hasPrefix(prefix) {
+                stripped = String(stripped.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+        let cleanRole = sanitizeChineseWorkRole(stripped, isCrew: isCrew)
+        return "\(category.displayTitle) · \(cleanRole)"
+    }
+
+    /// Filters out unrelated annual TV galas (`我要上春晚`, `春节联欢晚会`), award broadcasts,
+    /// 1–2 episode promotional variety/talk cameos (`种地吧` 1期飞行嘉宾), pre-childhood omnibus TV entries,
+    /// and homonym domestic reality shows mislinked onto non-Chinese foreign actors (`李智雅`).
+    public nonisolated static func shouldExcludeSpuriousActorWork(
+        title: String,
+        category: ActorWorkCategory,
+        mediaType: String = "",
+        rawRole: String = "",
+        year: String = "",
+        countryArea: String = "",
+        cardSubtitle: String = "",
+        tmdbGenreIds: [Int] = [],
+        episodeCount: Int = 0,
+        actorName: String = "",
+        actorBirthYear: Int? = nil,
+        actorNationality: String = "",
+        actorBirthplace: String = ""
+    ) -> Bool {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return true }
+
+        // 1. Annual TV galas, evening parties & award ceremonies
+        if unambiguousGalaAndCeremonyTitleKeywords.contains(where: { cleanTitle.contains($0) }) {
+            return true
+        }
+        let cleanRole = sanitizeChineseWorkRole(rawRole)
+        if (cleanTitle.contains("春晚") || cleanTitle.contains("联欢晚会"))
+            && (category == .variety || cleanRole == "本人" || cardSubtitle.contains("歌舞") || cardSubtitle.contains("晚会"))
+        {
+            return true
+        }
+
+        // 2. TMDB 1–2 episode promotional guest cameos on variety / talk / news broadcasts
+        let lowerMedia = mediaType.lowercased()
+        if (lowerMedia == "tv" || category == .variety),
+           (category == .variety || tmdbGenreIds.contains(10763) || tmdbGenreIds.contains(10764) || tmdbGenreIds.contains(10767)),
+           episodeCount > 0 && episodeCount <= 2
+        {
+            return true
+        }
+
+        // 3. Multi-decade omnibus TV entries predating the actor's birth / early childhood (e.g. `1983 春晚` for actor born 1978)
+        if let birthY = actorBirthYear, (1900...2025).contains(birthY),
+           year.count >= 4, let workY = Int(year.prefix(4)), (1900...2100).contains(workY)
+        {
+            if workY < birthY {
+                return true
+            }
+            if category == .variety && workY < birthY + 5 {
+                return true
+            }
+        }
+
+        // 4. Homonym Chinese Mainland variety / `"本人"` entries mislinked onto non-Chinese foreign actors
+        let actorOrigin = "\(actorNationality) \(actorBirthplace)"
+        let foreignMarkers = ["韩国", "首尔", "汉城", "釜山", "日本", "东京", "大阪", "美国", "英国", "法国", "德国", "泰国", "印度", "俄罗斯"]
+        let chineseMarkers = ["中国", "内地", "大陆", "香港", "台湾", "澳门", "北京", "上海"]
+        let isConfirmedForeignActor = foreignMarkers.contains(where: { actorOrigin.contains($0) })
+            && !chineseMarkers.contains(where: { actorOrigin.contains($0) })
+        let workAreaText = "\(countryArea) \(cardSubtitle)"
+        let isMainlandChineseWork = workAreaText.contains("中国大陆") || workAreaText.contains("中国内地")
+        if isConfirmedForeignActor && isMainlandChineseWork && (category == .variety || cleanRole == "本人") {
+            let subParts = cardSubtitle.components(separatedBy: "/").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if subParts.count >= 4 {
+                let billedLine = subParts.dropFirst(3).joined(separator: " ")
+                if !actorName.isEmpty && !billedLine.isEmpty && !billedLine.contains(actorName) {
+                    return true
+                }
+            } else {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    internal nonisolated static func extractCountryAreaFromDoubanSubtitle(_ cardSubtitle: String) -> String {
+        let parts = cardSubtitle
+            .components(separatedBy: "/")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !parts.isEmpty else { return "" }
+        let knownRegions = [
+            "中国大陆", "中国香港", "中国台湾", "中国澳门", "中国",
+            "韩国", "日本", "美国", "英国", "法国", "德国", "加拿大", "澳大利亚",
+            "泰国", "新加坡", "马来西亚", "印度", "俄罗斯", "意大利", "西班牙",
+        ]
+        for seg in parts.prefix(3) {
+            if knownRegions.contains(where: { seg.contains($0) }) {
+                return seg
+            }
+        }
+        return ""
+    }
+
+    internal nonisolated static func mapTmdbIsoCountriesToChineseArea(_ raw: Any?) -> String {
+        guard let list = raw as? [Any], !list.isEmpty else { return "" }
+        let map: [String: String] = [
+            "CN": "中国大陆", "HK": "中国香港", "TW": "中国台湾", "MO": "中国澳门",
+            "KR": "韩国", "JP": "日本", "US": "美国", "GB": "英国", "UK": "英国",
+            "FR": "法国", "DE": "德国", "CA": "加拿大", "AU": "澳大利亚",
+            "TH": "泰国", "SG": "新加坡", "MY": "马来西亚", "IN": "印度",
+            "RU": "俄罗斯", "IT": "意大利", "ES": "西班牙",
+        ]
+        var mapped: [String] = []
+        for item in list {
+            let code = stringVal(item).uppercased()
+            guard !code.isEmpty else { continue }
+            mapped.append(map[code] ?? code)
+        }
+        return mapped.joined(separator: " ")
     }
 
     // MARK: - 3. Pure Static HD Upgrade, Adaptive Viewport Selector & 3-Way Sort
@@ -963,7 +1192,7 @@ public actor ActorProfileService {
         }
 
         let trimmedKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cacheKey = "v2|\(cleanName)|\(member.doubanCelebrityId)|\(trimmedKey.isEmpty ? "nokey" : "tmdb")"
+        let cacheKey = "v3|\(cleanName)|\(member.doubanCelebrityId)|\(trimmedKey.isEmpty ? "nokey" : "tmdb")"
         if let cached = profileCacheValues[cacheKey] {
             return Self.relinkLocalCatalog(into: cached, localCatalogVideos: localCatalogVideos)
         }
@@ -1245,6 +1474,14 @@ public actor ActorProfileService {
         out.biography = stringVal(obj["biography"])
         out.imdbId = stringVal(obj["imdb_id"])
 
+        let effectiveBirthYear: Int? = {
+            let bStr = !knownBirthday.isEmpty ? knownBirthday : tmdbBday
+            if bStr.count >= 4, let y = Int(bStr.prefix(4)), (1900...2025).contains(y) {
+                return y
+            }
+            return nil
+        }()
+
         let imgBase = TmdbNetworkCoordinator.shared.effectiveImageBaseUrl(storage: storage)
         let primaryProfilePath = stringVal(obj["profile_path"])
         if !primaryProfilePath.isEmpty {
@@ -1331,6 +1568,10 @@ public actor ActorProfileService {
                 let posterUrl = posterPath.isEmpty ? "" : "\(imgBase)/t/p/w500\(posterPath)"
                 let character = stringVal(raw["character"])
                 let job = stringVal(raw["job"])
+                let genreIds = ((raw["genre_ids"] as? [Any]) ?? []).map { intVal($0) }.filter { $0 > 0 }
+                let episodeCount = intVal(raw["episode_count"])
+                let countryArea = mapTmdbIsoCountriesToChineseArea(raw["origin_country"])
+
                 let roleText: String
                 if isCrew {
                     let jl = job.lowercased()
@@ -1339,23 +1580,46 @@ public actor ActorProfileService {
                 } else {
                     roleText = sanitizeChineseWorkRole(character, isCrew: false)
                 }
+                let category = inferWorkCategory(
+                    mediaType: mediaType,
+                    title: title,
+                    rawRole: isCrew ? roleText : character,
+                    tmdbGenreIds: genreIds
+                )
+                if shouldExcludeSpuriousActorWork(
+                    title: title,
+                    category: category,
+                    mediaType: mediaType,
+                    rawRole: isCrew ? roleText : character,
+                    year: year,
+                    countryArea: countryArea,
+                    tmdbGenreIds: genreIds,
+                    episodeCount: episodeCount,
+                    actorName: !expectedActorName.isEmpty ? expectedActorName : primaryName,
+                    actorBirthYear: effectiveBirthYear,
+                    actorBirthplace: out.birthplace
+                ) {
+                    return
+                }
                 let pop = doubleVal(raw["popularity"])
                 let voteCount = doubleVal(raw["vote_count"])
                 let voteAvg = doubleVal(raw["vote_average"])
-                if mediaType == "tv", roleText == "本人", posterUrl.isEmpty {
+                if mediaType == "tv", (roleText == "本人" || category == .variety), posterUrl.isEmpty {
                     return
                 }
                 out.works.append(
                     ActorFilmographyItem(
                         id: "tmdb-\(dedupKey)",
                         title: title,
-                        subtitleRole: roleText,
+                        subtitleRole: category == .variety ? "本人" : roleText,
                         posterUrl: posterUrl,
                         year: year,
                         releaseDate: releaseDate,
                         popularity: pop + min(80.0, voteCount * 0.02),
                         rating: voteAvg,
-                        mediaType: mediaType
+                        mediaType: mediaType,
+                        workCategory: category,
+                        countryArea: countryArea
                     )
                 )
             }
@@ -1412,7 +1676,8 @@ public actor ActorProfileService {
             infoData: infoData,
             elessarData: elessarData,
             photosDataPages: [photos1, photos2].compactMap { $0 },
-            worksDataPages: [works1, works2].compactMap { $0 }
+            worksDataPages: [works1, works2].compactMap { $0 },
+            actorName: actorName
         )
     }
 
@@ -1422,7 +1687,8 @@ public actor ActorProfileService {
         photosData: Data? = nil,
         worksData: Data? = nil,
         photosDataPages: [Data] = [],
-        worksDataPages: [Data] = []
+        worksDataPages: [Data] = [],
+        actorName: String = ""
     ) -> PartialActorBundle {
         var out = PartialActorBundle()
 
@@ -1688,19 +1954,52 @@ public actor ActorProfileService {
                 let sanitizedRole = sanitizeChineseWorkRole(rawRoleLabel)
                 let subtype = stringVal(subj["subtype"]).lowercased()
                 let mediaType = (subtype == "tv" || stringVal(subj["type"]).lowercased() == "tv") ? "tv" : "movie"
+                let cardSub = stringVal(subj["card_subtitle"])
+                let genres = ((subj["genres"] as? [Any]) ?? []).map { stringVal($0) }.filter { !$0.isEmpty }
+                let countryArea = extractCountryAreaFromDoubanSubtitle(cardSub)
+                let category = inferWorkCategory(
+                    mediaType: mediaType,
+                    title: title,
+                    rawRole: rawRoleLabel.isEmpty ? sanitizedRole : rawRoleLabel,
+                    genres: genres,
+                    cardSubtitle: cardSub
+                )
+                let doubanBirthYear: Int? = {
+                    if out.birthday.count >= 4, let y = Int(out.birthday.prefix(4)), (1900...2025).contains(y) {
+                        return y
+                    }
+                    return nil
+                }()
+                if shouldExcludeSpuriousActorWork(
+                    title: title,
+                    category: category,
+                    mediaType: mediaType,
+                    rawRole: rawRoleLabel.isEmpty ? sanitizedRole : rawRoleLabel,
+                    year: year,
+                    countryArea: countryArea,
+                    cardSubtitle: cardSub,
+                    actorName: actorName,
+                    actorBirthYear: doubanBirthYear,
+                    actorNationality: out.nationality,
+                    actorBirthplace: out.birthplace
+                ) {
+                    continue
+                }
                 let popularityScore = max(1.0, Double(max(0, 100 - globalRank))) + log10(max(1.0, ratingCount + 1.0)) * 22.0
 
                 out.works.append(
                     ActorFilmographyItem(
                         id: "douban-\(dedupId)",
                         title: title,
-                        subtitleRole: sanitizedRole,
+                        subtitleRole: category == .variety ? "本人" : sanitizedRole,
                         posterUrl: poster,
                         year: year,
                         releaseDate: releaseDate,
                         popularity: popularityScore,
                         rating: ratingVal,
-                        mediaType: mediaType
+                        mediaType: mediaType,
+                        workCategory: category,
+                        countryArea: countryArea
                     )
                 )
             }
@@ -1774,8 +2073,8 @@ public actor ActorProfileService {
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         else { return nil }
 
-        let title = stringVal(obj["title"])
-        if !title.isEmpty && title != actorName {
+        // Strictly reject homonym politicians/officials (`王新军` 水利厅厅长), professors, executives, and non-human lemmas!
+        guard CastAvatarService.isVerifiedEntertainmentBaikePayload(obj, expectedName: actorName) else {
             return nil
         }
 
@@ -1819,19 +2118,12 @@ public actor ActorProfileService {
             }
         }
 
-        // Reject non-actor homonym lemmas (e.g. historical dynasty official or non-human concept)
-        let descCheck = "\(stringVal(obj["desc"])) \(out.profession) \(out.biography)"
-        let actorCues = ["演员", "歌手", "导演", "编剧", "主持", "艺人", "影视", "出演", "饰演", "主演", "电影", "电视剧", "戏剧"]
-        if !actorCues.contains(where: { descCheck.contains($0) }) {
-            return nil
-        }
-
         return out
     }
 
-    /// Parses 360 Baike (`baike.so.com`) actor infobox attributes (`身高`, `体重`, `三围`, `血型`, `星座`,
-    /// `MBTI`, `毕业院校`) and Chinese role references — especially valuable for Korean/Japanese/HK/TW
-    /// actors whose 2-character Chinese names disambiguate cleanly on 360 Baike (e.g. `柳真(韩国女歌手、演员)`).
+    /// Parses 360 Baike (`baike.so.com`) structured actor infobox attributes (`身高`, `体重`, `三围`, `血型`, `星座`,
+    /// `MBTI`, `毕业院校`) — especially valuable for Korean/Japanese/HK/TW actors whose 2-character Chinese names
+    /// disambiguate cleanly on 360 Baike (e.g. `柳真(韩国女歌手、演员)`).
     private nonisolated static func fetchSoBaikeActorBundle(
         actorName: String,
         session: URLSession
@@ -1853,7 +2145,7 @@ public actor ActorProfileService {
         if let titleRange = html.range(of: #"<title>([^<]+)</title>"#, options: .regularExpression) {
             let pageTitle = cleanBaikeHtmlText(String(html[titleRange]))
             guard pageTitle.hasPrefix(actorName) else { return nil }
-            let actorCues = ["演员", "歌手", "导演", "编剧", "艺人", "主持", "模特", "配音"]
+            let actorCues = ["演员", "歌手", "导演", "编剧", "艺人", "模特", "配音"]
             if pageTitle.contains("(") && !actorCues.contains(where: { pageTitle.contains($0) }) {
                 if !html.contains("影视作品") && !html.contains("代表作品") && !html.contains("参演电视") {
                     return nil
@@ -1878,7 +2170,8 @@ public actor ActorProfileService {
             }
         }
 
-        out.workRoleOverrides = extractWorkRoleMapFromChineseText(cleanBaikeHtmlText(String(html.prefix(65_000))))
+        // Note: Do NOT extract `workRoleOverrides` from 360 Baike body prose because `baike.so.com`
+        // injects hidden anti-scrape noise characters inside `《...》` and mentions co-stars' roles.
         return out
     }
 
@@ -2021,22 +2314,26 @@ public actor ActorProfileService {
         for p in (baike?.heroPhotos ?? []) where !p.isOfficialStudio { appendPhoto(p) }
 
         let upgradedSeed = upgradeToHdPhotoUrl(member.avatarUrl, forHero: true)
-        if !upgradedSeed.isEmpty {
+        let isUnverifiedBaikeSeed = (baike == nil && upgradedSeed.lowercased().contains("bcebos.com") && !mergedPhotos.isEmpty)
+        if !upgradedSeed.isEmpty && !isUnverifiedBaikeSeed {
             appendPhoto(ActorHeroPhoto(url: upgradedSeed, width: 720, height: 1020, source: "seed-avatar"))
         }
 
+        // Prioritize verified entertainment portraits (`douban`, `tmdb`, verified `baike`) ahead of `member.avatarUrl`
+        // so any stale unverified seed avatar cannot pollute the floating actor badge!
+        let safeSeedAvatar = isUnverifiedBaikeSeed ? "" : CastAvatarService.normalizePortraitUrl(member.avatarUrl)
         let resolvedAvatarUrl = firstNonEmpty(
-            CastAvatarService.normalizePortraitUrl(member.avatarUrl),
             douban?.avatarUrl,
             tmdb?.avatarUrl,
             baike?.avatarUrl,
+            safeSeedAvatar,
             mergedPhotos.first(where: { !$0.isLandscape })?.url,
             mergedPhotos.first?.url
         )
 
-        // Combine Chinese character role overrides extracted from Elessar & Baike biographies
+        // Combine Chinese character role overrides extracted from Elessar & verified Baidu Baike biographies
         var roleOverrides: [String: String] = [:]
-        for src in [soBaike?.workRoleOverrides, baike?.workRoleOverrides, douban?.workRoleOverrides] {
+        for src in [baike?.workRoleOverrides, douban?.workRoleOverrides] {
             guard let src else { continue }
             for (k, v) in src { roleOverrides[k] = v }
         }
@@ -2044,13 +2341,20 @@ public actor ActorProfileService {
             roleOverrides[k] = v
         }
 
-        var localByNormTitle: [String: CmsVideo] = [:]
+        var localCandidatesByNormTitle: [String: [CmsVideo]] = [:]
         for v in localCatalogVideos {
             let norm = SeriesScraperService.normalizeWorkCoreTitle(v.title)
-            if !norm.isEmpty && localByNormTitle[norm] == nil {
-                localByNormTitle[norm] = v
+            if !norm.isEmpty {
+                localCandidatesByNormTitle[norm, default: []].append(v)
             }
         }
+
+        let mergedBirthYear: Int? = {
+            if birthday.count >= 4, let y = Int(birthday.prefix(4)), (1900...2025).contains(y) {
+                return y
+            }
+            return nil
+        }()
 
         // Merge works across Douban + TMDB + Local Catalog, strictly preferring specific Chinese `饰 xxx` roles!
         var mergedWorks: [ActorFilmographyItem] = []
@@ -2061,11 +2365,32 @@ public actor ActorProfileService {
         }
 
         func upsertWork(_ item: ActorFilmographyItem) {
+            if shouldExcludeSpuriousActorWork(
+                title: item.title,
+                category: item.workCategory,
+                mediaType: item.mediaType,
+                rawRole: item.subtitleRole,
+                year: item.year,
+                countryArea: item.countryArea,
+                actorName: cleanActorName,
+                actorBirthYear: mergedBirthYear,
+                actorNationality: nationality,
+                actorBirthplace: birthplace
+            ) {
+                return
+            }
+
             let norm = SeriesScraperService.normalizeWorkCoreTitle(item.title)
             let key = norm.isEmpty ? item.title.lowercased() : norm
-            let matchedLocal = item.matchedLocalVideo ?? localByNormTitle[norm]
+            let matchedLocal = item.matchedLocalVideo ?? findCompatibleLocalCatalogVideo(
+                for: item,
+                actorName: cleanActorName,
+                candidates: localCandidatesByNormTitle[norm] ?? []
+            )
             var incomingRole = sanitizeChineseWorkRole(item.subtitleRole)
-            if isGenericRole(incomingRole), let overrideRole = roleOverrides[norm] {
+            if item.workCategory == .variety {
+                incomingRole = "本人"
+            } else if isGenericRole(incomingRole), let overrideRole = roleOverrides[norm] {
                 incomingRole = overrideRole
             }
 
@@ -2076,9 +2401,18 @@ public actor ActorProfileService {
                 let mergedDate = prev.releaseDate.count >= item.releaseDate.count ? prev.releaseDate : item.releaseDate
                 let mergedPop = max(prev.popularity, item.popularity)
                 let mergedRating = max(prev.rating, item.rating)
-                let mergedRole = isGenericRole(prev.subtitleRole) && !isGenericRole(incomingRole)
-                    ? incomingRole
-                    : prev.subtitleRole
+                let mergedCategory: ActorWorkCategory = (prev.workCategory == .variety || item.workCategory == .variety)
+                    ? .variety
+                    : prev.workCategory
+                let mergedArea = !prev.countryArea.isEmpty ? prev.countryArea : (!item.countryArea.isEmpty ? item.countryArea : (matchedLocal?.area ?? ""))
+                let mergedRole: String
+                if mergedCategory == .variety {
+                    mergedRole = "本人"
+                } else {
+                    mergedRole = (isGenericRole(prev.subtitleRole) && !isGenericRole(incomingRole))
+                        ? incomingRole
+                        : prev.subtitleRole
+                }
                 mergedWorks[idx] = ActorFilmographyItem(
                     id: prev.id,
                     title: prev.title,
@@ -2089,6 +2423,8 @@ public actor ActorProfileService {
                     popularity: mergedPop,
                     rating: mergedRating,
                     mediaType: prev.mediaType,
+                    workCategory: mergedCategory,
+                    countryArea: mergedArea,
                     matchedLocalVideo: prev.matchedLocalVideo ?? matchedLocal
                 )
             } else {
@@ -2104,6 +2440,8 @@ public actor ActorProfileService {
                         popularity: item.popularity,
                         rating: item.rating,
                         mediaType: item.mediaType,
+                        workCategory: item.workCategory,
+                        countryArea: !item.countryArea.isEmpty ? item.countryArea : (matchedLocal?.area ?? ""),
                         matchedLocalVideo: matchedLocal
                     )
                 )
@@ -2134,22 +2472,62 @@ public actor ActorProfileService {
         )
     }
 
+    private nonisolated static func findCompatibleLocalCatalogVideo(
+        for item: ActorFilmographyItem,
+        actorName: String,
+        candidates: [CmsVideo]
+    ) -> CmsVideo? {
+        guard !candidates.isEmpty else { return nil }
+        for candidate in candidates {
+            // 1. Year check (`abs(y1 - y2) <= 1`)
+            if item.year.count >= 4, candidate.year.count >= 4,
+               let y1 = Int(item.year.prefix(4)), let y2 = Int(candidate.year.prefix(4)),
+               (1900...2100).contains(y1), (1900...2100).contains(y2),
+               abs(y1 - y2) > 1
+            {
+                continue
+            }
+            // 2. Cast/director check when local CMS video carries cast metadata
+            let candCast = "\(candidate.actor) \(candidate.director)".trimmingCharacters(in: .whitespacesAndNewlines)
+            if !actorName.isEmpty && candCast.count >= 2 && !candCast.contains("未知") && !candCast.contains("内详") {
+                if !candCast.contains(actorName) {
+                    continue
+                }
+            }
+            // 3. Country/region bucket conflict check (e.g. `韩国` vs `中国`)
+            if !item.countryArea.isEmpty && !candidate.area.isEmpty {
+                let targetStub = CmsVideo(id: "curated_\(item.id)", title: item.title, year: item.year, area: item.countryArea, actor: actorName)
+                if !CmsClient.isCompatibleCrossSiteCandidate(target: targetStub, candidate: candidate, titleScore: 100) {
+                    continue
+                }
+            }
+            return candidate
+        }
+        return nil
+    }
+
     private nonisolated static func relinkLocalCatalog(
         into detail: ActorProfileDetail,
         localCatalogVideos: [CmsVideo]
     ) -> ActorProfileDetail {
         guard !localCatalogVideos.isEmpty else { return detail }
-        var localByNormTitle: [String: CmsVideo] = [:]
+        var localCandidatesByNormTitle: [String: [CmsVideo]] = [:]
         for v in localCatalogVideos {
             let norm = SeriesScraperService.normalizeWorkCoreTitle(v.title)
-            if !norm.isEmpty && localByNormTitle[norm] == nil {
-                localByNormTitle[norm] = v
+            if !norm.isEmpty {
+                localCandidatesByNormTitle[norm, default: []].append(v)
             }
         }
         let relinked = detail.works.map { item -> ActorFilmographyItem in
             if item.matchedLocalVideo != nil { return item }
             let norm = SeriesScraperService.normalizeWorkCoreTitle(item.title)
-            guard let local = localByNormTitle[norm] else { return item }
+            guard let local = findCompatibleLocalCatalogVideo(
+                for: item,
+                actorName: detail.actorName,
+                candidates: localCandidatesByNormTitle[norm] ?? []
+            ) else {
+                return item
+            }
             return ActorFilmographyItem(
                 id: item.id,
                 title: item.title,
@@ -2160,6 +2538,8 @@ public actor ActorProfileService {
                 popularity: item.popularity,
                 rating: item.rating,
                 mediaType: item.mediaType,
+                workCategory: item.workCategory,
+                countryArea: item.countryArea.isEmpty ? local.area : item.countryArea,
                 matchedLocalVideo: local
             )
         }
@@ -2198,18 +2578,36 @@ public actor ActorProfileService {
             let norm = SeriesScraperService.normalizeWorkCoreTitle(v.title)
             let key = norm.isEmpty ? v.id : norm
             guard seen.insert(key).inserted else { continue }
+            let category = inferWorkCategory(
+                mediaType: v.typeName.contains("剧") ? "tv" : "movie",
+                title: v.title,
+                rawRole: inDirector ? "导演" : "主演",
+                typeName: v.typeName
+            )
+            if shouldExcludeSpuriousActorWork(
+                title: v.title,
+                category: category,
+                rawRole: inDirector ? "导演" : "主演",
+                year: v.year,
+                countryArea: v.area,
+                actorName: target
+            ) {
+                continue
+            }
             let parsedRating = Double(v.remarks.filter { $0.isNumber || $0 == "." }) ?? 0
             out.append(
                 ActorFilmographyItem(
                     id: "local-\(v.id)",
                     title: v.title,
-                    subtitleRole: inDirector ? "导演" : "主演",
+                    subtitleRole: category == .variety ? "本人" : (inDirector ? "导演" : "主演"),
                     posterUrl: v.poster,
                     year: v.year,
                     releaseDate: v.year,
                     popularity: Double(max(1, 50 - idx)),
                     rating: (parsedRating > 0 && parsedRating <= 10.0) ? parsedRating : 0,
-                    mediaType: "movie",
+                    mediaType: category == .movie ? "movie" : "tv",
+                    workCategory: category,
+                    countryArea: v.area,
                     matchedLocalVideo: v
                 )
             )
@@ -2261,8 +2659,17 @@ public actor ActorProfileService {
             if roleName.hasSuffix("一角") && roleName.count > 2 {
                 roleName = String(roleName.dropLast(2))
             }
-            // Reject generic nouns like `"男主角"` / `"女主角"` / `"主角"`
-            if ["男主角", "女主角", "主角", "男一号", "女一号", "重要角色", "主要角色"].contains(roleName) {
+            for rankPrefix in ["男主角", "女主角", "男一号", "女一号"] {
+                if roleName.hasPrefix(rankPrefix) && roleName.count > rankPrefix.count + 1 {
+                    roleName = String(roleName.dropFirst(rankPrefix.count))
+                    break
+                }
+            }
+            // Reject generic nouns and descriptive prose clauses (e.g. `"了一位..."`, `"...的..."`)
+            if ["男主角", "女主角", "主角", "男一号", "女一号", "重要角色", "主要角色", "自己", "本人"].contains(roleName) {
+                continue
+            }
+            if roleName.contains("的") || roleName.hasPrefix("了一") || roleName.hasPrefix("一个") || roleName.hasPrefix("一位") {
                 continue
             }
             let norm = SeriesScraperService.normalizeWorkCoreTitle(workTitle)
@@ -2429,9 +2836,13 @@ public actor ActorProfileService {
     ) async -> Data? {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
         req.httpMethod = "GET"
-        req.setValue(mobileUa, forHTTPHeaderField: "User-Agent")
+        let isDesktopDoubanHost = (url.host?.lowercased() == "movie.douban.com")
+        req.setValue(isDesktopDoubanHost ? desktopUa : mobileUa, forHTTPHeaderField: "User-Agent")
         req.setValue(referer, forHTTPHeaderField: "Referer")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("application/json, text/javascript, */*; q=0.01", forHTTPHeaderField: "Accept")
+        if isDesktopDoubanHost {
+            req.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+        }
         if let host = url.host?.lowercased(), host.hasSuffix("douban.com") {
             req.setValue("bid=\(randomBid())", forHTTPHeaderField: "Cookie")
         }
