@@ -6709,6 +6709,7 @@ public struct AiProviderInstance: Codable, Hashable, Identifiable, Sendable {
     public var model: String
     public var fastModel: String
     public var accountLabel: String
+    public var isEnabled: Bool
     public var appendV1Suffix: Bool
     public var customUserAgent: String
     public var oauthProviderId: String
@@ -6720,7 +6721,7 @@ public struct AiProviderInstance: Codable, Hashable, Identifiable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, name, presetId
         case protocolType = "protocol"
-        case authMode, baseUrl, model, fastModel, accountLabel
+        case authMode, baseUrl, model, fastModel, accountLabel, isEnabled
         case appendV1Suffix, customUserAgent, oauthProviderId, oauthClientId, oauthTermsAcceptedAtMs
         case createdAtMs, updatedAtMs
     }
@@ -6735,6 +6736,7 @@ public struct AiProviderInstance: Codable, Hashable, Identifiable, Sendable {
         model: String = "",
         fastModel: String = "",
         accountLabel: String = "",
+        isEnabled: Bool = true,
         appendV1Suffix: Bool = true,
         customUserAgent: String = "",
         oauthProviderId: String = "",
@@ -6752,6 +6754,7 @@ public struct AiProviderInstance: Codable, Hashable, Identifiable, Sendable {
         self.model = model
         self.fastModel = fastModel
         self.accountLabel = accountLabel
+        self.isEnabled = isEnabled
         self.appendV1Suffix = appendV1Suffix
         self.customUserAgent = customUserAgent
         self.oauthProviderId = oauthProviderId
@@ -6774,6 +6777,7 @@ public struct AiProviderInstance: Codable, Hashable, Identifiable, Sendable {
         self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
         self.fastModel = try c.decodeIfPresent(String.self, forKey: .fastModel) ?? ""
         self.accountLabel = try c.decodeIfPresent(String.self, forKey: .accountLabel) ?? ""
+        self.isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
         self.appendV1Suffix = try c.decodeIfPresent(Bool.self, forKey: .appendV1Suffix) ?? true
         self.customUserAgent = try c.decodeIfPresent(String.self, forKey: .customUserAgent) ?? ""
         self.oauthProviderId = try c.decodeIfPresent(String.self, forKey: .oauthProviderId) ?? ""

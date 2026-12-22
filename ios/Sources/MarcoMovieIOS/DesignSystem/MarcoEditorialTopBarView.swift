@@ -706,49 +706,96 @@ public enum MarcoEditorialBrandHubAction: String, CaseIterable {
 
     public var symbolName: String {
         switch self {
-        case .switchSource: return "square.stack.3d.up.fill"
-        case .switchDepot: return "tray.2.fill"
-        case .openConfigCenter: return "externaldrive.fill.badge.icloud"
+        case .switchSource: return "rectangle.stack.fill"
+        case .switchDepot: return "square.stack.3d.up.fill"
+        case .openConfigCenter: return "icloud.fill"
         case .refreshHome: return "arrow.clockwise"
         }
     }
 
     public var accentColor: UIColor {
         switch self {
-        case .switchSource: return UIColor(red: 0.24, green: 0.56, blue: 1.0, alpha: 1.0)
-        case .switchDepot: return UIColor(red: 0.55, green: 0.36, blue: 0.96, alpha: 1.0)
-        case .openConfigCenter: return UIColor(red: 0.14, green: 0.72, blue: 0.56, alpha: 1.0)
-        case .refreshHome: return UIColor(red: 0.95, green: 0.56, blue: 0.18, alpha: 1.0)
+        case .switchSource: return MarcoColors.accentTint
+        case .switchDepot: return UIColor(red: 0.44, green: 0.54, blue: 0.98, alpha: 1.0)
+        case .openConfigCenter: return UIColor(red: 0.16, green: 0.76, blue: 0.58, alpha: 1.0)
+        case .refreshHome: return UIColor(red: 0.56, green: 0.62, blue: 0.74, alpha: 1.0)
         }
     }
 }
 
-/// Lightweight Liquid Glass floating dropdown menu anchored directly below the Dynamic Pill top-right logo.
-/// Unlike `UIAlertController(preferredStyle: .actionSheet)`, it does NOT occupy `presentedViewController`
-/// and invokes its selected action on the exact same frame (`0ms` blocking delay) while fading out concurrently.
+/// Lightweight Liquid Glass floating capsule menu anchored directly below the Dynamic Pill top-right logo.
+/// Shares the exact smoked-obsidian / pearlescent-frost glass palette, specular rim, and top highlight
+/// of `MarcoDynamicPillDockView`, uses zero full-screen scrim dimming, does NOT occupy `presentedViewController`,
+/// and invokes its selected action on the exact same frame (`0ms` blocking delay).
 public final class MarcoEditorialBrandHubMenuOverlayView: UIView {
+    public static let bubbleCornerRadius: CGFloat = 26.0
+
     private let backdropButton = UIButton(type: .custom)
     private let cardShadowContainer = UIView()
     private let cardClipView = UIView()
-    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-    private let contentStack = UIStackView()
-    private let headerTitleLabel = UILabel()
-    private let headerSubtitleLabel = UILabel()
-    private var rowButtons: [MarcoEditorialBrandHubAction: UIControl] = [:]
+    private let blurView = UIVisualEffectView(effect: nil)
+    private let glassGradientLayer = CAGradientLayer()
+    private let topHighlightLayer = CAGradientLayer()
+    private let rimGradientLayer = CAGradientLayer()
+    private let rimMaskLayer = CAShapeLayer()
 
+    private let contentStack = UIStackView()
+    private let statusCapsuleView = UIView()
+    private let statusDotHaloView = UIView()
+    private let statusDotView = UIView()
+    private let statusEyebrowLabel = UILabel()
+    private let statusSiteLabel = UILabel()
+    private let statusCountChipLabel = UILabel()
+    private let groupDividerView = UIView()
+
+    private struct RowThemeRefs {
+        let row: UIControl
+        let orbView: UIView
+        let iconView: UIImageView
+        let titleLabel: UILabel
+        let metaPillView: UIView
+        let metaLabel: UILabel
+        let isPositiveMeta: Bool
+    }
+    private var rowButtons: [MarcoEditorialBrandHubAction: UIControl] = [:]
+    private var rowThemeRefs: [MarcoEditorialBrandHubAction: RowThemeRefs] = [:]
+
+    private let activeSiteName: String
+    private let activeDepotName: String
+    private let availableSiteCount: Int
+    private let loggedInNetdiskCount: Int
+    private let overDarkHero: Bool
+    private let isPrivacySpace: Bool
     private let onSelectAction: (MarcoEditorialBrandHubAction) -> Void
     private let onDismissed: () -> Void
     private var isDismissing = false
 
+    public var backdropColorForTesting: UIColor? { backdropButton.backgroundColor }
+    public var bubbleCornerRadiusForTesting: CGFloat { cardClipView.layer.cornerRadius }
+    public var statusSiteTextForTesting: String { statusSiteLabel.text ?? "" }
+    public var hasChevronAccessoriesForTesting: Bool { false }
+
     public init(
         activeSiteName: String,
+        activeDepotName: String = "",
+        availableSiteCount: Int = 0,
+        loggedInNetdiskCount: Int = 0,
+        overDarkHero: Bool = false,
+        isPrivacySpace: Bool = false,
         onSelectAction: @escaping (MarcoEditorialBrandHubAction) -> Void,
         onDismissed: @escaping () -> Void
     ) {
+        self.activeSiteName = activeSiteName
+        self.activeDepotName = activeDepotName
+        self.availableSiteCount = availableSiteCount
+        self.loggedInNetdiskCount = loggedInNetdiskCount
+        self.overDarkHero = overDarkHero
+        self.isPrivacySpace = isPrivacySpace
         self.onSelectAction = onSelectAction
         self.onDismissed = onDismissed
         super.init(frame: .zero)
-        setup(activeSiteName: activeSiteName)
+        setup()
+        refreshGlassAppearance()
     }
 
     @available(*, unavailable)
@@ -756,12 +803,25 @@ public final class MarcoEditorialBrandHubMenuOverlayView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    private func setup(activeSiteName: String) {
+    private var effectiveDarkAppearance: Bool {
+        overDarkHero || traitCollection.userInterfaceStyle == .dark
+    }
+
+    private static func hexColor(_ argb: UInt32) -> UIColor {
+        let a = CGFloat((argb >> 24) & 0xFF) / 255.0
+        let r = CGFloat((argb >> 16) & 0xFF) / 255.0
+        let g = CGFloat((argb >> 8) & 0xFF) / 255.0
+        let b = CGFloat(argb & 0xFF) / 255.0
+        return UIColor(red: r, green: g, blue: b, alpha: a)
+    }
+
+    private func setup() {
         accessibilityIdentifier = "marco.editorial_brand_hub.overlay"
         backgroundColor = .clear
 
+        // Pure transparent tap-outside catcher — never dims or muddies the cinema Hero backdrop.
         backdropButton.translatesAutoresizingMaskIntoConstraints = false
-        backdropButton.backgroundColor = UIColor.black.withAlphaComponent(0.14)
+        backdropButton.backgroundColor = .clear
         backdropButton.accessibilityIdentifier = "marco.editorial_brand_hub.backdrop"
         backdropButton.accessibilityLabel = "关闭快捷菜单"
         backdropButton.addTarget(self, action: #selector(handleBackdropTapped), for: .touchUpInside)
@@ -769,70 +829,69 @@ public final class MarcoEditorialBrandHubMenuOverlayView: UIView {
 
         cardShadowContainer.translatesAutoresizingMaskIntoConstraints = false
         cardShadowContainer.backgroundColor = .clear
-        cardShadowContainer.layer.shadowColor = UIColor.black.cgColor
-        cardShadowContainer.layer.shadowOpacity = 0.24
-        cardShadowContainer.layer.shadowRadius = 22
-        cardShadowContainer.layer.shadowOffset = CGSize(width: 0, height: 10)
         cardShadowContainer.accessibilityIdentifier = "marco.editorial_brand_hub.card"
         addSubview(cardShadowContainer)
 
         cardClipView.translatesAutoresizingMaskIntoConstraints = false
-        cardClipView.applyContinuousCorners(18, clipsToBounds: true)
-        cardClipView.applyHairlineBorder(color: MarcoColors.elevatedHairline)
+        cardClipView.applyContinuousCorners(Self.bubbleCornerRadius, clipsToBounds: true)
         cardShadowContainer.addSubview(cardClipView)
 
         blurView.translatesAutoresizingMaskIntoConstraints = false
         blurView.isUserInteractionEnabled = false
         cardClipView.addSubview(blurView)
 
+        glassGradientLayer.startPoint = CGPoint(x: 0.18, y: 0.0)
+        glassGradientLayer.endPoint = CGPoint(x: 0.82, y: 1.0)
+        cardClipView.layer.addSublayer(glassGradientLayer)
+
+        topHighlightLayer.startPoint = CGPoint(x: 0.0, y: 0.5)
+        topHighlightLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
+        topHighlightLayer.locations = [0.0, 0.22, 0.78, 1.0]
+        cardClipView.layer.addSublayer(topHighlightLayer)
+
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         contentStack.axis = .vertical
-        contentStack.spacing = 0
+        contentStack.spacing = 3
+        contentStack.isLayoutMarginsRelativeArrangement = true
+        contentStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 7, bottom: 7, trailing: 7)
         cardClipView.addSubview(contentStack)
 
-        let headerContainer = UIView()
-        headerContainer.translatesAutoresizingMaskIntoConstraints = false
-        headerContainer.backgroundColor = MarcoColors.subtleFill.withAlphaComponent(0.55)
+        rimGradientLayer.startPoint = CGPoint(x: 0.15, y: 0.0)
+        rimGradientLayer.endPoint = CGPoint(x: 0.85, y: 1.0)
+        rimMaskLayer.fillColor = UIColor.clear.cgColor
+        rimMaskLayer.lineWidth = 1.0
+        rimGradientLayer.mask = rimMaskLayer
+        cardClipView.layer.addSublayer(rimGradientLayer)
 
-        let headerStack = UIStackView()
-        headerStack.translatesAutoresizingMaskIntoConstraints = false
-        headerStack.axis = .vertical
-        headerStack.spacing = 2
-        headerContainer.addSubview(headerStack)
+        configureStatusCapsule()
+        contentStack.addArrangedSubview(statusCapsuleView)
+        contentStack.setCustomSpacing(6, after: statusCapsuleView)
 
-        headerTitleLabel.text = "Marco Movie"
-        headerTitleLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .bold)
-        headerTitleLabel.textColor = MarcoColors.primaryText
-
-        let cleanSite = activeSiteName.trimmingCharacters(in: .whitespacesAndNewlines)
-        headerSubtitleLabel.text = cleanSite.isEmpty ? "选择片源、多仓或网盘配置" : "当前片源：\(cleanSite)"
-        headerSubtitleLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
-        headerSubtitleLabel.textColor = MarcoColors.secondaryText
-        headerSubtitleLabel.numberOfLines = 1
-        headerSubtitleLabel.lineBreakMode = .byTruncatingTail
-
-        headerStack.addArrangedSubview(headerTitleLabel)
-        headerStack.addArrangedSubview(headerSubtitleLabel)
-        NSLayoutConstraint.activate([
-            headerStack.topAnchor.constraint(equalTo: headerContainer.topAnchor, constant: 10),
-            headerStack.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor, constant: 14),
-            headerStack.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor, constant: -14),
-            headerStack.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor, constant: -9),
-        ])
-        contentStack.addArrangedSubview(headerContainer)
-
-        let pixel = 1.0 / max(UIScreen.main.scale, 1.0)
-        for action in MarcoEditorialBrandHubAction.allCases {
-            let sep = UIView()
-            sep.translatesAutoresizingMaskIntoConstraints = false
-            sep.backgroundColor = MarcoColors.hairlineBorder
-            sep.heightAnchor.constraint(equalToConstant: pixel).isActive = true
-            contentStack.addArrangedSubview(sep)
-
+        let primaryActions: [MarcoEditorialBrandHubAction] = [.switchSource, .switchDepot, .openConfigCenter]
+        for action in primaryActions {
             let row = makeActionRow(for: action)
             rowButtons[action] = row
             contentStack.addArrangedSubview(row)
         }
+
+        // Delicate inset separator before refresh action
+        let dividerWrap = UIView()
+        dividerWrap.translatesAutoresizingMaskIntoConstraints = false
+        groupDividerView.translatesAutoresizingMaskIntoConstraints = false
+        dividerWrap.addSubview(groupDividerView)
+        let pixel = 1.0 / max(UIScreen.main.scale, 1.0)
+        NSLayoutConstraint.activate([
+            dividerWrap.heightAnchor.constraint(equalToConstant: 9),
+            groupDividerView.centerYAnchor.constraint(equalTo: dividerWrap.centerYAnchor),
+            groupDividerView.leadingAnchor.constraint(equalTo: dividerWrap.leadingAnchor, constant: 12),
+            groupDividerView.trailingAnchor.constraint(equalTo: dividerWrap.trailingAnchor, constant: -12),
+            groupDividerView.heightAnchor.constraint(equalToConstant: pixel),
+        ])
+        contentStack.addArrangedSubview(dividerWrap)
+
+        let refreshRow = makeActionRow(for: .refreshHome)
+        rowButtons[.refreshHome] = refreshRow
+        contentStack.addArrangedSubview(refreshRow)
 
         NSLayoutConstraint.activate([
             backdropButton.topAnchor.constraint(equalTo: topAnchor),
@@ -857,10 +916,102 @@ public final class MarcoEditorialBrandHubMenuOverlayView: UIView {
         ])
     }
 
+    private func configureStatusCapsule() {
+        statusCapsuleView.translatesAutoresizingMaskIntoConstraints = false
+        statusCapsuleView.applyContinuousCorners(18, clipsToBounds: true)
+
+        statusDotHaloView.translatesAutoresizingMaskIntoConstraints = false
+        statusDotHaloView.layer.cornerRadius = 7.5
+        statusCapsuleView.addSubview(statusDotHaloView)
+
+        statusDotView.translatesAutoresizingMaskIntoConstraints = false
+        statusDotView.layer.cornerRadius = 3.5
+        statusCapsuleView.addSubview(statusDotView)
+
+        let textStack = UIStackView()
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        textStack.axis = .vertical
+        textStack.spacing = 1.5
+
+        let cleanDepot = activeDepotName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isPrivacySpace {
+            statusEyebrowLabel.text = cleanDepot.isEmpty ? "隐私空间 · 当前片源" : "隐私空间 · \(cleanDepot)"
+        } else {
+            statusEyebrowLabel.text = cleanDepot.isEmpty ? "当前活跃片源" : "多仓 · \(cleanDepot)"
+        }
+        statusEyebrowLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
+        statusEyebrowLabel.numberOfLines = 1
+        statusEyebrowLabel.lineBreakMode = .byTruncatingTail
+
+        let cleanSite = activeSiteName.trimmingCharacters(in: .whitespacesAndNewlines)
+        statusSiteLabel.text = cleanSite.isEmpty ? "尚未选择片源" : cleanSite
+        statusSiteLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .bold)
+        statusSiteLabel.numberOfLines = 1
+        statusSiteLabel.lineBreakMode = .byTruncatingTail
+
+        textStack.addArrangedSubview(statusEyebrowLabel)
+        textStack.addArrangedSubview(statusSiteLabel)
+        statusCapsuleView.addSubview(textStack)
+
+        let chipWrap = UIView()
+        chipWrap.translatesAutoresizingMaskIntoConstraints = false
+        chipWrap.applyContinuousCorners(9, clipsToBounds: true)
+        chipWrap.tag = 901
+        statusCountChipLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusCountChipLabel.text = availableSiteCount > 0 ? "\(availableSiteCount) 源" : "就绪"
+        statusCountChipLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        statusCountChipLabel.setContentHuggingPriority(.required, for: .horizontal)
+        statusCountChipLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        chipWrap.addSubview(statusCountChipLabel)
+        statusCapsuleView.addSubview(chipWrap)
+
+        NSLayoutConstraint.activate([
+            statusDotHaloView.leadingAnchor.constraint(equalTo: statusCapsuleView.leadingAnchor, constant: 11),
+            statusDotHaloView.centerYAnchor.constraint(equalTo: statusCapsuleView.centerYAnchor),
+            statusDotHaloView.widthAnchor.constraint(equalToConstant: 15),
+            statusDotHaloView.heightAnchor.constraint(equalToConstant: 15),
+
+            statusDotView.centerXAnchor.constraint(equalTo: statusDotHaloView.centerXAnchor),
+            statusDotView.centerYAnchor.constraint(equalTo: statusDotHaloView.centerYAnchor),
+            statusDotView.widthAnchor.constraint(equalToConstant: 7),
+            statusDotView.heightAnchor.constraint(equalToConstant: 7),
+
+            textStack.topAnchor.constraint(equalTo: statusCapsuleView.topAnchor, constant: 8.5),
+            textStack.bottomAnchor.constraint(equalTo: statusCapsuleView.bottomAnchor, constant: -8.5),
+            textStack.leadingAnchor.constraint(equalTo: statusDotHaloView.trailingAnchor, constant: 8),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: chipWrap.leadingAnchor, constant: -8),
+
+            chipWrap.trailingAnchor.constraint(equalTo: statusCapsuleView.trailingAnchor, constant: -10),
+            chipWrap.centerYAnchor.constraint(equalTo: statusCapsuleView.centerYAnchor),
+            statusCountChipLabel.topAnchor.constraint(equalTo: chipWrap.topAnchor, constant: 3.5),
+            statusCountChipLabel.bottomAnchor.constraint(equalTo: chipWrap.bottomAnchor, constant: -3.5),
+            statusCountChipLabel.leadingAnchor.constraint(equalTo: chipWrap.leadingAnchor, constant: 7.5),
+            statusCountChipLabel.trailingAnchor.constraint(equalTo: chipWrap.trailingAnchor, constant: -7.5),
+        ])
+    }
+
+    private func metadataTag(for action: MarcoEditorialBrandHubAction) -> (text: String, positive: Bool) {
+        switch action {
+        case .switchSource:
+            return (availableSiteCount > 0 ? "片源库" : "导入", false)
+        case .switchDepot:
+            let cleanDepot = activeDepotName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (cleanDepot.isEmpty ? "多仓" : "已选仓", !cleanDepot.isEmpty)
+        case .openConfigCenter:
+            if loggedInNetdiskCount > 0 {
+                return ("\(loggedInNetdiskCount) 盘已连", true)
+            }
+            return ("卡包", false)
+        case .refreshHome:
+            return ("重载", false)
+        }
+    }
+
     private func makeActionRow(for action: MarcoEditorialBrandHubAction) -> UIControl {
         let row = UIControl()
         row.translatesAutoresizingMaskIntoConstraints = false
         row.backgroundColor = .clear
+        row.applyContinuousCorners(16, clipsToBounds: true)
         row.accessibilityIdentifier = "marco.editorial_brand_hub.action.\(action.rawValue)"
         row.accessibilityLabel = action.title
 
@@ -868,71 +1019,242 @@ public final class MarcoEditorialBrandHubMenuOverlayView: UIView {
         hStack.translatesAutoresizingMaskIntoConstraints = false
         hStack.axis = .horizontal
         hStack.alignment = .center
-        hStack.spacing = 11
+        hStack.spacing = 10
         hStack.isUserInteractionEnabled = false
         row.addSubview(hStack)
 
-        let badge = UIView()
-        badge.translatesAutoresizingMaskIntoConstraints = false
-        badge.backgroundColor = action.accentColor.withAlphaComponent(0.16)
-        badge.applyContinuousCorners(8)
-        badge.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        badge.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        let orb = UIView()
+        orb.translatesAutoresizingMaskIntoConstraints = false
+        orb.layer.cornerRadius = 15
+        orb.layer.masksToBounds = true
+        orb.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        orb.heightAnchor.constraint(equalToConstant: 30).isActive = true
 
-        let icon = UIImageView(image: MarcoSymbols.image(
-            action.symbolName,
-            pointSize: 13.5,
-            weight: .semibold,
-            hierarchicalColor: action.accentColor
-        ))
+        let icon = UIImageView()
         icon.translatesAutoresizingMaskIntoConstraints = false
         icon.contentMode = .scaleAspectFit
-        badge.addSubview(icon)
+        orb.addSubview(icon)
 
         let title = UILabel()
         title.text = action.title
-        title.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
-        title.textColor = MarcoColors.primaryText
+        title.font = UIFont.systemFont(ofSize: 14.5, weight: .semibold)
 
-        let chevron = UIImageView(image: MarcoSymbols.image(
-            "chevron.right",
-            pointSize: 11,
-            weight: .semibold,
-            hierarchicalColor: MarcoColors.tertiaryText
-        ))
-        chevron.translatesAutoresizingMaskIntoConstraints = false
-        chevron.contentMode = .scaleAspectFit
-        chevron.setContentHuggingPriority(.required, for: .horizontal)
+        let metaMeta = metadataTag(for: action)
+        let metaPill = UIView()
+        metaPill.translatesAutoresizingMaskIntoConstraints = false
+        metaPill.applyContinuousCorners(8.5, clipsToBounds: true)
+        metaPill.setContentHuggingPriority(.required, for: .horizontal)
 
-        hStack.addArrangedSubview(badge)
+        let metaLabel = UILabel()
+        metaLabel.translatesAutoresizingMaskIntoConstraints = false
+        metaLabel.text = metaMeta.text
+        metaLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
+        metaLabel.setContentHuggingPriority(.required, for: .horizontal)
+        metaLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        metaPill.addSubview(metaLabel)
+
+        hStack.addArrangedSubview(orb)
         hStack.addArrangedSubview(title)
-        hStack.addArrangedSubview(chevron)
+        hStack.addArrangedSubview(metaPill)
 
         NSLayoutConstraint.activate([
-            row.heightAnchor.constraint(equalToConstant: 46),
-            icon.centerXAnchor.constraint(equalTo: badge.centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 16),
-            icon.heightAnchor.constraint(equalToConstant: 16),
+            row.heightAnchor.constraint(equalToConstant: 44),
+            icon.centerXAnchor.constraint(equalTo: orb.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: orb.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 15),
+            icon.heightAnchor.constraint(equalToConstant: 15),
+
+            metaLabel.topAnchor.constraint(equalTo: metaPill.topAnchor, constant: 3),
+            metaLabel.bottomAnchor.constraint(equalTo: metaPill.bottomAnchor, constant: -3),
+            metaLabel.leadingAnchor.constraint(equalTo: metaPill.leadingAnchor, constant: 7),
+            metaLabel.trailingAnchor.constraint(equalTo: metaPill.trailingAnchor, constant: -7),
 
             hStack.topAnchor.constraint(equalTo: row.topAnchor),
             hStack.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-            hStack.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 13),
-            hStack.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -13),
+            hStack.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 8),
+            hStack.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -8),
         ])
 
-        row.addAction(UIAction { [weak row] _ in
-            row?.backgroundColor = MarcoColors.subtleFill
+        rowThemeRefs[action] = RowThemeRefs(
+            row: row,
+            orbView: orb,
+            iconView: icon,
+            titleLabel: title,
+            metaPillView: metaPill,
+            metaLabel: metaLabel,
+            isPositiveMeta: metaMeta.positive
+        )
+
+        row.addAction(UIAction { [weak self, weak row] _ in
+            guard let self = self, let row = row else { return }
+            let dark = self.effectiveDarkAppearance
+            row.backgroundColor = dark
+                ? UIColor.white.withAlphaComponent(0.11)
+                : Self.hexColor(0xFF0F172A).withAlphaComponent(0.07)
+            if !UIAccessibility.isReduceMotionEnabled {
+                UIView.animate(withDuration: 0.10, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    row.transform = CGAffineTransform(scaleX: 0.975, y: 0.975)
+                }
+            }
         }, for: [.touchDown, .touchDragEnter])
+
         row.addAction(UIAction { [weak row] _ in
             row?.backgroundColor = .clear
+            row?.transform = .identity
         }, for: [.touchDragExit, .touchCancel, .touchUpOutside])
+
         row.addAction(UIAction { [weak self, weak row] _ in
             row?.backgroundColor = .clear
+            row?.transform = .identity
             self?.triggerAction(action)
         }, for: .touchUpInside)
 
         return row
+    }
+
+    private func refreshGlassAppearance() {
+        let dark = effectiveDarkAppearance
+        let reduceTrans = UIAccessibility.isReduceTransparencyEnabled
+
+        let darkTop = Self.hexColor(0xFF171B26)
+        let darkBot = Self.hexColor(0xFF0A0D15)
+        let lightTop = Self.hexColor(0xFFF3F6FC)
+        let lightBot = Self.hexColor(0xFFE3EAF5)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if reduceTrans {
+            blurView.effect = nil
+            glassGradientLayer.colors = dark
+                ? [darkTop.cgColor, darkBot.cgColor]
+                : [lightTop.cgColor, lightBot.cgColor]
+        } else {
+            blurView.effect = UIBlurEffect(style: dark ? .systemChromeMaterialDark : .systemChromeMaterialLight)
+            glassGradientLayer.colors = dark
+                ? [darkTop.withAlphaComponent(0.84).cgColor, darkBot.withAlphaComponent(0.91).cgColor]
+                : [lightTop.withAlphaComponent(0.86).cgColor, lightBot.withAlphaComponent(0.91).cgColor]
+        }
+
+        topHighlightLayer.colors = [
+            UIColor.clear.cgColor,
+            UIColor.white.withAlphaComponent(dark ? 0.18 : 0.78).cgColor,
+            UIColor.white.withAlphaComponent(dark ? 0.11 : 0.48).cgColor,
+            UIColor.clear.cgColor,
+        ]
+        rimGradientLayer.colors = dark
+            ? [UIColor.white.withAlphaComponent(0.25).cgColor, UIColor.white.withAlphaComponent(0.07).cgColor]
+            : [UIColor.white.withAlphaComponent(0.96).cgColor, Self.hexColor(0x260F172A).cgColor]
+        CATransaction.commit()
+
+        cardShadowContainer.layer.shadowColor = UIColor.black.cgColor
+        cardShadowContainer.layer.shadowOpacity = dark ? 0.38 : 0.16
+        cardShadowContainer.layer.shadowRadius = dark ? 24.0 : 18.0
+        cardShadowContainer.layer.shadowOffset = CGSize(width: 0, height: dark ? 11.0 : 8.0)
+
+        let primaryInk = dark
+            ? UIColor.white.withAlphaComponent(0.95)
+            : Self.hexColor(0xFF0F172A)
+        let secondaryInk = dark
+            ? UIColor.white.withAlphaComponent(0.58)
+            : Self.hexColor(0xFF475569)
+
+        statusCapsuleView.backgroundColor = dark
+            ? UIColor.white.withAlphaComponent(0.075)
+            : Self.hexColor(0xFF0F172A).withAlphaComponent(0.045)
+        statusCapsuleView.layer.borderWidth = 1.0 / max(UIScreen.main.scale, 1.0)
+        statusCapsuleView.layer.borderColor = (dark
+            ? UIColor.white.withAlphaComponent(0.12)
+            : Self.hexColor(0xFF0F172A).withAlphaComponent(0.08)).cgColor
+
+        let hasActiveSite = !activeSiteName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let dotColor: UIColor
+        if isPrivacySpace {
+            dotColor = UIColor(red: 0.68, green: 0.46, blue: 1.0, alpha: 1.0)
+        } else if hasActiveSite {
+            dotColor = UIColor(red: 0.20, green: 0.84, blue: 0.56, alpha: 1.0)
+        } else {
+            dotColor = UIColor(red: 0.96, green: 0.68, blue: 0.22, alpha: 1.0)
+        }
+        statusDotView.backgroundColor = dotColor
+        statusDotHaloView.backgroundColor = dotColor.withAlphaComponent(dark ? 0.22 : 0.16)
+        statusEyebrowLabel.textColor = secondaryInk
+        statusSiteLabel.textColor = primaryInk
+
+        if let chipWrap = statusCapsuleView.viewWithTag(901) {
+            chipWrap.backgroundColor = dark
+                ? UIColor.white.withAlphaComponent(0.09)
+                : UIColor.white.withAlphaComponent(0.75)
+        }
+        statusCountChipLabel.textColor = dark
+            ? UIColor.white.withAlphaComponent(0.82)
+            : Self.hexColor(0xFF334155)
+
+        groupDividerView.backgroundColor = dark
+            ? UIColor.white.withAlphaComponent(0.11)
+            : Self.hexColor(0xFF0F172A).withAlphaComponent(0.09)
+
+        let emerald = UIColor(red: 0.18, green: 0.82, blue: 0.56, alpha: 1.0)
+        for (action, refs) in rowThemeRefs {
+            refs.titleLabel.textColor = primaryInk
+            refs.orbView.backgroundColor = dark
+                ? UIColor.white.withAlphaComponent(0.085)
+                : UIColor.white.withAlphaComponent(0.72)
+            refs.orbView.layer.borderWidth = 1.0 / max(UIScreen.main.scale, 1.0)
+            refs.orbView.layer.borderColor = (dark
+                ? UIColor.white.withAlphaComponent(0.14)
+                : Self.hexColor(0xFF0F172A).withAlphaComponent(0.07)).cgColor
+
+            let symbolTint: UIColor
+            if action == .openConfigCenter && loggedInNetdiskCount > 0 {
+                symbolTint = emerald
+            } else {
+                symbolTint = dark
+                    ? UIColor.white.withAlphaComponent(0.90)
+                    : Self.hexColor(0xFF1E293B)
+            }
+            refs.iconView.image = MarcoSymbols.image(
+                action.symbolName,
+                pointSize: 13.5,
+                weight: .semibold,
+                hierarchicalColor: symbolTint
+            )
+
+            if refs.isPositiveMeta {
+                refs.metaPillView.backgroundColor = emerald.withAlphaComponent(dark ? 0.18 : 0.14)
+                refs.metaLabel.textColor = dark
+                    ? UIColor(red: 0.36, green: 0.92, blue: 0.68, alpha: 1.0)
+                    : UIColor(red: 0.06, green: 0.56, blue: 0.38, alpha: 1.0)
+            } else {
+                refs.metaPillView.backgroundColor = dark
+                    ? UIColor.white.withAlphaComponent(0.07)
+                    : Self.hexColor(0xFF0F172A).withAlphaComponent(0.05)
+                refs.metaLabel.textColor = secondaryInk
+            }
+        }
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let b = cardClipView.bounds
+        glassGradientLayer.frame = b
+        topHighlightLayer.frame = CGRect(x: 16, y: 0, width: max(0, b.width - 32), height: 1.2)
+        rimGradientLayer.frame = b
+        if b.width > 2 && b.height > 2 {
+            rimMaskLayer.path = UIBezierPath(
+                roundedRect: b.insetBy(dx: 0.5, dy: 0.5),
+                cornerRadius: max(0, Self.bubbleCornerRadius - 0.5)
+            ).cgPath
+        }
+        CATransaction.commit()
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            refreshGlassAppearance()
+        }
     }
 
     public func present(in hostView: UIView, anchoredTo anchorView: UIView?, animated: Bool = true) {
@@ -945,7 +1267,7 @@ public final class MarcoEditorialBrandHubMenuOverlayView: UIView {
             bottomAnchor.constraint(equalTo: hostView.bottomAnchor),
         ])
 
-        let menuWidth: CGFloat = min(244.0, max(204.0, hostView.bounds.width - 32.0))
+        let menuWidth: CGFloat = min(252.0, max(216.0, hostView.bounds.width - 28.0))
         let topOffset: CGFloat
         let trailingInset: CGFloat
         if let anchor = anchorView, anchor.window != nil {
@@ -966,17 +1288,15 @@ public final class MarcoEditorialBrandHubMenuOverlayView: UIView {
 
         layoutIfNeeded()
         if animated && !UIAccessibility.isReduceMotionEnabled {
-            backdropButton.alpha = 0
             cardShadowContainer.alpha = 0
-            cardShadowContainer.transform = CGAffineTransform(translationX: 8, y: -10).scaledBy(x: 0.90, y: 0.90)
+            cardShadowContainer.transform = CGAffineTransform(translationX: 12, y: -12).scaledBy(x: 0.88, y: 0.88)
             UIView.animate(
-                withDuration: 0.20,
+                withDuration: 0.24,
                 delay: 0,
-                usingSpringWithDamping: 0.84,
-                initialSpringVelocity: 0.5,
+                usingSpringWithDamping: 0.82,
+                initialSpringVelocity: 0.55,
                 options: [.allowUserInteraction, .beginFromCurrentState]
             ) {
-                self.backdropButton.alpha = 1
                 self.cardShadowContainer.alpha = 1
                 self.cardShadowContainer.transform = .identity
             }
@@ -986,8 +1306,8 @@ public final class MarcoEditorialBrandHubMenuOverlayView: UIView {
     public func triggerAction(_ action: MarcoEditorialBrandHubAction) {
         guard !isDismissing else { return }
         MarcoHaptics.selection()
-        // Modal sheet launches (switchSource / switchDepot / openConfigCenter) should not compete
-        // with a concurrent full-screen UIVisualEffectView blur fade on the same frame.
+        // Modal sheet launches (switchSource / switchDepot / openConfigCenter) do not compete
+        // with a concurrent UIVisualEffectView blur fade on the same frame.
         let animateDismiss = (action == .refreshHome)
         dismiss(animated: animateDismiss)
         onSelectAction(action)
@@ -1000,13 +1320,12 @@ public final class MarcoEditorialBrandHubMenuOverlayView: UIView {
         onDismissed()
         if animated && !UIAccessibility.isReduceMotionEnabled {
             UIView.animate(
-                withDuration: 0.13,
+                withDuration: 0.15,
                 delay: 0,
                 options: [.curveEaseOut, .beginFromCurrentState]
             ) {
-                self.backdropButton.alpha = 0
                 self.cardShadowContainer.alpha = 0
-                self.cardShadowContainer.transform = CGAffineTransform(translationX: 4, y: -6).scaledBy(x: 0.94, y: 0.94)
+                self.cardShadowContainer.transform = CGAffineTransform(translationX: 8, y: -8).scaledBy(x: 0.92, y: 0.92)
             } completion: { _ in
                 self.removeFromSuperview()
             }

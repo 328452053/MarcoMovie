@@ -2570,9 +2570,37 @@ public final class RootNavigationCoordinator: UIViewController,
             return
         }
         guard let hostView = rootTabBarController?.view ?? view else { return }
-        let activeSiteName = AppStateStore.shared.activeSite?.name ?? ""
+        let store = AppStateStore.shared
+        let activeSiteName = store.activeSite?.name ?? ""
+        let availableSiteCount = store.availableSites.count
+        let activeDepotName: String = {
+            if let siteSubId = store.activeSite?.subscriptionId,
+               !siteSubId.isEmpty,
+               let matched = store.subscriptions.first(where: { $0.id == siteSubId && !$0.activeDepotName.isEmpty })
+            {
+                return matched.activeDepotName
+            }
+            return store.subscriptions.first(where: { $0.enabled && !$0.activeDepotName.isEmpty })?.activeDepotName ?? ""
+        }()
+        let loggedInNetdiskCount = NetdiskProvider.allCases.reduce(into: 0) { count, provider in
+            let cred = store.storage.netdiskCredential(for: provider.rawValue).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cred.isEmpty else { return }
+            if provider == .uc {
+                let dual = NetdiskService.parseUcDualCredential(cred)
+                if dual.hasPcCookie || dual.hasTvToken || NetdiskSessionValidator.isUsable(driveKey: provider.rawValue, credential: cred) {
+                    count += 1
+                }
+            } else if NetdiskSessionValidator.isUsable(driveKey: provider.rawValue, credential: cred) {
+                count += 1
+            }
+        }
         let menu = MarcoEditorialBrandHubMenuOverlayView(
             activeSiteName: activeSiteName,
+            activeDepotName: activeDepotName,
+            availableSiteCount: availableSiteCount,
+            loggedInNetdiskCount: loggedInNetdiskCount,
+            overDarkHero: activeSection == .home && homeEditorialOverDarkHero,
+            isPrivacySpace: store.isPrivacySpaceUnlocked,
             onSelectAction: { [weak self] action in
                 self?.executeEditorialBrandHubAction(action)
             },

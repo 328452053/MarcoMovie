@@ -3117,7 +3117,7 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 6
+        case 0: return 7
         case 1: return activeLanBindUrl == nil ? 2 : 3
         case 2: return 4
         default: return 0
@@ -3160,7 +3160,7 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
             case 3:
                 return makeIconToggleCell(
                     title: "自动同步",
-                    subtitle: "启动及收藏、观看记录、订阅变动时自动与 WebDAV 双向同步",
+                    subtitle: "启动及收藏、观看记录、订阅或网盘授权变动时自动与 WebDAV 双向同步",
                     symbol: "icloud.and.arrow.up",
                     tint: UIColor(red: 0.14, green: 0.58, blue: 0.88, alpha: 1.0),
                     isOn: cfg.autoSync
@@ -3185,6 +3185,30 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
                     next.syncDanmu = on
                     try? self.store.storage.saveWebDavConfig(next)
                 }
+            case 5:
+                let ndSub: String = {
+                    if !cfg.lastNetdiskSyncStatus.isEmpty {
+                        return "\(cfg.lastNetdiskSyncStatus) · AES-256-GCM 端到端加密（隐私空间凭证永不上传）"
+                    }
+                    return "AES-256-GCM 加密同步 11 家公开网盘 Cookie / Token（隐私空间凭证永不上传）"
+                }()
+                let cell = makeIconToggleCell(
+                    title: "同步网盘登录凭证（.netdisk.json）",
+                    subtitle: ndSub,
+                    symbol: "key.icloud.fill",
+                    tint: UIColor(red: 0.14, green: 0.72, blue: 0.54, alpha: 1.0),
+                    isOn: cfg.syncNetdiskCookies
+                ) { [weak self] on in
+                    guard let self = self else { return }
+                    var next = self.store.storage.loadWebDavConfig()
+                    next.syncNetdiskCookies = on
+                    try? self.store.storage.saveWebDavConfig(next)
+                    if on {
+                        self.store.scheduleAutoSyncIfEnabled(delaySeconds: 0.5)
+                    }
+                }
+                cell.accessibilityIdentifier = "marco.settings.cloud.sync_netdisk_cookies"
+                return cell
             default:
                 let status = !syncStatusNote.isEmpty ? syncStatusNote : (cfg.lastSyncStatus.isEmpty ? "就绪" : cfg.lastSyncStatus)
                 return makeIconSubtitleCell(
@@ -3299,7 +3323,7 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
             promptWebDavConfig(prefillUrl: nil, hint: nil)
         case 0 where indexPath.row == 2:
             testWebDavConnectivity()
-        case 0 where indexPath.row == 5:
+        case 0 where indexPath.row == 6:
             runSyncNow()
         case 1 where indexPath.row == 0:
             startLanTransferServer()
@@ -3457,7 +3481,8 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
             do {
                 let summary = try await self.store.webDavSync.syncNow()
                 self.store.reloadConfig()
-                self.syncStatusNote = "同步完成：\(summary.subscriptionCount) 订阅 / \(summary.favoriteCount) 收藏 / \(summary.historyCount) 历史"
+                let netdiskPart = summary.netdiskSyncedCount.map { " / \($0) 网盘" } ?? ""
+                self.syncStatusNote = "同步完成：\(summary.subscriptionCount) 订阅 / \(summary.favoriteCount) 收藏 / \(summary.historyCount) 历史\(netdiskPart)"
                 self.tableView.reloadData()
                 MarcoHaptics.success()
             } catch {
@@ -4235,23 +4260,27 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                             let df = DateFormatter()
                             df.locale = Locale(identifier: "en_US_POSIX")
                             df.dateFormat = "yyyy-MM-dd"
-                            return " · 有效至 \(df.string(from: Date(timeIntervalSince1970: TimeInterval(exp))))"
+                            return " · 至 \(df.string(from: Date(timeIntervalSince1970: TimeInterval(exp))))"
                         }
                         return " · 永久有效"
                     }()
-                    sub = "已通过 Ed25519 验签（\(subject)\(expiryPart)）· 点击更换或清除口令"
+                    sub = "\(subject)\(expiryPart) · 点击管理口令"
                 } else {
-                    sub = "请先粘贴官方签发的 MMAILAB1.<payload>.<signature> 口令进行离线验签解锁"
+                    sub = "粘贴 MMAILAB1 口令离线验签解锁"
                 }
-                return makeSubtitleCell(
+                return makeIconSubtitleCell(
                     title: unlocked ? "AI 实验室已解锁" : "输入 Ed25519 口令解锁",
                     subtitle: sub,
+                    symbol: unlocked ? "checkmark.seal.fill" : "lock.shield.fill",
+                    tint: unlocked ? MarcoColors.success : MarcoColors.accentTint,
                     accessory: .disclosureIndicator
                 )
             }
-            return makeToggleCell(
+            return makeIconToggleCell(
                 title: "启用 AI 观影能力",
-                subtitle: cfg.enabled ? "总开关已开启，搜索、字幕与弹幕增强即时生效" : "关闭后将暂停所有 AI 自动辅助调用",
+                subtitle: cfg.enabled ? "搜索找片、字幕精译与弹幕增强已就绪" : "已暂停所有 AI 辅助调用",
+                symbol: "sparkles",
+                tint: MarcoColors.accentTint,
                 isOn: cfg.enabled
             ) { [weak self] on in
                 guard let self = self else { return }
@@ -4282,13 +4311,17 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                 }
                 return cell
             }
-            let totalInst = max(1, store.storage.aiProviderInstances().count)
+            let allInst = store.storage.aiProviderInstances()
+            let totalInst = max(1, allInst.count)
+            let enabledInst = allInst.isEmpty ? 1 : allInst.filter(\.isEnabled).count
             let instName = active.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "默认实例" : active.name
-            let cell = makeSubtitleCell(
-                title: "AI 模型与账号配置",
+            let cell = makeIconSubtitleCell(
+                title: "AI 模型与账号卡包",
                 subtitle: unlocked
-                    ? "当前：\(instName)（共 \(totalInst) 个实例 · \(AiService.presets.count) 组预设与 OAuth 订阅）"
-                    : "输入 Ed25519 口令解锁后管理多实例、\(AiService.presets.count) 组预设与 OAuth 订阅",
+                    ? "主力：\(instName) · \(enabledInst)/\(totalInst) 张卡片按序容灾"
+                    : "解锁后以堆叠卡包管理多账号与自定义排序",
+                symbol: "rectangle.stack.person.crop.fill",
+                tint: UIColor(red: 0.36, green: 0.44, blue: 0.96, alpha: 1.0),
                 accessory: .disclosureIndicator
             )
             cell.accessibilityIdentifier = "marco.settings.ai.portal.configuration"
@@ -4297,22 +4330,26 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
 
         case 2:
             if indexPath.row == 0 {
-                let cell = makeSubtitleCell(
+                let cell = makeIconSubtitleCell(
                     title: "AI 智能功能中心",
                     subtitle: unlocked
                         ? enabledFeatureSummary(for: cfg)
-                        : "输入 Ed25519 口令解锁后管理观影能力开关与智能弹幕 / 字幕猎手",
+                        : "解锁后配置找片、字幕精译与弹幕猎手",
+                    symbol: "wand.and.stars",
+                    tint: UIColor(red: 0.16, green: 0.68, blue: 0.56, alpha: 1.0),
                     accessory: .disclosureIndicator
                 )
                 cell.accessibilityIdentifier = "marco.settings.ai.portal.features"
                 if !unlocked { applyAiLockedRowAppearance(to: cell) }
                 return cell
             }
-            let cell = makeSubtitleCell(
+            let cell = makeIconSubtitleCell(
                 title: "AI 多格式智能造源工坊",
                 subtitle: unlocked
-                    ? "上传 .zip/.py/.js/.json/.txt/.m3u/.md · 6 路测速合成导入"
-                    : "输入 Ed25519 口令解锁后可用 · 多格式解析、6 路测速合成导入",
+                    ? "解析 .zip / .py / .js / .json / .m3u · 6 路测速合成"
+                    : "解锁后支持多格式脚本解析与测速合成",
+                symbol: "hammer.fill",
+                tint: UIColor(red: 0.92, green: 0.54, blue: 0.16, alpha: 1.0),
                 accessory: .disclosureIndicator
             )
             cell.accessibilityIdentifier = "marco.settings.ai.portal.workshop"
@@ -4322,14 +4359,22 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         default:
             if indexPath.row == 0 {
                 let usage = store.storage.aiUsage()
-                let c = makeValueCell(
-                    title: "本月累计消耗 Tokens",
-                    detail: "\(usage.totalTokens)（\(usage.requestCount) 次请求）"
+                let c = makeIconValueCell(
+                    title: "本月累计 Tokens",
+                    detail: "\(usage.totalTokens) · \(usage.requestCount) 次",
+                    symbol: "chart.bar.fill",
+                    tint: UIColor(red: 0.24, green: 0.56, blue: 0.92, alpha: 1.0)
                 )
                 c.selectionStyle = .none
                 return c
             }
-            let resetCell = makeValueCell(title: "重置本月本地用量计数", detail: "", accessory: .none)
+            let resetCell = makeIconValueCell(
+                title: "重置本月本地用量计数",
+                detail: "",
+                symbol: "arrow.counterclockwise",
+                tint: MarcoColors.destructive,
+                accessory: .none
+            )
             resetCell.textLabel?.textColor = MarcoColors.destructive
             return resetCell
         }
@@ -4383,18 +4428,1133 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
     }
 }
 
-public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableController, ASWebAuthenticationPresentationContextProviding {
+// MARK: - Brand Poster Theme & Visual Styling for AI Wallet Cards
+
+private struct AiBrandCardTheme {
+    let posterPattern: MarcoWalletPosterPattern
+    let monogram: String
+    let symbolName: String
+    let colorStart: UIColor
+    let colorEnd: UIColor
+    let shortAuthTag: String
+
+    static func resolve(for instance: AiProviderInstance) -> AiBrandCardTheme {
+        let hay = "\(instance.presetId) \(instance.oauthProviderId) \(instance.name) \(instance.baseUrl)".lowercased()
+        let authTag: String = {
+            switch instance.authMode {
+            case .localNoAuth: return "本地"
+            case .apiKey: return "API"
+            default: return "OAuth"
+            }
+        }()
+
+        if hay.contains("deepseek") {
+            return AiBrandCardTheme(
+                posterPattern: .diagonalRibbon,
+                monogram: "DS",
+                symbolName: "waveform.path.ecg",
+                colorStart: UIColor(red: 0.14, green: 0.38, blue: 0.94, alpha: 1.0),
+                colorEnd: UIColor(red: 0.08, green: 0.22, blue: 0.68, alpha: 1.0),
+                shortAuthTag: authTag
+            )
+        }
+        if hay.contains("claude") || hay.contains("anthropic") || instance.protocolType == .anthropicMessages {
+            return AiBrandCardTheme(
+                posterPattern: .editorialMonogram,
+                monogram: "CLD",
+                symbolName: "sparkles.rectangle.stack.fill",
+                colorStart: UIColor(red: 0.88, green: 0.42, blue: 0.24, alpha: 1.0),
+                colorEnd: UIColor(red: 0.68, green: 0.26, blue: 0.16, alpha: 1.0),
+                shortAuthTag: authTag
+            )
+        }
+        if hay.contains("gemini") || hay.contains("google") || instance.protocolType == .geminiGenerateContent {
+            return AiBrandCardTheme(
+                posterPattern: .orbit,
+                monogram: "GMN",
+                symbolName: "sparkle",
+                colorStart: UIColor(red: 0.22, green: 0.44, blue: 0.96, alpha: 1.0),
+                colorEnd: UIColor(red: 0.48, green: 0.28, blue: 0.92, alpha: 1.0),
+                shortAuthTag: authTag
+            )
+        }
+        if hay.contains("openrouter") {
+            return AiBrandCardTheme(
+                posterPattern: .pebbles,
+                monogram: "OR",
+                symbolName: "point.3.connected.trianglepath.dotted",
+                colorStart: UIColor(red: 0.52, green: 0.32, blue: 0.94, alpha: 1.0),
+                colorEnd: UIColor(red: 0.34, green: 0.18, blue: 0.74, alpha: 1.0),
+                shortAuthTag: authTag
+            )
+        }
+        if hay.contains("copilot") || hay.contains("github") {
+            return AiBrandCardTheme(
+                posterPattern: .swissGrid,
+                monogram: "GH",
+                symbolName: "chevron.left.forwardslash.chevron.right",
+                colorStart: UIColor(red: 0.16, green: 0.20, blue: 0.28, alpha: 1.0),
+                colorEnd: UIColor(red: 0.07, green: 0.09, blue: 0.14, alpha: 1.0),
+                shortAuthTag: authTag
+            )
+        }
+        if hay.contains("kimi") || hay.contains("moonshot") {
+            return AiBrandCardTheme(
+                posterPattern: .folds,
+                monogram: "KIMI",
+                symbolName: "moon.stars.fill",
+                colorStart: UIColor(red: 0.46, green: 0.16, blue: 0.44, alpha: 1.0),
+                colorEnd: UIColor(red: 0.24, green: 0.08, blue: 0.28, alpha: 1.0),
+                shortAuthTag: authTag
+            )
+        }
+        if hay.contains("qwen") || hay.contains("dashscope") || hay.contains("通义") || hay.contains("ali") {
+            return AiBrandCardTheme(
+                posterPattern: .burst,
+                monogram: "QWEN",
+                symbolName: "bolt.shield.fill",
+                colorStart: UIColor(red: 0.94, green: 0.66, blue: 0.12, alpha: 1.0),
+                colorEnd: UIColor(red: 0.78, green: 0.42, blue: 0.08, alpha: 1.0),
+                shortAuthTag: authTag
+            )
+        }
+        if hay.contains("silicon") || hay.contains("硅基") {
+            return AiBrandCardTheme(
+                posterPattern: .arches,
+                monogram: "SF",
+                symbolName: "cpu.fill",
+                colorStart: UIColor(red: 0.22, green: 0.52, blue: 0.94, alpha: 1.0),
+                colorEnd: UIColor(red: 0.14, green: 0.32, blue: 0.76, alpha: 1.0),
+                shortAuthTag: authTag
+            )
+        }
+        if hay.contains("zhipu") || hay.contains("glm") || hay.contains("智谱") || hay.contains("bigmodel") {
+            return AiBrandCardTheme(
+                posterPattern: .gingham,
+                monogram: "GLM",
+                symbolName: "cube.transparent.fill",
+                colorStart: UIColor(red: 0.76, green: 0.20, blue: 0.24, alpha: 1.0),
+                colorEnd: UIColor(red: 0.54, green: 0.12, blue: 0.16, alpha: 1.0),
+                shortAuthTag: authTag
+            )
+        }
+        if hay.contains("groq") {
+            return AiBrandCardTheme(
+                posterPattern: .studioCircles,
+                monogram: "GROQ",
+                symbolName: "hare.fill",
+                colorStart: UIColor(red: 0.94, green: 0.40, blue: 0.32, alpha: 1.0),
+                colorEnd: UIColor(red: 0.74, green: 0.20, blue: 0.22, alpha: 1.0),
+                shortAuthTag: authTag
+            )
+        }
+        if hay.contains("xai") || hay.contains("grok") {
+            return AiBrandCardTheme(
+                posterPattern: .swissGrid,
+                monogram: "XAI",
+                symbolName: "bolt.horizontal.fill",
+                colorStart: UIColor(red: 0.20, green: 0.22, blue: 0.26, alpha: 1.0),
+                colorEnd: UIColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1.0),
+                shortAuthTag: authTag
+            )
+        }
+        if instance.authMode == .localNoAuth || hay.contains("ollama") || hay.contains("lmstudio") || hay.contains("127.0.0.1") || hay.contains("localhost") {
+            return AiBrandCardTheme(
+                posterPattern: .arches,
+                monogram: "LOC",
+                symbolName: "desktopcomputer",
+                colorStart: UIColor(red: 0.14, green: 0.68, blue: 0.52, alpha: 1.0),
+                colorEnd: UIColor(red: 0.08, green: 0.46, blue: 0.38, alpha: 1.0),
+                shortAuthTag: "本地"
+            )
+        }
+        if hay.contains("openai") || hay.contains("codex") || hay.contains("chatgpt") {
+            return AiBrandCardTheme(
+                posterPattern: .waves,
+                monogram: "OAI",
+                symbolName: "sparkles",
+                colorStart: UIColor(red: 0.06, green: 0.56, blue: 0.42, alpha: 1.0),
+                colorEnd: UIColor(red: 0.02, green: 0.34, blue: 0.26, alpha: 1.0),
+                shortAuthTag: authTag
+            )
+        }
+        let cleaned = instance.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let monogram = cleaned.isEmpty ? "AI" : String(cleaned.prefix(3)).uppercased()
+        return AiBrandCardTheme(
+            posterPattern: .orbit,
+            monogram: monogram,
+            symbolName: "network",
+            colorStart: UIColor(red: 0.28, green: 0.40, blue: 0.90, alpha: 1.0),
+            colorEnd: UIColor(red: 0.18, green: 0.24, blue: 0.66, alpha: 1.0),
+            shortAuthTag: authTag
+        )
+    }
+}
+
+// MARK: - Drag-and-Drop Custom Priority Reorder Sheet for AI Accounts & APIs
+
+private final class AiInstanceReorderSheetViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+    private var instances: [AiProviderInstance]
+    private var activeId: String
+    private let credentialStatusProvider: (AiProviderInstance) -> (text: String, ready: Bool)
+    private let onCommitOrderAndActive: ([AiProviderInstance], String) -> Void
+
+    private let headerBar = UIView()
+    private let subtitleBanner = UIView()
+    private let tableView = UITableView(frame: .zero, style: .insetGrouped)
+
+    init(
+        instances: [AiProviderInstance],
+        activeId: String,
+        credentialStatusProvider: @escaping (AiProviderInstance) -> (text: String, ready: Bool),
+        onCommitOrderAndActive: @escaping ([AiProviderInstance], String) -> Void
+    ) {
+        self.instances = instances
+        self.activeId = activeId
+        self.credentialStatusProvider = credentialStatusProvider
+        self.onCommitOrderAndActive = onCommitOrderAndActive
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = MarcoColors.canvasBackground
+        view.accessibilityIdentifier = "marco.ai.wallet.reorder_sheet"
+
+        headerBar.translatesAutoresizingMaskIntoConstraints = false
+        headerBar.backgroundColor = MarcoColors.cardSurface
+        view.addSubview(headerBar)
+
+        let titleLbl = UILabel()
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        titleLbl.text = "自定义账号与 API 顺位"
+        titleLbl.font = UIFont.systemFont(ofSize: 16.5, weight: .bold)
+        titleLbl.textColor = MarcoColors.primaryText
+        headerBar.addSubview(titleLbl)
+
+        let promoteTopBtn = UIButton(type: .system)
+        promoteTopBtn.translatesAutoresizingMaskIntoConstraints = false
+        promoteTopBtn.setTitle("首卡设为主力", for: .normal)
+        promoteTopBtn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        promoteTopBtn.setTitleColor(MarcoColors.accentTint, for: .normal)
+        promoteTopBtn.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
+        promoteTopBtn.applyContinuousCorners(13, clipsToBounds: true)
+        promoteTopBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        promoteTopBtn.addTarget(self, action: #selector(promoteFirstAsPrimaryTapped), for: .touchUpInside)
+        headerBar.addSubview(promoteTopBtn)
+
+        let doneBtn = UIButton(type: .system)
+        doneBtn.translatesAutoresizingMaskIntoConstraints = false
+        doneBtn.setTitle("完成", for: .normal)
+        doneBtn.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .bold)
+        doneBtn.setTitleColor(MarcoColors.accentTint, for: .normal)
+        doneBtn.addTarget(self, action: #selector(doneTapped), for: .touchUpInside)
+        headerBar.addSubview(doneBtn)
+
+        let hairline = UIView()
+        hairline.translatesAutoresizingMaskIntoConstraints = false
+        hairline.backgroundColor = MarcoColors.hairlineBorder
+        headerBar.addSubview(hairline)
+
+        subtitleBanner.translatesAutoresizingMaskIntoConstraints = false
+        subtitleBanner.backgroundColor = MarcoColors.cardSurface
+        subtitleBanner.applyContinuousCorners(14, clipsToBounds: true)
+        subtitleBanner.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        view.addSubview(subtitleBanner)
+
+        let tipIcon = UIImageView(image: MarcoSymbols.image(
+            "arrow.up.arrow.down.circle.fill",
+            pointSize: 16,
+            weight: .semibold,
+            hierarchicalColor: MarcoColors.accentTint
+        ))
+        tipIcon.translatesAutoresizingMaskIntoConstraints = false
+        tipIcon.contentMode = .scaleAspectFit
+        subtitleBanner.addSubview(tipIcon)
+
+        let tipLbl = UILabel()
+        tipLbl.translatesAutoresizingMaskIntoConstraints = false
+        tipLbl.text = "按住右侧手柄拖拽调整卡包顺序；当主力账号限流或异常时，将按 #1 → #2 → #3 顺位自动容灾切换。"
+        tipLbl.font = UIFont.systemFont(ofSize: 12, weight: .medium)
+        tipLbl.textColor = MarcoColors.secondaryText
+        tipLbl.numberOfLines = 2
+        subtitleBanner.addSubview(tipLbl)
+
+        tableView.translatesAutoresizingMaskIntoConstraints = false
+        tableView.backgroundColor = .clear
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.rowHeight = 68
+        tableView.isEditing = true
+        tableView.allowsSelectionDuringEditing = true
+        view.addSubview(tableView)
+
+        let px = 1.0 / max(UIScreen.main.scale, 1.0)
+        NSLayoutConstraint.activate([
+            headerBar.topAnchor.constraint(equalTo: view.topAnchor),
+            headerBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            headerBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            headerBar.heightAnchor.constraint(equalToConstant: 56),
+
+            titleLbl.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 18),
+            titleLbl.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+
+            doneBtn.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -18),
+            doneBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+
+            promoteTopBtn.trailingAnchor.constraint(equalTo: doneBtn.leadingAnchor, constant: -12),
+            promoteTopBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+
+            hairline.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor),
+            hairline.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor),
+            hairline.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor),
+            hairline.heightAnchor.constraint(equalToConstant: px),
+
+            subtitleBanner.topAnchor.constraint(equalTo: headerBar.bottomAnchor, constant: 12),
+            subtitleBanner.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            subtitleBanner.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+
+            tipIcon.leadingAnchor.constraint(equalTo: subtitleBanner.leadingAnchor, constant: 12),
+            tipIcon.centerYAnchor.constraint(equalTo: subtitleBanner.centerYAnchor),
+            tipIcon.widthAnchor.constraint(equalToConstant: 18),
+            tipIcon.heightAnchor.constraint(equalToConstant: 18),
+
+            tipLbl.topAnchor.constraint(equalTo: subtitleBanner.topAnchor, constant: 10),
+            tipLbl.bottomAnchor.constraint(equalTo: subtitleBanner.bottomAnchor, constant: -10),
+            tipLbl.leadingAnchor.constraint(equalTo: tipIcon.trailingAnchor, constant: 8),
+            tipLbl.trailingAnchor.constraint(equalTo: subtitleBanner.trailingAnchor, constant: -12),
+
+            tableView.topAnchor.constraint(equalTo: subtitleBanner.bottomAnchor, constant: 4),
+            tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+    }
+
+    @objc private func promoteFirstAsPrimaryTapped() {
+        guard let first = instances.first(where: \.isEnabled) ?? instances.first else { return }
+        MarcoHaptics.selection()
+        activeId = first.id
+        onCommitOrderAndActive(instances, activeId)
+        tableView.reloadData()
+    }
+
+    @objc private func doneTapped() {
+        onCommitOrderAndActive(instances, activeId)
+        dismiss(animated: true)
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        instances.count
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.backgroundColor = MarcoColors.cardSurface
+        cell.showsReorderControl = true
+        cell.selectionStyle = .none
+
+        let inst = instances[indexPath.row]
+        let isPrimary = (inst.id == activeId)
+        let theme = AiBrandCardTheme.resolve(for: inst)
+        let credInfo = credentialStatusProvider(inst)
+
+        let rankPill = UILabel()
+        rankPill.translatesAutoresizingMaskIntoConstraints = false
+        rankPill.text = "#\(indexPath.row + 1)"
+        rankPill.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+        rankPill.textAlignment = .center
+        rankPill.textColor = isPrimary ? UIColor.white : MarcoColors.secondaryText
+        rankPill.backgroundColor = isPrimary ? MarcoColors.accentTint : MarcoColors.subtleFill
+        rankPill.applyContinuousCorners(9, clipsToBounds: true)
+
+        let badge = MarcoGradientSquircleView(cornerRadius: 10, iconSize: 17)
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        badge.configure(symbolName: theme.symbolName, startColor: theme.colorStart, endColor: theme.colorEnd)
+        badge.alpha = inst.isEnabled ? 1.0 : 0.45
+
+        let titleStack = UIStackView()
+        titleStack.translatesAutoresizingMaskIntoConstraints = false
+        titleStack.axis = .vertical
+        titleStack.spacing = 2
+
+        let nameLbl = UILabel()
+        nameLbl.text = inst.name.isEmpty ? "AI 账号" : inst.name
+        nameLbl.font = UIFont.systemFont(ofSize: 14.5, weight: .bold)
+        nameLbl.textColor = inst.isEnabled ? MarcoColors.primaryText : MarcoColors.tertiaryText
+
+        let modelText = inst.model.isEmpty ? theme.shortAuthTag : inst.model
+        let stateSuffix = inst.isEnabled ? credInfo.text : "已停用"
+        let subLbl = UILabel()
+        subLbl.text = "\(modelText) · \(stateSuffix)"
+        subLbl.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
+        subLbl.textColor = (!inst.isEnabled || !credInfo.ready) ? MarcoColors.tertiaryText : MarcoColors.secondaryText
+        subLbl.lineBreakMode = .byTruncatingMiddle
+
+        titleStack.addArrangedSubview(nameLbl)
+        titleStack.addArrangedSubview(subLbl)
+
+        let starBtn = UIButton(type: .system)
+        starBtn.translatesAutoresizingMaskIntoConstraints = false
+        let starTitle = isPrimary ? "★ 主力" : "设主力"
+        starBtn.setTitle(starTitle, for: .normal)
+        starBtn.titleLabel?.font = UIFont.systemFont(ofSize: 11.5, weight: .bold)
+        if isPrimary {
+            starBtn.setTitleColor(UIColor(red: 0.72, green: 0.48, blue: 0.04, alpha: 1.0), for: .normal)
+            starBtn.backgroundColor = UIColor(red: 0.98, green: 0.78, blue: 0.20, alpha: 0.22)
+        } else {
+            starBtn.setTitleColor(MarcoColors.secondaryText, for: .normal)
+            starBtn.backgroundColor = MarcoColors.subtleFill
+        }
+        starBtn.applyContinuousCorners(11, clipsToBounds: true)
+        starBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
+        starBtn.setContentHuggingPriority(.required, for: .horizontal)
+        starBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        starBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            MarcoHaptics.selection()
+            self.activeId = inst.id
+            self.onCommitOrderAndActive(self.instances, self.activeId)
+            self.tableView.reloadData()
+        }, for: .touchUpInside)
+
+        cell.contentView.addSubview(rankPill)
+        cell.contentView.addSubview(badge)
+        cell.contentView.addSubview(titleStack)
+        cell.contentView.addSubview(starBtn)
+
+        NSLayoutConstraint.activate([
+            rankPill.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 12),
+            rankPill.centerYAnchor.constraint(equalTo: cell.contentView.centerYAnchor),
+            rankPill.widthAnchor.constraint(equalToConstant: 30),
+            rankPill.heightAnchor.constraint(equalToConstant: 22),
+
+            badge.leadingAnchor.constraint(equalTo: rankPill.trailingAnchor, constant: 9),
+            badge.centerYAnchor.constraint(equalTo: cell.contentView.centerYAnchor),
+            badge.widthAnchor.constraint(equalToConstant: 34),
+            badge.heightAnchor.constraint(equalToConstant: 34),
+
+            titleStack.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
+            titleStack.centerYAnchor.constraint(equalTo: cell.contentView.centerYAnchor),
+            titleStack.trailingAnchor.constraint(lessThanOrEqualTo: starBtn.leadingAnchor, constant: -8),
+
+            starBtn.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -10),
+            starBtn.centerYAnchor.constraint(equalTo: cell.contentView.centerYAnchor),
+        ])
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle {
+        .none
+    }
+
+    func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool {
+        false
+    }
+
+    func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
+        instances.count > 1
+    }
+
+    func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
+        guard sourceIndexPath.row != destinationIndexPath.row,
+              instances.indices.contains(sourceIndexPath.row),
+              destinationIndexPath.row >= 0 && destinationIndexPath.row < instances.count
+        else { return }
+        let moved = instances.remove(at: sourceIndexPath.row)
+        instances.insert(moved, at: destinationIndexPath.row)
+        MarcoHaptics.selection()
+        onCommitOrderAndActive(instances, activeId)
+        DispatchQueue.main.async { [weak self] in
+            self?.tableView.reloadData()
+        }
+    }
+}
+
+// MARK: - Lifted AI Wallet Card Visual Bento Detail View (Zero Dense Prose)
+
+private final class AiInstanceExpandedBentoView: UIView {
+    struct Actions {
+        let onTapCredential: (UIView) -> Void
+        let onTapRefreshQuota: () -> Void
+        let onTapEditModelsAndEndpoint: () -> Void
+        let onTapSwitchPreset: (UIView) -> Void
+        let onToggleAppendV1: (Bool) -> Void
+        let onTapMoveUp: () -> Void
+        let onTapMoveDown: () -> Void
+        let onTapOpenReorderSheet: () -> Void
+        let onToggleEnabled: (Bool) -> Void
+        let onTapCustomUserAgent: () -> Void
+        let onTapClearOrDelete: (UIView) -> Void
+    }
+
+    private let rootStack = UIStackView()
+
+    func configure(
+        instance: AiProviderInstance,
+        rankIndex: Int,
+        totalCount: Int,
+        isPrimary: Bool,
+        credentialText: String,
+        isCredentialReady: Bool,
+        quotaSnapshot: AiSubscriptionQuotaSnapshot?,
+        isFetchingQuota: Bool,
+        quotaError: String?,
+        diagnosticNote: String?,
+        isBusyTestingOrFetching: Bool,
+        actions: Actions
+    ) {
+        if rootStack.superview == nil {
+            rootStack.translatesAutoresizingMaskIntoConstraints = false
+            rootStack.axis = .vertical
+            rootStack.spacing = 12
+            addSubview(rootStack)
+            NSLayoutConstraint.activate([
+                rootStack.topAnchor.constraint(equalTo: topAnchor),
+                rootStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+                rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+                rootStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+        }
+
+        for sub in rootStack.arrangedSubviews {
+            rootStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+
+        let theme = AiBrandCardTheme.resolve(for: instance)
+
+        // Optional live test / model fetch diagnostic capsule
+        if let note = diagnosticNote, !note.isEmpty {
+            rootStack.addArrangedSubview(makeDiagnosticCapsule(text: note, isBusy: isBusyTestingOrFetching))
+        }
+
+        // Bento 1: Keychain Credential & Live Subscription Quota
+        rootStack.addArrangedSubview(
+            makeCredentialAndQuotaCard(
+                instance: instance,
+                theme: theme,
+                credentialText: credentialText,
+                isCredentialReady: isCredentialReady,
+                quotaSnapshot: quotaSnapshot,
+                isFetchingQuota: isFetchingQuota,
+                quotaError: quotaError,
+                actions: actions
+            )
+        )
+
+        // Bento 2: Dual-Model Visual Tiles + Gateway Endpoint Chips
+        rootStack.addArrangedSubview(
+            makeModelAndEndpointBentoCard(
+                instance: instance,
+                actions: actions
+            )
+        )
+
+        // Bento 3: Custom Priority Order, Failover Switch & Lifecycle Strip
+        rootStack.addArrangedSubview(
+            makePriorityAndLifecycleCard(
+                instance: instance,
+                rankIndex: rankIndex,
+                totalCount: totalCount,
+                isPrimary: isPrimary,
+                actions: actions
+            )
+        )
+    }
+
+    private func makeBentoShell() -> UIView {
+        let card = UIView()
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.backgroundColor = MarcoColors.cardSurface
+        card.applyContinuousCorners(18, clipsToBounds: true)
+        card.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        return card
+    }
+
+    private func makeDiagnosticCapsule(text: String, isBusy: Bool) -> UIView {
+        let pill = UIView()
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        pill.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.11)
+        pill.applyContinuousCorners(14, clipsToBounds: true)
+
+        let hStack = UIStackView()
+        hStack.translatesAutoresizingMaskIntoConstraints = false
+        hStack.axis = .horizontal
+        hStack.alignment = .center
+        hStack.spacing = 8
+        pill.addSubview(hStack)
+
+        if isBusy {
+            let spinner = UIActivityIndicatorView(style: .medium)
+            spinner.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+            spinner.startAnimating()
+            hStack.addArrangedSubview(spinner)
+        } else {
+            let icon = UIImageView(image: MarcoSymbols.image(
+                "waveform.badge.magnifyingglass",
+                pointSize: 13.5,
+                weight: .semibold,
+                hierarchicalColor: MarcoColors.accentTint
+            ))
+            icon.contentMode = .scaleAspectFit
+            icon.setContentHuggingPriority(.required, for: .horizontal)
+            hStack.addArrangedSubview(icon)
+        }
+
+        let lbl = UILabel()
+        lbl.text = text
+        lbl.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        lbl.textColor = MarcoColors.primaryText
+        lbl.numberOfLines = 2
+        hStack.addArrangedSubview(lbl)
+
+        NSLayoutConstraint.activate([
+            hStack.topAnchor.constraint(equalTo: pill.topAnchor, constant: 9),
+            hStack.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -9),
+            hStack.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 12),
+            hStack.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -12),
+        ])
+        return pill
+    }
+
+    private func makeCredentialAndQuotaCard(
+        instance: AiProviderInstance,
+        theme: AiBrandCardTheme,
+        credentialText: String,
+        isCredentialReady: Bool,
+        quotaSnapshot: AiSubscriptionQuotaSnapshot?,
+        isFetchingQuota: Bool,
+        quotaError: String?,
+        actions: Actions
+    ) -> UIView {
+        let card = makeBentoShell()
+        let vStack = UIStackView()
+        vStack.translatesAutoresizingMaskIntoConstraints = false
+        vStack.axis = .vertical
+        vStack.spacing = 10
+        card.addSubview(vStack)
+
+        let topRow = UIStackView()
+        topRow.axis = .horizontal
+        topRow.alignment = .center
+        topRow.spacing = 10
+
+        let squircle = MarcoGradientSquircleView(cornerRadius: 11, iconSize: 17)
+        squircle.translatesAutoresizingMaskIntoConstraints = false
+        squircle.configure(symbolName: theme.symbolName, startColor: theme.colorStart, endColor: theme.colorEnd)
+        squircle.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        squircle.heightAnchor.constraint(equalToConstant: 36).isActive = true
+
+        let titleCol = UIStackView()
+        titleCol.axis = .vertical
+        titleCol.spacing = 2
+
+        let modeLbl = UILabel()
+        modeLbl.text = instance.authMode.displayLabelZh
+        modeLbl.font = UIFont.systemFont(ofSize: 13.5, weight: .bold)
+        modeLbl.textColor = MarcoColors.primaryText
+
+        let credLbl = UILabel()
+        credLbl.text = credentialText
+        credLbl.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+        credLbl.textColor = isCredentialReady ? MarcoColors.success : UIColor.systemOrange
+
+        titleCol.addArrangedSubview(modeLbl)
+        titleCol.addArrangedSubview(credLbl)
+
+        let credActionBtn = UIButton(type: .system)
+        let credBtnTitle: String = {
+            if instance.authMode == .localNoAuth { return "免密直连" }
+            if instance.authMode.isOAuthMode { return isCredentialReady ? "管理授权" : "立即登录" }
+            return isCredentialReady ? "更新密钥" : "填写密钥"
+        }()
+        credActionBtn.setTitle(credBtnTitle, for: .normal)
+        credActionBtn.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .bold)
+        credActionBtn.setTitleColor(isCredentialReady ? MarcoColors.accentTint : UIColor.white, for: .normal)
+        credActionBtn.backgroundColor = isCredentialReady
+            ? MarcoColors.accentTint.withAlphaComponent(0.13)
+            : MarcoColors.accentTint
+        credActionBtn.applyContinuousCorners(12, clipsToBounds: true)
+        credActionBtn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 11, bottom: 6, right: 11)
+        credActionBtn.setContentHuggingPriority(.required, for: .horizontal)
+        credActionBtn.addAction(UIAction { [weak credActionBtn] _ in
+            guard let anchor = credActionBtn else { return }
+            actions.onTapCredential(anchor)
+        }, for: .touchUpInside)
+
+        topRow.addArrangedSubview(squircle)
+        topRow.addArrangedSubview(titleCol)
+        topRow.addArrangedSubview(credActionBtn)
+        vStack.addArrangedSubview(topRow)
+
+        if let snap = quotaSnapshot {
+            if let primary = snap.primaryWindow {
+                vStack.addArrangedSubview(makeQuotaBar(primary))
+            }
+            if let secondary = snap.secondaryWindow {
+                vStack.addArrangedSubview(makeQuotaBar(secondary))
+            }
+            if let credits = snap.creditsSummary, !credits.isEmpty {
+                vStack.addArrangedSubview(makeCompactChipBanner(symbol: "creditcard.fill", text: credits, actionTitle: isFetchingQuota ? "同步中" : "刷新", onAction: actions.onTapRefreshQuota))
+            } else {
+                let df = DateFormatter()
+                df.locale = Locale(identifier: "en_US_POSIX")
+                df.dateFormat = "HH:mm"
+                let stamp = df.string(from: Date(timeIntervalSince1970: TimeInterval(snap.fetchedAtUnix)))
+                vStack.addArrangedSubview(makeCompactChipBanner(symbol: "chart.pie.fill", text: "\(snap.statusNote) · \(stamp)", actionTitle: isFetchingQuota ? "同步中" : "刷新", onAction: actions.onTapRefreshQuota))
+            }
+        } else if isCredentialReady && instance.authMode != .localNoAuth {
+            let statusMsg: String
+            if isFetchingQuota {
+                statusMsg = "正在查询实时额度与余额…"
+            } else if let err = quotaError, !err.isEmpty {
+                statusMsg = err
+            } else {
+                statusMsg = "密钥已隔离存入系统 Keychain · 可查询实时额度"
+            }
+            vStack.addArrangedSubview(makeCompactChipBanner(symbol: "lock.shield.fill", text: statusMsg, actionTitle: isFetchingQuota ? "查询中" : "查额度", onAction: actions.onTapRefreshQuota))
+        }
+
+        NSLayoutConstraint.activate([
+            vStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 13),
+            vStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -13),
+            vStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 13),
+            vStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -13),
+        ])
+        return card
+    }
+
+    private func makeQuotaBar(_ window: AiSubscriptionQuotaWindow) -> UIView {
+        let wrap = UIView()
+        let lbl = UILabel()
+        lbl.text = window.label
+        lbl.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
+        lbl.textColor = MarcoColors.secondaryText
+
+        let ratio = CGFloat(min(1.0, max(0.0, window.remainingPercent / 100.0)))
+        let barColor: UIColor = window.remainingPercent <= 15 ? .systemRed : (window.remainingPercent <= 35 ? .systemOrange : MarcoColors.success)
+
+        let valLbl = UILabel()
+        valLbl.text = window.detailText.isEmpty ? "余 \(Int(window.remainingPercent.rounded()))%" : window.detailText
+        valLbl.font = UIFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .bold)
+        valLbl.textColor = barColor
+        valLbl.textAlignment = .right
+
+        let head = UIStackView(arrangedSubviews: [lbl, valLbl])
+        head.translatesAutoresizingMaskIntoConstraints = false
+        head.axis = .horizontal
+        head.spacing = 6
+
+        let track = UIView()
+        track.translatesAutoresizingMaskIntoConstraints = false
+        track.backgroundColor = MarcoColors.subtleFill
+        track.applyContinuousCorners(3.5, clipsToBounds: true)
+
+        let fill = UIView()
+        fill.translatesAutoresizingMaskIntoConstraints = false
+        fill.backgroundColor = barColor
+        fill.applyContinuousCorners(3.5, clipsToBounds: true)
+        track.addSubview(fill)
+
+        wrap.addSubview(head)
+        wrap.addSubview(track)
+        NSLayoutConstraint.activate([
+            head.topAnchor.constraint(equalTo: wrap.topAnchor),
+            head.leadingAnchor.constraint(equalTo: wrap.leadingAnchor),
+            head.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
+            track.topAnchor.constraint(equalTo: head.bottomAnchor, constant: 4),
+            track.leadingAnchor.constraint(equalTo: wrap.leadingAnchor),
+            track.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
+            track.heightAnchor.constraint(equalToConstant: 6.5),
+            track.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
+            fill.topAnchor.constraint(equalTo: track.topAnchor),
+            fill.leadingAnchor.constraint(equalTo: track.leadingAnchor),
+            fill.bottomAnchor.constraint(equalTo: track.bottomAnchor),
+            fill.widthAnchor.constraint(equalTo: track.widthAnchor, multiplier: max(0.03, ratio)),
+        ])
+        return wrap
+    }
+
+    private func makeCompactChipBanner(symbol: String, text: String, actionTitle: String, onAction: @escaping () -> Void) -> UIView {
+        let box = UIView()
+        box.translatesAutoresizingMaskIntoConstraints = false
+        box.backgroundColor = MarcoColors.subtleFill
+        box.applyContinuousCorners(11, clipsToBounds: true)
+
+        let row = UIStackView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 7
+        box.addSubview(row)
+
+        let iv = UIImageView(image: MarcoSymbols.image(symbol, pointSize: 12, weight: .semibold, hierarchicalColor: MarcoColors.accentTint))
+        iv.contentMode = .scaleAspectFit
+        iv.setContentHuggingPriority(.required, for: .horizontal)
+
+        let lbl = UILabel()
+        lbl.text = text
+        lbl.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
+        lbl.textColor = MarcoColors.secondaryText
+        lbl.numberOfLines = 2
+
+        let btn = UIButton(type: .system)
+        btn.setTitle(actionTitle, for: .normal)
+        btn.titleLabel?.font = UIFont.systemFont(ofSize: 11.5, weight: .bold)
+        btn.setTitleColor(MarcoColors.accentTint, for: .normal)
+        btn.setContentHuggingPriority(.required, for: .horizontal)
+        btn.addAction(UIAction { _ in onAction() }, for: .touchUpInside)
+
+        row.addArrangedSubview(iv)
+        row.addArrangedSubview(lbl)
+        row.addArrangedSubview(btn)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: box.topAnchor, constant: 7),
+            row.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -7),
+            row.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10),
+            row.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
+        ])
+        return box
+    }
+
+    private func makeModelAndEndpointBentoCard(
+        instance: AiProviderInstance,
+        actions: Actions
+    ) -> UIView {
+        let card = makeBentoShell()
+        let vStack = UIStackView()
+        vStack.translatesAutoresizingMaskIntoConstraints = false
+        vStack.axis = .vertical
+        vStack.spacing = 10
+        card.addSubview(vStack)
+
+        let grid = UIStackView()
+        grid.axis = .horizontal
+        grid.spacing = 9
+        grid.distribution = .fillEqually
+
+        let mainModelVal = instance.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "点击设定" : instance.model
+        let fastModelTrim = instance.fastModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fastModelVal = fastModelTrim.isEmpty ? "跟随主模型" : fastModelTrim
+
+        grid.addArrangedSubview(makeMiniModelTile(
+            eyebrow: "主力推理模型",
+            symbol: "cpu.fill",
+            value: mainModelVal,
+            tint: MarcoColors.accentTint,
+            onTap: actions.onTapEditModelsAndEndpoint
+        ))
+        grid.addArrangedSubview(makeMiniModelTile(
+            eyebrow: "轻量快模型",
+            symbol: "hare.fill",
+            value: fastModelVal,
+            tint: UIColor(red: 0.16, green: 0.68, blue: 0.54, alpha: 1.0),
+            onTap: actions.onTapEditModelsAndEndpoint
+        ))
+        vStack.addArrangedSubview(grid)
+
+        // Endpoint bar
+        let epControl = UIControl()
+        epControl.translatesAutoresizingMaskIntoConstraints = false
+        epControl.backgroundColor = MarcoColors.subtleFill
+        epControl.applyContinuousCorners(12, clipsToBounds: true)
+        epControl.addAction(UIAction { _ in actions.onTapEditModelsAndEndpoint() }, for: .touchUpInside)
+
+        let epRow = UIStackView()
+        epRow.translatesAutoresizingMaskIntoConstraints = false
+        epRow.axis = .horizontal
+        epRow.alignment = .center
+        epRow.spacing = 7
+        epRow.isUserInteractionEnabled = false
+        epControl.addSubview(epRow)
+
+        let globe = UIImageView(image: MarcoSymbols.image("globe", pointSize: 12.5, weight: .semibold, hierarchicalColor: MarcoColors.secondaryText))
+        globe.setContentHuggingPriority(.required, for: .horizontal)
+
+        let resolvedUrl = instance.resolvedBaseUrlString()
+        let urlLbl = UILabel()
+        urlLbl.text = resolvedUrl.isEmpty ? "点击填写接口 Base URL" : resolvedUrl
+        urlLbl.font = UIFont.monospacedSystemFont(ofSize: 11.5, weight: .medium)
+        urlLbl.textColor = resolvedUrl.isEmpty ? MarcoColors.tertiaryText : MarcoColors.primaryText
+        urlLbl.lineBreakMode = .byTruncatingMiddle
+
+        let editTag = UILabel()
+        editTag.text = "编辑"
+        editTag.font = UIFont.systemFont(ofSize: 11.5, weight: .bold)
+        editTag.textColor = MarcoColors.accentTint
+        editTag.setContentHuggingPriority(.required, for: .horizontal)
+
+        epRow.addArrangedSubview(globe)
+        epRow.addArrangedSubview(urlLbl)
+        epRow.addArrangedSubview(editTag)
+        NSLayoutConstraint.activate([
+            epRow.topAnchor.constraint(equalTo: epControl.topAnchor, constant: 9),
+            epRow.bottomAnchor.constraint(equalTo: epControl.bottomAnchor, constant: -9),
+            epRow.leadingAnchor.constraint(equalTo: epControl.leadingAnchor, constant: 10),
+            epRow.trailingAnchor.constraint(equalTo: epControl.trailingAnchor, constant: -10),
+        ])
+        vStack.addArrangedSubview(epControl)
+
+        // Protocol & Preset chip row
+        let chipRow = UIStackView()
+        chipRow.axis = .horizontal
+        chipRow.spacing = 8
+        chipRow.alignment = .center
+
+        let presetBtn = makeSmallChipButton(
+            title: "预设模板",
+            symbol: "square.grid.2x2.fill",
+            highlighted: false
+        ) { anchor in
+            actions.onTapSwitchPreset(anchor)
+        }
+        chipRow.addArrangedSubview(presetBtn)
+
+        if instance.protocolType == .openaiCompatible {
+            let v1Btn = makeSmallChipButton(
+                title: instance.appendV1Suffix ? "/v1 自动补全 · 开" : "/v1 自动补全 · 关",
+                symbol: instance.appendV1Suffix ? "checkmark.circle.fill" : "circle",
+                highlighted: instance.appendV1Suffix
+            ) { _ in
+                actions.onToggleAppendV1(!instance.appendV1Suffix)
+            }
+            chipRow.addArrangedSubview(v1Btn)
+        }
+
+        let spacer = UIView()
+        chipRow.addArrangedSubview(spacer)
+        vStack.addArrangedSubview(chipRow)
+
+        NSLayoutConstraint.activate([
+            vStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 13),
+            vStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -13),
+            vStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 13),
+            vStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -13),
+        ])
+        return card
+    }
+
+    private func makeMiniModelTile(
+        eyebrow: String,
+        symbol: String,
+        value: String,
+        tint: UIColor,
+        onTap: @escaping () -> Void
+    ) -> UIControl {
+        let tile = UIControl()
+        tile.translatesAutoresizingMaskIntoConstraints = false
+        tile.backgroundColor = MarcoColors.subtleFill
+        tile.applyContinuousCorners(13, clipsToBounds: true)
+        tile.addAction(UIAction { _ in
+            MarcoHaptics.selection()
+            onTap()
+        }, for: .touchUpInside)
+
+        let stack = UIStackView()
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.spacing = 5
+        stack.isUserInteractionEnabled = false
+        tile.addSubview(stack)
+
+        let head = UIStackView()
+        head.axis = .horizontal
+        head.alignment = .center
+        head.spacing = 5
+
+        let iv = UIImageView(image: MarcoSymbols.image(symbol, pointSize: 11.5, weight: .semibold, hierarchicalColor: tint))
+        iv.setContentHuggingPriority(.required, for: .horizontal)
+
+        let eyeLbl = UILabel()
+        eyeLbl.text = eyebrow
+        eyeLbl.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
+        eyeLbl.textColor = MarcoColors.secondaryText
+
+        head.addArrangedSubview(iv)
+        head.addArrangedSubview(eyeLbl)
+
+        let valLbl = UILabel()
+        valLbl.text = value
+        valLbl.font = UIFont.monospacedSystemFont(ofSize: 12.5, weight: .bold)
+        valLbl.textColor = MarcoColors.primaryText
+        valLbl.numberOfLines = 1
+        valLbl.lineBreakMode = .byTruncatingMiddle
+
+        stack.addArrangedSubview(head)
+        stack.addArrangedSubview(valLbl)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: tile.topAnchor, constant: 10),
+            stack.bottomAnchor.constraint(equalTo: tile.bottomAnchor, constant: -10),
+            stack.leadingAnchor.constraint(equalTo: tile.leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(equalTo: tile.trailingAnchor, constant: -10),
+        ])
+        return tile
+    }
+
+    private func makePriorityAndLifecycleCard(
+        instance: AiProviderInstance,
+        rankIndex: Int,
+        totalCount: Int,
+        isPrimary: Bool,
+        actions: Actions
+    ) -> UIView {
+        let card = makeBentoShell()
+        let vStack = UIStackView()
+        vStack.translatesAutoresizingMaskIntoConstraints = false
+        vStack.axis = .vertical
+        vStack.spacing = 10
+        card.addSubview(vStack)
+
+        let topRow = UIStackView()
+        topRow.axis = .horizontal
+        topRow.alignment = .center
+        topRow.spacing = 8
+
+        let rankBadge = UILabel()
+        rankBadge.text = isPrimary ? "★ 主力 · 顺位 #\(rankIndex + 1)" : "顺位 #\(rankIndex + 1) / \(totalCount)"
+        rankBadge.font = UIFont.systemFont(ofSize: 13, weight: .bold)
+        rankBadge.textColor = isPrimary ? MarcoColors.accentTint : MarcoColors.primaryText
+
+        let toggleLbl = UILabel()
+        toggleLbl.text = instance.isEnabled ? "参与容灾" : "已停用"
+        toggleLbl.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+        toggleLbl.textColor = instance.isEnabled ? MarcoColors.secondaryText : MarcoColors.tertiaryText
+        toggleLbl.setContentHuggingPriority(.required, for: .horizontal)
+
+        let sw = UISwitch()
+        sw.isOn = instance.isEnabled
+        sw.onTintColor = MarcoColors.accentTint
+        sw.transform = CGAffineTransform(scaleX: 0.84, y: 0.84)
+        sw.addAction(UIAction { [weak sw] _ in
+            guard let sw = sw else { return }
+            actions.onToggleEnabled(sw.isOn)
+        }, for: .valueChanged)
+
+        topRow.addArrangedSubview(rankBadge)
+        topRow.addArrangedSubview(UIView())
+        topRow.addArrangedSubview(toggleLbl)
+        topRow.addArrangedSubview(sw)
+        vStack.addArrangedSubview(topRow)
+
+        // Ordering & maintenance pill row
+        let btnRow = UIStackView()
+        btnRow.axis = .horizontal
+        btnRow.spacing = 7
+        btnRow.distribution = .fillProportionally
+
+        if totalCount > 1 {
+            let upBtn = makeSmallChipButton(title: "上移", symbol: "arrow.up", highlighted: false) { _ in
+                actions.onTapMoveUp()
+            }
+            upBtn.isEnabled = rankIndex > 0
+            upBtn.alpha = rankIndex > 0 ? 1.0 : 0.42
+            btnRow.addArrangedSubview(upBtn)
+
+            let downBtn = makeSmallChipButton(title: "下移", symbol: "arrow.down", highlighted: false) { _ in
+                actions.onTapMoveDown()
+            }
+            downBtn.isEnabled = rankIndex < (totalCount - 1)
+            downBtn.alpha = rankIndex < (totalCount - 1) ? 1.0 : 0.42
+            btnRow.addArrangedSubview(downBtn)
+
+            let sortSheetBtn = makeSmallChipButton(title: "拖拽排序", symbol: "arrow.up.arrow.down", highlighted: true) { _ in
+                actions.onTapOpenReorderSheet()
+            }
+            btnRow.addArrangedSubview(sortSheetBtn)
+        }
+
+        let uaTrim = instance.customUserAgent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let uaBtn = makeSmallChipButton(title: uaTrim.isEmpty ? "UA" : "自定义UA", symbol: "safari", highlighted: !uaTrim.isEmpty) { _ in
+            actions.onTapCustomUserAgent()
+        }
+        btnRow.addArrangedSubview(uaBtn)
+
+        let delBtn = makeSmallChipButton(title: totalCount > 1 ? "移除" : "清凭据", symbol: "trash", highlighted: false, destructive: true) { anchor in
+            actions.onTapClearOrDelete(anchor)
+        }
+        btnRow.addArrangedSubview(delBtn)
+
+        vStack.addArrangedSubview(btnRow)
+
+        NSLayoutConstraint.activate([
+            vStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            vStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+            vStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 13),
+            vStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -13),
+        ])
+        return card
+    }
+
+    private func makeSmallChipButton(
+        title: String,
+        symbol: String,
+        highlighted: Bool,
+        destructive: Bool = false,
+        onTap: @escaping (UIView) -> Void
+    ) -> UIButton {
+        let btn = UIButton(type: .system)
+        let fg: UIColor = destructive
+            ? MarcoColors.destructive
+            : (highlighted ? MarcoColors.accentTint : MarcoColors.primaryText)
+        btn.setTitle(" \(title)", for: .normal)
+        btn.setImage(MarcoSymbols.image(symbol, pointSize: 11, weight: .semibold, hierarchicalColor: fg), for: .normal)
+        btn.tintColor = fg
+        btn.setTitleColor(fg, for: .normal)
+        btn.titleLabel?.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+        btn.backgroundColor = destructive
+            ? MarcoColors.destructive.withAlphaComponent(0.10)
+            : (highlighted ? MarcoColors.accentTint.withAlphaComponent(0.13) : MarcoColors.subtleFill)
+        btn.applyContinuousCorners(10.5, clipsToBounds: true)
+        btn.contentEdgeInsets = UIEdgeInsets(top: 6.5, left: 9, bottom: 6.5, right: 9)
+        btn.addAction(UIAction { [weak btn] _ in
+            guard let anchor = btn else { return }
+            MarcoHaptics.selection()
+            onTap(anchor)
+        }, for: .touchUpInside)
+        return btn
+    }
+}
+
+// MARK: - AI Model & Multi-Account Wallet Card Deck View Controller
+
+public final class AiConfigurationSubpageViewController: UIViewController, ASWebAuthenticationPresentationContextProviding {
     private struct PendingPkceContext {
         let request: AiPkceAuthorizationRequest
         let instanceId: String
         let termsConfirmed: Bool
     }
 
+    public let store: AppStateStore
+    private let onDismissed: (() -> Void)?
+
+    private let walletDeck = MarcoWalletCardStackView()
+    private let topCommandCapsule = UIView()
+    private let topStatusDotHalo = UIView()
+    private let topStatusDot = UIView()
+    private let topEyebrowLabel = UILabel()
+    private let topHeadlineLabel = UILabel()
+    private let reorderPillButton = UIButton(type: .system)
+    private let addPillButton = UIButton(type: .system)
+
+    private var mountedBentoViews: [String: WeakBentoBox] = [:]
+    private final class WeakBentoBox {
+        weak var view: AiInstanceExpandedBentoView?
+        init(_ view: AiInstanceExpandedBentoView) { self.view = view }
+    }
+
     private var isTestingAi = false
-    private var aiTestNote = "点击向当前实例发送真实连通性探测请求"
+    private var testingInstanceId: String?
+    private var aiTestNotesById: [String: String] = [:]
     private var isFetchingModels = false
-    private var modelsStatusNote = "从当前实例调用 GET /models 拉取可用模型"
-    private var oauthStatusNote = "支持官方 PKCE / 设备码，及第三方订阅账号登录"
+    private var fetchingModelsInstanceId: String?
+    private var modelsNotesById: [String: String] = [:]
+    private var oauthStatusNote = ""
     private var isFetchingQuota = false
     private var quotaErrorNote: String?
     private var quotaTask: Task<Void, Never>?
@@ -4403,14 +5563,24 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
     private var pendingPkceFlow: PendingPkceContext?
     private var deviceCodePollTask: Task<Void, Never>?
     private var activeDeviceFlowProvider: AiOAuthProviderKind?
-    private let onDismissed: (() -> Void)?
+
+    // Testing Hooks
+    public var walletDeckForTesting: MarcoWalletCardStackView { walletDeck }
+    public var orderedInstanceIdsForTesting: [String] { loadAllInstances().map(\.id) }
 
     public init(
         store: AppStateStore = .shared,
         onDismissed: (() -> Void)? = nil
     ) {
+        self.store = store
         self.onDismissed = onDismissed
-        super.init(pageTitle: "AI 模型与账号配置", store: store)
+        super.init(nibName: nil, bundle: nil)
+        self.title = "AI 模型与账号卡包"
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
     }
 
     deinit {
@@ -4423,7 +5593,11 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        tableView.register(AiSubscriptionQuotaCardCell.self, forCellReuseIdentifier: AiSubscriptionQuotaCardCell.reuseIdentifier)
+        view.backgroundColor = MarcoColors.canvasBackground
+        navigationItem.largeTitleDisplayMode = .never
+        setupNavigationItems()
+        setupDeckAndCommandCapsule()
+
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleStateOrPrivacyDidChange),
@@ -4442,40 +5616,547 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
             name: AppStateStore.aiOAuthCallbackNotification,
             object: nil
         )
-        if presentingViewController != nil, navigationController?.viewControllers.first === self {
-            navigationItem.rightBarButtonItem = UIBarButtonItem(
-                title: "完成",
-                style: .done,
-                target: self,
-                action: #selector(handleModalDoneTapped)
-            )
-        }
+
+        refreshDeckUI(animatedTransition: false)
     }
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        refreshDeckUI(animatedTransition: false)
         refreshQuota(force: false)
     }
 
+    private func setupNavigationItems() {
+        var rightItems: [UIBarButtonItem] = []
+        if presentingViewController != nil, navigationController?.viewControllers.first === self {
+            rightItems.append(UIBarButtonItem(
+                title: "完成",
+                style: .done,
+                target: self,
+                action: #selector(handleModalDoneTapped)
+            ))
+        }
+        let densityItem = UIBarButtonItem(
+            image: MarcoSymbols.image("rectangle.stack", pointSize: 15, weight: .semibold),
+            style: .plain,
+            target: self,
+            action: #selector(cycleDeckSpacingTapped)
+        )
+        densityItem.accessibilityIdentifier = "marco.ai.wallet.density_button"
+        densityItem.accessibilityLabel = "切换卡包叠放间距"
+        rightItems.append(densityItem)
+        navigationItem.rightBarButtonItems = rightItems
+    }
+
+    private func setupDeckAndCommandCapsule() {
+        walletDeck.translatesAutoresizingMaskIntoConstraints = false
+        walletDeck.accessibilityIdentifier = "marco.ai.wallet.deck"
+        walletDeck.floatingStageHostView = view
+        walletDeck.deckTopInset = 82
+        walletDeck.deckBottomInset = 44
+        view.addSubview(walletDeck)
+
+        topCommandCapsule.translatesAutoresizingMaskIntoConstraints = false
+        topCommandCapsule.accessibilityIdentifier = "marco.ai.wallet.command_capsule"
+        topCommandCapsule.backgroundColor = MarcoColors.cardSurface.withAlphaComponent(0.94)
+        topCommandCapsule.applyContinuousCorners(20, clipsToBounds: true)
+        topCommandCapsule.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        view.addSubview(topCommandCapsule)
+
+        let statusTapControl = UIControl()
+        statusTapControl.translatesAutoresizingMaskIntoConstraints = false
+        statusTapControl.addTarget(self, action: #selector(handleTopStatusTapped), for: .touchUpInside)
+        topCommandCapsule.addSubview(statusTapControl)
+
+        topStatusDotHalo.translatesAutoresizingMaskIntoConstraints = false
+        topStatusDotHalo.layer.cornerRadius = 7.5
+        topStatusDotHalo.isUserInteractionEnabled = false
+        statusTapControl.addSubview(topStatusDotHalo)
+
+        topStatusDot.translatesAutoresizingMaskIntoConstraints = false
+        topStatusDot.layer.cornerRadius = 3.5
+        topStatusDot.isUserInteractionEnabled = false
+        statusTapControl.addSubview(topStatusDot)
+
+        let textCol = UIStackView()
+        textCol.translatesAutoresizingMaskIntoConstraints = false
+        textCol.axis = .vertical
+        textCol.spacing = 1.5
+        textCol.isUserInteractionEnabled = false
+        statusTapControl.addSubview(textCol)
+
+        topEyebrowLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
+        topEyebrowLabel.textColor = MarcoColors.secondaryText
+        topEyebrowLabel.numberOfLines = 1
+
+        topHeadlineLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .bold)
+        topHeadlineLabel.textColor = MarcoColors.primaryText
+        topHeadlineLabel.numberOfLines = 1
+        topHeadlineLabel.lineBreakMode = .byTruncatingTail
+
+        textCol.addArrangedSubview(topEyebrowLabel)
+        textCol.addArrangedSubview(topHeadlineLabel)
+
+        let actionsRow = UIStackView()
+        actionsRow.translatesAutoresizingMaskIntoConstraints = false
+        actionsRow.axis = .horizontal
+        actionsRow.alignment = .center
+        actionsRow.spacing = 7
+        topCommandCapsule.addSubview(actionsRow)
+
+        reorderPillButton.accessibilityIdentifier = "marco.ai.wallet.reorder_button"
+        reorderPillButton.setTitle(" 排序", for: .normal)
+        reorderPillButton.setImage(
+            MarcoSymbols.image("arrow.up.arrow.down", pointSize: 11.5, weight: .bold, hierarchicalColor: MarcoColors.primaryText),
+            for: .normal
+        )
+        reorderPillButton.tintColor = MarcoColors.primaryText
+        reorderPillButton.setTitleColor(MarcoColors.primaryText, for: .normal)
+        reorderPillButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .bold)
+        reorderPillButton.backgroundColor = MarcoColors.subtleFill
+        reorderPillButton.applyContinuousCorners(14, clipsToBounds: true)
+        reorderPillButton.contentEdgeInsets = UIEdgeInsets(top: 7.5, left: 11, bottom: 7.5, right: 11)
+        reorderPillButton.addTarget(self, action: #selector(presentReorderSheetTapped), for: .touchUpInside)
+
+        addPillButton.accessibilityIdentifier = "marco.ai.wallet.add_button"
+        addPillButton.setTitle(" 添加", for: .normal)
+        addPillButton.setImage(
+            MarcoSymbols.image("plus", pointSize: 11.5, weight: .bold, hierarchicalColor: .white),
+            for: .normal
+        )
+        addPillButton.tintColor = .white
+        addPillButton.setTitleColor(.white, for: .normal)
+        addPillButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .bold)
+        addPillButton.backgroundColor = MarcoColors.accentTint
+        addPillButton.applyContinuousCorners(14, clipsToBounds: true)
+        addPillButton.contentEdgeInsets = UIEdgeInsets(top: 7.5, left: 12, bottom: 7.5, right: 12)
+        addPillButton.addTarget(self, action: #selector(presentAddAccountTapped), for: .touchUpInside)
+
+        actionsRow.addArrangedSubview(reorderPillButton)
+        actionsRow.addArrangedSubview(addPillButton)
+
+        NSLayoutConstraint.activate([
+            walletDeck.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            walletDeck.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            walletDeck.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            walletDeck.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            topCommandCapsule.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            topCommandCapsule.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
+            topCommandCapsule.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
+            topCommandCapsule.heightAnchor.constraint(equalToConstant: 56),
+
+            statusTapControl.topAnchor.constraint(equalTo: topCommandCapsule.topAnchor),
+            statusTapControl.bottomAnchor.constraint(equalTo: topCommandCapsule.bottomAnchor),
+            statusTapControl.leadingAnchor.constraint(equalTo: topCommandCapsule.leadingAnchor, constant: 12),
+            statusTapControl.trailingAnchor.constraint(lessThanOrEqualTo: actionsRow.leadingAnchor, constant: -8),
+
+            topStatusDotHalo.leadingAnchor.constraint(equalTo: statusTapControl.leadingAnchor),
+            topStatusDotHalo.centerYAnchor.constraint(equalTo: statusTapControl.centerYAnchor),
+            topStatusDotHalo.widthAnchor.constraint(equalToConstant: 15),
+            topStatusDotHalo.heightAnchor.constraint(equalToConstant: 15),
+
+            topStatusDot.centerXAnchor.constraint(equalTo: topStatusDotHalo.centerXAnchor),
+            topStatusDot.centerYAnchor.constraint(equalTo: topStatusDotHalo.centerYAnchor),
+            topStatusDot.widthAnchor.constraint(equalToConstant: 7),
+            topStatusDot.heightAnchor.constraint(equalToConstant: 7),
+
+            textCol.leadingAnchor.constraint(equalTo: topStatusDotHalo.trailingAnchor, constant: 9),
+            textCol.trailingAnchor.constraint(equalTo: statusTapControl.trailingAnchor),
+            textCol.centerYAnchor.constraint(equalTo: statusTapControl.centerYAnchor),
+
+            actionsRow.trailingAnchor.constraint(equalTo: topCommandCapsule.trailingAnchor, constant: -10),
+            actionsRow.centerYAnchor.constraint(equalTo: topCommandCapsule.centerYAnchor),
+        ])
+    }
+
     @objc private func handleModalDoneTapped() {
+        walletDeck.putBackLiftedCard(animated: false)
         let cb = onDismissed
         dismiss(animated: true) {
             cb?()
         }
     }
 
-    @objc private func handleStateOrPrivacyDidChange() {
-        guard isViewLoaded else { return }
-        tableView.reloadData()
+    @objc private func cycleDeckSpacingTapped() {
+        MarcoHaptics.selection()
+        let nextMode: MarcoDeckSpacingMode
+        switch walletDeck.currentSpacingMode {
+        case .tightDeck: nextMode = .fannedStack
+        case .fannedStack: nextMode = .spacedGallery
+        case .spacedGallery, .scattered: nextMode = .tightDeck
+        }
+        walletDeck.setSpacingMode(nextMode, animated: true, showHud: true)
     }
 
-    private func refreshQuota(force: Bool) {
-        guard store.isAiLabUnlocked, !store.isPrivacySpaceUnlocked, !isFetchingQuota else { return }
-        let active = resolvedActiveInstance()
-        guard active.authMode == .localNoAuth || store.aiService.hasUsableCredentials(for: active) else {
+    @objc private func handleTopStatusTapped() {
+        if !store.isAiLabUnlocked {
+            promptPasscodeUnlock()
             return
         }
-        if !force, let cached = store.aiService.cachedQuotaSnapshot(forInstanceId: active.id) {
+        if activeDeviceFlowProvider != nil {
+            cancelActiveDeviceCodePoll(showNotice: true)
+            return
+        }
+        let active = resolvedActiveInstance()
+        _ = walletDeck.liftCard(withId: active.id, animated: true)
+    }
+
+    @objc private func presentReorderSheetTapped() {
+        guard store.isAiLabUnlocked else {
+            promptPasscodeUnlock()
+            return
+        }
+        walletDeck.putBackLiftedCard(animated: false)
+        let instances = ensurePersistedInstances()
+        let active = resolvedActiveInstance(from: instances)
+        let sheet = AiInstanceReorderSheetViewController(
+            instances: instances,
+            activeId: active.id,
+            credentialStatusProvider: { [weak self] inst in
+                guard let self = self else { return ("", false) }
+                return (self.credentialSummary(for: inst), self.isInstanceCredentialReady(inst))
+            },
+            onCommitOrderAndActive: { [weak self] nextOrder, nextActiveId in
+                self?.commitCustomOrder(nextOrder, activeId: nextActiveId)
+            }
+        )
+        MarcoModalPresenter.present(
+            sheet,
+            from: self,
+            options: MarcoModalOptions(
+                detents: [.medium, .large],
+                preferredFormSheetSize: CGSize(width: 500, height: 560),
+                wrapInNavigationController: false
+            )
+        )
+    }
+
+    @objc private func presentAddAccountTapped() {
+        guard store.isAiLabUnlocked else {
+            promptPasscodeUnlock()
+            return
+        }
+        walletDeck.putBackLiftedCard(animated: false)
+        presentAddInstanceSheet(sourceView: addPillButton)
+    }
+
+    @objc private func handleStateOrPrivacyDidChange() {
+        guard isViewLoaded else { return }
+        refreshDeckUI(animatedTransition: false)
+    }
+
+    // MARK: - Wallet Deck Rendering & Live Bento Refresh
+
+    private func isInstanceCredentialReady(_ instance: AiProviderInstance) -> Bool {
+        instance.authMode == .localNoAuth || store.aiService.hasUsableCredentials(for: instance)
+    }
+
+    private func credentialSummary(for instance: AiProviderInstance) -> String {
+        if instance.authMode == .localNoAuth || AiService.isLoopbackBaseUrl(instance.baseUrl) {
+            return "本地免密钥"
+        }
+        if instance.authMode.isOAuthMode {
+            if let bundle = store.storage.aiOAuthTokenBundle(forInstanceId: instance.id), bundle.hasAccessToken {
+                let label = !instance.accountLabel.isEmpty ? instance.accountLabel : bundle.accountLabel
+                return label.isEmpty ? "OAuth 已授权" : "已授权 · \(label)"
+            }
+            let fallbackSecret = store.storage.aiSecret(forProfileId: instance.id).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !fallbackSecret.isEmpty {
+                return "OAuth 密钥已就绪"
+            }
+            return "待登录授权"
+        }
+        let secret = store.storage.aiSecret(forProfileId: instance.id).trimmingCharacters(in: .whitespacesAndNewlines)
+        return secret.isEmpty ? "待填 API Key" : "Keychain 已就绪"
+    }
+
+    private func refreshDeckUI(animatedTransition: Bool = false) {
+        guard isViewLoaded else { return }
+        let unlocked = store.isAiLabUnlocked
+        let isPrivacy = store.isPrivacySpaceUnlocked
+        let instances = loadAllInstances()
+        let active = resolvedActiveInstance(from: instances)
+        let readyCount = instances.filter { $0.isEnabled && isInstanceCredentialReady($0) }.count
+
+        // Update Top Command Capsule
+        let dotColor: UIColor
+        if isPrivacy {
+            dotColor = UIColor(red: 0.68, green: 0.46, blue: 1.0, alpha: 1.0)
+            topEyebrowLabel.text = "隐私空间安全熔断中"
+            topHeadlineLabel.text = "已阻断全部外部 AI 请求"
+        } else if !unlocked {
+            dotColor = UIColor.systemOrange
+            topEyebrowLabel.text = "AI 观影实验室已锁定"
+            topHeadlineLabel.text = "轻点输入 Ed25519 口令解锁"
+        } else if let devProvider = activeDeviceFlowProvider {
+            dotColor = MarcoColors.accentTint
+            topEyebrowLabel.text = "\(devProvider.displayNameZh) 授权进行中（点此取消）"
+            topHeadlineLabel.text = oauthStatusNote.isEmpty ? "等待浏览器完成授权…" : oauthStatusNote
+        } else {
+            dotColor = readyCount > 0 ? MarcoColors.success : UIColor.systemOrange
+            topEyebrowLabel.text = instances.count > 1 ? "按卡包顺位自动容灾 · 双指捏合调距" : "支持多账号 / 多 API 顺位容灾"
+            let cleanActive = active.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "AI 账号" : active.name
+            topHeadlineLabel.text = "主力 · \(cleanActive)（\(readyCount)/\(instances.count) 就绪）"
+        }
+        topStatusDot.backgroundColor = dotColor
+        topStatusDotHalo.backgroundColor = dotColor.withAlphaComponent(0.20)
+        reorderPillButton.isHidden = !unlocked || instances.count < 2
+
+        if !unlocked {
+            let lockedCard = MarcoWalletCardSpec(
+                id: "ai_lab_locked_gate",
+                title: "解锁 AI 账号卡包",
+                tag: "ED25519",
+                subtitle: "管理多组 API Key · OAuth 订阅 · 自定义顺位容灾",
+                statusText: "点此解锁",
+                monogramText: "AI",
+                posterPattern: .swissGrid,
+                isStarred: false,
+                accessibilityIdentifier: "marco.ai.wallet.locked_card"
+            ) { [weak self] in
+                self?.promptPasscodeUnlock()
+            }
+            walletDeck.setCards([lockedCard], animatedTransition: animatedTransition)
+            return
+        }
+
+        let specs: [MarcoWalletCardSpec] = instances.enumerated().map { idx, inst in
+            buildCardSpec(for: inst, index: idx, totalCount: instances.count, activeId: active.id)
+        }
+        walletDeck.setCards(
+            specs,
+            emptyState: (
+                icon: "sparkles.rectangle.stack.fill",
+                title: "尚未添加 AI 账号或 API",
+                subtitle: "轻点右上角「添加」接入 13 家主流预设、OpenRouter / Copilot OAuth 或本地模型",
+                onTap: { [weak self] in
+                    self?.presentAddAccountTapped()
+                }
+            ),
+            animatedTransition: animatedTransition
+        )
+
+        // Live-refresh any currently lifted bento body in place
+        if let liftedId = walletDeck.liftedCardId,
+           let idx = instances.firstIndex(where: { $0.id == liftedId }),
+           let bento = mountedBentoViews[liftedId]?.view
+        {
+            let inst = instances[idx]
+            configureBentoView(bento, for: inst, index: idx, totalCount: instances.count, isPrimary: inst.id == active.id)
+            walletDeck.refreshFloatingCardLayout(animated: true)
+        }
+    }
+
+    private func buildCardSpec(
+        for instance: AiProviderInstance,
+        index: Int,
+        totalCount: Int,
+        activeId: String
+    ) -> MarcoWalletCardSpec {
+        let isPrimary = (instance.id == activeId)
+        let theme = AiBrandCardTheme.resolve(for: instance)
+        let ready = isInstanceCredentialReady(instance)
+
+        let cleanName = instance.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "AI 账号 #\(index + 1)" : instance.name
+        let modelTrim = instance.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fastTrim = instance.fastModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelLine: String = {
+            if modelTrim.isEmpty { return instance.authMode.displayLabelZh }
+            if !fastTrim.isEmpty && fastTrim != modelTrim {
+                return "\(modelTrim) · 快 \(fastTrim)"
+            }
+            return modelTrim
+        }()
+
+        let statusText: String = {
+            if !instance.isEnabled { return "已停用" }
+            if ready { return isPrimary ? "主力就绪" : "顺位待命" }
+            return instance.authMode.isOAuthMode ? "待授权" : "待填密钥"
+        }()
+
+        let quickActions: [MarcoWalletQuickActionSpec] = [
+            MarcoWalletQuickActionSpec(
+                title: isPrimary ? "当前主力" : "设为主力",
+                symbolName: isPrimary ? "star.fill" : "star",
+                tint: isPrimary ? UIColor(red: 0.94, green: 0.68, blue: 0.12, alpha: 1.0) : MarcoColors.accentTint,
+                accessibilityIdentifier: "marco.ai.wallet.quick.primary.\(instance.id)"
+            ) { [weak self] in
+                guard let self = self else { return }
+                let latest = self.loadAllInstances().first(where: { $0.id == instance.id }) ?? instance
+                self.switchActiveInstance(to: latest)
+            },
+            MarcoWalletQuickActionSpec(
+                title: instance.authMode == .localNoAuth ? "编辑参数" : (instance.authMode.isOAuthMode ? "账号授权" : "配置密钥"),
+                symbolName: instance.authMode.isOAuthMode ? "person.badge.key.fill" : "key.fill",
+                tint: ready ? MarcoColors.success : MarcoColors.accentTint,
+                accessibilityIdentifier: "marco.ai.wallet.quick.credential.\(instance.id)"
+            ) { [weak self] in
+                guard let self = self else { return }
+                let latest = self.loadAllInstances().first(where: { $0.id == instance.id }) ?? instance
+                if latest.authMode == .localNoAuth {
+                    self.promptModelEndpoints(for: latest)
+                } else if latest.authMode.isOAuthMode {
+                    self.presentOAuthCredentialActionSheet(for: latest, sourceView: self.view)
+                } else {
+                    self.promptApiKey(for: latest)
+                }
+            },
+            MarcoWalletQuickActionSpec(
+                title: "拉取模型",
+                symbolName: "square.stack.3d.up.fill",
+                tint: UIColor(red: 0.44, green: 0.48, blue: 0.96, alpha: 1.0),
+                accessibilityIdentifier: "marco.ai.wallet.quick.models.\(instance.id)"
+            ) { [weak self] in
+                guard let self = self else { return }
+                let latest = self.loadAllInstances().first(where: { $0.id == instance.id }) ?? instance
+                self.fetchRemoteModels(for: latest)
+            },
+            MarcoWalletQuickActionSpec(
+                title: "连通测速",
+                symbolName: "bolt.horizontal.circle.fill",
+                tint: UIColor(red: 0.14, green: 0.70, blue: 0.54, alpha: 1.0),
+                accessibilityIdentifier: "marco.ai.wallet.quick.test.\(instance.id)"
+            ) { [weak self] in
+                guard let self = self else { return }
+                let latest = self.loadAllInstances().first(where: { $0.id == instance.id }) ?? instance
+                self.testAiConnectivity(for: latest)
+            },
+        ]
+
+        return MarcoWalletCardSpec(
+            id: instance.id,
+            title: cleanName,
+            tag: "#\(index + 1) · \(theme.shortAuthTag)",
+            subtitle: modelLine,
+            statusText: statusText,
+            monogramText: theme.monogram,
+            posterPattern: theme.posterPattern,
+            detailTitle: cleanName,
+            detailSubtitle: "顺位 #\(index + 1) · \(credentialSummary(for: instance))",
+            isStarred: isPrimary,
+            quickActions: quickActions,
+            accessibilityIdentifier: "marco.ai.wallet.card.\(instance.id)",
+            expandedBodyBuilder: { [weak self] in
+                guard let self = self else { return UIView() }
+                let bento = AiInstanceExpandedBentoView()
+                self.mountedBentoViews[instance.id] = WeakBentoBox(bento)
+                let all = self.loadAllInstances()
+                let curIdx = all.firstIndex(where: { $0.id == instance.id }) ?? index
+                let curInst = all.indices.contains(curIdx) ? all[curIdx] : instance
+                let curActive = self.resolvedActiveInstance(from: all)
+                self.configureBentoView(
+                    bento,
+                    for: curInst,
+                    index: curIdx,
+                    totalCount: all.count,
+                    isPrimary: curInst.id == curActive.id
+                )
+                return bento
+            },
+            onTap: {}
+        )
+    }
+
+    private func configureBentoView(
+        _ bento: AiInstanceExpandedBentoView,
+        for instance: AiProviderInstance,
+        index: Int,
+        totalCount: Int,
+        isPrimary: Bool
+    ) {
+        let diagNote: String? = {
+            if isTestingAi && testingInstanceId == instance.id {
+                return aiTestNotesById[instance.id]
+            }
+            if isFetchingModels && fetchingModelsInstanceId == instance.id {
+                return modelsNotesById[instance.id]
+            }
+            return aiTestNotesById[instance.id] ?? modelsNotesById[instance.id]
+        }()
+        let busy = (isTestingAi && testingInstanceId == instance.id)
+            || (isFetchingModels && fetchingModelsInstanceId == instance.id)
+
+        bento.configure(
+            instance: instance,
+            rankIndex: index,
+            totalCount: totalCount,
+            isPrimary: isPrimary,
+            credentialText: credentialSummary(for: instance),
+            isCredentialReady: isInstanceCredentialReady(instance),
+            quotaSnapshot: store.aiService.cachedQuotaSnapshot(forInstanceId: instance.id),
+            isFetchingQuota: isFetchingQuota && isPrimary,
+            quotaError: isPrimary ? quotaErrorNote : nil,
+            diagnosticNote: diagNote,
+            isBusyTestingOrFetching: busy,
+            actions: AiInstanceExpandedBentoView.Actions(
+                onTapCredential: { [weak self] anchor in
+                    guard let self = self else { return }
+                    let latest = self.loadAllInstances().first(where: { $0.id == instance.id }) ?? instance
+                    if latest.authMode == .localNoAuth {
+                        self.showMessage(title: "本地免密直连", message: "本地回环模型（Ollama / LM Studio）无需配置 API Key。")
+                    } else if latest.authMode.isOAuthMode {
+                        self.presentOAuthCredentialActionSheet(for: latest, sourceView: anchor)
+                    } else {
+                        self.promptApiKey(for: latest)
+                    }
+                },
+                onTapRefreshQuota: { [weak self] in
+                    guard let self = self else { return }
+                    let latest = self.loadAllInstances().first(where: { $0.id == instance.id }) ?? instance
+                    self.refreshQuota(for: latest, force: true)
+                },
+                onTapEditModelsAndEndpoint: { [weak self] in
+                    guard let self = self else { return }
+                    let latest = self.loadAllInstances().first(where: { $0.id == instance.id }) ?? instance
+                    self.promptModelEndpoints(for: latest)
+                },
+                onTapSwitchPreset: { [weak self] anchor in
+                    guard let self = self else { return }
+                    let latest = self.loadAllInstances().first(where: { $0.id == instance.id }) ?? instance
+                    self.presentPresetPicker(for: latest, creatingNewInstance: false, sourceView: anchor)
+                },
+                onToggleAppendV1: { [weak self] on in
+                    guard let self = self else { return }
+                    var latest = self.loadAllInstances().first(where: { $0.id == instance.id }) ?? instance
+                    latest.appendV1Suffix = on
+                    self.upsertInstance(latest, makeActive: isPrimary)
+                },
+                onTapMoveUp: { [weak self] in
+                    self?.moveInstance(id: instance.id, delta: -1)
+                },
+                onTapMoveDown: { [weak self] in
+                    self?.moveInstance(id: instance.id, delta: 1)
+                },
+                onTapOpenReorderSheet: { [weak self] in
+                    self?.presentReorderSheetTapped()
+                },
+                onToggleEnabled: { [weak self] enabled in
+                    self?.setInstanceEnabled(id: instance.id, isEnabled: enabled)
+                },
+                onTapCustomUserAgent: { [weak self] in
+                    guard let self = self else { return }
+                    let latest = self.loadAllInstances().first(where: { $0.id == instance.id }) ?? instance
+                    self.promptCustomUserAgent(for: latest)
+                },
+                onTapClearOrDelete: { [weak self] anchor in
+                    guard let self = self else { return }
+                    let latest = self.loadAllInstances().first(where: { $0.id == instance.id }) ?? instance
+                    self.presentClearOrDeleteInstanceSheet(for: latest, sourceView: anchor)
+                }
+            )
+        )
+    }
+
+    // MARK: - Quota & Presentation Helpers
+
+    private func refreshQuota(for specificInstance: AiProviderInstance? = nil, force: Bool) {
+        guard store.isAiLabUnlocked, !store.isPrivacySpaceUnlocked, !isFetchingQuota else { return }
+        let target = specificInstance ?? resolvedActiveInstance()
+        guard target.authMode == .localNoAuth || store.aiService.hasUsableCredentials(for: target) else {
+            return
+        }
+        if !force, let cached = store.aiService.cachedQuotaSnapshot(forInstanceId: target.id) {
             let age = Int64(Date().timeIntervalSince1970) - cached.fetchedAtUnix
             if age >= 0 && age < 60 {
                 return
@@ -4484,31 +6165,26 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         quotaTask?.cancel()
         isFetchingQuota = true
         quotaErrorNote = nil
-        if isViewLoaded {
-            tableView.reloadData()
-        }
+        refreshDeckUI(animatedTransition: false)
+
         quotaTask = Task { [weak self] in
             guard let self = self else { return }
             do {
                 _ = try await self.store.aiService.fetchSubscriptionQuota(
-                    for: active,
+                    for: target,
                     isPrivateSpace: self.store.isPrivacySpaceUnlocked
                 )
                 await MainActor.run {
                     self.isFetchingQuota = false
                     self.quotaErrorNote = nil
-                    if self.isViewLoaded {
-                        self.tableView.reloadData()
-                    }
+                    self.refreshDeckUI(animatedTransition: false)
                 }
             } catch {
                 let msg = AiService.redactSecret(error.localizedDescription)
                 await MainActor.run {
                     self.isFetchingQuota = false
                     self.quotaErrorNote = "额度同步失败：\(msg)"
-                    if self.isViewLoaded {
-                        self.tableView.reloadData()
-                    }
+                    self.refreshDeckUI(animatedTransition: false)
                 }
             }
         }
@@ -4525,7 +6201,73 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         return sceneWindow ?? UIWindow()
     }
 
-    // MARK: - Instance Helpers
+    private func anchorActionSheet(_ sheet: UIAlertController, to sourceView: UIView?) {
+        guard let popover = sheet.popoverPresentationController else { return }
+        let anchor = sourceView ?? view
+        popover.sourceView = anchor
+        popover.sourceRect = anchor?.bounds ?? CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        popover.permittedArrowDirections = [.up, .down]
+    }
+
+    private func presentAlertSafely(_ alert: UIAlertController, retriesRemaining: Int = 25) {
+        if let existing = presentedViewController {
+            if existing.isBeingDismissed || existing.isBeingPresented {
+                if retriesRemaining > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+                        self?.presentAlertSafely(alert, retriesRemaining: retriesRemaining - 1)
+                    }
+                }
+                return
+            }
+            existing.present(alert, animated: true)
+            return
+        }
+        guard alert.presentingViewController == nil else { return }
+        present(alert, animated: true)
+    }
+
+    private func showMessage(title: String, message: String) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好的", style: .default))
+        presentAlertSafely(alert)
+    }
+
+    private func promptPasscodeUnlock() {
+        let alert = UIAlertController(
+            title: "Ed25519 AI 实验室口令",
+            message: "粘贴官方签发的 MMAILAB1.<payload>.<signature> 口令进行离线验签。",
+            preferredStyle: .alert
+        )
+        alert.addTextField {
+            $0.placeholder = "MMAILAB1..."
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if store.isAiLabUnlocked {
+            alert.addAction(UIAlertAction(title: "清除口令并锁定", style: .destructive) { [weak self] _ in
+                self?.cancelActiveDeviceCodePoll(showNotice: false)
+                self?.store.clearAiLabPasscode()
+                self?.refreshDeckUI(animatedTransition: true)
+            })
+        }
+        alert.addAction(UIAlertAction(title: "验签解锁", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let token = alert?.textFields?.first?.text ?? ""
+            switch self.store.unlockAiLab(passcode: token) {
+            case .success(let claims):
+                MarcoHaptics.success()
+                self.refreshDeckUI(animatedTransition: true)
+                self.showMessage(title: "解锁成功", message: "已通过 Ed25519 离线验签（\(claims.subject)）。")
+            case .failure(let err):
+                MarcoHaptics.error()
+                self.showMessage(title: "验签失败", message: err.localizedDescription)
+            }
+        })
+        presentAlertSafely(alert)
+    }
+
+    // MARK: - Instance Ordering, Enablement & Persistence
 
     private func loadAllInstances() -> [AiProviderInstance] {
         let saved = store.storage.aiProviderInstances()
@@ -4535,13 +6277,97 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         return [store.aiService.activeProviderInstance()]
     }
 
+    private func ensurePersistedInstances() -> [AiProviderInstance] {
+        let saved = store.storage.aiProviderInstances()
+        if !saved.isEmpty { return saved }
+        let initial = store.aiService.activeProviderInstance()
+        store.storage.saveAiProviderInstances([initial])
+        return [initial]
+    }
+
     private func resolvedActiveInstance(from instances: [AiProviderInstance]? = nil) -> AiProviderInstance {
         let list = instances ?? loadAllInstances()
         let activeId = store.storage.aiConfig().activeProfileId
-        if let matched = list.first(where: { $0.id == activeId }) {
+        if let matched = list.first(where: { $0.id == activeId && $0.isEnabled }) {
             return matched
         }
+        if let firstEnabled = list.first(where: \.isEnabled) {
+            return firstEnabled
+        }
+        if let matchedAny = list.first(where: { $0.id == activeId }) {
+            return matchedAny
+        }
         return list.first ?? store.aiService.activeProviderInstance()
+    }
+
+    private func syncAiConfigMirror(to primary: AiProviderInstance, enableAiIfReady: Bool = false) {
+        var cfg = store.storage.aiConfig()
+        cfg.activeProfileId = primary.id
+        cfg.authMode = primary.authMode
+        cfg.protocolType = primary.protocolType
+        cfg.baseUrl = primary.baseUrl
+        cfg.model = primary.model
+        cfg.fastModel = primary.fastModel
+        if enableAiIfReady && isInstanceCredentialReady(primary) {
+            cfg.enabled = true
+            cfg.subtitleTranslateEnabled = true
+        }
+        store.storage.saveAiConfig(cfg)
+    }
+
+    private func commitCustomOrder(_ nextOrder: [AiProviderInstance], activeId: String) {
+        guard !nextOrder.isEmpty else { return }
+        store.storage.saveAiProviderInstances(nextOrder)
+        let primary = nextOrder.first(where: { $0.id == activeId }) ?? nextOrder[0]
+        syncAiConfigMirror(to: primary)
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        refreshDeckUI(animatedTransition: true)
+    }
+
+    private func moveInstance(id: String, delta: Int) {
+        var list = ensurePersistedInstances()
+        guard let idx = list.firstIndex(where: { $0.id == id }) else { return }
+        let dest = idx + delta
+        guard list.indices.contains(dest) else { return }
+        let item = list.remove(at: idx)
+        list.insert(item, at: dest)
+        MarcoHaptics.selection()
+        store.storage.saveAiProviderInstances(list)
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        refreshDeckUI(animatedTransition: true)
+    }
+
+    private func setInstanceEnabled(id: String, isEnabled: Bool) {
+        var list = ensurePersistedInstances()
+        guard let idx = list.firstIndex(where: { $0.id == id }) else { return }
+        list[idx].isEnabled = isEnabled
+        list[idx].updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+        store.storage.saveAiProviderInstances(list)
+
+        let activeId = store.storage.aiConfig().activeProfileId
+        if !isEnabled && activeId == id, let fallback = list.first(where: \.isEnabled) {
+            syncAiConfigMirror(to: fallback)
+        }
+        MarcoHaptics.selection()
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        refreshDeckUI(animatedTransition: false)
+    }
+
+    public func reorderInstancesForTesting(from sourceIndex: Int, to destinationIndex: Int) {
+        var list = ensurePersistedInstances()
+        guard list.indices.contains(sourceIndex), list.indices.contains(destinationIndex) else { return }
+        let moved = list.remove(at: sourceIndex)
+        list.insert(moved, at: destinationIndex)
+        let active = resolvedActiveInstance(from: list)
+        commitCustomOrder(list, activeId: active.id)
+    }
+
+    public func moveInstanceForTesting(id: String, delta: Int) {
+        moveInstance(id: id, delta: delta)
+    }
+
+    public func setInstanceEnabledForTesting(id: String, isEnabled: Bool) {
+        setInstanceEnabled(id: id, isEnabled: isEnabled)
     }
 
     private func upsertInstance(
@@ -4558,7 +6384,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         if copy.createdAtMs <= 0 { copy.createdAtMs = nowMs }
         copy.updatedAtMs = nowMs
 
-        var list = store.storage.aiProviderInstances()
+        var list = ensurePersistedInstances()
         if let idx = list.firstIndex(where: { $0.id == copy.id }) {
             list[idx] = copy
         } else {
@@ -4567,23 +6393,16 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         store.storage.saveAiProviderInstances(list)
 
         if makeActive {
+            syncAiConfigMirror(to: copy, enableAiIfReady: enableAiIfReady)
+        } else if enableAiIfReady && isInstanceCredentialReady(copy) {
             var cfg = store.storage.aiConfig()
-            cfg.activeProfileId = copy.id
-            cfg.authMode = copy.authMode
-            cfg.protocolType = copy.protocolType
-            cfg.baseUrl = copy.baseUrl
-            cfg.model = copy.model
-            cfg.fastModel = copy.fastModel
-            if enableAiIfReady && store.aiService.hasUsableCredentials(for: copy) {
-                cfg.enabled = true
-                cfg.subtitleTranslateEnabled = true
-            }
+            cfg.enabled = true
             store.storage.saveAiConfig(cfg)
         }
         NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
-        tableView.reloadData()
+        refreshDeckUI(animatedTransition: false)
         if makeActive {
-            refreshQuota(force: true)
+            refreshQuota(for: copy, force: true)
         }
     }
 
@@ -4592,21 +6411,21 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
             promptPasscodeUnlock()
             return
         }
-        var cfg = store.storage.aiConfig()
-        cfg.activeProfileId = instance.id
-        cfg.authMode = instance.authMode
-        cfg.protocolType = instance.protocolType
-        cfg.baseUrl = instance.baseUrl
-        cfg.model = instance.model
-        cfg.fastModel = instance.fastModel
-        store.storage.saveAiConfig(cfg)
-        aiTestNote = "点击向当前实例发送真实连通性探测请求"
-        modelsStatusNote = "从当前实例调用 GET /models 拉取可用模型"
+        var target = instance
+        if !target.isEnabled {
+            target.isEnabled = true
+            var list = ensurePersistedInstances()
+            if let idx = list.firstIndex(where: { $0.id == target.id }) {
+                list[idx] = target
+                store.storage.saveAiProviderInstances(list)
+            }
+        }
+        syncAiConfigMirror(to: target)
         quotaErrorNote = nil
         MarcoHaptics.selection()
         NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
-        tableView.reloadData()
-        refreshQuota(force: false)
+        refreshDeckUI(animatedTransition: false)
+        refreshQuota(for: target, force: false)
     }
 
     private func deleteInstance(_ instance: AiProviderInstance) {
@@ -4614,403 +6433,60 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
             promptPasscodeUnlock()
             return
         }
+        if walletDeck.liftedCardId == instance.id {
+            walletDeck.putBackLiftedCard(animated: false)
+        }
         store.storage.clearAiCredentials(forInstanceId: instance.id)
         store.aiService.oauthCoordinator.clearSessionCache(forInstanceId: instance.id)
         store.aiService.clearQuotaCache(forInstanceId: instance.id)
         let list = store.storage.aiProviderInstances().filter { $0.id != instance.id }
         store.storage.saveAiProviderInstances(list)
 
-        var cfg = store.storage.aiConfig()
+        let cfg = store.storage.aiConfig()
         if cfg.activeProfileId == instance.id || list.isEmpty {
-            if let next = list.first {
-                cfg.activeProfileId = next.id
-                cfg.authMode = next.authMode
-                cfg.protocolType = next.protocolType
-                cfg.baseUrl = next.baseUrl
-                cfg.model = next.model
-                cfg.fastModel = next.fastModel
+            if let next = list.first(where: \.isEnabled) ?? list.first {
+                syncAiConfigMirror(to: next)
             } else {
-                cfg.activeProfileId = ""
+                var clearedCfg = cfg
+                clearedCfg.activeProfileId = ""
+                store.storage.saveAiConfig(clearedCfg)
             }
-            store.storage.saveAiConfig(cfg)
         }
         NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
-        tableView.reloadData()
+        refreshDeckUI(animatedTransition: true)
     }
 
-    override func showMessage(title: String, message: String) {
-        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "好的", style: .default))
-        presentAlertSafely(alert)
-    }
-
-    private func credentialSummary(for instance: AiProviderInstance) -> String {
-        aiCredentialSummary(for: instance)
-    }
-
-    private func promptPasscodeUnlock() {
-        promptAiLabPasscodeUnlock(
-            onBeforeClear: { [weak self] in
-                self?.cancelActiveDeviceCodePoll(showNotice: false)
-            }
-        )
-    }
-
-    // MARK: - UITableViewDataSource
-
-    public override func numberOfSections(in tableView: UITableView) -> Int { 5 }
-
-    public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        switch section {
-        case 0: return "服务实例列表"
-        case 1: return "当前订阅额度与凭据"
-        case 2: return "接口与模型参数（\(AiService.presets.count) 组预设）"
-        case 3: return "一键订阅与 OAuth 登录"
-        case 4: return "连通性检测与维护"
-        default: return nil
-        }
-    }
-
-    public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        if section == 0 {
-            guard store.isPrivacySpaceUnlocked else { return nil }
-            return "隐私空间安全硬熔断生效中：当前处于隐私空间，所有外部 AI 联网请求与订阅授权已被强制拦截。"
-        }
-        if section == 3 && store.isAiLabUnlocked {
-            return "OpenRouter 与 GitHub Copilot 采用官方公开授权；第三方订阅登录需先确认服务商条款与账号风险，所有密钥与令牌仅保存在本机系统 Keychain。"
-        }
-        return nil
-    }
-
-    public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        let unlocked = store.isAiLabUnlocked
-        switch section {
-        case 0: return unlocked ? (loadAllInstances().count + 1) : 1
-        case 1: return 2
-        case 2: return 5
-        case 3: return 3
-        case 4: return 2
-        default: return 0
-        }
-    }
-
-    public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let unlocked = store.isAiLabUnlocked
-        let instances = loadAllInstances()
-        let active = resolvedActiveInstance(from: instances)
-
-        switch indexPath.section {
-        case 0:
-            guard unlocked else {
-                let cell = makeSubtitleCell(
-                    title: "多实例配置已锁定",
-                    subtitle: "输入 Ed25519 口令解锁后即可管理多个 BYOK、本地模型与 OAuth 订阅实例",
-                    accessory: .disclosureIndicator
-                )
-                applyAiLockedRowAppearance(to: cell)
-                return cell
-            }
-            if indexPath.row < instances.count {
-                let inst = instances[indexPath.row]
-                let isActive = (inst.id == active.id)
-                let modelPart = inst.model.isEmpty ? "未设模型" : inst.model
-                let credPart = credentialSummary(for: inst)
-                let cell = makeSubtitleCell(
-                    title: inst.name.isEmpty ? "未命名 AI 实例" : inst.name,
-                    subtitle: "\(inst.authMode.displayLabelZh) · \(modelPart) · \(credPart)",
-                    accessory: isActive ? .checkmark : .none
-                )
-                if isActive {
-                    cell.textLabel?.textColor = MarcoColors.accentTint
-                }
-                return cell
-            }
-            let addCell = makeValueCell(title: "新增 AI 服务实例", detail: "BYOK / 本地 / OAuth", accessory: .disclosureIndicator)
-            addCell.textLabel?.textColor = MarcoColors.accentTint
-            return addCell
-
-        case 1:
-            if indexPath.row == 0 {
-                let cell = tableView.dequeueReusableCell(
-                    withIdentifier: AiSubscriptionQuotaCardCell.reuseIdentifier,
-                    for: indexPath
-                ) as! AiSubscriptionQuotaCardCell
-                let snap = store.aiService.cachedQuotaSnapshot(forInstanceId: active.id)
-                cell.configure(
-                    instance: active,
-                    credentialSummary: credentialSummary(for: active),
-                    snapshot: snap,
-                    isUnlocked: unlocked,
-                    isLoading: isFetchingQuota,
-                    errorNote: quotaErrorNote
-                ) { [weak self] in
-                    self?.refreshQuota(force: true)
-                }
-                return cell
-            }
-            let credTitle = active.authMode.isOAuthMode ? "OAuth 令牌状态（Keychain）" : "API Key（按实例隔离 Keychain）"
-            let cell = makeValueCell(
-                title: credTitle,
-                detail: unlocked ? credentialSummary(for: active) : "需先解锁",
-                accessory: .disclosureIndicator
-            )
-            if !unlocked { applyAiLockedRowAppearance(to: cell) }
-            return cell
-
-        case 2:
-            switch indexPath.row {
-            case 0:
-                let matchedPreset = AiService.presets.first(where: { $0.id == active.presetId })?.name
-                    ?? AiService.presets.first(where: { !$0.defaultBaseUrl.isEmpty && $0.defaultBaseUrl == active.baseUrl })?.name
-                    ?? "自定义 / 选择预设"
-                let cell = makeValueCell(
-                    title: "服务商预设（\(AiService.presets.count) 家）",
-                    detail: unlocked ? matchedPreset : "需先解锁",
-                    accessory: .disclosureIndicator
-                )
-                if !unlocked { applyAiLockedRowAppearance(to: cell) }
-                return cell
-
-            case 1:
-                let resolvedUrl = active.resolvedBaseUrlString()
-                let urlPreview = resolvedUrl.isEmpty ? "未填接口地址" : resolvedUrl
-                let modelPreview = active.model.isEmpty ? "未设主模型" : active.model
-                let fastPreview = active.fastModel.isEmpty ? "快模型跟随主模型" : "快模型 \(active.fastModel)"
-                let cell = makeSubtitleCell(
-                    title: "接口地址与模型（\(active.name)）",
-                    subtitle: unlocked ? "\(urlPreview)\n主模型：\(modelPreview) · \(fastPreview)" : "输入 Ed25519 口令解锁后配置",
-                    accessory: .disclosureIndicator
-                )
-                if !unlocked { applyAiLockedRowAppearance(to: cell) }
-                return cell
-
-            case 2:
-                let cell = makeSubtitleCell(
-                    title: isFetchingModels ? "正在拉取模型列表（GET /models）…" : "拉取模型列表（GET /models）",
-                    subtitle: unlocked ? modelsStatusNote : "输入 Ed25519 口令解锁后可用",
-                    accessory: .disclosureIndicator
-                )
-                if !unlocked { applyAiLockedRowAppearance(to: cell) }
-                return cell
-
-            case 3:
-                let cell = makeToggleCell(
-                    title: "OpenAI 兼容接口自动补全 /v1 后缀",
-                    subtitle: unlocked
-                        ? "当前生效地址：\(active.resolvedBaseUrlString().isEmpty ? "未填写" : active.resolvedBaseUrlString())"
-                        : "需先输入 Ed25519 口令解锁",
-                    isOn: unlocked && active.appendV1Suffix
-                ) { [weak self] on in
-                    guard let self = self else { return }
-                    guard self.store.isAiLabUnlocked else {
-                        self.tableView.reloadData()
-                        self.promptPasscodeUnlock()
-                        return
-                    }
-                    var next = self.resolvedActiveInstance()
-                    next.appendV1Suffix = on
-                    self.upsertInstance(next, makeActive: true)
-                }
-                if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
-                return cell
-
-            default:
-                let uaText = active.customUserAgent.trimmingCharacters(in: .whitespacesAndNewlines)
-                let cell = makeValueCell(
-                    title: "自定义 User-Agent",
-                    detail: unlocked ? (uaText.isEmpty ? "系统默认" : uaText) : "需先解锁",
-                    accessory: .disclosureIndicator
-                )
-                if !unlocked { applyAiLockedRowAppearance(to: cell) }
-                return cell
-            }
-
-        case 3:
-            switch indexPath.row {
-            case 0:
-                let cell = makeSubtitleCell(
-                    title: "OpenRouter PKCE 一键授权",
-                    subtitle: unlocked ? "官方 PKCE 浏览器授权签发独立密钥，零中转（iOS 12+ 兼容）" : "需先输入 Ed25519 口令解锁",
-                    accessory: .disclosureIndicator
-                )
-                if !unlocked { applyAiLockedRowAppearance(to: cell) }
-                return cell
-
-            case 1:
-                let copilotTitle = activeDeviceFlowProvider == .githubCopilot
-                    ? "GitHub Copilot 设备码登录（等待授权中…点此取消）"
-                    : "GitHub Copilot 设备码登录"
-                let cell = makeSubtitleCell(
-                    title: copilotTitle,
-                    subtitle: unlocked
-                        ? (activeDeviceFlowProvider == .githubCopilot ? oauthStatusNote : "官方 RFC 8628 设备码登录已有 GitHub Copilot 订阅")
-                        : "需先输入 Ed25519 口令解锁",
-                    accessory: .disclosureIndicator
-                )
-                if !unlocked { applyAiLockedRowAppearance(to: cell) }
-                return cell
-
-            default:
-                let subTitle = activeDeviceFlowProvider == .kimi
-                    ? "第三方订阅账号登录（Kimi 授权等待中…点此取消）"
-                    : "第三方订阅账号登录（Kimi / ChatGPT(Codex) / Claude / Gemini）"
-                let cell = makeSubtitleCell(
-                    title: subTitle,
-                    subtitle: unlocked
-                        ? (activeDeviceFlowProvider == .kimi ? oauthStatusNote : "实验性订阅 OAuth，登录前须阅读并确认条款与账号风险提示")
-                        : "需先输入 Ed25519 口令解锁",
-                    accessory: .disclosureIndicator
-                )
-                if !unlocked { applyAiLockedRowAppearance(to: cell) }
-                return cell
-            }
-
-        default:
-            if indexPath.row == 0 {
-                let cell = makeSubtitleCell(
-                    title: isTestingAi ? "正在测试 AI 接口连通性…" : "测试 AI 接口连通性",
-                    subtitle: unlocked ? aiTestNote : "输入 Ed25519 口令解锁后可用",
-                    accessory: .disclosureIndicator
-                )
-                if !unlocked { applyAiLockedRowAppearance(to: cell) }
-                return cell
-            }
-            let cell = makeValueCell(
-                title: "清除当前实例凭据 / 删除实例",
-                detail: unlocked ? active.name : "需先解锁",
-                accessory: .disclosureIndicator
-            )
-            if unlocked {
-                cell.textLabel?.textColor = MarcoColors.destructive
-            } else {
-                applyAiLockedRowAppearance(to: cell)
-            }
-            return cell
-        }
-    }
-
-    public override func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
-        guard store.isAiLabUnlocked, indexPath.section == 0 else { return false }
-        let instances = loadAllInstances()
-        return indexPath.row < instances.count && instances.count > 1
-    }
-
-    public override func tableView(
-        _ tableView: UITableView,
-        commit editingStyle: UITableViewCell.EditingStyle,
-        forRowAt indexPath: IndexPath
-    ) {
-        guard editingStyle == .delete, store.isAiLabUnlocked, indexPath.section == 0 else { return }
-        let instances = loadAllInstances()
-        guard indexPath.row < instances.count else { return }
-        deleteInstance(instances[indexPath.row])
-    }
-
-    public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-
-        guard store.isAiLabUnlocked else {
-            promptPasscodeUnlock()
-            return
-        }
-
-        let tappedCell = tableView.cellForRow(at: indexPath)
-        let instances = loadAllInstances()
-        let active = resolvedActiveInstance(from: instances)
-
-        switch indexPath.section {
-        case 0:
-            if indexPath.row < instances.count {
-                switchActiveInstance(to: instances[indexPath.row])
-            } else {
-                presentAddInstanceSheet(sourceView: tappedCell)
-            }
-
-        case 1:
-            if indexPath.row == 0 {
-                refreshQuota(force: true)
-            } else {
-                if active.authMode == .localNoAuth {
-                    showMessage(title: "本地免密钥实例", message: "本地回环模型（如 Ollama / LM Studio）无需 API Key，可直接填写模型名或拉取模型列表。")
-                } else if active.authMode.isOAuthMode {
-                    presentOAuthCredentialActionSheet(for: active, sourceView: tappedCell)
-                } else {
-                    promptApiKey(for: active)
-                }
-            }
-
-        case 2:
-            switch indexPath.row {
-            case 0:
-                presentPresetPicker(for: active, creatingNewInstance: false, sourceView: tappedCell)
-            case 1:
-                promptModelEndpoints(for: active)
-            case 2:
-                fetchRemoteModels(for: active)
-            case 4:
-                promptCustomUserAgent(for: active)
-            default:
-                break
-            }
-
-        case 3:
-            switch indexPath.row {
-            case 0:
-                startOpenRouterPkceFlow()
-            case 1:
-                if activeDeviceFlowProvider == .githubCopilot {
-                    cancelActiveDeviceCodePoll(showNotice: true)
-                } else {
-                    startDeviceCodeFlow(for: .githubCopilot, termsConfirmed: false)
-                }
-            default:
-                if activeDeviceFlowProvider == .kimi {
-                    cancelActiveDeviceCodePoll(showNotice: true)
-                } else {
-                    presentThirdPartySubscriptionPicker(sourceView: tappedCell)
-                }
-            }
-
-        default:
-            if indexPath.row == 0 {
-                testAiConnectivity(for: active)
-            } else {
-                presentClearOrDeleteInstanceSheet(for: active, sourceView: tappedCell)
-            }
-        }
-    }
-
-    // MARK: - Layer 2: Multi-Instance Creation, Presets, BYOK, GET /models & Connectivity Test
+    // MARK: - Multi-Instance Creation, Presets, BYOK, GET /models & Connectivity Test
 
     private func presentAddInstanceSheet(sourceView: UIView?) {
         let sheet = UIAlertController(
-            title: "新增 AI 服务实例",
-            message: "支持同时配置多组 BYOK API、本地推理或 OAuth 订阅实例，随时一键切换。",
+            title: "添加 AI 账号或 API 卡片",
+            message: "支持同时添加多张同厂商或跨厂商卡片，并按自定义顺位自动容灾。",
             preferredStyle: .actionSheet
         )
         anchorActionSheet(sheet, to: sourceView)
-        sheet.addAction(UIAlertAction(title: "从 \(AiService.presets.count) 家服务商预设新增（BYOK / 本地）", style: .default) { [weak self] _ in
+        sheet.addAction(UIAlertAction(title: "从 \(AiService.presets.count) 家主流预设添加（BYOK / 本地）", style: .default) { [weak self] _ in
             guard let self = self else { return }
             self.presentPresetPicker(for: nil, creatingNewInstance: true, sourceView: sourceView)
         })
-        sheet.addAction(UIAlertAction(title: "新增自定义兼容接口（OpenAI / Anthropic / Gemini）", style: .default) { [weak self] _ in
+        sheet.addAction(UIAlertAction(title: "添加自定义兼容接口（OpenAI / Claude / Gemini）", style: .default) { [weak self] _ in
             self?.promptCreateCustomProtocolInstance(sourceView: sourceView)
         })
-        sheet.addAction(UIAlertAction(title: "通过 OpenRouter PKCE 新增", style: .default) { [weak self] _ in
-            self?.startOpenRouterPkceFlow()
+        sheet.addAction(UIAlertAction(title: "OpenRouter PKCE 一键授权添加", style: .default) { [weak self] _ in
+            self?.launchOAuthFlow(for: .openRouter, existingInstance: nil, createDistinctNewCard: true)
         })
-        sheet.addAction(UIAlertAction(title: "通过 GitHub Copilot 设备码新增", style: .default) { [weak self] _ in
-            self?.startDeviceCodeFlow(for: .githubCopilot, termsConfirmed: false)
+        sheet.addAction(UIAlertAction(title: "GitHub Copilot 设备码授权添加", style: .default) { [weak self] _ in
+            self?.startDeviceCodeFlow(for: .githubCopilot, existingInstance: nil, termsConfirmed: false, createDistinctNewCard: true)
         })
-        sheet.addAction(UIAlertAction(title: "通过第三方订阅 OAuth 新增", style: .default) { [weak self] _ in
-            self?.presentThirdPartySubscriptionPicker(sourceView: sourceView)
+        sheet.addAction(UIAlertAction(title: "ChatGPT / Claude / Gemini / Kimi 订阅登录", style: .default) { [weak self] _ in
+            self?.presentThirdPartySubscriptionPicker(sourceView: sourceView, createDistinctNewCard: true)
         })
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-        present(sheet, animated: true)
+        presentAlertSafely(sheet)
     }
 
     private func promptCreateCustomProtocolInstance(sourceView: UIView?) {
-        let sheet = UIAlertController(title: "选择自定义实例接口协议", message: nil, preferredStyle: .actionSheet)
+        let sheet = UIAlertController(title: "选择接口协议", message: nil, preferredStyle: .actionSheet)
         anchorActionSheet(sheet, to: sourceView)
         let protocols: [(AiApiProtocol, String)] = [
             (.openaiCompatible, "OpenAI 兼容协议（/chat/completions）"),
@@ -5020,9 +6496,11 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         for (proto, title) in protocols {
             sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
                 guard let self = self else { return }
+                let existingCount = self.loadAllInstances().count
+                let protoShort = proto == .openaiCompatible ? "OpenAI" : (proto == .anthropicMessages ? "Claude" : "Gemini")
                 let newInst = AiProviderInstance(
                     id: "custom_\(UUID().uuidString.prefix(8).lowercased())",
-                    name: "自定义 \(proto == .openaiCompatible ? "OpenAI" : (proto == .anthropicMessages ? "Anthropic" : "Gemini"))",
+                    name: "自定义 \(protoShort) #\(existingCount + 1)",
                     presetId: "custom",
                     protocolType: proto,
                     authMode: .apiKey,
@@ -5045,7 +6523,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         sourceView: UIView?
     ) {
         let sheet = UIAlertController(
-            title: creatingNewInstance ? "选择预设创建实例（\(AiService.presets.count) 家）" : "切换服务商预设（\(AiService.presets.count) 家）",
+            title: creatingNewInstance ? "选择预设新增卡片（\(AiService.presets.count) 家）" : "切换服务商预设（\(AiService.presets.count) 家）",
             message: nil,
             preferredStyle: .actionSheet
         )
@@ -5054,10 +6532,12 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
             sheet.addAction(UIAlertAction(title: "\(preset.name) · \(preset.authMode.displayLabelZh)", style: .default) { [weak self] _ in
                 guard let self = self else { return }
                 if creatingNewInstance {
+                    let samePresetCount = self.loadAllInstances().filter { $0.presetId == preset.id }.count
+                    let displayName = samePresetCount > 0 ? "\(preset.name) #\(samePresetCount + 1)" : preset.name
                     let id = "\(preset.id)_\(UUID().uuidString.prefix(6).lowercased())"
                     let created = AiProviderInstance(
                         id: id,
-                        name: preset.name,
+                        name: displayName,
                         presetId: preset.id,
                         protocolType: preset.protocolType,
                         authMode: preset.authMode,
@@ -5068,6 +6548,9 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                         oauthProviderId: AiOAuthProviderKind.from(authMode: preset.authMode, providerId: preset.id)?.rawValue ?? ""
                     )
                     self.upsertInstance(created, makeActive: true, enableAiIfReady: preset.authMode == .localNoAuth)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                        _ = self?.walletDeck.liftCard(withId: created.id, animated: true)
+                    }
                 } else {
                     var updated = targetInstance ?? self.resolvedActiveInstance()
                     updated.name = preset.name
@@ -5078,7 +6561,8 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                     if !preset.defaultModel.isEmpty { updated.model = preset.defaultModel }
                     updated.fastModel = preset.defaultFastModel
                     updated.oauthProviderId = AiOAuthProviderKind.from(authMode: preset.authMode, providerId: preset.id)?.rawValue ?? ""
-                    self.upsertInstance(updated, makeActive: true, enableAiIfReady: preset.authMode == .localNoAuth)
+                    let isActive = (updated.id == self.resolvedActiveInstance().id)
+                    self.upsertInstance(updated, makeActive: isActive, enableAiIfReady: preset.authMode == .localNoAuth)
                 }
             })
         }
@@ -5090,11 +6574,11 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         let existingHasKey = !store.storage.aiSecret(forProfileId: instance.id).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let alert = UIAlertController(
             title: "配置 API Key（\(instance.name)）",
-            message: "密钥按实例隔离加密存储于系统 Keychain，不随 WebDAV 导出。",
+            message: "密钥按卡片隔离存储于本机系统 Keychain。",
             preferredStyle: .alert
         )
         alert.addTextField {
-            $0.placeholder = existingHasKey ? "已配置密钥（留空点保存可清空）" : "输入 API Key"
+            $0.placeholder = existingHasKey ? "已存密钥（留空保存可清空）" : "粘贴 sk-... API Key"
             $0.isSecureTextEntry = true
             $0.autocapitalizationType = .none
             $0.autocorrectionType = .no
@@ -5114,18 +6598,19 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 next.protocolType = fallbackPreset.protocolType
                 next.authMode = .apiKey
             }
-            self.upsertInstance(next, makeActive: true, enableAiIfReady: !key.isEmpty)
+            let isPrimary = (next.id == self.resolvedActiveInstance().id)
+            self.upsertInstance(next, makeActive: isPrimary, enableAiIfReady: !key.isEmpty)
         })
-        present(alert, animated: true)
+        presentAlertSafely(alert)
     }
 
     private func promptModelEndpoints(for instance: AiProviderInstance) {
         let alert = UIAlertController(
-            title: "编辑实例与模型配置",
-            message: "支持自定义名称、Base URL、主模型及轻量快模型。",
+            title: "卡片名称、接口与双模型",
+            message: nil,
             preferredStyle: .alert
         )
-        alert.addTextField { $0.placeholder = "实例名称"; $0.text = instance.name }
+        alert.addTextField { $0.placeholder = "卡片名称（如 DeepSeek 主力 / 备用 #2）"; $0.text = instance.name }
         alert.addTextField {
             $0.placeholder = "Base URL"
             $0.text = instance.baseUrl
@@ -5134,7 +6619,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
             $0.autocorrectionType = .no
         }
         alert.addTextField {
-            $0.placeholder = "主模型名称（如 deepseek-chat / gpt-4o-mini）"
+            $0.placeholder = "主模型（如 deepseek-chat / gpt-4o）"
             $0.text = instance.model
             $0.autocapitalizationType = .none
             $0.autocorrectionType = .no
@@ -5154,7 +6639,8 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
             next.baseUrl = fields[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             next.model = fields[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             next.fastModel = fields[3].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            self.upsertInstance(next, makeActive: true, enableAiIfReady: true)
+            let isPrimary = (next.id == self.resolvedActiveInstance().id)
+            self.upsertInstance(next, makeActive: isPrimary, enableAiIfReady: true)
         })
         presentAlertSafely(alert)
     }
@@ -5162,7 +6648,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
     private func promptCustomUserAgent(for instance: AiProviderInstance) {
         let alert = UIAlertController(
             title: "自定义 User-Agent",
-            message: "留空使用默认 User-Agent；部分自建网关或中转服务可按需指定。",
+            message: "留空使用默认标识；部分自建网关可按需指定。",
             preferredStyle: .alert
         )
         alert.addTextField {
@@ -5176,9 +6662,10 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
             guard let self = self else { return }
             var next = instance
             next.customUserAgent = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            self.upsertInstance(next, makeActive: true)
+            let isPrimary = (next.id == self.resolvedActiveInstance().id)
+            self.upsertInstance(next, makeActive: isPrimary)
         })
-        present(alert, animated: true)
+        presentAlertSafely(alert)
     }
 
     private func fetchRemoteModels(for instance: AiProviderInstance) {
@@ -5188,15 +6675,17 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
             return
         }
         isFetchingModels = true
-        modelsStatusNote = "正在向 \(instance.name) 拉取模型列表（GET /models）…"
-        tableView.reloadData()
+        fetchingModelsInstanceId = instance.id
+        modelsNotesById[instance.id] = "正在调用 GET /models 拉取可用模型…"
+        refreshDeckUI(animatedTransition: false)
 
         Task { [weak self] in
             guard let self = self else { return }
             defer {
                 self.isFetchingModels = false
+                self.fetchingModelsInstanceId = nil
                 if self.isViewLoaded {
-                    self.tableView.reloadData()
+                    self.refreshDeckUI(animatedTransition: false)
                 }
             }
             do {
@@ -5205,11 +6694,11 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                     isPrivateSpace: self.store.isPrivacySpaceUnlocked
                 )
                 guard !models.isEmpty else {
-                    self.modelsStatusNote = "服务端未返回可用模型列表"
-                    self.showMessage(title: "模型列表为空", message: "当前接口返回了空的模型列表，您也可以手动填写模型名称。")
+                    self.modelsNotesById[instance.id] = "服务端返回了空模型列表，可手动填写"
+                    self.showMessage(title: "模型列表为空", message: "当前接口返回了空的模型列表，可直接在卡片中手动输入模型名称。")
                     return
                 }
-                self.modelsStatusNote = "已拉取 \(models.count) 个可用模型 · 点此重新选择"
+                self.modelsNotesById[instance.id] = "已获取 \(models.count) 个模型"
                 MarcoHaptics.success()
                 let picker = AiRemoteModelPickerViewController(
                     instanceName: instance.name,
@@ -5218,13 +6707,14 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                     models: models
                 ) { [weak self] chosen, isFastTarget in
                     guard let self = self else { return }
-                    var updated = self.resolvedActiveInstance()
+                    var updated = self.loadAllInstances().first(where: { $0.id == instance.id }) ?? instance
                     if isFastTarget {
                         updated.fastModel = chosen.id
                     } else {
                         updated.model = chosen.id
                     }
-                    self.upsertInstance(updated, makeActive: true, enableAiIfReady: true)
+                    let isPrimary = (updated.id == self.resolvedActiveInstance().id)
+                    self.upsertInstance(updated, makeActive: isPrimary, enableAiIfReady: true)
                 }
                 MarcoModalPresenter.present(
                     picker,
@@ -5237,7 +6727,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 )
             } catch {
                 let msg = AiService.redactSecret(error.localizedDescription)
-                self.modelsStatusNote = "拉取失败：\(msg)"
+                self.modelsNotesById[instance.id] = "拉取失败：\(msg)"
                 MarcoHaptics.error()
                 self.showMessage(title: "拉取模型列表失败", message: msg)
             }
@@ -5252,15 +6742,17 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         }
 
         isTestingAi = true
-        aiTestNote = "正在向 \(instance.name) 发送连通性探测请求…"
-        tableView.reloadData()
+        testingInstanceId = instance.id
+        aiTestNotesById[instance.id] = "正在向 \(instance.name) 发送探测请求…"
+        refreshDeckUI(animatedTransition: false)
 
         Task { [weak self] in
             guard let self = self else { return }
             defer {
                 self.isTestingAi = false
+                self.testingInstanceId = nil
                 if self.isViewLoaded {
-                    self.tableView.reloadData()
+                    self.refreshDeckUI(animatedTransition: false)
                 }
             }
             do {
@@ -5269,15 +6761,15 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                     isPrivateSpace: self.store.isPrivacySpaceUnlocked
                 )
                 let preview = AiService.redactSecret(res.replyPreview)
-                self.aiTestNote = "连通正常（\(res.latencyMs) ms · \(res.resolvedModel) · \(preview)）"
+                self.aiTestNotesById[instance.id] = "连通正常 · \(res.latencyMs) ms · \(res.resolvedModel)"
                 MarcoHaptics.success()
                 self.showMessage(
                     title: "AI 接口连通正常",
-                    message: "实例：\(res.instanceName)\n响应耗时：\(res.latencyMs) ms\n模型：\(res.resolvedModel)\n返回：\(preview)"
+                    message: "卡片：\(res.instanceName)\n耗时：\(res.latencyMs) ms\n模型：\(res.resolvedModel)\n响应：\(preview)"
                 )
             } catch {
                 let msg = AiService.redactSecret(error.localizedDescription)
-                self.aiTestNote = "测试失败：\(msg)"
+                self.aiTestNotesById[instance.id] = "连通异常：\(msg)"
                 MarcoHaptics.error()
                 self.showMessage(title: "AI 连通性测试失败", message: msg)
             }
@@ -5287,55 +6779,59 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
     private func presentOAuthCredentialActionSheet(for instance: AiProviderInstance, sourceView: UIView?) {
         let provider = AiOAuthProviderKind.from(authMode: instance.authMode, providerId: instance.oauthProviderId)
         let sheet = UIAlertController(
-            title: "OAuth 凭据管理（\(instance.name)）",
-            message: "状态：\(credentialSummary(for: instance))",
+            title: "OAuth 凭据（\(instance.name)）",
+            message: credentialSummary(for: instance),
             preferredStyle: .actionSheet
         )
         anchorActionSheet(sheet, to: sourceView)
         if let provider {
             sheet.addAction(UIAlertAction(title: "重新登录 / 刷新授权（\(provider.displayNameZh)）", style: .default) { [weak self] _ in
-                self?.launchOAuthFlow(for: provider, existingInstance: instance)
+                self?.launchOAuthFlow(for: provider, existingInstance: instance, createDistinctNewCard: false)
             })
         }
-        sheet.addAction(UIAlertAction(title: "改用手动 API Key（BYOK）", style: .default) { [weak self] _ in
-            self?.promptApiKey(for: instance)
+        sheet.addAction(UIAlertAction(title: "切换为手动 API Key（BYOK）", style: .default) { [weak self] _ in
+            var copy = instance
+            copy.authMode = .apiKey
+            self?.promptApiKey(for: copy)
         })
-        sheet.addAction(UIAlertAction(title: "清除该实例 OAuth 令牌与密钥", style: .destructive) { [weak self] _ in
+        sheet.addAction(UIAlertAction(title: "清除此卡 OAuth 令牌与密钥", style: .destructive) { [weak self] _ in
             guard let self = self else { return }
             self.store.storage.clearAiCredentials(forInstanceId: instance.id)
             self.store.aiService.oauthCoordinator.clearSessionCache(forInstanceId: instance.id)
             var cleared = instance
             cleared.accountLabel = ""
-            self.upsertInstance(cleared, makeActive: true)
+            let isPrimary = (cleared.id == self.resolvedActiveInstance().id)
+            self.upsertInstance(cleared, makeActive: isPrimary)
         })
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-        present(sheet, animated: true)
+        presentAlertSafely(sheet)
     }
 
     private func presentClearOrDeleteInstanceSheet(for instance: AiProviderInstance, sourceView: UIView?) {
         let instances = loadAllInstances()
         let sheet = UIAlertController(
-            title: "管理实例「\(instance.name)」",
-            message: "清除凭据会立即从系统 Keychain 移除该实例的 API Key 与 OAuth 令牌。",
+            title: "管理卡片「\(instance.name)」",
+            message: "清除凭据将立即从系统 Keychain 移除此卡片的密钥与令牌。",
             preferredStyle: .actionSheet
         )
         anchorActionSheet(sheet, to: sourceView)
-        sheet.addAction(UIAlertAction(title: "仅清除本实例 Keychain 凭据", style: .destructive) { [weak self] _ in
+        sheet.addAction(UIAlertAction(title: "仅清除本卡 Keychain 凭据", style: .destructive) { [weak self] _ in
             guard let self = self else { return }
             self.store.storage.clearAiCredentials(forInstanceId: instance.id)
             self.store.aiService.oauthCoordinator.clearSessionCache(forInstanceId: instance.id)
             var cleared = instance
             cleared.accountLabel = ""
-            self.upsertInstance(cleared, makeActive: true)
-            self.showMessage(title: "已清除凭据", message: "已从本机系统 Keychain 移除「\(instance.name)」的密钥与 OAuth 令牌。")
+            let isPrimary = (cleared.id == self.resolvedActiveInstance().id)
+            self.upsertInstance(cleared, makeActive: isPrimary)
+            self.showMessage(title: "已清除凭据", message: "已从系统 Keychain 移除「\(instance.name)」的密钥与 OAuth 令牌。")
         })
         if instances.count > 1 {
-            sheet.addAction(UIAlertAction(title: "删除此 AI 服务实例", style: .destructive) { [weak self] _ in
+            sheet.addAction(UIAlertAction(title: "从卡包删除此 AI 卡片", style: .destructive) { [weak self] _ in
                 self?.deleteInstance(instance)
             })
         }
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-        present(sheet, animated: true)
+        presentAlertSafely(sheet)
     }
 
     // MARK: - Layer 2: OAuth PKCE (ASWebAuthenticationSession iOS 12+) & RFC 8628 Device Code + Terms Risk Gate
@@ -5344,18 +6840,23 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         for provider: AiOAuthProviderKind,
         existingInstance: AiProviderInstance? = nil,
         customClientId: String? = nil,
-        termsAcceptedAtMs: Int64? = nil
+        termsAcceptedAtMs: Int64? = nil,
+        createDistinctNewCard: Bool = false
     ) -> AiProviderInstance {
         let list = store.storage.aiProviderInstances()
         var target: AiProviderInstance
         if let existing = existingInstance {
             target = existing
-        } else if let matched = list.first(where: { $0.oauthProviderId == provider.rawValue || $0.authMode == provider.authMode }) {
+        } else if !createDistinctNewCard,
+                  let matched = list.first(where: { $0.oauthProviderId == provider.rawValue || $0.authMode == provider.authMode })
+        {
             target = matched
         } else {
+            let sameProviderCount = list.filter { $0.oauthProviderId == provider.rawValue || $0.authMode == provider.authMode }.count
+            let cardName = sameProviderCount > 0 ? "\(provider.displayNameZh) #\(sameProviderCount + 1)" : provider.displayNameZh
             target = AiProviderInstance(
                 id: "oauth_\(provider.rawValue)_\(UUID().uuidString.prefix(6).lowercased())",
-                name: provider.displayNameZh,
+                name: cardName,
                 presetId: provider.defaultPresetId,
                 protocolType: provider.defaultProtocol,
                 authMode: provider.authMode,
@@ -5390,7 +6891,8 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
 
     private func launchOAuthFlow(
         for provider: AiOAuthProviderKind,
-        existingInstance: AiProviderInstance? = nil
+        existingInstance: AiProviderInstance? = nil,
+        createDistinctNewCard: Bool = false
     ) {
         guard store.isAiLabUnlocked else {
             promptPasscodeUnlock()
@@ -5401,15 +6903,33 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
             return
         }
         if provider.requiresTermsRiskConfirmation {
-            presentTermsRiskConfirmation(for: provider, existingInstance: existingInstance)
+            presentTermsRiskConfirmation(
+                for: provider,
+                existingInstance: existingInstance,
+                createDistinctNewCard: createDistinctNewCard
+            )
         } else if provider.isDeviceFlow {
-            startDeviceCodeFlow(for: provider, existingInstance: existingInstance, termsConfirmed: false)
+            startDeviceCodeFlow(
+                for: provider,
+                existingInstance: existingInstance,
+                termsConfirmed: false,
+                createDistinctNewCard: createDistinctNewCard
+            )
         } else {
-            startPkceFlow(for: provider, existingInstance: existingInstance, customClientId: nil, termsConfirmed: false)
+            startPkceFlow(
+                for: provider,
+                existingInstance: existingInstance,
+                customClientId: nil,
+                termsConfirmed: false,
+                createDistinctNewCard: createDistinctNewCard
+            )
         }
     }
 
-    private func presentThirdPartySubscriptionPicker(sourceView: UIView?) {
+    private func presentThirdPartySubscriptionPicker(
+        sourceView: UIView?,
+        createDistinctNewCard: Bool = false
+    ) {
         guard !store.isPrivacySpaceUnlocked else {
             showMessage(title: "隐私空间已熔断", message: "隐私空间解锁期间，所有 AI 订阅登录与外部请求均被拦截。")
             return
@@ -5424,16 +6944,21 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         for provider in thirdPartyProviders {
             let flowHint = provider.isDeviceFlow ? "设备码" : "PKCE 授权"
             sheet.addAction(UIAlertAction(title: "\(provider.displayNameZh)（\(flowHint)）", style: .default) { [weak self] _ in
-                self?.presentTermsRiskConfirmation(for: provider, existingInstance: nil)
+                self?.presentTermsRiskConfirmation(
+                    for: provider,
+                    existingInstance: nil,
+                    createDistinctNewCard: createDistinctNewCard
+                )
             })
         }
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-        present(sheet, animated: true)
+        presentAlertSafely(sheet)
     }
 
     private func presentTermsRiskConfirmation(
         for provider: AiOAuthProviderKind,
-        existingInstance: AiProviderInstance?
+        existingInstance: AiProviderInstance?,
+        createDistinctNewCard: Bool = false
     ) {
         let alert = UIAlertController(
             title: "条款与账号风险确认 · \(provider.displayNameZh)",
@@ -5447,7 +6972,8 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
             let instance = self.ensureOAuthInstance(
                 for: provider,
                 existingInstance: existingInstance,
-                termsAcceptedAtMs: acceptedAtMs
+                termsAcceptedAtMs: acceptedAtMs,
+                createDistinctNewCard: createDistinctNewCard
             )
             if provider.isDeviceFlow {
                 self.startDeviceCodeFlow(for: provider, existingInstance: instance, termsConfirmed: true)
@@ -5510,14 +7036,15 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
     }
 
     private func startOpenRouterPkceFlow() {
-        launchOAuthFlow(for: .openRouter, existingInstance: nil)
+        launchOAuthFlow(for: .openRouter, existingInstance: nil, createDistinctNewCard: true)
     }
 
     private func startPkceFlow(
         for provider: AiOAuthProviderKind,
         existingInstance: AiProviderInstance?,
         customClientId: String?,
-        termsConfirmed: Bool
+        termsConfirmed: Bool,
+        createDistinctNewCard: Bool = false
     ) {
         guard !store.isPrivacySpaceUnlocked else {
             showMessage(title: "隐私空间已熔断", message: "隐私空间解锁期间，所有 AI 订阅登录与外部请求均被拦截。")
@@ -5527,7 +7054,8 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
             for: provider,
             existingInstance: existingInstance,
             customClientId: customClientId,
-            termsAcceptedAtMs: termsConfirmed ? Int64(Date().timeIntervalSince1970 * 1000) : nil
+            termsAcceptedAtMs: termsConfirmed ? Int64(Date().timeIntervalSince1970 * 1000) : nil,
+            createDistinctNewCard: createDistinctNewCard
         )
         do {
             let pkceReq = try store.aiService.oauthCoordinator.buildPkceRequest(
@@ -5760,7 +7288,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         termsConfirmed: Bool
     ) {
         oauthStatusNote = "正在与 \(request.provider.displayNameZh) 交换本地授权令牌…"
-        tableView.reloadData()
+        refreshDeckUI(animatedTransition: false)
         Task { [weak self] in
             guard let self = self else { return }
             do {
@@ -5781,7 +7309,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 let msg = AiService.redactSecret(error.localizedDescription)
                 self.oauthStatusNote = "授权失败：\(msg)"
                 MarcoHaptics.error()
-                self.tableView.reloadData()
+                self.refreshDeckUI(animatedTransition: false)
                 self.showMessage(title: "\(request.provider.displayNameZh) 授权失败", message: msg)
             }
         }
@@ -5812,7 +7340,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         termsConfirmed: Bool
     ) {
         oauthStatusNote = "正在与 \(request.provider.displayNameZh) 交换本地授权令牌…"
-        tableView.reloadData()
+        refreshDeckUI(animatedTransition: false)
         Task { [weak self] in
             guard let self = self else { return }
             do {
@@ -5833,7 +7361,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 let msg = AiService.redactSecret(error.localizedDescription)
                 self.oauthStatusNote = "授权失败：\(msg)"
                 MarcoHaptics.error()
-                self.tableView.reloadData()
+                self.refreshDeckUI(animatedTransition: false)
                 self.showMessage(title: "\(request.provider.displayNameZh) 授权失败", message: msg)
             }
         }
@@ -5842,7 +7370,8 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
     private func startDeviceCodeFlow(
         for provider: AiOAuthProviderKind,
         existingInstance: AiProviderInstance? = nil,
-        termsConfirmed: Bool
+        termsConfirmed: Bool,
+        createDistinctNewCard: Bool = false
     ) {
         guard !store.isPrivacySpaceUnlocked else {
             showMessage(title: "隐私空间已熔断", message: "隐私空间解锁期间，所有 AI 订阅登录与外部请求均被拦截。")
@@ -5852,11 +7381,12 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         let instance = ensureOAuthInstance(
             for: provider,
             existingInstance: existingInstance,
-            termsAcceptedAtMs: termsConfirmed ? Int64(Date().timeIntervalSince1970 * 1000) : nil
+            termsAcceptedAtMs: termsConfirmed ? Int64(Date().timeIntervalSince1970 * 1000) : nil,
+            createDistinctNewCard: createDistinctNewCard
         )
         activeDeviceFlowProvider = provider
         oauthStatusNote = "正在向 \(provider.displayNameZh) 申请一次性设备授权码…"
-        tableView.reloadData()
+        refreshDeckUI(animatedTransition: false)
 
         deviceCodePollTask = Task { [weak self] in
             guard let self = self else { return }
@@ -5868,8 +7398,8 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                     isPrivateSpace: self.store.isPrivacySpaceUnlocked
                 )
                 guard !Task.isCancelled else { return }
-                self.oauthStatusNote = "等待 \(provider.displayNameZh) 授权中 · 授权码：\(deviceSession.userCode)"
-                self.tableView.reloadData()
+                self.oauthStatusNote = "授权码：\(deviceSession.userCode)"
+                self.refreshDeckUI(animatedTransition: false)
                 self.presentDeviceCodeAlert(deviceSession: deviceSession, provider: provider)
 
                 let bundle = try await self.store.aiService.oauthCoordinator.pollDeviceCodeToken(
@@ -5892,7 +7422,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 self.deviceCodePollTask = nil
                 self.oauthStatusNote = "已取消设备码授权"
                 if self.isViewLoaded {
-                    self.tableView.reloadData()
+                    self.refreshDeckUI(animatedTransition: false)
                 }
             } catch {
                 self.activeDeviceFlowProvider = nil
@@ -5901,7 +7431,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 self.oauthStatusNote = "设备码登录失败：\(msg)"
                 MarcoHaptics.error()
                 if self.isViewLoaded {
-                    self.tableView.reloadData()
+                    self.refreshDeckUI(animatedTransition: false)
                     self.showMessage(title: "\(provider.displayNameZh) 设备码登录失败", message: msg)
                 }
             }
@@ -5917,7 +7447,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
             : deviceSession.verificationUriComplete
         let alert = UIAlertController(
             title: "\(provider.displayNameZh) 设备码授权",
-            message: "请在浏览器中打开：\n\(deviceSession.verificationUri)\n\n并输入一次性授权码：\n\(deviceSession.userCode)\n\n本页将在后台自动等待授权完成，无需重复操作。",
+            message: "请在浏览器中打开：\n\(deviceSession.verificationUri)\n\n并输入一次性授权码：\n\(deviceSession.userCode)\n\n本页将在后台自动等待授权完成。",
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "复制授权码并打开浏览器", style: .default) { _ in
@@ -5943,7 +7473,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         if hadActive {
             oauthStatusNote = "已取消设备码授权"
             if isViewLoaded {
-                tableView.reloadData()
+                refreshDeckUI(animatedTransition: false)
             }
             if showNotice {
                 showMessage(title: "已取消授权", message: "设备码后台轮询已停止。")

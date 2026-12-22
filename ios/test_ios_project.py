@@ -7213,6 +7213,82 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("func testSim29_All11NetdiskPopupInlineQrAppAuthAndXunleiMobileScroll()", sim_src)
 
+    def test_v28_2_liquid_glass_brand_hub_webdav_netdisk_sync_and_ai_wallet_deck_guardrails(self) -> None:
+        # 1. Home top-right Brand Hub Liquid Glass capsule bubble
+        top_bar_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoEditorialTopBarView.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public static let bubbleCornerRadius: CGFloat = 26.0",
+            "backdropButton.backgroundColor = .clear",
+            "rimGradientLayer",
+            "statusCapsuleView",
+            "hasChevronAccessoriesForTesting",
+        ):
+            self.assertIn(token, top_bar_src, f"MarcoEditorialTopBarView.swift missing {token}")
+
+        # 2. WebDAV encrypted `.netdisk.json` sidecar sync & Privacy Space isolation
+        storage_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Storage" / "IOSStorageManager.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public var syncNetdiskCookies: Bool",
+            "public struct NetdiskCredentialSyncMeta:",
+            "public func capturePublicNetdiskSyncState()",
+            "public func applyMergedPublicNetdiskSyncState(",
+        ):
+            self.assertIn(token, storage_src, f"IOSStorageManager.swift missing {token}")
+
+        webdav_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Storage" / "WebDavSyncService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public static func resolveNetdiskSidecarUrl(",
+            "public static func sealNetdiskSyncEnvelope(",
+            "public static func openNetdiskSyncEnvelope(",
+            "public static func mergeNetdiskSyncStates(",
+            "public func syncNetdiskSidecar(",
+        ):
+            self.assertIn(token, webdav_src, f"WebDavSyncService.swift missing {token}")
+
+        # 3. AI multi-account Wallet Card Deck + Drag-and-Drop Custom Ordering + Priority Failover
+        models_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift").read_text(encoding="utf-8")
+        self.assertIn("public var isEnabled: Bool", models_src)
+
+        ai_service_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiService.swift").read_text(encoding="utf-8")
+        self.assertIn("public func orderedCandidateInstances() -> [AiProviderInstance]", ai_service_src)
+
+        settings_detail_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "marco.settings.cloud.sync_netdisk_cookies",
+            "private final class AiInstanceReorderSheetViewController:",
+            "private final class AiInstanceExpandedBentoView:",
+            "marco.ai.wallet.deck",
+            "marco.ai.wallet.reorder_button",
+            "marco.ai.wallet.add_button",
+            "public func reorderInstancesForTesting(",
+        ):
+            self.assertIn(token, settings_detail_src, f"SettingsDetailViewControllers.swift missing {token}")
+
+        core_test_src = (
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "NetdiskDanmuApiActorProfileAndAiFixesTests.swift"
+        ).read_text(encoding="utf-8")
+        for fn in (
+            "func testWebDavEncryptedNetdiskSidecarThreeWayMergeUcDualComplementAndPrivacyIsolation()",
+            "func testMultiAccountAiCustomOrderingEnablementAndAutomaticFailover()",
+        ):
+            self.assertIn(fn, core_test_src, f"Missing Core unit test {fn}")
+
+        sim_src = (
+            IOS_DIR / "Tests" / "MarcoMovieIOSSimulatorTests" / "IOSSimulatorVerificationTests.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "func testSim30_LiquidGlassBrandHubBubbleWebDavNetdiskSyncToggleAndAiWalletDeckReorder()",
+            sim_src,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -512,6 +512,9 @@ public final class AppStateStore {
             object: self,
             userInfo: ["netdiskCountRefreshed": true]
         )
+        if !isPrivacySpaceUnlocked && storage.loadWebDavConfig().syncNetdiskCookies {
+            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+        }
         return report
     }
 
@@ -545,6 +548,9 @@ public final class AppStateStore {
             object: self,
             userInfo: ["netdiskCountRefreshed": true, "netdiskSandboxSynced": true]
         )
+        if !isPrivacySpaceUnlocked && storage.loadWebDavConfig().syncNetdiskCookies {
+            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+        }
         return report
     }
 

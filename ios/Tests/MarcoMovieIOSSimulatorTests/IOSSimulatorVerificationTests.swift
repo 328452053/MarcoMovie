@@ -9664,6 +9664,163 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Tianyi Web Auth must inject responsive scroll & viewport unlock WKUserScript"
         )
     }
+
+    func testSim30_LiquidGlassBrandHubBubbleWebDavNetdiskSyncToggleAndAiWalletDeckReorder() async throws {
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+        let originalRoot = window.rootViewController
+        let store = AppStateStore.shared
+        let origDemo = store.isSimulatorDemoMode
+        let origDockStyle = store.storage.preferences().iosBottomDockStyle
+        let origWebDav = store.storage.loadWebDavConfig()
+        let origAiConfig = store.storage.aiConfig()
+        let origAiInstances = store.storage.aiProviderInstances()
+        let origAiPubKey = store.aiService.labPasscodePublicKeyHex
+
+        store.isSimulatorDemoMode = false
+        store.storage.updatePreferences { $0.iosBottomDockStyle = .dynamicPill }
+
+        defer {
+            store.clearAiLabPasscode()
+            store.aiService.labPasscodePublicKeyHex = origAiPubKey
+            store.storage.saveAiProviderInstances(origAiInstances)
+            store.storage.saveAiConfig(origAiConfig)
+            try? store.storage.saveWebDavConfig(origWebDav)
+            store.storage.updatePreferences { $0.iosBottomDockStyle = origDockStyle }
+            store.isSimulatorDemoMode = origDemo
+            if let originalRoot = originalRoot {
+                window.rootViewController = originalRoot
+                window.makeKeyAndVisible()
+            }
+        }
+
+        // 1. Verify Home Top-Right Brand Hub Popover Liquid Glass capsule styling (zero scrim dimming, 26pt radius, zero chevrons)
+        let bubble = MarcoEditorialBrandHubMenuOverlayView(
+            activeSiteName: "测试主力源",
+            activeDepotName: "精选多仓",
+            availableSiteCount: 18,
+            loggedInNetdiskCount: 3,
+            overDarkHero: true,
+            isPrivacySpace: false,
+            onSelectAction: { _ in },
+            onDismissed: {}
+        )
+        XCTAssertEqual(
+            bubble.backdropColorForTesting,
+            .clear,
+            "Brand Hub Liquid Glass popover must NOT dim the full screen with a gray backdrop"
+        )
+        XCTAssertGreaterThanOrEqual(
+            bubble.bubbleCornerRadiusForTesting,
+            24.0,
+            "Brand Hub Liquid Glass popover must use continuous >= 24pt capsule corner radius"
+        )
+        XCTAssertEqual(bubble.statusSiteTextForTesting, "测试主力源")
+        XCTAssertFalse(
+            bubble.hasChevronAccessoriesForTesting,
+            "Brand Hub Liquid Glass popover must not render UITableView-style chevron.right disclosures"
+        )
+
+        let coordinator = RootNavigationCoordinator()
+        _ = await mountInWindow(coordinator, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        await settle(seconds: 0.10)
+        coordinator.presentEditorialBrandHubMenuForTesting()
+        window.layoutIfNeeded()
+        XCTAssertTrue(coordinator.isEditorialBrandHubMenuVisibleForTesting)
+        XCTAssertNil(coordinator.presentedViewController)
+        coordinator.triggerEditorialBrandHubActionForTesting(.refreshHome)
+        await settle(seconds: 0.20)
+        XCTAssertFalse(coordinator.isEditorialBrandHubMenuVisibleForTesting)
+
+        // 2. Verify CloudSyncAndLanSettingsViewController exposes WebDAV `.netdisk.json` encrypted cookie sync toggle
+        let cloudVC = CloudSyncAndLanSettingsViewController(store: store)
+        let cloudNav = UINavigationController(rootViewController: cloudVC)
+        _ = await mountInWindow(cloudNav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        window.layoutIfNeeded()
+        XCTAssertTrue(store.storage.loadWebDavConfig().syncNetdiskCookies)
+        let netdiskSyncCell = cloudVC.tableView(cloudVC.tableView, cellForRowAt: IndexPath(row: 5, section: 0))
+        XCTAssertEqual(netdiskSyncCell.accessibilityIdentifier, "marco.settings.cloud.sync_netdisk_cookies")
+
+        // 3. Unlock AI Lab with ephemeral Ed25519 key and verify Multi-Account AI Wallet Card Deck + Custom Ordering
+        let privKey = Curve25519.Signing.PrivateKey()
+        let pubHex = privKey.publicKey.rawRepresentation.map { String(format: "%02x", $0) }.joined()
+        store.aiService.labPasscodePublicKeyHex = pubHex
+        let token = try AiLabPasscodeVerifier.signForTesting(
+            payload: ["v": 1, "tag": "sim30", "plat": "ios"],
+            privateKey: privKey
+        )
+        switch store.unlockAiLab(passcode: token) {
+        case .success:
+            break
+        case .failure(let err):
+            XCTFail("Expected ephemeral AI Lab unlock to succeed: \(err)")
+        }
+
+        let inst1 = AiProviderInstance(
+            id: "ai_sim_1",
+            name: "DeepSeek 主力",
+            presetId: "deepseek",
+            protocolType: .openaiCompatible,
+            authMode: .apiKey,
+            baseUrl: "https://ai1.marco.test/v1",
+            model: "deepseek-chat"
+        )
+        let inst2 = AiProviderInstance(
+            id: "ai_sim_2",
+            name: "OpenRouter 订阅",
+            presetId: "openrouter",
+            protocolType: .openaiCompatible,
+            authMode: .openRouterOAuth,
+            baseUrl: "https://ai2.marco.test/v1",
+            model: "claude-3.7-sonnet",
+            oauthProviderId: "openrouter"
+        )
+        let inst3 = AiProviderInstance(
+            id: "ai_sim_3",
+            name: "Ollama 本地",
+            presetId: "ollama",
+            protocolType: .openaiCompatible,
+            authMode: .localNoAuth,
+            baseUrl: "http://127.0.0.1:11434/v1",
+            model: "qwen2.5:14b"
+        )
+        store.storage.saveAiProviderInstances([inst1, inst2, inst3])
+        var aiCfg = store.storage.aiConfig()
+        aiCfg.activeProfileId = inst1.id
+        store.storage.saveAiConfig(aiCfg)
+
+        let aiVC = AiConfigurationSubpageViewController(store: store)
+        let aiNav = UINavigationController(rootViewController: aiVC)
+        _ = await mountInWindow(aiNav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        await settle(seconds: 0.12)
+        window.layoutIfNeeded()
+
+        let aiDeck = aiVC.walletDeckForTesting
+        XCTAssertEqual(aiDeck.cardCountForTesting, 3, "AI Wallet Deck must mount all 3 configured AI account cards")
+        XCTAssertEqual(aiVC.orderedInstanceIdsForTesting, ["ai_sim_1", "ai_sim_2", "ai_sim_3"])
+        XCTAssertEqual(aiDeck.starredCardIdsForTesting, ["ai_sim_1"])
+
+        // Lift card #2 into floating visual bento popup and put it back
+        XCTAssertTrue(aiDeck.liftCard(withId: "ai_sim_2", animated: false))
+        window.layoutIfNeeded()
+        XCTAssertTrue(aiDeck.isFloatingCardVisibleForTesting)
+        aiDeck.putBackLiftedCard(animated: false)
+        window.layoutIfNeeded()
+        XCTAssertFalse(aiDeck.isFloatingCardVisibleForTesting)
+
+        // Custom reorder: move card #3 (`ai_sim_3`) to #1 slot while preserving `ai_sim_1` as starred primary
+        aiVC.reorderInstancesForTesting(from: 2, to: 0)
+        window.layoutIfNeeded()
+        XCTAssertEqual(aiVC.orderedInstanceIdsForTesting, ["ai_sim_3", "ai_sim_1", "ai_sim_2"])
+        XCTAssertEqual(aiDeck.cardIdsForTesting, ["ai_sim_3", "ai_sim_1", "ai_sim_2"])
+        XCTAssertEqual(aiDeck.starredCardIdsForTesting, ["ai_sim_1"], "Custom ordering must not clobber user's designated primary star")
+
+        // Disable `ai_sim_1` -> primary automatically promotes to first enabled card (`ai_sim_3`)
+        aiVC.setInstanceEnabledForTesting(id: "ai_sim_1", isEnabled: false)
+        window.layoutIfNeeded()
+        XCTAssertEqual(store.storage.aiConfig().activeProfileId, "ai_sim_3")
+    }
 }
 #endif
 

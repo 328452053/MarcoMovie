@@ -843,8 +843,18 @@ public final class AiService: @unchecked Sendable {
         let config = storage.aiConfig()
         let instances = storage.aiProviderInstances()
         let activeId = config.activeProfileId.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !activeId.isEmpty, let matched = instances.first(where: { $0.id == activeId }) {
-            return matched
+        if !activeId.isEmpty, let matchedEnabled = instances.first(where: { $0.id == activeId && $0.isEnabled }) {
+            return matchedEnabled
+        }
+        if let firstEnabled = instances.first(where: \.isEnabled) {
+            if !activeId.isEmpty || (config.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            {
+                return firstEnabled
+            }
+        }
+        if !activeId.isEmpty, let matchedDisabled = instances.first(where: { $0.id == activeId }) {
+            return matchedDisabled
         }
         if let first = instances.first,
            config.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -866,6 +876,29 @@ public final class AiService: @unchecked Sendable {
             fastModel: config.fastModel,
             appendV1Suffix: true
         )
+    }
+
+    /// Returns enabled AI provider instances ordered with the designated active primary card first,
+    /// followed by all remaining enabled instances in the user's exact custom-sorted card order.
+    public func orderedCandidateInstances() -> [AiProviderInstance] {
+        let instances = storage.aiProviderInstances()
+        guard !instances.isEmpty else {
+            return [activeProviderInstance()]
+        }
+        let enabled = instances.filter(\.isEnabled)
+        guard !enabled.isEmpty else {
+            return []
+        }
+        let activeId = storage.aiConfig().activeProfileId.trimmingCharacters(in: .whitespacesAndNewlines)
+        var ordered: [AiProviderInstance] = []
+        ordered.reserveCapacity(enabled.count)
+        if !activeId.isEmpty, let primary = enabled.first(where: { $0.id == activeId }) {
+            ordered.append(primary)
+        }
+        for inst in enabled where !ordered.contains(where: { $0.id == inst.id }) {
+            ordered.append(inst)
+        }
+        return ordered
     }
 
     public func hasUsableCredentials(for instance: AiProviderInstance? = nil) -> Bool {
@@ -1093,16 +1126,43 @@ public final class AiService: @unchecked Sendable {
             throw MarcoError.unsupported("AI 助手尚未启用")
         }
 
-        let instance = activeProviderInstance()
-        return try await executeCompletion(
-            instance: instance,
-            systemPrompt: systemPrompt,
-            userPrompt: userPrompt,
-            preferFastModel: preferFastModel,
-            timeoutSeconds: config.timeoutSeconds,
-            isPrivateSpace: isPrivateSpace,
-            recordUsage: true
-        )
+        let candidates = orderedCandidateInstances()
+        guard let primary = candidates.first else {
+            throw MarcoError.unsupported("所有 AI 服务账号均已停用，请至少启用一张账号卡片")
+        }
+
+        var primaryError: Error?
+        for (idx, candidate) in candidates.enumerated() {
+            if idx > 0 {
+                // Only fail over to secondary cards that actually have usable credentials and a model configured
+                let hasModel = !candidate.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !candidate.fastModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                guard hasModel && hasUsableCredentials(for: candidate) else {
+                    continue
+                }
+            }
+            do {
+                return try await executeCompletion(
+                    instance: candidate,
+                    systemPrompt: systemPrompt,
+                    userPrompt: userPrompt,
+                    preferFastModel: preferFastModel,
+                    timeoutSeconds: config.timeoutSeconds,
+                    isPrivateSpace: isPrivateSpace,
+                    recordUsage: true
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if primaryError == nil {
+                    primaryError = error
+                }
+                if idx == candidates.count - 1 {
+                    throw primaryError ?? error
+                }
+            }
+        }
+        throw primaryError ?? MarcoError.networkFailure("未能从已启用的 AI 服务账号获取响应（\(primary.name)）")
     }
 
     public func fetchModels(

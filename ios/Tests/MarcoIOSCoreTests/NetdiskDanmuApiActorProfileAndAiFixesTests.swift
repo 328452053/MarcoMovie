@@ -1420,5 +1420,256 @@ final class NetdiskDanmuApiActorProfileAndAiFixesTests: XCTestCase {
             "extractCatPawPstHeaders must never leak upstream account Cookie onto loopback requests"
         )
     }
+
+    // MARK: - 7. WebDAV Encrypted `.netdisk.json` Sidecar 3-Way Merge, UC Dual Complement & Privacy Space Isolation
+
+    private final class InMemoryWebDavMockTransport: WebDavTransportProtocol, @unchecked Sendable {
+        private let lock = NSLock()
+        private var files: [String: (body: Data, etag: String)] = [:]
+        private var rev: Int = 1
+
+        func rawBytes(for urlString: String) -> Data? {
+            lock.lock()
+            defer { lock.unlock() }
+            return files[urlString]?.body
+        }
+
+        func send(method: String, url: URL, headers: [String: String], body: Data?) async throws -> WebDavHttpResponse {
+            let key = url.absoluteString
+            let upper = method.uppercased()
+            lock.lock()
+            defer { lock.unlock() }
+
+            switch upper {
+            case "MKCOL":
+                return WebDavHttpResponse(statusCode: 201)
+            case "GET":
+                if let entry = files[key] {
+                    return WebDavHttpResponse(statusCode: 200, headers: ["ETag": entry.etag], body: entry.body)
+                }
+                return WebDavHttpResponse(statusCode: 404)
+            case "PUT":
+                if let inm = headers.first(where: { $0.key.lowercased() == "if-none-match" })?.value,
+                   inm == "*", files[key] != nil
+                {
+                    return WebDavHttpResponse(statusCode: 412)
+                }
+                if let im = headers.first(where: { $0.key.lowercased() == "if-match" })?.value,
+                   let existing = files[key], existing.etag != im
+                {
+                    return WebDavHttpResponse(statusCode: 412)
+                }
+                rev += 1
+                let nextEtag = "\"etag-\(rev)\""
+                files[key] = (body ?? Data(), nextEtag)
+                return WebDavHttpResponse(statusCode: 201, headers: ["ETag": nextEtag])
+            default:
+                return WebDavHttpResponse(statusCode: 405)
+            }
+        }
+    }
+
+    func testWebDavEncryptedNetdiskSidecarThreeWayMergeUcDualComplementAndPrivacyIsolation() async throws {
+        let dirA = try makeTempDir(prefix: "marco_webdav_nd_a")
+        let dirB = try makeTempDir(prefix: "marco_webdav_nd_b")
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+
+        XCTAssertEqual(
+            WebDavSyncService.resolveNetdiskSidecarUrl(
+                fromMainSyncUrl: "https://dav.marco.test/MarcoMovie/marco-movie-sync.json"
+            )?.absoluteString,
+            "https://dav.marco.test/MarcoMovie/marco-movie-sync.netdisk.json"
+        )
+
+        let transport = InMemoryWebDavMockTransport()
+        let storageA = IOSStorageManager(storageDirectory: dirA, keychain: InMemoryKeychainStore())
+        let storageB = IOSStorageManager(storageDirectory: dirB, keychain: InMemoryKeychainStore())
+
+        let davCfg = WebDavConfig(
+            url: "https://dav.marco.test/MarcoMovie/",
+            username: "sync_user@marco.test",
+            password: "StrongAppPassword#2026",
+            autoSync: true,
+            syncSubscriptions: true,
+            syncHistory: true,
+            syncDanmu: false,
+            syncNetdiskCookies: true
+        )
+        try storageA.saveWebDavConfig(davCfg)
+        try storageB.saveWebDavConfig(davCfg)
+
+        // Device A logs into public Quark, Baidu, and UC (PC Cookie half), PLUS a Privacy Space Baidu cookie!
+        try storageA.setPublicNetdiskCredential("__pus=quark_pub_secret_a_123456; __puus=puus_pub_a_123456", for: "quark")
+        try storageA.setPublicNetdiskCredential("BDUSS=baidu_pub_secret_a_123456; STOKEN=stoken_pub_a", for: "baidu")
+        try storageA.setPublicNetdiskCredential("__pus=uc_pc_cookie_secret_a_123456; __puus=uc_puus_a_123456", for: "uc")
+        try storageA.setPrivateNetdiskCredential("BDUSS=PRIVATE_SPACE_NEVER_UPLOAD_999999; STOKEN=priv_stoken", for: "baidu")
+
+        // Activate Privacy Space on Device A during syncNow to prove strict Outer Space isolation!
+        storageA.setActiveSpace(isPrivate: true)
+        let syncA = WebDavSyncService(storage: storageA, transport: transport)
+        let sumA1 = try await syncA.syncNow()
+        XCTAssertEqual(sumA1.netdiskSyncedCount, 3)
+
+        // 1. Raw bytes on WebDAV must be AES-256-GCM encrypted (zero plaintext cookies or private credentials!)
+        let sidecarKey = "https://dav.marco.test/MarcoMovie/marco-movie-sync.netdisk.json"
+        let rawSidecar = try XCTUnwrap(transport.rawBytes(for: sidecarKey))
+        let rawSidecarText = String(decoding: rawSidecar, as: UTF8.self)
+        XCTAssertTrue(rawSidecarText.contains("\"cipher\":\"aes-256-gcm\""))
+        XCTAssertFalse(rawSidecarText.contains("quark_pub_secret_a"), "Plaintext Quark cookie must never appear in WebDAV payload")
+        XCTAssertFalse(rawSidecarText.contains("baidu_pub_secret_a"), "Plaintext Baidu cookie must never appear in WebDAV payload")
+        XCTAssertFalse(rawSidecarText.contains("PRIVATE_SPACE_NEVER_UPLOAD"), "Privacy Space credential must NEVER enter WebDAV sidecar")
+
+        // 2. Wrong WebDAV password fails closed without leaking or corrupting data
+        var wrongCfg = davCfg
+        wrongCfg.password = "WrongPassword!"
+        XCTAssertThrowsError(
+            try WebDavSyncService.openNetdiskSyncEnvelope(rawSidecar, config: wrongCfg, sidecarUrl: URL(string: sidecarKey)!)
+        )
+
+        // 3. Device B syncs with matching WebDAV credentials and receives all 3 public netdisks (zero private leak)
+        let syncB = WebDavSyncService(storage: storageB, transport: transport)
+        let sumB1 = try await syncB.syncNow()
+        XCTAssertEqual(sumB1.netdiskSyncedCount, 3)
+        XCTAssertTrue(storageB.publicNetdiskCredential(for: "quark").contains("quark_pub_secret_a_123456"))
+        XCTAssertTrue(storageB.publicNetdiskCredential(for: "baidu").contains("baidu_pub_secret_a_123456"))
+        XCTAssertTrue(storageB.publicNetdiskCredential(for: "uc").contains("uc_pc_cookie_secret_a_123456"))
+        XCTAssertEqual(storageB.privateNetdiskCredential(for: "baidu"), "")
+
+        // 4. Device B deliberately logs out of public Baidu AND adds UC TV OpenAPI token on a fresh UC login
+        try await Task.sleep(nanoseconds: 5_000_000)
+        try storageB.removePublicNetdiskCredential(for: "baidu")
+        let tvOnlyUc = NetdiskService.mergeUcDualCredential(
+            existing: nil,
+            tvAccessToken: "uc_tv_access_b_8888",
+            tvRefreshToken: "uc_tv_refresh_b_9999",
+            tvDeviceId: "0123456789abcdef0123456789abcdef"
+        )
+        try storageB.setPublicNetdiskCredential(tvOnlyUc, for: "uc")
+
+        let sumB2 = try await syncB.syncNow()
+        XCTAssertEqual(sumB2.netdiskSyncedCount, 2, "Baidu logout tombstone leaves Quark + UC active")
+
+        // 5. Device A syncs again: public Baidu is removed by tombstone, Privacy Space Baidu stays untouched,
+        //    and UC automatically combines Device A's PC Cookie with Device B's TV Token into a complete dual credential!
+        let sumA2 = try await syncA.syncNow()
+        XCTAssertEqual(sumA2.netdiskSyncedCount, 2)
+        XCTAssertEqual(storageA.publicNetdiskCredential(for: "baidu"), "", "Newer remote logout tombstone must clear public Baidu")
+        XCTAssertTrue(
+            storageA.privateNetdiskCredential(for: "baidu").contains("PRIVATE_SPACE_NEVER_UPLOAD_999999"),
+            "Privacy Space Baidu credential must remain 100% untouched by public WebDAV sync"
+        )
+        let mergedUcOnA = NetdiskService.parseUcDualCredential(storageA.publicNetdiskCredential(for: "uc"))
+        XCTAssertTrue(mergedUcOnA.hasPcCookie, "Merged UC credential must retain PC cookie half")
+        XCTAssertTrue(mergedUcOnA.hasTvToken, "Merged UC credential must gain TV OpenAPI token half")
+        XCTAssertTrue(mergedUcOnA.isDualReady, "Complemented UC credential across devices must become dual-ready")
+    }
+
+    // MARK: - 8. Multi-Account AI Custom Priority Ordering, Enablement & Automatic Failover
+
+    func testMultiAccountAiCustomOrderingEnablementAndAutomaticFailover() async throws {
+        let tempDir = try makeTempDir(prefix: "marco_ai_wallet_failover")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let (storage, aiService) = try makeUnlockedAi(tempDir: tempDir, session: makeMockSession())
+
+        let card1 = AiProviderInstance(
+            id: "card_primary_ds",
+            name: "DeepSeek 主力",
+            presetId: "deepseek",
+            protocolType: .openaiCompatible,
+            authMode: .apiKey,
+            baseUrl: "https://ai-primary.marco.test/v1",
+            model: "deepseek-chat",
+            isEnabled: true
+        )
+        let card2Disabled = AiProviderInstance(
+            id: "card_disabled_mid",
+            name: "已停用备用卡",
+            presetId: "openai",
+            protocolType: .openaiCompatible,
+            authMode: .apiKey,
+            baseUrl: "https://ai-disabled.marco.test/v1",
+            model: "gpt-4o-mini",
+            isEnabled: false
+        )
+        let card3Backup = AiProviderInstance(
+            id: "card_backup_or",
+            name: "OpenRouter 顺位 #2",
+            presetId: "openrouter",
+            protocolType: .openaiCompatible,
+            authMode: .apiKey,
+            baseUrl: "https://ai-backup.marco.test/v1",
+            model: "openrouter-auto",
+            isEnabled: true
+        )
+        let card4Backup = AiProviderInstance(
+            id: "card_backup_third",
+            name: "硅基流动 顺位 #3",
+            presetId: "siliconflow",
+            protocolType: .openaiCompatible,
+            authMode: .apiKey,
+            baseUrl: "https://ai-third.marco.test/v1",
+            model: "Qwen2.5-72B",
+            isEnabled: true
+        )
+
+        // Custom user order: [card4Backup, card2Disabled, card3Backup, card1], while card1 is starred as primary!
+        storage.saveAiProviderInstances([card4Backup, card2Disabled, card3Backup, card1])
+        try storage.setAiSecret("sk-test-primary-1111111111", forProfileId: card1.id)
+        try storage.setAiSecret("sk-test-disabled-2222222222", forProfileId: card2Disabled.id)
+        try storage.setAiSecret("sk-test-backup3-3333333333", forProfileId: card3Backup.id)
+        try storage.setAiSecret("sk-test-backup4-4444444444", forProfileId: card4Backup.id)
+
+        var cfg = storage.aiConfig()
+        cfg.enabled = true
+        cfg.activeProfileId = card1.id
+        storage.saveAiConfig(cfg)
+
+        // Candidate order must try starred primary `card1` first, skip disabled `card2Disabled`,
+        // then follow exact custom card order (`card4Backup` -> `card3Backup`)!
+        XCTAssertEqual(
+            aiService.orderedCandidateInstances().map(\.id),
+            ["card_primary_ds", "card_backup_third", "card_backup_or"]
+        )
+
+        var hitHosts: [String] = []
+        let hostLock = NSLock()
+        V28MockURLProtocol.setHandler { req in
+            let url = req.url!
+            let host = url.host ?? ""
+            hostLock.lock()
+            hitHosts.append(host)
+            hostLock.unlock()
+
+            if host == "ai-primary.marco.test" {
+                let rateLimit = Data(#"{"error":{"message":"Rate limit exceeded"}}"#.utf8)
+                return (rateLimit, HTTPURLResponse(url: url, statusCode: 429, httpVersion: nil, headerFields: nil)!)
+            }
+            if host == "ai-third.marco.test" {
+                let overload = Data(#"{"error":{"message":"Upstream overloaded"}}"#.utf8)
+                return (overload, HTTPURLResponse(url: url, statusCode: 503, httpVersion: nil, headerFields: nil)!)
+            }
+            if host == "ai-backup.marco.test" {
+                let okPayload: [String: Any] = [
+                    "choices": [["message": ["content": "顺位容灾账号响应成功"]]],
+                    "usage": ["prompt_tokens": 10, "completion_tokens": 8],
+                ]
+                let data = try JSONSerialization.data(withJSONObject: okPayload)
+                return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            return (Data("{}".utf8), HTTPURLResponse(url: url, statusCode: 500, httpVersion: nil, headerFields: nil)!)
+        }
+
+        let res = try await aiService.complete(systemPrompt: "You are concise.", userPrompt: "Hello")
+        XCTAssertEqual(res.text, "顺位容灾账号响应成功")
+        XCTAssertEqual(
+            hitHosts,
+            ["ai-primary.marco.test", "ai-third.marco.test", "ai-backup.marco.test"],
+            "AiService.complete must fail over strictly in [primary -> custom card order] and completely skip disabled cards"
+        )
+    }
 }
 

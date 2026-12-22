@@ -586,6 +586,16 @@ public enum BackupCodec {
     }
 }
 
+public struct NetdiskCredentialSyncMeta: Codable, Equatable, Hashable, Sendable {
+    public var updatedAt: Int64
+    public var deletedAt: Int64
+
+    public init(updatedAt: Int64 = 0, deletedAt: Int64 = 0) {
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+    }
+}
+
 public struct WebDavConfig: Codable, Hashable, Sendable {
     public var url: String
     public var username: String
@@ -594,13 +604,16 @@ public struct WebDavConfig: Codable, Hashable, Sendable {
     public var syncSubscriptions: Bool
     public var syncHistory: Bool
     public var syncDanmu: Bool
+    public var syncNetdiskCookies: Bool
     public var lastSyncTimeMs: Int64
     public var lastSyncStatus: String
     public var lastDanmuSyncStatus: String
+    public var lastNetdiskSyncStatus: String
 
     private enum CodingKeys: String, CodingKey {
         case url, username, password, autoSync, syncSubscriptions, syncHistory
-        case syncDanmu, lastSyncTimeMs, lastSyncStatus, lastDanmuSyncStatus
+        case syncDanmu, syncNetdiskCookies
+        case lastSyncTimeMs, lastSyncStatus, lastDanmuSyncStatus, lastNetdiskSyncStatus
     }
 
     public init(
@@ -611,9 +624,11 @@ public struct WebDavConfig: Codable, Hashable, Sendable {
         syncSubscriptions: Bool = true,
         syncHistory: Bool = true,
         syncDanmu: Bool = true,
+        syncNetdiskCookies: Bool = true,
         lastSyncTimeMs: Int64 = 0,
         lastSyncStatus: String = "",
-        lastDanmuSyncStatus: String = ""
+        lastDanmuSyncStatus: String = "",
+        lastNetdiskSyncStatus: String = ""
     ) {
         self.url = url
         self.username = username
@@ -622,9 +637,11 @@ public struct WebDavConfig: Codable, Hashable, Sendable {
         self.syncSubscriptions = syncSubscriptions
         self.syncHistory = syncHistory
         self.syncDanmu = syncDanmu
+        self.syncNetdiskCookies = syncNetdiskCookies
         self.lastSyncTimeMs = lastSyncTimeMs
         self.lastSyncStatus = lastSyncStatus
         self.lastDanmuSyncStatus = lastDanmuSyncStatus
+        self.lastNetdiskSyncStatus = lastNetdiskSyncStatus
     }
 
     public init(from decoder: Decoder) throws {
@@ -636,9 +653,11 @@ public struct WebDavConfig: Codable, Hashable, Sendable {
         self.syncSubscriptions = try c.decodeIfPresent(Bool.self, forKey: .syncSubscriptions) ?? true
         self.syncHistory = try c.decodeIfPresent(Bool.self, forKey: .syncHistory) ?? true
         self.syncDanmu = try c.decodeIfPresent(Bool.self, forKey: .syncDanmu) ?? true
+        self.syncNetdiskCookies = try c.decodeIfPresent(Bool.self, forKey: .syncNetdiskCookies) ?? true
         self.lastSyncTimeMs = try c.decodeIfPresent(Int64.self, forKey: .lastSyncTimeMs) ?? 0
         self.lastSyncStatus = try c.decodeIfPresent(String.self, forKey: .lastSyncStatus) ?? ""
         self.lastDanmuSyncStatus = try c.decodeIfPresent(String.self, forKey: .lastDanmuSyncStatus) ?? ""
+        self.lastNetdiskSyncStatus = try c.decodeIfPresent(String.self, forKey: .lastNetdiskSyncStatus) ?? ""
     }
 
     public var isConfigured: Bool {
@@ -1114,6 +1133,7 @@ public final class IOSStorageManager: @unchecked Sendable {
     private var danmuAuthHintsCache: [String] = []
     private var danmuSyncDocCache = DanmuSourceSyncDocument()
     private var danmuSyncBaseDocCache: DanmuSourceSyncDocument?
+    private var netdiskSyncMetaCache: [String: NetdiskCredentialSyncMeta] = [:]
     private var aiConfigCache = AiConfig()
     private var aiProfilesCache: [AiProviderProfile] = []
     private var aiUsageCache = AiUsageSummary()
@@ -1344,6 +1364,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         danmuAuthHintsCache = readCodable(from: file("danmu_auth_hints.json")) ?? []
         danmuSyncDocCache = readCodable(from: file("danmu_sync_doc.json")) ?? DanmuSourceSyncDocument()
         danmuSyncBaseDocCache = readCodable(from: file("danmu_sync_base.json"))
+        netdiskSyncMetaCache = readCodable(from: file("netdisk_sync_meta.json")) ?? [:]
         aiConfigCache = readCodable(from: file("ai_config.json")) ?? AiConfig()
         aiProfilesCache = readCodable(from: file("ai_profiles.json")) ?? []
         if let loadedUsage: AiUsageSummary = readCodable(from: file("ai_usage.json")) {
@@ -5278,6 +5299,113 @@ public final class IOSStorageManager: @unchecked Sendable {
         return "netdisk.\(driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
     }
 
+    public struct PublicNetdiskSyncRecord: Codable, Equatable, Hashable, Sendable {
+        public var credential: String
+        public var updatedAt: Int64
+        public var deletedAt: Int64
+
+        public init(credential: String = "", updatedAt: Int64 = 0, deletedAt: Int64 = 0) {
+            self.credential = credential
+            self.updatedAt = updatedAt
+            self.deletedAt = deletedAt
+        }
+    }
+
+    public func netdiskSyncMetadata(for driveKey: String) -> NetdiskCredentialSyncMeta {
+        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let canonicalKey = NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
+        lock.lock()
+        defer { lock.unlock() }
+        return netdiskSyncMetaCache[canonicalKey] ?? NetdiskCredentialSyncMeta()
+    }
+
+    public func capturePublicNetdiskSyncState() -> [String: PublicNetdiskSyncRecord] {
+        lock.lock()
+        let metaSnapshot = netdiskSyncMetaCache
+        lock.unlock()
+
+        var records: [String: PublicNetdiskSyncRecord] = [:]
+        for provider in NetdiskProvider.allCases {
+            let key = provider.rawValue
+            let cred = publicNetdiskCredential(for: key)
+            let meta = metaSnapshot[key] ?? NetdiskCredentialSyncMeta()
+            if !cred.isEmpty {
+                let effectiveUpdated = meta.updatedAt > 0 ? meta.updatedAt : 1
+                records[key] = PublicNetdiskSyncRecord(
+                    credential: cred,
+                    updatedAt: effectiveUpdated,
+                    deletedAt: 0
+                )
+            } else if meta.deletedAt > 0 {
+                records[key] = PublicNetdiskSyncRecord(
+                    credential: "",
+                    updatedAt: meta.updatedAt,
+                    deletedAt: meta.deletedAt
+                )
+            }
+        }
+        return records
+    }
+
+    @discardableResult
+    public func applyMergedPublicNetdiskSyncState(_ merged: [String: PublicNetdiskSyncRecord]) -> Bool {
+        var mutated = false
+        var nextMeta: [String: NetdiskCredentialSyncMeta] = [:]
+
+        for provider in NetdiskProvider.allCases {
+            let key = provider.rawValue
+            let currentCred = publicNetdiskCredential(for: key)
+            guard let target = merged[key] else {
+                if !currentCred.isEmpty {
+                    try? deleteCachedKeychain(forAccount: provider.keychainKey)
+                    try? deleteCachedKeychain(forAccount: "netdisk.\(key)")
+                    mutated = true
+                }
+                continue
+            }
+
+            let trimmedTarget = target.credential.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedTarget.isEmpty && target.updatedAt >= target.deletedAt,
+               let normalized = try? NetdiskSessionValidator.validateCredential(driveKey: key, rawCredential: trimmedTarget)
+            {
+                if currentCred != normalized {
+                    try? setCachedKeychainString(normalized, forAccount: provider.keychainKey)
+                    try? deleteCachedKeychain(forAccount: "netdisk.\(key)")
+                    mutated = true
+                }
+                nextMeta[key] = NetdiskCredentialSyncMeta(
+                    updatedAt: max(1, target.updatedAt),
+                    deletedAt: 0
+                )
+            } else {
+                if !currentCred.isEmpty {
+                    try? deleteCachedKeychain(forAccount: provider.keychainKey)
+                    try? deleteCachedKeychain(forAccount: "netdisk.\(key)")
+                    mutated = true
+                }
+                if target.deletedAt > 0 || target.updatedAt > 0 {
+                    nextMeta[key] = NetdiskCredentialSyncMeta(
+                        updatedAt: target.updatedAt,
+                        deletedAt: target.deletedAt
+                    )
+                }
+            }
+        }
+
+        lock.lock()
+        let metaChanged = (netdiskSyncMetaCache != nextMeta)
+        if metaChanged {
+            netdiskSyncMetaCache = nextMeta
+            writeCodableAtomically(netdiskSyncMetaCache, to: file("netdisk_sync_meta.json"))
+        }
+        lock.unlock()
+
+        if mutated {
+            bumpConfigVersion()
+        }
+        return mutated
+    }
+
     public func setPublicNetdiskCredential(_ credential: String, for provider: NetdiskProvider) throws {
         try setPublicNetdiskCredential(credential, for: provider.rawValue)
     }
@@ -5289,11 +5417,21 @@ public final class IOSStorageManager: @unchecked Sendable {
         }
         let canonicalKey = provider.rawValue
         let normalized = try NetdiskSessionValidator.validateCredential(driveKey: canonicalKey, rawCredential: credential)
+        let previousCred = publicNetdiskCredential(for: canonicalKey)
         try setCachedKeychainString(normalized, forAccount: provider.keychainKey)
         try? deleteCachedKeychain(forAccount: "netdisk.\(canonicalKey)")
         if rawKey != canonicalKey {
             try? deleteCachedKeychain(forAccount: "netdisk.\(rawKey)")
         }
+        lock.lock()
+        let prevMeta = netdiskSyncMetaCache[canonicalKey] ?? NetdiskCredentialSyncMeta()
+        if previousCred != normalized || prevMeta.updatedAt <= 0 || prevMeta.deletedAt > 0 {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let nextTs = max(nowMs, max(prevMeta.updatedAt, prevMeta.deletedAt) + 1)
+            netdiskSyncMetaCache[canonicalKey] = NetdiskCredentialSyncMeta(updatedAt: nextTs, deletedAt: 0)
+            writeCodableAtomically(netdiskSyncMetaCache, to: file("netdisk_sync_meta.json"))
+        }
+        lock.unlock()
         bumpConfigVersion()
     }
 
@@ -5390,10 +5528,25 @@ public final class IOSStorageManager: @unchecked Sendable {
     public func removePublicNetdiskCredential(for driveKey: String) throws {
         let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let canonicalKey = NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
+        let hadCredential = !publicNetdiskCredential(for: canonicalKey).isEmpty
         try deleteCachedKeychain(forAccount: Self.netdiskAccountKey(for: canonicalKey))
         try? deleteCachedKeychain(forAccount: "netdisk.\(canonicalKey)")
         if rawKey != canonicalKey {
             try? deleteCachedKeychain(forAccount: "netdisk.\(rawKey)")
+        }
+        if NetdiskProvider.fromKey(canonicalKey) != nil {
+            lock.lock()
+            let prevMeta = netdiskSyncMetaCache[canonicalKey] ?? NetdiskCredentialSyncMeta()
+            if hadCredential || prevMeta.updatedAt > 0 {
+                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                let nextDeleted = max(nowMs, max(prevMeta.updatedAt, prevMeta.deletedAt) + 1)
+                netdiskSyncMetaCache[canonicalKey] = NetdiskCredentialSyncMeta(
+                    updatedAt: prevMeta.updatedAt,
+                    deletedAt: nextDeleted
+                )
+                writeCodableAtomically(netdiskSyncMetaCache, to: file("netdisk_sync_meta.json"))
+            }
+            lock.unlock()
         }
         bumpConfigVersion()
     }
