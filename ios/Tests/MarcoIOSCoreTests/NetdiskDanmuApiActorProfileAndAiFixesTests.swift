@@ -1104,6 +1104,10 @@ final class NetdiskDanmuApiActorProfileAndAiFixesTests: XCTestCase {
             "饰 洪泰拉"
         )
         XCTAssertEqual(
+            ActorProfileService.extractActorRoleFromWorkSynopsis("该剧围绕一位失忆女性洪泰拉（李智雅饰）展开。", actorName: "李智雅"),
+            "饰 洪泰拉"
+        )
+        XCTAssertEqual(
             ActorProfileService.extractActorRoleFromWorkSynopsis("性格古怪的女巡警车奉善（李智雅 饰）与徐载熙相识。", actorName: "李智雅"),
             "饰 车奉善"
         )
@@ -1114,6 +1118,13 @@ final class NetdiskDanmuApiActorProfileAndAiFixesTests: XCTestCase {
         XCTAssertEqual(
             ActorProfileService.extractActorRoleFromWorkSynopsis("李智雅在剧中扮演离婚解决师金莎拉一角。", actorName: "李智雅"),
             "饰 金莎拉"
+        )
+        XCTAssertNil(
+            ActorProfileService.extractActorRoleFromWorkSynopsis("李智雅在剧中饰演一位女警察。", actorName: "李智雅"),
+            "Bare occupation noun without a personal character name must return nil"
+        )
+        XCTAssertNil(
+            ActorProfileService.extractActorRoleFromWorkSynopsis("李智雅在剧中扮演一个小角色。", actorName: "李智雅")
         )
 
         let doubanBundle = ActorProfileService.PartialActorBundle(

@@ -3267,13 +3267,13 @@ public actor ActorProfileService {
         var s = stripRoleDescriptorPrefixes(raw)
         guard !s.isEmpty else { return nil }
 
-        // Reject descriptive clauses that clearly aren't a character's personal name
-        for badPrefix in ["了一", "一个", "一位", "一名", "该剧", "本片", "剧中", "片中", "同名"] {
-            if s.hasPrefix(badPrefix) { return nil }
-        }
-
-        // If clause particles precede the name (`...的李书晶`, `围绕失忆女性洪泰拉`, `以沈秀莲`), keep only the trailing noun phrase
-        for sep in ["围绕", "讲述", "名为", "叫做", "饰演", "扮演", "的", "之", "以", "由", "与", "和", "及", "为", "是", "叫"] {
+        // 1. Split clause particles & narrative starters (`该剧围绕失忆女性洪泰拉` -> `失忆女性洪泰拉`, `...的李书晶` -> `李书晶`, `以沈秀莲` -> `沈秀莲`)
+        let clauseSeparators = [
+            "围绕", "讲述", "聚焦", "刻画", "描写", "名为", "叫做", "饰演", "扮演",
+            "该剧", "本片", "剧中", "片中",
+            "的", "之", "以", "由", "与", "和", "及", "为", "是", "叫",
+        ]
+        for sep in clauseSeparators {
             if let range = s.range(of: sep, options: .backwards) {
                 let tail = String(s[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
                 if tail.count >= 2 {
@@ -3285,6 +3285,20 @@ public actor ActorProfileService {
         }
 
         s = stripRoleDescriptorPrefixes(s)
+
+        // 2. Strip leading indefinite quantifiers (`一位失忆女性洪泰拉` -> `失忆女性洪泰拉`) only when characters remain;
+        //    bare occupation nouns (`一位女警察` -> `女警察`) are blocked below by `genericBlocked`.
+        for quant in ["了一位", "了一个", "了一名", "一位", "一个", "一名"] {
+            if s.hasPrefix(quant) && s.count >= quant.count + 2 {
+                s = String(s.dropFirst(quant.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+
+        // 3. Reject leftover non-name descriptive prefixes
+        for badPrefix in ["了一", "一个", "一位", "一名", "该剧", "本片", "剧中", "片中", "同名", "小角色", "大反派"] {
+            if s.hasPrefix(badPrefix) { return nil }
+        }
 
         for occ in occupationAndModifierPrefixes {
             if s.hasPrefix(occ) && s.count >= occ.count + 2 {
@@ -3302,11 +3316,13 @@ public actor ActorProfileService {
             }
         }
 
-        let genericBlocked: Set<String> = [
+        var genericBlocked: Set<String> = [
             "男主角", "女主角", "主角", "男一号", "女一号", "男二号", "女二号", "男主", "女主",
-            "重要角色", "主要角色", "自己", "本人", "演员", "主演", "客串", "配角",
-            "电影", "电视剧", "作品", "故事", "角色", "人物", "特工", "警察", "医生", "律师",
+            "重要角色", "主要角色", "小角色", "反派", "大反派", "自己", "本人", "演员", "主演", "客串", "配角",
+            "电影", "电视剧", "作品", "故事", "角色", "人物",
         ]
+        genericBlocked.formUnion(occupationAndModifierPrefixes)
+
         guard s.count >= 2, s.count <= 8, !genericBlocked.contains(s), containsCjk(s), !containsHangulOrKana(s) else {
             return nil
         }
