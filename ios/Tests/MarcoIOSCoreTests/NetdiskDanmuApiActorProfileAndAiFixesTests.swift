@@ -165,8 +165,21 @@ final class NetdiskDanmuApiActorProfileAndAiFixesTests: XCTestCase {
         XCTAssertEqual(reloadedStorage.publicDanmuSettings().danmuApiToken, "my_custom_token")
         XCTAssertEqual(reloadedStorage.publicDanmuSettings().danmuApiBaseUrl, "https://danmu.marco.test/api/v2/")
 
-        reloadedStorage.resetAllData()
+        _ = try reloadedStorage.importOuterSettingsIntoPrivacySpace(scope: .allSettingsOnly)
+        reloadedStorage.flushPendingDiskWrites()
+        XCTAssertEqual(reloadedStorage.privateDanmuSettings().danmuApiToken, "my_custom_token")
+        let privJsonOnDisk = try String(
+            contentsOf: tempDir.appendingPathComponent("private_danmu_settings.json"),
+            encoding: .utf8
+        )
+        XCTAssertFalse(
+            privJsonOnDisk.contains("my_custom_token"),
+            "private_danmu_settings.json must scrub danmuApiToken and store it in private Keychain"
+        )
+
+        try reloadedStorage.resetAllData()
         XCTAssertEqual(reloadedStorage.publicDanmuSettings().danmuApiToken, "")
+        XCTAssertEqual(reloadedStorage.privateDanmuSettings().danmuApiToken, "")
 
         // 3. FongMi multi-platform payload parsing + `segmentList` POST `/api/v2/segmentcomment` + `/api/config` probe
         let fongmiRaw = Data("""

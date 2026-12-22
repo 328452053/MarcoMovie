@@ -540,7 +540,7 @@ public actor ActorProfileService {
 
     // MARK: - Partial Bundle Fetchers (TMDB, Douban Rexxar, Baidu Baike)
 
-    private struct PartialActorBundle: Sendable {
+    internal struct PartialActorBundle: Sendable {
         var foreignName: String = ""
         var profession: String = ""
         var birthday: String = ""
