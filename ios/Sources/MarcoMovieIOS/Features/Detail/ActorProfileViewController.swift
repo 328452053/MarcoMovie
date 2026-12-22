@@ -1,17 +1,105 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-// Marco Movie iOS — Actor Profile Library (Adaptive HD Rotating Hero Portrait, Bio Card & 3-Column Sortable Poster Wall)
+// Marco Movie iOS — Actor Profile Library (Official HD Rotating Hero, Extended Bio Metrics, Top-Right Avatar Badge & 3-Column Works)
 
 import MarcoIOSCore
 import UIKit
 
-// MARK: - Upper Hero Showcase + Middle Biography + Sort Header Cell
+// MARK: - Structured Biography Layout Metrics Helper
+
+private enum ActorBiographyLayoutHelper {
+    static let bodyFont = UIFont.systemFont(ofSize: 13.5, weight: .regular)
+    static let lineSpacing: CGFloat = 4.0
+
+    static var collapsedFourLineMaxHeight: CGFloat {
+        ceil(bodyFont.lineHeight * 4.0 + lineSpacing * 3.0) + 2.0
+    }
+
+    static func makeAttributedBiography(_ text: String, color: UIColor = MarcoColors.secondaryText) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = lineSpacing
+        return NSAttributedString(
+            string: text,
+            attributes: [
+                .font: bodyFont,
+                .foregroundColor: color,
+                .paragraphStyle: paragraph,
+            ]
+        )
+    }
+
+    static func fullRows(for detail: ActorProfileDetail) -> [(symbol: String, label: String, value: String)] {
+        var rows: [(String, String, String)] = []
+        if !detail.profession.isEmpty {
+            rows.append(("person.fill", "身份", detail.profession))
+        }
+        if !detail.birthday.isEmpty {
+            rows.append(("calendar", "出生", detail.birthday))
+        }
+        if !detail.birthplace.isEmpty {
+            rows.append(("mappin.and.ellipse", "出生地", detail.birthplace))
+        }
+        if !detail.almaMater.isEmpty {
+            rows.append(("graduationcap.fill", "毕业院校", detail.almaMater))
+        }
+        return rows
+    }
+
+    static func metricPills(for detail: ActorProfileDetail) -> [(symbol: String, label: String, value: String)] {
+        var pills: [(String, String, String)] = []
+        if !detail.height.isEmpty {
+            pills.append(("ruler", "身高", detail.height))
+        }
+        if !detail.weight.isEmpty {
+            pills.append(("scalemass", "体重", detail.weight))
+        }
+        if !detail.measurements.isEmpty {
+            pills.append(("figure.stand", "三围", detail.measurements))
+        }
+        if !detail.bloodType.isEmpty {
+            pills.append(("drop.fill", "血型", detail.bloodType))
+        }
+        if !detail.constellation.isEmpty {
+            pills.append(("sparkles", "星座", detail.constellation))
+        }
+        if !detail.mbti.isEmpty {
+            pills.append(("person.text.rectangle", "MBTI", detail.mbti))
+        }
+        return pills
+    }
+
+    static func measureBiography(
+        displayBio: String,
+        hasRealBio: Bool,
+        innerWidth: CGFloat,
+        isExpanded: Bool
+    ) -> (measuredHeight: CGFloat, shouldOfferExpand: Bool) {
+        let attr = makeAttributedBiography(displayBio)
+        let fullRect = attr.boundingRect(
+            with: CGSize(width: max(120, innerWidth), height: 12_000),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            context: nil
+        )
+        let fullHeight = ceil(fullRect.height)
+        let collapsedLimit = collapsedFourLineMaxHeight
+        let shouldOfferExpand = hasRealBio && (fullHeight > collapsedLimit + 2.0)
+
+        if !shouldOfferExpand {
+            return (max(20, fullHeight + 4.0), false)
+        }
+        if isExpanded {
+            return (max(20, fullHeight + 6.0), true)
+        }
+        return (min(fullHeight, collapsedLimit) + 4.0, true)
+    }
+}
+
+// MARK: - Upper Hero Showcase + Middle Rich Biography + Sort Header Cell
 
 private final class ActorProfileOverviewCell: UICollectionViewCell {
     static let reuseIdentifier = "ActorProfileOverviewCell"
 
     var onTapShuffleHero: (() -> Void)?
     var onTapToggleBio: (() -> Void)?
-    var onTapSearchAll: (() -> Void)?
     var onSelectSortOrder: ((ActorWorksSortOrder) -> Void)?
 
     // Upper Hero Showcase
@@ -39,8 +127,8 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
         ],
         locations: [0.0, 0.50, 0.86, 1.0]
     )
-    private let actorTitleLabel = UILabel()
-    private let foreignSubtitleLabel = UILabel()
+    let actorTitleLabel = UILabel()
+    let foreignSubtitleLabel = UILabel()
     private let roleBadgeLabel = UILabel()
     private let shuffleHeroButton = UIButton(type: .system)
 
@@ -49,10 +137,10 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
     private var bioLeadingConstraint: NSLayoutConstraint!
     private var bioTrailingConstraint: NSLayoutConstraint!
     private let bioSectionTitleLabel = UILabel()
-    private let searchAllButton = UIButton(type: .system)
     private let metaChipsStack = UIStackView()
-    private let biographyLabel = UILabel()
-    private let expandBioButton = UIButton(type: .system)
+    private let metricPillsGridStack = UIStackView()
+    let biographyLabel = UILabel()
+    let expandBioButton = UIButton(type: .system)
 
     // Lower Works Header + 3-Option Sort Bar
     private let worksHeaderRow = UIView()
@@ -143,8 +231,9 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
 
         foreignSubtitleLabel.translatesAutoresizingMaskIntoConstraints = false
         foreignSubtitleLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .medium)
-        foreignSubtitleLabel.textColor = UIColor.white.withAlphaComponent(0.76)
+        foreignSubtitleLabel.textColor = UIColor.white.withAlphaComponent(0.78)
         foreignSubtitleLabel.numberOfLines = 1
+        foreignSubtitleLabel.accessibilityIdentifier = "marco.actor_profile.hero_subtitle"
         heroContainer.addSubview(foreignSubtitleLabel)
 
         shuffleHeroButton.translatesAutoresizingMaskIntoConstraints = false
@@ -164,7 +253,7 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
         }, for: .touchUpInside)
         heroContainer.addSubview(shuffleHeroButton)
 
-        // 2. Middle Biography Card
+        // 2. Middle Biography & Extended Personal Metrics Card
         bioCard.translatesAutoresizingMaskIntoConstraints = false
         bioCard.backgroundColor = MarcoColors.cardSurface
         bioCard.applyContinuousCorners(18)
@@ -178,40 +267,33 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
         bioSectionTitleLabel.textColor = MarcoColors.primaryText
         bioCard.addSubview(bioSectionTitleLabel)
 
-        searchAllButton.translatesAutoresizingMaskIntoConstraints = false
-        searchAllButton.setImage(MarcoSymbols.image("magnifyingglass", pointSize: 11.5, weight: .semibold), for: .normal)
-        searchAllButton.setTitle(" 全网搜TA", for: .normal)
-        searchAllButton.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
-        searchAllButton.tintColor = MarcoColors.accentTint
-        searchAllButton.setTitleColor(MarcoColors.accentTint, for: .normal)
-        searchAllButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
-        searchAllButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
-        searchAllButton.applyContinuousCorners(12)
-        searchAllButton.accessibilityIdentifier = "marco.actor_profile.search_all_button"
-        searchAllButton.addAction(UIAction { [weak self] _ in
-            MarcoHaptics.selection()
-            self?.onTapSearchAll?()
-        }, for: .touchUpInside)
-        bioCard.addSubview(searchAllButton)
-
         let bioBodyStack = UIStackView()
         bioBodyStack.translatesAutoresizingMaskIntoConstraints = false
         bioBodyStack.axis = .vertical
-        bioBodyStack.spacing = 8
+        bioBodyStack.spacing = 10
         bioCard.addSubview(bioBodyStack)
 
         metaChipsStack.axis = .vertical
         metaChipsStack.spacing = 6
         bioBodyStack.addArrangedSubview(metaChipsStack)
 
-        biographyLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .regular)
+        metricPillsGridStack.axis = .vertical
+        metricPillsGridStack.spacing = 6
+        metricPillsGridStack.accessibilityIdentifier = "marco.actor_profile.metrics_grid"
+        bioBodyStack.addArrangedSubview(metricPillsGridStack)
+
+        biographyLabel.font = ActorBiographyLayoutHelper.bodyFont
         biographyLabel.textColor = MarcoColors.secondaryText
         biographyLabel.numberOfLines = 4
+        biographyLabel.accessibilityIdentifier = "marco.actor_profile.biography_label"
         bioBodyStack.addArrangedSubview(biographyLabel)
 
+        expandBioButton.translatesAutoresizingMaskIntoConstraints = false
         expandBioButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
         expandBioButton.setTitleColor(MarcoColors.accentTint, for: .normal)
         expandBioButton.contentHorizontalAlignment = .leading
+        expandBioButton.accessibilityIdentifier = "marco.actor_profile.expand_bio_button"
+        expandBioButton.heightAnchor.constraint(equalToConstant: 26).isActive = true
         expandBioButton.addAction(UIAction { [weak self] _ in
             MarcoHaptics.light()
             self?.onTapToggleBio?()
@@ -306,15 +388,12 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
 
             bioSectionTitleLabel.topAnchor.constraint(equalTo: bioCard.topAnchor, constant: 15),
             bioSectionTitleLabel.leadingAnchor.constraint(equalTo: bioCard.leadingAnchor, constant: 16),
-
-            searchAllButton.centerYAnchor.constraint(equalTo: bioSectionTitleLabel.centerYAnchor),
-            searchAllButton.trailingAnchor.constraint(equalTo: bioCard.trailingAnchor, constant: -14),
-            searchAllButton.leadingAnchor.constraint(greaterThanOrEqualTo: bioSectionTitleLabel.trailingAnchor, constant: 10),
+            bioSectionTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: bioCard.trailingAnchor, constant: -16),
 
             bioBodyStack.topAnchor.constraint(equalTo: bioSectionTitleLabel.bottomAnchor, constant: 12),
             bioBodyStack.leadingAnchor.constraint(equalTo: bioCard.leadingAnchor, constant: 16),
             bioBodyStack.trailingAnchor.constraint(equalTo: bioCard.trailingAnchor, constant: -16),
-            bioBodyStack.bottomAnchor.constraint(equalTo: bioCard.bottomAnchor, constant: -14),
+            bioBodyStack.bottomAnchor.constraint(equalTo: bioCard.bottomAnchor, constant: -15),
 
             worksHeaderRow.topAnchor.constraint(equalTo: bioCard.bottomAnchor, constant: 20),
             worksHeaderLeadingConstraint,
@@ -344,6 +423,7 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
 
     func configure(
         detail: ActorProfileDetail,
+        containerWidth: CGFloat,
         heroHeight: CGFloat,
         horizontalMargin: CGFloat,
         heroImage: UIImage?,
@@ -366,8 +446,9 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
         let profText = detail.profession.isEmpty ? "演职员" : detail.profession
         roleBadgeLabel.text = "  \(profText)  "
 
-        if !detail.foreignName.isEmpty {
-            foreignSubtitleLabel.text = detail.foreignName
+        let formattedSubtitle = ActorProfileService.displaySubtitle(for: detail)
+        if !formattedSubtitle.isEmpty {
+            foreignSubtitleLabel.text = formattedSubtitle
         } else if !detail.birthplace.isEmpty {
             foreignSubtitleLabel.text = detail.birthplace
         } else {
@@ -391,29 +472,52 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
             monogramLabel.isHidden = false
         }
 
-        // Rebuild structured metadata rows
+        // 1. Rebuild structured full-width metadata rows (身份 / 出生 / 出生地 / 毕业院校)
         for v in metaChipsStack.arrangedSubviews {
             metaChipsStack.removeArrangedSubview(v)
             v.removeFromSuperview()
         }
-        var metaPairs: [(symbol: String, label: String, value: String)] = []
-        if !detail.profession.isEmpty {
-            metaPairs.append(("person.fill", "身份", detail.profession))
-        }
-        if !detail.birthday.isEmpty {
-            let bdayValue = detail.constellation.isEmpty ? detail.birthday : "\(detail.birthday) · \(detail.constellation)"
-            metaPairs.append(("calendar", "出生", bdayValue))
-        } else if !detail.constellation.isEmpty {
-            metaPairs.append(("sparkles", "星座", detail.constellation))
-        }
-        if !detail.birthplace.isEmpty {
-            metaPairs.append(("mappin.and.ellipse", "出生地", detail.birthplace))
-        }
-        for pair in metaPairs {
+        let rows = ActorBiographyLayoutHelper.fullRows(for: detail)
+        for pair in rows {
             metaChipsStack.addArrangedSubview(Self.makeMetaRow(symbol: pair.symbol, label: pair.label, value: pair.value))
         }
-        metaChipsStack.isHidden = metaPairs.isEmpty
+        metaChipsStack.isHidden = rows.isEmpty
 
+        // 2. Rebuild 2-column compact metric pills grid (身高 / 体重 / 三围 / 血型 / 星座 / MBTI)
+        for v in metricPillsGridStack.arrangedSubviews {
+            metricPillsGridStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        let pills = ActorBiographyLayoutHelper.metricPills(for: detail)
+        if !pills.isEmpty {
+            var idx = 0
+            while idx < pills.count {
+                let rowStack = UIStackView()
+                rowStack.axis = .horizontal
+                rowStack.distribution = .fillEqually
+                rowStack.spacing = 8
+                rowStack.translatesAutoresizingMaskIntoConstraints = false
+                rowStack.heightAnchor.constraint(equalToConstant: 30).isActive = true
+
+                let left = pills[idx]
+                rowStack.addArrangedSubview(Self.makeMetricPill(symbol: left.symbol, label: left.label, value: left.value))
+                if idx + 1 < pills.count {
+                    let right = pills[idx + 1]
+                    rowStack.addArrangedSubview(Self.makeMetricPill(symbol: right.symbol, label: right.label, value: right.value))
+                } else {
+                    let spacer = UIView()
+                    spacer.backgroundColor = .clear
+                    rowStack.addArrangedSubview(spacer)
+                }
+                metricPillsGridStack.addArrangedSubview(rowStack)
+                idx += 2
+            }
+            metricPillsGridStack.isHidden = false
+        } else {
+            metricPillsGridStack.isHidden = true
+        }
+
+        // 3. Biography + exact measured overflow detection (never clips multi-paragraph bios without an expand button!)
         let bioText = detail.biography.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayBio: String
         if !bioText.isEmpty {
@@ -421,22 +525,20 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
         } else if isLoading {
             displayBio = "正在检索演员个人简介与代表作品…"
         } else {
-            displayBio = "暂无更多文字简介，可在下方浏览个人参演作品或点击右上角「全网搜TA」检索全部片源。"
+            displayBio = "暂无更多文字简介，可在下方按时间、热度或评分浏览参演作品。"
         }
 
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 4
-        biographyLabel.attributedText = NSAttributedString(
-            string: displayBio,
-            attributes: [
-                .font: UIFont.systemFont(ofSize: 13.5, weight: .regular),
-                .foregroundColor: MarcoColors.secondaryText,
-                .paragraphStyle: paragraph,
-            ]
+        let bioInnerW = max(140, containerWidth - horizontalMargin * 2 - 32)
+        let (_, shouldOfferExpand) = ActorBiographyLayoutHelper.measureBiography(
+            displayBio: displayBio,
+            hasRealBio: !bioText.isEmpty,
+            innerWidth: bioInnerW,
+            isExpanded: isBioExpanded
         )
-        biographyLabel.numberOfLines = isBioExpanded ? 0 : 4
 
-        let shouldOfferExpand = bioText.count > 96
+        biographyLabel.attributedText = ActorBiographyLayoutHelper.makeAttributedBiography(displayBio)
+        biographyLabel.numberOfLines = (!shouldOfferExpand || isBioExpanded) ? 0 : 4
+
         expandBioButton.isHidden = !shouldOfferExpand
         expandBioButton.setTitle(isBioExpanded ? "收起简介 ▲" : "展开全部简介 ▼", for: .normal)
 
@@ -447,11 +549,9 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
     }
 
     /// Adapts how the HD portrait or character still fills the hero viewport:
-    /// - When a vertical portrait (`imgAspect < 0.92`) renders inside a wide landscape/tablet viewport
-    ///   (`boxAspect > 1.25`), activates the dual-layer blurred cinema ambient backdrop + sharp centered portrait
-    ///   so faces are never chopped off!
-    /// - When photo orientation matches the viewport (portrait-in-portrait or landscape-still-in-landscape),
-    ///   uses full-bleed `.scaleAspectFill` with top-weighted `contentsRect` headroom bias so foreheads/eyes stay intact.
+    /// - Vertical portrait inside wide landscape/tablet viewport (`boxAspect > 1.25 && imgAspect < 0.92`) activates
+    ///   dual-layer blurred cinema backdrop + sharp centered portrait so faces are never chopped off.
+    /// - Matched orientation uses full-bleed `.scaleAspectFill` with top-weighted `contentsRect` headroom bias.
     private func applyAdaptiveHeroFraming() {
         guard let img = currentHeroImage else { return }
         let boxW = max(1, heroContainer.bounds.width)
@@ -462,7 +562,6 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
         let imgAspect = imgW / imgH
 
         if boxAspect > 1.25 && imgAspect < 0.92 {
-            // Dual-layer cinema framing for vertical portrait inside wide landscape stage
             ambientBackdropImageView.image = img
             ambientBackdropImageView.isHidden = false
             ambientBlurView.isHidden = false
@@ -472,7 +571,6 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
             ambientBackdropImageView.isHidden = true
             ambientBlurView.isHidden = true
             heroImageView.contentMode = .scaleAspectFill
-            // Top-weighted crop bias when image is taller than the viewport box
             if imgAspect < boxAspect {
                 let visibleHeightRatio = min(1.0, max(0.35, imgAspect / boxAspect))
                 let topOffset = max(0.0, (1.0 - visibleHeightRatio) * 0.14)
@@ -521,6 +619,58 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
         row.addArrangedSubview(keyLbl)
         row.addArrangedSubview(valLbl)
         return row
+    }
+
+    private static func makeMetricPill(symbol: String, label: String, value: String) -> UIView {
+        let pill = UIView()
+        pill.backgroundColor = UIColor.white.withAlphaComponent(0.05)
+        pill.applyContinuousCorners(9)
+        pill.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.09))
+
+        let icon = UIImageView(
+            image: MarcoSymbols.image(
+                symbol,
+                pointSize: 11,
+                weight: .semibold,
+                hierarchicalColor: MarcoColors.accentTint
+            )
+        )
+        icon.contentMode = .scaleAspectFit
+        icon.translatesAutoresizingMaskIntoConstraints = false
+
+        let keyLbl = UILabel()
+        keyLbl.translatesAutoresizingMaskIntoConstraints = false
+        keyLbl.text = label
+        keyLbl.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+        keyLbl.textColor = MarcoColors.tertiaryText
+        keyLbl.setContentHuggingPriority(.required, for: .horizontal)
+        keyLbl.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let valLbl = UILabel()
+        valLbl.translatesAutoresizingMaskIntoConstraints = false
+        valLbl.text = value
+        valLbl.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        valLbl.textColor = MarcoColors.primaryText
+        valLbl.lineBreakMode = .byTruncatingTail
+
+        pill.addSubview(icon)
+        pill.addSubview(keyLbl)
+        pill.addSubview(valLbl)
+
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 9),
+            icon.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 14),
+            icon.heightAnchor.constraint(equalToConstant: 14),
+
+            keyLbl.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 5),
+            keyLbl.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
+
+            valLbl.leadingAnchor.constraint(equalTo: keyLbl.trailingAnchor, constant: 6),
+            valLbl.trailingAnchor.constraint(lessThanOrEqualTo: pill.trailingAnchor, constant: -8),
+            valLbl.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
+        ])
+        return pill
     }
 }
 
@@ -582,7 +732,12 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
 
     private var collectionView: UICollectionView!
     private let floatingBackButton = UIButton(type: .system)
-    private let floatingTitlePill = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
+
+    // Top-Right Floating Actor Avatar Badge + Name (replaces old centered text bar on downward scroll)
+    private let floatingActorBadgePill = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
+    private let floatingAvatarContainer = UIView()
+    private let floatingAvatarMonogramLabel = UILabel()
+    private let floatingAvatarImageView = UIImageView()
     private let floatingTitleLabel = UILabel()
 
     private var profileDetail: ActorProfileDetail
@@ -593,6 +748,7 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
 
     private var selectedHeroPhoto: ActorHeroPhoto?
     private var loadedHeroImage: UIImage?
+    private var loadedBadgeAvatarImage: UIImage?
     private var failedHeroUrls = Set<String>()
     private var lastHeroOrientationIsLandscape: Bool?
     private var pendingOrientationRelayout: Bool = false
@@ -600,6 +756,7 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
 
     private var profileLoadTask: Task<Void, Never>?
     private var heroImageTask: Task<Void, Never>?
+    private var avatarBadgeTask: Task<Void, Never>?
     private weak var previousPopGestureDelegate: UIGestureRecognizerDelegate?
 
     public init(
@@ -619,17 +776,17 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         self.autoLoadOnMount = autoLoadOnMount
         self.onSearchQuery = onSearchQuery
 
+        let effectivePrivate = isPrivate || store.isPrivacySpaceUnlocked || (originSite?.isEffectivelyPrivate == true)
         let seedPhotos: [ActorHeroPhoto] = {
-            guard !(isPrivate || store.isPrivacySpaceUnlocked || (originSite?.isEffectivelyPrivate == true)) else {
-                return []
-            }
+            guard !effectivePrivate else { return [] }
             let hd = ActorProfileService.upgradeToHdPhotoUrl(member.avatarUrl, forHero: true)
             return hd.isEmpty ? [] : [ActorHeroPhoto(url: hd, width: 720, height: 1020, source: "seed")]
         }()
         let seedWorks = ActorProfileService.extractLocalCatalogWorks(forActorName: member.name, from: localCatalogVideos)
         self.profileDetail = ActorProfileDetail(
             actorName: member.name,
-            profession: member.role.isEmpty ? "演员" : member.role,
+            profession: member.role.isEmpty ? "演员" : ActorProfileService.sanitizeChineseWorkRole(member.role),
+            avatarUrl: effectivePrivate ? "" : CastAvatarService.normalizePortraitUrl(member.avatarUrl),
             heroPhotos: seedPhotos,
             works: seedWorks
         )
@@ -648,6 +805,7 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
     deinit {
         profileLoadTask?.cancel()
         heroImageTask?.cancel()
+        avatarBadgeTask?.cancel()
     }
 
     // MARK: - Lifecycle
@@ -660,11 +818,19 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.backButtonTitle = "返回"
         navigationItem.backButtonDisplayMode = .minimal
+        // Hard-disable system back button item so even during transitions or standalone nav hosts
+        // a second system back button never stacks above `floatingBackButton`.
+        navigationItem.hidesBackButton = true
+        navigationItem.leftBarButtonItems = []
+        navigationController?.setNavigationBarHidden(true, animated: false)
 
         setupCollectionView()
         setupFloatingTopControls()
 
         if autoLoadOnMount {
+            if !profileDetail.avatarUrl.isEmpty {
+                loadFloatingBadgeAvatar(from: profileDetail.avatarUrl)
+            }
             if !profileDetail.heroPhotos.isEmpty {
                 pickAndLoadAdaptiveHeroPhoto(forceRotate: false)
             }
@@ -713,8 +879,6 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
             lastHeroOrientationIsLandscape = isLandscapeViewport
             guard !pendingOrientationRelayout else { return }
             pendingOrientationRelayout = true
-            // Defer collection view relayout outside UIKit's active layout pass to prevent re-entrant
-            // compositional layout solver invalidation.
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 self.pendingOrientationRelayout = false
@@ -753,21 +917,18 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
 
         let heroH: CGFloat
         if w > h && h < 500 {
-            // iPhone Landscape: wide cinema banner
             heroH = min(max(round(h * 0.66), 220), 300)
         } else if w >= 640 {
-            // iPad / Large Unfolded Tablet: balanced editorial stage
             heroH = w >= h
                 ? min(max(round(w * 0.44), 340), 470)
                 : min(max(round(w * 0.60), 390), 520)
         } else {
-            // iPhone Portrait: tall 3:3.5 full-bleed portrait poster stage
             heroH = min(max(round(w * 1.15), 370), round(h * 0.56))
         }
         return CGSize(width: w, height: heroH)
     }
 
-    /// Pure deterministic height calculator for Section 0 (Hero + Bio Card + Works Sort Header) so
+    /// Pure deterministic height calculator for Section 0 (Hero + Rich Bio Card + Works Sort Header) so
     /// `UICollectionViewCompositionalLayout` uses `.absolute` sizing with zero self-sizing solver churn.
     private func computeOverviewSectionHeight(for containerWidth: CGFloat) -> CGFloat {
         let w = max(320, containerWidth)
@@ -776,36 +937,38 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         let margin = currentHorizontalMargin(for: w)
         let bioInnerW = max(140, w - margin * 2 - 32)
 
-        var metaRowsCount = 0
-        var metaExtraLineHeight: CGFloat = 0
-        let metaFont = UIFont.systemFont(ofSize: 12.5, weight: .medium)
-        func countMeta(_ val: String) {
-            guard !val.isEmpty else { return }
-            metaRowsCount += 1
-            let availValW = max(80, bioInnerW - 72)
-            let rect = (val as NSString).boundingRect(
-                with: CGSize(width: availValW, height: 40),
-                options: [.usesLineFragmentOrigin, .usesFontLeading],
-                attributes: [.font: metaFont],
-                context: nil
-            )
-            metaExtraLineHeight += max(18, ceil(rect.height))
-        }
-        countMeta(profileDetail.profession)
-        if !profileDetail.birthday.isEmpty {
-            let bdayVal = profileDetail.constellation.isEmpty
-                ? profileDetail.birthday
-                : "\(profileDetail.birthday) · \(profileDetail.constellation)"
-            countMeta(bdayVal)
-        } else {
-            countMeta(profileDetail.constellation)
-        }
-        countMeta(profileDetail.birthplace)
+        var stackBlockHeights: [CGFloat] = []
 
-        let metaTotalH: CGFloat = metaRowsCount > 0
-            ? (metaExtraLineHeight + CGFloat(max(0, metaRowsCount - 1)) * 6 + 8)
-            : 0
+        // 1. Full-width structured rows (身份 / 出生 / 出生地 / 毕业院校)
+        let fullRows = ActorBiographyLayoutHelper.fullRows(for: profileDetail)
+        if !fullRows.isEmpty {
+            let metaFont = UIFont.systemFont(ofSize: 12.5, weight: .medium)
+            let keyFont = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+            var rowsHeight: CGFloat = 0
+            for pair in fullRows {
+                let keyWidth = ceil(("\(pair.label)：" as NSString).size(withAttributes: [.font: keyFont]).width)
+                let availValW = max(80, bioInnerW - 16 - 16 - keyWidth)
+                let rect = (pair.value as NSString).boundingRect(
+                    with: CGSize(width: availValW, height: 42),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    attributes: [.font: metaFont],
+                    context: nil
+                )
+                rowsHeight += max(18, ceil(rect.height))
+            }
+            rowsHeight += CGFloat(max(0, fullRows.count - 1)) * 6
+            stackBlockHeights.append(rowsHeight)
+        }
 
+        // 2. 2-column compact metric pills grid (身高 / 体重 / 三围 / 血型 / 星座 / MBTI)
+        let pills = ActorBiographyLayoutHelper.metricPills(for: profileDetail)
+        if !pills.isEmpty {
+            let pillRowCount = (pills.count + 1) / 2
+            let pillsHeight = CGFloat(pillRowCount) * 30 + CGFloat(max(0, pillRowCount - 1)) * 6
+            stackBlockHeights.append(pillsHeight)
+        }
+
+        // 3. Biography + optional Expand button
         let bioText = profileDetail.biography.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayBio: String
         if !bioText.isEmpty {
@@ -813,32 +976,23 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         } else if isLoadingProfile {
             displayBio = "正在检索演员个人简介与代表作品…"
         } else {
-            displayBio = "暂无更多文字简介，可在下方浏览个人参演作品或点击右上角「全网搜TA」检索全部片源。"
+            displayBio = "暂无更多文字简介，可在下方按时间、热度或评分浏览参演作品。"
         }
 
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 4
-        let attrBio = NSAttributedString(
-            string: displayBio,
-            attributes: [
-                .font: UIFont.systemFont(ofSize: 13.5, weight: .regular),
-                .paragraphStyle: paragraph,
-            ]
+        let (measuredBioH, shouldOfferExpand) = ActorBiographyLayoutHelper.measureBiography(
+            displayBio: displayBio,
+            hasRealBio: !bioText.isEmpty,
+            innerWidth: bioInnerW,
+            isExpanded: isBioExpanded
         )
-        let maxBioBoxH: CGFloat = isBioExpanded ? 8000 : 86
-        let measuredBioH = ceil(
-            attrBio.boundingRect(
-                with: CGSize(width: bioInnerW, height: maxBioBoxH),
-                options: [.usesLineFragmentOrigin, .usesFontLeading],
-                context: nil
-            ).height
-        ) + 4
+        stackBlockHeights.append(measuredBioH)
+        if shouldOfferExpand {
+            stackBlockHeights.append(26)
+        }
 
-        let shouldOfferExpand = bioText.count > 96
-        let expandH: CGFloat = shouldOfferExpand ? (8 + 28) : 0
-
-        // bioCard = 15 (top) + 21 (section title) + 12 (stack top) + metaTotalH + measuredBioH + expandH + 14 (bottom)
-        let bioCardH = 15 + 21 + 12 + metaTotalH + measuredBioH + expandH + 14
+        let stackTotalH = stackBlockHeights.reduce(0, +) + CGFloat(max(0, stackBlockHeights.count - 1)) * 10
+        // bioCard = 15 (top) + 21 (title) + 12 (gap) + stackTotalH + 15 (bottom)
+        let bioCardH = 15 + 21 + 12 + stackTotalH + 15
         // total = heroH + 10 (bioCard top) + bioCardH + 20 (worksHeader top) + 38 (worksHeader) + 10 (bottom breathing)
         return heroH + 10 + bioCardH + 20 + 38 + 10
     }
@@ -862,7 +1016,6 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
                 return section
             }
 
-            // Section 1: Works Poster Wall — strictly 3 columns per row ("一行三个") when works exist
             if self.sortedWorks.isEmpty {
                 let emptySize = NSCollectionLayoutSize(
                     widthDimension: .fractionalWidth(1.0),
@@ -939,18 +1092,44 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         }, for: .touchUpInside)
         view.addSubview(floatingBackButton)
 
-        floatingTitlePill.translatesAutoresizingMaskIntoConstraints = false
-        floatingTitlePill.applyContinuousCorners(16)
-        floatingTitlePill.clipsToBounds = true
-        floatingTitlePill.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.16))
-        floatingTitlePill.alpha = 0
-        view.addSubview(floatingTitlePill)
+        // Top-Right Floating Actor Photo Avatar Badge + Name Capsule (revealed on downward scroll)
+        floatingActorBadgePill.translatesAutoresizingMaskIntoConstraints = false
+        floatingActorBadgePill.applyContinuousCorners(19)
+        floatingActorBadgePill.clipsToBounds = true
+        floatingActorBadgePill.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.20))
+        floatingActorBadgePill.alpha = 0
+        floatingActorBadgePill.isUserInteractionEnabled = false
+        floatingActorBadgePill.accessibilityIdentifier = "marco.actor_profile.floating_actor_badge"
+        view.addSubview(floatingActorBadgePill)
+
+        floatingAvatarContainer.translatesAutoresizingMaskIntoConstraints = false
+        floatingAvatarContainer.backgroundColor = UIColor(red: 0.18, green: 0.25, blue: 0.45, alpha: 1.0)
+        floatingAvatarContainer.layer.cornerRadius = 14
+        floatingAvatarContainer.clipsToBounds = true
+        floatingAvatarContainer.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.28))
+        floatingActorBadgePill.contentView.addSubview(floatingAvatarContainer)
+
+        floatingAvatarMonogramLabel.translatesAutoresizingMaskIntoConstraints = false
+        floatingAvatarMonogramLabel.text = seedMember.name.first.map { String($0).uppercased() } ?? "★"
+        floatingAvatarMonogramLabel.font = UIFont.systemFont(ofSize: 12, weight: .heavy)
+        floatingAvatarMonogramLabel.textColor = .white
+        floatingAvatarMonogramLabel.textAlignment = .center
+        floatingAvatarContainer.addSubview(floatingAvatarMonogramLabel)
+
+        floatingAvatarImageView.translatesAutoresizingMaskIntoConstraints = false
+        floatingAvatarImageView.contentMode = .scaleAspectFill
+        floatingAvatarImageView.clipsToBounds = true
+        floatingAvatarImageView.isHidden = true
+        floatingAvatarImageView.accessibilityIdentifier = "marco.actor_profile.floating_actor_avatar"
+        floatingAvatarContainer.addSubview(floatingAvatarImageView)
 
         floatingTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         floatingTitleLabel.text = seedMember.name
-        floatingTitleLabel.font = UIFont.systemFont(ofSize: 14, weight: .bold)
+        floatingTitleLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .bold)
         floatingTitleLabel.textColor = .white
-        floatingTitlePill.contentView.addSubview(floatingTitleLabel)
+        floatingTitleLabel.lineBreakMode = .byTruncatingTail
+        floatingTitleLabel.accessibilityIdentifier = "marco.actor_profile.floating_actor_name"
+        floatingActorBadgePill.contentView.addSubview(floatingTitleLabel)
 
         NSLayoutConstraint.activate([
             floatingBackButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
@@ -958,15 +1137,69 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
             floatingBackButton.widthAnchor.constraint(equalToConstant: 38),
             floatingBackButton.heightAnchor.constraint(equalToConstant: 38),
 
-            floatingTitlePill.centerYAnchor.constraint(equalTo: floatingBackButton.centerYAnchor),
-            floatingTitlePill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            floatingTitlePill.heightAnchor.constraint(equalToConstant: 32),
-            floatingTitlePill.leadingAnchor.constraint(greaterThanOrEqualTo: floatingBackButton.trailingAnchor, constant: 12),
+            floatingActorBadgePill.centerYAnchor.constraint(equalTo: floatingBackButton.centerYAnchor),
+            floatingActorBadgePill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            floatingActorBadgePill.heightAnchor.constraint(equalToConstant: 38),
+            floatingActorBadgePill.leadingAnchor.constraint(greaterThanOrEqualTo: floatingBackButton.trailingAnchor, constant: 16),
 
-            floatingTitleLabel.leadingAnchor.constraint(equalTo: floatingTitlePill.contentView.leadingAnchor, constant: 14),
-            floatingTitleLabel.trailingAnchor.constraint(equalTo: floatingTitlePill.contentView.trailingAnchor, constant: -14),
-            floatingTitleLabel.centerYAnchor.constraint(equalTo: floatingTitlePill.contentView.centerYAnchor),
+            floatingAvatarContainer.leadingAnchor.constraint(equalTo: floatingActorBadgePill.contentView.leadingAnchor, constant: 5),
+            floatingAvatarContainer.centerYAnchor.constraint(equalTo: floatingActorBadgePill.contentView.centerYAnchor),
+            floatingAvatarContainer.widthAnchor.constraint(equalToConstant: 28),
+            floatingAvatarContainer.heightAnchor.constraint(equalToConstant: 28),
+
+            floatingAvatarMonogramLabel.centerXAnchor.constraint(equalTo: floatingAvatarContainer.centerXAnchor),
+            floatingAvatarMonogramLabel.centerYAnchor.constraint(equalTo: floatingAvatarContainer.centerYAnchor),
+
+            floatingAvatarImageView.topAnchor.constraint(equalTo: floatingAvatarContainer.topAnchor),
+            floatingAvatarImageView.leadingAnchor.constraint(equalTo: floatingAvatarContainer.leadingAnchor),
+            floatingAvatarImageView.trailingAnchor.constraint(equalTo: floatingAvatarContainer.trailingAnchor),
+            floatingAvatarImageView.bottomAnchor.constraint(equalTo: floatingAvatarContainer.bottomAnchor),
+
+            floatingTitleLabel.leadingAnchor.constraint(equalTo: floatingAvatarContainer.trailingAnchor, constant: 8),
+            floatingTitleLabel.trailingAnchor.constraint(equalTo: floatingActorBadgePill.contentView.trailingAnchor, constant: -13),
+            floatingTitleLabel.centerYAnchor.constraint(equalTo: floatingActorBadgePill.contentView.centerYAnchor),
+            floatingTitleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 156),
         ])
+    }
+
+    private func applyFloatingBadgeAvatarImage(_ image: UIImage) {
+        floatingAvatarImageView.image = image
+        floatingAvatarImageView.isHidden = false
+        floatingAvatarMonogramLabel.isHidden = true
+        // Top-bias circular face framing for vertical studio portraits
+        let imgW = max(1, image.size.width)
+        let imgH = max(1, image.size.height)
+        if imgH > imgW * 1.12 {
+            let ratio = imgW / imgH
+            let topOffset = max(0.0, (1.0 - ratio) * 0.12)
+            floatingAvatarImageView.layer.contentsRect = CGRect(x: 0, y: topOffset, width: 1.0, height: ratio)
+        } else {
+            floatingAvatarImageView.layer.contentsRect = CGRect(x: 0, y: 0, width: 1.0, height: 1.0)
+        }
+    }
+
+    private func loadFloatingBadgeAvatar(from rawUrl: String) {
+        guard !isPrivateContext else { return }
+        let clean = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        let storageRef = store.storage
+
+        avatarBadgeTask?.cancel()
+        avatarBadgeTask = Task { [weak self] in
+            var data = await CastAvatarService.shared.fetchPortraitBytes(
+                url: clean,
+                isPrivacySpaceUnlocked: false
+            )
+            if data == nil {
+                data = await ActorProfileService.shared.fetchHdHeroImageBytes(url: clean, storage: storageRef)
+            }
+            guard let bytes = data, !Task.isCancelled, let decoded = UIImage(data: bytes) else { return }
+            await MainActor.run { [weak self] in
+                guard let self = self else { return }
+                self.loadedBadgeAvatarImage = decoded
+                self.applyFloatingBadgeAvatarImage(decoded)
+            }
+        }
     }
 
     // MARK: - Profile & Adaptive HD Hero Loading
@@ -997,6 +1230,10 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
                 self.isLoadingProfile = false
                 self.profileDetail = fetched
                 self.floatingTitleLabel.text = fetched.actorName
+                self.floatingAvatarMonogramLabel.text = fetched.actorName.first.map { String($0).uppercased() } ?? "★"
+                if self.loadedBadgeAvatarImage == nil && !fetched.avatarUrl.isEmpty {
+                    self.loadFloatingBadgeAvatar(from: fetched.avatarUrl)
+                }
                 self.sortedWorks = ActorProfileService.sortWorks(fetched.works, by: self.sortOrder)
                 self.pickAndLoadAdaptiveHeroPhoto(forceRotate: true)
                 UIView.performWithoutAnimation {
@@ -1057,11 +1294,11 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
                 return
             }
 
-            // Guarantee HD visual clarity: if a decoded image is unexpectedly tiny (< 280px max edge)
-            // while other untried candidates exist in `heroPhotos`, automatically hop to the next candidate!
+            // Enforce crisp HD visual clarity: skip blurry low-res images (< 520px max edge) whenever
+            // higher-resolution candidates remain in `heroPhotos`.
             let pixelMaxEdge = max(decoded.size.width * decoded.scale, decoded.size.height * decoded.scale)
             let remainingAlternatives = eligible.count - 1
-            if pixelMaxEdge < 280 && remainingAlternatives > 0 {
+            if pixelMaxEdge < 520 && remainingAlternatives > 0 {
                 await MainActor.run { [weak self] in
                     guard let self = self else { return }
                     self.failedHeroUrls.insert(targetPhoto.url)
@@ -1074,6 +1311,9 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
                 guard let self = self else { return }
                 self.selectedHeroPhoto = targetPhoto
                 self.loadedHeroImage = decoded
+                if self.loadedBadgeAvatarImage == nil {
+                    self.applyFloatingBadgeAvatarImage(decoded)
+                }
                 self.reloadOverviewSection()
             }
         }
@@ -1135,8 +1375,6 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
             return
         }
 
-        // Open `VideoDetailViewController` in curated auto-aggregation mode so playable lines across all
-        // subscribed depots resolve seamlessly inside the detail page!
         let curatedSite = CmsSite(
             key: "curated",
             name: "演员作品库",
@@ -1150,7 +1388,7 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
             remarks: item.rating > 0 ? String(format: "%.1f", item.rating) : item.year,
             year: item.year,
             actor: profileDetail.actorName,
-            description: item.subtitleRole
+            description: ActorProfileService.sanitizeChineseWorkRole(item.subtitleRole)
         )
         let detailVC = VideoDetailViewController(
             store: store,
@@ -1179,6 +1417,7 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
 
         cell.configure(
             detail: profileDetail,
+            containerWidth: heroSize.width,
             heroHeight: heroSize.height,
             horizontalMargin: margin,
             heroImage: loadedHeroImage,
@@ -1197,10 +1436,6 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
                 self.collectionView.collectionViewLayout.invalidateLayout()
                 self.collectionView.reloadData()
             }
-        }
-        cell.onTapSearchAll = { [weak self] in
-            guard let self = self else { return }
-            self.triggerSearch(for: self.profileDetail.actorName)
         }
         cell.onSelectSortOrder = { [weak self] order in
             self?.applySortOrder(order)
@@ -1227,7 +1462,7 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
             ) as! ActorWorksEmptyStateCell
             let msg = isLoadingProfile
                 ? "正在加载 \(profileDetail.actorName) 的个人作品海报墙…"
-                : "暂未检索到公开作品海报，可点击上方「全网搜TA」在订阅源内检索。"
+                : "暂未检索到公开参演作品海报。"
             emptyCell.configure(text: msg)
             return emptyCell
         }
@@ -1239,10 +1474,13 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         let work = sortedWorks[indexPath.item]
         let ratingText = work.rating > 0 ? String(format: "%.1f", work.rating) : nil
         let badgeText = !work.year.isEmpty ? work.year : (work.mediaType == "tv" ? "剧集" : nil)
+        let chineseSubtitle = work.subtitleRole.isEmpty
+            ? nil
+            : ActorProfileService.sanitizeChineseWorkRole(work.subtitleRole)
         let model = PosterCardModel(
             id: work.id,
             title: work.title,
-            subtitle: work.subtitleRole.isEmpty ? nil : work.subtitleRole,
+            subtitle: chineseSubtitle,
             badge: badgeText,
             rating: ratingText,
             posterURL: work.posterUrl.isEmpty ? nil : work.posterUrl,
@@ -1261,11 +1499,24 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         openFilmographyWork(sortedWorks[indexPath.item])
     }
 
-    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+    private func updateFloatingActorBadgeAppearance(forScrollOffsetY offsetY: CGFloat) {
         let heroH = currentHeroViewportSize().height
-        let threshold = max(120, heroH - 96)
-        let progress = max(0, min(1, (scrollView.contentOffset.y - threshold) / 48.0))
-        floatingTitlePill.alpha = progress
+        let threshold = max(110, heroH - 96)
+        let progress = max(0, min(1, (offsetY - threshold) / 48.0))
+        floatingActorBadgePill.alpha = progress
+        if progress <= 0.001 {
+            floatingActorBadgePill.transform = CGAffineTransform(translationX: 0, y: 6).scaledBy(x: 0.96, y: 0.96)
+        } else if progress >= 0.999 {
+            floatingActorBadgePill.transform = .identity
+        } else {
+            let scale = 0.96 + 0.04 * progress
+            floatingActorBadgePill.transform = CGAffineTransform(translationX: 0, y: (1.0 - progress) * 6.0)
+                .scaledBy(x: scale, y: scale)
+        }
+    }
+
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        updateFloatingActorBadgeAppearance(forScrollOffsetY: scrollView.contentOffset.y)
     }
 
     // MARK: - Testing Hooks
@@ -1287,16 +1538,70 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         sortedWorks.map(\.title)
     }
 
+    public var displayedWorkSubtitlesForTesting: [String] {
+        sortedWorks.map { ActorProfileService.sanitizeChineseWorkRole($0.subtitleRole) }
+    }
+
     public var worksGridColumnCountForTesting: Int {
         3
+    }
+
+    public var displayedHeroSubtitleForTesting: String? {
+        loadViewIfNeeded()
+        collectionView.layoutIfNeeded()
+        return (collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? ActorProfileOverviewCell)?.foreignSubtitleLabel.text
+    }
+
+    public var isExpandBioButtonVisibleForTesting: Bool {
+        loadViewIfNeeded()
+        collectionView.layoutIfNeeded()
+        guard let cell = collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? ActorProfileOverviewCell else {
+            return false
+        }
+        return !cell.expandBioButton.isHidden
+    }
+
+    public var displayedMetricPillLabelsForTesting: [String] {
+        ActorBiographyLayoutHelper.metricPills(for: profileDetail).map(\.label)
+    }
+
+    public var displayedFullRowLabelsForTesting: [String] {
+        ActorBiographyLayoutHelper.fullRows(for: profileDetail).map(\.label)
+    }
+
+    public var hasSingleBackButtonForTesting: Bool {
+        loadViewIfNeeded()
+        let navBarHidden = navigationController?.isNavigationBarHidden ?? true
+        return navBarHidden && navigationItem.hidesBackButton && !floatingBackButton.isHidden
+    }
+
+    public var floatingActorBadgeAlphaForTesting: CGFloat {
+        loadViewIfNeeded()
+        return floatingActorBadgePill.alpha
+    }
+
+    public var isFloatingActorBadgeTopRightAlignedForTesting: Bool {
+        loadViewIfNeeded()
+        view.layoutIfNeeded()
+        let badgeMidX = floatingActorBadgePill.frame.midX
+        let backMaxX = floatingBackButton.frame.maxX
+        return badgeMidX > view.bounds.midX && floatingActorBadgePill.frame.minX >= backMaxX + 12
+    }
+
+    public func simulateScrollOffsetYForTesting(_ offsetY: CGFloat) {
+        loadViewIfNeeded()
+        updateFloatingActorBadgeAppearance(forScrollOffsetY: offsetY)
     }
 
     public func injectProfileForTesting(_ detail: ActorProfileDetail, viewportSize: CGSize? = nil) {
         loadViewIfNeeded()
         profileLoadTask?.cancel()
         heroImageTask?.cancel()
+        avatarBadgeTask?.cancel()
         isLoadingProfile = false
         profileDetail = detail
+        floatingTitleLabel.text = detail.actorName
+        floatingAvatarMonogramLabel.text = detail.actorName.first.map { String($0).uppercased() } ?? "★"
         sortedWorks = ActorProfileService.sortWorks(detail.works, by: sortOrder)
         let vp = currentHeroViewportSize(for: viewportSize)
         let ratio = Double(vp.width / max(1, vp.height))

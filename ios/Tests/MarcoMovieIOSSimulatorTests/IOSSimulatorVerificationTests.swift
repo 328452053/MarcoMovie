@@ -9219,7 +9219,11 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "https://danmu-gateway.marco.test/sim28_token"
         )
 
-        // 3. Actor Profile Library (`ActorProfileViewController`): adaptive HD hero aspect ratio + Bio + 3-column sortable works wall
+        // 3. Actor Profile Library (`ActorProfileViewController`):
+        //    - Mainland Chinese Pinyin order (`Ruoyun Zhang` -> `Zhang Ruoyun`, `Kun Yang` -> `Yang Kun`)
+        //    - Chinese-only work subtitles (`Fan Xian` -> `主演`, `演员 (饰 范闲)` -> `饰 范闲`)
+        //    - Extended attributes (`身高` / `体重` / `三围` / `血型` / `星座` / `MBTI` / `毕业院校`) + multi-paragraph expand button
+        //    - Single top-left back button (system nav bar hidden), NO "全网搜TA" button, and top-right avatar+name badge on scroll!
         let actorVC = ActorProfileViewController(
             store: store,
             member: CastMember(name: "张若昀", role: "饰 范闲", doubanCelebrityId: "1274567"),
@@ -9230,8 +9234,25 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         await settle(seconds: 0.12)
         window.layoutIfNeeded()
 
+        XCTAssertTrue(
+            actorVC.hasSingleBackButtonForTesting,
+            "ActorProfileViewController must keep system UINavigationBar & system back button hidden so two back buttons never stack"
+        )
+        XCTAssertNil(
+            findView(accessibilityIdentifier: "marco.actor_profile.search_all_button", in: actorVC.view),
+            "全网搜TA button must be completely removed from ActorProfileViewController"
+        )
+
         let heroViewport = actorVC.heroViewportSizeForTesting
         let isLandscapeHero = (heroViewport.width / max(1, heroViewport.height)) >= 1.08
+
+        let multiParagraphBio = [
+            "张若昀，1988年8月24日出生于北京市，中国内地影视男演员，毕业于北京电影学院表演系。",
+            "2010年参演《雪豹》受到关注。",
+            "2019年主演古装剧《庆余年》饰演范闲获白玉兰奖最佳男主角提名。",
+            "2022年主演市井警情剧《警察荣誉》饰演李大为。",
+            "2024年领衔主演《庆余年第二季》刷新平台热度纪录，持续深耕现实题材与类型剧创作。",
+        ].joined(separator: "\n\n")
 
         let syntheticDetail = ActorProfileDetail(
             actorName: "张若昀",
@@ -9240,20 +9261,64 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             birthday: "1988-08-24",
             birthplace: "中国北京",
             constellation: "处女座",
-            biography: "中国内地实力派男演员，代表作包括《庆余年》《雪中悍刀行》《警察荣誉》等。",
+            height: "181 cm",
+            weight: "70 kg",
+            measurements: "96-74-94 cm",
+            bloodType: "A型",
+            mbti: "INTP",
+            almaMater: "北京电影学院",
+            biography: multiParagraphBio,
             heroPhotos: [
                 ActorHeroPhoto(url: "https://image.tmdb.org/t/p/original/sim28_portrait.jpg", width: 1000, height: 1500, source: "tmdb-profile"),
                 ActorHeroPhoto(url: "https://image.tmdb.org/t/p/original/sim28_landscape.jpg", width: 1920, height: 1080, source: "tmdb-tagged"),
             ],
             works: [
-                ActorFilmographyItem(id: "ak1", title: "警察荣誉", subtitleRole: "饰 李大为", year: "2022", releaseDate: "2022-05-28", popularity: 120, rating: 8.5),
-                ActorFilmographyItem(id: "ak2", title: "庆余年第二季", subtitleRole: "饰 范闲", year: "2024", releaseDate: "2024-05-16", popularity: 380, rating: 7.3),
+                ActorFilmographyItem(id: "ak1", title: "警察荣誉", subtitleRole: "演员 (饰 李大为)", year: "2022", releaseDate: "2022-05-28", popularity: 120, rating: 8.5),
+                ActorFilmographyItem(id: "ak2", title: "庆余年第二季", subtitleRole: "饰 范闲 / Fan Xian", year: "2024", releaseDate: "2024-05-16", popularity: 380, rating: 7.3),
                 ActorFilmographyItem(id: "ak3", title: "庆余年第一季", subtitleRole: "饰 范闲", year: "2019", releaseDate: "2019-11-26", popularity: 310, rating: 7.9),
-                ActorFilmographyItem(id: "ak4", title: "待映新作", subtitleRole: "主演", year: "2026", releaseDate: "2026-12-01", popularity: 85, rating: 0.0),
+                ActorFilmographyItem(id: "ak4", title: "待映新作", subtitleRole: "Fan Xian", year: "2026", releaseDate: "2026-12-01", popularity: 85, rating: 0.0),
             ]
         )
         actorVC.injectProfileForTesting(syntheticDetail)
         window.layoutIfNeeded()
+
+        XCTAssertEqual(
+            actorVC.displayedHeroSubtitleForTesting,
+            "Zhang Ruoyun",
+            "Mainland Chinese actor subtitle must render Chinese-order Hanyu Pinyin ('Zhang Ruoyun') rather than inverted 'Ruoyun Zhang'"
+        )
+        XCTAssertEqual(
+            actorVC.displayedMetricPillLabelsForTesting,
+            ["身高", "体重", "三围", "血型", "星座", "MBTI"],
+            "Personal profile card must display 身高 / 体重 / 三围 / 血型 / 星座 / MBTI metric badges when available"
+        )
+        XCTAssertTrue(
+            actorVC.displayedFullRowLabelsForTesting.contains("毕业院校"),
+            "Personal profile card must display 毕业院校 row when available"
+        )
+        XCTAssertTrue(
+            actorVC.isExpandBioButtonVisibleForTesting,
+            "Multi-paragraph biography overflowing 4 visual lines must always show the expand button"
+        )
+        XCTAssertEqual(
+            actorVC.displayedWorkSubtitlesForTesting,
+            ["饰 范闲", "饰 范闲", "饰 李大为", "主演"],
+            "Work card subtitles must sanitize roles to pure Chinese character names and never render Pinyin ('Fan Xian')"
+        )
+
+        // Verify downward scroll reveals top-right floating actor photo avatar badge + name (instead of centered text bar)
+        actorVC.simulateScrollOffsetYForTesting(0)
+        XCTAssertEqual(actorVC.floatingActorBadgeAlphaForTesting, 0, accuracy: 0.01)
+        actorVC.simulateScrollOffsetYForTesting(520)
+        XCTAssertEqual(actorVC.floatingActorBadgeAlphaForTesting, 1.0, accuracy: 0.01)
+        XCTAssertTrue(
+            actorVC.isFloatingActorBadgeTopRightAlignedForTesting,
+            "Scrolled actor badge must be aligned in the top-right corner rather than centered"
+        )
+        XCTAssertNotNil(
+            findView(accessibilityIdentifier: "marco.actor_profile.floating_actor_avatar", in: actorVC.view),
+            "Top-right floating actor badge must include the circular actor avatar view"
+        )
 
         XCTAssertEqual(
             actorVC.currentHeroPhotoUrlForTesting,

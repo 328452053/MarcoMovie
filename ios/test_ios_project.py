@@ -6994,6 +6994,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertNotIn("import UIKit", actor_svc_src, "ActorProfileService in MarcoIOSCore must remain strictly UIKit-free")
         for token in (
             "public enum ActorWorksSortOrder",
+            "public nonisolated static func chineseNameToStandardPinyin(",
+            "public nonisolated static func sanitizeChineseWorkRole(",
             "public nonisolated static func selectAdaptiveHeroPhoto(",
             "public func pickNextAdaptiveHeroPhoto(",
             "public nonisolated static func sortWorks(",
@@ -7007,11 +7009,22 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         for token in (
             "marco.actor_profile.hero_container",
             "marco.actor_profile.bio_card",
+            "marco.actor_profile.metrics_grid",
+            "marco.actor_profile.floating_actor_badge",
+            "marco.actor_profile.floating_actor_avatar",
             "marco.actor_profile.sort_control",
             "subitem: item, count: 3",
             "applyAdaptiveHeroFraming()",
+            "navigationItem.hidesBackButton = true",
         ):
             self.assertIn(token, actor_vc_src, f"ActorProfileViewController.swift missing {token}")
+        self.assertNotIn("全网搜TA", actor_vc_src, "全网搜TA button must be removed from ActorProfileViewController.swift")
+        self.assertNotIn("marco.actor_profile.search_all_button", actor_vc_src)
+
+        root_nav_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "App" / "RootNavigationCoordinator.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("|| (viewController is ActorProfileViewController)", root_nav_src)
 
         for detail_file in ("VideoDetailViewController.swift", "SplitMiniPlayerViewController.swift"):
             d_src = (IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / detail_file).read_text(encoding="utf-8")

@@ -255,15 +255,135 @@ final class NetdiskDanmuApiActorProfileAndAiFixesTests: XCTestCase {
             "https://img3.doubanio.com/view/photo/l/public/p12345.jpg"
         )
         XCTAssertEqual(
+            ActorProfileService.upgradeToHdPhotoUrl("http://img3.doubanio.com/view/personage/m/public/db1b7ba236.jpg", forHero: true),
+            "https://img3.doubanio.com/view/personage/raw/public/db1b7ba236.jpg"
+        )
+        XCTAssertEqual(
             ActorProfileService.upgradeToHdPhotoUrl("https://img3.doubanio.com/f/movie/celebrity-default-medium.png"),
             ""
         )
 
-        // 2. Viewport aspect-ratio matching + low-res filtering + per-visit rotation
+        // 1b. Mainland Chinese Actor Name Pinyin (Chinese order `Surname Givenname`, NEVER English inverted `Given Surname`)
+        XCTAssertEqual(
+            ActorProfileService.formatActorSubtitleName(
+                actorName: "杨昆",
+                rawForeignName: "Kun Yang",
+                birthplace: "中国,云南,昆明"
+            ),
+            "Yang Kun"
+        )
+        XCTAssertEqual(
+            ActorProfileService.formatActorSubtitleName(
+                actorName: "张云龙",
+                rawForeignName: "Yunlong Zhang",
+                birthplace: "中国,辽宁,大连"
+            ),
+            "Zhang Yunlong"
+        )
+        XCTAssertEqual(
+            ActorProfileService.formatActorSubtitleName(
+                actorName: "欧阳娜娜",
+                rawForeignName: "Nana Ouyang",
+                birthplace: "中国江西"
+            ),
+            "Ouyang Nana"
+        )
+        XCTAssertEqual(
+            ActorProfileService.formatActorSubtitleName(
+                actorName: "单依纯",
+                rawForeignName: "",
+                birthplace: "中国浙江东阳"
+            ),
+            "Shan Yichun"
+        )
+        // Non-Mainland international actor keeps clean non-pinyin aliases with Douban `(本名)` / `(昵称)` stripped
+        XCTAssertEqual(
+            ActorProfileService.formatActorSubtitleName(
+                actorName: "柳真",
+                rawForeignName: "김유진(本名) / Eugene (昵称) / Kim Yoo-jin (本名) / Gim Yu-jin",
+                birthplace: "韩国,首尔"
+            ),
+            "김유진 · Eugene"
+        )
+
+        // 1c. Strict Chinese-only filmography character roles (NEVER Pinyin, English, Hangul, or Kana)
+        XCTAssertEqual(ActorProfileService.sanitizeChineseWorkRole("演员 (饰 汪可)"), "饰 汪可")
+        XCTAssertEqual(ActorProfileService.sanitizeChineseWorkRole("演员（饰 李大婶）"), "饰 李大婶")
+        XCTAssertEqual(ActorProfileService.sanitizeChineseWorkRole("演员 - 自己"), "本人")
+        XCTAssertEqual(ActorProfileService.sanitizeChineseWorkRole("Self - Guest"), "本人")
+        XCTAssertEqual(ActorProfileService.sanitizeChineseWorkRole("Wang Xudong"), "主演")
+        XCTAssertEqual(ActorProfileService.sanitizeChineseWorkRole("饰 Gong Ziyu"), "主演")
+        XCTAssertEqual(ActorProfileService.sanitizeChineseWorkRole("오윤희"), "主演")
+        XCTAssertEqual(ActorProfileService.sanitizeChineseWorkRole("野原しんのすけ"), "主演")
+        XCTAssertEqual(ActorProfileService.sanitizeChineseWorkRole("孙悟空 / Monkey King"), "饰 孙悟空")
+        XCTAssertEqual(ActorProfileService.sanitizeChineseWorkRole("程蝶衣 (Cheng Dieyi)"), "饰 程蝶衣")
+        XCTAssertEqual(ActorProfileService.sanitizeChineseWorkRole("叶问 (voice)"), "配音 叶问")
+
+        // 1d. Douban Rexxar `entry["work"]` parsing + Extended personal metrics (`身高`/`体重`/`三围`/`血型`/`星座`/`MBTI`/`毕业院校`)
+        let doubanWorksRaw = Data("""
+        {
+          "works": [
+            {
+              "roles": ["演员 (饰 汪可)"],
+              "work": {
+                "id": "35154209",
+                "title": "在一起",
+                "year": "2020",
+                "subtype": "tv",
+                "rating": {"value": 8.4, "count": 111958},
+                "pic": {"large": "https://img2.doubanio.com/view/photo/m_ratio_poster/public/p2606155671.jpg"}
+              }
+            }
+          ]
+        }
+        """.utf8)
+        let parsedDouban = ActorProfileService.parseDoubanCelebrityBundlePayloads(
+            infoData: nil,
+            worksDataPages: [doubanWorksRaw]
+        )
+        XCTAssertEqual(parsedDouban.works.count, 1)
+        XCTAssertEqual(parsedDouban.works.first?.title, "在一起")
+        XCTAssertEqual(parsedDouban.works.first?.subtitleRole, "饰 汪可")
+
+        // Baike `<sup>` citation stripping & extended attributes (`身高`, `体重`, `三围`, `血型`, `星座`, `IMBT`/`MBTI`, `毕业院校`)
+        XCTAssertEqual(
+            ActorProfileService.cleanBaikeHtmlText("183.5 cm<sup>90</sup><a name=\"ref_90\"></a>"),
+            "183.5 cm"
+        )
+        var attrBundle = ActorProfileService.PartialActorBundle()
+        ActorProfileService.ingestMetadataKeyValue(key: "身高", value: "183.5 cm", into: &attrBundle)
+        ActorProfileService.ingestMetadataKeyValue(key: "体重", value: "73 kg", into: &attrBundle)
+        ActorProfileService.ingestMetadataKeyValue(key: "三围", value: "86-60-88 cm", into: &attrBundle)
+        ActorProfileService.ingestMetadataKeyValue(key: "血型", value: "B", into: &attrBundle)
+        ActorProfileService.ingestMetadataKeyValue(key: "星座", value: "双鱼座", into: &attrBundle)
+        ActorProfileService.ingestMetadataKeyValue(key: "IMBT", value: "enfp-t", into: &attrBundle)
+        ActorProfileService.ingestMetadataKeyValue(key: "毕业院校", value: "北京电影学院", into: &attrBundle)
+        XCTAssertEqual(attrBundle.height, "183.5 cm")
+        XCTAssertEqual(attrBundle.weight, "73 kg")
+        XCTAssertEqual(attrBundle.measurements, "86-60-88 cm")
+        XCTAssertEqual(attrBundle.bloodType, "B型")
+        XCTAssertEqual(attrBundle.constellation, "双鱼座")
+        XCTAssertEqual(attrBundle.mbti, "ENFP-T")
+        XCTAssertEqual(attrBundle.almaMater, "北京电影学院")
+        XCTAssertEqual(ActorProfileService.inferConstellation(fromBirthday: "1988年3月2日"), "双鱼座")
+
+        // TMDB homonym rejection (`"柳真"` search must NEVER accept `"柳海真"`)
+        let tmdbCandidates: [[String: Any]] = [
+            ["id": 9991, "name": "柳海真", "original_name": "柳海真"],
+            ["id": 2223, "name": "柳真", "original_name": "유진"],
+        ]
+        XCTAssertEqual(
+            ActorProfileService.selectMatchingTmdbPersonId(from: tmdbCandidates, targetActorName: "柳真"),
+            "2223"
+        )
+
+        // 2. Viewport aspect-ratio matching + low-res filtering + full non-repeating deck rotation
         let photos: [ActorHeroPhoto] = [
             ActorHeroPhoto(url: "https://image.tmdb.org/t/p/original/tiny_thumb.jpg", width: 180, height: 240, source: "thumb"),
             ActorHeroPhoto(url: "https://image.tmdb.org/t/p/original/portrait_a.jpg", width: 1000, height: 1500, source: "tmdb-profile"),
             ActorHeroPhoto(url: "https://image.tmdb.org/t/p/original/portrait_b.jpg", width: 1200, height: 1600, source: "tmdb-profile"),
+            ActorHeroPhoto(url: "https://image.tmdb.org/t/p/original/portrait_c.jpg", width: 1400, height: 2100, source: "baike-official"),
+            ActorHeroPhoto(url: "https://image.tmdb.org/t/p/original/portrait_d.jpg", width: 1080, height: 1620, source: "douban-official"),
             ActorHeroPhoto(url: "https://image.tmdb.org/t/p/original/landscape_a.jpg", width: 1920, height: 1080, source: "tmdb-tagged"),
             ActorHeroPhoto(url: "https://image.tmdb.org/t/p/original/landscape_b.jpg", width: 2560, height: 1440, source: "tmdb-tagged"),
         ]
@@ -302,6 +422,26 @@ final class NetdiskDanmuApiActorProfileAndAiFixesTests: XCTestCase {
             )
         )
         XCTAssertTrue(landscapePick.isLandscape, "Wide landscape viewport must select widescreen HD character still")
+
+        // Verify stateful 4-photo portrait deck rotates through ALL 4 distinct portraits before repeating any URL
+        let rotationService = ActorProfileService(session: makeMockSession())
+        let portraitOnlyDeck = photos.filter { !$0.isLandscape && $0.width >= 1000 }
+        var seenCycleUrls: [String] = []
+        for _ in 0..<4 {
+            let next = await rotationService.pickNextAdaptiveHeroPhoto(
+                forActorKey: "cycle_test_actor",
+                from: portraitOnlyDeck,
+                viewportAspectRatio: 0.75
+            )
+            if let u = next?.url {
+                seenCycleUrls.append(u)
+            }
+        }
+        XCTAssertEqual(
+            Set(seenCycleUrls).count,
+            4,
+            "Stateful hero rotation must cycle through all 4 distinct official HD portraits without repeating back-to-back"
+        )
 
         // 3. 3-mode filmography sorting (时间 / 热度 / 评分)
         let works: [ActorFilmographyItem] = [

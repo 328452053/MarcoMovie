@@ -1953,6 +1953,7 @@ public final class RootNavigationCoordinator: UIViewController,
         guard let top = nav.topViewController else { return false }
         return (top is StudioRibbonHelixViewController)
             || (top is VideoDetailViewController)
+            || (top is ActorProfileViewController)
             || (top is SplitMiniPlayerViewController)
             || (top is DynamicIslandSplitStageTransitionable)
             || (top is SearchViewController)
@@ -3018,6 +3019,7 @@ public final class RootNavigationCoordinator: UIViewController,
             || (viewController is CuratedPosterWallViewController)
             || (viewController is StudioRibbonHelixViewController)
             || (viewController is VideoDetailViewController)
+            || (viewController is ActorProfileViewController)
             || (viewController is SplitMiniPlayerViewController)
             || (viewController is DynamicIslandSplitStageTransitionable)
             || isRootTabPage
@@ -3031,6 +3033,7 @@ public final class RootNavigationCoordinator: UIViewController,
                 dockOwner = .curated
             } else if (viewController is StudioRibbonHelixViewController)
                 || (viewController is VideoDetailViewController)
+                || (viewController is ActorProfileViewController)
                 || (viewController is SplitMiniPlayerViewController)
                 || (viewController is DynamicIslandSplitStageTransitionable)
                 || navigationController.viewControllers.count > 1
@@ -3060,6 +3063,7 @@ public final class RootNavigationCoordinator: UIViewController,
         }
 
         let isPlaybackOrDetailScreen = (viewController is VideoDetailViewController)
+            || (viewController is ActorProfileViewController)
             || (viewController is SplitMiniPlayerViewController)
             || (viewController is DynamicIslandSplitStageTransitionable)
         if isPlaybackOrDetailScreen {
