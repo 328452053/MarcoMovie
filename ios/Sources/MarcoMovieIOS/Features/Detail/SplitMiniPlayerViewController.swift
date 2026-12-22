@@ -179,7 +179,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private var postureObserver: NSObjectProtocol?
     private var networkObserver: NSObjectProtocol?
     private var backgroundObserver: NSObjectProtocol?
+    private var resignActiveObserver: NSObjectProtocol?
     private var foregroundRecoveryObserver: NSObjectProtocol?
+    private var preResignMiniPlayingSnapshot: Bool?
     private var wasMiniPlayingBeforeBackground: Bool = false
     private var miniBackgroundPositionMs: Int64 = 0
     private var networkRecoveryDebounceTask: Task<Void, Never>?
@@ -462,6 +464,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
             NotificationCenter.default.removeObserver(observer)
         }
         if let observer = backgroundObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = resignActiveObserver {
             NotificationCenter.default.removeObserver(observer)
         }
         if let observer = foregroundRecoveryObserver {
@@ -848,6 +853,24 @@ public final class SplitMiniPlayerViewController: UIViewController,
             }
         }
 
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self,
+                      !self.isSessionHandedOffToFullscreen,
+                      !self.sharedPlaybackSession.avEngine.state.isPipActive
+                else { return }
+                if self.preResignMiniPlayingSnapshot == nil {
+                    self.preResignMiniPlayingSnapshot = self.isMiniPlaying
+                        || self.sharedPlaybackSession.isPlaying
+                        || self.sharedPlaybackSession.avEngine.state.isPlaying
+                }
+            }
+        }
+
         backgroundObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification,
             object: nil,
@@ -858,8 +881,14 @@ public final class SplitMiniPlayerViewController: UIViewController,
                       !self.isSessionHandedOffToFullscreen,
                       !self.sharedPlaybackSession.avEngine.state.isPipActive
                 else { return }
-                self.wasMiniPlayingBeforeBackground = self.isMiniPlaying || self.sharedPlaybackSession.isPlaying
+                self.wasMiniPlayingBeforeBackground = (self.preResignMiniPlayingSnapshot ?? false)
+                    || self.isMiniPlaying
+                    || self.sharedPlaybackSession.isPlaying
+                self.preResignMiniPlayingSnapshot = nil
                 self.miniBackgroundPositionMs = max(0, self.sharedPlaybackSession.currentPositionMs)
+                if self.sharedPlaybackSession.activeEngineMode == .avplayer {
+                    self.sharedPlaybackSession.avEngine.pause()
+                }
             }
         }
 
@@ -889,6 +918,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         backgroundDuration: TimeInterval,
         anyProxyRebound: Bool
     ) {
+        preResignMiniPlayingSnapshot = nil
         guard !isSessionHandedOffToFullscreen,
               isViewLoaded,
               view.window != nil,
@@ -896,15 +926,23 @@ public final class SplitMiniPlayerViewController: UIViewController,
         else {
             return
         }
+        let isLoopback = sharedPlaybackSession.currentResolvedURL
+            .map { LoopbackTcpListener.isLoopbackHostString($0.host) } ?? false
+        let usesLoopbackProxy = isLoopback
+            || sharedPlaybackSession.activeHeaderProxySessionId != nil
+            || sharedPlaybackSession.activeRangeProxyResourceId != nil
+            || sharedPlaybackSession.activeOfflineHlsLease != nil
         let offlineDead = (sharedPlaybackSession.activeOfflineHlsLease != nil)
             && !(sharedPlaybackSession.activeOfflineHlsLease?.verifyHealthy() ?? false)
+        let staleThreshold: TimeInterval = usesLoopbackProxy ? 3.0 : 8.0
         let needsReload = anyProxyRebound
             || offlineDead
             || hasPlaybackErroredForCurrentLoad
             || !miniPlaybackErrorGlassCard.isHidden
-            || (backgroundDuration >= 15.0 && wasMiniPlayingBeforeBackground)
+            || (backgroundDuration >= staleThreshold && wasMiniPlayingBeforeBackground)
 
         if needsReload {
+            hideMiniPlaybackErrorOverlay()
             if sharedPlaybackSession.activeEngineMode == .mpv {
                 sharedPlaybackSession.mpvMetalView.resetEngineForRecovery()
             }

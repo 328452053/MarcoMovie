@@ -9281,6 +9281,81 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             ["警察荣誉", "庆余年第一季", "庆余年第二季", "待映新作"],
             "Rating (评分) sort order mismatch"
         )
+
+        // 4. CinemaPlayerViewController: Full 4-CJK Error Button Sizing ("重试播放" & "切换线路", never truncated to "重"/"切")
+        //    + Background Switch-Out / Foreground Return Silent Auto-Recovery (no "播放暂时遇到问题 · 无法连接服务器。" popup!)
+        let retryProbeBtn = MarcoPrimaryButton(title: "重试播放", symbolName: "arrow.clockwise", appearance: .heroWhite)
+        let switchProbeBtn = MarcoSecondaryGlassButton(title: "切换线路", symbolName: "square.3.stack.3d", tone: .onDarkBackdrop)
+        XCTAssertGreaterThanOrEqual(
+            retryProbeBtn.intrinsicContentSize.width,
+            120,
+            "MarcoPrimaryButton('重试播放') intrinsic width must accommodate icon + 4 CJK characters without clipping"
+        )
+        XCTAssertGreaterThanOrEqual(
+            switchProbeBtn.intrinsicContentSize.width,
+            116,
+            "MarcoSecondaryGlassButton('切换线路') intrinsic width must accommodate icon + 4 CJK characters without clipping"
+        )
+
+        let playerCtx = CinemaPlayerLaunchContext(
+            video: CmsVideo(
+                id: "sim28_bg_resume",
+                title: "顶楼第三季",
+                lines: [
+                    CmsLine(id: "l1", name: "咕噜", episodes: [CmsEpisode(name: "06", url: "http://127.0.0.1:9/ep06.mp4")]),
+                    CmsLine(id: "l2", name: "备用", episodes: [CmsEpisode(name: "06", url: "http://127.0.0.1:9/ep06_b.mp4")]),
+                ]
+            ),
+            isLive: false,
+            demoPreviewMode: false
+        )
+        let playerVC = CinemaPlayerViewController(
+            context: playerCtx,
+            cmsClient: store.cmsClient,
+            storage: store.storage,
+            danmuService: store.danmuService,
+            castService: store.castService
+        )
+        _ = await mountInWindow(playerVC, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        window.layoutIfNeeded()
+
+        playerVC.showPlaybackErrorForTesting("无法连接服务器。")
+        window.layoutIfNeeded()
+        XCTAssertTrue(playerVC.isErrorOverlayVisibleForTesting)
+        XCTAssertGreaterThanOrEqual(
+            playerVC.errorOverlayWidthForTesting,
+            300,
+            "Error recovery card must be wide enough (>= 300pt) to display both full action pills side-by-side"
+        )
+        XCTAssertGreaterThanOrEqual(
+            playerVC.errorRetryButtonWidthForTesting,
+            120,
+            "Retry button must render >= 120pt wide so '↻ 重试播放' never clips to '↻ 重'"
+        )
+        XCTAssertGreaterThanOrEqual(
+            playerVC.errorSwitchLineButtonWidthForTesting,
+            120,
+            "Switch-line button must render >= 120pt wide so '切换线路' never clips to '切'"
+        )
+
+        let intercepted = playerVC.simulateBackgroundAutoPauseAndForegroundSocketDropForTesting(positionMs: 450_000)
+        XCTAssertTrue(
+            intercepted,
+            "Transient '无法连接服务器。' socket drop after app background/foreground switch must be silently intercepted and auto-recovered"
+        )
+        XCTAssertTrue(
+            playerVC.wasPlayingBeforeBackgroundForTesting,
+            "willResignActive must snapshot playing=true BEFORE iOS AVPlayer auto-pauses on resign-active"
+        )
+        XCTAssertEqual(
+            playerVC.preservedBackgroundResumePositionMsForTesting,
+            450_000,
+            "Background switch-out at 07:30 (450,000ms) must preserve exact playback timestamp across auto-recovery"
+        )
+        XCTAssertFalse(
+            playerVC.isErrorOverlayVisibleForTesting,
+            "Error overlay must remain hidden during automatic post-background stream recovery"
+        )
     }
 }
 #endif

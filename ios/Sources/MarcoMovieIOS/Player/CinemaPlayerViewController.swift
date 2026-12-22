@@ -310,6 +310,12 @@ public final class CinemaPlayerViewController: UIViewController,
     private var pendingPortraitReturnCompletion: (() -> Void)?
     private var pendingPortraitReturnFallbackWorkItem: DispatchWorkItem?
     private var thermalPowerObservers: [NSObjectProtocol] = []
+    private var preResignPlayingSnapshot: Bool?
+    private var preResignPositionSnapshotMs: Int64 = 0
+    private var isAppCurrentlyInBackground: Bool = false
+    private var foregroundRecoveryGraceUntil: CFTimeInterval = 0
+    private var backgroundAutoReconnectAttempts: Int = 0
+    private var lastAutoRecoveryStartedAt: CFTimeInterval = 0
     private var wasPlayingBeforeBackground: Bool = false
     private var backgroundEnteredPositionMs: Int64 = 0
     private var needsFreshReopenOnNextPlay: Bool = false
@@ -3835,6 +3841,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         // 6. Error Recovery Surface
         errorOverlaySurface.translatesAutoresizingMaskIntoConstraints = false
+        errorOverlaySurface.accessibilityIdentifier = "marco.player.error_overlay_surface"
         errorOverlaySurface.isHidden = true
         errorTitleLabel.font = MarcoTypography.sectionHeader
         errorTitleLabel.textColor = .white
@@ -3850,8 +3857,15 @@ public final class CinemaPlayerViewController: UIViewController,
         errorAuthActionButton.isHidden = true
         errorAuthActionButton.addTarget(self, action: #selector(handleErrorAuthActionTapped), for: .touchUpInside)
 
+        errorRetryButton.accessibilityIdentifier = "marco.player.error_retry_button"
         errorRetryButton.addTarget(self, action: #selector(handleErrorRetryTapped), for: .touchUpInside)
+        errorSwitchLineButton.accessibilityIdentifier = "marco.player.error_switch_line_button"
         errorSwitchLineButton.addTarget(self, action: #selector(handleErrorSwitchLineTapped), for: .touchUpInside)
+
+        let retryMinW = errorRetryButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 126)
+        retryMinW.priority = UILayoutPriority(999)
+        let switchMinW = errorSwitchLineButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 126)
+        switchMinW.priority = UILayoutPriority(999)
 
         let errActions = UIStackView(arrangedSubviews: [errorRetryButton, errorSwitchLineButton])
         errActions.axis = .horizontal
@@ -3869,21 +3883,26 @@ public final class CinemaPlayerViewController: UIViewController,
         errCenterX.priority = UILayoutPriority(999)
         let errCenterY = errorOverlaySurface.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 0)
         errCenterY.priority = UILayoutPriority(999)
-        let errMaxWidth = errorOverlaySurface.widthAnchor.constraint(lessThanOrEqualToConstant: 360)
+        let errMinWidth = errorOverlaySurface.widthAnchor.constraint(greaterThanOrEqualToConstant: 316)
+        errMinWidth.priority = UILayoutPriority(998)
+        let errMaxWidth = errorOverlaySurface.widthAnchor.constraint(lessThanOrEqualToConstant: 388)
         errorOverlayCenterXConstraint = errCenterX
         errorOverlayCenterYConstraint = errCenterY
         errorOverlayMaxWidthConstraint = errMaxWidth
 
         NSLayoutConstraint.activate([
+            retryMinW,
+            switchMinW,
             errStack.topAnchor.constraint(equalTo: errorOverlaySurface.contentView.topAnchor, constant: 20),
             errStack.bottomAnchor.constraint(equalTo: errorOverlaySurface.contentView.bottomAnchor, constant: -20),
             errStack.leadingAnchor.constraint(equalTo: errorOverlaySurface.contentView.leadingAnchor, constant: 20),
             errStack.trailingAnchor.constraint(equalTo: errorOverlaySurface.contentView.trailingAnchor, constant: -20),
             errCenterX,
             errCenterY,
+            errMinWidth,
             errMaxWidth,
-            errorOverlaySurface.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
-            errorOverlaySurface.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+            errorOverlaySurface.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            errorOverlaySurface.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
         ])
 
         // 7. TV-Style Frameless Floating Playback Time & Current Clock Overlay (top-right when HUD is hidden)
@@ -5477,11 +5496,38 @@ public final class CinemaPlayerViewController: UIViewController,
         )
         thermalPowerObservers.append(
             center.addObserver(
+                forName: UIApplication.willResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleAppWillResignActive()
+            }
+        )
+        thermalPowerObservers.append(
+            center.addObserver(
                 forName: UIApplication.didEnterBackgroundNotification,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
                 self?.handleAppDidEnterBackground()
+            }
+        )
+        thermalPowerObservers.append(
+            center.addObserver(
+                forName: UIApplication.willEnterForegroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleAppWillEnterForeground()
+            }
+        )
+        thermalPowerObservers.append(
+            center.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleAppDidBecomeActive()
             }
         )
         thermalPowerObservers.append(
@@ -5495,6 +5541,16 @@ public final class CinemaPlayerViewController: UIViewController,
         )
     }
 
+    private func handleAppWillResignActive() {
+        guard !isDismissing, !context.demoPreviewMode, !isAppCurrentlyInBackground else { return }
+        if avEngine.state.isPipActive { return }
+        // Snapshot active playing state & timestamp BEFORE iOS AVPlayer auto-pauses on resign-active!
+        if preResignPlayingSnapshot == nil {
+            preResignPlayingSnapshot = isPlaying || playbackSession.isPlaying || avEngine.state.isPlaying
+            preResignPositionSnapshotMs = max(0, currentPositionMs)
+        }
+    }
+
     private func handleAppDidEnterBackground() {
         foregroundStallWatchdogWorkItem?.cancel()
         foregroundStallWatchdogWorkItem = nil
@@ -5502,14 +5558,47 @@ public final class CinemaPlayerViewController: UIViewController,
         if avEngine.state.isPipActive {
             return
         }
-        wasPlayingBeforeBackground = isPlaying || playbackSession.isPlaying
-        backgroundEnteredPositionMs = max(0, currentPositionMs)
+        isAppCurrentlyInBackground = true
+        backgroundAutoReconnectAttempts = 0
+        wasPlayingBeforeBackground = (preResignPlayingSnapshot ?? false) || isPlaying || playbackSession.isPlaying
+        backgroundEnteredPositionMs = max(0, max(currentPositionMs, preResignPositionSnapshotMs))
+        preResignPlayingSnapshot = nil
+        // Proactively pause AVPlayer when PiP is inactive so mediaserverd stops reading from
+        // suspended 127.0.0.1 loopback proxy sockets (`AV 洗流` / Netdisk Range Proxy) in background.
+        if activeEngineMode == .avplayer {
+            avEngine.pause()
+        }
         persistWatchHistoryIfAllowed(force: true)
+    }
+
+    private func handleAppWillEnterForeground() {
+        guard !isDismissing, !context.demoPreviewMode else { return }
+        if isAppCurrentlyInBackground {
+            isAppCurrentlyInBackground = false
+            foregroundRecoveryGraceUntil = CACurrentMediaTime() + 6.0
+            if !errorOverlaySurface.isHidden && pendingNetdiskAuthIssue == nil {
+                errorOverlaySurface.isHidden = true
+            }
+        }
+    }
+
+    private func handleAppDidBecomeActive() {
+        guard !isDismissing, !context.demoPreviewMode, !isAppCurrentlyInBackground else { return }
+        if let wasPlaying = preResignPlayingSnapshot {
+            preResignPlayingSnapshot = nil
+            // Brief Control Center / Notification Center pull-down without entering background:
+            if wasPlaying && !isPlaying && !needsFreshReopenOnNextPlay && errorOverlaySurface.isHidden && !avEngine.state.isPipActive {
+                playPlayback()
+            }
+        }
     }
 
     private func handleAppDidRecoverFromBackground(_ note: Notification) {
         foregroundStallWatchdogWorkItem?.cancel()
         foregroundStallWatchdogWorkItem = nil
+        isAppCurrentlyInBackground = false
+        foregroundRecoveryGraceUntil = max(foregroundRecoveryGraceUntil, CACurrentMediaTime() + 5.0)
+
         guard !isDismissing,
               !context.demoPreviewMode,
               !avEngine.state.isPipActive,
@@ -5531,6 +5620,10 @@ public final class CinemaPlayerViewController: UIViewController,
         let resolvedUrl = currentResolvedURL
         let isLocalPlainFile = (resolvedUrl?.isFileURL == true) && (activeOfflineHlsLease == nil)
         let isLoopbackUrl = resolvedUrl.map { LoopbackTcpListener.isLoopbackHostString($0.host) } ?? false
+        let usesLoopbackProxy = isLoopbackUrl
+            || activeHeaderProxySessionId != nil
+            || activeRangeProxyResourceId != nil
+            || activeOfflineHlsLease != nil
 
         let offlineHlsDead = (activeOfflineHlsLease != nil) && !(activeOfflineHlsLease?.verifyHealthy() ?? false)
         let headerProxyDead = (activeHeaderProxySessionId != nil) && (headerRebound || !headerProxy.isListenerHealthy)
@@ -5545,30 +5638,36 @@ public final class CinemaPlayerViewController: UIViewController,
             || headerProxyDead
             || rangeProxyDead
             || otherLoopbackDead
-            || (!isLocalPlainFile && bgDuration >= 15.0)
-            || !errorOverlaySurface.isHidden
+            || needsFreshReopenOnNextPlay
+            || (usesLoopbackProxy && bgDuration >= 3.0)
+            || (!isLocalPlainFile && bgDuration >= 8.0)
+            || (!errorOverlaySurface.isHidden && pendingNetdiskAuthIssue == nil)
 
         if streamConnectionLikelyStale {
-            if wasPlayingBeforeBackground || !errorOverlaySurface.isHidden {
-                recoverStreamAfterBackgroundStall(resumePositionMs: resumePosMs)
+            if wasPlayingBeforeBackground || (!errorOverlaySurface.isHidden && pendingNetdiskAuthIssue == nil) {
+                errorOverlaySurface.isHidden = true
+                if CACurrentMediaTime() - lastAutoRecoveryStartedAt >= 1.2 {
+                    recoverStreamAfterBackgroundStall(resumePositionMs: resumePosMs)
+                }
             } else {
-                // User had explicitly paused before backgrounding: defer stream reopen until Play is tapped.
+                // User had explicitly paused before backgrounding: keep error popup hidden and reopen cleanly on next Play tap.
+                errorOverlaySurface.isHidden = true
                 needsFreshReopenOnNextPlay = true
                 backgroundEnteredPositionMs = resumePosMs
+                currentPositionMs = resumePosMs
             }
             return
         }
 
-        // Short backgrounding with healthy loopback sockets: resume playback if it was active
-        // (MarcoMpvMetalView pauses on didEnterBackground), and arm a brief stall watchdog so any
-        // silent half-open TCP demuxer freeze recovers automatically within 3 seconds.
+        // Short backgrounding with healthy sockets: resume playback if it was active
+        // and arm a 2.5s stall watchdog so any silent half-open TCP demuxer freeze recovers automatically.
         if wasPlayingBeforeBackground {
             if !isPlaying {
                 playPlayback()
             } else if activeEngineMode == .mpv {
                 mpvMetalView.requestRender()
             }
-            let baselinePosMs = currentPositionMs
+            let baselinePosMs = max(currentPositionMs, resumePosMs)
             let watchdog = DispatchWorkItem { [weak self] in
                 guard let self = self,
                       !self.isDismissing,
@@ -5585,14 +5684,61 @@ public final class CinemaPlayerViewController: UIViewController,
                 }
             }
             foregroundStallWatchdogWorkItem = watchdog
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: watchdog)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: watchdog)
         }
+    }
+
+    /// Absorbs transient `mediaserverd` / loopback proxy / remote CDN socket disconnects caused by iOS
+    /// background suspension so switching out and back never pops up `播放暂时遇到问题 · 无法连接服务器。`
+    /// or escalates away from the user's selected decoder tier.
+    private func interceptBackgroundTransientDisconnectIfNeeded(reason: String, positionMs: Int64) -> Bool {
+        guard !isDismissing, !context.demoPreviewMode else { return false }
+        if MarcoError.inferNetdiskAuthIssue(from: reason) != nil {
+            return false
+        }
+        let now = CACurrentMediaTime()
+        let inLifecycleWindow = isAppCurrentlyInBackground
+            || (now < foregroundRecoveryGraceUntil)
+            || needsFreshReopenOnNextPlay
+        guard inLifecycleWindow else { return false }
+
+        let savedPosMs: Int64 = context.isLive
+            ? 0
+            : max(0, max(currentPositionMs, max(positionMs, backgroundEnteredPositionMs)))
+        backgroundEnteredPositionMs = max(backgroundEnteredPositionMs, savedPosMs)
+        currentPositionMs = savedPosMs
+
+        if isAppCurrentlyInBackground {
+            needsFreshReopenOnNextPlay = true
+            errorOverlaySurface.isHidden = true
+            setBufferingOverlay(visible: false, text: nil)
+            return true
+        }
+
+        if !wasPlayingBeforeBackground {
+            needsFreshReopenOnNextPlay = true
+            errorOverlaySurface.isHidden = true
+            setBufferingOverlay(visible: false, text: nil)
+            isPlaying = false
+            syncPlayPauseButtons(playing: false)
+            return true
+        }
+
+        guard backgroundAutoReconnectAttempts < 2 else { return false }
+        backgroundAutoReconnectAttempts += 1
+        errorOverlaySurface.isHidden = true
+        if now - lastAutoRecoveryStartedAt >= 0.8 {
+            recoverStreamAfterBackgroundStall(resumePositionMs: savedPosMs)
+        }
+        return true
     }
 
     private func recoverStreamAfterBackgroundStall(resumePositionMs: Int64) {
         foregroundStallWatchdogWorkItem?.cancel()
         foregroundStallWatchdogWorkItem = nil
         needsFreshReopenOnNextPlay = false
+        lastAutoRecoveryStartedAt = CACurrentMediaTime()
+        errorOverlaySurface.isHidden = true
         if activeEngineMode == .mpv {
             mpvMetalView.resetEngineForRecovery()
         }
@@ -13404,6 +13550,9 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onFallbackToMpv positionMs: Int64, reason: String) {
         guard activeEngineMode == .avplayer else { return }
+        if interceptBackgroundTransientDisconnectIfNeeded(reason: reason, positionMs: positionMs) {
+            return
+        }
         // Silent 4-tier escalation (< 80ms, ZERO user-facing toast)
         if attemptSilentTierEscalation(fromPositionMs: max(currentPositionMs, positionMs), failureReason: reason) {
             return
@@ -13552,6 +13701,9 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onError message: String) {
         guard activeEngineMode == .mpv else { return }
+        if interceptBackgroundTransientDisconnectIfNeeded(reason: message, positionMs: currentPositionMs) {
+            return
+        }
         // Silent Tier 3 -> Tier 4 multi-core software escalation (ZERO toast)
         if attemptSilentTierEscalation(fromPositionMs: currentPositionMs, failureReason: message) {
             return
@@ -13679,6 +13831,67 @@ public final class CinemaPlayerViewController: UIViewController,
     private static func makeTransparentSliderTrackImage() -> UIImage {
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2))
         return renderer.image { _ in }.resizableImage(withCapInsets: .zero, resizingMode: .stretch)
+    }
+
+    // MARK: - Error Card Sizing & Background Disconnect Recovery Testing Hooks
+
+    public func showPlaybackErrorForTesting(_ detail: String) {
+        loadViewIfNeeded()
+        showPlaybackError(detail)
+        view.layoutIfNeeded()
+    }
+
+    public var isErrorOverlayVisibleForTesting: Bool {
+        !errorOverlaySurface.isHidden
+    }
+
+    public var errorOverlayWidthForTesting: CGFloat {
+        errorOverlaySurface.bounds.width
+    }
+
+    public var errorRetryButtonWidthForTesting: CGFloat {
+        errorRetryButton.bounds.width
+    }
+
+    public var errorSwitchLineButtonWidthForTesting: CGFloat {
+        errorSwitchLineButton.bounds.width
+    }
+
+    public var wasPlayingBeforeBackgroundForTesting: Bool {
+        wasPlayingBeforeBackground
+    }
+
+    public var preservedBackgroundResumePositionMsForTesting: Int64 {
+        max(currentPositionMs, backgroundEnteredPositionMs)
+    }
+
+    /// Simulates the real-device sequence: active playback at `positionMs` -> `willResignActive` ->
+    /// iOS AVPlayer auto-pauses (`isPlaying = false`) -> `didEnterBackground` -> `willEnterForeground` ->
+    /// `mediaserverd` delivers `NSURLErrorCannotConnectToHost` (`"无法连接服务器。"`).
+    /// Returns `true` if the transient disconnect was intercepted without showing `播放暂时遇到问题`.
+    public func simulateBackgroundAutoPauseAndForegroundSocketDropForTesting(positionMs: Int64) -> Bool {
+        loadViewIfNeeded()
+        resolveTask?.cancel()
+        errorOverlaySurface.isHidden = true
+        currentPositionMs = positionMs
+        isPlaying = true
+        playbackSession.isPlaying = true
+
+        // 1. User swipes out -> willResignActive fires while still playing
+        handleAppWillResignActive()
+        // 2. iOS AVPlayer auto-pauses BEFORE didEnterBackground
+        isPlaying = false
+        playbackSession.isPlaying = false
+        // 3. App enters background
+        handleAppDidEnterBackground()
+        // 4. App returns to foreground and mediaserverd delivers stale loopback error
+        handleAppWillEnterForeground()
+        let intercepted = interceptBackgroundTransientDisconnectIfNeeded(
+            reason: "无法连接服务器。",
+            positionMs: positionMs
+        )
+        resolveTask?.cancel()
+        return intercepted
     }
 }
 

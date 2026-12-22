@@ -7046,13 +7046,22 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "enableBilingualRefinement: false",
             "selectFongmiDanmuCandidate",
             "presentDanmuApiGatewayConfigInPlayer",
+            "handleAppWillResignActive()",
+            "interceptBackgroundTransientDisconnectIfNeeded(",
+            "marco.player.error_retry_button",
+            "marco.player.error_switch_line_button",
         ):
-            self.assertIn(token, cinema_src, f"CinemaPlayerViewController.swift missing {token}")
+            self.assertTrue(token in cinema_src, f"CinemaPlayerViewController.swift missing {token}")
+
+        tokens_src = (IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoDesignTokens.swift").read_text(encoding="utf-8")
+        self.assertTrue("invalidateIntrinsicContentSize()" in tokens_src, "MarcoDesignTokens.swift buttons must invalidate intrinsicContentSize")
+        self.assertFalse("cfg.titleLineBreakMode = .byClipping" in tokens_src, "MarcoDesignTokens.swift must not clip CJK button titles")
 
         sim_src_latest = (
             IOS_DIR / "Tests" / "MarcoMovieIOSSimulatorTests" / "IOSSimulatorVerificationTests.swift"
         ).read_text(encoding="utf-8")
-        self.assertIn("func testSim28_NetdiskTypeGroupingDanmuApiGatewayAndActorProfileLibrary()", sim_src_latest)
+        self.assertTrue("func testSim28_NetdiskTypeGroupingDanmuApiGatewayAndActorProfileLibrary()" in sim_src_latest)
+        self.assertTrue("simulateBackgroundAutoPauseAndForegroundSocketDropForTesting" in sim_src_latest)
 
 
 if __name__ == "__main__":
