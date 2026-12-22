@@ -9373,31 +9373,39 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Narrative rank prefix '演女主角' must never leak into formattedCardSubtitle"
         )
 
-        var longTitleDetail = syntheticDetail
-        longTitleDetail.works = [
-            ActorFilmographyItem(
-                id: "ak_long_daming",
-                title: "显微镜下的大明之丝绢案",
-                subtitleRole: "饰 程仁清",
-                year: "2023",
-                releaseDate: "2023-02-09",
-                popularity: 500,
-                rating: 7.9,
-                mediaType: "tv",
-                workCategory: .series
-            ),
-            ActorFilmographyItem(
-                id: "ak_short_neighbor",
-                title: "庆余年",
-                subtitleRole: "饰 滕梓荆",
-                year: "2019",
-                releaseDate: "2019-11-26",
-                popularity: 480,
-                rating: 7.9,
-                mediaType: "tv",
-                workCategory: .series
-            ),
-        ]
+        let longTitleDetail = ActorProfileDetail(
+            actorName: "王阳",
+            foreignName: "Wang Yang",
+            profession: "演员",
+            birthday: "1978-03-13",
+            birthplace: "中国黑龙江哈尔滨",
+            biography: multiParagraphBio,
+            heroPhotos: syntheticDetail.heroPhotos,
+            works: [
+                ActorFilmographyItem(
+                    id: "ak_long_daming",
+                    title: "显微镜下的大明之丝绢案",
+                    subtitleRole: "饰 程仁清",
+                    year: "2023",
+                    releaseDate: "2023-02-09",
+                    popularity: 500,
+                    rating: 7.9,
+                    mediaType: "tv",
+                    workCategory: .series
+                ),
+                ActorFilmographyItem(
+                    id: "ak_short_neighbor",
+                    title: "庆余年",
+                    subtitleRole: "饰 滕梓荆",
+                    year: "2019",
+                    releaseDate: "2019-11-26",
+                    popularity: 480,
+                    rating: 7.9,
+                    mediaType: "tv",
+                    workCategory: .series
+                ),
+            ]
+        )
         actorVC.selectSortOrderForTesting(.popularity)
         actorVC.injectProfileForTesting(longTitleDetail)
         window.layoutIfNeeded()
@@ -9431,12 +9439,13 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Subtitle ('剧集 · 饰 程仁清') must fit completely inside card bounds without bottom clipping (subtitle.maxY=\(liveLongCell.subtitleFrameForTesting.maxY), cardH=\(liveLongCell.contentView.bounds.height))"
         )
 
-        // Guaranteed compact 3-column iPhone width (`109pt`) probe so 2-line CJK wrapping is verified even on iPad simulator runs
-        let compactPhoneCardW: CGFloat = 109.0
-        let compactPhoneFooterH = PosterCardCell.recommendedFooterHeight(isPad: false)
-        XCTAssertGreaterThanOrEqual(compactPhoneFooterH, 70.0)
-        let compactPhoneCardH = ceil(compactPhoneCardW * 1.50 + compactPhoneFooterH)
-        let compactLongProbe = PosterCardCell(frame: CGRect(x: 0, y: 0, width: compactPhoneCardW, height: compactPhoneCardH))
+        // Guaranteed narrow 3-column width probe (`109pt` on iPhone, `132pt` on iPad) so 2-line CJK wrapping is verified on both idioms
+        let isPadIdiomNow = UIDevice.current.userInterfaceIdiom == .pad
+        let narrowCardW: CGFloat = isPadIdiomNow ? 132.0 : 109.0
+        let narrowFooterH = PosterCardCell.recommendedFooterHeight(isPad: isPadIdiomNow)
+        XCTAssertGreaterThanOrEqual(narrowFooterH, isPadIdiomNow ? 82.0 : 70.0)
+        let narrowCardH = ceil(narrowCardW * 1.50 + narrowFooterH)
+        let compactLongProbe = PosterCardCell(frame: CGRect(x: 0, y: 0, width: narrowCardW, height: narrowCardH))
         window.addSubview(compactLongProbe)
         compactLongProbe.configure(with: PosterCardModel(
             id: "sim28_compact_2line_probe",
@@ -9450,22 +9459,22 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(
             compactLongProbe.titleFrameForTesting.height,
             30.0,
-            "11-CJK title '显微镜下的大明之丝绢案' at 109pt 3-column iPhone width must wrap cleanly to 2 lines (got \(compactLongProbe.titleFrameForTesting))"
+            "11-CJK title '显微镜下的大明之丝绢案' at narrow 3-column width must wrap cleanly to 2 lines (got \(compactLongProbe.titleFrameForTesting))"
         )
         XCTAssertGreaterThanOrEqual(
             compactLongProbe.subtitleFrameForTesting.height,
             14.0,
-            "2-line compact PosterCardCell subtitle must maintain full line height without compression"
+            "2-line narrow PosterCardCell subtitle must maintain full line height without compression"
         )
         XCTAssertGreaterThanOrEqual(
             compactLongProbe.subtitleFrameForTesting.minY,
             compactLongProbe.titleFrameForTesting.maxY + 1.0,
-            "2-line compact PosterCardCell subtitle must sit below 2nd title line without overlap"
+            "2-line narrow PosterCardCell subtitle must sit below 2nd title line without overlap"
         )
         XCTAssertLessThanOrEqual(
             compactLongProbe.subtitleFrameForTesting.maxY,
             compactLongProbe.contentView.bounds.height + 0.5,
-            "2-line compact PosterCardCell subtitle must not clip at card bottom"
+            "2-line narrow PosterCardCell subtitle must not clip at card bottom"
         )
         compactLongProbe.removeFromSuperview()
 
