@@ -384,11 +384,12 @@ public final class TvFiveIssuesRegressionChecks {
 
         check(
                 TvCloudShareResolver.shouldInvalidateCachedUrlForStatus(412)
-                        && !TvCloudShareResolver.defaultMediaUaForUrl("https://dl-pc.quark.cn/a.mkv")
+                        && !TvCloudShareResolver.defaultMediaUaForUrl("https://drive-pc.quark.cn/a.mkv")
                                 .isEmpty()
-                        && !TvCloudShareResolver.defaultMediaUaForUrl("https://dl.uc.cn/a.mkv")
+                        && !TvCloudShareResolver.defaultMediaUaForUrl("https://drive.uc.cn/a.mkv")
                                 .isEmpty()
-                        && TvCloudShareResolver.defaultMediaUaForUrl("https://example.com/a.mkv")
+                        && TvCloudShareResolver.defaultMediaUaForUrl(
+                                        "https://media.example.invalid/a.mkv")
                                 .isEmpty(),
                 "Issue #4: 412 invalidates cached URL and Quark/UC fallback UAs are resolved cleanly");
 
