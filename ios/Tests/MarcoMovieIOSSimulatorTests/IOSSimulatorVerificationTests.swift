@@ -9147,7 +9147,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         // 1. Netdisk Browser: NO idle customView spinner in rightBarButtonItems (fixes Liquid Glass left empty gap),
         //    root breadcrumb bar hidden (no duplicate blue "阿里云盘" pill below `<`), and file-type grouping & sorting!
         let netdiskVC = NetdiskAndMediaBrowserViewController(
-            mode: .personalNetdisk(provider: .aliyun, folderId: "root", driveId: "drv_sim28", title: "阿里云盘")
+            mode: .personalNetdisk(provider: .ali, folderId: "root", driveId: "drv_sim28", title: "阿里云盘")
         )
         let netdiskNav = UINavigationController(rootViewController: netdiskVC)
         _ = await mountInWindow(netdiskNav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
@@ -9164,12 +9164,12 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
 
         netdiskVC.injectCloudFilesForTesting([
-            PersonalCloudFile(id: "d1", provider: .aliyun, name: "剧集收藏夹", isDir: true),
-            PersonalCloudFile(id: "v1", provider: .aliyun, name: "Dune.Part.Two.2160p.DV.HDR.mkv", isDir: false, size: 18_500_000_000),
-            PersonalCloudFile(id: "v2", provider: .aliyun, name: "Episode.01.1080p.mp4", isDir: false, size: 2_400_000_000),
-            PersonalCloudFile(id: "s1", provider: .aliyun, name: "Dune.Part.Two.chs&eng.ass", isDir: false, size: 145_000),
-            PersonalCloudFile(id: "a1", provider: .aliyun, name: "Original.Soundtrack.flac", isDir: false, size: 48_000_000),
-            PersonalCloudFile(id: "o1", provider: .aliyun, name: "movie.nfo", isDir: false, size: 4_096),
+            PersonalCloudFile(id: "d1", provider: .ali, name: "剧集收藏夹", isDir: true),
+            PersonalCloudFile(id: "v1", provider: .ali, name: "Dune.Part.Two.2160p.DV.HDR.mkv", isDir: false, size: 18_500_000_000),
+            PersonalCloudFile(id: "v2", provider: .ali, name: "Episode.01.1080p.mp4", isDir: false, size: 2_400_000_000),
+            PersonalCloudFile(id: "s1", provider: .ali, name: "Dune.Part.Two.chs&eng.ass", isDir: false, size: 145_000),
+            PersonalCloudFile(id: "a1", provider: .ali, name: "Original.Soundtrack.flac", isDir: false, size: 48_000_000),
+            PersonalCloudFile(id: "o1", provider: .ali, name: "movie.nfo", isDir: false, size: 4_096),
         ])
         window.layoutIfNeeded()
 
