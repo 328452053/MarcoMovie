@@ -77,7 +77,7 @@ final class NetdiskDanmuApiActorProfileAndAiFixesTests: XCTestCase {
         let storage = IOSStorageManager(storageDirectory: tempDir, keychain: InMemoryKeychainStore())
         var cfg = AiConfig()
         cfg.enabled = true
-        cfg.provider = .openAiCompatible
+        cfg.protocolType = .openaiCompatible
         cfg.baseUrl = "https://ai.marco.test/v1"
         cfg.model = "marco-pro"
         cfg.fastModel = "marco-fast"

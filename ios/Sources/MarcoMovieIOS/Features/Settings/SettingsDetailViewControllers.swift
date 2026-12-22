@@ -2878,9 +2878,9 @@ public final class DanmuApiGatewayConfigViewController: MarcoBaseSettingsTableCo
             let cell = makeIconValueCell(
                 title: "清空网关地址与钥匙串令牌",
                 symbol: "trash",
-                tint: MarcoColors.dangerRed
+                tint: MarcoColors.destructive
             )
-            cell.textLabel?.textColor = MarcoColors.dangerRed
+            cell.textLabel?.textColor = MarcoColors.destructive
             cell.accessibilityIdentifier = "marco.settings.danmu_api.clear_button"
             return cell
         }

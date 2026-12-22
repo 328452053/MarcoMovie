@@ -9251,7 +9251,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 ActorFilmographyItem(id: "ak4", title: "待映新作", subtitleRole: "主演", year: "2026", releaseDate: "2026-12-01", popularity: 85, rating: 0.0),
             ]
         )
-        actorVC.injectProfileForTesting(syntheticDetail, viewportSize: window.bounds.size)
+        actorVC.injectProfileForTesting(syntheticDetail)
         window.layoutIfNeeded()
 
         XCTAssertEqual(
