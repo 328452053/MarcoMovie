@@ -227,6 +227,8 @@ public final class CinemaPlayerViewController: UIViewController,
     private var alwaysClockTotalAttributes: [NSAttributedString.Key: Any] = [:]
     private var alwaysClockSoloElapsedAttributes: [NSAttributedString.Key: Any] = [:]
     private var danmuSettings = DanmuSettings()
+    private var cachedFongmiDanmuCandidates: [DanmuFongmiCandidate] = []
+    private var activeFongmiCandidateUrl: String?
     private var audioTracks: [MarcoMediaTrack] = []
     private var subtitleTracks: [MarcoMediaTrack] = []
     private var availableExternalSubtitles: [ExternalSubtitleTrack] = []
@@ -271,6 +273,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private var cachedSubtitleCueStartMs: Int64 = -1
     private var cachedSubtitleCueEndMs: Int64 = -1
     private var cachedSubtitleCueIsEmptyGap: Bool = false
+    private var cachedSubtitleRenderedText: String?
     private var clearLogoSubtitleLayoutRefreshScheduled: Bool = false
     private var hasSuppressedAvNativeSubtitles: Bool = false
     private var lastAvNativeAllowNonText: Bool = false
@@ -4583,6 +4586,8 @@ public final class CinemaPlayerViewController: UIViewController,
         playbackSession.currentResolvedPlayback = nil
         currentOriginalStreamURL = ""
         currentResolvedDanmakuUrls = []
+        cachedFongmiDanmuCandidates = []
+        activeFongmiCandidateUrl = nil
         danmakuView.clear()
         currentTrackSpec = MediaTrackSpec()
         audioTracks = []
@@ -6874,8 +6879,25 @@ public final class CinemaPlayerViewController: UIViewController,
         return candidates
     }
 
+    private static func buildDanmuApiMatchFileName(
+        seriesTitle: String,
+        episodeName: String,
+        episodeNumber: Int,
+        totalEpisodeCount: Int
+    ) -> String {
+        let cleaned = EpisodeScraperService.cleanSeriesTitle(seriesTitle)
+        let baseTitle = cleaned.isEmpty ? seriesTitle.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
+        guard !baseTitle.isEmpty else { return "" }
+        let badge = EpisodeScraperService.parseEpisodeBadges(name: episodeName)
+        let resolvedEp = badge.episodeNumber ?? (totalEpisodeCount > 1 ? max(1, episodeNumber) : 0)
+        guard resolvedEp > 0 else { return baseTitle }
+        let seasonNum = max(1, badge.seasonNumber ?? 1)
+        return String(format: "%@ S%02dE%02d", baseTitle, seasonNum, resolvedEp)
+    }
+
     private func fetchDanmakuForCurrentEpisode(userInitiated: Bool = false) {
         guard !context.isLive, !context.demoPreviewMode else { return }
+        self.danmuSettings = storage.danmuSettings()
         let settings = danmuSettings
         guard settings.enabled else { return }
 
@@ -6886,11 +6908,17 @@ public final class CinemaPlayerViewController: UIViewController,
         )
         let siteSnapshot = context.site
         let videoUrl = currentOriginalStreamURL
+        let rawEpisodeUrl = currentEpisode()?.url ?? ""
+        let episodeLabel = currentEpisode()?.name ?? ""
+        let totalEpisodes = currentLine()?.episodes.count ?? 1
         let videoHeaders = currentResolvedHeaders
         let title = context.video.title
-        let epNum = currentEpisodeIndex + 1
+        let badge = EpisodeScraperService.parseEpisodeBadges(name: episodeLabel)
+        let epNum = badge.episodeNumber ?? (currentEpisodeIndex + 1)
+        let durationSec = Int(max(0, currentDurationMs / 1000))
+        let dedicatedDanmuApiOrigin = DanmuService.resolvedDanmuApiOrigin(from: settings)
 
-        var effectiveServerOrigins = DanmuService.parseConfiguredOrigins(settings.serverUrls)
+        var effectiveServerOrigins = DanmuService.effectiveConfiguredOrigins(from: settings)
         var seenOrigins = Set(effectiveServerOrigins)
         for origin in DanmuService.extractSubscriptionDanmuServerOrigins(from: configDanmakuUrls) {
             if seenOrigins.insert(origin).inserted {
@@ -6900,14 +6928,41 @@ public final class CinemaPlayerViewController: UIViewController,
 
         guard !sourceCandidates.isEmpty || !effectiveServerOrigins.isEmpty else {
             if userInitiated {
-                showToast("当前源未自带弹幕，可在弹幕设置配置弹幕库或使用 AI 找弹幕")
+                showToast("未配置弹幕网关，可在弹幕菜单接入 danmu_api 或开启 AI 智能找弹幕")
             }
             return
         }
 
+        let matchFileName = Self.buildDanmuApiMatchFileName(
+            seriesTitle: title,
+            episodeName: episodeLabel,
+            episodeNumber: epNum,
+            totalEpisodeCount: totalEpisodes
+        )
+
         danmuTask?.cancel()
         danmuTask = Task { [weak self] in
             guard let self = self else { return }
+
+            // Background pre-populate FongMi multi-platform candidates whenever `danmu_api` is configured
+            if let apiOrigin = dedicatedDanmuApiOrigin {
+                Task { [weak self] in
+                    guard let self = self else { return }
+                    if let list = try? await self.danmuService.fetchFongmiDanmakuCandidates(
+                        origin: apiOrigin,
+                        title: title,
+                        episodeLabel: episodeLabel,
+                        episodeIndex: epNum,
+                        settings: settings
+                    ), !list.isEmpty {
+                        await MainActor.run { [weak self] in
+                            guard let self = self, !self.isDismissing else { return }
+                            self.cachedFongmiDanmuCandidates = list
+                            self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+                        }
+                    }
+                }
+            }
 
             // Priority 1: Direct source-provided danmaku (spider / parser / site / subscription)
             if !sourceCandidates.isEmpty {
@@ -6931,6 +6986,7 @@ public final class CinemaPlayerViewController: UIViewController,
                               self.danmuSettings.enabled,
                               self.danmakuView.isDanmakuEnabled
                         else { return }
+                        self.danmakuView.applySettings(self.danmuSettings)
                         self.danmakuView.load(comments: loaded.comments)
                         self.danmakuView.setPaused(!self.isPlaying)
                         self.danmakuView.updatePlaybackTime(ms: self.currentPositionMs, isPlaying: self.isPlaying)
@@ -6942,10 +6998,75 @@ public final class CinemaPlayerViewController: UIViewController,
 
             if Task.isCancelled { return }
 
-            // Priority 2: Configured DandanPlay-compatible servers (plus subscription-declared base origins)
+            // Priority 2: `danmu_api` & DandanPlay-compatible gateways
             if !effectiveServerOrigins.isEmpty {
                 var effectiveSettings = settings
                 effectiveSettings.serverUrls = effectiveServerOrigins.joined(separator: "\n")
+
+                // 2A. Official VOD webpage URL direct extraction (`GET /api/v2/comment?url=...`)
+                let officialCandidateUrl = [rawEpisodeUrl, videoUrl].first {
+                    DanmuService.isOfficialPlatformPageUrl($0)
+                }
+                if let officialUrl = officialCandidateUrl {
+                    for origin in effectiveServerOrigins.prefix(2) {
+                        if Task.isCancelled { return }
+                        if let directComments = try? await self.danmuService.fetchCommentsByVideoUrl(
+                            origin: origin,
+                            videoUrl: officialUrl,
+                            settings: effectiveSettings
+                        ), !directComments.isEmpty {
+                            await MainActor.run { [weak self] in
+                                guard let self = self,
+                                      !Task.isCancelled,
+                                      !self.isDismissing,
+                                      self.danmuSettings.enabled,
+                                      self.danmakuView.isDanmakuEnabled
+                                else { return }
+                                self.danmakuView.applySettings(self.danmuSettings)
+                                self.danmakuView.load(comments: directComments)
+                                self.danmakuView.setPaused(!self.isPlaying)
+                                self.danmakuView.updatePlaybackTime(ms: self.currentPositionMs, isPlaying: self.isPlaying)
+                                self.showToast("已通过聚合网关直解官方弹幕（\(directComments.count) 条）")
+                            }
+                            return
+                        }
+                    }
+                }
+
+                // 2B. `POST /api/v2/match` smart matching (`"Title S01E05"` / movie title)
+                if !matchFileName.isEmpty,
+                   let matchedList = try? await self.danmuService.matchEpisode(
+                       fileName: matchFileName,
+                       videoDuration: durationSec,
+                       settings: effectiveSettings
+                   ),
+                   let bestMatch = matchedList.first,
+                   let matchedComments = try? await self.danmuService.fetchComments(
+                       origin: bestMatch.sourceOrigin,
+                       episodeId: bestMatch.episodeId,
+                       settings: effectiveSettings
+                   ),
+                   !matchedComments.isEmpty
+                {
+                    if Task.isCancelled { return }
+                    await MainActor.run { [weak self] in
+                        guard let self = self,
+                              !Task.isCancelled,
+                              !self.isDismissing,
+                              self.danmuSettings.enabled,
+                              self.danmakuView.isDanmakuEnabled
+                        else { return }
+                        self.danmakuView.applySettings(self.danmuSettings)
+                        self.danmakuView.load(comments: matchedComments)
+                        self.danmakuView.setPaused(!self.isPlaying)
+                        self.danmakuView.updatePlaybackTime(ms: self.currentPositionMs, isPlaying: self.isPlaying)
+                        let label = bestMatch.animeTitle.isEmpty ? "" : " · \(bestMatch.animeTitle)"
+                        self.showToast("已匹配加载 \(matchedComments.count) 条弹幕\(label)")
+                    }
+                    return
+                }
+
+                // 2C. `GET /api/v2/search/episodes?anime=...&episode=...`
                 do {
                     let candidates = try await self.danmuService.searchEpisodes(
                         title: title,
@@ -6967,6 +7088,7 @@ public final class CinemaPlayerViewController: UIViewController,
                                       self.danmuSettings.enabled,
                                       self.danmakuView.isDanmakuEnabled
                                 else { return }
+                                self.danmakuView.applySettings(self.danmuSettings)
                                 self.danmakuView.load(comments: comments)
                                 self.danmakuView.setPaused(!self.isPlaying)
                                 self.danmakuView.updatePlaybackTime(ms: self.currentPositionMs, isPlaying: self.isPlaying)
@@ -6978,7 +7100,48 @@ public final class CinemaPlayerViewController: UIViewController,
                 } catch is CancellationError {
                     return
                 } catch {
-                    // Fall through to optional user-initiated feedback below
+                    // Fall through to FongMi multi-platform endpoint
+                }
+
+                // 2D. `huangxd-/danmu_api` FongMi multi-platform endpoint (`GET /danmaku?name=...&episode=...`)
+                if let apiOrigin = dedicatedDanmuApiOrigin ?? effectiveServerOrigins.first,
+                   let fongmiCandidates = try? await self.danmuService.fetchFongmiDanmakuCandidates(
+                       origin: apiOrigin,
+                       title: title,
+                       episodeLabel: episodeLabel,
+                       episodeIndex: epNum,
+                       settings: effectiveSettings
+                   ),
+                   !fongmiCandidates.isEmpty
+                {
+                    await MainActor.run { [weak self] in
+                        self?.cachedFongmiDanmuCandidates = fongmiCandidates
+                        self?.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+                    }
+                    for candidate in fongmiCandidates.prefix(3) {
+                        if Task.isCancelled { return }
+                        if let comments = try? await self.danmuService.fetchCommentsFromFongmiCandidate(
+                            candidate,
+                            settings: effectiveSettings
+                        ), !comments.isEmpty {
+                            await MainActor.run { [weak self] in
+                                guard let self = self,
+                                      !Task.isCancelled,
+                                      !self.isDismissing,
+                                      self.danmuSettings.enabled,
+                                      self.danmakuView.isDanmakuEnabled
+                                else { return }
+                                self.activeFongmiCandidateUrl = candidate.commentUrl
+                                self.danmakuView.applySettings(self.danmuSettings)
+                                self.danmakuView.load(comments: comments)
+                                self.danmakuView.setPaused(!self.isPlaying)
+                                self.danmakuView.updatePlaybackTime(ms: self.currentPositionMs, isPlaying: self.isPlaying)
+                                self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+                                self.showToast("已加载【\(candidate.platformTag)】弹幕（\(comments.count) 条）")
+                            }
+                            return
+                        }
+                    }
                 }
             }
 
@@ -6997,6 +7160,67 @@ public final class CinemaPlayerViewController: UIViewController,
                 }
             }
         }
+    }
+
+    private func selectFongmiDanmuCandidate(_ candidate: DanmuFongmiCandidate) {
+        if !danmakuView.isDanmakuEnabled {
+            danmakuView.isDanmakuEnabled = true
+            danmuSettings.enabled = true
+            storage.saveDanmuSettings(danmuSettings)
+            refreshDanmakuButtonAppearance()
+        }
+        showToast("正在切换【\(candidate.platformTag)】弹幕源…")
+        danmuTask?.cancel()
+        let snapshotSettings = danmuSettings
+        danmuTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let comments = try await self.danmuService.fetchCommentsFromFongmiCandidate(
+                    candidate,
+                    settings: snapshotSettings
+                )
+                try Task.checkCancellation()
+                await MainActor.run { [weak self] in
+                    guard let self = self, !self.isDismissing else { return }
+                    if comments.isEmpty {
+                        self.showToast("【\(candidate.platformTag)】候选暂无弹幕数据")
+                        return
+                    }
+                    self.activeFongmiCandidateUrl = candidate.commentUrl
+                    self.danmakuView.applySettings(self.danmuSettings)
+                    self.danmakuView.load(comments: comments)
+                    self.danmakuView.setPaused(!self.isPlaying)
+                    self.danmakuView.updatePlaybackTime(ms: self.currentPositionMs, isPlaying: self.isPlaying)
+                    self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+                    self.showToast("已切换【\(candidate.platformTag)】弹幕（\(comments.count) 条）")
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.showToast("切换弹幕源失败：\(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func presentDanmuApiGatewayConfigInPlayer() {
+        let vc = DanmuApiGatewayConfigViewController(store: .shared)
+        vc.onConfigurationSaved = { [weak self] in
+            guard let self = self else { return }
+            self.danmuSettings = self.storage.danmuSettings()
+            if !self.danmakuView.isDanmakuEnabled {
+                self.danmakuView.isDanmakuEnabled = true
+                self.danmuSettings.enabled = true
+                self.storage.saveDanmuSettings(self.danmuSettings)
+                self.refreshDanmakuButtonAppearance()
+            }
+            self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+            self.fetchDanmakuForCurrentEpisode(userInitiated: true)
+        }
+        let nav = UINavigationController(rootViewController: vc)
+        nav.modalPresentationStyle = .formSheet
+        present(nav, animated: true)
     }
 
     private func loadPosterArtworkForNowPlaying() {
@@ -7604,6 +7828,13 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func makeAiSubtitleRefinementMenu() -> UIMenu {
+        let huntAction = UIAction(
+            title: "AI 智能找字幕并精译挂载",
+            image: MarcoSymbols.image("sparkles", pointSize: 14)
+        ) { [weak self] _ in
+            self?.triggerAiSmartSubtitleHunt()
+        }
+
         let replaceTitle = isRefiningSubtitles && !isAiSubtitleOverwritingIncomplete
             ? "正在生成 AI 精译版本…"
             : "替换为 AI 精译版本"
@@ -7653,7 +7884,7 @@ public final class CinemaPlayerViewController: UIViewController,
         return UIMenu(
             title: "AI 精译字幕",
             image: MarcoSymbols.image("wand.and.stars", pointSize: 14),
-            children: [replaceAction, overwriteAction, restoreAction, styleMenu]
+            children: [huntAction, replaceAction, overwriteAction, restoreAction, styleMenu]
         )
     }
 
@@ -7661,9 +7892,12 @@ public final class CinemaPlayerViewController: UIViewController,
         let subtitleSection = makeSubtitleTrackMenu()
         let danmuOn = danmakuView.isDanmakuEnabled
         let hasSourceDanmaku = !context.isLive && !context.demoPreviewMode && !collectSourceDanmakuCandidates().isEmpty
+        let hasDanmuApi = DanmuService.resolvedDanmuApiOrigin(from: storage.danmuSettings()) != nil
         let toggleTitle: String = {
             if danmuOn { return "关闭弹幕" }
-            return hasSourceDanmaku ? "开启弹幕（源自带）" : "开启弹幕"
+            if hasSourceDanmaku { return "开启弹幕（源自带）" }
+            if hasDanmuApi { return "开启弹幕（聚合网关）" }
+            return "开启弹幕"
         }()
         let toggleAction = UIAction(
             title: toggleTitle,
@@ -7672,25 +7906,58 @@ public final class CinemaPlayerViewController: UIViewController,
         ) { [weak self] _ in
             self?.handleDanmakuToggleTapped()
         }
-        var danmuChildren: [UIAction] = [toggleAction]
-        if hasSourceDanmaku {
-            let reloadSourceAction = UIAction(
-                title: "加载源自带弹幕",
-                image: MarcoSymbols.image("arrow.clockwise", pointSize: 14)
-            ) { [weak self] _ in
-                guard let self = self else { return }
-                if !self.danmakuView.isDanmakuEnabled {
-                    self.danmakuView.isDanmakuEnabled = true
-                    self.danmuSettings.enabled = true
-                    self.storage.saveDanmuSettings(self.danmuSettings)
-                    self.refreshDanmakuButtonAppearance()
-                    self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+        var danmuChildren: [UIMenuElement] = [toggleAction]
+        if !context.isLive && !context.demoPreviewMode {
+            if hasSourceDanmaku || hasDanmuApi {
+                let reloadAction = UIAction(
+                    title: hasSourceDanmaku ? "重新匹配并加载弹幕" : "从聚合网关重新匹配弹幕",
+                    image: MarcoSymbols.image("arrow.clockwise", pointSize: 14)
+                ) { [weak self] _ in
+                    guard let self = self else { return }
+                    if !self.danmakuView.isDanmakuEnabled {
+                        self.danmakuView.isDanmakuEnabled = true
+                        self.danmuSettings.enabled = true
+                        self.storage.saveDanmuSettings(self.danmuSettings)
+                        self.refreshDanmakuButtonAppearance()
+                        self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+                    }
+                    self.showToast("正在匹配并拉取弹幕…")
+                    self.fetchDanmakuForCurrentEpisode(userInitiated: true)
                 }
-                self.showToast("正在读取源自带弹幕…")
-                self.fetchDanmakuForCurrentEpisode(userInitiated: true)
+                danmuChildren.append(reloadAction)
             }
-            danmuChildren.append(reloadSourceAction)
+            if !cachedFongmiDanmuCandidates.isEmpty {
+                let platformActions = cachedFongmiDanmuCandidates.prefix(16).map { cand in
+                    UIAction(
+                        title: cand.name,
+                        image: MarcoSymbols.image("network", pointSize: 13),
+                        state: activeFongmiCandidateUrl == cand.commentUrl ? .on : .off
+                    ) { [weak self] _ in
+                        self?.selectFongmiDanmuCandidate(cand)
+                    }
+                }
+                let platformMenu = UIMenu(
+                    title: "切换多平台弹幕源（\(cachedFongmiDanmuCandidates.count)）",
+                    image: MarcoSymbols.image("network", pointSize: 14),
+                    children: platformActions
+                )
+                danmuChildren.append(platformMenu)
+            }
+            let aiDanmuAction = UIAction(
+                title: "AI 智能找弹幕并挂载",
+                image: MarcoSymbols.image("sparkles", pointSize: 14)
+            ) { [weak self] _ in
+                self?.triggerAiSmartDanmuHunt()
+            }
+            danmuChildren.append(aiDanmuAction)
         }
+        let gatewayAction = UIAction(
+            title: hasDanmuApi ? "danmu_api 聚合网关（已接入）…" : "接入 danmu_api 聚合弹幕网关…",
+            image: MarcoSymbols.image("network", pointSize: 14)
+        ) { [weak self] _ in
+            self?.presentDanmuApiGatewayConfigInPlayer()
+        }
+        danmuChildren.append(gatewayAction)
         let settingsAction = UIAction(
             title: "弹幕显示设置",
             image: MarcoSymbols.image("slider.horizontal.3", pointSize: 14)
@@ -9113,6 +9380,7 @@ public final class CinemaPlayerViewController: UIViewController,
         cachedSubtitleCueStartMs = -1
         cachedSubtitleCueEndMs = -1
         cachedSubtitleCueIsEmptyGap = false
+        cachedSubtitleRenderedText = nil
     }
 
     private func scheduleDeferredClearLogoLayoutForSubtitleChange() {
@@ -9887,11 +10155,32 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         guard hasUsableAiCredentials() else {
             showToast("请先配置 AI 模型（API Key / OAuth / 本地模型），保存后自动开始精译")
-            presentAiLabSettingsInPlayer(pendingAction: .startSubtitleRefinement(mode))
+            presentAiConfigurationSubpageInPlayer(pendingAction: .startSubtitleRefinement(mode))
             return
         }
         let aiCfg = ensureAiSubtitleConfigEnabledIfCredsReady()
         consecutiveLiveAiSubtitleErrors = 0
+
+        // If no external cues are currently loaded, ensure an embedded text subtitle track is selected,
+        // or auto-chain into AI online subtitle discovery when the stream carries zero text subtitle tracks!
+        if originalExternalSubtitleRaw.isEmpty || originalSubtitleCues.isEmpty {
+            let textEmbeddedTracks = subtitleTracks.filter { !$0.isBitmapSubtitle }
+            if !textEmbeddedTracks.isEmpty {
+                if !textEmbeddedTracks.contains(where: \.isSelected),
+                   let preferred = textEmbeddedTracks.first
+                {
+                    selectSubtitleTrack(preferred.id, showBannerToast: false)
+                }
+            } else if activeExternalSubtitleKey == nil,
+                      let firstExternal = availableExternalSubtitles.first
+            {
+                selectExternalSubtitleTrack(firstExternal, displayIndex: 0, showBannerToast: false)
+            } else if textEmbeddedTracks.isEmpty && availableExternalSubtitles.isEmpty && activeMpvSubText.isEmpty {
+                showToast("当前片源无内置文字字幕，正在自动为您 AI 搜索并精译挂载字幕…")
+                triggerAiSmartSubtitleHunt()
+                return
+            }
+        }
 
         let isOverwrite = (mode == .overwriteIncomplete)
         clearActiveAiRefinedTempSrt()
@@ -9899,6 +10188,7 @@ public final class CinemaPlayerViewController: UIViewController,
         isUsingAiRefinedSubtitle = true
         isAiSubtitleOverwritingIncomplete = isOverwrite
         aiSubtitleDisplayStyle = aiCfg.subtitleDisplayStyle
+        invalidateSubtitleCueRenderCache()
 
         // External SRT/VTT/ASS cues: run currentPositionMs-prioritized sliding-window batch AI 精译
         // and immediately refresh native `subtitleBackdropView` on every completed batch.
@@ -9934,6 +10224,7 @@ public final class CinemaPlayerViewController: UIViewController,
                             Task { @MainActor [weak self] in
                                 guard let self = self, self.isUsingAiRefinedSubtitle else { return }
                                 self.aiRefinedSubtitleCues = partialCues
+                                self.invalidateSubtitleCueRenderCache()
                                 self.renderTimeSyncedExternalOrAiSubtitle(at: self.currentPositionMs)
                             }
                         }
@@ -9942,6 +10233,7 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.aiRefinedSubtitleCues = result.cues
                     self.activeSubtitleReport = result.report
                     self.isRefiningSubtitles = false
+                    self.invalidateSubtitleCueRenderCache()
                     self.refreshHudButtonLabelsOnly()
                     self.refreshAiFloatingButtonAppearance()
                     self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle, .aiFloating])
@@ -9950,8 +10242,8 @@ public final class CinemaPlayerViewController: UIViewController,
                         self.showToast("AI 精译已直接覆盖 \(result.refinedCount) 条残缺/未译字幕")
                     } else if result.replacedOriginal {
                         self.showToast("已替换为 AI 精译版本（共 \(result.refinedCount) 条）")
-                    } else {
-                        self.showToast("原字幕已完整，无需覆盖")
+                    } else if showIntroToast {
+                        self.showToast("原字幕已是完整中文字幕，无需覆盖（可切换「替换为 AI 精译版本」强制润色）")
                     }
                 } catch {
                     if Task.isCancelled { return }
@@ -9960,6 +10252,7 @@ public final class CinemaPlayerViewController: UIViewController,
                         self.isUsingAiRefinedSubtitle = false
                         self.isAiSubtitleOverwritingIncomplete = false
                     }
+                    self.invalidateSubtitleCueRenderCache()
                     self.refreshHudButtonLabelsOnly()
                     self.refreshAiFloatingButtonAppearance()
                     self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle, .aiFloating])
@@ -10158,6 +10451,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 lastAvNativeAllowNonText = true
             }
         }
+        invalidateSubtitleCueRenderCache()
         refreshHudButtonLabelsOnly()
         refreshAiFloatingButtonAppearance()
         scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle, .aiFloating])
@@ -10171,6 +10465,7 @@ public final class CinemaPlayerViewController: UIViewController,
         next.subtitleDisplayStyle = style
         storage.saveAiConfig(next)
         NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
+        invalidateSubtitleCueRenderCache()
         refreshHudButtonLabelsOnly()
         refreshAiFloatingButtonAppearance()
         scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle, .aiFloating])
@@ -10203,11 +10498,14 @@ public final class CinemaPlayerViewController: UIViewController,
             return
         }
         if let cue = SubtitleDocumentCodec.activeCue(in: activeCues, at: positionMs) {
+            let rawRendered = isUsingAiRefinedSubtitle ? cue.renderedText(style: aiSubtitleDisplayStyle) : cue.text
+            let cleaned = SubtitleDocumentCodec.stripMarkup(rawRendered)
             if cachedSubtitleSourceTag == sourceTag
                 && !cachedSubtitleCueIsEmptyGap
                 && cachedSubtitleCueIndex == cue.index
                 && cachedSubtitleCueStartMs == cue.startMs
                 && cachedSubtitleCueEndMs == cue.endMs
+                && cachedSubtitleRenderedText == cleaned
             {
                 return
             }
@@ -10216,8 +10514,7 @@ public final class CinemaPlayerViewController: UIViewController,
             cachedSubtitleCueIndex = cue.index
             cachedSubtitleCueStartMs = cue.startMs
             cachedSubtitleCueEndMs = cue.endMs
-            let rawRendered = isUsingAiRefinedSubtitle ? cue.renderedText(style: aiSubtitleDisplayStyle) : cue.text
-            let cleaned = SubtitleDocumentCodec.stripMarkup(rawRendered)
+            cachedSubtitleRenderedText = cleaned
             applyRenderedSubtitleText(cleaned.isEmpty ? nil : cleaned)
             return
         }
@@ -10229,6 +10526,7 @@ public final class CinemaPlayerViewController: UIViewController,
         cachedSubtitleCueIndex = -1
         cachedSubtitleCueStartMs = -1
         cachedSubtitleCueEndMs = -1
+        cachedSubtitleRenderedText = nil
         applyRenderedSubtitleText(nil)
     }
 
@@ -10568,19 +10866,27 @@ public final class CinemaPlayerViewController: UIViewController,
             showToast("隐私空间已硬性禁用外部 AI 联网请求")
             return
         }
+        guard AppStateStore.shared.isAiLabUnlocked else {
+            pendingAiQuickAction = .huntAndMountDanmu
+            promptAiLabPasscodeInPlayer(pendingAction: .huntAndMountDanmu)
+            return
+        }
         let title = context.video.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else {
             showToast("当前影片缺少剧名，无法检索弹幕")
             return
         }
 
+        danmuTask?.cancel()
         aiDanmuHuntTask?.cancel()
         showToast("AI 智能弹幕猎手正在搜索弹幕…")
 
-        let epIndex = currentEpisodeIndex + 1
         let epName = currentEpisode()?.name ?? ""
+        let epBadge = EpisodeScraperService.parseEpisodeBadges(name: epName)
+        let epIndex = epBadge.episodeNumber ?? (currentEpisodeIndex + 1)
         let year = context.video.year
-        let settings = storage.danmuSettings()
+        self.danmuSettings = storage.danmuSettings()
+        let settings = danmuSettings
         let isPrivate = context.isPrivate
         let hunter = AiSmartDanmuHunterService(
             aiService: AppStateStore.shared.aiService,
@@ -10610,7 +10916,9 @@ public final class CinemaPlayerViewController: UIViewController,
                             self.refreshDanmakuButtonAppearance()
                             self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
                         }
+                        self.danmakuView.applySettings(self.danmuSettings)
                         self.danmakuView.load(comments: result.comments)
+                        self.danmakuView.setPaused(!self.isPlaying)
                         self.danmakuView.updatePlaybackTime(ms: self.currentPositionMs, isPlaying: self.isPlaying)
                         MarcoHaptics.success()
                         self.showToast(result.sourceSummary)
@@ -10637,6 +10945,11 @@ public final class CinemaPlayerViewController: UIViewController,
             showToast("隐私空间已硬性禁用外部 AI 联网请求")
             return
         }
+        guard AppStateStore.shared.isAiLabUnlocked else {
+            pendingAiQuickAction = .huntAndRefineSubtitle
+            promptAiLabPasscodeInPlayer(pendingAction: .huntAndRefineSubtitle)
+            return
+        }
         let title = context.video.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else {
             showToast("当前影片缺少剧名，无法检索字幕")
@@ -10644,10 +10957,13 @@ public final class CinemaPlayerViewController: UIViewController,
         }
 
         aiSubtitleHuntTask?.cancel()
-        showToast("AI 智能字幕猎手正在检索并精译字幕…")
+        showToast("AI 智能字幕猎手正在检索在线字幕…")
 
-        let epIndex = currentEpisodeIndex + 1
         let epName = currentEpisode()?.name ?? ""
+        let epBadge = EpisodeScraperService.parseEpisodeBadges(name: epName)
+        let isSeries = (currentLine()?.episodes.count ?? 0) > 1
+        let epIndex: Int? = epBadge.episodeNumber ?? (isSeries ? (currentEpisodeIndex + 1) : nil)
+        let seasonNumber: Int? = epBadge.seasonNumber
         let year = context.video.year
         let durationMs = currentDurationMs
         let aiCfg = storage.aiConfig()
@@ -10658,6 +10974,9 @@ public final class CinemaPlayerViewController: UIViewController,
         let isPrivate = context.isPrivate
         let assrtToken = storage.assrtApiToken(isPrivateSpace: isPrivate)
         let openSubtitlesApiKey = storage.openSubtitlesApiKey(isPrivateSpace: isPrivate)
+        let customApiUrl = storage.customSubtitleApiUrl(isPrivateSpace: isPrivate)
+        let customApiKey = storage.customSubtitleApiKey(isPrivateSpace: isPrivate)
+        let hasAnySubtitleApiCreds = !assrtToken.isEmpty || !openSubtitlesApiKey.isEmpty || !customApiUrl.isEmpty
         let hunter = AiSmartSubtitleHunterService(
             aiService: AppStateStore.shared.aiService,
             refinementService: aiSubtitleRefiner
@@ -10666,22 +10985,26 @@ public final class CinemaPlayerViewController: UIViewController,
         aiSubtitleHuntTask = Task { [weak self] in
             guard let self = self else { return }
             do {
+                // Stage 1: Fast hunt, unpack, UTF-8 transcode & immediate mount (~1–2s, non-blocking!)
                 let result = try await hunter.huntAndRefineSubtitle(
                     rawTitle: title,
                     year: year,
+                    seasonNumber: seasonNumber,
                     episodeIndex: epIndex,
                     episodeName: epName,
                     videoDurationMs: durationMs,
-                    enableBilingualRefinement: true,
+                    enableBilingualRefinement: false,
                     displayStyle: displayStyle,
                     refinementMode: refinementMode,
                     assrtToken: assrtToken,
                     openSubtitlesApiKey: openSubtitlesApiKey,
+                    customApiUrl: customApiUrl,
+                    customApiKey: customApiKey,
                     isPrivateSpace: isPrivate
                 )
                 guard !Task.isCancelled else { return }
                 let rawText = (try? String(contentsOf: result.localUtf8FileUrl, encoding: .utf8))
-                    ?? SubtitleDocumentCodec.serializeSrt(result.cues, style: displayStyle)
+                    ?? SubtitleDocumentCodec.serializeSrt(result.cues, style: .chineseOnly)
                 await MainActor.run { [weak self] in
                     guard let self = self, !self.isDismissing else { return }
                     let key = Self.externalSubtitleKey(for: result.track)
@@ -10692,15 +11015,28 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.locallyImportedExternalSubtitles.insert(result.track, at: 0)
                     self.availableExternalSubtitles = self.resolvedExternalSubtitlesForCurrentEpisode()
                     self.selectExternalSubtitleTrack(result.track, displayIndex: 0, showBannerToast: false)
-                    if result.wasAiRefined {
-                        self.aiRefinedSubtitleCues = result.cues
-                        self.isUsingAiRefinedSubtitle = true
-                        self.aiSubtitleDisplayStyle = displayStyle
-                        self.renderTimeSyncedExternalOrAiSubtitle(at: self.currentPositionMs)
-                        self.refreshAiFloatingButtonAppearance()
-                        self.scheduleLegacyMenuUpdateIfNeeded([.aiFloating, .danmuSubtitle])
-                    }
+                    self.invalidateSubtitleCueRenderCache()
+                    self.renderTimeSyncedExternalOrAiSubtitle(at: self.currentPositionMs)
                     MarcoHaptics.success()
+
+                    // Stage 2: Stream priority-batched AI refinement starting at `currentPositionMs` (~2s first batch!)
+                    if self.hasUsableAiCredentials() {
+                        let report = AiSubtitleRefinementService.analyzeCompleteness(
+                            cues: result.cues,
+                            videoDurationMs: self.currentDurationMs
+                        )
+                        let hasUntranslated = result.cues.prefix(24).contains {
+                            !AiSubtitleRefinementService.containsCjkCharacters($0.text)
+                        }
+                        if report.isIncomplete || hasUntranslated || refinementMode == .replaceMatched || refinementMode == .alwaysRefine {
+                            let modeToRun: AiSubtitleRefinementMode = (hasUntranslated || report.isIncomplete)
+                                ? .overwriteIncomplete
+                                : refinementMode
+                            self.showToast("已挂载字幕，正在优先 AI 精译当前播放片段…")
+                            self.triggerAiSubtitleRefinement(mode: modeToRun, showIntroToast: false)
+                            return
+                        }
+                    }
                     self.showToast("已挂载字幕（\(result.sourceSummary)）")
                 }
             } catch is CancellationError {
@@ -10710,7 +11046,12 @@ public final class CinemaPlayerViewController: UIViewController,
                 await MainActor.run { [weak self] in
                     guard let self = self, !self.isDismissing else { return }
                     MarcoHaptics.error()
-                    self.showToast("AI 找字幕失败：\(AiService.redactSecret(error.localizedDescription))")
+                    if !hasAnySubtitleApiCreds {
+                        self.showToast("公开字幕源暂未命中，请配置射手网 / OpenSubtitles API 后重试")
+                        self.presentOnlineSubtitleSearchSheet()
+                    } else {
+                        self.showToast("AI 找字幕失败：\(AiService.redactSecret(error.localizedDescription))")
+                    }
                 }
             }
         }

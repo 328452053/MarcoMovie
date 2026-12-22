@@ -8,15 +8,25 @@ public struct CastMember: Codable, Hashable, Identifiable, Sendable {
     public var name: String
     public var role: String
     public var avatarUrl: String
+    public var doubanCelebrityId: String
 
     private enum CodingKeys: String, CodingKey {
-        case name, role, avatarUrl
+        case name, role, avatarUrl, doubanCelebrityId
     }
 
-    public init(name: String, role: String = "", avatarUrl: String = "") {
+    public init(name: String, role: String = "", avatarUrl: String = "", doubanCelebrityId: String = "") {
         self.name = name
         self.role = role
         self.avatarUrl = avatarUrl
+        self.doubanCelebrityId = doubanCelebrityId
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        self.role = (try? c.decode(String.self, forKey: .role)) ?? ""
+        self.avatarUrl = (try? c.decode(String.self, forKey: .avatarUrl)) ?? ""
+        self.doubanCelebrityId = (try? c.decodeIfPresent(String.self, forKey: .doubanCelebrityId)) ?? ""
     }
 }
 
@@ -192,7 +202,21 @@ public actor CastAvatarService {
                 avatarUrl = stringVal(raw["cover_url"])
             }
             avatarUrl = normalizePortraitUrl(avatarUrl)
-            members.append(CastMember(name: name, role: role, avatarUrl: avatarUrl))
+            var celebId = stringVal(raw["id"])
+            if celebId.isEmpty, let uri = raw["uri"] as? String {
+                if let lastSeg = uri.split(separator: "/").last {
+                    let digits = lastSeg.filter(\.isNumber)
+                    if !digits.isEmpty { celebId = String(digits) }
+                }
+            }
+            members.append(
+                CastMember(
+                    name: name,
+                    role: role,
+                    avatarUrl: avatarUrl,
+                    doubanCelebrityId: celebId
+                )
+            )
         }
 
         if let flatItems = decoded["items"] as? [[String: Any]] {
@@ -453,11 +477,19 @@ public actor CastAvatarService {
             if !cleanUrl.isEmpty { localPhotos[n] = cleanUrl }
             if let existingIdx = byName[n] {
                 var prev = merged[existingIdx]
+                var mutated = false
                 if prev.avatarUrl.isEmpty && !cleanUrl.isEmpty {
                     prev.avatarUrl = cleanUrl
                     if prev.role == "主演" && !member.role.isEmpty {
                         prev.role = member.role
                     }
+                    mutated = true
+                }
+                if prev.doubanCelebrityId.isEmpty && !member.doubanCelebrityId.isEmpty {
+                    prev.doubanCelebrityId = member.doubanCelebrityId
+                    mutated = true
+                }
+                if mutated {
                     merged[existingIdx] = prev
                 }
                 return
@@ -468,7 +500,8 @@ public actor CastAvatarService {
                 CastMember(
                     name: n,
                     role: member.role,
-                    avatarUrl: !cleanUrl.isEmpty ? cleanUrl : (localPhotos[n] ?? "")
+                    avatarUrl: !cleanUrl.isEmpty ? cleanUrl : (localPhotos[n] ?? ""),
+                    doubanCelebrityId: member.doubanCelebrityId
                 )
             )
         }

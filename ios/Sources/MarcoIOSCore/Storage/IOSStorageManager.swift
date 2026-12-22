@@ -1008,6 +1008,8 @@ public final class IOSStorageManager: @unchecked Sendable {
     private static let accountAiLabToken = "marco_ai_lab_token_v1"
     private static let accountDanmuAppSecret = "danmu_app_secret_v1"
     private static let accountPrivateDanmuAppSecret = "private_danmu_app_secret_v1"
+    private static let accountDanmuApiToken = "danmu_api_token_v1"
+    private static let accountPrivateDanmuApiToken = "private_danmu_api_token_v1"
     private static let tmdbApiKeyAccount = "marco_tmdb_api_key_v1"
     private static let privateTmdbApiKeyAccount = "private_marco_tmdb_api_key_v1"
     private static let mdblistApiKeyAccount = "marco_mdblist_api_key_v1"
@@ -1329,9 +1331,15 @@ public final class IOSStorageManager: @unchecked Sendable {
         if let secret = cachedKeychainString(forAccount: Self.accountDanmuAppSecret), !secret.isEmpty {
             danmuSettingsCache.appSecret = secret
         }
+        if let apiTok = cachedKeychainString(forAccount: Self.accountDanmuApiToken), !apiTok.isEmpty {
+            danmuSettingsCache.danmuApiToken = apiTok
+        }
         privateDanmuSettingsCache = readCodable(from: file("private_danmu_settings.json")) ?? DanmuSettings()
         if let privSecret = cachedKeychainString(forAccount: Self.accountPrivateDanmuAppSecret), !privSecret.isEmpty {
             privateDanmuSettingsCache.appSecret = privSecret
+        }
+        if let privApiTok = cachedKeychainString(forAccount: Self.accountPrivateDanmuApiToken), !privApiTok.isEmpty {
+            privateDanmuSettingsCache.danmuApiToken = privApiTok
         }
         danmuAuthHintsCache = readCodable(from: file("danmu_auth_hints.json")) ?? []
         danmuSyncDocCache = readCodable(from: file("danmu_sync_doc.json")) ?? DanmuSourceSyncDocument()
@@ -3986,11 +3994,17 @@ public final class IOSStorageManager: @unchecked Sendable {
         danmuSettingsCache = settings
         var sanitized = settings
         sanitized.appSecret = ""
+        sanitized.danmuApiToken = ""
         writeCodableAtomically(sanitized, to: file("danmu_settings.json"))
         if settings.appSecret.isEmpty {
             try? deleteCachedKeychain(forAccount: Self.accountDanmuAppSecret)
         } else {
             try? setCachedKeychainString(settings.appSecret, forAccount: Self.accountDanmuAppSecret)
+        }
+        if settings.danmuApiToken.isEmpty {
+            try? deleteCachedKeychain(forAccount: Self.accountDanmuApiToken)
+        } else {
+            try? setCachedKeychainString(settings.danmuApiToken, forAccount: Self.accountDanmuApiToken)
         }
     }
 
@@ -4006,11 +4020,17 @@ public final class IOSStorageManager: @unchecked Sendable {
         privateDanmuSettingsCache = settings
         var sanitized = settings
         sanitized.appSecret = ""
+        sanitized.danmuApiToken = ""
         writeCodableAtomically(sanitized, to: file("private_danmu_settings.json"))
         if settings.appSecret.isEmpty {
             try? deleteCachedKeychain(forAccount: Self.accountPrivateDanmuAppSecret)
         } else {
             try? setCachedKeychainString(settings.appSecret, forAccount: Self.accountPrivateDanmuAppSecret)
+        }
+        if settings.danmuApiToken.isEmpty {
+            try? deleteCachedKeychain(forAccount: Self.accountPrivateDanmuApiToken)
+        } else {
+            try? setCachedKeychainString(settings.danmuApiToken, forAccount: Self.accountPrivateDanmuApiToken)
         }
     }
 
@@ -5244,6 +5264,8 @@ public final class IOSStorageManager: @unchecked Sendable {
             _ = self.cachedKeychainData(forAccount: Self.accountAiLabToken)
             _ = self.cachedKeychainData(forAccount: Self.accountDanmuAppSecret)
             _ = self.cachedKeychainData(forAccount: Self.accountPrivateDanmuAppSecret)
+            _ = self.cachedKeychainData(forAccount: Self.accountDanmuApiToken)
+            _ = self.cachedKeychainData(forAccount: Self.accountPrivateDanmuApiToken)
             _ = self.cachedKeychainData(forAccount: Self.accountSpiderGatewaySecret)
             _ = self.cachedKeychainData(forAccount: Self.accountPrivateSpiderGatewaySecret)
         }
@@ -5606,15 +5628,23 @@ public final class IOSStorageManager: @unchecked Sendable {
         func copyPublicDanmuToPrivateLocked() throws {
             var copied = danmuSettingsCache
             let pubSecret = cachedKeychainString(forAccount: Self.accountDanmuAppSecret) ?? copied.appSecret
+            let pubApiToken = cachedKeychainString(forAccount: Self.accountDanmuApiToken) ?? copied.danmuApiToken
             copied.appSecret = pubSecret
+            copied.danmuApiToken = pubApiToken
             privateDanmuSettingsCache = copied
             var sanitized = copied
             sanitized.appSecret = ""
+            sanitized.danmuApiToken = ""
             writeCodableAtomically(sanitized, to: file("private_danmu_settings.json"))
             if pubSecret.isEmpty {
                 try? deleteCachedKeychain(forAccount: Self.accountPrivateDanmuAppSecret)
             } else {
                 try setCachedKeychainString(pubSecret, forAccount: Self.accountPrivateDanmuAppSecret)
+            }
+            if pubApiToken.isEmpty {
+                try? deleteCachedKeychain(forAccount: Self.accountPrivateDanmuApiToken)
+            } else {
+                try setCachedKeychainString(pubApiToken, forAccount: Self.accountPrivateDanmuApiToken)
             }
         }
 
@@ -5899,6 +5929,7 @@ public final class IOSStorageManager: @unchecked Sendable {
             writeCodableAtomically(privateSpiderGatewayCache, to: file("private_spider_gateway.json"))
             writeCodableAtomically(privateSearchSourceGroupStateCache, to: file("private_search_source_groups.json"))
             try? deleteCachedKeychain(forAccount: Self.accountPrivateDanmuAppSecret)
+            try? deleteCachedKeychain(forAccount: Self.accountPrivateDanmuApiToken)
             try? deleteCachedKeychain(forAccount: Self.accountPrivateSpiderGatewaySecret)
             try? deleteCachedKeychain(forAccount: Self.privateTmdbApiKeyAccount)
             try? deleteCachedKeychain(forAccount: Self.privateMdblistApiKeyAccount)
@@ -6002,6 +6033,8 @@ public final class IOSStorageManager: @unchecked Sendable {
         try? deleteCachedKeychain(forAccount: Self.accountAiLabToken)
         try? deleteCachedKeychain(forAccount: Self.accountDanmuAppSecret)
         try? deleteCachedKeychain(forAccount: Self.accountPrivateDanmuAppSecret)
+        try? deleteCachedKeychain(forAccount: Self.accountDanmuApiToken)
+        try? deleteCachedKeychain(forAccount: Self.accountPrivateDanmuApiToken)
         try? deleteCachedKeychain(forAccount: Self.tmdbApiKeyAccount)
         try? deleteCachedKeychain(forAccount: Self.privateTmdbApiKeyAccount)
         try? deleteCachedKeychain(forAccount: Self.mdblistApiKeyAccount)

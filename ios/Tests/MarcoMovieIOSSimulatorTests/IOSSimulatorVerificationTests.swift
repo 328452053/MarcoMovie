@@ -9127,7 +9127,159 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         compactCard.sendActions(for: .touchUpInside)
         XCTAssertEqual(store.storage.preferences().gridDensity, "compact")
     }
+
+    func testSim28_NetdiskTypeGroupingDanmuApiGatewayAndActorProfileLibrary() async throws {
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+        let originalRoot = window.rootViewController
+        let store = AppStateStore.shared
+        let origDanmu = store.storage.danmuSettings()
+
+        defer {
+            store.storage.saveDanmuSettings(origDanmu)
+            if let originalRoot = originalRoot {
+                window.rootViewController = originalRoot
+                window.makeKeyAndVisible()
+            }
+        }
+
+        // 1. Netdisk Browser: NO idle customView spinner in rightBarButtonItems (fixes Liquid Glass left empty gap),
+        //    root breadcrumb bar hidden (no duplicate blue "阿里云盘" pill below `<`), and file-type grouping & sorting!
+        let netdiskVC = NetdiskAndMediaBrowserViewController(
+            mode: .personalNetdisk(provider: .aliyun, folderId: "root", driveId: "drv_sim28", title: "阿里云盘")
+        )
+        let netdiskNav = UINavigationController(rootViewController: netdiskVC)
+        _ = await mountInWindow(netdiskNav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        await settle(seconds: 0.12)
+        window.layoutIfNeeded()
+
+        XCTAssertFalse(
+            netdiskVC.hasCustomSpinnerBarButtonForTesting,
+            "Netdisk browser rightBarButtonItems must NOT contain an idle customView spinner that leaves a 44pt blank gap in the Liquid Glass capsule"
+        )
+        XCTAssertTrue(
+            netdiskVC.isBreadcrumbBarHiddenForTesting,
+            "Root Netdisk browser must hide the breadcrumb bar so the duplicate blue drive name pill never repeats below the back button"
+        )
+
+        netdiskVC.injectCloudFilesForTesting([
+            PersonalCloudFile(id: "d1", provider: .aliyun, name: "剧集收藏夹", isDir: true),
+            PersonalCloudFile(id: "v1", provider: .aliyun, name: "Dune.Part.Two.2160p.DV.HDR.mkv", isDir: false, size: 18_500_000_000),
+            PersonalCloudFile(id: "v2", provider: .aliyun, name: "Episode.01.1080p.mp4", isDir: false, size: 2_400_000_000),
+            PersonalCloudFile(id: "s1", provider: .aliyun, name: "Dune.Part.Two.chs&eng.ass", isDir: false, size: 145_000),
+            PersonalCloudFile(id: "a1", provider: .aliyun, name: "Original.Soundtrack.flac", isDir: false, size: 48_000_000),
+            PersonalCloudFile(id: "o1", provider: .aliyun, name: "movie.nfo", isDir: false, size: 4_096),
+        ])
+        window.layoutIfNeeded()
+
+        XCTAssertEqual(
+            netdiskVC.displayedSectionTitlesForTesting,
+            ["文件夹", "视频", "字幕", "音频", "其他"],
+            "Grouped-by-type mode must partition cloud files into 文件夹 / 视频 / 字幕 / 音频 / 其他 sections"
+        )
+
+        netdiskVC.selectFileCategoryForTesting(.subtitle)
+        XCTAssertEqual(netdiskVC.displayedItemTitlesForTesting, ["Dune.Part.Two.chs&eng.ass"])
+
+        netdiskVC.selectFileCategoryForTesting(.video)
+        netdiskVC.applySortModeForTesting(.sizeDesc)
+        XCTAssertEqual(
+            netdiskVC.displayedItemTitlesForTesting,
+            ["Dune.Part.Two.2160p.DV.HDR.mkv", "Episode.01.1080p.mp4"]
+        )
+        netdiskVC.applySortModeForTesting(.groupedByType)
+        netdiskVC.selectFileCategoryForTesting(.all)
+
+        // 2. Danmu Settings & `huangxd-/danmu_api` Gateway Config Subpage
+        let danmuVC = DanmuSettingsViewController(store: store)
+        let danmuNav = UINavigationController(rootViewController: danmuVC)
+        _ = await mountInWindow(danmuNav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        await settle(seconds: 0.1)
+        window.layoutIfNeeded()
+
+        XCTAssertNotNil(
+            findView(accessibilityIdentifier: "marco.settings.danmu.danmu_api_card", in: danmuVC.view),
+            "DanmuVisualDashboardView must render the interactive danmu_api gateway card"
+        )
+
+        let gatewayVC = DanmuApiGatewayConfigViewController(store: store)
+        danmuNav.pushViewController(gatewayVC, animated: false)
+        await settle(seconds: 0.1)
+        window.layoutIfNeeded()
+
+        gatewayVC.applyDraftForTesting(
+            enabled: true,
+            baseUrl: "https://danmu-gateway.marco.test/api/v2",
+            token: "sim28_token"
+        )
+        gatewayVC.saveConfiguration()
+        XCTAssertEqual(
+            DanmuService.resolvedDanmuApiOrigin(from: store.storage.danmuSettings()),
+            "https://danmu-gateway.marco.test/sim28_token"
+        )
+
+        // 3. Actor Profile Library (`ActorProfileViewController`): adaptive HD hero aspect ratio + Bio + 3-column sortable works wall
+        let actorVC = ActorProfileViewController(
+            store: store,
+            member: CastMember(name: "张若昀", role: "饰 范闲", doubanCelebrityId: "1274567")
+        )
+        let actorNav = UINavigationController(rootViewController: actorVC)
+        _ = await mountInWindow(actorNav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        await settle(seconds: 0.12)
+        window.layoutIfNeeded()
+
+        let heroViewport = actorVC.heroViewportSizeForTesting
+        let isLandscapeHero = (heroViewport.width / max(1, heroViewport.height)) >= 1.08
+
+        let syntheticDetail = ActorProfileDetail(
+            actorName: "张若昀",
+            foreignName: "Ruoyun Zhang",
+            profession: "演员",
+            birthday: "1988-08-24",
+            birthplace: "中国北京",
+            constellation: "处女座",
+            biography: "中国内地实力派男演员，代表作包括《庆余年》《雪中悍刀行》《警察荣誉》等。",
+            heroPhotos: [
+                ActorHeroPhoto(url: "https://image.tmdb.org/t/p/original/sim28_portrait.jpg", width: 1000, height: 1500, source: "tmdb-profile"),
+                ActorHeroPhoto(url: "https://image.tmdb.org/t/p/original/sim28_landscape.jpg", width: 1920, height: 1080, source: "tmdb-tagged"),
+            ],
+            works: [
+                ActorFilmographyItem(id: "ak1", title: "警察荣誉", subtitleRole: "饰 李大为", year: "2022", releaseDate: "2022-05-28", popularity: 120, rating: 8.5),
+                ActorFilmographyItem(id: "ak2", title: "庆余年第二季", subtitleRole: "饰 范闲", year: "2024", releaseDate: "2024-05-16", popularity: 380, rating: 7.3),
+                ActorFilmographyItem(id: "ak3", title: "庆余年第一季", subtitleRole: "饰 范闲", year: "2019", releaseDate: "2019-11-26", popularity: 310, rating: 7.9),
+                ActorFilmographyItem(id: "ak4", title: "待映新作", subtitleRole: "主演", year: "2026", releaseDate: "2026-12-01", popularity: 85, rating: 0.0),
+            ]
+        )
+        actorVC.injectProfileForTesting(syntheticDetail, viewportSize: window.bounds.size)
+        window.layoutIfNeeded()
+
+        XCTAssertEqual(
+            actorVC.currentHeroPhotoUrlForTesting,
+            isLandscapeHero
+                ? "https://image.tmdb.org/t/p/original/sim28_landscape.jpg"
+                : "https://image.tmdb.org/t/p/original/sim28_portrait.jpg",
+            "ActorProfileViewController must select portrait vs widescreen HD photo matching the device's hero display viewport aspect ratio"
+        )
+        XCTAssertEqual(actorVC.worksGridColumnCountForTesting, 3, "Works poster wall must render 3 columns per row (一行三个)")
+
+        XCTAssertEqual(
+            actorVC.displayedWorkTitlesForTesting,
+            ["庆余年第二季", "庆余年第一季", "警察荣誉", "待映新作"],
+            "Default popularity sort order mismatch"
+        )
+        actorVC.selectSortOrderForTesting(.releaseDate)
+        XCTAssertEqual(
+            actorVC.displayedWorkTitlesForTesting,
+            ["待映新作", "庆余年第二季", "警察荣誉", "庆余年第一季"],
+            "Time (时间) sort order mismatch"
+        )
+        actorVC.selectSortOrderForTesting(.rating)
+        XCTAssertEqual(
+            actorVC.displayedWorkTitlesForTesting,
+            ["警察荣誉", "庆余年第一季", "庆余年第二季", "待映新作"],
+            "Rating (评分) sort order mismatch"
+        )
+    }
 }
 #endif
-
-

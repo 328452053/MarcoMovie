@@ -6941,14 +6941,120 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("func testSim27_ResourceMiniCardsWalletStarLiveToggleNetdiskOriginAndVisualSettings()", sim_src)
 
+    def test_netdisk_grouping_danmu_api_actor_profile_and_ai_fixes_guardrails(self):
+        # 1. Netdisk browser: file-type grouping/sorting, no customView spinner in rightBarButtonItems, root breadcrumb hidden
+        netdisk_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Library" / "NetdiskAndMediaBrowserViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public enum NetdiskFileCategory",
+            "public enum NetdiskSortMode",
+            "public enum NetdiskFileBadgeExtractor",
+            "hasCustomSpinnerBarButtonForTesting",
+            "isBreadcrumbBarHiddenForTesting",
+            "guard chain.count > 1 else",
+        ):
+            self.assertIn(token, netdisk_src, f"NetdiskAndMediaBrowserViewController.swift missing {token}")
+        self.assertNotIn(
+            "UIBarButtonItem(customView: spinner)",
+            netdisk_src,
+            "Idle customView spinner in rightBarButtonItems causes an empty 44pt gap in iOS 26 Liquid Glass capsule",
+        )
+
+        # 2. huangxd-/danmu_api integration: Keychain token isolation, no hardcoded server URL, FongMi & segmentcomment support
+        models_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift").read_text(encoding="utf-8")
+        for token in ("public var danmuApiEnabled: Bool", "public var danmuApiBaseUrl: String", "public var danmuApiToken: String"):
+            self.assertIn(token, models_src, f"MarcoModels.swift missing {token}")
+
+        storage_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Storage" / "IOSStorageManager.swift").read_text(encoding="utf-8")
+        for token in ("accountDanmuApiToken", "accountPrivateDanmuApiToken", 'sanitized.danmuApiToken = ""'):
+            self.assertIn(token, storage_src, f"IOSStorageManager.swift missing {token}")
+
+        danmu_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "DanmuService.swift").read_text(encoding="utf-8")
+        for token in (
+            "public static func resolvedDanmuApiOrigin(",
+            "public static func effectiveConfiguredOrigins(",
+            "public func fetchCommentsByVideoUrl(",
+            "public func fetchFongmiDanmakuCandidates(",
+            "public func probeDanmuApiConnectivity(",
+            "/api/v2/segmentcomment?format=json",
+        ):
+            self.assertTrue(token in danmu_src, f"DanmuService.swift missing {token}")
+
+        settings_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("public final class DanmuApiGatewayConfigViewController", settings_src)
+        self.assertIn("marco.settings.danmu.danmu_api_row", settings_src)
+
+        # 3. ActorProfileService (UIKit-free in MarcoIOSCore) + ActorProfileViewController (3-column sortable poster wall)
+        actor_svc_path = IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "ActorProfileService.swift"
+        self.assertTrue(actor_svc_path.is_file(), "ActorProfileService.swift must exist in MarcoIOSCore")
+        actor_svc_src = actor_svc_path.read_text(encoding="utf-8")
+        self.assertNotIn("import UIKit", actor_svc_src, "ActorProfileService in MarcoIOSCore must remain strictly UIKit-free")
+        for token in (
+            "public enum ActorWorksSortOrder",
+            "public nonisolated static func selectAdaptiveHeroPhoto(",
+            "public func pickNextAdaptiveHeroPhoto(",
+            "public nonisolated static func sortWorks(",
+            "public func fetchActorProfile(",
+        ):
+            self.assertIn(token, actor_svc_src, f"ActorProfileService.swift missing {token}")
+
+        actor_vc_path = IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "ActorProfileViewController.swift"
+        self.assertTrue(actor_vc_path.is_file(), "ActorProfileViewController.swift must exist")
+        actor_vc_src = actor_vc_path.read_text(encoding="utf-8")
+        for token in (
+            "marco.actor_profile.hero_container",
+            "marco.actor_profile.bio_card",
+            "marco.actor_profile.sort_control",
+            "subitem: item, count: 3",
+            "applyAdaptiveHeroFraming()",
+        ):
+            self.assertIn(token, actor_vc_src, f"ActorProfileViewController.swift missing {token}")
+
+        for detail_file in ("VideoDetailViewController.swift", "SplitMiniPlayerViewController.swift"):
+            d_src = (IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / detail_file).read_text(encoding="utf-8")
+            self.assertIn("castSectionView.onSelectCastMember", d_src, f"{detail_file} must wire castSectionView.onSelectCastMember")
+            self.assertIn("ActorProfileViewController(", d_src, f"{detail_file} must push ActorProfileViewController")
+
+        # 4. Real-device AI subtitle hunt, AI danmu hunt, and thinking-model subtitle refinement fixes
+        ai_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiService.swift").read_text(encoding="utf-8")
+        self.assertIn("public static func stripReasoningAndCodeFences(", ai_src)
+        self.assertIn("public static func parseBatchRefinementJson(", ai_src)
+
+        online_sub_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "OnlineSubtitleSearchService.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("public static func selectBestAssrtDownloadEntry(", online_sub_src)
+
+        ai_sub_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiSmartSubtitleHunterService.swift"
+        ).read_text(encoding="utf-8")
+        for token in ("opensubtitles-file://", "convertBilibiliJsonSubtitleToSrtIfApplicable", "selectBestAssrtDownloadEntry"):
+            self.assertIn(token, ai_sub_src, f"AiSmartSubtitleHunterService.swift missing {token}")
+
+        ai_danmu_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiSmartDanmuHunterService.swift"
+        ).read_text(encoding="utf-8")
+        for token in ('forHTTPHeaderField: "Accept-Encoding"', "buvid3=", "searchBilibiliUgcVideos", "DanmuService.effectiveConfiguredOrigins"):
+            self.assertIn(token, ai_danmu_src, f"AiSmartDanmuHunterService.swift missing {token}")
+
+        cinema_src = (IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "CinemaPlayerViewController.swift").read_text(encoding="utf-8")
+        for token in (
+            "cachedSubtitleRenderedText == cleaned",
+            "enableBilingualRefinement: false",
+            "selectFongmiDanmuCandidate",
+            "presentDanmuApiGatewayConfigInPlayer",
+        ):
+            self.assertIn(token, cinema_src, f"CinemaPlayerViewController.swift missing {token}")
+
+        sim_src_latest = (
+            IOS_DIR / "Tests" / "MarcoMovieIOSSimulatorTests" / "IOSSimulatorVerificationTests.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("func testSim28_NetdiskTypeGroupingDanmuApiGatewayAndActorProfileLibrary()", sim_src_latest)
+
 
 if __name__ == "__main__":
     unittest.main()
-
-
-
-
-
-
-
 

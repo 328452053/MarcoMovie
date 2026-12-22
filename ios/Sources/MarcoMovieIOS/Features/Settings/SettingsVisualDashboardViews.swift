@@ -618,6 +618,7 @@ final class PlaybackVisualDashboardView: UIView {
 
 final class DanmuVisualDashboardView: UIView {
     var onToggleTrackCard: ((Int) -> Void)?
+    var onTapDanmuApiGateway: (() -> Void)?
 
     private let stageCard = UIView()
     private let screenBox = UIView()
@@ -630,6 +631,7 @@ final class DanmuVisualDashboardView: UIView {
     private let subtitlePreviewLabel = UILabel()
     private let metaSummaryPill = UILabel()
     private let trackCards: [SettingsInteractiveCardControl] = (0..<4).map { _ in SettingsInteractiveCardControl() }
+    private let danmuApiGatewayCard = SettingsInteractiveCardControl()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -761,6 +763,12 @@ final class DanmuVisualDashboardView: UIView {
         root.addArrangedSubview(r1)
         root.addArrangedSubview(r2)
 
+        danmuApiGatewayCard.accessibilityIdentifier = "marco.settings.danmu.danmu_api_card"
+        danmuApiGatewayCard.onTap = { [weak self] in
+            self?.onTapDanmuApiGateway?()
+        }
+        root.addArrangedSubview(danmuApiGatewayCard)
+
         NSLayoutConstraint.activate([
             root.topAnchor.constraint(equalTo: topAnchor),
             root.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -819,6 +827,31 @@ final class DanmuVisualDashboardView: UIView {
             tint: UIColor(red: 0.54, green: 0.34, blue: 0.86, alpha: 1),
             statusText: aiCfg.subtitleTranslateEnabled ? "已开启" : "已关闭",
             isActive: aiCfg.subtitleTranslateEnabled
+        )
+
+        let rawBase = ds.danmuApiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedApi = DanmuService.resolvedDanmuApiOrigin(from: ds)
+        let isApiReady = (resolvedApi != nil)
+        let gatewaySubtitle: String
+        let gatewayStatus: String
+        if let resolved = resolvedApi {
+            let tokenHint = ds.danmuApiToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "默认路径" : "含专属 TOKEN"
+            gatewaySubtitle = "已接入 \(resolved)（\(tokenHint)）· 聚合腾讯/爱奇艺/优酷/B站/弹弹 20+ 平台"
+            gatewayStatus = "已接入"
+        } else if !rawBase.isEmpty && !ds.danmuApiEnabled {
+            gatewaySubtitle = "已填写 \(rawBase)（当前已暂停）· 轻点管理网关或测试连通性"
+            gatewayStatus = "已暂停"
+        } else {
+            gatewaySubtitle = "支持 Docker :9321 / Workers / Vercel / EdgeOne 自建接入 · 覆盖腾讯/爱奇艺/优酷/B站等 20+ 平台"
+            gatewayStatus = "去接入"
+        }
+        danmuApiGatewayCard.configure(
+            title: "danmu_api 多平台聚合弹幕网关",
+            subtitle: gatewaySubtitle,
+            symbol: "network",
+            tint: UIColor(red: 0.12, green: 0.56, blue: 0.94, alpha: 1),
+            statusText: gatewayStatus,
+            isActive: isApiReady
         )
     }
 }

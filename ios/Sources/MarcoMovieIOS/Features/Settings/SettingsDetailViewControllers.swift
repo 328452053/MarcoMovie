@@ -2153,6 +2153,9 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
             }
             self.refreshDanmuDashboardAndTable()
         }
+        visualDashboard.onTapDanmuApiGateway = { [weak self] in
+            self?.openDanmuApiGatewayConfig()
+        }
         installVisualDashboard(visualDashboard, accessibilityIdentifier: "marco.settings.danmu.visual_dashboard")
         refreshDanmuDashboard()
     }
@@ -2160,6 +2163,19 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         refreshDanmuDashboardAndTable()
+    }
+
+    private func openDanmuApiGatewayConfig() {
+        let gatewayVC = DanmuApiGatewayConfigViewController(store: store)
+        gatewayVC.onConfigurationSaved = { [weak self] in
+            self?.refreshDanmuDashboardAndTable()
+        }
+        if let nav = navigationController {
+            nav.pushViewController(gatewayVC, animated: true)
+        } else {
+            let nav = UINavigationController(rootViewController: gatewayVC)
+            present(nav, animated: true)
+        }
     }
 
     private func refreshDanmuDashboard() {
@@ -2185,7 +2201,7 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
-        case 0: return "弹弹服务器"
+        case 0: return "聚合弹幕网关与弹弹服务器"
         case 1: return "三轨道过滤开关"
         case 2: return "屏蔽词与正则规则（\(store.storage.danmuSettings().blockRules.count) 条）"
         case 3: return "弹幕显示与排版参数"
@@ -2197,7 +2213,7 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
 
     public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         if section == 0 {
-            return "不内置任何默认地址，请自行添加兼容 DandanPlay 协议的自有服务器。"
+            return "不内置任何默认地址，支持接入自建 huangxd-/danmu_api 聚合网关（覆盖腾讯/爱奇艺/优酷/芒果/B站/弹弹等 20+ 平台）或兼容 DandanPlay v2 的自有服务器。"
         }
         if section == 4 {
             return "配置射手网 (ASSRT) Token、OpenSubtitles API Key 或自定义字幕搜索接口后，可在播放器「字幕/弹幕 → 在线搜索字幕…」中直接检索并挂载外挂字幕。"
@@ -2210,7 +2226,7 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 3
+        case 0: return 4
         case 1: return 3
         case 2: return 1
         case 3: return 6
@@ -2235,6 +2251,26 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
                 }
             }
             if indexPath.row == 1 {
+                let rawBase = ds.danmuApiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                let summary: String
+                if let resolved = DanmuService.resolvedDanmuApiOrigin(from: ds) {
+                    summary = "已启用 · \(resolved)"
+                } else if !rawBase.isEmpty {
+                    summary = "已暂停 · \(rawBase)"
+                } else {
+                    summary = "未配置 · 接入自建 Docker / Workers / Vercel 多平台聚合弹幕"
+                }
+                let cell = makeIconSubtitleCell(
+                    title: "danmu_api 多平台聚合弹幕网关",
+                    subtitle: summary,
+                    symbol: "network",
+                    tint: UIColor(red: 0.12, green: 0.56, blue: 0.94, alpha: 1.0),
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.danmu.danmu_api_row"
+                return cell
+            }
+            if indexPath.row == 2 {
                 let count = DanmuService.parseConfiguredOrigins(ds.serverUrls).count
                 return makeIconValueCell(
                     title: "自定义弹弹服务器",
@@ -2416,6 +2452,8 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         if indexPath.section == 0 && indexPath.row == 1 {
+            openDanmuApiGatewayConfig()
+        } else if indexPath.section == 0 && indexPath.row == 2 {
             let current = store.storage.danmuSettings().serverUrls
             let alert = UIAlertController(title: "配置自定义弹弹服务器", message: "输入兼容 DandanPlay 协议的自有服务器地址（多个可用逗号或换行分隔）。", preferredStyle: .alert)
             alert.addTextField {
@@ -2444,7 +2482,7 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
                 self.tableView.reloadData()
             })
             present(alert, animated: true)
-        } else if indexPath.section == 0 && indexPath.row == 2 {
+        } else if indexPath.section == 0 && indexPath.row == 3 {
             let ds = store.storage.danmuSettings()
             let alert = UIAlertController(title: "弹幕鉴权信息（选填）", message: "仅当您的私有弹幕服务器需要签名鉴权时填写。", preferredStyle: .alert)
             alert.addTextField { $0.placeholder = "AppId"; $0.text = ds.appId }
@@ -2498,6 +2536,507 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
             anchorActionSheet(sheet, to: tableView.cellForRow(at: indexPath))
             present(sheet, animated: true)
         }
+    }
+}
+
+// MARK: - 5B. `huangxd-/danmu_api` 多平台聚合弹幕网关专属配置页
+
+public final class DanmuApiGatewayConfigViewController: MarcoBaseSettingsTableController, UITextFieldDelegate {
+    public var onConfigurationSaved: (() -> Void)?
+
+    private var draftEnabled: Bool = true
+    private var draftBaseUrl: String = ""
+    private var draftToken: String = ""
+    private var isProbing: Bool = false
+    private var lastProbeReport: DanmuApiConnectivityReport?
+    private var probeTask: Task<Void, Never>?
+
+    private let urlTextField = UITextField()
+    private let tokenTextField = UITextField()
+
+    public init(store: AppStateStore = .shared) {
+        super.init(pageTitle: "danmu_api 聚合网关", store: store)
+    }
+
+    deinit {
+        probeTask?.cancel()
+    }
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        let ds = store.storage.danmuSettings()
+        draftEnabled = ds.danmuApiEnabled
+        draftBaseUrl = ds.danmuApiBaseUrl
+        draftToken = ds.danmuApiToken
+
+        configureInputs()
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "保存",
+            style: .done,
+            target: self,
+            action: #selector(saveTapped)
+        )
+        if navigationController?.viewControllers.first === self {
+            navigationItem.leftBarButtonItem = UIBarButtonItem(
+                barButtonSystemItem: .close,
+                target: self,
+                action: #selector(closeTapped)
+            )
+        }
+        installVisualDashboard(buildVisualOverviewCard(), accessibilityIdentifier: "marco.settings.danmu_api.header_card")
+    }
+
+    private func configureInputs() {
+        urlTextField.placeholder = "https://danmu.example 或 http://127.0.0.1:9321"
+        urlTextField.text = draftBaseUrl
+        urlTextField.font = UIFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
+        urlTextField.textColor = MarcoColors.primaryText
+        urlTextField.keyboardType = .URL
+        urlTextField.autocapitalizationType = .none
+        urlTextField.autocorrectionType = .no
+        urlTextField.clearButtonMode = .whileEditing
+        urlTextField.returnKeyType = .done
+        urlTextField.delegate = self
+        urlTextField.accessibilityIdentifier = "marco.settings.danmu_api.url_field"
+        urlTextField.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.draftBaseUrl = self.urlTextField.text ?? ""
+            self.updateResolvedEndpointPreviewRow()
+        }, for: .editingChanged)
+
+        tokenTextField.placeholder = "默认 87654321 可留空；自设 TOKEN 存入钥匙串"
+        tokenTextField.text = draftToken
+        tokenTextField.font = UIFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
+        tokenTextField.textColor = MarcoColors.primaryText
+        tokenTextField.autocapitalizationType = .none
+        tokenTextField.autocorrectionType = .no
+        tokenTextField.isSecureTextEntry = true
+        tokenTextField.clearButtonMode = .whileEditing
+        tokenTextField.returnKeyType = .done
+        tokenTextField.delegate = self
+        tokenTextField.accessibilityIdentifier = "marco.settings.danmu_api.token_field"
+        tokenTextField.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.draftToken = self.tokenTextField.text ?? ""
+            self.updateResolvedEndpointPreviewRow()
+        }, for: .editingChanged)
+
+        let eyeButton = UIButton(type: .system)
+        eyeButton.frame = CGRect(x: 0, y: 0, width: 32, height: 28)
+        eyeButton.tintColor = MarcoColors.secondaryText
+        eyeButton.setImage(MarcoSymbols.image("eye.slash.fill", pointSize: 13, weight: .medium), for: .normal)
+        eyeButton.addAction(UIAction { [weak self, weak eyeButton] _ in
+            guard let self = self else { return }
+            self.tokenTextField.isSecureTextEntry.toggle()
+            let symbol = self.tokenTextField.isSecureTextEntry ? "eye.slash.fill" : "eye.fill"
+            eyeButton?.setImage(MarcoSymbols.image(symbol, pointSize: 13, weight: .medium), for: .normal)
+        }, for: .touchUpInside)
+        tokenTextField.rightView = eyeButton
+        tokenTextField.rightViewMode = .always
+    }
+
+    private func buildVisualOverviewCard() -> UIView {
+        let card = UIView()
+        card.backgroundColor = MarcoColors.cardSurface
+        card.applyContinuousCorners(18)
+        card.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+
+        let iconBox = UIView()
+        iconBox.translatesAutoresizingMaskIntoConstraints = false
+        iconBox.backgroundColor = UIColor(red: 0.12, green: 0.56, blue: 0.94, alpha: 0.15)
+        iconBox.applyContinuousCorners(12)
+
+        let iconImg = UIImageView(
+            image: MarcoSymbols.image(
+                "network",
+                pointSize: 20,
+                weight: .bold,
+                hierarchicalColor: UIColor(red: 0.12, green: 0.56, blue: 0.94, alpha: 1.0)
+            )
+        )
+        iconImg.translatesAutoresizingMaskIntoConstraints = false
+        iconImg.contentMode = .scaleAspectFit
+        iconBox.addSubview(iconImg)
+
+        let titleLbl = UILabel()
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        titleLbl.text = "danmu_api 多平台聚合弹幕引擎"
+        titleLbl.font = UIFont.systemFont(ofSize: 15.5, weight: .bold)
+        titleLbl.textColor = MarcoColors.primaryText
+
+        let subtitleLbl = UILabel()
+        subtitleLbl.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLbl.text = "兼容 huangxd-/danmu_api 开源部署协议，支持 DandanPlay v2、官方视频链接直解、分段弹幕与 FongMi 聚合选源（不内置任何第三方服务地址）。"
+        subtitleLbl.font = UIFont.systemFont(ofSize: 12, weight: .regular)
+        subtitleLbl.textColor = MarcoColors.secondaryText
+        subtitleLbl.numberOfLines = 0
+
+        let platformTags = Self.makeBadgeRow(
+            labels: ["腾讯", "爱奇艺", "优酷", "芒果", "B站", "弹弹", "人人", "韩剧TV", "巴哈"],
+            tint: UIColor(red: 0.12, green: 0.56, blue: 0.94, alpha: 1.0)
+        )
+        let deployTags = Self.makeBadgeRow(
+            labels: ["Docker :9321", "Workers", "Vercel", "Netlify", "EdgeOne", "HF"],
+            tint: UIColor(red: 0.16, green: 0.64, blue: 0.48, alpha: 1.0)
+        )
+
+        card.addSubview(iconBox)
+        card.addSubview(titleLbl)
+        card.addSubview(subtitleLbl)
+        card.addSubview(platformTags)
+        card.addSubview(deployTags)
+
+        NSLayoutConstraint.activate([
+            iconBox.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
+            iconBox.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            iconBox.widthAnchor.constraint(equalToConstant: 40),
+            iconBox.heightAnchor.constraint(equalToConstant: 40),
+
+            iconImg.centerXAnchor.constraint(equalTo: iconBox.centerXAnchor),
+            iconImg.centerYAnchor.constraint(equalTo: iconBox.centerYAnchor),
+
+            titleLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
+            titleLbl.leadingAnchor.constraint(equalTo: iconBox.trailingAnchor, constant: 12),
+            titleLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+
+            subtitleLbl.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 4),
+            subtitleLbl.leadingAnchor.constraint(equalTo: titleLbl.leadingAnchor),
+            subtitleLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+
+            platformTags.topAnchor.constraint(equalTo: subtitleLbl.bottomAnchor, constant: 10),
+            platformTags.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            platformTags.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+            platformTags.heightAnchor.constraint(equalToConstant: 22),
+
+            deployTags.topAnchor.constraint(equalTo: platformTags.bottomAnchor, constant: 6),
+            deployTags.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            deployTags.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+            deployTags.heightAnchor.constraint(equalToConstant: 22),
+            deployTags.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
+        ])
+        return card
+    }
+
+    private static func makeBadgeRow(labels: [String], tint: UIColor) -> UIScrollView {
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.showsHorizontalScrollIndicator = false
+        let stack = UIStackView()
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .horizontal
+        stack.spacing = 6
+        scroll.addSubview(stack)
+        for text in labels {
+            let pill = UILabel()
+            pill.text = "  \(text)  "
+            pill.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
+            pill.textColor = tint
+            pill.backgroundColor = tint.withAlphaComponent(0.12)
+            pill.applyContinuousCorners(6)
+            pill.clipsToBounds = true
+            stack.addArrangedSubview(pill)
+        }
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
+        ])
+        return scroll
+    }
+
+    private func currentDraftSettings() -> DanmuSettings {
+        var ds = store.storage.danmuSettings()
+        ds.danmuApiEnabled = draftEnabled
+        ds.danmuApiBaseUrl = (urlTextField.text ?? draftBaseUrl).trimmingCharacters(in: .whitespacesAndNewlines)
+        ds.danmuApiToken = (tokenTextField.text ?? draftToken).trimmingCharacters(in: .whitespacesAndNewlines)
+        return ds
+    }
+
+    private func resolvedPreviewSummary() -> String {
+        var previewDs = currentDraftSettings()
+        previewDs.danmuApiEnabled = true
+        guard let origin = DanmuService.resolvedDanmuApiOrigin(from: previewDs) else {
+            return "待填写有效的 HTTP / HTTPS 服务地址"
+        }
+        let statePrefix = draftEnabled ? "已启用" : "已暂停"
+        return "\(statePrefix) · \(origin)/api/v2/* 与 /danmaku"
+    }
+
+    private func updateResolvedEndpointPreviewRow() {
+        let idx = IndexPath(row: 3, section: 0)
+        if let cell = tableView.cellForRow(at: idx) {
+            cell.detailTextLabel?.text = resolvedPreviewSummary()
+        }
+    }
+
+    public func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        textField.resignFirstResponder()
+        return true
+    }
+
+    public override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+
+    public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        section == 0 ? "网关地址与路径令牌" : "连通性诊断与操作"
+    }
+
+    public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        if section == 0 {
+            return "提示：若服务端保持默认 TOKEN=87654321，令牌栏留空即可；若修改过环境变量 TOKEN，既可单独填入令牌栏（加密存入系统钥匙串），也可直接填在地址末尾。"
+        }
+        return nil
+    }
+
+    public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        if section == 0 { return 4 }
+        let hasSaved = !store.storage.danmuSettings().danmuApiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !draftBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return hasSaved ? 3 : 2
+    }
+
+    public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        if indexPath.section == 0 {
+            switch indexPath.row {
+            case 0:
+                return makeIconToggleCell(
+                    title: "启用 danmu_api 聚合网关",
+                    symbol: "bolt.horizontal.circle.fill",
+                    tint: UIColor(red: 0.12, green: 0.56, blue: 0.94, alpha: 1.0),
+                    isOn: draftEnabled
+                ) { [weak self] on in
+                    self?.draftEnabled = on
+                    self?.updateResolvedEndpointPreviewRow()
+                }
+            case 1:
+                return makeInlineInputCell(
+                    label: "服务地址",
+                    symbol: "server.rack",
+                    tint: UIColor(red: 0.14, green: 0.54, blue: 0.92, alpha: 1.0),
+                    textField: urlTextField
+                )
+            case 2:
+                return makeInlineInputCell(
+                    label: "访问 TOKEN",
+                    symbol: "key.fill",
+                    tint: UIColor(red: 0.34, green: 0.42, blue: 0.88, alpha: 1.0),
+                    textField: tokenTextField
+                )
+            default:
+                let cell = makeIconSubtitleCell(
+                    title: "实际请求端点预览",
+                    subtitle: resolvedPreviewSummary(),
+                    symbol: "link",
+                    tint: UIColor(red: 0.16, green: 0.64, blue: 0.48, alpha: 1.0)
+                )
+                cell.selectionStyle = .none
+                cell.accessibilityIdentifier = "marco.settings.danmu_api.preview_row"
+                return cell
+            }
+        }
+
+        switch indexPath.row {
+        case 0:
+            let subtitle: String
+            let tint: UIColor
+            if isProbing {
+                subtitle = "正在请求 /api/config 验证网关连通性与 TOKEN 权限…"
+                tint = MarcoColors.accentTint
+            } else if let report = lastProbeReport {
+                subtitle = report.message
+                tint = (report.isReachable && report.isAuthenticated)
+                    ? UIColor(red: 0.16, green: 0.66, blue: 0.44, alpha: 1.0)
+                    : UIColor(red: 0.88, green: 0.36, blue: 0.24, alpha: 1.0)
+            } else {
+                subtitle = "检测 /api/config 延迟、部署平台类型及路径 TOKEN 权限"
+                tint = UIColor(red: 0.12, green: 0.56, blue: 0.94, alpha: 1.0)
+            }
+            let cell = makeIconSubtitleCell(
+                title: isProbing ? "正在测试连通性…" : "测试连通性与鉴权",
+                subtitle: subtitle,
+                symbol: "checkmark.shield.fill",
+                tint: tint
+            )
+            cell.accessibilityIdentifier = "marco.settings.danmu_api.probe_button"
+            if isProbing {
+                let act = UIActivityIndicatorView(style: .medium)
+                act.startAnimating()
+                cell.accessoryView = act
+            }
+            return cell
+        case 1:
+            let cell = makeIconValueCell(
+                title: "保存并应用网关配置",
+                detail: "立即生效",
+                symbol: "checkmark.circle.fill",
+                tint: UIColor(red: 0.16, green: 0.64, blue: 0.48, alpha: 1.0)
+            )
+            cell.accessibilityIdentifier = "marco.settings.danmu_api.save_button"
+            return cell
+        default:
+            let cell = makeIconValueCell(
+                title: "清空网关地址与钥匙串令牌",
+                symbol: "trash",
+                tint: MarcoColors.dangerRed
+            )
+            cell.textLabel?.textColor = MarcoColors.dangerRed
+            cell.accessibilityIdentifier = "marco.settings.danmu_api.clear_button"
+            return cell
+        }
+    }
+
+    private func makeInlineInputCell(
+        label: String,
+        symbol: String,
+        tint: UIColor,
+        textField: UITextField
+    ) -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.backgroundColor = MarcoColors.cardSurface
+        cell.selectionStyle = .none
+
+        let iconView = UIImageView(image: makeIconBadgeImage(symbol: symbol, color: tint))
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleLbl = UILabel()
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        titleLbl.text = label
+        titleLbl.font = UIFont.systemFont(ofSize: 14.5, weight: .medium)
+        titleLbl.textColor = MarcoColors.primaryText
+        titleLbl.setContentHuggingPriority(.required, for: .horizontal)
+        titleLbl.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        textField.removeFromSuperview()
+        textField.translatesAutoresizingMaskIntoConstraints = false
+
+        cell.contentView.addSubview(iconView)
+        cell.contentView.addSubview(titleLbl)
+        cell.contentView.addSubview(textField)
+
+        NSLayoutConstraint.activate([
+            iconView.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 16),
+            iconView.centerYAnchor.constraint(equalTo: cell.contentView.centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 28),
+            iconView.heightAnchor.constraint(equalToConstant: 28),
+
+            titleLbl.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 12),
+            titleLbl.centerYAnchor.constraint(equalTo: cell.contentView.centerYAnchor),
+            titleLbl.widthAnchor.constraint(greaterThanOrEqualToConstant: 76),
+
+            textField.leadingAnchor.constraint(equalTo: titleLbl.trailingAnchor, constant: 10),
+            textField.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -14),
+            textField.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 11),
+            textField.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -11),
+            textField.heightAnchor.constraint(greaterThanOrEqualToConstant: 28),
+        ])
+        return cell
+    }
+
+    public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        if indexPath.section == 0 {
+            if indexPath.row == 1 { urlTextField.becomeFirstResponder() }
+            if indexPath.row == 2 { tokenTextField.becomeFirstResponder() }
+            return
+        }
+        switch indexPath.row {
+        case 0:
+            runConnectivityProbe()
+        case 1:
+            saveTapped()
+        default:
+            clearConfiguration()
+        }
+    }
+
+    private func runConnectivityProbe() {
+        guard !isProbing else { return }
+        view.endEditing(true)
+        let draft = currentDraftSettings()
+        isProbing = true
+        tableView.reloadSections(IndexSet(integer: 1), with: .none)
+        probeTask?.cancel()
+        probeTask = Task { @MainActor [weak self] in
+            let report = await DanmuService().probeDanmuApiConnectivity(settings: draft)
+            guard let self = self, !Task.isCancelled else { return }
+            self.isProbing = false
+            self.lastProbeReport = report
+            if report.isReachable && report.isAuthenticated {
+                MarcoHaptics.success()
+            } else {
+                MarcoHaptics.warning()
+            }
+            self.tableView.reloadSections(IndexSet(integer: 1), with: .none)
+        }
+    }
+
+    private func clearConfiguration() {
+        view.endEditing(true)
+        draftBaseUrl = ""
+        draftToken = ""
+        draftEnabled = true
+        urlTextField.text = ""
+        tokenTextField.text = ""
+        lastProbeReport = nil
+        var next = store.storage.danmuSettings()
+        next.danmuApiBaseUrl = ""
+        next.danmuApiToken = ""
+        next.danmuApiEnabled = true
+        store.storage.saveDanmuSettings(next)
+        MarcoHaptics.light()
+        onConfigurationSaved?()
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        tableView.reloadData()
+    }
+
+    public func applyDraftForTesting(enabled: Bool, baseUrl: String, token: String) {
+        loadViewIfNeeded()
+        draftEnabled = enabled
+        draftBaseUrl = baseUrl
+        draftToken = token
+        urlTextField.text = baseUrl
+        tokenTextField.text = token
+        tableView.reloadData()
+    }
+
+    public func saveConfiguration() {
+        loadViewIfNeeded()
+        view.endEditing(true)
+        let next = currentDraftSettings()
+        if !next.danmuApiBaseUrl.isEmpty, DanmuService.normalizeOrigin(next.danmuApiBaseUrl) == nil {
+            MarcoHaptics.warning()
+            let alert = UIAlertController(
+                title: "服务地址格式无效",
+                message: "请输入有效的 HTTP 或 HTTPS danmu_api 网关地址。",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "好", style: .default))
+            present(alert, animated: true)
+            return
+        }
+        store.storage.saveDanmuSettings(next)
+        MarcoHaptics.success()
+        onConfigurationSaved?()
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+    }
+
+    @objc private func saveTapped() {
+        let next = currentDraftSettings()
+        if !next.danmuApiBaseUrl.isEmpty, DanmuService.normalizeOrigin(next.danmuApiBaseUrl) == nil {
+            saveConfiguration()
+            return
+        }
+        saveConfiguration()
+        if let nav = navigationController, nav.viewControllers.first !== self {
+            nav.popViewController(animated: true)
+        } else if presentingViewController != nil {
+            dismiss(animated: true)
+        }
+    }
+
+    @objc private func closeTapped() {
+        dismiss(animated: true)
     }
 }
 

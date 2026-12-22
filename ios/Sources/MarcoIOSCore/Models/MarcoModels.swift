@@ -6441,6 +6441,9 @@ public struct DanmuSettings: Codable, Hashable, Sendable {
     public var serverUrls: String
     public var appId: String
     public var appSecret: String
+    public var danmuApiEnabled: Bool
+    public var danmuApiBaseUrl: String
+    public var danmuApiToken: String
     public var opacity: Double
     public var displayArea: Double
     public var fontSize: Double
@@ -6456,7 +6459,9 @@ public struct DanmuSettings: Codable, Hashable, Sendable {
     public var dismissedAuthOrigins: [String]
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, serverUrls, appId, appSecret, opacity, displayArea, fontSize
+        case enabled, serverUrls, appId, appSecret
+        case danmuApiEnabled, danmuApiBaseUrl, danmuApiToken
+        case opacity, displayArea, fontSize
         case speedMultiplier, timeOffsetMs, showScroll, showTop, showBottom, maxRows
         case blockRules, authorizedCredentialOrigins, pendingAuthOrigins, dismissedAuthOrigins
     }
@@ -6466,6 +6471,9 @@ public struct DanmuSettings: Codable, Hashable, Sendable {
         serverUrls: String = "",
         appId: String = "",
         appSecret: String = "",
+        danmuApiEnabled: Bool = true,
+        danmuApiBaseUrl: String = "",
+        danmuApiToken: String = "",
         opacity: Double = 0.85,
         displayArea: Double = 0.50,
         fontSize: Double = 20.0,
@@ -6484,6 +6492,9 @@ public struct DanmuSettings: Codable, Hashable, Sendable {
         self.serverUrls = serverUrls.trimmingCharacters(in: .whitespacesAndNewlines)
         self.appId = appId.trimmingCharacters(in: .whitespacesAndNewlines)
         self.appSecret = appSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.danmuApiEnabled = danmuApiEnabled
+        self.danmuApiBaseUrl = danmuApiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.danmuApiToken = danmuApiToken.trimmingCharacters(in: .whitespacesAndNewlines)
         self.opacity = min(max(opacity, 0.20), 1.00)
         self.displayArea = min(max(displayArea, 0.25), 1.00)
         self.fontSize = min(max(fontSize, 14.0), 32.0)
@@ -6506,6 +6517,9 @@ public struct DanmuSettings: Codable, Hashable, Sendable {
             serverUrls: try c.decodeIfPresent(String.self, forKey: .serverUrls) ?? "",
             appId: try c.decodeIfPresent(String.self, forKey: .appId) ?? "",
             appSecret: try c.decodeIfPresent(String.self, forKey: .appSecret) ?? "",
+            danmuApiEnabled: try c.decodeIfPresent(Bool.self, forKey: .danmuApiEnabled) ?? true,
+            danmuApiBaseUrl: try c.decodeIfPresent(String.self, forKey: .danmuApiBaseUrl) ?? "",
+            danmuApiToken: try c.decodeIfPresent(String.self, forKey: .danmuApiToken) ?? "",
             opacity: try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 0.85,
             displayArea: try c.decodeIfPresent(Double.self, forKey: .displayArea) ?? 0.50,
             fontSize: try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 20.0,

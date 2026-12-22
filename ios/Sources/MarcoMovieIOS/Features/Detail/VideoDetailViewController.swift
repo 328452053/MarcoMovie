@@ -6208,12 +6208,16 @@ public final class VideoDetailViewController: UIViewController,
 
     private func renderCastSection() {
         let displayVideo = effectiveVideoForDisplay
+        let isPrivate = store.isPrivacySpaceUnlocked || activeSite.isEffectivelyPrivate
         castSectionView.isSitePrivate = activeSite.isEffectivelyPrivate
+        castSectionView.onSelectCastMember = { [weak self] member in
+            self?.openActorProfile(member)
+        }
         castSectionView.configure(
             video: displayVideo,
-            isPrivacySpaceUnlocked: store.isPrivacySpaceUnlocked || activeSite.isEffectivelyPrivate
+            isPrivacySpaceUnlocked: isPrivate
         ) { [weak self] actorName in
-            self?.handleActorSelected(actorName)
+            self?.openActorProfile(CastMember(name: actorName))
         }
     }
 
@@ -7097,6 +7101,30 @@ public final class VideoDetailViewController: UIViewController,
             } else {
                 self.discoverAdditionalCrossSiteSourcesInBackground()
             }
+        }
+    }
+
+    private func openActorProfile(_ member: CastMember) {
+        let trimmed = member.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var catalogPool: [CmsVideo] = [effectiveVideoForDisplay]
+        catalogPool.append(contentsOf: store.activeSiteHomeVideos)
+        let profileVC = ActorProfileViewController(
+            store: store,
+            member: member,
+            originSite: activeSite,
+            localCatalogVideos: catalogPool,
+            isPrivate: store.isPrivacySpaceUnlocked || activeSite.isEffectivelyPrivate,
+            onSearchQuery: { [weak self] keyword in
+                self?.handleActorSelected(keyword)
+            }
+        )
+        if let nav = navigationController {
+            nav.pushViewController(profileVC, animated: true)
+        } else {
+            let nav = UINavigationController(rootViewController: profileVC)
+            nav.modalPresentationStyle = .fullScreen
+            present(nav, animated: true)
         }
     }
 

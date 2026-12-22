@@ -278,6 +278,7 @@ public final class CastAvatarSectionView: UIView, UICollectionViewDataSource, UI
 
     private var members: [CastMember] = []
     private var onSelectActor: ((String) -> Void)?
+    public var onSelectCastMember: ((CastMember) -> Void)?
     private var allowPortraitNetwork: Bool = true
     private var loadTask: Task<Void, Never>?
     private var loadGeneration: UInt64 = 0
@@ -286,6 +287,10 @@ public final class CastAvatarSectionView: UIView, UICollectionViewDataSource, UI
 
     /// Optional extra privacy override (e.g. when viewing a private site while public).
     public var isSitePrivate: Bool = false
+
+    public var displayedCastMembersForTesting: [CastMember] {
+        members
+    }
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -490,6 +495,11 @@ public final class CastAvatarSectionView: UIView, UICollectionViewDataSource, UI
     public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         guard indexPath.item < members.count else { return }
         MarcoHaptics.selection()
-        onSelectActor?(members[indexPath.item].name)
+        let selected = members[indexPath.item]
+        if let onSelectCastMember = onSelectCastMember {
+            onSelectCastMember(selected)
+        } else {
+            onSelectActor?(selected.name)
+        }
     }
 }
