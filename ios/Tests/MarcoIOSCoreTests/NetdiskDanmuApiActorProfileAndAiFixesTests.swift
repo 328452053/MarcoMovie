@@ -883,18 +883,18 @@ final class NetdiskDanmuApiActorProfileAndAiFixesTests: XCTestCase {
         let targetGiselle = CmsVideo(
             id: "curated_douban-369901",
             title: "突击的吉赛尔",
-            typeName: "剧集",
             year: "2025",
             area: "韩国",
-            actor: "李智雅"
+            actor: "李智雅",
+            tag: "剧集"
         )
         let chineseTuji2023 = CmsVideo(
             id: "9981",
             title: "突击",
-            typeName: "电影",
             year: "2023",
             area: "中国",
-            actor: "徐佳, 吴京安, 王新军"
+            actor: "徐佳, 吴京安, 王新军",
+            tag: "电影"
         )
         XCTAssertFalse(
             CmsClient.isCompatibleCrossSiteCandidate(target: targetGiselle, candidate: chineseTuji2023, titleScore: 80),
@@ -906,10 +906,10 @@ final class NetdiskDanmuApiActorProfileAndAiFixesTests: XCTestCase {
         let exactTitleKoreanTarget = CmsVideo(
             id: "curated_douban-777",
             title: "突击",
-            typeName: "剧集",
             year: "2025",
             area: "韩国",
-            actor: "李智雅"
+            actor: "李智雅",
+            tag: "剧集"
         )
         V28MockURLProtocol.setHandler { req in
             let url = req.url!
@@ -960,18 +960,18 @@ final class NetdiskDanmuApiActorProfileAndAiFixesTests: XCTestCase {
         let targetQingYuNian = CmsVideo(
             id: "curated_douban-301",
             title: "庆余年",
-            typeName: "剧集",
             year: "2019",
             area: "中国大陆",
-            actor: "王阳"
+            actor: "王阳",
+            tag: "剧集"
         )
         let cmsQingYuNian = CmsVideo(
             id: "5501",
             title: "庆余年",
-            typeName: "国产剧",
             year: "2019",
             area: "大陆",
-            actor: "张若昀, 李沁, 陈道明"
+            actor: "张若昀, 李沁, 陈道明",
+            tag: "国产剧"
         )
         XCTAssertTrue(
             CmsClient.isCompatibleCrossSiteCandidate(target: targetQingYuNian, candidate: cmsQingYuNian, titleScore: 100),

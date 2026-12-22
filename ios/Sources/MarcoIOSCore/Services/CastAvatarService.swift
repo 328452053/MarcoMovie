@@ -1153,7 +1153,7 @@ public actor CastAvatarService {
         if lowerUrl.contains("image.tmdb.org") || lowerUrl.contains("themoviedb.org") {
             if let (data, resp) = await TmdbNetworkCoordinator.shared.fetchImageData(
                 rawUrl: url,
-                preferredSize: .poster,
+                preferredSize: .card,
                 session: session,
                 storage: .shared
             ),

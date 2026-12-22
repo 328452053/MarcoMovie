@@ -2578,11 +2578,12 @@ public actor ActorProfileService {
             let norm = SeriesScraperService.normalizeWorkCoreTitle(v.title)
             let key = norm.isEmpty ? v.id : norm
             guard seen.insert(key).inserted else { continue }
+            let localTypeLabel = "\(v.tag) \(v.mediaCategory)"
             let category = inferWorkCategory(
-                mediaType: v.typeName.contains("剧") ? "tv" : "movie",
+                mediaType: (localTypeLabel.contains("剧") || v.mediaCategory.lowercased() == "tv") ? "tv" : "movie",
                 title: v.title,
                 rawRole: inDirector ? "导演" : "主演",
-                typeName: v.typeName
+                typeName: localTypeLabel
             )
             if shouldExcludeSpuriousActorWork(
                 title: v.title,

@@ -1384,11 +1384,11 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
             title: item.title,
             poster: item.posterUrl,
             remarks: item.rating > 0 ? String(format: "%.1f", item.rating) : item.year,
-            typeName: item.workCategory.displayTitle,
             year: item.year,
             area: item.countryArea,
             actor: profileDetail.actorName,
-            description: item.formattedCardSubtitle
+            description: item.formattedCardSubtitle,
+            tag: item.workCategory.displayTitle
         )
         let detailVC = VideoDetailViewController(
             store: store,
