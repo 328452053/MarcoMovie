@@ -223,7 +223,13 @@ extension _WindowsDetail on _DetailScreenState {
                 ? (bookmark != null && bookmark.resumePosition > 0
                     ? '继续观看'
                     : '立即播放')
-                : (_loading ? '加载片源中…' : '搜索其他片源'),
+                : (_loading
+                    ? (CuratedDiscoveryService.isCuratedSite(_activeSite)
+                        ? '正在匹配已添加片源…'
+                        : '加载片源中…')
+                    : (_curatedUnavailableMessage != null
+                        ? '手动搜索其他片源'
+                        : '搜索其他片源')),
             style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
           ),
         ),
@@ -871,12 +877,78 @@ extension _WindowsDetail on _DetailScreenState {
             ],
           ),
           if (_loading)
-            const Padding(
-              padding: EdgeInsets.only(top: 14),
-              child: LinearProgressIndicator(
-                minHeight: 2,
-                color: Color(0xFFE2BD82),
-                backgroundColor: Color(0x22FFFFFF),
+            Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const LinearProgressIndicator(
+                    minHeight: 2,
+                    color: Color(0xFFE2BD82),
+                    backgroundColor: Color(0x22FFFFFF),
+                  ),
+                  if (CuratedDiscoveryService.isCuratedSite(_activeSite)) ...[
+                    const SizedBox(height: 10),
+                    const Text(
+                      '正在您添加的片源中匹配播放资源…',
+                      style: TextStyle(color: _cinemaMuted, fontSize: 13),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          if (!_loading && _curatedUnavailableMessage != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: WinPanel(
+                dark: true,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Padding(
+                          padding: EdgeInsets.only(top: 2),
+                          child: Icon(
+                            CupertinoIcons.info_circle,
+                            size: 16,
+                            color: Color(0xFFE2BD82),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _curatedUnavailableMessage!,
+                            style: const TextStyle(
+                              color: Color(0xFFF5F0E8),
+                              fontSize: 13.5,
+                              height: 1.5,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        _windowsCinemaActionPill(
+                          '重新匹配',
+                          icon: CupertinoIcons.refresh,
+                          onPressed: () => _loadDetail(forceRefresh: true),
+                        ),
+                        _windowsCinemaActionPill(
+                          '全源换源搜索',
+                          icon: CupertinoIcons.search,
+                          selected: true,
+                          onPressed: _searchOtherSources,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           if (_error != null)

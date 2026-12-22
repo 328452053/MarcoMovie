@@ -468,7 +468,24 @@ extension _WindowsShell on _AdaptiveShellState {
         child: const Center(child: CircularProgressIndicator()),
       );
     }
-    if (_windowsRecommendedVideos.isEmpty) {
+    final orderedIds = widget.storage.homeSectionOrder;
+    final history =
+        _privateSessionUnlocked || !widget.storage.showContinueWatching
+            ? <WatchHistoryEntry>[]
+            : _cachedWatchHistory.take(8).toList();
+    final hasSearchableSources =
+        (_config?.publicAvailableSites ?? const <CmsSite>[])
+            .any((s) => s.searchable);
+    final hasEnabledCurated = !_privateSessionUnlocked &&
+        widget.storage.showCuratedDiscovery &&
+        orderedIds.any(
+          (id) =>
+              id.startsWith('disc_') &&
+              widget.storage.isHomeSectionEnabled(id),
+        );
+    if (_windowsRecommendedVideos.isEmpty &&
+        !hasEnabledCurated &&
+        history.isEmpty) {
       return Padding(
         padding: EdgeInsets.only(top: topBarClearance, left: islandClearance),
         child: _windowsEmpty(
@@ -481,10 +498,6 @@ extension _WindowsShell on _AdaptiveShellState {
         ),
       );
     }
-    final history =
-        _privateSessionUnlocked || !widget.storage.showContinueWatching
-            ? <WatchHistoryEntry>[]
-            : _cachedWatchHistory.take(8).toList();
     final showHero = widget.storage.showHeroBanner;
     return LayoutBuilder(builder: (context, box) {
       final viewportSize = MediaQuery.sizeOf(context);
@@ -514,56 +527,54 @@ extension _WindowsShell on _AdaptiveShellState {
       final gridVideos = _windowsRecommendedVideos;
       final hasEdgeHero = showHero && spotlightEntries.isNotEmpty;
 
-      return ListView(
-          padding: EdgeInsets.only(
-            top: hasEdgeHero ? 0 : topBarClearance + 14,
-            bottom: 36,
-          ),
-          children: [
-            if (hasEdgeHero)
-              WindowsSplitCinemaHero(
-                entries: spotlightEntries,
-                height: heroHeight,
-                edgeToEdge: true,
-                leftOverlayClearance: islandClearance,
-                topOverlayClearance: effectiveTopBar,
-                isPrivate: _privateSessionUnlocked,
-                storage: widget.storage,
-                onPrefetchEntry: (entry) {
-                  if (!Platform.environment.containsKey('FLUTTER_TEST')) {
-                    unawaited(
-                      widget.client.prefetchDetail(entry.site, entry.video),
-                    );
-                  }
-                },
-                onPlay: (entry) => _openVideoDetail(entry.site, entry.video),
-                onOpenDetail: (entry) =>
-                    _openVideoDetail(entry.site, entry.video),
-                onToggleFavorite: (entry) async {
-                  await widget.storage.toggleFavorite(entry.site, entry.video);
-                  if (mounted) _updateWindowsState(() {});
-                },
+      final sectionWidgets = <Widget>[];
+      for (final sectionId in orderedIds) {
+        if (!widget.storage.isHomeSectionEnabled(sectionId)) continue;
+
+        if (sectionId == StorageService.homeSectionHistory) {
+          if (history.isNotEmpty) {
+            sectionWidgets.add(
+              KeyedSubtree(
+                key: const ValueKey('home-section-watch_history'),
+                child: _windowsContinueWatching(history, compact: tightHeight),
               ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(
-                pad + islandClearance,
-                0,
-                pad,
-                0,
+            );
+          }
+          continue;
+        }
+
+        if (sectionId.startsWith('disc_')) {
+          if (!_privateSessionUnlocked &&
+              widget.storage.showCuratedDiscovery) {
+            sectionWidgets.add(
+              KeyedSubtree(
+                key: ValueKey('home-section-$sectionId'),
+                child: CuratedDiscoverySection(
+                  visibleSectionIds: [sectionId],
+                  hasUserSources: hasSearchableSources,
+                  loadLive: !Platform.environment.containsKey('FLUTTER_TEST'),
+                  horizontalPadding: 0.0,
+                  windowsDesktopStyle: true,
+                  headerInkOverride: winInk(context),
+                  secondaryInkOverride: winMuted(context),
+                  onOpenVideo: (video) => _openVideoDetail(
+                    CuratedDiscoveryService.curatedSiteSentinel,
+                    video,
+                  ),
+                ),
               ),
+            );
+          }
+          continue;
+        }
+
+        if (sectionId == StorageService.homeSectionSourceUpdates) {
+          sectionWidgets.add(
+            KeyedSubtree(
+              key: const ValueKey('home-section-source_updates'),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (history.isNotEmpty) ...[
-                    SizedBox(height: hasEdgeHero ? (tightHeight ? 4 : 8) : 6),
-                    _windowsContinueWatching(history, compact: tightHeight),
-                  ],
-                  if (hasEdgeHero || history.isNotEmpty)
-                    SizedBox(
-                      height: history.isEmpty && hasEdgeHero
-                          ? (tightHeight ? 6 : 12)
-                          : (tightHeight ? 14 : 26),
-                    ),
                   Row(children: [
                     Container(
                       width: 3,
@@ -588,17 +599,140 @@ extension _WindowsShell on _AdaptiveShellState {
                         onPressed: () => _windowsNavigate('discover')),
                   ]),
                   const SizedBox(height: 16),
-                  LayoutBuilder(builder: (context, grid) {
-                    return _windowsCatalogVideoCollection(
-                      videos: gridVideos,
-                      site: _activeSite!,
-                      maxWidth: grid.maxWidth,
-                    );
-                  }),
+                  if (_activeSite != null && gridVideos.isNotEmpty)
+                    LayoutBuilder(builder: (context, grid) {
+                      return _windowsCatalogVideoCollection(
+                        videos: gridVideos,
+                        site: _activeSite!,
+                        maxWidth: grid.maxWidth,
+                      );
+                    })
+                  else
+                    WinPanel(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 18,
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              _activeSite != null &&
+                                      CspBridge.isSearchOnlySite(_activeSite!)
+                                  ? '「${_activeSite!.name}」为搜索专用源，暂不提供首页推荐片单，可直接搜索影片或切换片源。'
+                                  : '当前片源暂无首页推荐片单，可切换片源或直接搜索想看的影片。',
+                              style: TextStyle(
+                                color: winMuted(context),
+                                fontSize: 13.5,
+                                height: 1.5,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          WinButton(
+                            '选择片源',
+                            onPressed: _showSitePickerDialog,
+                          ),
+                        ],
+                      ),
+                    ),
                 ],
               ),
             ),
-          ]);
+          );
+        }
+      }
+
+      if (sectionWidgets.isEmpty && !hasEdgeHero) {
+        sectionWidgets.add(
+          Padding(
+            padding: const EdgeInsets.only(top: 24),
+            child: WinPanel(
+              padding: const EdgeInsets.all(24),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '所有首页板块均已关闭，可在「设置 → 首页与排版」中重新开启或恢复默认。',
+                      style: TextStyle(
+                        color: winMuted(context),
+                        fontSize: 14,
+                        height: 1.5,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  WinButton(
+                    '前往设置',
+                    selected: true,
+                    onPressed: () => _updateWindowsState(() {
+                      _windowsPage = 'settings';
+                      _windowsSettings = '首页与排版';
+                    }),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }
+
+      return SingleChildScrollView(
+          padding: EdgeInsets.only(
+            top: hasEdgeHero ? 0 : topBarClearance + 14,
+            bottom: 36,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (hasEdgeHero)
+                WindowsSplitCinemaHero(
+                  entries: spotlightEntries,
+                  height: heroHeight,
+                  edgeToEdge: true,
+                  leftOverlayClearance: islandClearance,
+                  topOverlayClearance: effectiveTopBar,
+                  isPrivate: _privateSessionUnlocked,
+                  storage: widget.storage,
+                  onPrefetchEntry: (entry) {
+                    if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+                      unawaited(
+                        widget.client.prefetchDetail(entry.site, entry.video),
+                      );
+                    }
+                  },
+                  onPlay: (entry) => _openVideoDetail(entry.site, entry.video),
+                  onOpenDetail: (entry) =>
+                      _openVideoDetail(entry.site, entry.video),
+                  onToggleFavorite: (entry) async {
+                    await widget.storage.toggleFavorite(entry.site, entry.video);
+                    if (mounted) _updateWindowsState(() {});
+                  },
+                ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  pad + islandClearance,
+                  0,
+                  pad,
+                  0,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = 0; i < sectionWidgets.length; i++) ...[
+                      if (i == 0)
+                        SizedBox(
+                          height: hasEdgeHero ? (tightHeight ? 8 : 14) : 6,
+                        )
+                      else
+                        SizedBox(height: tightHeight ? 18 : 28),
+                      sectionWidgets[i],
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ));
     });
   }
 
@@ -642,7 +776,9 @@ extension _WindowsShell on _AdaptiveShellState {
         ]),
         SizedBox(height: compact ? 8 : 12),
         SizedBox(
-          height: compact ? 136 : 174,
+          height: (compact ? 94.0 : 130.0) +
+              (compact ? 42.0 : 44.0) *
+                  MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 2.0),
           child: DesktopHorizontalScroller(
             child: ListView.separated(
               scrollDirection: Axis.horizontal,

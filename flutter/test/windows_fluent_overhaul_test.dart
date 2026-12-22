@@ -943,6 +943,7 @@ void main() {
 
         // Switch Home catalog view: poster -> landscape -> list -> poster
         await tester.ensureVisible(find.byKey(const ValueKey('win-cat-view-home-landscape')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('win-cat-view-home-landscape')));
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('windows-catalog-view-landscape')), findsOneWidget);

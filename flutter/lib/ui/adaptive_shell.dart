@@ -15111,54 +15111,128 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           ],
         ),
         const SizedBox(height: 22),
-        AppleGroupedSection(
-          header: '首页板块与排序',
-          children: [
-            AppleGroupedTile(
-              icon: CupertinoIcons.rectangle_on_rectangle_angled,
-              iconBgColor: AppleColors.systemOrange,
-              title: '沉浸首推海报',
-              subtitle: '在首页顶部展示全幅高清推荐海报横幅',
-              trailing: CupertinoSwitch(
-                value: widget.storage.showHeroBanner,
-                activeTrackColor: AppleColors.systemGreen,
-                onChanged: (v) async {
-                  await widget.storage.setShowHeroBanner(v);
-                  refreshBoth();
-                },
-              ),
-            ),
-            AppleGroupedTile(
-              icon: CupertinoIcons.play_rectangle_fill,
-              iconBgColor: AppleColors.systemGreen,
-              title: '历史记录（默认关闭）',
-              subtitle: '在首页展示最近观看进度以便一键续播',
-              trailing: CupertinoSwitch(
-                value: widget.storage.showContinueWatching,
-                activeTrackColor: AppleColors.systemGreen,
-                onChanged: (v) async {
-                  await widget.storage.setShowContinueWatching(v);
-                  refreshBoth();
-                },
-              ),
-            ),
-            for (final meta in _homeSectionMetas)
-              if (meta.id != StorageService.homeSectionHistory)
+        Builder(
+          builder: (sectionCtx) {
+            final orderedIds = widget.storage.homeSectionOrder;
+            final metaById = {for (final m in _homeSectionMetas) m.id: m};
+            final isWin = isWindowsDesktopUi;
+            Future<void> moveSection(int index, int delta) async {
+              final target = index + delta;
+              if (target < 0 || target >= orderedIds.length) return;
+              final next = List<String>.of(orderedIds);
+              final moved = next.removeAt(index);
+              next.insert(target, moved);
+              await widget.storage.setHomeSectionOrder(next);
+              refreshBoth();
+            }
+
+            return AppleGroupedSection(
+              header: '首页板块与排序',
+              footer: '支持单独开关每个板块并通过上下箭头调整在首页中的展示顺序。',
+              children: [
                 AppleGroupedTile(
-                  icon: meta.icon,
-                  iconBgColor: meta.color,
-                  title: meta.title,
-                  subtitle: meta.subtitle,
+                  key: const ValueKey('layout-home-section-hero'),
+                  icon: CupertinoIcons.rectangle_on_rectangle_angled,
+                  iconBgColor: AppleColors.systemOrange,
+                  title: '沉浸首推海报',
+                  subtitle: '在首页顶部展示全幅高清推荐海报横幅',
                   trailing: CupertinoSwitch(
-                    value: widget.storage.isHomeSectionEnabled(meta.id),
+                    value: widget.storage.showHeroBanner,
                     activeTrackColor: AppleColors.systemGreen,
                     onChanged: (v) async {
-                      await widget.storage.setHomeSectionEnabled(meta.id, v);
+                      await widget.storage.setShowHeroBanner(v);
                       refreshBoth();
                     },
                   ),
                 ),
-          ],
+                for (var idx = 0; idx < orderedIds.length; idx++)
+                  if (metaById[orderedIds[idx]] case final meta?)
+                    AppleGroupedTile(
+                      key: ValueKey('layout-home-section-${meta.id}'),
+                      icon: meta.id == StorageService.homeSectionHistory
+                          ? CupertinoIcons.play_rectangle_fill
+                          : meta.icon,
+                      iconBgColor: meta.id == StorageService.homeSectionHistory
+                          ? AppleColors.systemGreen
+                          : meta.color,
+                      title: meta.id == StorageService.homeSectionHistory
+                          ? (isWin ? '历史记录' : '历史记录（默认关闭）')
+                          : meta.title,
+                      subtitle: meta.id == StorageService.homeSectionHistory
+                          ? '在首页展示最近观看进度以便一键续播'
+                          : meta.subtitle,
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (idx > 0)
+                            CupertinoButton(
+                              key: ValueKey('layout-move-up-${meta.id}'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 4,
+                              ),
+                              minimumSize: const Size(26, 26),
+                              onPressed: () => moveSection(idx, -1),
+                              child: Icon(
+                                CupertinoIcons.arrow_up,
+                                size: 14,
+                                color: isWin
+                                    ? winMuted(sectionCtx)
+                                    : ApplePalette.of(sectionCtx)
+                                        .labelSecondary,
+                              ),
+                            ),
+                          if (idx < orderedIds.length - 1)
+                            CupertinoButton(
+                              key: ValueKey('layout-move-down-${meta.id}'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 4,
+                              ),
+                              minimumSize: const Size(26, 26),
+                              onPressed: () => moveSection(idx, 1),
+                              child: Icon(
+                                CupertinoIcons.arrow_down,
+                                size: 14,
+                                color: isWin
+                                    ? winMuted(sectionCtx)
+                                    : ApplePalette.of(sectionCtx)
+                                        .labelSecondary,
+                              ),
+                            ),
+                          const SizedBox(width: 4),
+                          CupertinoSwitch(
+                            key: ValueKey('layout-switch-${meta.id}'),
+                            value: widget.storage.isHomeSectionEnabled(meta.id),
+                            activeTrackColor: AppleColors.systemGreen,
+                            onChanged: (v) async {
+                              await widget.storage.setHomeSectionEnabled(
+                                meta.id,
+                                v,
+                              );
+                              refreshBoth();
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                AppleGroupedTile(
+                  key: const ValueKey('layout-home-sections-reset'),
+                  icon: CupertinoIcons.arrow_counterclockwise,
+                  iconBgColor: CupertinoColors.systemGrey,
+                  title: '恢复默认排序与显示',
+                  subtitle: '重置所有首页专题板块的开关状态与默认上下顺序',
+                  onTap: () async {
+                    await widget.storage.resetHomeSectionPreferences();
+                    if (isWin) {
+                      await widget.storage.setShowContinueWatching(true);
+                    }
+                    refreshBoth();
+                  },
+                ),
+              ],
+            );
+          },
         ),
       ],
     );
