@@ -6987,15 +6987,28 @@ public final class CmsClient: @unchecked Sendable {
     /// (e.g. `{"providerId":"quark","shareId":"...","fileId":"...","passCode":"..."}`) into a canonical
     /// Marco native `mmcloud://<drive>?share_id=...&fid=...&pwd=...` URI for automatic native fallback.
     public static func decodeCatPawBase64NetdiskShareUrl(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 24,
-              trimmed.count <= 4096,
-              !trimmed.contains("://"),
-              !trimmed.contains(" ")
+        var candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerCandidate = candidate.lowercased()
+        if lowerCandidate.hasPrefix("mmpaw://play?")
+            || lowerCandidate.hasPrefix("mmjs://play?")
+            || lowerCandidate.hasPrefix("mmpy://play?")
+            || lowerCandidate.hasPrefix("mmt4://play?")
+            || lowerCandidate.hasPrefix("mmgw://play?"),
+           let comps = URLComponents(string: candidate),
+           let idVal = comps.queryItems?.first(where: { $0.name == "id" })?.value?
+               .trimmingCharacters(in: .whitespacesAndNewlines),
+           !idVal.isEmpty
+        {
+            candidate = idVal
+        }
+        guard candidate.count >= 24,
+              candidate.count <= 16_384,
+              !candidate.contains("://"),
+              !candidate.contains(" ")
         else {
             return nil
         }
-        var b64 = trimmed
+        var b64 = candidate
             .replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
         let rem = b64.count % 4
