@@ -439,6 +439,79 @@ public final class MpvPlayer extends MoviePlayer {
         return selectVo(hdrToneMapping, false);
     }
 
+    /**
+     * Runtime TV hardware-decode selection prioritizing zero-copy {@code mediacodec} (with
+     * automatic {@code mediacodec-copy} fallback) across SDR and HDR10/HLG streams so low-bandwidth
+     * 32-bit TV SoCs avoid per-frame CPU NV12/P010 readbacks. Falls back to {@code mediacodec-copy}
+     * only when Anime4K planar GLSL hooks or an explicitly blacklisted codec requires CPU planes.
+     */
+    static String selectTvRuntimeHwdec(
+            int decoderMode,
+            boolean anime4k,
+            boolean forceDvToneMap,
+            String unsafeCsv,
+            String knownCodec) {
+        if (decoderMode == 2) return "no";
+        if (forceDvToneMap) return "mediacodec,mediacodec-copy";
+        if (anime4k) return "mediacodec-copy";
+        if (knownCodec != null
+                && !knownCodec.trim().isEmpty()
+                && loadUnsafeCodecs(unsafeCsv)
+                        .contains(knownCodec.trim().toLowerCase(Locale.ROOT))) {
+            return "mediacodec-copy";
+        }
+        return "mediacodec,mediacodec-copy";
+    }
+
+    /**
+     * Runtime TV video-output selection: reserves {@code vo=gpu-next} ({@code libplacebo v7.349.0})
+     * strictly for Dolby Vision Profile 5 IPT-PQ-C2 shader tone-mapping and routes all other TV
+     * streams (SDR, HDR10, HLG, DV7/8, Anime4K) to classic lightweight {@code vo=gpu}, avoiding
+     * heavy multi-pass GPU shader overhead and OpenGL ES {@code GLsync} FD leaks.
+     */
+    static String selectTvRuntimeVo(boolean forceDvToneMap) {
+        return forceDvToneMap ? "gpu-next" : "gpu";
+    }
+
+    static String resolveTvLavcDecodeThreads(boolean is64Bit, int cpuCores) {
+        int cores = cpuCores > 0 ? cpuCores : 4;
+        if (is64Bit) {
+            return String.valueOf(Math.max(2, Math.min(6, cores)));
+        }
+        return String.valueOf(Math.max(2, Math.min(4, cores)));
+    }
+
+    static String resolveTvHwdecExtraFrames(boolean forceDvToneMap, boolean is64Bit) {
+        if (forceDvToneMap) return "0";
+        return is64Bit ? "3" : "2";
+    }
+
+    static boolean shouldEnableScaletempo(float playbackSpeed, String audioSpdif) {
+        if (audioSpdif != null && !audioSpdif.trim().isEmpty()) return false;
+        return Math.abs(playbackSpeed - 1.0f) > 0.01f;
+    }
+
+    static String resolveTvLiveHwdec(String baseHwdec, String targetPath, String streamTitle) {
+        if (baseHwdec == null
+                || baseHwdec.isEmpty()
+                || "no".equalsIgnoreCase(baseHwdec)
+                || "mediacodec-copy".equalsIgnoreCase(baseHwdec)) {
+            return baseHwdec == null ? "" : baseHwdec;
+        }
+        String hint =
+                ((targetPath == null ? "" : targetPath)
+                                + " "
+                                + (streamTitle == null ? "" : streamTitle))
+                        .toLowerCase(Locale.ROOT);
+        if (hint.contains("1080i")
+                || hint.contains("576i")
+                || hint.contains("480i")
+                || hint.contains("interlac")) {
+            return "mediacodec-copy";
+        }
+        return baseHwdec;
+    }
+
     static int mpvBufferBytes(long maxHeapBytes, boolean is64Bit) {
         int base = safeBufferBytes(maxHeapBytes);
         if (is64Bit) return base;
@@ -622,6 +695,9 @@ public final class MpvPlayer extends MoviePlayer {
             new java.util.concurrent.atomic.AtomicBoolean(false);
     private boolean anime4kActive;
     private boolean hdrToneMappingActive;
+    private volatile boolean currentStreamLive;
+    private volatile boolean liveInterlacedFallbackApplied;
+    private volatile boolean scaletempoActive;
     private volatile boolean prepared;
     private volatile boolean fileLoaded;
     private volatile boolean observedVoFlag;
@@ -800,6 +876,24 @@ public final class MpvPlayer extends MoviePlayer {
                             }
                         } else if ("seeking".equals(property)) {
                             mpvSeeking = value;
+                        } else if ("video-params/interlaced".equals(property)) {
+                            if (value
+                                    && currentStreamLive
+                                    && !liveInterlacedFallbackApplied
+                                    && !"no".equalsIgnoreCase(configuredHwdec)) {
+                                liveInterlacedFallbackApplied = true;
+                                LIFECYCLE.enqueueCommand(
+                                        lifecycleGen,
+                                        MPV_DESTROY_POOL,
+                                        () -> {
+                                            if (released || !initialized) return;
+                                            try {
+                                                MPVLib.setPropertyString("hwdec", "mediacodec-copy");
+                                                MPVLib.setPropertyString("deinterlace", "yes");
+                                            } catch (Throwable ignored) {
+                                            }
+                                        });
+                            }
                         }
                     } catch (Throwable ignored) {
                     }
@@ -1030,18 +1124,10 @@ public final class MpvPlayer extends MoviePlayer {
                 boolean is64Bit = is64BitProcess();
                 String unsafeCsv = prefs.getString(Prefs.MPV_UNSAFE_DIRECT_CODECS, "");
                 configuredHwdec =
-                        selectHwdecModeForToneMap(
-                                decoderMode,
-                                anime4kActive,
-                                hdrToneMappingActive,
-                                displayHdr,
-                                forceDvToneMap,
-                                unsafeCsv,
-                                "");
+                        selectTvRuntimeHwdec(
+                                decoderMode, anime4kActive, forceDvToneMap, unsafeCsv, "");
                 boolean unsafeMaliTv = isCurrentDeviceUnsafeGpuNextMaliTv(is64Bit);
-                configuredVo =
-                        selectSafeTvVo(
-                                hdrToneMappingActive, anime4kActive, forceDvToneMap, unsafeMaliTv);
+                configuredVo = selectTvRuntimeVo(forceDvToneMap);
                 AppLog.i(
                         "MpvPlayer",
                         "init vo="
@@ -1059,6 +1145,7 @@ public final class MpvPlayer extends MoviePlayer {
                 int maxBytes = mpvBufferBytes(readEffectiveHeapBudgetBytes(context), is64Bit);
                 configuredMaxCacheBytes = maxBytes;
                 int backBytes = Math.min(16 * 1024 * 1024, maxBytes / 4);
+                int cpuCores = Runtime.getRuntime().availableProcessors();
 
                 // Start with vo=null until an Android Surface is attached; enabling gpu/gpu-next
                 // with
@@ -1070,19 +1157,33 @@ public final class MpvPlayer extends MoviePlayer {
                 MPVLib.setOptionString("ao", "audiotrack,opensles");
                 MPVLib.setOptionString("hwdec", configuredHwdec);
                 MPVLib.setOptionString("hwdec-codecs", "all");
-                MPVLib.setOptionString("vd-lavc-threads", is64Bit ? "0" : "4");
+                MPVLib.setOptionString(
+                        "hwdec-extra-frames", resolveTvHwdecExtraFrames(forceDvToneMap, is64Bit));
+                MPVLib.setOptionString(
+                        "vd-lavc-threads", resolveTvLavcDecodeThreads(is64Bit, cpuCores));
+                MPVLib.setOptionString("vd-lavc-framedrop", "nonref");
+                if ("no".equals(configuredHwdec)) {
+                    MPVLib.setOptionString("vd-lavc-fast", "yes");
+                    MPVLib.setOptionString("vd-lavc-skiploopfilter", "nonref");
+                }
                 MPVLib.setOptionString("cache", "yes");
                 MPVLib.setOptionString("cache-pause", "yes");
+                MPVLib.setOptionString("cache-pause-initial", "yes");
                 MPVLib.setOptionString("cache-pause-wait", "1");
+                MPVLib.setOptionString("demuxer-thread", "yes");
                 MPVLib.setOptionString("demuxer-max-bytes", String.valueOf(maxBytes));
                 MPVLib.setOptionString("demuxer-max-back-bytes", String.valueOf(backBytes));
                 MPVLib.setOptionString("demuxer-readahead-secs", String.valueOf(bufferSeconds));
                 MPVLib.setOptionString("network-timeout", "20");
                 MPVLib.setOptionString("hls-bitrate", "max");
-                MPVLib.setOptionString("deinterlace", "auto");
-                MPVLib.setOptionString("hr-seek", "yes");
+                MPVLib.setOptionString("deinterlace", "no");
+                MPVLib.setOptionString("video-sync", "audio");
+                MPVLib.setOptionString("hr-seek", "no");
                 MPVLib.setOptionString("hr-seek-framedrop", "yes");
-                MPVLib.setOptionString("framedrop", "vo");
+                MPVLib.setOptionString(
+                        "framedrop",
+                        ("no".equals(configuredHwdec) || forceDvToneMap) ? "decoder+vo" : "vo");
+                MPVLib.setOptionString("audio-buffer", forceDvToneMap ? "1.0" : "0.5");
                 MPVLib.setOptionString("audio-pitch-correction", "yes");
                 String passthrough =
                         TvHardwareCapability.isEffectiveEnabled(
@@ -1090,8 +1191,10 @@ public final class MpvPlayer extends MoviePlayer {
                                 ? hdmiPassthroughFormats(audio)
                                 : "";
                 configuredAudioSpdif = passthrough;
-                if (passthrough.isEmpty()) MPVLib.setOptionString("af", "scaletempo");
-                else MPVLib.setOptionString("audio-spdif", passthrough);
+                scaletempoActive = false;
+                if (!passthrough.isEmpty()) {
+                    MPVLib.setOptionString("audio-spdif", passthrough);
+                }
                 MPVLib.setOptionString("sub-auto", "no");
                 MPVLib.setOptionString("sub-ass", "yes");
                 MPVLib.setOptionString("sub-ass-override", "scale");
@@ -1099,6 +1202,9 @@ public final class MpvPlayer extends MoviePlayer {
                 MPVLib.setOptionString("sub-font-size", "44");
                 MPVLib.setOptionString("keep-open", "no");
                 MPVLib.setOptionString("idle", "yes");
+                MPVLib.setOptionString("ytdl", "no");
+                MPVLib.setOptionString("load-scripts", "no");
+                MPVLib.setOptionString("osd-level", "0");
                 MPVLib.setOptionString("force-window", "no");
                 MPVLib.setOptionString("save-position-on-quit", "no");
                 MPVLib.setOptionString("volume-max", "200");
@@ -1107,38 +1213,35 @@ public final class MpvPlayer extends MoviePlayer {
                 MPVLib.setOptionString(
                         "target-colorspace-hint",
                         resolveTargetColorspaceHint(supportsAndroidEglHdrPassthrough()));
+                // TV-optimized single-pass GLES rendering defaults: halve VRAM bandwidth (rgba8),
+                // use hardware bilinear sampling instead of multi-pass desktop spline36/lanczos,
+                // and disable heavy dithering/debanding passes on low-power TV GPUs.
+                MPVLib.setOptionString("fbo-format", "rgba8");
+                MPVLib.setOptionString("scale", "bilinear");
+                MPVLib.setOptionString("cscale", "bilinear");
+                MPVLib.setOptionString("dscale", "bilinear");
+                MPVLib.setOptionString("dither-depth", "no");
+                MPVLib.setOptionString("deband", "no");
+                MPVLib.setOptionString("correct-downscaling", "no");
+                MPVLib.setOptionString("linear-downscaling", "no");
+                MPVLib.setOptionString("sigmoid-upscaling", "no");
                 boolean dv5HwShaderPath = forceDvToneMap && !"no".equals(configuredHwdec);
                 if (hdrToneMappingActive && !dv5HwShaderPath) {
-                    MPVLib.setOptionString("tone-mapping", "auto");
+                    MPVLib.setOptionString("tone-mapping", "bt.2390");
                     MPVLib.setOptionString("gamut-mapping-mode", "auto");
                 }
                 List<String> shaderPaths = new ArrayList<>(2);
                 if (forceDvToneMap) {
-                    MPVLib.setOptionString("audio-buffer", "1.0");
                     if ("no".equals(configuredHwdec)) {
                         // Pure software HEVC mode preserves native DOVI RPU metadata; convert
                         // 10-bit planar IPT-PQ-C2 to 8-bit yuv420p so Mali/PowerVR GLES 3.x GPUs
                         // without 16-bit UNORM textures avoid scalar C gbrpf32 swscale stalls.
                         MPVLib.setOptionString("vf", "format=yuv420p");
                         MPVLib.setOptionString("sws-scaler", "fast-bilinear");
-                        MPVLib.setOptionString("hr-seek", "no");
-                        MPVLib.setOptionString("vd-lavc-fast", "yes");
-                        MPVLib.setOptionString("vd-lavc-skiploopfilter", "nonref");
-                        MPVLib.setOptionString("vd-lavc-framedrop", "nonref");
-                        MPVLib.setOptionString("framedrop", "decoder+vo");
                     } else {
                         // Hardware mediacodec (zero-copy aimagereader preferred, automatic
-                        // mediacodec-copy fallback) under vo=gpu-next: keep hwdec-extra-frames=0
-                        // so Amlogic 4K HEVC stays within its 12-buffer OMX limit, use rgba8 FBO
-                        // to halve Mali-G31 VRAM bandwidth, disable hr-seek for instant resume,
-                        // and run zero-pow DV5_IPT_To_SDR.glsl at SCALED display resolution.
-                        MPVLib.setOptionString("hwdec-extra-frames", "0");
-                        MPVLib.setOptionString("hr-seek", "no");
-                        MPVLib.setOptionString("framedrop", "decoder+vo");
-                        MPVLib.setOptionString("fbo-format", "rgba8");
-                        MPVLib.setOptionString("correct-downscaling", "no");
-                        MPVLib.setOptionString("linear-downscaling", "no");
-                        MPVLib.setOptionString("sigmoid-upscaling", "no");
+                        // mediacodec-copy fallback) under vo=gpu-next with zero-pow
+                        // DV5_IPT_To_SDR.glsl at SCALED display resolution.
                         MPVLib.setOptionString(
                                 "vf",
                                 "format=colormatrix=bt.709:primaries=bt.709:gamma=bt.1886:colorlevels=full");
@@ -1147,17 +1250,11 @@ public final class MpvPlayer extends MoviePlayer {
                             shaderPaths.add(dv5Shader.getAbsolutePath());
                         }
                     }
-                    MPVLib.setOptionString("dither-depth", "no");
-                    MPVLib.setOptionString("scale", "bilinear");
-                    MPVLib.setOptionString("cscale", "bilinear");
-                    MPVLib.setOptionString("dscale", "bilinear");
                 }
                 if (anime4kActive) {
                     File shader = extractAnime4kShader(context);
                     if (shader != null && shader.isFile()) {
                         shaderPaths.add(shader.getAbsolutePath());
-                        MPVLib.setOptionString("scale", "bilinear");
-                        MPVLib.setOptionString("cscale", "bilinear");
                         MPVLib.setOptionString("dscale", "mitchell");
                     }
                 }
@@ -1196,6 +1293,7 @@ public final class MpvPlayer extends MoviePlayer {
                 MPVLib.observeProperty("vid", MPVLib.MPV_FORMAT_STRING);
                 MPVLib.observeProperty("track-list", MPVLib.MPV_FORMAT_NONE);
                 MPVLib.observeProperty("seeking", MPVLib.MPV_FORMAT_FLAG);
+                MPVLib.observeProperty("video-params/interlaced", MPVLib.MPV_FORMAT_FLAG);
             } catch (Throwable error) {
                 releaseInternal();
                 if (error instanceof RuntimeException) throw (RuntimeException) error;
@@ -1340,6 +1438,12 @@ public final class MpvPlayer extends MoviePlayer {
                 () -> {
                     if (released || !initialized) return;
                     try {
+                        boolean wantScaletempo =
+                                shouldEnableScaletempo(targetSpeed, configuredAudioSpdif);
+                        if (wantScaletempo != scaletempoActive) {
+                            MPVLib.setPropertyString("af", wantScaletempo ? "scaletempo" : "");
+                            scaletempoActive = wantScaletempo;
+                        }
                         if (Math.abs(targetSpeed - 1.0f) > 0.01f) {
                             MPVLib.setPropertyDouble("speed", (double) targetSpeed);
                         }
@@ -1697,13 +1801,15 @@ public final class MpvPlayer extends MoviePlayer {
                     finalReferer = ref;
                     final String targetPath = resolveMpvTarget(mediaUri);
                     final boolean liveStream = options.optBoolean("live", false);
+                    final String streamHint = options.optString("title", "");
+                    currentStreamLive = liveStream;
+                    liveInterlacedFallbackApplied = false;
                     final String targetHwdec =
                             liveStream
-                                            && configuredHwdec != null
-                                            && configuredHwdec.startsWith("mediacodec")
-                                            && !"no".equalsIgnoreCase(configuredHwdec)
-                                    ? "mediacodec-copy"
+                                    ? resolveTvLiveHwdec(configuredHwdec, targetPath, streamHint)
                                     : configuredHwdec;
+                    final boolean liveStartInterlaced =
+                            liveStream && "mediacodec-copy".equalsIgnoreCase(targetHwdec);
                     LIFECYCLE.enqueueCommand(
                             lifecycleGen,
                             MPV_DESTROY_POOL,
@@ -1713,9 +1819,8 @@ public final class MpvPlayer extends MoviePlayer {
                                     if (targetHwdec != null && !targetHwdec.isEmpty()) {
                                         MPVLib.setPropertyString("hwdec", targetHwdec);
                                     }
-                                    if (liveStream) {
-                                        MPVLib.setPropertyString("deinterlace", "auto");
-                                    }
+                                    MPVLib.setPropertyString(
+                                            "deinterlace", liveStartInterlaced ? "auto" : "no");
                                     MPVLib.setPropertyString("http-header-fields", "");
                                     for (String field : extraHeaderFields) {
                                         MPVLib.command(
@@ -2334,12 +2439,19 @@ public final class MpvPlayer extends MoviePlayer {
                     checkState();
                     speed = Math.max(0.25f, Math.min(4.0f, value));
                     final double targetSpeed = speed;
+                    final boolean wantScaletempo =
+                            shouldEnableScaletempo(speed, configuredAudioSpdif);
                     LIFECYCLE.enqueueCommand(
                             lifecycleGen,
                             MPV_DESTROY_POOL,
                             () -> {
                                 if (!released && initialized) {
                                     try {
+                                        if (wantScaletempo != scaletempoActive) {
+                                            MPVLib.setPropertyString(
+                                                    "af", wantScaletempo ? "scaletempo" : "");
+                                            scaletempoActive = wantScaletempo;
+                                        }
                                         MPVLib.setPropertyDouble("speed", targetSpeed);
                                     } catch (Throwable ignored) {
                                     }

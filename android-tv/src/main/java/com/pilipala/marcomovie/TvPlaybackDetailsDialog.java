@@ -311,6 +311,7 @@ final class TvPlaybackDetailsDialog extends TvRemoteDialog {
         footer.setGravity(Gravity.CENTER_VERTICAL);
         footer.setClipChildren(false);
         footer.setClipToPadding(false);
+        footer.setPadding(px(2), px(4), px(4), px(4));
 
         TextView hint =
                 makeText("每秒自动采样真实参数 · 方向键可滚动 · 返回键返回", 10.6f, COLOR_TEXT_SECONDARY, TF_REGULAR);
@@ -873,6 +874,7 @@ final class TvPlaybackDetailsDialog extends TvRemoteDialog {
     }
 
     private void applyActionPillStyle(Button btn, boolean focused) {
+        if (focused) FocusMotion.unclipAncestors(btn);
         GradientDrawable bg =
                 new GradientDrawable(
                         GradientDrawable.Orientation.TOP_BOTTOM,

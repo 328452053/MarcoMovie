@@ -58,7 +58,10 @@ final class TvAnchoredChoice {
         panel.setTag(TAG_OWNED_POPUP);
         panel.setLayoutDirection(anchor.getLayoutDirection());
         panel.setPadding(a.dp(8), a.dp(6), a.dp(8), a.dp(8));
-        panel.setBackground(surface(a, 0xff1e2430, 0xff3a4657, 13));
+        panel.setBackground(
+                a.isTvDevice()
+                        ? TvGlassTier.createLiquidPanel(a, a.dp(14), TvGlassTier.currentTier(a))
+                        : surface(a, 0xff1e2430, 0xff3a4657, 13));
         TextView heading = a.text(title, 14, 0xffc4ccdb);
         heading.setTypeface(null, Typeface.BOLD);
         heading.setPadding(a.dp(9), a.dp(4), a.dp(9), a.dp(9));

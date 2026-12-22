@@ -88,6 +88,16 @@ extension _WindowsShell on _AdaptiveShellState {
         showAiSearch: !_privateSessionUnlocked &&
             AiLabPasscodeStore.instance.isUnlocked,
         onOpenAiSearch: _openWindowsAiSearchDialog,
+        searchMode: widget.storage.panSearchMode,
+        onSearchModeChanged: (modeWire) {
+          unawaited(
+            _switchWindowsSearchMode(
+              PanSearchMode.fromWire(modeWire),
+              rerunActiveQuery: false,
+            ),
+          );
+        },
+        onOpenPanConfig: _openWindowsPanSearchConfigDialog,
         resolveTargetBarRect: _resolveWindowsSearchBarTargetRect,
         onCommitSearch: _commitWindowsFloatingSearch,
         onDismissed: () {
@@ -352,6 +362,16 @@ extension _WindowsShell on _AdaptiveShellState {
                         showAiSearch: !_privateSessionUnlocked &&
                             AiLabPasscodeStore.instance.isUnlocked,
                         onOpenAiSearch: _openWindowsAiSearchDialog,
+                        searchMode: widget.storage.panSearchMode,
+                        onSearchModeChanged: (modeWire) {
+                          unawaited(
+                            _switchWindowsSearchMode(
+                              PanSearchMode.fromWire(modeWire),
+                              rerunActiveQuery: false,
+                            ),
+                          );
+                        },
+                        onOpenPanConfig: _openWindowsPanSearchConfigDialog,
                         resolveTargetBarRect: _resolveWindowsSearchBarTargetRect,
                         onCommitSearch: _commitWindowsFloatingSearch,
                         onDismissed: () {
@@ -2625,6 +2645,13 @@ extension _WindowsShell on _AdaptiveShellState {
           () => unawaited(_showWindowsSourceHealthDialog()),
           bottomGap: rowGap,
         ),
+        if (!_privateSessionUnlocked)
+          _windowsSettingRow(
+            '盘搜与自定义接口',
+            '配置 PanSou 地址、自定义盘搜 HTTP 接口，并自动归类订阅源中的盘搜站点',
+            () => unawaited(_openWindowsPanSearchConfigDialog()),
+            bottomGap: rowGap,
+          ),
         _windowsSettingRow(
           '蜘蛛扩展与 .so 网关',
           '热插拔脚本扩展包、局域网 Android / Docker 原生 .so 网关配对与教程',
@@ -2725,9 +2752,70 @@ extension _WindowsShell on _AdaptiveShellState {
   Widget _windowsWelcome() =>
       _windowsEmpty('从一部影片开始。', '添加内容来源，搜索想看的影片。你的收藏与观看记录会保存在这里。',
           action: _showImportConfigDialog);
+  Future<void> _switchWindowsSearchMode(
+    PanSearchMode nextMode, {
+    bool rerunActiveQuery = true,
+  }) async {
+    if (_activePanSearchMode == nextMode) return;
+    _searchEpoch++;
+    final activeSub = _searchSubscription;
+    _searchSubscription = null;
+    if (activeSub != null) {
+      unawaited(activeSub.cancel());
+    }
+    await widget.storage.setPanSearchMode(nextMode.wireValue);
+    if (!mounted) return;
+    final activeKw = _searchController.text.trim();
+    final shouldRerun =
+        rerunActiveQuery && _searchPerformed && activeKw.isNotEmpty;
+    _updateWindowsState(() {
+      _searching = false;
+      _searchSiteFilterKey = '';
+      _searchResults.clear();
+      _searchNotices.clear();
+      _searchVerificationSites.clear();
+      if (!shouldRerun) {
+        _searchPerformed = false;
+      }
+    });
+    _notifySearchUi();
+    if (shouldRerun) {
+      unawaited(_runGlobalSearch(activeKw));
+    }
+  }
+
+  Future<void> _openWindowsPanSearchConfigDialog() async {
+    if (_privateSessionUnlocked) return;
+    await showWindowsPanSearchConfigDialog(
+      context: context,
+      storage: widget.storage,
+      subscriptionSites: _visibleSupportedSites,
+      onChanged: () {
+        if (!mounted) return;
+        _updateWindowsState(() {
+          final allowedKeys = _activeModeSearchSites
+              .map((s) => '${s.subscriptionId}:${s.key}')
+              .toSet();
+          if (_searchSiteFilterKey.isNotEmpty &&
+              !allowedKeys.contains(_searchSiteFilterKey)) {
+            _searchSiteFilterKey = '';
+          }
+        });
+      },
+    );
+  }
+
   Widget _windowsSearch(double pad) {
+    final panMode = _activePanSearchMode == PanSearchMode.panSearch;
+    final modeSites = _activeModeSearchSites;
+    final panSiteCount = PanSearchHub.partitionSitesForMode(
+      subscriptionSites: _visibleSupportedSites,
+      mode: PanSearchMode.panSearch,
+      storage: widget.storage,
+      isPrivateSession: _privateSessionUnlocked,
+    ).length;
     final entries = <String, CmsSite>{
-      for (final site in _visibleSupportedSites)
+      for (final site in modeSites)
         '${site.subscriptionId}:${site.key}': site,
       for (final row in _searchResults)
         '${row.$1.subscriptionId}:${row.$1.key}': row.$1,
@@ -2757,6 +2845,47 @@ extension _WindowsShell on _AdaptiveShellState {
           padding: EdgeInsets.fromLTRB(pad, 8, pad, 20),
           child: Column(children: [
           _windowsHeading(_privateSessionUnlocked ? '隐私空间搜索' : '搜索', actions: [
+            Container(
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                color: isDark
+                    ? const Color(0xFF211E1C)
+                    : const Color(0xFFF1ECE4),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: winSurfaceBorder(context)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _windowsSearchLayoutToggleButton(
+                    key: const ValueKey('win-search-mode-vod'),
+                    icon: CupertinoIcons.play_rectangle,
+                    label: '订阅源搜索',
+                    selected: !panMode,
+                    onTap: () => unawaited(
+                      _switchWindowsSearchMode(PanSearchMode.subscription),
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  _windowsSearchLayoutToggleButton(
+                    key: const ValueKey('win-search-mode-pan'),
+                    icon: CupertinoIcons.cloud,
+                    label: panSiteCount > 0 ? '盘搜 ($panSiteCount)' : '盘搜',
+                    selected: panMode,
+                    onTap: () => unawaited(
+                      _switchWindowsSearchMode(PanSearchMode.panSearch),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (!_privateSessionUnlocked)
+              WinButton(
+                '盘搜配置',
+                key: const ValueKey('win-search-pan-config'),
+                icon: CupertinoIcons.slider_horizontal_3,
+                onPressed: () => unawaited(_openWindowsPanSearchConfigDialog()),
+              ),
             Container(
               padding: const EdgeInsets.all(3),
               decoration: BoxDecoration(
@@ -2812,9 +2941,15 @@ extension _WindowsShell on _AdaptiveShellState {
                         autofocus: true,
                         textInputAction: TextInputAction.search,
                         style: TextStyle(color: winInk(context)),
-                        decoration: const InputDecoration(
-                            hintText: '搜索影片、剧集',
-                            prefixIcon: Icon(CupertinoIcons.search),
+                        decoration: InputDecoration(
+                            hintText: panMode
+                                ? '搜索网盘分享资源（PanSou / 自定义接口 / 订阅盘搜源）'
+                                : '搜索影片、剧集',
+                            prefixIcon: Icon(
+                              panMode
+                                  ? CupertinoIcons.cloud
+                                  : CupertinoIcons.search,
+                            ),
                             border: InputBorder.none),
                         onSubmitted: (kw) {
                           if (_searchController.value.isComposingRangeValid) {
@@ -2853,7 +2988,7 @@ extension _WindowsShell on _AdaptiveShellState {
                 children: [
                   Padding(
                     padding: const EdgeInsets.only(right: 6),
-                    child: WinButton('全部片源',
+                    child: WinButton(panMode ? '全部盘搜源' : '全部片源',
                         selected: _searchSiteFilterKey.isEmpty,
                         onPressed: () =>
                             _updateWindowsState(() => _searchSiteFilterKey = '')),
@@ -2879,13 +3014,41 @@ extension _WindowsShell on _AdaptiveShellState {
           Expanded(
               child: groups.isEmpty
                   ? Center(
-                      child: Text(
-                          _searching
-                              ? '正在搜索已启用的片源…'
-                              : !_searchPerformed
-                                  ? '输入片名，开始查找想看的内容。'
-                                  : '没有匹配影片，试试其他关键词或片源。',
-                          style: TextStyle(color: winMuted(context))))
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            _searching
+                                ? (panMode
+                                    ? '正在检索已启用的盘搜服务与站点…'
+                                    : '正在搜索已启用的片源…')
+                                : (panMode && modeSites.isEmpty)
+                                    ? '当前暂无可用的盘搜来源，可配置自建 PanSou 地址、自定义盘搜接口或导入含盘搜的订阅源。'
+                                    : !_searchPerformed
+                                        ? (panMode
+                                            ? '输入片名或关键词，检索夸克 / UC / 阿里 / 百度等网盘分享资源。'
+                                            : '输入片名，开始查找想看的内容。')
+                                        : (panMode
+                                            ? '未检索到匹配的网盘资源，试试其他关键词或检查盘搜配置。'
+                                            : '没有匹配影片，试试其他关键词或片源。'),
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: winMuted(context)),
+                          ),
+                          if (!_searching &&
+                              panMode &&
+                              modeSites.isEmpty &&
+                              !_privateSessionUnlocked) ...[
+                            const SizedBox(height: 14),
+                            WinButton(
+                              '配置 PanSou / 自定义接口',
+                              key: const ValueKey('win-search-empty-pan-config'),
+                              selected: true,
+                              onPressed: () =>
+                                  unawaited(_openWindowsPanSearchConfigDialog()),
+                            ),
+                          ],
+                        ],
+                      ))
                   : LayoutBuilder(
                       builder: (context, box) => isGridLayout
                           ? _windowsSearchPosterGrid(groups, box.maxWidth)

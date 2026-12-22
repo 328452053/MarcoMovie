@@ -318,6 +318,14 @@ class StorageService {
   static const String keyHlsAdRemovalEnabled = 'hls_ad_removal_enabled';
   static const String keyMediaDiskCacheLimitMb = 'media_disk_cache_limit_mb';
   static const String keyCmsSniffRules = 'cms_sniff_rules_v1';
+  static const String keyPanSearchMode = 'pan_search_mode_v1';
+  static const String keyPanSearchAutoExtract = 'pan_search_auto_extract_v1';
+  static const String keyPanSearchIncludeNetdiskVod =
+      'pan_search_include_netdisk_vod_v1';
+  static const String keyPanSouInstances = 'pan_sou_instances_v1';
+  static const String keyCustomPanApis = 'pan_custom_apis_v1';
+  static const String keyDisabledExtractedPanKeys =
+      'pan_disabled_extracted_keys_v1';
   static const String keyCmsAds = 'cms_ads_v1';
   static const String keyCachedSniffRules = 'cached_sniff_rules_v1';
   static const String keyCachedAdHosts = 'cached_ad_hosts_v1';
@@ -8914,5 +8922,63 @@ class StorageService {
 
   Future<void> resetIosPlayerToolbarItems() async {
     await _prefs.remove(keyIosPlayerToolbarItems);
+  }
+
+  String get panSearchMode =>
+      (_prefs.getString(keyPanSearchMode) ?? 'subscription').trim();
+
+  Future<void> setPanSearchMode(String mode) async {
+    final normalized =
+        mode.trim().toLowerCase() == 'pan' ? 'pan' : 'subscription';
+    await _prefs.setString(keyPanSearchMode, normalized);
+  }
+
+  bool get panSearchAutoExtract =>
+      _prefs.getBool(keyPanSearchAutoExtract) ?? true;
+
+  Future<void> setPanSearchAutoExtract(bool enabled) async {
+    await _prefs.setBool(keyPanSearchAutoExtract, enabled);
+  }
+
+  bool get panSearchIncludeNetdiskVod =>
+      _prefs.getBool(keyPanSearchIncludeNetdiskVod) ?? false;
+
+  Future<void> setPanSearchIncludeNetdiskVod(bool enabled) async {
+    await _prefs.setBool(keyPanSearchIncludeNetdiskVod, enabled);
+  }
+
+  String get panSouInstancesRaw =>
+      _prefs.getString(keyPanSouInstances) ?? '';
+
+  Future<void> setPanSouInstancesRaw(String json) async {
+    await _prefs.setString(keyPanSouInstances, json);
+  }
+
+  String get customPanApisRaw =>
+      _prefs.getString(keyCustomPanApis) ?? '';
+
+  Future<void> setCustomPanApisRaw(String json) async {
+    await _prefs.setString(keyCustomPanApis, json);
+  }
+
+  Set<String> get disabledExtractedPanKeys {
+    final list = _prefs.getStringList(keyDisabledExtractedPanKeys);
+    if (list == null || list.isEmpty) return const <String>{};
+    return list.map((e) => e.trim()).where((e) => e.isNotEmpty).toSet();
+  }
+
+  Future<void> setExtractedPanSiteEnabled(String siteKey, bool enabled) async {
+    final trimmed = siteKey.trim();
+    if (trimmed.isEmpty) return;
+    final next = Set<String>.from(disabledExtractedPanKeys);
+    if (enabled) {
+      next.remove(trimmed);
+    } else {
+      next.add(trimmed);
+    }
+    await _prefs.setStringList(
+      keyDisabledExtractedPanKeys,
+      next.toList(growable: false),
+    );
   }
 }

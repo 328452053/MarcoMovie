@@ -17,6 +17,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -34,14 +35,9 @@ import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
-import javax.xml.parsers.DocumentBuilderFactory;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
-import org.json.JSONTokener;
-import org.w3c.dom.Document;
-import org.w3c.dom.Element;
-import org.w3c.dom.NodeList;
 
 /**
  * Clean-room Dandanplay Open API v2 compatible segmented/full-episode {@link DanmuProvider}.
@@ -55,16 +51,45 @@ public final class DandanplayProvider implements DanmuProvider {
     public static final String DEFAULT_SERVER_URLS = "";
     public static final int MAX_SERVERS = 8;
     public static final int DEFAULT_MAX_CONCURRENCY = 4;
-    public static final int CONNECT_TIMEOUT_MS = 5000;
-    public static final int READ_TIMEOUT_MS = 8000;
+    public static final int CONNECT_TIMEOUT_MS = 8000;
+    public static final int READ_TIMEOUT_MS = 25000;
     public static final long DEFAULT_MIN_REQUEST_INTERVAL_MS = 200L;
     public static final long DEFAULT_RETRY_AFTER_MS = 2000L;
     public static final int WINDOW_DURATION_MS = 30000;
     public static final int MAX_WINDOW_ITEMS = 1500;
-    public static final int MAX_FULL_EPISODE_ITEMS = 20000;
-    public static final int MAX_PAYLOAD_BYTES = 8 * 1024 * 1024;
+    public static final int MAX_FULL_EPISODE_ITEMS = 100000;
+    public static final int MAX_RAW_PARSE_ITEMS = 400000;
+    public static final int MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
     public static final int MAX_TEXT_LENGTH = 180;
     public static final String BOUND_URI_PREFIX = "mmdanmu://v1?";
+
+    public static final class ProbeResult {
+        public final boolean ok;
+        public final String normalizedOrigin;
+        public final int httpStatus;
+        public final long latencyMs;
+        public final int sampleHits;
+        public final String detail;
+
+        public ProbeResult(
+                boolean ok,
+                String normalizedOrigin,
+                int httpStatus,
+                long latencyMs,
+                int sampleHits,
+                String detail) {
+            this.ok = ok;
+            this.normalizedOrigin = normalizedOrigin == null ? "" : normalizedOrigin;
+            this.httpStatus = httpStatus;
+            this.latencyMs = latencyMs;
+            this.sampleHits = sampleHits;
+            this.detail = detail == null ? "" : detail;
+        }
+    }
+
+    interface RawCommentSink {
+        void accept(String id, long timeMs, int mode, int rgbColor, String text);
+    }
 
     private static final Charset UTF_8 = Charset.forName("UTF-8");
     private static final char[] B64_STD =
@@ -271,6 +296,23 @@ public final class DandanplayProvider implements DanmuProvider {
             if (path == null) path = "";
             while (path.endsWith("/")) {
                 path = path.substring(0, path.length() - 1);
+            }
+            // Strip accidental Open API v2 suffix (e.g. /api/v2, /{TOKEN}/api/v2,
+            // /{TOKEN}/api/v2/match) while preserving /{TOKEN} prefix and bare /api paths.
+            String lowerPath = path.toLowerCase(Locale.ROOT);
+            int searchFrom = 0;
+            while (searchFrom < lowerPath.length()) {
+                int apiV2Idx = lowerPath.indexOf("/api/v2", searchFrom);
+                if (apiV2Idx < 0) break;
+                if (apiV2Idx + 7 == lowerPath.length()
+                        || lowerPath.charAt(apiV2Idx + 7) == '/') {
+                    path = path.substring(0, apiV2Idx);
+                    while (path.endsWith("/")) {
+                        path = path.substring(0, path.length() - 1);
+                    }
+                    break;
+                }
+                searchFrom = apiV2Idx + 7;
             }
             StringBuilder sb = new StringBuilder();
             sb.append(lowerScheme).append("://").append(host.toLowerCase(Locale.ROOT));
@@ -674,6 +716,9 @@ public final class DandanplayProvider implements DanmuProvider {
         try {
             JSONObject root = new JSONObject(response);
             JSONArray matches = root.optJSONArray("matches");
+            if ((matches == null || matches.length() == 0) && root.has("episodeId")) {
+                matches = new JSONArray().put(root);
+            }
             if (matches == null || matches.length() == 0) return Collections.emptyList();
             boolean exact = root.optBoolean("isMatched", false);
             List<Candidate> out = new ArrayList<>();
@@ -772,8 +817,7 @@ public final class DandanplayProvider implements DanmuProvider {
     public List<AnimeHit> searchAnimes(String keyword, CancellationToken token) throws IOException {
         if (token != null) token.throwIfCancelled();
         String raw = keyword == null ? "" : keyword.trim();
-        String cleaned = cleanTitle(raw);
-        String q = !cleaned.isEmpty() ? cleaned : raw;
+        String q = normalizeSearchKeywordPreservingPlatform(raw);
         if (q.isEmpty()) return Collections.emptyList();
         List<AnimeHit> hits = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
@@ -839,6 +883,111 @@ public final class DandanplayProvider implements DanmuProvider {
         return hits;
     }
 
+    /**
+     * Probes a single configured Dandanplay Open API v2 / huangxd danmu_api server origin to verify
+     * reachability, token path validity, and JSON response compatibility.
+     */
+    public ProbeResult testOriginConnection(String rawOrigin, CancellationToken token) {
+        String normOrigin = normalizeOriginOrNull(rawOrigin);
+        if (normOrigin == null) {
+            return new ProbeResult(false, "", 0, 0L, 0, "地址格式无效，请填写 http:// 或 https:// 地址");
+        }
+        long startNs = System.nanoTime();
+        String probeKw = percentEncode("庆余年");
+        String[] paths =
+                new String[] {
+                    "/api/v2/search/anime?keyword=" + probeKw,
+                    "/api/v2/search/episodes?anime=" + probeKw
+                };
+        HttpStatusException lastHttpErr = null;
+        IOException lastIoErr = null;
+        for (int i = 0; i < paths.length; i++) {
+            try {
+                String body = executeHttp(normOrigin, normOrigin + paths[i], "GET", null, token);
+                long latencyMs = Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
+                String trimmed = body == null ? "" : body.trim();
+                if (!trimmed.startsWith("{")) {
+                    return new ProbeResult(
+                            false,
+                            normOrigin,
+                            200,
+                            latencyMs,
+                            0,
+                            "返回非 JSON（如使用 danmu_api 请确认路径是否包含 /{TOKEN}）");
+                }
+                JSONObject root = new JSONObject(trimmed);
+                boolean apiOk = root.optBoolean("success", true);
+                int apiErrCode = root.optInt("errorCode", 0);
+                if (!apiOk || apiErrCode != 0) {
+                    String apiErrMsg = root.optString("errorMessage", "").trim();
+                    String detail =
+                            !apiErrMsg.isEmpty()
+                                    ? apiErrMsg
+                                    : ("服务返回错误码 "
+                                            + apiErrCode
+                                            + "（danmu_api 请确认 /{TOKEN} 或凭据）");
+                    return new ProbeResult(false, normOrigin, 200, latencyMs, 0, detail);
+                }
+                JSONArray animes = root.optJSONArray("animes");
+                int hits = animes == null ? 0 : animes.length();
+                if (animes != null || root.has("success") || root.has("errorCode")) {
+                    return new ProbeResult(
+                            true,
+                            normOrigin,
+                            200,
+                            latencyMs,
+                            hits,
+                            "连接成功 · " + latencyMs + "ms" + (hits > 0 ? " · 命中 " + hits + " 条" : ""));
+                }
+                return new ProbeResult(
+                        false,
+                        normOrigin,
+                        200,
+                        latencyMs,
+                        0,
+                        "响应不符合弹弹play v2 / danmu_api 规范");
+            } catch (HttpStatusException hse) {
+                lastHttpErr = hse;
+                if (hse.statusCode == 404 || hse.statusCode == 405) {
+                    continue;
+                }
+                break;
+            } catch (IOException ioe) {
+                lastIoErr = ioe;
+                break;
+            } catch (Exception e) {
+                lastIoErr = new IOException(e);
+                break;
+            }
+        }
+        long latencyMs = Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
+        if (lastHttpErr != null) {
+            int code = lastHttpErr.statusCode;
+            String hint =
+                    (code == 401 || code == 403 || code == 404)
+                            ? "HTTP " + code + "（danmu_api 需在地址后附带 /{TOKEN}，或检查 AppId/Secret）"
+                            : "HTTP " + code;
+            return new ProbeResult(false, normOrigin, code, latencyMs, 0, hint);
+        }
+        String msg = lastIoErr != null && lastIoErr.getMessage() != null ? lastIoErr.getMessage() : "网络不可达";
+        return new ProbeResult(false, normOrigin, 0, latencyMs, 0, msg);
+    }
+
+    static String normalizeSearchKeywordPreservingPlatform(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return "";
+        Matcher m = Pattern.compile("^(.*?)(\\s+@[A-Za-z0-9_\\u4e00-\\u9fff-]+)$").matcher(trimmed);
+        if (m.matches()) {
+            String base = cleanTitle(m.group(1));
+            String suffix = m.group(2).trim();
+            String prefix = base.isEmpty() ? m.group(1).trim() : base;
+            return prefix.isEmpty() ? suffix : (prefix + " " + suffix);
+        }
+        String cleaned = cleanTitle(trimmed);
+        return !cleaned.isEmpty() ? cleaned : trimmed;
+    }
+
     @Override
     public List<Candidate> listEpisodes(
             String sourceOrigin, String animeId, CancellationToken token) throws IOException {
@@ -900,39 +1049,135 @@ public final class DandanplayProvider implements DanmuProvider {
                         + "?withRelated=true&chConvert=0";
         String response = executeHttp(bound.origin, url, "GET", null, token);
         String trimmed = response == null ? "" : response.trim();
+        response = null;
         if (trimmed.startsWith("{")) {
-            try {
-                JSONObject root = new JSONObject(trimmed);
-                JSONArray segArray = root.optJSONArray("segments");
-                if (segArray != null && segArray.length() > 0) {
-                    List<SegmentDescriptor> segments = new ArrayList<>();
-                    for (int i = 0; i < segArray.length(); i++) {
-                        JSONObject s = segArray.optJSONObject(i);
-                        if (s == null) continue;
-                        long startMs =
-                                s.has("startMs")
-                                        ? s.optLong("startMs", 0L)
-                                        : Math.round(s.optDouble("startSec", 0.0) * 1000.0);
-                        long endMs =
-                                s.has("endMs")
-                                        ? s.optLong("endMs", startMs)
-                                        : Math.round(s.optDouble("endSec", 0.0) * 1000.0);
-                        String rawSegUrl = s.optString("segmentUrl", s.optString("url", ""));
-                        if (endMs <= startMs || rawSegUrl.isEmpty()) continue;
-                        String validatedUrl = validateSegmentUrl(rawSegUrl, bound.origin);
-                        segments.add(new SegmentDescriptor(startMs, endMs, validatedUrl));
-                    }
-                    if (!segments.isEmpty()) {
-                        return new EpisodeSession(
-                                boundEpisodeId, true, segments, Collections.<DanmuItem>emptyList());
-                    }
-                }
-            } catch (JSONException ignored) {
+            // Stream-probe top-level "segments" WITHOUT building a giant JSONObject DOM over
+            // 20k..100k "comments" (which would OOM 32-bit Android TV heaps).
+            List<SegmentDescriptor> segments =
+                    extractSegmentsStreaming(trimmed, bound.origin);
+            if (!segments.isEmpty()) {
+                return new EpisodeSession(
+                        boundEpisodeId, true, segments, Collections.<DanmuItem>emptyList());
             }
         }
         List<DanmuItem> full = parseDanmuPayload(trimmed, MAX_FULL_EPISODE_ITEMS);
         return new EpisodeSession(
                 boundEpisodeId, false, Collections.<SegmentDescriptor>emptyList(), full);
+    }
+
+    private List<SegmentDescriptor> extractSegmentsStreaming(String json, String boundOrigin)
+            throws IOException {
+        if (json == null || !json.startsWith("{")) return Collections.emptyList();
+        try {
+            StreamingJsonReader r = new StreamingJsonReader(json, 0, json.length());
+            r.skipWs();
+            if (r.eof() || r.peek() != '{') return Collections.emptyList();
+            r.expect('{');
+            r.skipWs();
+            if (r.consumeIf('}')) return Collections.emptyList();
+            while (!r.eof()) {
+                r.skipWs();
+                if (r.peek() != '"') return Collections.emptyList();
+                String key = r.readString();
+                r.skipWs();
+                r.expect(':');
+                r.skipWs();
+                if ("segments".equals(key) && !r.eof() && r.peek() == '[') {
+                    return readSegmentDescriptorArray(r, boundOrigin);
+                }
+                r.skipValue();
+                r.skipWs();
+                if (r.consumeIf(',')) continue;
+                if (r.consumeIf('}')) break;
+                break;
+            }
+        } catch (IOException ioe) {
+            if (ioe.getMessage() != null
+                    && (ioe.getMessage().contains("白名单")
+                            || ioe.getMessage().contains("分片")
+                            || ioe.getMessage().contains("协议"))) {
+                throw ioe;
+            }
+        }
+        return Collections.emptyList();
+    }
+
+    private List<SegmentDescriptor> readSegmentDescriptorArray(
+            StreamingJsonReader r, String boundOrigin) throws IOException {
+        List<SegmentDescriptor> segments = new ArrayList<>();
+        r.expect('[');
+        r.skipWs();
+        if (r.consumeIf(']')) return segments;
+        while (!r.eof()) {
+            r.skipWs();
+            if (r.peek() == '{') {
+                r.expect('{');
+                r.skipWs();
+                boolean hasStartMs = false;
+                long startMs = 0L;
+                boolean hasEndMs = false;
+                long endMs = 0L;
+                String rawSegUrl = "";
+                if (!r.consumeIf('}')) {
+                    while (!r.eof()) {
+                        r.skipWs();
+                        if (r.peek() != '"') break;
+                        String k = r.readString();
+                        r.skipWs();
+                        r.expect(':');
+                        r.skipWs();
+                        if ("startMs".equals(k)) {
+                            String v = r.readScalarAsString();
+                            double d = parseDoubleLenient(v, Double.NaN);
+                            if (!Double.isNaN(d) && !Double.isInfinite(d)) {
+                                startMs = Math.round(d);
+                                hasStartMs = true;
+                            }
+                        } else if ("startSec".equals(k) && !hasStartMs) {
+                            String v = r.readScalarAsString();
+                            double d = parseDoubleLenient(v, Double.NaN);
+                            if (!Double.isNaN(d) && !Double.isInfinite(d)) {
+                                startMs = Math.round(d * 1000.0);
+                            }
+                        } else if ("endMs".equals(k)) {
+                            String v = r.readScalarAsString();
+                            double d = parseDoubleLenient(v, Double.NaN);
+                            if (!Double.isNaN(d) && !Double.isInfinite(d)) {
+                                endMs = Math.round(d);
+                                hasEndMs = true;
+                            }
+                        } else if ("endSec".equals(k) && !hasEndMs) {
+                            String v = r.readScalarAsString();
+                            double d = parseDoubleLenient(v, Double.NaN);
+                            if (!Double.isNaN(d) && !Double.isInfinite(d)) {
+                                endMs = Math.round(d * 1000.0);
+                            }
+                        } else if ("segmentUrl".equals(k)
+                                || ("url".equals(k) && rawSegUrl.isEmpty())) {
+                            String v = r.readScalarAsString();
+                            if (v != null && !v.isEmpty()) rawSegUrl = v;
+                        } else {
+                            r.skipValue();
+                        }
+                        r.skipWs();
+                        if (r.consumeIf(',')) continue;
+                        if (r.consumeIf('}')) break;
+                        break;
+                    }
+                }
+                if (endMs > startMs && !rawSegUrl.isEmpty()) {
+                    String validatedUrl = validateSegmentUrl(rawSegUrl, boundOrigin);
+                    segments.add(new SegmentDescriptor(startMs, endMs, validatedUrl));
+                }
+            } else {
+                r.skipValue();
+            }
+            r.skipWs();
+            if (r.consumeIf(',')) continue;
+            if (r.consumeIf(']')) break;
+            break;
+        }
+        return segments;
     }
 
     @Override
@@ -987,13 +1232,22 @@ public final class DandanplayProvider implements DanmuProvider {
             if (sortedComments.get(mid).timeMs < windowStartMs) lo = mid + 1;
             else hi = mid;
         }
-        List<DanmuItem> out = new ArrayList<>();
-        for (int i = lo; i < sortedComments.size() && out.size() < MAX_WINDOW_ITEMS; i++) {
-            DanmuItem item = sortedComments.get(i);
-            if (item.timeMs >= windowEndMs) break;
-            if (item.timeMs >= windowStartMs) {
-                out.add(item);
-            }
+        int endIdx = lo;
+        while (endIdx < sortedComments.size() && sortedComments.get(endIdx).timeMs < windowEndMs) {
+            endIdx++;
+        }
+        int count = endIdx - lo;
+        if (count <= 0) return Collections.emptyList();
+        if (count <= MAX_WINDOW_ITEMS) {
+            return new ArrayList<>(sortedComments.subList(lo, endIdx));
+        }
+        // Uniform timeline-stratified downsampling across the full 30s window prevents second-half
+        // blackouts during ultra-dense climax scenes.
+        List<DanmuItem> out = new ArrayList<>(MAX_WINDOW_ITEMS);
+        double step = (double) count / (double) MAX_WINDOW_ITEMS;
+        for (int i = 0; i < MAX_WINDOW_ITEMS; i++) {
+            int idx = lo + Math.min(count - 1, (int) Math.floor(i * step));
+            out.add(sortedComments.get(idx));
         }
         return out;
     }
@@ -1200,7 +1454,8 @@ public final class DandanplayProvider implements DanmuProvider {
             if (token != null) token.throwIfCancelled();
             total += n;
             if (total > maxBytes) {
-                throw new IOException("弹幕响应体积超过 8 MB 上限");
+                throw new IOException(
+                        "弹幕响应体积超过 " + (maxBytes / (1024 * 1024)) + " MB 上限");
             }
             out.write(buf, 0, n);
         }
@@ -1208,158 +1463,875 @@ public final class DandanplayProvider implements DanmuProvider {
     }
 
     // -------------------------------------------------------------------------
-    // Standard Danmu Payload Normalization (JSON / Simplified Array / XML)
+    // Standard Danmu Payload Normalization (Streaming JSON / Array / XML)
     // -------------------------------------------------------------------------
 
     public static List<DanmuItem> parseDanmuPayload(String body, int maxItems) throws IOException {
         if (body == null) return Collections.emptyList();
         if (body.length() > MAX_PAYLOAD_BYTES) {
-            throw new IOException("弹幕内容超过 8 MB 上限");
+            throw new IOException(
+                    "弹幕内容超过 " + (MAX_PAYLOAD_BYTES / (1024 * 1024)) + " MB 上限");
         }
-        String content = body.trim();
-        if (content.startsWith("\uFEFF")) {
-            content = content.substring(1).trim();
-        }
-        if (content.isEmpty()) return Collections.emptyList();
-
-        List<DanmuItem> parsed = new ArrayList<>();
-        if (content.startsWith("<")) {
-            parseXmlPayload(content, parsed, maxItems);
-        } else {
-            parseJsonPayload(content, parsed, maxItems);
-        }
-        return sortDedupAndCap(parsed, maxItems);
+        final int effectiveCap = Math.max(1, maxItems);
+        final List<DanmuItem> parsed = new ArrayList<>();
+        streamDanmuPayload(
+                body,
+                MAX_RAW_PARSE_ITEMS,
+                false,
+                new RawCommentSink() {
+                    @Override
+                    public void accept(
+                            String id, long timeMs, int mode, int rgbColor, String text) {
+                        addNormalized(parsed, id, timeMs, mode, rgbColor, text);
+                    }
+                });
+        return sortDedupAndCap(parsed, effectiveCap);
     }
 
-    private static void parseXmlPayload(String content, List<DanmuItem> out, int maxItems)
+    static int streamDanmuPayload(
+            String body, int maxRawItems, boolean dplayerArrayFormat, RawCommentSink sink)
             throws IOException {
-        String upper = content.toUpperCase(Locale.ROOT);
-        if (upper.contains("<!DOCTYPE") || upper.contains("<!ENTITY")) {
+        if (body == null || sink == null) return 0;
+        if (body.length() > MAX_PAYLOAD_BYTES) {
+            throw new IOException(
+                    "弹幕内容超过 " + (MAX_PAYLOAD_BYTES / (1024 * 1024)) + " MB 上限");
+        }
+        int start = skipBomAndWhitespace(body, 0);
+        int end = trimTrailingWhitespace(body, start);
+        if (start >= end) return 0;
+
+        char first = body.charAt(start);
+        if (first != '<' && first != '{' && first != '[') {
+            int searchLimit = Math.min(end, start + 512);
+            int xmlStart = findXmlStart(body, start, searchLimit);
+            if (xmlStart >= 0) {
+                start = xmlStart;
+                first = '<';
+            }
+        }
+        if (first == '<') {
+            return streamXmlPayload(body, start, end, maxRawItems, sink);
+        }
+        return streamJsonPayload(body, start, end, maxRawItems, dplayerArrayFormat, sink);
+    }
+
+    private static int skipBomAndWhitespace(String s, int pos) {
+        int len = s.length();
+        while (pos < len) {
+            char c = s.charAt(pos);
+            if (c == '\uFEFF' || c <= ' ') pos++;
+            else break;
+        }
+        return pos;
+    }
+
+    private static int trimTrailingWhitespace(String s, int start) {
+        int end = s.length();
+        while (end > start && s.charAt(end - 1) <= ' ') {
+            end--;
+        }
+        return end;
+    }
+
+    private static int findXmlStart(String s, int start, int limit) {
+        for (int i = start; i < limit; i++) {
+            if (s.charAt(i) != '<') continue;
+            if (regionMatchesIgnoreCase(s, i, "<?xml")
+                    || regionMatchesIgnoreCase(s, i, "<i")
+                    || regionMatchesIgnoreCase(s, i, "<d ")
+                    || regionMatchesIgnoreCase(s, i, "<danmaku")) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean containsIgnoreCase(String s, int start, int end, String needle) {
+        int nLen = needle.length();
+        if (nLen == 0) return true;
+        int limit = end - nLen;
+        char firstLower = Character.toLowerCase(needle.charAt(0));
+        char firstUpper = Character.toUpperCase(needle.charAt(0));
+        for (int i = start; i <= limit; i++) {
+            char c = s.charAt(i);
+            if (c != firstLower && c != firstUpper) continue;
+            if (s.regionMatches(true, i, needle, 0, nLen)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean regionMatchesIgnoreCase(String s, int offset, String literal) {
+        return offset + literal.length() <= s.length()
+                && s.regionMatches(true, offset, literal, 0, literal.length());
+    }
+
+    /**
+     * Zero-DOM single-pass O(N) XML {@code <d p="...">...</d>} scanner. Avoids W3C DOM 25x memory
+     * amplification (which OOMed 32-bit Android TV heaps above 20k danmaku) while strictly
+     * rejecting {@code <!DOCTYPE} / {@code <!ENTITY}.
+     */
+    private static int streamXmlPayload(
+            String content, int start, int end, int maxRawItems, RawCommentSink sink)
+            throws IOException {
+        if (containsIgnoreCase(content, start, end, "<!DOCTYPE")
+                || containsIgnoreCase(content, start, end, "<!ENTITY")) {
             throw new IOException("弹幕 XML 禁止包含外部实体 (DOCTYPE/ENTITY)");
         }
-        String sanitized = stripIllegalXmlChars(content);
-        try {
-            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-            factory.setExpandEntityReferences(false);
-            Document doc =
-                    factory.newDocumentBuilder()
-                            .parse(new ByteArrayInputStream(sanitized.getBytes(UTF_8)));
-            NodeList nodes = doc.getElementsByTagName("d");
-            int limit = Math.min(maxItems * 2, nodes.getLength());
-            for (int i = 0; i < limit; i++) {
-                Element el = (Element) nodes.item(i);
-                parseXmlElement(el.getAttribute("p"), el.getTextContent(), out);
+        int emitted = 0;
+        int pos = start;
+        while (pos < end && emitted < maxRawItems) {
+            int lt = content.indexOf('<', pos);
+            if (lt < 0 || lt >= end) break;
+            if (lt + 2 >= end) break;
+            char c1 = content.charAt(lt + 1);
+            if (c1 != 'd' && c1 != 'D') {
+                pos = lt + 1;
+                continue;
             }
-        } catch (Exception domErr) {
-            Matcher m =
-                    Pattern.compile(
-                                    "<d\\b[^>]*\\bp\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>([\\s\\S]*?)</d>",
-                                    Pattern.CASE_INSENSITIVE)
-                            .matcher(sanitized);
-            int count = 0;
-            while (m.find() && count < maxItems * 2) {
-                count++;
-                parseXmlElement(m.group(1), unescapeXml(m.group(2)), out);
+            char c2 = content.charAt(lt + 2);
+            if (c2 > ' ' && c2 != '>') {
+                pos = lt + 2;
+                continue;
             }
-            if (count == 0
-                    && !sanitized.contains("<i")
-                    && !sanitized.contains("<packet")
-                    && !sanitized.contains("<danmaku")) {
-                throw new IOException("无法解析 XML 弹幕内容", domErr);
+            // Locate end of <d ...> open tag while respecting quotes
+            int tagEnd = findXmlTagEnd(content, lt + 2, end);
+            if (tagEnd < 0) break;
+            if (content.charAt(tagEnd - 1) == '/') {
+                pos = tagEnd + 1;
+                continue;
             }
+            String pAttr = extractXmlAttribute(content, lt + 2, tagEnd, 'p');
+            int bodyStart = tagEnd + 1;
+            int closeTag = findXmlCloseD(content, bodyStart, end);
+            if (closeTag < 0) break;
+            if (pAttr != null && !pAttr.isEmpty()) {
+                String rawText = unescapeXml(content.substring(bodyStart, closeTag));
+                if (emitFromPAttr("", pAttr, rawText, sink)) {
+                    emitted++;
+                }
+            }
+            pos = closeTag + 4;
         }
+        if (emitted == 0
+                && !containsIgnoreCase(content, start, end, "<i")
+                && !containsIgnoreCase(content, start, end, "<packet")
+                && !containsIgnoreCase(content, start, end, "<danmaku")
+                && !containsIgnoreCase(content, start, end, "<?xml")) {
+            throw new IOException("无法解析 XML 弹幕内容");
+        }
+        return emitted;
     }
 
-    private static void parseXmlElement(String pAttr, String rawText, List<DanmuItem> out) {
-        if (pAttr == null) return;
+    private static int findXmlTagEnd(String s, int pos, int end) {
+        char quote = 0;
+        for (int i = pos; i < end; i++) {
+            char c = s.charAt(i);
+            if (quote != 0) {
+                if (c == quote) quote = 0;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '>') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int findXmlCloseD(String s, int pos, int end) {
+        int i = pos;
+        while (i < end) {
+            int lt = s.indexOf('<', i);
+            if (lt < 0 || lt + 3 >= end) return -1;
+            if (s.charAt(lt + 1) == '!' && regionMatchesIgnoreCase(s, lt, "<![CDATA[")) {
+                int cdataEnd = s.indexOf("]]>", lt + 9);
+                if (cdataEnd < 0 || cdataEnd >= end) return -1;
+                i = cdataEnd + 3;
+                continue;
+            }
+            if (s.charAt(lt + 1) == '/'
+                    && (s.charAt(lt + 2) == 'd' || s.charAt(lt + 2) == 'D')
+                    && s.charAt(lt + 3) == '>') {
+                return lt;
+            }
+            i = lt + 1;
+        }
+        return -1;
+    }
+
+    private static String extractXmlAttribute(String s, int start, int end, char attrName) {
+        char upper = Character.toUpperCase(attrName);
+        char lower = Character.toLowerCase(attrName);
+        int i = start;
+        while (i < end) {
+            while (i < end && s.charAt(i) <= ' ') i++;
+            if (i >= end) break;
+            int nameStart = i;
+            while (i < end && s.charAt(i) > ' ' && s.charAt(i) != '=' && s.charAt(i) != '>') i++;
+            int nameEnd = i;
+            while (i < end && s.charAt(i) <= ' ') i++;
+            if (i >= end || s.charAt(i) != '=') continue;
+            i++;
+            while (i < end && s.charAt(i) <= ' ') i++;
+            if (i >= end) break;
+            char q = s.charAt(i);
+            int valStart;
+            int valEnd;
+            if (q == '"' || q == '\'') {
+                valStart = i + 1;
+                int closeQ = s.indexOf(q, valStart);
+                if (closeQ < 0 || closeQ > end) break;
+                valEnd = closeQ;
+                i = closeQ + 1;
+            } else {
+                valStart = i;
+                while (i < end && s.charAt(i) > ' ' && s.charAt(i) != '>') i++;
+                valEnd = i;
+            }
+            if (nameEnd - nameStart == 1) {
+                char ch = s.charAt(nameStart);
+                if (ch == lower || ch == upper) {
+                    return s.substring(valStart, valEnd);
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Parses Dandanplay 4-part {@code time,mode,color,[platform]} AND Bilibili 5..8-part {@code
+     * time,mode,fontSize,color,ts,pool,uid,cid} {@code p} attributes cleanly without failing on
+     * hex colors or non-numeric platform tags.
+     */
+    private static boolean emitFromPAttr(
+            String explicitId, String pAttr, String rawText, RawCommentSink sink) {
+        if (pAttr == null || rawText == null) return false;
         String[] p = pAttr.split(",");
-        if (p.length < 4) return;
+        if (p.length < 3) return false;
+        double sec = parseDoubleLenient(p[0], -1.0);
+        if (sec < 0.0 || Double.isNaN(sec) || Double.isInfinite(sec)) return false;
+        long timeMs = Math.round(sec * 1000.0);
+        int mode = normalizeMode(parseModeLenient(p[1], 1, false));
+        int color = resolveColorFromPParts(p);
+        String id = explicitId;
+        if ((id == null || id.isEmpty()) && p.length >= 8) {
+            id = p[7].trim();
+        }
+        sink.accept(id == null ? "" : id, timeMs, mode, color, rawText);
+        return true;
+    }
+
+    private static int resolveColorFromPParts(String[] p) {
+        if (p.length >= 5) {
+            // Bilibili XML / extended format: time,mode,fontSize(10..72),color,...
+            int p2Int = parseIntLenient(p[2], -1);
+            int p3Color = parseColorLenient(p[3], -1);
+            if (p2Int >= 10 && p2Int <= 72 && p3Color >= 0) {
+                return p3Color & 0xFFFFFF;
+            }
+            int p2Color = parseColorLenient(p[2], -1);
+            if (p2Color >= 0) return p2Color & 0xFFFFFF;
+            if (p3Color >= 0) return p3Color & 0xFFFFFF;
+            return 0xFFFFFF;
+        }
+        if (p.length == 4) {
+            // Could be Dandanplay / danmu_api "time,mode,color,[platform]" OR Bilibili 4-part
+            // "time,mode,fontSize,color".
+            int p3Color = parseColorLenient(p[3], -1);
+            int p2Int = parseIntLenient(p[2], -1);
+            if (p3Color >= 0 && p2Int >= 10 && p2Int <= 72) {
+                return p3Color & 0xFFFFFF;
+            }
+            int p2Color = parseColorLenient(p[2], -1);
+            if (p2Color >= 0) return p2Color & 0xFFFFFF;
+            if (p3Color >= 0) return p3Color & 0xFFFFFF;
+            return 0xFFFFFF;
+        }
+        if (p.length == 3) {
+            int p2Color = parseColorLenient(p[2], -1);
+            return p2Color >= 0 ? (p2Color & 0xFFFFFF) : 0xFFFFFF;
+        }
+        return 0xFFFFFF;
+    }
+
+    static double parseDoubleLenient(String raw, double fallback) {
+        if (raw == null) return fallback;
+        String s = raw.trim();
+        if (s.isEmpty()) return fallback;
         try {
-            long timeMs = Math.round(Double.parseDouble(p[0].trim()) * 1000.0);
-            int mode = normalizeMode(Integer.parseInt(p[1].trim()));
-            int color = Integer.parseInt(p[3].trim()) & 0xFFFFFF;
-            String id = p.length >= 8 ? p[7].trim() : "";
-            addNormalized(out, id, timeMs, mode, color, rawText);
+            return Double.parseDouble(s);
         } catch (NumberFormatException ignored) {
+            return fallback;
         }
     }
 
-    private static void parseJsonPayload(String content, List<DanmuItem> out, int maxItems)
-            throws IOException {
-        Object root;
+    static int parseIntLenient(String raw, int fallback) {
+        if (raw == null) return fallback;
+        String s = raw.trim();
+        if (s.isEmpty()) return fallback;
         try {
-            root = new JSONTokener(content).nextValue();
-        } catch (JSONException e) {
-            throw new IOException("无法解析 JSON 弹幕内容", e);
-        }
-        JSONArray list = null;
-        if (root instanceof JSONArray) {
-            list = (JSONArray) root;
-        } else if (root instanceof JSONObject) {
-            JSONObject obj = (JSONObject) root;
-            for (String key :
-                    new String[] {"comments", "danmuku", "danmaku", "danmu", "data", "list"}) {
-                list = obj.optJSONArray(key);
-                if (list != null) break;
-            }
-            if (list == null) {
-                JSONObject inner = obj.optJSONObject("data");
-                if (inner != null) {
-                    for (String key :
-                            new String[] {"comments", "danmuku", "danmaku", "danmu", "list"}) {
-                        list = inner.optJSONArray(key);
-                        if (list != null) break;
-                    }
-                }
+            return Integer.parseInt(s);
+        } catch (NumberFormatException ignored) {
+            try {
+                return (int) Math.round(Double.parseDouble(s));
+            } catch (NumberFormatException ignored2) {
+                return fallback;
             }
         }
-        if (list == null) return;
-        int limit = Math.min(maxItems * 2, list.length());
-        for (int i = 0; i < limit; i++) {
-            Object entry = list.opt(i);
-            if (entry instanceof JSONArray) {
-                JSONArray a = (JSONArray) entry;
-                if (a.length() < 4) continue;
-                try {
-                    long timeMs = Math.round(a.getDouble(0) * 1000.0);
-                    int mode = normalizeMode(a.optInt(1, 1));
-                    int color = a.optInt(2, 0xFFFFFF) & 0xFFFFFF;
-                    String text = a.optString(3, "");
-                    String id = a.length() > 4 ? stringifyId(a.opt(4)) : "";
-                    addNormalized(out, id, timeMs, mode, color, text);
-                } catch (Exception ignored) {
+    }
+
+    static int parseModeLenient(String raw, int fallback, boolean dplayerMapping) {
+        if (raw == null) return fallback;
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        if (s.isEmpty()) return fallback;
+        if ("right".equals(s) || "scroll".equals(s) || "rtl".equals(s) || "normal".equals(s)) {
+            return 1;
+        }
+        if ("top".equals(s)) return 5;
+        if ("bottom".equals(s)) return 4;
+        if ("left".equals(s) || "ltr".equals(s)) return 6;
+        int n = parseIntLenient(s, Integer.MIN_VALUE);
+        if (n == Integer.MIN_VALUE) return fallback;
+        if (dplayerMapping) {
+            if (n == 0) return 1;
+            if (n == 1) return 5;
+            if (n == 2) return 4;
+        }
+        return n <= 0 ? 1 : n;
+    }
+
+    static int parseColorLenient(String raw, int fallback) {
+        if (raw == null) return fallback;
+        String s = raw.trim();
+        if (s.isEmpty()) return fallback;
+        try {
+            if (s.startsWith("#")) {
+                String hex = s.substring(1).trim();
+                if (hex.length() == 3) {
+                    char r = hex.charAt(0), g = hex.charAt(1), b = hex.charAt(2);
+                    hex = "" + r + r + g + g + b + b;
+                } else if (hex.length() == 8) {
+                    hex = hex.substring(2);
                 }
-            } else if (entry instanceof JSONObject) {
-                JSONObject o = (JSONObject) entry;
-                try {
-                    String id = stringifyId(o.has("cid") ? o.opt("cid") : o.opt("id"));
-                    long timeMs;
-                    if (o.has("timeMs") && !o.isNull("timeMs")) {
-                        double msVal = o.optDouble("timeMs", Double.NaN);
-                        timeMs = Double.isNaN(msVal) ? -1L : Math.round(msVal);
-                    } else {
-                        timeMs = Math.round(o.optDouble("time", o.optDouble("t", 0.0)) * 1000.0);
-                    }
-                    int mode = normalizeMode(o.optInt("mode", 1));
-                    int color = o.optInt("color", o.optInt("rgbColor", 0xFFFFFF)) & 0xFFFFFF;
-                    String text = o.optString("m", o.optString("text", o.optString("content", "")));
-                    if (o.has("p")) {
-                        String pStr = o.optString("p", "");
-                        String[] p = pStr.split(",");
-                        if (p.length >= 1 && !p[0].trim().isEmpty()) {
-                            timeMs = Math.round(Double.parseDouble(p[0].trim()) * 1000.0);
-                        }
-                        if (p.length >= 3) {
-                            mode = normalizeMode(Integer.parseInt(p[1].trim()));
-                            color = Integer.parseInt(p[2].trim()) & 0xFFFFFF;
-                        } else if (p.length == 2) {
-                            mode = normalizeMode(Integer.parseInt(p[1].trim()));
-                        }
-                    }
-                    addNormalized(out, id, timeMs, mode, color, text);
-                } catch (Exception ignored) {
+                if (hex.length() == 6) {
+                    return (int) (Long.parseLong(hex, 16) & 0xFFFFFFL);
+                }
+                return fallback;
+            }
+            if (s.startsWith("0x") || s.startsWith("0X")) {
+                return (int) (Long.parseLong(s.substring(2), 16) & 0xFFFFFFL);
+            }
+            if (s.regionMatches(true, 0, "rgb(", 0, 4) && s.endsWith(")")) {
+                String[] parts = s.substring(4, s.length() - 1).split(",");
+                if (parts.length >= 3) {
+                    int r = Math.max(0, Math.min(255, Integer.parseInt(parts[0].trim())));
+                    int g = Math.max(0, Math.min(255, Integer.parseInt(parts[1].trim())));
+                    int b = Math.max(0, Math.min(255, Integer.parseInt(parts[2].trim())));
+                    return (r << 16) | (g << 8) | b;
                 }
             }
+            boolean allDigits = true;
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c < '0' || c > '9') {
+                    allDigits = false;
+                    break;
+                }
+            }
+            if (allDigits) {
+                return (int) (Long.parseLong(s) & 0xFFFFFFL);
+            }
+            if (s.length() == 6) {
+                boolean allHex = true;
+                for (int i = 0; i < 6; i++) {
+                    char c = s.charAt(i);
+                    if (!((c >= '0' && c <= '9')
+                            || (c >= 'a' && c <= 'f')
+                            || (c >= 'A' && c <= 'F'))) {
+                        allHex = false;
+                        break;
+                    }
+                }
+                if (allHex) {
+                    return (int) (Long.parseLong(s, 16) & 0xFFFFFFL);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return fallback;
+    }
+
+    /**
+     * Zero-tree single-pass streaming JSON danmaku parser. Handles 100,000+ JSON comments in O(1)
+     * extra memory without allocating per-comment {@link JSONObject} / {@link JSONArray} trees.
+     */
+    private static int streamJsonPayload(
+            String content,
+            int start,
+            int end,
+            int maxRawItems,
+            boolean dplayerArrayFormat,
+            RawCommentSink sink)
+            throws IOException {
+        StreamingJsonReader reader = new StreamingJsonReader(content, start, end);
+        reader.skipWs();
+        if (reader.eof()) return 0;
+        char c = reader.peek();
+        if (c == '[') {
+            return readJsonCommentArray(reader, maxRawItems, dplayerArrayFormat, sink);
+        }
+        if (c == '{') {
+            return readJsonRootObject(reader, maxRawItems, dplayerArrayFormat, sink, false);
+        }
+        throw new IOException("无法解析 JSON 弹幕内容");
+    }
+
+    private static int readJsonRootObject(
+            StreamingJsonReader r,
+            int maxRawItems,
+            boolean dplayerArrayFormat,
+            RawCommentSink sink,
+            boolean insideData)
+            throws IOException {
+        r.expect('{');
+        r.skipWs();
+        if (r.consumeIf('}')) return 0;
+        int emitted = 0;
+        boolean foundArray = false;
+        while (!r.eof()) {
+            r.skipWs();
+            if (r.peek() != '"') throw new IOException("JSON 键格式非法");
+            String key = r.readString();
+            r.skipWs();
+            r.expect(':');
+            r.skipWs();
+            if (!foundArray && isDanmuArrayKey(key, insideData)) {
+                char v = r.peek();
+                if (v == '[') {
+                    emitted = readJsonCommentArray(r, maxRawItems, dplayerArrayFormat, sink);
+                    foundArray = true;
+                } else if (!insideData && "data".equals(key) && v == '{') {
+                    emitted = readJsonRootObject(r, maxRawItems, dplayerArrayFormat, sink, true);
+                    if (emitted > 0) foundArray = true;
+                } else {
+                    r.skipValue();
+                }
+            } else {
+                r.skipValue();
+            }
+            r.skipWs();
+            if (r.consumeIf(',')) continue;
+            if (r.consumeIf('}')) break;
+            throw new IOException("JSON 对象分隔符非法");
+        }
+        return emitted;
+    }
+
+    private static boolean isDanmuArrayKey(String key, boolean insideData) {
+        if ("comments".equals(key)
+                || "danmuku".equals(key)
+                || "danmaku".equals(key)
+                || "danmu".equals(key)
+                || "list".equals(key)) {
+            return true;
+        }
+        return !insideData && "data".equals(key);
+    }
+
+    private static int readJsonCommentArray(
+            StreamingJsonReader r,
+            int maxRawItems,
+            boolean dplayerArrayFormat,
+            RawCommentSink sink)
+            throws IOException {
+        r.expect('[');
+        r.skipWs();
+        if (r.consumeIf(']')) return 0;
+        int emitted = 0;
+        while (!r.eof()) {
+            r.skipWs();
+            char ch = r.peek();
+            if (emitted < maxRawItems) {
+                if (ch == '{') {
+                    if (readJsonCommentObject(r, sink)) emitted++;
+                } else if (ch == '[') {
+                    if (readJsonCommentTuple(r, dplayerArrayFormat, sink)) emitted++;
+                } else {
+                    r.skipValue();
+                }
+            } else {
+                r.skipValue();
+            }
+            r.skipWs();
+            if (r.consumeIf(',')) continue;
+            if (r.consumeIf(']')) break;
+            throw new IOException("JSON 数组分隔符非法");
+        }
+        return emitted;
+    }
+
+    private static boolean readJsonCommentObject(StreamingJsonReader r, RawCommentSink sink)
+            throws IOException {
+        r.expect('{');
+        r.skipWs();
+        if (r.consumeIf('}')) return false;
+        String id = "";
+        boolean hasTimeMs = false;
+        boolean hasTime = false;
+        long timeMs = -1L;
+        int mode = 1;
+        int color = 0xFFFFFF;
+        String text = "";
+        String pStr = null;
+
+        while (!r.eof()) {
+            r.skipWs();
+            if (r.peek() != '"') throw new IOException("JSON 弹幕对象键非法");
+            String key = r.readString();
+            r.skipWs();
+            r.expect(':');
+            r.skipWs();
+            if ("cid".equals(key) || ("id".equals(key) && id.isEmpty())) {
+                String v = r.readScalarAsString();
+                if (v != null && !v.isEmpty()) id = v;
+            } else if ("timeMs".equals(key)) {
+                String v = r.readScalarAsString();
+                if (v != null) {
+                    double msVal = parseDoubleLenient(v, Double.NaN);
+                    hasTimeMs = true;
+                    hasTime = true;
+                    timeMs =
+                            (Double.isNaN(msVal) || Double.isInfinite(msVal) || msVal < 0.0)
+                                    ? -1L
+                                    : Math.round(msVal);
+                }
+            } else if (!hasTimeMs
+                    && ("time".equals(key) || "t".equals(key) || "timepoint".equals(key))) {
+                String v = r.readScalarAsString();
+                if (v != null) {
+                    double sec = parseDoubleLenient(v, Double.NaN);
+                    hasTime = true;
+                    timeMs =
+                            (Double.isNaN(sec) || Double.isInfinite(sec) || sec < 0.0)
+                                    ? -1L
+                                    : Math.round(sec * 1000.0);
+                }
+            } else if ("mode".equals(key) || "type".equals(key)) {
+                String v = r.readScalarAsString();
+                if (v != null) mode = normalizeMode(parseModeLenient(v, 1, false));
+            } else if ("color".equals(key) || "rgbColor".equals(key)) {
+                String v = r.readScalarAsString();
+                if (v != null) color = parseColorLenient(v, 0xFFFFFF) & 0xFFFFFF;
+            } else if ("m".equals(key)
+                    || "text".equals(key)
+                    || "content".equals(key)
+                    || "txt".equals(key)
+                    || "msg".equals(key)
+                    || "v".equals(key)
+                    || "body".equals(key)) {
+                String v = r.readScalarAsString();
+                if (v != null && !v.trim().isEmpty() && text.isEmpty()) {
+                    text = v;
+                }
+            } else if ("p".equals(key)) {
+                String v = r.readScalarAsString();
+                if (v != null) pStr = v;
+            } else {
+                r.skipValue();
+            }
+            r.skipWs();
+            if (r.consumeIf(',')) continue;
+            if (r.consumeIf('}')) break;
+            throw new IOException("JSON 弹幕对象分隔符非法");
+        }
+
+        if (pStr != null && !pStr.trim().isEmpty()) {
+            String[] p = pStr.trim().split(",");
+            if (p.length >= 1 && !p[0].trim().isEmpty()) {
+                double pSec = parseDoubleLenient(p[0], Double.NaN);
+                hasTime = true;
+                timeMs =
+                        (Double.isNaN(pSec) || Double.isInfinite(pSec) || pSec < 0.0)
+                                ? -1L
+                                : Math.round(pSec * 1000.0);
+            }
+            if (p.length >= 3) {
+                // Support Dandanplay "time,mode,color[,uid]", Bilibili
+                // "time,mode,fontSize,color,...", named modes ("top"/"bottom"/"scroll"), and
+                // swapped "time,color,mode".
+                String s1 = p[1].trim();
+                String s2 = p[2].trim();
+                boolean s1Named = isNamedModeToken(s1);
+                boolean s2Named = isNamedModeToken(s2);
+                boolean s1HexOrBig = !s1Named && (s1.startsWith("#") || s1.length() > 2);
+                boolean s2HexOrBig = !s2Named && (s2.startsWith("#") || s2.length() > 2);
+                if (s1HexOrBig && !s2HexOrBig) {
+                    color = parseColorLenient(s1, color) & 0xFFFFFF;
+                    mode = normalizeMode(parseModeLenient(s2, mode, false));
+                } else {
+                    mode = normalizeMode(parseModeLenient(s1, mode, false));
+                    color = resolveColorFromPParts(p) & 0xFFFFFF;
+                }
+            } else if (p.length == 2) {
+                String s1 = p[1].trim();
+                if (!isNamedModeToken(s1) && (s1.startsWith("#") || s1.length() > 2)) {
+                    color = parseColorLenient(s1, color) & 0xFFFFFF;
+                } else {
+                    mode = normalizeMode(parseModeLenient(s1, mode, false));
+                }
+            }
+        }
+        if (!hasTime || timeMs < 0L || text.trim().isEmpty()) return false;
+        sink.accept(id, timeMs, mode, color, text);
+        return true;
+    }
+
+    private static boolean isNamedModeToken(String raw) {
+        if (raw == null || raw.isEmpty()) return false;
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        return "right".equals(s)
+                || "scroll".equals(s)
+                || "rtl".equals(s)
+                || "normal".equals(s)
+                || "top".equals(s)
+                || "bottom".equals(s)
+                || "left".equals(s)
+                || "ltr".equals(s);
+    }
+
+    private static boolean readJsonCommentTuple(
+            StreamingJsonReader r, boolean dplayerArrayFormat, RawCommentSink sink)
+            throws IOException {
+        r.expect('[');
+        r.skipWs();
+        if (r.consumeIf(']')) return false;
+        String[] elems = new String[6];
+        boolean[] wasNumber = new boolean[6];
+        int count = 0;
+        while (!r.eof()) {
+            r.skipWs();
+            if (count < elems.length) {
+                char ch = r.peek();
+                wasNumber[count] = (ch == '-' || (ch >= '0' && ch <= '9'));
+                elems[count] = r.readScalarAsString();
+            } else {
+                r.skipValue();
+            }
+            count++;
+            r.skipWs();
+            if (r.consumeIf(',')) continue;
+            if (r.consumeIf(']')) break;
+            throw new IOException("JSON 弹幕元组分隔符非法");
+        }
+        if (count < 3) return false;
+        double sec = parseDoubleLenient(elems[0], -1.0);
+        if (sec < 0.0 || Double.isNaN(sec) || Double.isInfinite(sec)) return false;
+        long timeMs = Math.round(sec * 1000.0);
+        int mode;
+        int color;
+        String text;
+        String id = "";
+        if (dplayerArrayFormat && count >= 5) {
+            mode = normalizeMode(parseModeLenient(elems[1], 1, wasNumber[1]));
+            color = parseColorLenient(elems[2], 0xFFFFFF) & 0xFFFFFF;
+            text = elems[4] != null ? elems[4] : "";
+            if (text.trim().isEmpty() && elems[3] != null) text = elems[3];
+        } else if (count >= 4) {
+            mode = normalizeMode(parseModeLenient(elems[1], 1, false));
+            color = parseColorLenient(elems[2], 0xFFFFFF) & 0xFFFFFF;
+            text = elems[3] != null ? elems[3] : "";
+            if (!dplayerArrayFormat && count >= 5 && elems[4] != null) id = elems[4];
+        } else {
+            mode = 1;
+            color = parseColorLenient(elems[1], 0xFFFFFF) & 0xFFFFFF;
+            text = elems[2] != null ? elems[2] : "";
+        }
+        if (text.trim().isEmpty()) return false;
+        sink.accept(id, timeMs, mode, color, text);
+        return true;
+    }
+
+    /** Compact streaming JSON cursor over a single CharSequence with reusable scratch buffer. */
+    private static final class StreamingJsonReader {
+        private final String s;
+        private int pos;
+        private final int end;
+        private final StringBuilder scratch = new StringBuilder(128);
+
+        StreamingJsonReader(String s, int start, int end) {
+            this.s = s;
+            this.pos = start;
+            this.end = end;
+        }
+
+        boolean eof() {
+            return pos >= end;
+        }
+
+        char peek() throws IOException {
+            if (pos >= end) throw new IOException("JSON 意外结束");
+            return s.charAt(pos);
+        }
+
+        void skipWs() {
+            while (pos < end) {
+                char c = s.charAt(pos);
+                if (c == ' ' || c == '\t' || c == '\r' || c == '\n') pos++;
+                else break;
+            }
+        }
+
+        void expect(char ch) throws IOException {
+            if (pos >= end || s.charAt(pos) != ch) {
+                throw new IOException("JSON 缺少预期字符: " + ch);
+            }
+            pos++;
+        }
+
+        boolean consumeIf(char ch) {
+            if (pos < end && s.charAt(pos) == ch) {
+                pos++;
+                return true;
+            }
+            return false;
+        }
+
+        String readString() throws IOException {
+            expect('"');
+            int plainStart = pos;
+            while (pos < end) {
+                char c = s.charAt(pos);
+                if (c == '"') {
+                    String out = s.substring(plainStart, pos);
+                    pos++;
+                    return out;
+                }
+                if (c == '\\') {
+                    break;
+                }
+                pos++;
+            }
+            if (pos >= end) throw new IOException("JSON 字符串未闭合");
+            scratch.setLength(0);
+            scratch.append(s, plainStart, pos);
+            while (pos < end) {
+                char c = s.charAt(pos++);
+                if (c == '"') return scratch.toString();
+                if (c == '\\') {
+                    if (pos >= end) throw new IOException("JSON 转义字符不完整");
+                    char esc = s.charAt(pos++);
+                    switch (esc) {
+                        case '"':
+                            scratch.append('"');
+                            break;
+                        case '\\':
+                            scratch.append('\\');
+                            break;
+                        case '/':
+                            scratch.append('/');
+                            break;
+                        case 'b':
+                            scratch.append('\b');
+                            break;
+                        case 'f':
+                            scratch.append('\f');
+                            break;
+                        case 'n':
+                            scratch.append('\n');
+                            break;
+                        case 'r':
+                            scratch.append('\r');
+                            break;
+                        case 't':
+                            scratch.append('\t');
+                            break;
+                        case 'u':
+                            if (pos + 4 > end) throw new IOException("JSON Unicode 转义不完整");
+                            int code = 0;
+                            for (int k = 0; k < 4; k++) {
+                                int d = Character.digit(s.charAt(pos + k), 16);
+                                if (d < 0) throw new IOException("JSON Unicode 转义非法");
+                                code = (code << 4) | d;
+                            }
+                            pos += 4;
+                            scratch.append((char) code);
+                            break;
+                        default:
+                            scratch.append(esc);
+                            break;
+                    }
+                } else {
+                    scratch.append(c);
+                }
+            }
+            throw new IOException("JSON 字符串未闭合");
+        }
+
+        String readScalarAsString() throws IOException {
+            skipWs();
+            char c = peek();
+            if (c == '"') return readString();
+            if (c == '{' || c == '[') {
+                skipValue();
+                return null;
+            }
+            int tokenStart = pos;
+            while (pos < end) {
+                char ch = s.charAt(pos);
+                if (ch == ',' || ch == '}' || ch == ']' || ch <= ' ') break;
+                pos++;
+            }
+            String token = s.substring(tokenStart, pos);
+            return "null".equals(token) ? null : token;
+        }
+
+        void skipValue() throws IOException {
+            skipWs();
+            char c = peek();
+            if (c == '"') {
+                skipString();
+                return;
+            }
+            if (c == '{' || c == '[') {
+                int depth = 0;
+                while (pos < end) {
+                    char ch = s.charAt(pos);
+                    if (ch == '"') {
+                        skipString();
+                        continue;
+                    }
+                    if (ch == '{' || ch == '[') {
+                        depth++;
+                    } else if (ch == '}' || ch == ']') {
+                        depth--;
+                        pos++;
+                        if (depth == 0) return;
+                        continue;
+                    }
+                    pos++;
+                }
+                throw new IOException("JSON 嵌套结构未闭合");
+            }
+            while (pos < end) {
+                char ch = s.charAt(pos);
+                if (ch == ',' || ch == '}' || ch == ']' || ch <= ' ') break;
+                pos++;
+            }
+        }
+
+        private void skipString() throws IOException {
+            expect('"');
+            while (pos < end) {
+                char ch = s.charAt(pos++);
+                if (ch == '\\') {
+                    if (pos >= end) throw new IOException("JSON 转义字符不完整");
+                    pos++;
+                } else if (ch == '"') {
+                    return;
+                }
+            }
+            throw new IOException("JSON 字符串未闭合");
         }
     }
 
@@ -1412,17 +2384,29 @@ public final class DandanplayProvider implements DanmuProvider {
     }
 
     public static List<DanmuItem> sortDedupAndCap(List<DanmuItem> items, int maxItems) {
-        if (items == null || items.isEmpty()) return Collections.emptyList();
+        if (items == null || items.isEmpty() || maxItems <= 0) return Collections.emptyList();
         List<DanmuItem> sorted = new ArrayList<>(items);
         Collections.sort(sorted, ITEM_ORDER);
-        Map<String, DanmuItem> dedup = new LinkedHashMap<>();
-        for (DanmuItem item : sorted) {
-            if (!dedup.containsKey(item.id)) {
-                dedup.put(item.id, item);
-                if (dedup.size() >= maxItems) break;
+        List<DanmuItem> dedup = new ArrayList<>(Math.min(sorted.size(), maxItems));
+        Set<String> seenIds = new HashSet<>(Math.min(sorted.size() * 2, 131072));
+        for (int i = 0; i < sorted.size(); i++) {
+            DanmuItem item = sorted.get(i);
+            if (seenIds.add(item.id)) {
+                dedup.add(item);
             }
         }
-        return new ArrayList<>(dedup.values());
+        if (dedup.size() <= maxItems) {
+            return dedup;
+        }
+        // Uniform timeline-stratified downsampling preserves even coverage from 00:00 to episode
+        // end instead of cutting off the tail of high-density (>maxItems) episodes.
+        List<DanmuItem> sampled = new ArrayList<>(maxItems);
+        double step = (double) dedup.size() / (double) maxItems;
+        for (int i = 0; i < maxItems; i++) {
+            int idx = Math.min(dedup.size() - 1, (int) Math.floor(i * step));
+            sampled.add(dedup.get(idx));
+        }
+        return sampled;
     }
 
     static String buildCleanFileName(MatchQuery query) {
@@ -1684,9 +2668,15 @@ public final class DandanplayProvider implements DanmuProvider {
         return raw.toLowerCase(Locale.ROOT).replaceAll("[\\s\\p{Punct}·•—–：:，,。！？【】（）《》「」『』]+", "");
     }
 
+    private static String stripPlatformFromSuffix(String raw) {
+        if (raw == null) return "";
+        return raw.replaceAll("(?i)\\s+from\\s+[a-z0-9_\\u4e00-\\u9fff-]+$", "").trim();
+    }
+
     private static String stripSeasonCompact(String raw) {
         if (raw == null) return "";
-        String stripped = SEASON_TAG_PAT.matcher(cleanTitle(raw)).replaceAll(" ");
+        String stripped =
+                SEASON_TAG_PAT.matcher(cleanTitle(stripPlatformFromSuffix(raw))).replaceAll(" ");
         return normalizeCompact(stripped);
     }
 
@@ -1790,7 +2780,14 @@ public final class DandanplayProvider implements DanmuProvider {
             String candAnimeTitle,
             String candEpTitle) {
         String qLower = cleanQueryTitle == null ? "" : cleanQueryTitle.toLowerCase(Locale.ROOT);
-        String cLower = candAnimeTitle == null ? "" : candAnimeTitle.toLowerCase(Locale.ROOT);
+        String cLower =
+                candAnimeTitle == null
+                        ? ""
+                        : candAnimeTitle
+                                .toLowerCase(Locale.ROOT)
+                                .replaceAll(
+                                        "\\s+from\\s+[a-z0-9_\\u4e00-\\u9fff-]+$", "")
+                                .trim();
         boolean qMotion = isMotionComic(qLower);
         boolean cMotion = isMotionComic(cLower);
         double score = 0.55;
@@ -1839,32 +2836,86 @@ public final class DandanplayProvider implements DanmuProvider {
         return String.valueOf(val).trim();
     }
 
-    private static String stripIllegalXmlChars(String s) {
-        StringBuilder sb = new StringBuilder(s.length());
-        for (int i = 0; i < s.length(); i++) {
-            char ch = s.charAt(i);
-            if (ch == 0x9
-                    || ch == 0xA
-                    || ch == 0xD
-                    || (ch >= 0x20 && ch <= 0xD7FF)
-                    || (ch >= 0xE000 && ch <= 0xFFFD)) {
-                sb.append(ch);
-            }
-        }
-        return sb.toString();
-    }
-
     private static String unescapeXml(String raw) {
         if (raw == null || raw.isEmpty()) return "";
         String s = raw.trim();
-        if (s.startsWith("<![CDATA[") && s.endsWith("]]>")) {
-            s = s.substring(9, s.length() - 3);
+        if (s.indexOf("<![CDATA[") < 0) {
+            return unescapeXmlEntitiesOnly(s);
         }
-        return s.replace("&amp;", "&")
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&quot;", "\"")
-                .replace("&apos;", "'")
-                .replace("&#39;", "'");
+        StringBuilder out = new StringBuilder(s.length());
+        int pos = 0;
+        int len = s.length();
+        while (pos < len) {
+            int cdataStart = s.indexOf("<![CDATA[", pos);
+            if (cdataStart < 0) {
+                out.append(unescapeXmlEntitiesOnly(s.substring(pos)));
+                break;
+            }
+            if (cdataStart > pos) {
+                out.append(unescapeXmlEntitiesOnly(s.substring(pos, cdataStart)));
+            }
+            int cdataEnd = s.indexOf("]]>", cdataStart + 9);
+            if (cdataEnd < 0) {
+                out.append(s, cdataStart + 9, len);
+                break;
+            }
+            // CDATA content is strictly verbatim (never unescape &amp; / &lt; inside CDATA)
+            out.append(s, cdataStart + 9, cdataEnd);
+            pos = cdataEnd + 3;
+        }
+        return out.toString();
+    }
+
+    private static String unescapeXmlEntitiesOnly(String s) {
+        if (s == null || s.isEmpty() || s.indexOf('&') < 0) return s == null ? "" : s;
+        StringBuilder sb = new StringBuilder(s.length());
+        int len = s.length();
+        for (int i = 0; i < len; i++) {
+            char ch = s.charAt(i);
+            if (ch == '&') {
+                int semi = s.indexOf(';', i + 1);
+                if (semi > i && semi - i <= 10) {
+                    String ent = s.substring(i + 1, semi);
+                    if ("amp".equals(ent)) {
+                        sb.append('&');
+                        i = semi;
+                        continue;
+                    } else if ("lt".equals(ent)) {
+                        sb.append('<');
+                        i = semi;
+                        continue;
+                    } else if ("gt".equals(ent)) {
+                        sb.append('>');
+                        i = semi;
+                        continue;
+                    } else if ("quot".equals(ent)) {
+                        sb.append('"');
+                        i = semi;
+                        continue;
+                    } else if ("apos".equals(ent)) {
+                        sb.append('\'');
+                        i = semi;
+                        continue;
+                    } else if (ent.startsWith("#")) {
+                        try {
+                            int cp =
+                                    (ent.length() > 1
+                                                    && (ent.charAt(1) == 'x'
+                                                            || ent.charAt(1) == 'X'))
+                                            ? Integer.parseInt(ent.substring(2), 16)
+                                            : Integer.parseInt(ent.substring(1));
+                            if (Character.isValidCodePoint(cp)) {
+                                sb.appendCodePoint(cp);
+                                i = semi;
+                                continue;
+                            }
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                }
+            }
+            sb.append(ch);
+        }
+        return sb.toString();
     }
 }

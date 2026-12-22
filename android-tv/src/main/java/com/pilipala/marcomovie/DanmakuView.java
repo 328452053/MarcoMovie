@@ -630,15 +630,18 @@ final class DanmakuView extends View implements AutoCloseable {
                     try {
                         String body = fetchDanmaku(url, headers);
                         List<Comment> values = DanmakuData.parse(body);
+                        body = null;
                         BlockFilter filterSnap = blockFilter;
                         List<DanmuItem> converted = convertLegacyComments(values);
+                        final int loadedCount = converted.size();
+                        values = null;
                         List<DanmuItem> prefiltered =
                                 DanmuSegmentCache.filterItems(converted, filterSnap);
                         post(
                                 () -> {
                                     if (!closed && ticket == request) {
                                         detachSegmentCache();
-                                        comments = values;
+                                        comments = Collections.emptyList();
                                         legacyItems = converted;
                                         filteredLegacyItems =
                                                 blockFilter.sameRules(filterSnap)
@@ -646,11 +649,11 @@ final class DanmakuView extends View implements AutoCloseable {
                                                         : DanmuSegmentCache.filterItems(
                                                                 converted, blockFilter);
                                         layoutEngine.reset();
-                                        listener.loaded(values.size());
+                                        listener.loaded(loadedCount);
                                         invalidate();
                                     }
                                 });
-                    } catch (Exception error) {
+                    } catch (Throwable error) {
                         DanmuProvider.FailureInfo fi = DanmuProvider.FailureInfo.classify(error);
                         AppLog.w(
                                 "DanmakuView",
@@ -658,7 +661,11 @@ final class DanmakuView extends View implements AutoCloseable {
                                         "direct_load", fi.httpStatus, "t" + ticket, 0),
                                 null);
                         final String errMsg =
-                                fi.httpStatus > 0 ? fi.shortReason : "弹幕暂时不可用，可导入本地 XML / JSON 文件。";
+                                error instanceof OutOfMemoryError
+                                        ? "弹幕数据量过大，内存不足无法解析。"
+                                        : (fi.httpStatus > 0
+                                                ? fi.shortReason
+                                                : "弹幕暂时不可用，可导入本地 XML / JSON 文件。");
                         post(
                                 () -> {
                                     if (!closed && ticket == request) {
@@ -677,13 +684,15 @@ final class DanmakuView extends View implements AutoCloseable {
                         List<Comment> values = DanmakuData.parse(text);
                         BlockFilter filterSnap = blockFilter;
                         List<DanmuItem> converted = convertLegacyComments(values);
+                        final int loadedCount = converted.size();
+                        values = null;
                         List<DanmuItem> prefiltered =
                                 DanmuSegmentCache.filterItems(converted, filterSnap);
                         post(
                                 () -> {
                                     if (!closed && ticket == request) {
                                         detachSegmentCache();
-                                        comments = values;
+                                        comments = Collections.emptyList();
                                         legacyItems = converted;
                                         filteredLegacyItems =
                                                 blockFilter.sameRules(filterSnap)
@@ -691,14 +700,18 @@ final class DanmakuView extends View implements AutoCloseable {
                                                         : DanmuSegmentCache.filterItems(
                                                                 converted, blockFilter);
                                         layoutEngine.reset();
-                                        listener.loaded(values.size());
+                                        listener.loaded(loadedCount);
                                         invalidate();
                                     }
                                 });
-                    } catch (Exception error) {
+                    } catch (Throwable error) {
+                        final String errMsg =
+                                error instanceof OutOfMemoryError
+                                        ? "弹幕文件过大，内存不足无法解析。"
+                                        : "无法识别弹幕文件。";
                         post(
                                 () -> {
-                                    if (!closed && ticket == request) listener.error("无法识别弹幕文件。");
+                                    if (!closed && ticket == request) listener.error(errMsg);
                                 });
                     }
                 });

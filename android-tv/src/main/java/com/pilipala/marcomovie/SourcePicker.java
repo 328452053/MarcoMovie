@@ -480,7 +480,12 @@ final class SourcePicker {
         EditText groupInput = addLabeledInput(a, form, "所属分组", siteGroup(site), DEFAULT_GROUP);
         HorizontalScrollView grpScroll = new HorizontalScrollView(a);
         grpScroll.setHorizontalScrollBarEnabled(false);
+        grpScroll.setClipChildren(false);
+        grpScroll.setClipToPadding(false);
         LinearLayout grpRow = a.row();
+        grpRow.setClipChildren(false);
+        grpRow.setClipToPadding(false);
+        grpRow.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
         grpScroll.addView(grpRow);
         for (String g : collectGroups(config, true)) {
             Button chip =
@@ -2205,6 +2210,101 @@ final class SourcePicker {
         }
     }
 
+    static final int GRID_EXIT_UP = -1;
+    static final int GRID_EXIT_DOWN = -2;
+    static final int GRID_EXIT_LEFT = -3;
+    static final int GRID_HOLD = -4;
+
+    /**
+     * Pure deterministic grid focus transition for TV D-pad navigation inside {@code sitesRv} and
+     * {@code subsRv}. Prevents Android's {@code FocusFinder}/{@code GridLayoutManager} from losing
+     * focus and bouncing back to the dialog's top-left tab during vertical scrolling or rapid key
+     * repeat, and handles ragged/odd final rows cleanly.
+     */
+    static int computeNextGridPosition(int pos, int spanCount, int total, int focusDirection) {
+        if (pos < 0 || total <= 0 || pos >= total) return GRID_HOLD;
+        int span = Math.max(1, spanCount);
+        int row = pos / span;
+        int lastRow = (total - 1) / span;
+        int col = pos % span;
+        if (focusDirection == View.FOCUS_DOWN) {
+            if (row >= lastRow) return GRID_EXIT_DOWN;
+            return Math.min(total - 1, pos + span);
+        }
+        if (focusDirection == View.FOCUS_UP) {
+            if (pos < span) return GRID_EXIT_UP;
+            return pos - span;
+        }
+        if (focusDirection == View.FOCUS_LEFT) {
+            if (span <= 1 || col == 0) return GRID_EXIT_LEFT;
+            return pos - 1;
+        }
+        if (focusDirection == View.FOCUS_RIGHT) {
+            if (col + 1 < span && pos + 1 < total) return pos + 1;
+            return GRID_HOLD;
+        }
+        return GRID_HOLD;
+    }
+
+    /**
+     * {@link GridLayoutManager} that prevents D-pad focus from leaking out of the grid to the top
+     * header tabs whenever an adjacent row is still being laid out or scrolled into view.
+     */
+    private static final class FocusStableGridLayoutManager extends GridLayoutManager {
+        FocusStableGridLayoutManager(android.content.Context ctx, int spanCount) {
+            super(ctx, spanCount);
+        }
+
+        @Override
+        public View onInterceptFocusSearch(View focused, int direction) {
+            if (focused != null) {
+                View itemView = findContainingItemView(focused);
+                if (itemView != null) {
+                    int pos = getPosition(itemView);
+                    int total = getItemCount();
+                    if (pos != RecyclerView.NO_POSITION && total > 0) {
+                        int next =
+                                computeNextGridPosition(pos, getSpanCount(), total, direction);
+                        if (next >= 0) {
+                            View target = findViewByPosition(next);
+                            return target != null ? target : focused;
+                        }
+                        if (next == GRID_HOLD) {
+                            return focused;
+                        }
+                    }
+                }
+            }
+            return super.onInterceptFocusSearch(focused, direction);
+        }
+
+        @Override
+        public View onFocusSearchFailed(
+                View focused,
+                int focusDirection,
+                RecyclerView.Recycler recycler,
+                RecyclerView.State state) {
+            View res = super.onFocusSearchFailed(focused, focusDirection, recycler, state);
+            if (res != null) return res;
+            if (focused != null) {
+                View itemView = findContainingItemView(focused);
+                if (itemView != null) {
+                    int pos = getPosition(itemView);
+                    int total = getItemCount();
+                    if (pos != RecyclerView.NO_POSITION && total > 0) {
+                        int next =
+                                computeNextGridPosition(
+                                        pos, getSpanCount(), total, focusDirection);
+                        if (next >= 0 || next == GRID_HOLD) {
+                            return focused;
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+    }
+
     /** O(1) uniform span lookup so scrolling to item #185+ never walks 0..N on the UI thread. */
     private static final class UniformSpanSizeLookup extends GridLayoutManager.SpanSizeLookup {
         @Override
@@ -2300,6 +2400,7 @@ final class SourcePicker {
         boolean defaultFocusQrOnShow;
         boolean skipSubsAutoFocusOnce;
         int pendingFocusSitePos = -1;
+        int pendingFocusSubPos = -1;
         boolean drawRecorded;
         OpenProfile activeProfile;
         Runnable pendingPrewarmTask;
@@ -2347,6 +2448,7 @@ final class SourcePicker {
                     d -> {
                         a.markUserInteraction();
                         pendingFocusSitePos = -1;
+                        pendingFocusSubPos = -1;
                         defaultFocusQrOnShow = false;
                         skipSubsAutoFocusOnce = false;
                         cancelPendingPrewarm();
@@ -2415,9 +2517,17 @@ final class SourcePicker {
                 HorizontalScrollView tabs = new HorizontalScrollView(a);
                 tabs.setHorizontalScrollBarEnabled(false);
                 tabs.setFocusable(false);
+                tabs.setClipChildren(false);
+                tabs.setClipToPadding(false);
+                topBar.setClipChildren(false);
+                topBar.setClipToPadding(false);
+                topBar.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
                 tabs.addView(topBar, new HorizontalScrollView.LayoutParams(-2, -2));
                 panel.addView(tabs, new LinearLayout.LayoutParams(-1, -2));
             } else {
+                topBar.setClipChildren(false);
+                topBar.setClipToPadding(false);
+                topBar.setPadding(a.dp(2), a.dp(4), a.dp(4), a.dp(4));
                 panel.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
             }
 
@@ -2484,7 +2594,7 @@ final class SourcePicker {
             topToolsRow.setGravity(Gravity.CENTER_VERTICAL);
             topToolsRow.setClipChildren(false);
             topToolsRow.setClipToPadding(false);
-            topToolsRow.setPadding(a.dp(6), a.dp(6), a.dp(6), a.dp(6));
+            topToolsRow.setPadding(a.dp(8), a.dp(7), a.dp(8), a.dp(7));
             topToolsScroll.addView(topToolsRow, new HorizontalScrollView.LayoutParams(-2, -2));
 
             final java.util.List<Button> topToolButtons = new java.util.ArrayList<>();
@@ -2696,7 +2806,7 @@ final class SourcePicker {
             tabLines.setNextFocusDownId(btnQrConsole.getId());
             tabSubs.setNextFocusDownId(btnQrConsole.getId());
             prefBtn.setNextFocusDownId(btnQrConsole.getId());
-            LinearLayout.LayoutParams ttLp = new LinearLayout.LayoutParams(innerWidth, a.dp(48));
+            LinearLayout.LayoutParams ttLp = new LinearLayout.LayoutParams(innerWidth, a.dp(52));
             ttLp.topMargin = a.dp(4);
             panel.addView(topToolsScroll, ttLp);
 
@@ -2749,11 +2859,12 @@ final class SourcePicker {
             sitesRv.setClipChildren(true);
             sitesRv.setItemAnimator(null);
             sitesRv.setHasFixedSize(true);
+            sitesRv.setPreserveFocusAfterLayout(true);
             sitesRv.setItemViewCacheSize(16);
             sitesRv.getRecycledViewPool().setMaxRecycledViews(0, 24);
             sitesRv.addItemDecoration(new GapItemDecoration(cardGap));
             sitesRv.setPadding(a.dp(2), a.dp(2), a.dp(2), a.dp(4));
-            this.sitesLm = new GridLayoutManager(a, columns);
+            this.sitesLm = new FocusStableGridLayoutManager(a, columns);
             sitesLm.setSpanSizeLookup(new UniformSpanSizeLookup());
             sitesLm.setInitialPrefetchItemCount(8);
             sitesRv.setLayoutManager(sitesLm);
@@ -2895,6 +3006,15 @@ final class SourcePicker {
                 }
                 if (i >= footCols) {
                     fb.setNextFocusUpId(footerBtns.get(i - footCols).getId());
+                } else {
+                    fb.setOnKeyListener(
+                            (v, keyCode, ev) -> {
+                                if (keyCode == KeyEvent.KEYCODE_DPAD_UP
+                                        && ev.getAction() == KeyEvent.ACTION_DOWN) {
+                                    return focusBottomVisibleGridCard();
+                                }
+                                return false;
+                            });
                 }
             }
             panel.addView(footerGrid, new LinearLayout.LayoutParams(-1, -2));
@@ -2931,6 +3051,7 @@ final class SourcePicker {
                             new SiteRowListener() {
                                 @Override
                                 public void onFocus(SiteRow row, int position) {
+                                    defaultFocusQrOnShow = false;
                                     lastFocusedSiteKey = row.key;
                                     String text =
                                             "当前聚焦："
@@ -2963,37 +3084,32 @@ final class SourcePicker {
                                         onMenu(row);
                                         return true;
                                     }
-                                    // Zero-scroll shortcut for large source lists: pressing LEFT on
-                                    // any left-column card jumps immediately to the pinned top
-                                    // management bar instead of scrolling past 50+ rows.
-                                    if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT
-                                            && ev.getAction() == KeyEvent.ACTION_DOWN
-                                            && position >= 0
-                                            && (columns <= 1 || position % columns == 0)) {
-                                        topQrBtn.requestFocus();
-                                        return true;
+                                    if (ev.getAction() != KeyEvent.ACTION_DOWN) {
+                                        return false;
                                     }
-                                    if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN
-                                            && ev.getAction() == KeyEvent.ACTION_DOWN) {
-                                        int total = siteAdapter.getItemCount();
-                                        if (position >= 0
-                                                && position + sitesLm.getSpanCount() >= total) {
-                                            btnManageSubs.requestFocus();
-                                            return true;
-                                        }
-                                    }
-                                    if (keyCode == KeyEvent.KEYCODE_DPAD_UP
-                                            && ev.getAction() == KeyEvent.ACTION_DOWN
-                                            && position >= 0
-                                            && position < sitesLm.getSpanCount()) {
-                                        if (!groupPillButtons.isEmpty()) {
-                                            groupPillButtons.get(0).requestFocus();
-                                        } else {
-                                            topQrBtn.requestFocus();
-                                        }
-                                        return true;
-                                    }
-                                    return false;
+                                    return stepGridFocus(
+                                            sitesRv,
+                                            sitesLm,
+                                            siteAdapter.getItemCount(),
+                                            position,
+                                            keyCode,
+                                            () -> {
+                                                if (!groupPillButtons.isEmpty()) {
+                                                    for (Button p : groupPillButtons) {
+                                                        if (("source-group:" + activeGroup)
+                                                                .equals(p.getTag())) {
+                                                            p.requestFocus();
+                                                            return;
+                                                        }
+                                                    }
+                                                    groupPillButtons.get(0).requestFocus();
+                                                } else {
+                                                    topQrBtn.requestFocus();
+                                                }
+                                            },
+                                            btnManageSubs::requestFocus,
+                                            topQrBtn::requestFocus,
+                                            false);
                                 }
                             });
             sitesRv.setAdapter(siteAdapter);
@@ -3125,6 +3241,14 @@ final class SourcePicker {
                                             new LinearLayout.LayoutParams(-2, -2);
                                     if (gi > 0) plp.leftMargin = a.dp(7);
                                     pill.setNextFocusUpId(topQrBtn.getId());
+                                    pill.setOnKeyListener(
+                                            (v, keyCode, ev) -> {
+                                                if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                                                        && ev.getAction() == KeyEvent.ACTION_DOWN) {
+                                                    return focusTopVisibleSiteCard();
+                                                }
+                                                return false;
+                                            });
                                     grpRow.addView(pill, plp);
                                     groupPillButtons.add(pill);
                                 }
@@ -3174,6 +3298,15 @@ final class SourcePicker {
                                             v -> showBatchGroupDialog(a, a.config, activeGroup));
                                     batchBtn.setOnFocusChangeListener(
                                             (v, f) -> batchSpring.setFocused(f));
+                                    batchBtn.setNextFocusUpId(topQrBtn.getId());
+                                    batchBtn.setOnKeyListener(
+                                            (v, keyCode, ev) -> {
+                                                if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                                                        && ev.getAction() == KeyEvent.ACTION_DOWN) {
+                                                    return focusTopVisibleSiteCard();
+                                                }
+                                                return false;
+                                            });
                                     LinearLayout.LayoutParams blp =
                                             new LinearLayout.LayoutParams(-2, -2);
                                     blp.leftMargin = a.dp(7);
@@ -3521,9 +3654,10 @@ final class SourcePicker {
             subsRv.setClipChildren(true);
             subsRv.setItemAnimator(null);
             subsRv.setHasFixedSize(true);
-            subsRv.setItemViewCacheSize(4);
+            subsRv.setPreserveFocusAfterLayout(true);
+            subsRv.setItemViewCacheSize(6);
             subsRv.setPadding(a.dp(2), a.dp(2), a.dp(2), a.dp(4));
-            this.subsLm = new GridLayoutManager(a, columns);
+            this.subsLm = new FocusStableGridLayoutManager(a, columns);
             subsLm.setSpanSizeLookup(new UniformSpanSizeLookup());
             subsRv.setLayoutManager(subsLm);
             subsPane.addView(subsRv, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -3552,6 +3686,7 @@ final class SourcePicker {
                                 @Override
                                 public void onFocus(
                                         TvMultiSourceStore.SubscriptionRecord rec, int position) {
+                                    defaultFocusQrOnShow = false;
                                     String text =
                                             "订阅："
                                                     + rec.name
@@ -3570,32 +3705,32 @@ final class SourcePicker {
                                         int pos,
                                         int keyCode,
                                         KeyEvent ev) {
-                                    if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT
-                                            && ev.getAction() == KeyEvent.ACTION_DOWN
-                                            && pos >= 0
-                                            && (columns <= 1 || pos % columns == 0)) {
-                                        topQrBtn.requestFocus();
-                                        return true;
+                                    if (ev.getAction() != KeyEvent.ACTION_DOWN) {
+                                        return false;
                                     }
-                                    if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN
-                                            && ev.getAction() == KeyEvent.ACTION_DOWN) {
-                                        int total = subsAdapter.getItemCount();
-                                        if (pos >= 0 && pos + columns >= total) {
-                                            btnManageSubs.requestFocus();
-                                            return true;
-                                        }
-                                    }
-                                    if (keyCode == KeyEvent.KEYCODE_DPAD_UP
-                                            && ev.getAction() == KeyEvent.ACTION_DOWN
-                                            && pos >= 0
-                                            && pos < columns) {
-                                        topQrBtn.requestFocus();
-                                        return true;
-                                    }
-                                    return false;
+                                    return stepGridFocus(
+                                            subsRv,
+                                            subsLm,
+                                            subsAdapter.getItemCount(),
+                                            pos,
+                                            keyCode,
+                                            () -> {
+                                                if (btnEnableAllSubs != null
+                                                        && btnEnableAllSubs.getVisibility()
+                                                                == View.VISIBLE) {
+                                                    btnEnableAllSubs.requestFocus();
+                                                } else {
+                                                    topQrBtn.requestFocus();
+                                                }
+                                            },
+                                            btnManageSubs::requestFocus,
+                                            topQrBtn::requestFocus,
+                                            true);
                                 }
                             });
             subsRv.setAdapter(subsAdapter);
+            subsRv.addOnLayoutChangeListener(
+                    (v, l, t, r, b, ol, ot, or, ob) -> tryFocusPendingSubCard());
         }
 
         void cancelPendingPrewarm() {
@@ -3843,6 +3978,151 @@ final class SourcePicker {
             }
             if (btnManageSubs != null) {
                 btnManageSubs.requestFocus();
+                return true;
+            }
+            return false;
+        }
+
+        boolean stepGridFocus(
+                final RecyclerView rv,
+                final GridLayoutManager lm,
+                int total,
+                int position,
+                int keyCode,
+                Runnable onExitUp,
+                Runnable onExitDown,
+                Runnable onExitLeft,
+                final boolean isSubs) {
+            int dir;
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) dir = View.FOCUS_DOWN;
+            else if (keyCode == KeyEvent.KEYCODE_DPAD_UP) dir = View.FOCUS_UP;
+            else if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) dir = View.FOCUS_LEFT;
+            else if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) dir = View.FOCUS_RIGHT;
+            else return false;
+
+            if (rv == null || lm == null || total <= 0 || position == RecyclerView.NO_POSITION) {
+                return true;
+            }
+            int next = computeNextGridPosition(position, lm.getSpanCount(), total, dir);
+            if (next == GRID_EXIT_UP) {
+                if (onExitUp != null) onExitUp.run();
+                return true;
+            }
+            if (next == GRID_EXIT_DOWN) {
+                if (onExitDown != null) onExitDown.run();
+                return true;
+            }
+            if (next == GRID_EXIT_LEFT) {
+                if (onExitLeft != null) onExitLeft.run();
+                return true;
+            }
+            if (next == GRID_HOLD || next < 0 || next >= total) {
+                return true;
+            }
+
+            defaultFocusQrOnShow = false;
+            View curView = lm.findViewByPosition(position);
+            int rowStep =
+                    Math.max(
+                            curView != null ? curView.getHeight() + cardGap : 0,
+                            activity.dp(tv ? 86 : 70));
+            View target = lm.findViewByPosition(next);
+            if (target == null || !target.isAttachedToWindow()) {
+                if (dir == View.FOCUS_DOWN) {
+                    rv.scrollBy(0, rowStep);
+                } else if (dir == View.FOCUS_UP) {
+                    rv.scrollBy(0, -rowStep);
+                }
+                target = lm.findViewByPosition(next);
+            }
+            if (target == null || !target.isAttachedToWindow()) {
+                int centerOffset = Math.max(0, (rv.getHeight() - rowStep) / 2);
+                lm.scrollToPositionWithOffset(next, centerOffset);
+                if (isSubs) {
+                    pendingFocusSubPos = next;
+                    rv.post(this::tryFocusPendingSubCard);
+                } else {
+                    pendingFocusSitePos = next;
+                    rv.post(this::tryFocusPendingSiteCard);
+                }
+                return true;
+            }
+
+            if (isSubs) pendingFocusSubPos = -1;
+            else pendingFocusSitePos = -1;
+            target.requestFocus();
+            int topBound = rv.getPaddingTop();
+            int bottomBound = rv.getHeight() - rv.getPaddingBottom();
+            if (bottomBound > topBound) {
+                if (target.getBottom() > bottomBound) {
+                    rv.scrollBy(0, target.getBottom() - bottomBound + activity.dp(4));
+                } else if (target.getTop() < topBound) {
+                    rv.scrollBy(0, target.getTop() - topBound - activity.dp(4));
+                }
+            }
+            return true;
+        }
+
+        boolean focusTopVisibleSiteCard() {
+            if (sitesRv == null || sitesLm == null || siteAdapter == null) return false;
+            int total = siteAdapter.getItemCount();
+            if (total <= 0) {
+                if (btnManageSubs != null) {
+                    btnManageSubs.requestFocus();
+                    return true;
+                }
+                return false;
+            }
+            int pos = sitesLm.findFirstCompletelyVisibleItemPosition();
+            if (pos == RecyclerView.NO_POSITION) pos = sitesLm.findFirstVisibleItemPosition();
+            if (pos < 0 || pos >= total) pos = 0;
+            View v = sitesLm.findViewByPosition(pos);
+            if (v != null && v.isAttachedToWindow()) {
+                defaultFocusQrOnShow = false;
+                v.requestFocus();
+                return true;
+            }
+            pendingFocusSitePos = pos;
+            sitesLm.scrollToPositionWithOffset(pos, 0);
+            sitesRv.post(this::tryFocusPendingSiteCard);
+            return true;
+        }
+
+        boolean focusBottomVisibleGridCard() {
+            RecyclerView rv = currentTab == TAB_SUBSCRIPTIONS ? subsRv : sitesRv;
+            GridLayoutManager lm = currentTab == TAB_SUBSCRIPTIONS ? subsLm : sitesLm;
+            int total =
+                    currentTab == TAB_SUBSCRIPTIONS
+                            ? (subsAdapter == null ? 0 : subsAdapter.getItemCount())
+                            : (siteAdapter == null ? 0 : siteAdapter.getItemCount());
+            if (rv == null || lm == null || total <= 0) {
+                if (topQrBtn != null) {
+                    topQrBtn.requestFocus();
+                    return true;
+                }
+                return false;
+            }
+            int pos = lm.findLastCompletelyVisibleItemPosition();
+            if (pos == RecyclerView.NO_POSITION) pos = lm.findLastVisibleItemPosition();
+            if (pos < 0 || pos >= total) pos = total - 1;
+            View v = lm.findViewByPosition(pos);
+            if (v != null && v.isAttachedToWindow()) {
+                defaultFocusQrOnShow = false;
+                v.requestFocus();
+                return true;
+            }
+            return false;
+        }
+
+        boolean tryFocusPendingSubCard() {
+            int pos = pendingFocusSubPos;
+            if (pos < 0 || currentTab != TAB_SUBSCRIPTIONS || subsRv == null) return false;
+            RecyclerView.ViewHolder h = subsRv.findViewHolderForAdapterPosition(pos);
+            if (!(h instanceof SubscriptionViewHolder)) return false;
+            SubscriptionViewHolder svh = (SubscriptionViewHolder) h;
+            boolean ok = svh.card.requestFocus();
+            if (ok || svh.card.hasFocus()) {
+                pendingFocusSubPos = -1;
                 return true;
             }
             return false;

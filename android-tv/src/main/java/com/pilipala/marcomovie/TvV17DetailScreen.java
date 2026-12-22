@@ -1154,7 +1154,7 @@ final class TvV17DetailScreen {
         tier1Row.setGravity(Gravity.CENTER_VERTICAL);
         tier1Row.setClipChildren(false);
         tier1Row.setClipToPadding(false);
-        tier1Row.setPadding(0, a.dp(2), a.dp(24), a.dp(2));
+        tier1Row.setPadding(a.dp(6), a.dp(2), a.dp(24), a.dp(2));
         tier1Scroll.addView(tier1Row, new FrameLayout.LayoutParams(-2, -2));
         tier1Section.addView(tier1Scroll, new LinearLayout.LayoutParams(-1, -2));
 
@@ -1240,7 +1240,7 @@ final class TvV17DetailScreen {
         tier2Row.setGravity(Gravity.CENTER_VERTICAL);
         tier2Row.setClipChildren(false);
         tier2Row.setClipToPadding(false);
-        tier2Row.setPadding(0, a.dp(2), a.dp(24), a.dp(2));
+        tier2Row.setPadding(a.dp(6), a.dp(2), a.dp(24), a.dp(2));
         tier2Scroll.addView(tier2Row, new FrameLayout.LayoutParams(-2, -2));
         tier2Section.addView(tier2Scroll, new LinearLayout.LayoutParams(-1, -2));
 
@@ -1276,7 +1276,7 @@ final class TvV17DetailScreen {
         tier3ControlStrip.setGravity(Gravity.CENTER_VERTICAL);
         tier3ControlStrip.setClipChildren(false);
         tier3ControlStrip.setClipToPadding(false);
-        tier3ControlStrip.setPadding(0, a.dp(2), a.dp(24), a.dp(2));
+        tier3ControlStrip.setPadding(a.dp(6), a.dp(2), a.dp(24), a.dp(2));
         tier3ControlScroll.addView(tier3ControlStrip, new FrameLayout.LayoutParams(-2, -2));
         tier3Section.addView(tier3ControlScroll, new LinearLayout.LayoutParams(-1, -2));
 
@@ -1594,12 +1594,16 @@ final class TvV17DetailScreen {
     }
 
     void setWarehouseControl(String warehouseLabel, Runnable onWarehouseSwitch) {
+        this.warehouseSwitchAction = onWarehouseSwitch;
+        setWarehouseLabel(warehouseLabel);
+    }
+
+    void setWarehouseLabel(String warehouseLabel) {
         String clean =
                 warehouseLabel == null || warehouseLabel.trim().isEmpty()
                         ? "默认片库"
                         : warehouseLabel.trim();
         workbenchState.warehouseLabel = clean;
-        this.warehouseSwitchAction = onWarehouseSwitch;
         warehousePill.setText("换仓 · " + clean);
     }
 
@@ -1932,6 +1936,9 @@ final class TvV17DetailScreen {
         int requestedDrawerLineIdx = pendingDrawerLineIdx;
         pendingDrawerLineIdx = -1;
         boolean playable = video != null && video.lines != null && !video.lines.isEmpty();
+        if (playable) {
+            TvNetdiskOrderStore.sortVideoLinesByDrivePriority(host, video.lines);
+        }
         if (!playable) {
             lastFocusedEpisodeCard = null;
             activeTier3CompactGrid = false;

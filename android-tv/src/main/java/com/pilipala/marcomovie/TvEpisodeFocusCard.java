@@ -913,12 +913,10 @@ final class TvEpisodeFocusCard extends LinearLayout {
                 && nextStillUrl(info, failedImages).isEmpty()
                 && TvEpisodeStillFrame.sourceFor(site, episode, info.clipUrl, host.privateMode)
                         == null) frameUnavailable = true;
-        String badge = compactEpisodeBadge(numberLabel(label, episode, scraped), episode, scraped);
         String text;
         if (!requestedImage.isEmpty() || frameJob != null || !lookedUp) text = "加载画面…";
-        else if (!badge.isEmpty()) text = badge;
         else if (frameReadFailed || !failedImages.isEmpty()) text = "画面不可用";
-        else text = "暂无画面";
+        else text = "暂无剧照";
         if (!TextUtils.equals(placeholder.getText(), text)) placeholder.setText(text);
     }
 

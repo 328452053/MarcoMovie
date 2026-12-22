@@ -54,6 +54,7 @@ final class AppDialog extends TvRemoteDialog {
     }
 
     private void applyLiquidButtonState(Button button, boolean focused) {
+        if (focused) FocusMotion.unclipAncestors(button);
         button.setBackground(liquidButtonBg(focused));
         button.setTextColor(focused ? MainActivity.DARK : MainActivity.WHITE);
         float targetScale = focused ? (a.reduced ? 1.0f : 1.025f) : 1.0f;
@@ -166,7 +167,9 @@ final class AppDialog extends TvRemoteDialog {
             if (a.isTvDevice()
                     && !(vg instanceof ScrollView)
                     && !(vg instanceof HorizontalScrollView)
-                    && !(vg instanceof AdapterView)) {
+                    && !(vg instanceof AdapterView)
+                    && !"scroll-viewport-clip".equals(vg.getTag())
+                    && !FocusMotion.hasDirectScrollChild(vg)) {
                 vg.setClipChildren(false);
                 vg.setClipToPadding(false);
             }
@@ -338,20 +341,6 @@ final class AppDialog extends TvRemoteDialog {
         } else if (a.isTvDevice()) {
             int glassTier = TvGlassTier.currentTier(a);
             panel.setBackground(TvGlassTier.createLiquidPanel(a, a.dp(24), glassTier));
-            // On Android 12+ TV (API 31+), TvGlassTier.frostWindow() already renders hardware
-            // SurfaceFlinger FLAG_BLUR_BEHIND; skip redundant full-screen CPU GlassworkSurface
-            // backdrop.draw() capture that can stall the UI thread during startup/Home dialogs.
-            if (glassTier == TvGlassTier.TIER_CINEMA
-                    && android.os.Build.VERSION.SDK_INT < 31
-                    && !a.isLowRamTv()
-                    && (a.current == null || !a.current.player)
-                    && a.root != null) {
-                com.pilipala.glass.GlassworkSurface.attach(
-                        panel,
-                        a.root,
-                        a.dp(24),
-                        () -> TvGlassTier.currentTier(a) == TvGlassTier.TIER_MINIMAL);
-            }
         } else {
             a.glass(panel, 28);
         }
@@ -532,7 +521,7 @@ final class AppDialog extends TvRemoteDialog {
                                         orderedActions.size());
         LinearLayout footer = a.vertical();
         footer.setTag("dialog-footer");
-        footer.setPadding(side, 0, side, 0);
+        footer.setPadding(side, a.dp(4), side, a.dp(4));
         footer.setClipChildren(false);
         footer.setClipToPadding(false);
         int tvSlotWidth = Math.max(1, Math.min(tvActionSlot, footerInnerWidth));
@@ -641,8 +630,22 @@ final class AppDialog extends TvRemoteDialog {
         } else if (spec.disableContentScroll) {
             panel.setClipChildren(false);
             panel.setClipToPadding(false);
+            final FrameLayout clip =
+                    new FrameLayout(a) {
+                        @Override
+                        protected void dispatchDraw(Canvas c) {
+                            int save = c.save();
+                            c.clipRect(0, 0, getWidth(), getHeight());
+                            super.dispatchDraw(c);
+                            c.restoreToCount(save);
+                        }
+                    };
+            clip.setTag("scroll-viewport-clip");
+            clip.setClipChildren(true);
+            clip.setClipToPadding(true);
+            clip.addView(content, new FrameLayout.LayoutParams(-1, -1));
             panel.addView(
-                    content,
+                    clip,
                     new LinearLayout.LayoutParams(
                             -1,
                             Math.min(bodyCapH, Math.max(a.dp(24), content.getMeasuredHeight()))));

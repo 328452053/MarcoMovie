@@ -137,7 +137,9 @@ final class SourceController {
     }
 
     static boolean available(MainActivity a, Cms.Config cfg, Cms.Site s) {
-        if (s == null || !isSafeCrossDepotSite(cfg, s)) return false;
+        if (s == null) return false;
+        if (PanSearchHub.isManagedSite(s)) return true;
+        if (!isSafeCrossDepotSite(cfg, s)) return false;
         Cms.Config effCfg = s.ownerConfig != null ? s.ownerConfig : cfg;
         String api = s.api == null ? "" : s.api;
         return api.startsWith(MobileEmbyLibrary.PREFIX)
@@ -249,17 +251,22 @@ final class SourceController {
                     final String prevActiveSiteKey = MainActivity.ACTIVE_EXTENSION_SITE_KEY.get();
                     MainActivity.ACTIVE_EXTENSION_SITE_KEY.set(requestedSite.key);
                     try {
-                    if (!isSafeCrossDepotSite(snapshot, requestedSite)) {
+                    if (!PanSearchHub.isManagedSite(requestedSite)
+                            && !isSafeCrossDepotSite(snapshot, requestedSite)) {
                         throw new IOException("跨仓库外置 JAR 插件已隔离，请切换至对应仓库后使用");
                     }
                     final Cms.Config siteCfg =
                             requestedSite.ownerConfig != null
                                     ? requestedSite.ownerConfig
                                     : snapshot;
-                    final Cms.Site s = NetdiskCookieSync.siteForRuntime(a, siteCfg, requestedSite);
+                    final Cms.Site s =
+                            PanSearchHub.isManagedSite(requestedSite)
+                                    ? requestedSite
+                                    : NetdiskCookieSync.siteForRuntime(a, siteCfg, requestedSite);
                     SourceEngine raw;
                     String api = s.api == null ? "" : s.api;
-                    if (api.startsWith(MobileEmbyLibrary.PREFIX)) raw = new EmbyEngine(a, s);
+                    if (PanSearchHub.isManagedSite(s)) raw = PanSearchHub.openEngine(a, siteCfg, s);
+                    else if (api.startsWith(MobileEmbyLibrary.PREFIX)) raw = new EmbyEngine(a, s);
                     else if (api.startsWith(AlistEngine.PREFIX)) raw = new AlistEngine(a, s);
                     else if (api.startsWith("catpaw://")) raw = new CatPawEngine(a, s);
                     else if (HttpT4Engine.eligible(s)) raw = new HttpT4Engine(s);

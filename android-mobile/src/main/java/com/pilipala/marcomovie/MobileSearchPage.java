@@ -1191,7 +1191,8 @@ final class MobileSearchPage {
 
     private static boolean isLightweightHttpSite(Cms.Site s) {
         if (s == null) return false;
-        return s.supported()
+        return PanSearchHub.isManagedSite(s)
+                || s.supported()
                 || HttpT4Engine.eligible(s)
                 || (s.api != null
                         && (s.api.startsWith("emby://account/")
@@ -1764,6 +1765,99 @@ final class MobileSearchPage {
         searchRow.addView(goBtn, goLp);
 
         page.addView(searchRow, new LinearLayout.LayoutParams(-1, -2));
+
+        // 1a. Dual Search Mode Switcher: 订阅源搜索 vs 盘搜 (PanSou / 自定义接口 / 订阅源自动提取)
+        final int[] searchChannelMode = {
+            (a.config == null || a.config.sites == null || a.config.sites.isEmpty())
+                            && !a.privateMode
+                            && PanSearchHub.totalConfiguredCount(a) > 0
+                    ? PanSearchHub.MODE_PAN_SEARCH
+                    : PanSearchHub.getSearchMode(a)
+        };
+        final Runnable[] retriggerActiveQueryRef = {null};
+        final Runnable[] abortModeSessionRef = {null};
+        LinearLayout channelRow = a.row();
+        channelRow.setGravity(Gravity.CENTER_VERTICAL);
+        channelRow.setPadding(0, a.dp(10), 0, a.dp(2));
+
+        final TextView vodTabPill = a.text("订阅源搜索", 13f, p.textPrimary);
+        vodTabPill.setTag("mobile-search-tab-vod");
+        vodTabPill.setSingleLine(true);
+        vodTabPill.setPadding(a.dp(14), a.dp(7), a.dp(14), a.dp(7));
+        MobileMotion.bindPress(vodTabPill, 0.94f);
+        LinearLayout.LayoutParams vtLp = new LinearLayout.LayoutParams(-2, -2);
+        vtLp.rightMargin = a.dp(8);
+        channelRow.addView(vodTabPill, vtLp);
+
+        final TextView panTabPill = a.text("盘搜", 13f, p.textPrimary);
+        panTabPill.setTag("mobile-search-tab-pan");
+        panTabPill.setSingleLine(true);
+        panTabPill.setPadding(a.dp(16), a.dp(7), a.dp(16), a.dp(7));
+        MobileMotion.bindPress(panTabPill, 0.94f);
+        LinearLayout.LayoutParams ptLp = new LinearLayout.LayoutParams(-2, -2);
+        ptLp.rightMargin = a.dp(8);
+        channelRow.addView(panTabPill, ptLp);
+
+        View channelSpacer = new View(a);
+        channelRow.addView(channelSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        final TextView panConfigPill = a.text("盘搜配置", 12f, p.accent);
+        panConfigPill.setTag("mobile-search-pan-config");
+        panConfigPill.setTypeface(null, Typeface.BOLD);
+        panConfigPill.setSingleLine(true);
+        panConfigPill.setPadding(a.dp(12), a.dp(6), a.dp(12), a.dp(6));
+        panConfigPill.setBackground(
+                a.bg(MobileTheme.withAlpha(p.accent, p.isDark ? 0x24 : 0x16), 999));
+        MobileMotion.bindPress(panConfigPill, 0.94f);
+        channelRow.addView(panConfigPill, new LinearLayout.LayoutParams(-2, -2));
+
+        final Runnable syncChannelPills =
+                () -> {
+                    boolean pan = searchChannelMode[0] == PanSearchHub.MODE_PAN_SEARCH;
+                    vodTabPill.setTypeface(null, pan ? Typeface.NORMAL : Typeface.BOLD);
+                    vodTabPill.setTextColor(pan ? p.textSecondary : p.accentOnFill);
+                    vodTabPill.setBackground(
+                            pan ? MobileTheme.subtleBg(a, 999) : a.bg(p.accent, 999));
+
+                    panTabPill.setTypeface(null, pan ? Typeface.BOLD : Typeface.NORMAL);
+                    panTabPill.setTextColor(pan ? p.accentOnFill : p.textSecondary);
+                    panTabPill.setBackground(
+                            pan ? a.bg(p.accent, 999) : MobileTheme.subtleBg(a, 999));
+
+                    panConfigPill.setVisibility(
+                            pan && !a.privateMode ? View.VISIBLE : View.GONE);
+                    input.setHint(pan ? "盘搜（PanSou / 自定义接口 / 订阅盘搜）…" : "搜索电影、剧集、动漫、综艺…");
+                };
+        syncChannelPills.run();
+
+        vodTabPill.setOnClickListener(
+                v -> {
+                    if (searchChannelMode[0] == PanSearchHub.MODE_SUBSCRIPTION) return;
+                    searchChannelMode[0] = PanSearchHub.MODE_SUBSCRIPTION;
+                    PanSearchHub.setSearchMode(a, PanSearchHub.MODE_SUBSCRIPTION);
+                    syncChannelPills.run();
+                    if (abortModeSessionRef[0] != null) abortModeSessionRef[0].run();
+                    if (retriggerActiveQueryRef[0] != null) retriggerActiveQueryRef[0].run();
+                });
+        panTabPill.setOnClickListener(
+                v -> {
+                    if (searchChannelMode[0] == PanSearchHub.MODE_PAN_SEARCH) return;
+                    searchChannelMode[0] = PanSearchHub.MODE_PAN_SEARCH;
+                    PanSearchHub.setSearchMode(a, PanSearchHub.MODE_PAN_SEARCH);
+                    syncChannelPills.run();
+                    if (abortModeSessionRef[0] != null) abortModeSessionRef[0].run();
+                    if (retriggerActiveQueryRef[0] != null) retriggerActiveQueryRef[0].run();
+                });
+        panConfigPill.setOnClickListener(
+                v ->
+                        PanSearchHub.showConfigDialog(
+                                a,
+                                () -> {
+                                    if (retriggerActiveQueryRef[0] != null) {
+                                        retriggerActiveQueryRef[0].run();
+                                    }
+                                }));
+        page.addView(channelRow, new LinearLayout.LayoutParams(-1, -2));
 
         // 1b. Fuzzy vs Exact Match mode toggle row (原 7: 精准搜索模式)
         final boolean[] exactMode = {
@@ -2908,12 +3002,22 @@ final class MobileSearchPage {
                         return;
                     }
                     PluginDialogStyler.clearInteractivePluginUiLeaseIfNoVisibleDialog(a);
-                    SearchSourceGroup activeGroup = currentInMemoryGroupState().activeGroup();
+                    final boolean isPanModeNow =
+                            searchChannelMode[0] == PanSearchHub.MODE_PAN_SEARCH;
+                    final List<Cms.Site> modePartitioned =
+                            PanSearchHub.partitionSitesForMode(
+                                    a, sites, searchChannelMode[0]);
+                    SearchSourceGroup activeGroup =
+                            isPanModeNow ? null : currentInMemoryGroupState().activeGroup();
                     Set<String> effectivePinned =
-                            resolveEffectiveSelectedSiteKeys(SELECTED_SITE_KEYS, sites);
-                    final boolean skipUtility = effectivePinned.isEmpty() && activeGroup == null;
+                            isPanModeNow
+                                    ? Collections.emptySet()
+                                    : resolveEffectiveSelectedSiteKeys(
+                                            SELECTED_SITE_KEYS, modePartitioned);
+                    final boolean skipUtility =
+                            !isPanModeNow && effectivePinned.isEmpty() && activeGroup == null;
                     final Set<String> warmKeys = new LinkedHashSet<>();
-                    for (Cms.Site cand : sites) {
+                    for (Cms.Site cand : modePartitioned) {
                         if (SourceController.hasWarmEngine(a, cand)) {
                             warmKeys.add(cand.key);
                         }
@@ -2922,7 +3026,7 @@ final class MobileSearchPage {
                             a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
                     final List<Cms.Site> searchable =
                             orderSitesForFastSearch(
-                                    SourcePreferences.prioritized(a, sites),
+                                    SourcePreferences.prioritized(a, modePartitioned),
                                     prefSiteKey,
                                     warmKeys,
                                     skipUtility);
@@ -2930,9 +3034,11 @@ final class MobileSearchPage {
                         invalidateSession();
                         displayedSession[0] = null;
                         statusText.setText(
-                                activeGroup != null
-                                        ? ("当前搜索分组「" + activeGroup.name + "」中没有可用片源")
-                                        : "当前勾选的仓库/片源中没有可搜索的线路");
+                                isPanModeNow
+                                        ? "暂无可用盘搜源，请点击上方「盘搜配置」添加 PanSou 地址、自定义接口或导入含盘搜的订阅源"
+                                        : (activeGroup != null
+                                                ? ("当前搜索分组「" + activeGroup.name + "」中没有可用片源")
+                                                : "当前勾选的仓库/片源中没有可搜索的线路"));
                         syncSearchControls.run();
                         renderZeroHitsEmpty(shell, resultsStage, q);
                         return;
@@ -3135,8 +3241,17 @@ final class MobileSearchPage {
                         a.toast("请输入搜索关键词");
                         return;
                     }
-                    if (a.config == null || a.config.sites.isEmpty()) {
+                    boolean panModeLaunch = searchChannelMode[0] == PanSearchHub.MODE_PAN_SEARCH;
+                    boolean hasSubscriptionSites =
+                            a.config != null && a.config.sites != null && !a.config.sites.isEmpty();
+                    if (!panModeLaunch && !hasSubscriptionSites) {
                         UiWidgets.showMobileImportDialog(a);
+                        return;
+                    }
+                    if (panModeLaunch
+                            && !hasSubscriptionSites
+                            && PanSearchHub.buildConfiguredSites(a).isEmpty()) {
+                        PanSearchHub.showConfigDialog(a, null);
                         return;
                     }
                     dismissSuggestions.run();
@@ -3173,10 +3288,16 @@ final class MobileSearchPage {
                     final TvSearchContext scope =
                             new TvSearchContext(activeConfig, a.privateMode, a.engineEpoch);
                     final int generation = a.generation;
-                    if (!SELECTED_DEPOT_URLS.isEmpty() && activeConfig.depots != null) {
+                    if (!SELECTED_DEPOT_URLS.isEmpty()
+                            && activeConfig != null
+                            && activeConfig.depots != null) {
                         statusText.setText("正在同步加载勾选的 " + SELECTED_DEPOT_URLS.size() + " 个子仓库…");
                     } else {
                         statusText.setText("正在准备片源列表…");
+                    }
+                    if (!hasSubscriptionSites) {
+                        runWithSites.start(q, activeConfig, Collections.emptyList());
+                        return;
                     }
                     resolveSearchTargetsAsync(
                             a,
@@ -3190,6 +3311,37 @@ final class MobileSearchPage {
                             });
                 };
 
+        abortModeSessionRef[0] =
+                () -> {
+                    dismissSuggestions.run();
+                    final long aborted = beginResolution();
+                    pageTokenHolder[0] = aborted;
+                    displayedSession[0] = null;
+                    renderPlan.reset();
+                    mountedStageQuerySeq[0] = -1L;
+                    filterContainerRef[0] = null;
+                    listContainerRef[0] = null;
+                    listScrollRef[0] = null;
+                    pagerRowRef[0] = null;
+                    renderedQuerySeq[0] = -1L;
+                    renderedFilterKey[0] = "";
+                    renderedPageIdx[0] = -1;
+                    renderedPageItemCount[0] = 0;
+                    allFilterChipRef[0] = null;
+                    siteFilterChips.clear();
+                    resultsStage.removeAllViews();
+                    statusText.setText("");
+                    syncSearchControls.run();
+                };
+
+        retriggerActiveQueryRef[0] =
+                () -> {
+                    String cur = input.getText() == null ? "" : input.getText().toString().trim();
+                    if (!cur.isEmpty()) {
+                        launchResolvedSearch.accept(cur);
+                    }
+                };
+
         final QuerySubmitAction submitQuery =
                 (rawInput, literalOnly) -> {
                     final String q = rawInput == null ? "" : rawInput.trim();
@@ -3198,8 +3350,17 @@ final class MobileSearchPage {
                         a.toast("请输入搜索关键词");
                         return;
                     }
-                    if (a.config == null || a.config.sites.isEmpty()) {
+                    boolean panModeLaunch = searchChannelMode[0] == PanSearchHub.MODE_PAN_SEARCH;
+                    boolean hasSubscriptionSites =
+                            a.config != null && a.config.sites != null && !a.config.sites.isEmpty();
+                    if (!panModeLaunch && !hasSubscriptionSites) {
                         UiWidgets.showMobileImportDialog(a);
+                        return;
+                    }
+                    if (panModeLaunch
+                            && !hasSubscriptionSites
+                            && PanSearchHub.buildConfiguredSites(a).isEmpty()) {
+                        PanSearchHub.showConfigDialog(a, null);
                         return;
                     }
                     if (!shouldResolveInitialsOnSubmit(q, literalOnly)) {

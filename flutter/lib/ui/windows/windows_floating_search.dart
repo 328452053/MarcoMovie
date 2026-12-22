@@ -15,6 +15,9 @@ class WindowsFloatingSearchRequest {
   final bool isPrivate;
   final bool showAiSearch;
   final VoidCallback? onOpenAiSearch;
+  final String searchMode;
+  final ValueChanged<String>? onSearchModeChanged;
+  final VoidCallback? onOpenPanConfig;
   final Rect? Function()? resolveTargetBarRect;
   final ValueChanged<String> onCommitSearch;
   final VoidCallback onDismissed;
@@ -25,6 +28,9 @@ class WindowsFloatingSearchRequest {
     required this.isPrivate,
     this.showAiSearch = false,
     this.onOpenAiSearch,
+    this.searchMode = 'subscription',
+    this.onSearchModeChanged,
+    this.onOpenPanConfig,
     this.resolveTargetBarRect,
     required this.onCommitSearch,
     required this.onDismissed,
@@ -62,12 +68,14 @@ class _WindowsFloatingSearchOverlayState
 
   bool _expanding = false;
   bool _dismissing = false;
+  late String _activeMode;
   Rect? _startBarRect;
   Rect? _targetBarRect;
 
   @override
   void initState() {
     super.initState();
+    _activeMode = widget.request.searchMode;
     _controller = TextEditingController(text: widget.request.initialQuery);
     if (_controller.text.isNotEmpty) {
       _controller.selection = TextSelection(
@@ -383,7 +391,9 @@ class _WindowsFloatingSearchOverlayState
                                                     hintText: widget
                                                             .request.isPrivate
                                                         ? '在隐私空间中搜索影片…'
-                                                        : '搜索影片、剧集、演员…',
+                                                        : (_activeMode == 'pan'
+                                                            ? '搜索网盘分享资源（PanSou / 盘搜源）…'
+                                                            : '搜索影片、剧集、演员…'),
                                                     hintStyle: TextStyle(
                                                       color: t.inkTertiary,
                                                       fontSize: 14.5,
@@ -424,6 +434,55 @@ class _WindowsFloatingSearchOverlayState
                                                     _focusNode.requestFocus();
                                                   },
                                                 ),
+                                              if (widget.request
+                                                      .onSearchModeChanged !=
+                                                  null) ...[
+                                                const SizedBox(width: 4),
+                                                WinFluentButton(
+                                                  '订阅源',
+                                                  key: const ValueKey(
+                                                    'windows-floating-search-mode-vod',
+                                                  ),
+                                                  compact: true,
+                                                  selected:
+                                                      _activeMode != 'pan',
+                                                  onPressed: () {
+                                                    if (_activeMode ==
+                                                        'subscription') {
+                                                      return;
+                                                    }
+                                                    setState(() => _activeMode =
+                                                        'subscription');
+                                                    widget.request
+                                                        .onSearchModeChanged!(
+                                                      'subscription',
+                                                    );
+                                                    _focusNode.requestFocus();
+                                                  },
+                                                ),
+                                                const SizedBox(width: 4),
+                                                WinFluentButton(
+                                                  '盘搜',
+                                                  key: const ValueKey(
+                                                    'windows-floating-search-mode-pan',
+                                                  ),
+                                                  compact: true,
+                                                  selected:
+                                                      _activeMode == 'pan',
+                                                  onPressed: () {
+                                                    if (_activeMode == 'pan') {
+                                                      return;
+                                                    }
+                                                    setState(() =>
+                                                        _activeMode = 'pan');
+                                                    widget.request
+                                                        .onSearchModeChanged!(
+                                                      'pan',
+                                                    );
+                                                    _focusNode.requestFocus();
+                                                  },
+                                                ),
+                                              ],
                                               if (widget.request.showAiSearch &&
                                                   widget.request
                                                           .onOpenAiSearch !=

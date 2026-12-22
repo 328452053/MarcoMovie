@@ -1009,8 +1009,25 @@ final class MobileSettingsScreen {
                         "ms-live-stall-timeout"));
         addSection(a, body, "电视直播", null, liveRows);
 
-        // Section ③: 聚合搜索
+        // Section ③: 聚合搜索与盘搜
         List<View> searchRows = new ArrayList<>();
+        if (!a.privateMode) {
+            int panConfiguredCount = PanSearchHub.totalConfiguredCount(a);
+            searchRows.add(
+                    tagged(
+                            MobileSectionGroup.navRow(
+                                    a,
+                                    MobileIcons.IC_NETDISK,
+                                    TINT_BLUE,
+                                    "盘搜与 PanSou 接口配置",
+                                    panConfiguredCount > 0
+                                            ? ("自配 " + panConfiguredCount + " 个 + 订阅自动提取")
+                                            : "自配 PanSou / 自定义接口 / 订阅提取",
+                                    () ->
+                                            PanSearchHub.showConfigDialog(
+                                                    a, () -> reloadPreservingScroll(shell, sv))),
+                            "ms-pan-search-hub"));
+        }
         int searchGroupCount = MobileSearchPage.activeSearchGroupCount(a);
         searchRows.add(
                 tagged(

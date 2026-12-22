@@ -1529,11 +1529,22 @@ public final class CspEngine implements SourceEngine {
     }
 
     public static boolean eligible(Cms.Site s) {
-        return s != null
-                && s.type == 3
-                && s.api != null
-                && s.api.startsWith("csp_")
-                && s.api.substring(4).matches("[A-Za-z0-9_$.]+");
+        if (s == null || s.type != 3 || s.api == null) return false;
+        String api = s.api;
+        int len = api.length();
+        if (len <= 4 || !api.startsWith("csp_")) return false;
+        for (int i = 4; i < len; i++) {
+            char c = api.charAt(i);
+            boolean ok =
+                    (c >= 'A' && c <= 'Z')
+                            || (c >= 'a' && c <= 'z')
+                            || (c >= '0' && c <= '9')
+                            || c == '_'
+                            || c == '$'
+                            || c == '.';
+            if (!ok) return false;
+        }
+        return true;
     }
 
     private static final java.util.concurrent.ConcurrentHashMap<String, String>
@@ -2992,33 +3003,68 @@ public final class CspEngine implements SourceEngine {
                 }
                 boolean done = false;
                 boolean forceDirect = false;
-                for (int redirect = 0; redirect < 5 && !done; redirect++) {
+                InetAddress dohOverrideIp = null;
+                String dohOverrideHost = "";
+                String[] userAgents = {Cms.USER_AGENT, Cms.MOBILE_USER_AGENT, Cms.TVBOX_USER_AGENT};
+                int uaIdx = 0;
+                for (int redirect = 0; redirect < 10 && !done; redirect++) {
                     checkRequest();
+                    InetAddress activeDohIp =
+                            dohOverrideIp != null
+                                            && next.getHost() != null
+                                            && next.getHost().equalsIgnoreCase(dohOverrideHost)
+                                    ? dohOverrideIp
+                                    : null;
                     boolean canFallbackDirect =
-                            !forceDirect && ProxyAddress.hasActiveHttpProxy(next);
-                    HttpURLConnection c = ProxyAddress.openHttpConnection(next, forceDirect);
+                            !forceDirect
+                                    && activeDohIp == null
+                                    && ProxyAddress.hasActiveHttpProxy(next);
+                    HttpURLConnection c =
+                            activeDohIp != null
+                                    ? Cms.openConnectionWithOverride(next, activeDohIp, true)
+                                    : ProxyAddress.openHttpConnection(next, forceDirect);
                     boolean fastFail = RequestScope.isSearchFastFail();
                     c.setConnectTimeout(
-                            RequestScope.boundedTimeoutMs(fastFail ? 4000 : 10000, 1200));
-                    c.setReadTimeout(RequestScope.boundedTimeoutMs(fastFail ? 6000 : 18000, 1500));
+                            RequestScope.boundedTimeoutMs(fastFail ? 5000 : 12000, 1200));
+                    c.setReadTimeout(RequestScope.boundedTimeoutMs(fastFail ? 8000 : 25000, 1500));
                     c.setInstanceFollowRedirects(false);
-                    c.setRequestProperty("User-Agent", Cms.USER_AGENT);
+                    c.setRequestProperty("User-Agent", userAgents[uaIdx]);
+                    c.setRequestProperty("Accept", "*/*");
                     if (authorization != null) c.setRequestProperty("Authorization", authorization);
                     RequestScope.attach(c);
                     try {
                         int code;
                         try {
                             code = c.getResponseCode();
-                        } catch (ConnectException | SocketTimeoutException proxyIo) {
+                        } catch (ConnectException
+                                | SocketTimeoutException
+                                | javax.net.ssl.SSLException
+                                | EOFException
+                                | UnknownHostException proxyIo) {
                             if (canFallbackDirect) {
                                 forceDirect = true;
                                 redirect--;
                                 continue;
                             }
+                            if (activeDohIp == null) {
+                                List<InetAddress> dohAddrs = Cms.resolveViaDoh(next.getHost());
+                                if (!dohAddrs.isEmpty()) {
+                                    dohOverrideHost = next.getHost();
+                                    dohOverrideIp = dohAddrs.get(0);
+                                    forceDirect = true;
+                                    redirect--;
+                                    continue;
+                                }
+                            }
                             throw proxyIo;
                         }
                         if (canFallbackDirect && ProxyAddress.shouldRetryDirectAfterStatus(code)) {
                             forceDirect = true;
+                            redirect--;
+                            continue;
+                        }
+                        if (code == 403 && uaIdx + 1 < userAgents.length) {
+                            uaIdx++;
                             redirect--;
                             continue;
                         }
@@ -3055,6 +3101,11 @@ public final class CspEngine implements SourceEngine {
                                 out.write(b, 0, n);
                             }
                         }
+                        if (looksLikeHtmlInsteadOfJar(temp) && uaIdx + 1 < userAgents.length) {
+                            uaIdx++;
+                            redirect--;
+                            continue;
+                        }
                         done = true;
                     } finally {
                         RequestScope.detach(c);
@@ -3062,6 +3113,9 @@ public final class CspEngine implements SourceEngine {
                     }
                 }
                 if (!done) throw new IOException("插件重定向次数过多");
+                if (looksLikeHtmlInsteadOfJar(temp)) {
+                    throw new IOException("插件地址返回了网页内容而非 JAR/DEX 压缩包");
+                }
                 String actualMd5 = expected.isEmpty() ? "" : digest(temp, "MD5");
                 if (!expected.isEmpty() && !expected.equals(actualMd5))
                     throw new IOException("插件 MD5 与配置不一致，已拒绝加载");
@@ -3084,6 +3138,32 @@ public final class CspEngine implements SourceEngine {
             } finally {
                 temp.delete();
             }
+        }
+    }
+
+    static boolean looksLikeHtmlInsteadOfJar(File file) {
+        if (file == null || !file.isFile() || file.length() < 4) return true;
+        byte[] head = new byte[(int) Math.min(256L, file.length())];
+        try (InputStream in = new FileInputStream(file)) {
+            int read = in.read(head);
+            if (read < 4) return true;
+            if ((head[0] & 0xFF) == 0x50 && (head[1] & 0xFF) == 0x4B) return false;
+            String rawPrefix = new String(head, 0, read, "UTF-8");
+            if (!rawPrefix.isEmpty() && rawPrefix.charAt(0) == '\uFEFF') {
+                rawPrefix = rawPrefix.substring(1);
+            }
+            String prefix = rawPrefix.trim().toLowerCase(Locale.ROOT);
+            return prefix.startsWith("<!doctype html")
+                    || prefix.startsWith("<html")
+                    || prefix.startsWith("<head")
+                    || prefix.startsWith("<script")
+                    || prefix.startsWith("<!--")
+                    || prefix.startsWith("<?xml")
+                    || (prefix.startsWith("{")
+                            && prefix.contains("\"code\"")
+                            && !prefix.contains("dex"));
+        } catch (Exception ignored) {
+            return false;
         }
     }
 

@@ -300,17 +300,15 @@ final class TvDetailAllSourceSearchDialog {
             root.setClipChildren(false);
             root.setClipToPadding(false);
             root.setPadding(innerPadPx, a.dp(12), innerPadPx, a.dp(10));
-            GradientDrawable rootBg = new GradientDrawable();
-            rootBg.setColor(BG_DIALOG);
-            rootBg.setCornerRadius(a.dp(20));
-            rootBg.setStroke(Math.max(1, a.dp(1)), BORDER_DIALOG);
-            root.setBackground(rootBg);
+            root.setBackground(
+                    TvGlassTier.createLiquidPanel(a, a.dp(20), TvGlassTier.currentTier(a)));
 
             // Header with title, result count, source group and close action.
             LinearLayout header = a.row();
             header.setGravity(Gravity.CENTER_VERTICAL);
             header.setClipChildren(false);
             header.setClipToPadding(false);
+            header.setPadding(a.dp(2), a.dp(4), a.dp(4), a.dp(4));
 
             TextView titleTv = a.text("全源搜索 · " + query, 17f, TEXT_PRIMARY);
             TvUiIcon.attach(a, titleTv, TvUiIcon.Kind.SEARCH, 15, 7);
@@ -365,7 +363,7 @@ final class TvDetailAllSourceSearchDialog {
             filterRow.setGravity(Gravity.CENTER_VERTICAL);
             filterRow.setClipChildren(false);
             filterRow.setClipToPadding(false);
-            filterRow.setPadding(a.dp(2), a.dp(6), a.dp(8), a.dp(6));
+            filterRow.setPadding(a.dp(6), a.dp(6), a.dp(8), a.dp(6));
             filterScroll.addView(filterRow, new FrameLayout.LayoutParams(-2, -2));
             LinearLayout.LayoutParams fsLp = new LinearLayout.LayoutParams(-1, -2);
             fsLp.topMargin = a.dp(4);
@@ -403,6 +401,7 @@ final class TvDetailAllSourceSearchDialog {
             emptyActions.setGravity(Gravity.CENTER_VERTICAL);
             emptyActions.setClipChildren(false);
             emptyActions.setClipToPadding(false);
+            emptyActions.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
             LinearLayout.LayoutParams eaLp = new LinearLayout.LayoutParams(-1, -2);
             eaLp.topMargin = a.dp(12);
             emptyBox.addView(emptyActions, eaLp);

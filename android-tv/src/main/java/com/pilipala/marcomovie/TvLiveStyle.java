@@ -98,7 +98,10 @@ final class TvLiveStyle {
         return drawable;
     }
 
-    static GradientDrawable panel(MainActivity a, int radius) {
+    static Drawable panel(MainActivity a, int radius) {
+        if (a != null && a.isTvDevice()) {
+            return TvGlassTier.createLiquidPanel(a, a.dp(radius), TvGlassTier.currentTier(a));
+        }
         return rounded(a, reducedTransparency(a) ? PANEL_OPAQUE : PANEL, radius);
     }
 

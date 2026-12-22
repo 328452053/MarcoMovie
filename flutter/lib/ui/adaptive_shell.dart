@@ -36,6 +36,7 @@ import '../core/local_media_proxy.dart';
 import '../core/mdk_platform_player.dart';
 import '../core/models.dart';
 import '../core/netdisk_service.dart';
+import '../core/pan_search_hub.dart';
 import '../core/python_source_host.dart';
 import '../core/storage_service.dart';
 import '../core/ohos_runtime.dart';
@@ -52,6 +53,7 @@ import 'windows/windows_fluent_tokens.dart';
 import 'windows/windows_hero_stage.dart';
 import 'windows/windows_live_workspace.dart';
 import 'windows/windows_nav_rail.dart';
+import 'windows/windows_pan_search_dialog.dart';
 import 'windows/windows_source_health_panel.dart';
 import 'windows/windows_tmdb_settings_card.dart';
 import 'windows_title_bar.dart';
@@ -1394,6 +1396,26 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     return _privateSessionUnlocked
         ? cfg.privateSupportedSites
         : cfg.publicSupportedSites;
+  }
+
+  bool get _isWindowsDualSearchPlatform =>
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.windows &&
+      !OhosRuntime.isOhos;
+
+  PanSearchMode get _activePanSearchMode =>
+      PanSearchMode.fromWire(widget.storage.panSearchMode);
+
+  List<CmsSite> get _activeModeSearchSites {
+    if (!_isWindowsDualSearchPlatform) {
+      return _visibleSupportedSites;
+    }
+    return PanSearchHub.partitionSitesForMode(
+      subscriptionSites: _visibleSupportedSites,
+      mode: _activePanSearchMode,
+      storage: widget.storage,
+      isPrivateSession: _privateSessionUnlocked,
+    );
   }
   List<LiveSource> get _visibleLives {
     final cfg = _config;
@@ -4053,7 +4075,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   }
   Future<void> _runGlobalSearch(String keyword) async {
     final trimmed = keyword.trim();
-    if (trimmed.isEmpty || _config == null) return;
+    if (trimmed.isEmpty) return;
+    if (_config == null && !_isWindowsDualSearchPlatform) return;
     final epoch = ++_searchEpoch;
     await _searchSubscription?.cancel();
     _searchSubscription = null;
@@ -4062,7 +4085,20 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       forPrivate: _privateSessionUnlocked,
     );
     if (!mounted || epoch != _searchEpoch) return;
-    final allSites = _visibleSupportedSites;
+    final allSites = _activeModeSearchSites;
+    if (allSites.isEmpty) {
+      setState(() {
+        _searching = false;
+        _searchResults.clear();
+        _searchNotices.clear();
+        _searchVerificationSites.clear();
+        _searchSiteFilterKey = '';
+        _searchKeyword = trimmed;
+        _searchPerformed = true;
+      });
+      _notifySearchUi();
+      return;
+    }
     final hasSelectedSite = _searchSiteFilterKey.isNotEmpty &&
         allSites.any((s) => '${s.subscriptionId}:${s.key}' == _searchSiteFilterKey);
     final orderedSites = hasSelectedSite
@@ -4167,7 +4203,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   }
 
   String _searchSourceLabel(CmsSite site) => searchSourceLabel(
-      site, _visibleSupportedSites, widget.storage.getSubscriptions());
+      site, _activeModeSearchSites, widget.storage.getSubscriptions());
 
   static String _formatLiveError(String sourceName, Object error) {
     if (error is FormatException) {

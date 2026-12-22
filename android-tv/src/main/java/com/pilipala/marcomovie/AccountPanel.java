@@ -370,21 +370,54 @@ final class AccountPanel {
         return ordered;
     }
 
+    private static final class ConfigCentersCacheSnapshot {
+        final java.lang.ref.WeakReference<Cms.Config> configRef;
+        final String selectedKey;
+        final String preferredCenter;
+        final java.util.List<Cms.Site> sites;
+
+        ConfigCentersCacheSnapshot(
+                Cms.Config cfg,
+                String selectedKey,
+                String preferredCenter,
+                java.util.List<Cms.Site> sites) {
+            this.configRef = new java.lang.ref.WeakReference<>(cfg);
+            this.selectedKey = selectedKey;
+            this.preferredCenter = preferredCenter;
+            this.sites = sites;
+        }
+    }
+
+    private static volatile ConfigCentersCacheSnapshot configCentersCache;
+
     static java.util.List<Cms.Site> findAllConfigCenterSites(MainActivity a) {
         if (a == null || a.config == null) return java.util.Collections.emptyList();
-        String activeGroup = "";
+        Cms.Config cfg = a.config;
         String selectedKey = a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
+        String preferredCenter =
+                a.prefs != null ? a.prefs.getString(Prefs.ACCOUNT_CONFIG_CENTER_KEY, "") : "";
+        ConfigCentersCacheSnapshot snap = configCentersCache;
+        if (snap != null
+                && snap.configRef.get() == cfg
+                && selectedKey.equals(snap.selectedKey)
+                && preferredCenter.equals(snap.preferredCenter)) {
+            return snap.sites;
+        }
+        String activeGroup = "";
         if (!selectedKey.isEmpty()) {
-            for (Cms.Site s : a.config.sites) {
+            for (Cms.Site s : cfg.sites) {
                 if (s != null && selectedKey.equals(s.key)) {
                     activeGroup = SourcePicker.siteGroup(s);
                     break;
                 }
             }
         }
-        String preferredCenter =
-                a.prefs != null ? a.prefs.getString(Prefs.ACCOUNT_CONFIG_CENTER_KEY, "") : "";
-        return collectConfigCenterSites(a.config.sites, activeGroup, preferredCenter);
+        java.util.List<Cms.Site> resolved =
+                java.util.Collections.unmodifiableList(
+                        collectConfigCenterSites(cfg.sites, activeGroup, preferredCenter));
+        configCentersCache =
+                new ConfigCentersCacheSnapshot(cfg, selectedKey, preferredCenter, resolved);
+        return resolved;
     }
 
     static Cms.Site findConfigCenterSite(MainActivity a) {
@@ -1937,6 +1970,10 @@ final class AccountPanel {
                 centerScroll.setTag("account-config-center-tabs");
                 centerScroll.setHorizontalScrollBarEnabled(false);
                 centerScroll.setClipChildren(false);
+                centerScroll.setClipToPadding(false);
+                centerTabsRow.setClipChildren(false);
+                centerTabsRow.setClipToPadding(false);
+                centerTabsRow.setPadding(a.dp(4), a.dp(4), a.dp(6), a.dp(4));
                 centerScroll.addView(centerTabsRow, new FrameLayout.LayoutParams(-2, -2));
                 LinearLayout.LayoutParams cslp = new LinearLayout.LayoutParams(-1, -2);
                 cslp.bottomMargin = a.dp(8);
@@ -1948,6 +1985,10 @@ final class AccountPanel {
                     new android.widget.HorizontalScrollView(a);
             catScroll.setHorizontalScrollBarEnabled(false);
             catScroll.setClipChildren(false);
+            catScroll.setClipToPadding(false);
+            embedCatsRow.setClipChildren(false);
+            embedCatsRow.setClipToPadding(false);
+            embedCatsRow.setPadding(a.dp(4), a.dp(4), a.dp(6), a.dp(4));
             catScroll.addView(embedCatsRow, new FrameLayout.LayoutParams(-2, -2));
             LinearLayout.LayoutParams csLp = new LinearLayout.LayoutParams(-1, -2);
             csLp.bottomMargin = a.dp(8);
@@ -2868,7 +2909,11 @@ final class AccountPanel {
         icLp.rightMargin = a.dp(8);
         row.addView(iconCircle, icLp);
 
-        TextView orderTv = a.text("盘序优先：夸父 > 优汐 > 嘟嘟 > 阿狸", 13.5f, Color.WHITE);
+        TextView orderTv =
+                a.text(
+                        "盘序优先：" + TvNetdiskOrderStore.driveSummary(a, 4),
+                        13.5f,
+                        Color.WHITE);
         orderTv.setTypeface(null, Typeface.BOLD);
         orderTv.setSingleLine(true);
         orderTv.setEllipsize(TextUtils.TruncateAt.END);

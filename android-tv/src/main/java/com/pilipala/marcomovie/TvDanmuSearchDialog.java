@@ -84,7 +84,7 @@ final class TvDanmuSearchDialog {
         if (!defaultQuery.isEmpty()) input.setSelection(defaultQuery.length());
         input.setTextColor(MainActivity.WHITE);
         input.setHintTextColor(0x88ffffff);
-        input.setHint("输入剧名（支持网盘加长文件名自动精简）");
+        input.setHint("输入剧名（支持 danmu_api 平台过滤，如 庆余年 @tencent）");
         input.setTextSize(13.5f);
         input.setMinHeight(a.dp(42));
         input.setMinimumHeight(a.dp(42));

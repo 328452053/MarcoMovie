@@ -211,6 +211,8 @@ CLOUD_SHARE_HOSTS = {
     'android-mobile/src/main/java/com/pilipala/marcomovie/NetdiskAuthService.java': {'auth.aliyundrive.com', 'login.123pan.com', 'passport.bilibili.com', 'qrcodeapi.115.com', 'pc-api.uc.cn', 'open-api-drive.uc.cn', 'api.extscreen.com'},
     'android-mobile/src/main/java/com/pilipala/marcomovie/ExtendedQrLogin.java': {'www.123pan.com'},
     'android-tv/src/main/java/com/pilipala/marcomovie/TvCloudShareResolver.java': {'pc-api.uc.cn'},
+    'android-tv/src/main/java/com/pilipala/marcomovie/PanSearchHub.java': {'pc-api.uc.cn'},
+    'android-mobile/src/main/java/com/pilipala/marcomovie/PanSearchHub.java': {'pc-api.uc.cn'},
     'android-tv/src/main/java/com/pilipala/marcomovie/TvUcTvOpenApi.java': {'open-api-drive.uc.cn', 'api.extscreen.com'},
     'android-tv/src/main/java/com/pilipala/marcomovie/TvNetdiskDriveClient.java': {'pc-api.uc.cn', 'd.pcs.baidu.com', 'api.aliyundrive.com', 'auth.aliyundrive.com', 'webapi.115.com', '115.com'},
     'android-mobile/src/main/java/com/pilipala/marcomovie/PersonalNetdiskLibrary.java': {'pc-api.uc.cn', 'open-api-drive.uc.cn', 'api.extscreen.com', 'd.pcs.baidu.com', 'c.pcs.baidu.com', 'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},

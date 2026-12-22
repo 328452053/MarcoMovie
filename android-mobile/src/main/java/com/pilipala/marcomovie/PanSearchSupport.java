@@ -61,12 +61,19 @@ final class PanSearchSupport {
         "wanpan.php",
         "aipanso",
         "qimiao",
-        "cilixiong"
+        "cilixiong",
+        "seedhub",
+        "juju"
     };
 
     private static final String[] PAN_SEARCH_NAME_TOKENS = {
         "盘搜",
         "盤搜",
+        "搜盘",
+        "聚剧",
+        "四盘",
+        "三盘",
+        "双盘",
         "剧搜",
         "劇搜",
         "聚搜",

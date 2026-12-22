@@ -33,6 +33,7 @@ import 'windows_system_proxy.dart';
 import 'source_playback.dart';
 import 'source_verification.dart';
 import 'models.dart';
+import 'pan_search_hub.dart';
 import 'personal_netdisk_library.dart';
 import 'quark_drive.dart';
 import 'quark_account.dart';
@@ -1583,6 +1584,9 @@ class CmsClient {
   String _detailAction(CmsSite site) => site.type == 0 ? 'videolist' : 'detail';
 
   Future<(List<CmsCategory>, CmsListing)> fetchHome(CmsSite site) async {
+    if (site.isPanSearchHub) {
+      return (const <CmsCategory>[], const CmsListing());
+    }
     site = site.resolvedAdapterSite;
     _requireSourceAdapter(site);
     if (_usesSpiderGateway(site)) {
@@ -1724,6 +1728,9 @@ class CmsClient {
     List<String> childIds = const [],
     CmsFilter? filter,
   }) async {
+    if (site.isPanSearchHub) {
+      return const CmsListing();
+    }
     site = site.resolvedAdapterSite;
     _requireSourceAdapter(site);
     if (_usesSpiderGateway(site)) {
@@ -1948,6 +1955,15 @@ class CmsClient {
     String keyword, {
     int page = 1,
   }) async {
+    if (site.isPanSearchHub) {
+      return PanSearchHub.fetchSearch(
+        site,
+        keyword,
+        page: page,
+        httpClient: _http,
+        timeout: timeout,
+      );
+    }
     site = site.resolvedAdapterSite;
     _requireSourceAdapter(site);
     if (_usesSpiderGateway(site)) {
@@ -3211,6 +3227,12 @@ class CmsClient {
     bool forceRefresh = false,
     bool bypassFallbackLines = false,
   }) async {
+    if (site.isPanSearchHub) {
+      return _mergeDetail(
+        PanSearchHub.resolveDetailVideo(site, fallback),
+        fallback,
+      );
+    }
     site = site.resolvedAdapterSite;
     if (fallback.id.startsWith('mmquark://owned?')) {
       return _mergeDetail(CmsVideo(id: fallback.id, title: fallback.title,

@@ -61,12 +61,19 @@ final class PanSearchSupport {
         "wanpan.php",
         "aipanso",
         "qimiao",
-        "cilixiong"
+        "cilixiong",
+        "seedhub",
+        "juju"
     };
 
     private static final String[] PAN_SEARCH_NAME_TOKENS = {
         "盘搜",
         "盤搜",
+        "搜盘",
+        "聚剧",
+        "四盘",
+        "三盘",
+        "双盘",
         "剧搜",
         "劇搜",
         "聚搜",
@@ -107,6 +114,67 @@ final class PanSearchSupport {
         "tg频道搜索",
         "tg群组搜索"
     };
+
+    private static final String[] PAN_SEARCH_NORM_NAME_TOKENS =
+            buildNormalizedNameTokens(PAN_SEARCH_NAME_TOKENS);
+
+    private static String[] buildNormalizedNameTokens(String[] rawTokens) {
+        String[] out = new String[rawTokens.length];
+        for (int i = 0; i < rawTokens.length; i++) {
+            out[i] = stripTokenSeparators(rawTokens[i]);
+        }
+        return out;
+    }
+
+    private static String stripTokenSeparators(String s) {
+        if (s == null || s.isEmpty()) return "";
+        int len = s.length();
+        StringBuilder sb = null;
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            boolean sep =
+                    Character.isWhitespace(c) || c == '┃' || c == '|' || c == '丨' || c == '｜';
+            if (sep) {
+                if (sb == null) {
+                    sb = new StringBuilder(len);
+                    sb.append(s, 0, i);
+                }
+            } else if (sb != null) {
+                sb.append(c);
+            }
+        }
+        return sb == null ? s : sb.toString();
+    }
+
+    private static String stripNameSeparators(String s) {
+        if (s == null || s.isEmpty()) return "";
+        int len = s.length();
+        StringBuilder sb = null;
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            boolean sep =
+                    Character.isWhitespace(c)
+                            || c == '┃'
+                            || c == '|'
+                            || c == '丨'
+                            || c == '｜'
+                            || c == '·'
+                            || c == '•'
+                            || c == '-'
+                            || c == '_'
+                            || c == '/'
+                            || c == '\\';
+            if (sep) {
+                if (sb == null) {
+                    sb = new StringBuilder(len);
+                    sb.append(s, 0, i);
+                }
+            } else if (sb != null) {
+                sb.append(c);
+            }
+        }
+        return sb == null ? s : sb.toString();
+    }
 
     private static final String[] PLACEHOLDER_FAILURE_MARKERS = {
         "网盘解析失败",
@@ -172,7 +240,7 @@ final class PanSearchSupport {
         String api = site.api == null ? "" : site.api.trim().toLowerCase(Locale.ROOT);
         String key = site.key == null ? "" : site.key.trim().toLowerCase(Locale.ROOT);
         String name = site.name == null ? "" : site.name.trim().toLowerCase(Locale.ROOT);
-        String normName = name.replaceAll("[\\s┃|丨｜·•\\-_/\\\\]+", "");
+        String normName = stripNameSeparators(name);
         if (api.contains("config")
                 || api.contains("mydrive")
                 || api.contains("setting")
@@ -184,11 +252,13 @@ final class PanSearchSupport {
                 || normName.contains("云盘配置")) {
             return false;
         }
-        for (String tok : PAN_SEARCH_API_TOKENS) {
+        for (int i = 0; i < PAN_SEARCH_API_TOKENS.length; i++) {
+            String tok = PAN_SEARCH_API_TOKENS[i];
             if (api.contains(tok) || key.contains(tok)) return true;
         }
-        for (String tok : PAN_SEARCH_NAME_TOKENS) {
-            if (name.contains(tok) || normName.contains(tok.replaceAll("[\\s┃|丨｜]+", ""))) {
+        for (int i = 0; i < PAN_SEARCH_NAME_TOKENS.length; i++) {
+            if (name.contains(PAN_SEARCH_NAME_TOKENS[i])
+                    || normName.contains(PAN_SEARCH_NORM_NAME_TOKENS[i])) {
                 return true;
             }
         }

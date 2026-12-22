@@ -45,7 +45,7 @@ final class TvDetailHost {
     static final class SourceCandidate {
         final Cms.Site site;
         final Cms.Video listing;
-        volatile Cms.Video resolvedDetail;
+        final Cms.Video resolvedDetail;
         final int matchScore;
         final long latencyMs;
         final String qualityTag;
@@ -1133,6 +1133,48 @@ final class TvDetailHost {
                 });
     }
 
+    private static String resolveCurrentWarehouseLabelFast(MainActivity a) {
+        if (a != null && a.multiSourceStore != null) {
+            try {
+                return a.multiSourceStore.resolveActiveWarehouseLabelFast(a.config);
+            } catch (Throwable ignored) {
+            }
+        }
+        return "默认片库";
+    }
+
+    private static void refreshWarehouseLabelAsync(
+            final MainActivity a, final TvV17DetailScreen ui, final Valid valid) {
+        if (a == null
+                || ui == null
+                || a.worker == null
+                || a.multiSourceStore == null
+                || a.configStore == null
+                || a.privateMode) {
+            return;
+        }
+        final Cms.Config cfgSnap = a.config;
+        a.worker.execute(
+                () -> {
+                    if (valid != null && !valid.get()) return;
+                    final String resolved;
+                    try {
+                        resolved =
+                                a.multiSourceStore.resolveActiveWarehouseLabel(
+                                        new ConfigLibrary(a.configStore.directory), cfgSnap);
+                    } catch (Throwable ignored) {
+                        return;
+                    }
+                    if (resolved == null || resolved.isEmpty()) return;
+                    a.ui.post(
+                            () -> {
+                                if ((valid == null || valid.get()) && a.config == cfgSnap) {
+                                    ui.setWarehouseLabel(resolved);
+                                }
+                            });
+                });
+    }
+
     private static String resolveCurrentWarehouseLabel(MainActivity a) {
         if (a != null && a.multiSourceStore != null && a.configStore != null && !a.privateMode) {
             try {
@@ -1231,7 +1273,6 @@ final class TvDetailHost {
                     if (targetOv != null) {
                         TvSeriesScrapeDialog.applyOverrideToVideo(loaded, targetOv);
                     }
-                    cand.resolvedDetail = loaded;
                     SourceCandidate selected =
                             new SourceCandidate(
                                     cand.site, cand.listing, loaded, 1000, cand.latencyMs);
@@ -1402,21 +1443,109 @@ final class TvDetailHost {
         }
         session.queryWork = targetVideo;
         final int cacheEpoch = a.engineEpoch;
-        List<Cms.Site> allSources = collectUserSearchableSites(a);
-        String activeKey =
+        final String activeKeySnap =
                 activeSite[0] != null && !TvCuratedHome.isCuratedSite(activeSite[0])
                         ? activeSite[0].key
                         : "";
-        String excludeKey = bindFirstPlayable ? "" : activeKey;
-        String primaryKey =
-                !activeKey.isEmpty() ? activeKey : a.prefs.getString(Prefs.SELECTED_SITE, "");
-        if (bindFirstPlayable) allSources = cardSearchSites(a, allSources, primaryKey);
-        final List<Cms.Site> orderedSites =
+        final String excludeKey = bindFirstPlayable ? "" : activeKeySnap;
+        final String primaryKey =
+                !activeKeySnap.isEmpty()
+                        ? activeKeySnap
+                        : a.prefs.getString(Prefs.SELECTED_SITE, "");
+        if (a.worker != null) {
+            a.worker.execute(
+                    () -> {
+                        if (!valid.get() || session.cancelled.get()) return;
+                        List<Cms.Site> bgSources = collectUserSearchableSites(a);
+                        if (bindFirstPlayable) {
+                            bgSources = cardSearchSites(a, bgSources, primaryKey);
+                        }
+                        final List<Cms.Site> allSourcesFinal = bgSources;
+                        final List<Cms.Site> orderedFinal =
+                                selectPreSearchSources(
+                                        bgSources,
+                                        primaryKey,
+                                        excludeKey,
+                                        bindFirstPlayable
+                                                ? bgSources.size()
+                                                : INLINE_PRE_SEARCH_MAX_SOURCES);
+                        a.ui.post(
+                                () -> {
+                                    if (!valid.get() || session.cancelled.get()) return;
+                                    launchPreparedPreSearch(
+                                            a,
+                                            ui,
+                                            valid,
+                                            context,
+                                            targetVideo,
+                                            query,
+                                            session,
+                                            activeSite,
+                                            activeVideo,
+                                            activeBookmark,
+                                            screen,
+                                            bindFirstPlayable,
+                                            detailBoundFlag,
+                                            activeSourceRequestSerial,
+                                            onBoundCallback,
+                                            cacheEpoch,
+                                            activeKeySnap,
+                                            allSourcesFinal,
+                                            orderedFinal);
+                                });
+                    });
+            return;
+        }
+        List<Cms.Site> syncSources = collectUserSearchableSites(a);
+        if (bindFirstPlayable) syncSources = cardSearchSites(a, syncSources, primaryKey);
+        List<Cms.Site> syncOrdered =
                 selectPreSearchSources(
-                        allSources,
+                        syncSources,
                         primaryKey,
                         excludeKey,
-                        bindFirstPlayable ? allSources.size() : INLINE_PRE_SEARCH_MAX_SOURCES);
+                        bindFirstPlayable ? syncSources.size() : INLINE_PRE_SEARCH_MAX_SOURCES);
+        launchPreparedPreSearch(
+                a,
+                ui,
+                valid,
+                context,
+                targetVideo,
+                query,
+                session,
+                activeSite,
+                activeVideo,
+                activeBookmark,
+                screen,
+                bindFirstPlayable,
+                detailBoundFlag,
+                activeSourceRequestSerial,
+                onBoundCallback,
+                cacheEpoch,
+                activeKeySnap,
+                syncSources,
+                syncOrdered);
+    }
+
+    private static void launchPreparedPreSearch(
+            final MainActivity a,
+            final TvV17DetailScreen ui,
+            final Valid valid,
+            final TvSearchContext context,
+            final Cms.Video targetVideo,
+            final String query,
+            final PreSearchSession session,
+            final Cms.Site[] activeSite,
+            final Cms.Video[] activeVideo,
+            final WatchHistory.Entry[] activeBookmark,
+            final MainActivity.Screen screen,
+            final boolean bindFirstPlayable,
+            final boolean[] detailBoundFlag,
+            final int[] activeSourceRequestSerial,
+            final Runnable onBoundCallback,
+            final int cacheEpoch,
+            final String activeKey,
+            final List<Cms.Site> allSources,
+            final List<Cms.Site> orderedSites) {
         final int firstBatchSize = Math.min(INLINE_PRE_SEARCH_MAX_SOURCES, orderedSites.size());
         final List<Cms.Site> targetSites = orderedSites.subList(0, firstBatchSize);
         final List<Cms.Site> remainingSites =
@@ -1425,7 +1554,10 @@ final class TvDetailHost {
             List<SourceCandidate> cur = session.snapshot(activeKey);
             ui.setPreSearchStatus(cur.isEmpty() ? "当前仓库暂无可搜索片源" : ("已聚合 " + cur.size() + " 个可播片源"));
             if (bindFirstPlayable && !detailBoundFlag[0] && cur.isEmpty()) {
-                ui.setSourceFailure("当前仓库暂无可搜索片源，可切换其他仓库");
+                ui.setSourceFailure(
+                        allSources.isEmpty()
+                                ? "尚未配置可用片源，可点击下方「换仓」或前往设置导入"
+                                : "当前仓库暂无可搜索片源，可切换其他仓库");
             }
             return;
         }
@@ -2276,7 +2408,7 @@ final class TvDetailHost {
 
         final String query = initialVideo.title != null ? initialVideo.title.trim() : "";
         ui.setWarehouseControl(
-                resolveCurrentWarehouseLabel(a),
+                resolveCurrentWarehouseLabelFast(a),
                 () ->
                         showWarehouseSwitcher(
                                 a,
@@ -2291,6 +2423,7 @@ final class TvDetailHost {
                                 activeVideo,
                                 activeBookmark,
                                 query));
+        refreshWarehouseLabelAsync(a, ui, valid);
         if (site != null && site.key != null && !site.key.isEmpty()) {
             a.lastActiveDetailSiteKey = site.key;
         }
@@ -2301,6 +2434,7 @@ final class TvDetailHost {
                 () -> {
                     if (pendingDeferredPreSearch[0] != null) {
                         a.ui.removeCallbacks(pendingDeferredPreSearch[0]);
+                        ui.view.removeCallbacks(pendingDeferredPreSearch[0]);
                         pendingDeferredPreSearch[0] = null;
                     }
                 };
@@ -2415,7 +2549,12 @@ final class TvDetailHost {
                 ui.setAllSourceSearchLabel("🔍 查找备用来源");
                 ui.setPreSearchStatus("优先加载上次片源…向右可提前查找备用来源");
             } else {
-                launchPreSearchOnce.run();
+                pendingDeferredPreSearch[0] =
+                        () -> {
+                            pendingDeferredPreSearch[0] = null;
+                            launchPreSearchOnce.run();
+                        };
+                a.ui.postDelayed(pendingDeferredPreSearch[0], 32L);
             }
         }
 
@@ -2929,13 +3068,14 @@ final class TvDetailHost {
             sources.add(site);
         }
         final String selected = a.prefs.getString(Prefs.SELECTED_SITE, "");
+        final String preferredRaw = a.prefs.getString(Prefs.PREFERRED_SITE, "");
         Collections.sort(
                 sources,
                 (x, y) ->
                         Boolean.compare(
-                                !(SourcePreferences.isPreferred(a, x)
+                                !(SourcePreferences.matchesPreferredValue(preferredRaw, x)
                                         || Objects.equals(x.key, selected)),
-                                !(SourcePreferences.isPreferred(a, y)
+                                !(SourcePreferences.matchesPreferredValue(preferredRaw, y)
                                         || Objects.equals(y.key, selected))));
         sources = GlobalSearchScreen.deduplicateSearchSites(a.config, sources);
         if (a.isTvDevice() && a.tvSourceCheck != null) {
@@ -3146,7 +3286,7 @@ final class TvDetailHost {
                             (pickedSite, pickedVideo) -> a.openListing(pickedSite, pickedVideo));
                 });
         ui.setWarehouseControl(
-                resolveCurrentWarehouseLabel(a),
+                resolveCurrentWarehouseLabelFast(a),
                 () ->
                         showWarehouseSwitcher(
                                 a,
@@ -3161,6 +3301,7 @@ final class TvDetailHost {
                                 activeVideo,
                                 activeBookmark,
                                 query));
+        refreshWarehouseLabelAsync(a, ui, valid);
         ui.setSourceSelectListener(
                 buildManualSourceSelectListener(
                         a,
@@ -3174,6 +3315,7 @@ final class TvDetailHost {
                         activeSourceRequestSerial,
                         query));
 
+        final Runnable[] pendingCuratedPreSearch = new Runnable[1];
         ui.view.addOnAttachStateChangeListener(
                 new View.OnAttachStateChangeListener() {
                     @Override
@@ -3181,6 +3323,10 @@ final class TvDetailHost {
 
                     @Override
                     public void onViewDetachedFromWindow(View v) {
+                        if (pendingCuratedPreSearch[0] != null) {
+                            a.ui.removeCallbacks(pendingCuratedPreSearch[0]);
+                            pendingCuratedPreSearch[0] = null;
+                        }
                         if (sessionRef[0] != null) sessionRef[0].cancel();
                     }
                 });
@@ -3190,30 +3336,29 @@ final class TvDetailHost {
         screen.focus = initialLoadingFocusTag();
         a.restore(screen);
 
-        List<Cms.Site> allSources = collectUserSearchableSites(a);
-        if (allSources.isEmpty()) {
-            ui.setSourceFailure("尚未配置可用片源，可点击下方「换仓」或前往设置导入");
-            ui.setPreSearchStatus("当前仓库暂无可搜索片源");
-            return;
-        }
-
         ui.setLoadingStatus("正在并发匹配片源…");
-        startConcurrentPreSearch(
-                a,
-                ui,
-                valid,
-                contextRef[0],
-                curated,
-                query,
-                sessionRef[0],
-                activeSite,
-                activeVideo,
-                activeBookmark,
-                screen,
-                true,
-                detailBound,
-                activeSourceRequestSerial,
-                () -> focusReadyPlayIfAtEntry(a, screen, ui));
+        pendingCuratedPreSearch[0] =
+                () -> {
+                    pendingCuratedPreSearch[0] = null;
+                    if (!valid.get() || sessionRef[0].cancelled.get()) return;
+                    startConcurrentPreSearch(
+                            a,
+                            ui,
+                            valid,
+                            contextRef[0],
+                            curated,
+                            query,
+                            sessionRef[0],
+                            activeSite,
+                            activeVideo,
+                            activeBookmark,
+                            screen,
+                            true,
+                            detailBound,
+                            activeSourceRequestSerial,
+                            () -> focusReadyPlayIfAtEntry(a, screen, ui));
+                };
+        a.ui.postDelayed(pendingCuratedPreSearch[0], 32L);
     }
 
     private static void mountDetail(

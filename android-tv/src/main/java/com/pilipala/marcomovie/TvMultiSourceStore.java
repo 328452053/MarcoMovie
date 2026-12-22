@@ -3206,6 +3206,69 @@ final class TvMultiSourceStore {
         return out;
     }
 
+    /**
+     * Non-blocking fast path for UI-thread callers (such as Detail entry) that resolves the active
+     * warehouse label purely from in-memory cached state and {@code activeConfig.depots} without
+     * touching {@link ConfigLibrary#LOCK}, flash disk I/O, SHA-256, or multi-MB JSON parsing.
+     */
+    String resolveActiveWarehouseLabelFast(Cms.Config activeConfig) {
+        State st = null;
+        synchronized (LOCK) {
+            if (cachedState != null) {
+                st = cachedState.copy();
+            }
+        }
+        if (st != null && st.initialized && !st.subscriptions.isEmpty()) {
+            SubscriptionRecord active = st.findById(st.currentSubscriptionId);
+            if (active == null || !active.enabled) {
+                for (SubscriptionRecord r : st.subscriptions) {
+                    if (r.enabled) {
+                        active = r;
+                        break;
+                    }
+                }
+            }
+            if (active != null) {
+                if (activeConfig != null && activeConfig.depots != null && activeConfig.origin != null) {
+                    String curOrigin = activeConfig.origin.trim();
+                    for (int i = 0; i < activeConfig.depots.length(); i++) {
+                        JSONObject dep = activeConfig.depots.optJSONObject(i);
+                        if (dep == null) continue;
+                        if (curOrigin.equals(dep.optString("url", "").trim())) {
+                            String dName = dep.optString("name", "").trim();
+                            if (!dName.isEmpty()) {
+                                return active.name.isEmpty() || active.name.equals(dName)
+                                        ? dName
+                                        : (active.name + " · " + dName);
+                            }
+                            break;
+                        }
+                    }
+                }
+                if (active.name != null && !active.name.trim().isEmpty()) {
+                    return active.name.trim();
+                }
+            }
+        }
+        if (activeConfig != null) {
+            if (activeConfig.depots != null && activeConfig.origin != null) {
+                String curOrigin = activeConfig.origin.trim();
+                for (int i = 0; i < activeConfig.depots.length(); i++) {
+                    JSONObject dep = activeConfig.depots.optJSONObject(i);
+                    if (dep != null && curOrigin.equals(dep.optString("url", "").trim())) {
+                        String dName = dep.optString("name", "").trim();
+                        if (!dName.isEmpty()) return dName;
+                    }
+                }
+            }
+            String derived =
+                    SubscriptionManager.deriveGroupName(
+                            "", activeConfig.origin, activeConfig, 1, null);
+            if (derived != null && !derived.trim().isEmpty()) return derived.trim();
+        }
+        return "默认片库";
+    }
+
     String resolveActiveWarehouseLabel(ConfigLibrary library, Cms.Config activeConfig) {
         State st = readState();
         if (st.initialized && !st.subscriptions.isEmpty()) {
@@ -3219,6 +3282,24 @@ final class TvMultiSourceStore {
                 }
             }
             if (active != null) {
+                if (activeConfig != null && activeConfig.depots != null && activeConfig.origin != null) {
+                    String curOrigin = activeConfig.origin.trim();
+                    if (!curOrigin.isEmpty()) {
+                        for (int i = 0; i < activeConfig.depots.length(); i++) {
+                            JSONObject dep = activeConfig.depots.optJSONObject(i);
+                            if (dep == null) continue;
+                            if (curOrigin.equals(dep.optString("url", "").trim())) {
+                                String dName = dep.optString("name", "").trim();
+                                if (!dName.isEmpty()) {
+                                    return active.name.isEmpty() || active.name.equals(dName)
+                                            ? dName
+                                            : (active.name + " · " + dName);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
                 if (library != null) {
                     try {
                         ConfigLibrary.Entry entry = findLibraryEntry(library.entries(), active);

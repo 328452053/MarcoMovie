@@ -261,10 +261,13 @@ public final class JsEngine implements SourceEngine {
         if (s.api == null) return false;
         if (s.api.trim().toLowerCase(Locale.ROOT).startsWith("csp_")) return false;
         if (s.api.startsWith("file://")) {
-            return s.api.split("[?#]", 2)[0].toLowerCase(Locale.ROOT).matches(".*\\.(m?js|py)");
+            String lowerClean = stripQueryAndFragment(s.api).toLowerCase(Locale.ROOT);
+            return lowerClean.endsWith(".js")
+                    || lowerClean.endsWith(".mjs")
+                    || lowerClean.endsWith(".py");
         }
         if (Cms.isHttp(s.api)) {
-            String clean = s.api.split("[?#]", 2)[0];
+            String clean = stripQueryAndFragment(s.api);
             String lowerClean = clean.toLowerCase(Locale.ROOT);
             if (lowerClean.endsWith(".jar")) return false;
             try {
@@ -276,6 +279,14 @@ public final class JsEngine implements SourceEngine {
             return true;
         }
         return false;
+    }
+
+    private static String stripQueryAndFragment(String raw) {
+        if (raw == null) return "";
+        int q = raw.indexOf('?');
+        int h = raw.indexOf('#');
+        int cut = q < 0 ? h : (h < 0 ? q : Math.min(q, h));
+        return cut >= 0 ? raw.substring(0, cut) : raw;
     }
 
     static boolean hasRecognizedScriptExtension(String api) {

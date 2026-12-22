@@ -331,6 +331,9 @@ public final class Cms {
 
         public boolean isNetdiskSite() {
             String lowerApi = api == null ? "" : api.toLowerCase(Locale.ROOT);
+            if (lowerApi.startsWith("pansou://") || lowerApi.startsWith("panapi://")) {
+                return true;
+            }
             String lowerName = name == null ? "" : name.toLowerCase(Locale.ROOT);
             String lowerKey = key == null ? "" : key.toLowerCase(Locale.ROOT);
             if (lowerName.contains("秒播")

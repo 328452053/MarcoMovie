@@ -264,6 +264,9 @@ final class UpdateScreen {
         // Primary & Secondary Action Buttons Row
         LinearLayout actionRow = a.row();
         actionRow.setGravity(Gravity.CENTER_VERTICAL);
+        actionRow.setClipChildren(false);
+        actionRow.setClipToPadding(false);
+        actionRow.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
 
         primaryBtn =
                 a.button(

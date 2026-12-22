@@ -2381,8 +2381,8 @@ public final class MainActivity extends Activity {
             return false;
         }
         lastExternalSearchAcceptedMs = now;
-        if (config == null) {
-            toast("请先导入片源配置后再发起搜索");
+        if (config == null && (privateMode || PanSearchHub.totalConfiguredCount(this) == 0)) {
+            toast("请先导入片源配置或添加盘搜地址后再发起搜索");
             return false;
         }
         clearPlaybackLoading();
@@ -3917,6 +3917,9 @@ public final class MainActivity extends Activity {
                 MobileShell.show(this);
                 return;
             }
+            if (handlePrivacyBackToMainSpace()) {
+                return;
+            }
             if (isTvDevice()) {
                 confirmExitApp();
                 return;
@@ -3930,12 +3933,24 @@ public final class MainActivity extends Activity {
             current = back.pop();
             renderReturn(current);
             restore(current);
+        } else if (handlePrivacyBackToMainSpace()) {
+            return;
         } else if (isTvDevice()) {
             confirmExitApp();
         } else {
             releasePlayer();
             exitApp();
         }
+    }
+
+    boolean handlePrivacyBackToMainSpace() {
+        if (!privateMode) return false;
+        quickBackCount = 0;
+        ui.removeCallbacks(pendingExitConfirmation);
+        if (switchingPrivacy) return true;
+        toast("已退出隐私空间，返回主空间");
+        PrivacySpace.switchSpace(this, false);
+        return true;
     }
 
     private long firstBackUp, lastBackUp = -1;
@@ -3965,6 +3980,7 @@ public final class MainActivity extends Activity {
         if (++quickBackCount < 3) return false;
         quickBackCount = 0;
         ui.removeCallbacks(pendingExitConfirmation);
+        if (handlePrivacyBackToMainSpace()) return true;
         if (player != null) savePlaybackHistory(true);
         releasePlayer();
         exitApp();
@@ -4874,12 +4890,12 @@ public final class MainActivity extends Activity {
     void openSearch(String initial) {
         markUserInteraction();
         ensurePhoneticInitialized();
-        if (config == null) {
-            importDialog();
-            return;
-        }
         if (!isTvDevice()) {
             MobileShell.openSearchTab(this, initial);
+            return;
+        }
+        if (config == null && privateMode) {
+            importDialog();
             return;
         }
         PlaybackControls.resetTvSessionSpeed();
@@ -5874,6 +5890,13 @@ public final class MainActivity extends Activity {
         dismissOnboarding();
         clearPlaybackLoading();
         NetdiskQrBubble.dismissActive(false);
+        if (appDialog != null) {
+            try {
+                if (appDialog.isShowing()) appDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+            appDialog = null;
+        }
         if (accountDialog != null) {
             try {
                 if (accountDialog.isShowing()) accountDialog.dismiss();
@@ -5885,6 +5908,7 @@ public final class MainActivity extends Activity {
         SourcePicker.clearCachedShell(this);
         detachRetainedHistoryRoot();
         if (phoneConfig != null) phoneConfig.close();
+        TvRemoteConfigDialog.onActivityDestroyed(this);
         stopCastService();
         stopSpiderGateway();
         if (marcoRemote != null) {

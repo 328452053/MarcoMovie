@@ -183,6 +183,59 @@ public final class Cms {
         public int timeoutSec;
         public Object ext;
         public boolean extTooLarge;
+        private transient volatile Object cachedExtRef;
+        private transient volatile String cachedExtString;
+        private transient volatile String cachedExtSignature;
+
+        public String extAsString() {
+            Object cur = this.ext;
+            if (cur == null || cur == JSONObject.NULL) return "";
+            if (cur instanceof String) return (String) cur;
+            if (cur == cachedExtRef && cachedExtString != null) {
+                return cachedExtString;
+            }
+            String serialized = cur.toString();
+            cachedExtString = serialized;
+            cachedExtRef = cur;
+            return serialized;
+        }
+
+        public String extSignature() {
+            Object cur = this.ext;
+            if (cur == null || cur == JSONObject.NULL) return "";
+            if (cur == cachedExtRef && cachedExtSignature != null) {
+                return cachedExtSignature;
+            }
+            String trimmed = extAsString().trim();
+            String sig;
+            if (trimmed.length() <= 192) {
+                sig = trimmed;
+            } else {
+                try {
+                    java.security.MessageDigest md =
+                            java.security.MessageDigest.getInstance("SHA-256");
+                    byte[] dig = md.digest(trimmed.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    StringBuilder sb = new StringBuilder(72);
+                    sb.append("sha256:");
+                    for (byte b : dig) {
+                        sb.append(Character.forDigit((b & 0xff) >>> 4, 16));
+                        sb.append(Character.forDigit(b & 0x0f, 16));
+                    }
+                    sig = sb.toString();
+                } catch (Throwable ignored) {
+                    sig = trimmed;
+                }
+            }
+            cachedExtSignature = sig;
+            return sig;
+        }
+
+        void primeExtCache() {
+            Object cur = this.ext;
+            if (cur != null && !(cur instanceof String)) {
+                extSignature();
+            }
+        }
 
         String defaultJar(Config config) {
             if (ownerSpider != null) return ownerSpider;
@@ -203,13 +256,16 @@ public final class Cms {
                 return ((String) ext).length() > MAX_EXT_SIZE;
             }
             if (ext instanceof JSONObject || ext instanceof JSONArray) {
-                return ext.toString().length() > MAX_EXT_SIZE;
+                return extAsString().length() > MAX_EXT_SIZE;
             }
             return false;
         }
 
         public boolean isNetdiskSite() {
             String lowerApi = api == null ? "" : api.toLowerCase(Locale.ROOT);
+            if (lowerApi.startsWith("pansou://") || lowerApi.startsWith("panapi://")) {
+                return true;
+            }
             String lowerName = name == null ? "" : name.toLowerCase(Locale.ROOT);
             String lowerKey = key == null ? "" : key.toLowerCase(Locale.ROOT);
             boolean explicitNetdisk =
@@ -1422,6 +1478,7 @@ public final class Cms {
             if (decoded != null && decodedType == s.type) {
                 if (s.playUrl.isEmpty() && s.requiresParser) s.playUrl = defaultJsonParseUrl;
                 s.ext = resolveConfigExt(s.ext, relativeBase);
+                s.primeExtCache();
                 if (s.danmakuUrl == null || s.danmakuUrl.isEmpty()) {
                     s.danmakuUrl = extractSiteDanmakuUrl(j, s.ext, relativeBase);
                 }
@@ -1446,6 +1503,7 @@ public final class Cms {
                 rawExt = null;
             }
             s.ext = resolveConfigExt(rawExt, relativeBase);
+            s.primeExtCache();
             s.danmakuUrl = extractSiteDanmakuUrl(j, s.ext, relativeBase);
             s.requiresParser =
                     !s.playUrl.isEmpty()

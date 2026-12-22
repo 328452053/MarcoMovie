@@ -2818,6 +2818,9 @@ final class NetdiskCookieSync {
     }
 
     static Map<String, String> approvedCredentials(Context ctx, Cms.Config config, Cms.Site site) {
+        if (ctx != null && PanSearchHub.isManagedSite(site)) {
+            return readVaultMap(ctx);
+        }
         Map<String, String> approved = new LinkedHashMap<>();
         if (config == null || site == null) return approved;
         try {

@@ -152,7 +152,8 @@ final class SourceController {
     static boolean available(MainActivity a, Cms.Config cfg, Cms.Site s) {
         if (s == null) return false;
         String api = s.api == null ? "" : s.api;
-        return api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX)
+        return PanSearchHub.isManagedSite(s)
+                || api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX)
                 || api.startsWith(AlistEngine.PREFIX)
                 || api.startsWith(TvNetdiskDriveClient.ENGINE_PREFIX)
                 || api.startsWith("catpaw://")
@@ -280,7 +281,8 @@ final class SourceController {
                         if (existing != null) return existing;
                     }
                     if (s == null) throw new IOException("来源配置无效");
-                    if (!s.supported()
+                    if (!PanSearchHub.isManagedSite(s)
+                            && !s.supported()
                             && !HttpT4Engine.eligible(s)
                             && snapshot != null
                             && a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)) {
@@ -288,7 +290,8 @@ final class SourceController {
                     }
                     SourceEngine raw;
                     String api = s.api == null ? "" : s.api;
-                    if (api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX))
+                    if (PanSearchHub.isManagedSite(s)) raw = PanSearchHub.openEngine(a, snapshot, s);
+                    else if (api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX))
                         raw = new EmbyEngine(a, s);
                     else if (api.startsWith(AlistEngine.PREFIX)) raw = new AlistEngine(a, s);
                     else if (api.startsWith(TvNetdiskDriveClient.ENGINE_PREFIX))
@@ -2698,16 +2701,21 @@ final class SourceController {
                 a.worker.execute(
                         () -> {
                             try (InputStream in = a.getContentResolver().openInputStream(file)) {
-                                String text = Cms.read(in, 8 * 1024 * 1024);
+                                String text = LocalProxy.decodeDanmakuResponseStream(in, "");
                                 a.ui.post(
                                         () -> {
                                             if (controls == a.playbackControls) {
                                                 controls.loadLocalDanmakuText(text);
                                             }
                                         });
-                            } catch (Exception error) {
+                            } catch (Throwable error) {
                                 AppLog.w("SourceController", "load danmaku file failed", error);
-                                a.ui.post(() -> a.notice("弹幕文件无法读取。"));
+                                a.ui.post(
+                                        () ->
+                                                a.notice(
+                                                        error instanceof OutOfMemoryError
+                                                                ? "弹幕文件过大，内存不足无法读取。"
+                                                                : "弹幕文件无法读取。"));
                             }
                         });
             }
@@ -3017,6 +3025,20 @@ final class SourceController {
                                     return;
                                 }
                                 importLiveTextOrUrl(a, clipText);
+                            }),
+                    new LinearLayout.LayoutParams(-1, -2));
+            a.gap(panel, 8);
+        }
+
+        if (a.isTvDevice() && !a.privateMode) {
+            panel.addView(
+                    liveDialogAction(
+                            a,
+                            "📱 微信扫码管理直播源与排台（推荐 · 关码不断联）",
+                            true,
+                            () -> {
+                                if (holder[0] != null) holder[0].dismiss();
+                                TvRemoteConfigDialog.show(a, "live", a::refresh);
                             }),
                     new LinearLayout.LayoutParams(-1, -2));
             a.gap(panel, 8);

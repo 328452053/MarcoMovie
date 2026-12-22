@@ -255,6 +255,7 @@ final class TvNetdiskFileBrowserScreen {
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setClipChildren(false);
         header.setClipToPadding(false);
+        header.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
 
         backBtn = makeHeaderPill("返回网盘中心", "netdisk-files-back", false, a::onBackPressed);
         TvUiIcon.attach(a, backBtn, TvUiIcon.Kind.CHEVRON_LEFT, 12, 5);
@@ -1096,6 +1097,8 @@ final class TvNetdiskFileBrowserScreen {
 
         LinearLayout actions = a.row();
         actions.setClipChildren(false);
+        actions.setClipToPadding(false);
+        actions.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
         Button retryBtn =
                 makeHeaderPill("重试加载", "netdisk-files-retry", false, () -> loadCurrentFolder(false));
         TvUiIcon.attach(a, retryBtn, TvUiIcon.Kind.REFRESH, 12, 5);
@@ -1153,6 +1156,7 @@ final class TvNetdiskFileBrowserScreen {
     }
 
     private void styleHeaderPill(Button btn, boolean focused, boolean active) {
+        if (focused) FocusMotion.unclipAncestors(btn);
         int bg = focused ? 0xfff5f5f7 : (active ? 0x3a0a84ff : 0x1effffff);
         int fg = focused ? 0xff101218 : (active ? 0xffd8eeff : MainActivity.WHITE);
         int border = focused ? 0xffffffff : (active ? 0x703898ff : 0x26ffffff);

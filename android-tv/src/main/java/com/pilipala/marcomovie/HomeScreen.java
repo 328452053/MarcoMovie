@@ -2457,6 +2457,7 @@ final class HomeScreen {
         }
         boolean alreadyAttached = retainedRoot.isAttachedToWindow();
         a.presentRoot(retainedRoot, false);
+        ImageLoader.refreshAtmosphere(retainedRoot);
         completeColdMovieShelf();
         historySection();
         boolean curatedFirstShelfRebuilt = false;
@@ -3212,79 +3213,101 @@ final class HomeScreen {
                 curatedHost.addView(empty, new LinearLayout.LayoutParams(-1, -2));
             }
         }
-        curatedFirstShelfHost = a.vertical();
-        curatedFirstShelfHost.setTag("home-curated-first-shelf-host");
-        curatedFirstShelfHost.setBackground(null);
-        curatedFirstShelfHost.setClipChildren(false);
-        curatedFirstShelfHost.setClipToPadding(false);
-        curatedHost.addView(curatedFirstShelfHost, new LinearLayout.LayoutParams(-1, -2));
-        renderCuratedFirstShelfRow(catalog);
-        if (curatedFirstShelfHost.getChildCount() > 0) {
-            a.gap(curatedHost, 18);
-        }
-        if (showMovies && !movies.isEmpty()) {
-            // The regular hero and the first playable shelf are fully wired on the initial frame.
-            // Hold only a physically below-fold row. Reserve its space; a fast Down key
-            // installs the actual focus targets synchronously before following the remote link.
-            int minAbovePx =
-                    (showHero ? heroItemHeightPx() : 0)
-                            + a.dp(Math.max(122, Math.min(156, posterWidth)) * 1.46f);
-            boolean defer =
-                    deferStartupMovieShelf(
-                            a.startupContentAt == 0 && !a.layoutReady,
-                            curatedHeroBtn != null && !curatedDramaCards.isEmpty(),
-                            minAbovePx,
-                            a.windowHeight(),
-                            a.current == null ? null : a.current.focus);
-            if (defer) {
-                LinearLayout slot = a.vertical();
-                slot.setClipChildren(false);
-                slot.setClipToPadding(false);
-                slot.setMinimumHeight(a.dp(Math.max(122, Math.min(156, posterWidth)) * 1.46f + 84));
-                curatedHost.addView(slot, new LinearLayout.LayoutParams(-1, -2));
-                Runnable fill =
-                        () -> {
-                            slot.setMinimumHeight(0);
-                            buildCuratedShelf(
-                                    slot,
-                                    "热门电影",
-                                    "home-curated-movie",
-                                    movies,
-                                    curatedMovieCards,
-                                    false);
-                            wireNavigation();
-                        };
-                pendingColdMovieShelf = fill;
-                afterFirstDraw(
-                        slot,
-                        () -> {
-                            if (pendingColdMovieShelf == fill) completeColdMovieShelf();
-                        });
-            } else {
+        boolean firstShelfRendered = false;
+        for (String secId : TvHomeSections.loadOrder(a)) {
+            if ((TvHomeSections.ID_CONTINUE_WATCHING.equals(secId)
+                            || TvHomeSections.ID_HOT_DRAMAS.equals(secId))
+                    && !firstShelfRendered) {
+                firstShelfRendered = true;
+                curatedFirstShelfHost = a.vertical();
+                curatedFirstShelfHost.setTag("home-curated-first-shelf-host");
+                curatedFirstShelfHost.setBackground(null);
+                curatedFirstShelfHost.setClipChildren(false);
+                curatedFirstShelfHost.setClipToPadding(false);
+                curatedHost.addView(curatedFirstShelfHost, new LinearLayout.LayoutParams(-1, -2));
+                renderCuratedFirstShelfRow(catalog);
+                if (curatedFirstShelfHost.getChildCount() > 0) {
+                    a.gap(curatedHost, 18);
+                }
+            } else if (TvHomeSections.ID_HOT_MOVIES.equals(secId)
+                    && showMovies
+                    && !movies.isEmpty()) {
+                int minAbovePx =
+                        (showHero ? heroItemHeightPx() : 0)
+                                + a.dp(Math.max(122, Math.min(156, posterWidth)) * 1.46f);
+                boolean defer =
+                        firstShelfRendered
+                                && deferStartupMovieShelf(
+                                        a.startupContentAt == 0 && !a.layoutReady,
+                                        curatedHeroBtn != null && !curatedDramaCards.isEmpty(),
+                                        minAbovePx,
+                                        a.windowHeight(),
+                                        a.current == null ? null : a.current.focus);
+                if (defer) {
+                    LinearLayout slot = a.vertical();
+                    slot.setClipChildren(false);
+                    slot.setClipToPadding(false);
+                    slot.setMinimumHeight(
+                            a.dp(Math.max(122, Math.min(156, posterWidth)) * 1.46f + 84));
+                    curatedHost.addView(slot, new LinearLayout.LayoutParams(-1, -2));
+                    Runnable fill =
+                            () -> {
+                                slot.setMinimumHeight(0);
+                                buildCuratedShelf(
+                                        slot,
+                                        "热门电影",
+                                        "home-curated-movie",
+                                        movies,
+                                        curatedMovieCards,
+                                        false);
+                                wireNavigation();
+                            };
+                    pendingColdMovieShelf = fill;
+                    afterFirstDraw(
+                            slot,
+                            () -> {
+                                if (pendingColdMovieShelf == fill) completeColdMovieShelf();
+                            });
+                } else {
+                    buildCuratedShelf(
+                            curatedHost,
+                            "热门电影",
+                            "home-curated-movie",
+                            movies,
+                            curatedMovieCards,
+                            false);
+                }
+                a.gap(curatedHost, 22);
+            } else if (TvHomeSections.ID_HOT_ANIME.equals(secId)
+                    && showAnime
+                    && !anime.isEmpty()) {
+                buildCuratedShelf(
+                        curatedHost, "热门动漫", "home-curated-anime", anime, curatedAnimeCards, false);
+                a.gap(curatedHost, 22);
+            } else if (TvHomeSections.ID_HOT_VARIETY.equals(secId)
+                    && showVariety
+                    && !variety.isEmpty()) {
                 buildCuratedShelf(
                         curatedHost,
-                        "热门电影",
-                        "home-curated-movie",
-                        movies,
-                        curatedMovieCards,
+                        "热门综艺",
+                        "home-curated-variety",
+                        variety,
+                        curatedVarietyCards,
                         false);
+                a.gap(curatedHost, 22);
             }
-            a.gap(curatedHost, 22);
         }
-        if (showAnime && !anime.isEmpty()) {
-            buildCuratedShelf(
-                    curatedHost, "热门动漫", "home-curated-anime", anime, curatedAnimeCards, false);
-            a.gap(curatedHost, 22);
-        }
-        if (showVariety && !variety.isEmpty()) {
-            buildCuratedShelf(
-                    curatedHost,
-                    "热门综艺",
-                    "home-curated-variety",
-                    variety,
-                    curatedVarietyCards,
-                    false);
-            a.gap(curatedHost, 22);
+        if (!firstShelfRendered) {
+            curatedFirstShelfHost = a.vertical();
+            curatedFirstShelfHost.setTag("home-curated-first-shelf-host");
+            curatedFirstShelfHost.setBackground(null);
+            curatedFirstShelfHost.setClipChildren(false);
+            curatedFirstShelfHost.setClipToPadding(false);
+            curatedHost.addView(curatedFirstShelfHost, new LinearLayout.LayoutParams(-1, -2));
+            renderCuratedFirstShelfRow(catalog);
+            if (curatedFirstShelfHost.getChildCount() > 0) {
+                a.gap(curatedHost, 18);
+            }
         }
         int sy = a.scroll != null ? a.scroll.getScrollY() : 0;
         syncBackdropScrollState(sy);
@@ -4559,6 +4582,7 @@ final class HomeScreen {
      */
     void pauseForOccludedPage() {
         a.ui.removeCallbacks(settleNavigation);
+        cancelPendingAutoOpenSourceLibrary();
         navigationBusy = false;
         rapidNavBurstActive = false;
         rapidNavKeyStreak = 0;
@@ -7858,21 +7882,35 @@ final class HomeScreen {
 
     private List<List<View>> activeCuratedShelfRows() {
         List<List<View>> shelfRows = new ArrayList<>(4);
-        if (!curatedHistoryCards.isEmpty() || !curatedDramaCards.isEmpty()) {
-            List<View> firstRow =
-                    new ArrayList<>(curatedHistoryCards.size() + curatedDramaCards.size());
-            firstRow.addAll(curatedHistoryCards);
-            firstRow.addAll(curatedDramaCards);
-            shelfRows.add(firstRow);
+        boolean firstRowAdded = false;
+        for (String secId : TvHomeSections.loadOrder(a)) {
+            if ((TvHomeSections.ID_CONTINUE_WATCHING.equals(secId)
+                            || TvHomeSections.ID_HOT_DRAMAS.equals(secId))
+                    && !firstRowAdded) {
+                firstRowAdded = true;
+                if (!curatedHistoryCards.isEmpty() || !curatedDramaCards.isEmpty()) {
+                    List<View> firstRow =
+                            new ArrayList<>(curatedHistoryCards.size() + curatedDramaCards.size());
+                    firstRow.addAll(curatedHistoryCards);
+                    firstRow.addAll(curatedDramaCards);
+                    shelfRows.add(firstRow);
+                }
+            } else if (TvHomeSections.ID_HOT_MOVIES.equals(secId) && !curatedMovieCards.isEmpty()) {
+                shelfRows.add(curatedMovieCards);
+            } else if (TvHomeSections.ID_HOT_ANIME.equals(secId) && !curatedAnimeCards.isEmpty()) {
+                shelfRows.add(curatedAnimeCards);
+            } else if (TvHomeSections.ID_HOT_VARIETY.equals(secId)
+                    && !curatedVarietyCards.isEmpty()) {
+                shelfRows.add(curatedVarietyCards);
+            }
         }
-        if (!curatedMovieCards.isEmpty()) shelfRows.add(curatedMovieCards);
-        if (!curatedAnimeCards.isEmpty()) shelfRows.add(curatedAnimeCards);
-        if (!curatedVarietyCards.isEmpty()) shelfRows.add(curatedVarietyCards);
         return shelfRows;
     }
 
     private View firstVisibleCuratedFocusTarget() {
         if (curatedHeroBtn != null && curatedHeroBtn.isShown()) return curatedHeroBtn;
+        List<List<View>> rows = activeCuratedShelfRows();
+        if (!rows.isEmpty() && !rows.get(0).isEmpty()) return rows.get(0).get(0);
         if (!curatedHistoryCards.isEmpty()) return curatedHistoryCards.get(0);
         if (!curatedDramaCards.isEmpty()) return curatedDramaCards.get(0);
         if (!curatedMovieCards.isEmpty()) return curatedMovieCards.get(0);

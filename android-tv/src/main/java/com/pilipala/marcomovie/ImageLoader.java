@@ -2399,6 +2399,16 @@ final class ImageLoader {
         Atmosphere.clearCache();
     }
 
+    static void refreshAtmosphere(android.view.ViewGroup root) {
+        if (root == null) return;
+        for (int i = 0; i < root.getChildCount(); i++) {
+            View child = root.getChildAt(i);
+            if (child instanceof Atmosphere) {
+                ((Atmosphere) child).ensureWallpaperLoaded();
+            }
+        }
+    }
+
     static final class Atmosphere extends View {
         private static final Object WALLPAPER_LOCK = new Object();
         private static String cachedWallpaperKey = "";
@@ -2414,7 +2424,10 @@ final class ImageLoader {
         final MainActivity a;
         final Paint paint = new Paint(3);
         Bitmap wallpaper;
+        String loadedWallpaperKey = "";
+        String inFlightWallpaperKey = "";
         int decodeSerial;
+        boolean decodeInFlight;
         boolean detached;
 
         Atmosphere(Context c) {
@@ -2441,43 +2454,95 @@ final class ImageLoader {
             }
         }
 
+        private String computeCurrentWallpaperKey(File f) {
+            int targetW = Math.max(640, Math.min(1920, a.windowWidth()));
+            int targetH = Math.max(360, Math.min(1080, a.windowHeight()));
+            return f.getAbsolutePath()
+                    + "|"
+                    + f.lastModified()
+                    + "|"
+                    + f.length()
+                    + "|"
+                    + targetW
+                    + "x"
+                    + targetH;
+        }
+
+        void ensureWallpaperLoaded() {
+            detached = false;
+            boolean showWallpaper =
+                    a.isTvDevice()
+                            ? HomeAmbient.effectiveBgMode(a) == Prefs.BG_MODE_WALLPAPER
+                            : a.prefs.getBoolean(Prefs.WALLPAPER_ENABLED, false);
+            if (!showWallpaper) {
+                if (wallpaper != null) {
+                    wallpaper = null;
+                    loadedWallpaperKey = "";
+                    invalidate();
+                }
+                return;
+            }
+            File f = new File(a.getFilesDir(), "wallpaper.jpg");
+            if (!f.exists()) {
+                if (wallpaper != null) {
+                    wallpaper = null;
+                    loadedWallpaperKey = "";
+                    clearCache();
+                    invalidate();
+                }
+                return;
+            }
+            String revKey = computeCurrentWallpaperKey(f);
+            if (wallpaper != null
+                    && !wallpaper.isRecycled()
+                    && revKey.equals(loadedWallpaperKey)) {
+                invalidate();
+                return;
+            }
+            if (!decodeInFlight || !revKey.equals(inFlightWallpaperKey)) {
+                reloadWallpaper();
+            }
+        }
+
         void reloadWallpaper() {
             final int serial = ++decodeSerial;
+            decodeInFlight = false;
+            inFlightWallpaperKey = "";
             boolean showWallpaper =
                     a.isTvDevice()
                             ? HomeAmbient.effectiveBgMode(a) == Prefs.BG_MODE_WALLPAPER
                             : a.prefs.getBoolean(Prefs.WALLPAPER_ENABLED, false);
             if (!showWallpaper) {
                 wallpaper = null;
+                loadedWallpaperKey = "";
                 invalidate();
+                com.pilipala.glass.GlassworkSurface.invalidateBackdrop(this);
                 return;
             }
             final File f = new File(a.getFilesDir(), "wallpaper.jpg");
             if (!f.exists()) {
                 wallpaper = null;
+                loadedWallpaperKey = "";
                 clearCache();
                 invalidate();
+                com.pilipala.glass.GlassworkSurface.invalidateBackdrop(this);
                 return;
             }
             final int targetW = Math.max(640, Math.min(1920, a.windowWidth()));
             final int targetH = Math.max(360, Math.min(1080, a.windowHeight()));
-            final String revKey =
-                    f.getAbsolutePath()
-                            + "|"
-                            + f.lastModified()
-                            + "|"
-                            + f.length()
-                            + "|"
-                            + targetW
-                            + "x"
-                            + targetH;
+            final String revKey = computeCurrentWallpaperKey(f);
             Bitmap cached = lookupCachedWallpaper(revKey);
             if (cached != null) {
                 wallpaper = cached;
+                loadedWallpaperKey = revKey;
                 invalidate();
+                com.pilipala.glass.GlassworkSurface.invalidateBackdrop(this);
                 return;
             }
             wallpaper = null;
+            loadedWallpaperKey = "";
+            decodeInFlight = true;
+            inFlightWallpaperKey = revKey;
             invalidate();
             a.worker.execute(
                     () -> {
@@ -2506,6 +2571,10 @@ final class ImageLoader {
                         final Bitmap ready = decoded;
                         a.ui.post(
                                 () -> {
+                                    if (serial == decodeSerial) {
+                                        decodeInFlight = false;
+                                        inFlightWallpaperKey = "";
+                                    }
                                     if (detached
                                             || serial != decodeSerial
                                             || a.isFinishing()
@@ -2513,9 +2582,17 @@ final class ImageLoader {
                                         return;
                                     }
                                     wallpaper = ready;
+                                    loadedWallpaperKey = ready != null ? revKey : "";
                                     invalidate();
+                                    com.pilipala.glass.GlassworkSurface.invalidateBackdrop(Atmosphere.this);
                                 });
                     });
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            ensureWallpaperLoaded();
         }
 
         @Override
@@ -2545,8 +2622,11 @@ final class ImageLoader {
         protected void onDetachedFromWindow() {
             super.onDetachedFromWindow();
             detached = true;
+            decodeInFlight = false;
+            inFlightWallpaperKey = "";
             decodeSerial++;
             wallpaper = null;
+            loadedWallpaperKey = "";
         }
     }
 }

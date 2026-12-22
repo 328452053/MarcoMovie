@@ -4980,6 +4980,9 @@ final class PlaybackControls {
         ScrollView scroll = new ScrollView(a);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout list = a.vertical();
+        list.setClipChildren(false);
+        list.setClipToPadding(false);
+        list.setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(4));
         Button initialFocus = null;
         for (int i = 0; i < SubtitleOverlayView.STYLE_LABELS.length; i++) {
             final int idx = i;

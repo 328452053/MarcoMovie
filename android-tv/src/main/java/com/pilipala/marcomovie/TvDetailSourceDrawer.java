@@ -244,6 +244,9 @@ final class TvDetailSourceDrawer extends TvRemoteDialog {
 
         LinearLayout leftHeader = a.row();
         leftHeader.setGravity(Gravity.CENTER_VERTICAL);
+        leftHeader.setClipChildren(false);
+        leftHeader.setClipToPadding(false);
+        leftHeader.setPadding(a.dp(2), a.dp(4), a.dp(4), a.dp(4));
         TextView leftTitle = a.text("片源列表 (" + displayCandidates.size() + ")", 13f, 0xc8ebebf5);
         leftTitle.setTypeface(null, Typeface.BOLD);
         leftTitle.setSingleLine(true);
@@ -264,18 +267,44 @@ final class TvDetailSourceDrawer extends TvRemoteDialog {
         leftHeader.addView(warehouseBtn, new LinearLayout.LayoutParams(-2, a.dp(32)));
         leftPane.addView(leftHeader, new LinearLayout.LayoutParams(-1, -2));
 
+        final FrameLayout leftViewport =
+                new FrameLayout(a) {
+                    @Override
+                    protected void dispatchDraw(android.graphics.Canvas c) {
+                        int save = c.save();
+                        c.clipRect(0, 0, getWidth(), getHeight());
+                        super.dispatchDraw(c);
+                        c.restoreToCount(save);
+                    }
+                };
+        leftViewport.setTag("scroll-viewport-clip");
+        leftViewport.setClipChildren(true);
+        leftViewport.setClipToPadding(true);
+        GradientDrawable leftWellBg = new GradientDrawable();
+        leftWellBg.setColor(0x26060911);
+        leftWellBg.setCornerRadius(a.dp(14));
+        leftWellBg.setStroke(Math.max(1, a.dp(0.8f)), 0x1effffff);
+        leftViewport.setBackground(leftWellBg);
+        if (android.os.Build.VERSION.SDK_INT >= 21) {
+            leftViewport.setClipToOutline(true);
+        }
+
         ScrollView leftScroll = new ScrollView(a);
         leftScroll.setVerticalScrollBarEnabled(false);
-        leftScroll.setClipChildren(false);
-        leftScroll.setClipToPadding(false);
+        leftScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        leftScroll.setVerticalFadingEdgeEnabled(true);
+        leftScroll.setFadingEdgeLength(a.dp(16));
+        leftScroll.setClipChildren(true);
+        leftScroll.setClipToPadding(true);
         sourceListCol = a.vertical();
         sourceListCol.setClipChildren(false);
         sourceListCol.setClipToPadding(false);
-        sourceListCol.setPadding(a.dp(2), a.dp(8), a.dp(4), a.dp(8));
+        sourceListCol.setPadding(a.dp(7), a.dp(7), a.dp(7), a.dp(7));
         leftScroll.addView(sourceListCol, new FrameLayout.LayoutParams(-1, -2));
+        leftViewport.addView(leftScroll, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout.LayoutParams leftScrollLp = new LinearLayout.LayoutParams(-1, 0, 1f);
-        leftScrollLp.topMargin = a.dp(4);
-        leftPane.addView(leftScroll, leftScrollLp);
+        leftScrollLp.topMargin = a.dp(8);
+        leftPane.addView(leftViewport, leftScrollLp);
 
         allSearchBtn =
                 makePillButton(
@@ -289,7 +318,7 @@ final class TvDetailSourceDrawer extends TvRemoteDialog {
                         });
         TvUiIcon.attach(a, allSearchBtn, TvUiIcon.Kind.SEARCH, 13, 6);
         LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(-1, a.dp(38));
-        searchLp.topMargin = a.dp(8);
+        searchLp.topMargin = a.dp(10);
         leftPane.addView(allSearchBtn, searchLp);
 
         // Vertical hairline divider
@@ -308,6 +337,9 @@ final class TvDetailSourceDrawer extends TvRemoteDialog {
 
         LinearLayout rightHeader = a.row();
         rightHeader.setGravity(Gravity.CENTER_VERTICAL);
+        rightHeader.setClipChildren(false);
+        rightHeader.setClipToPadding(false);
+        rightHeader.setPadding(a.dp(2), a.dp(4), a.dp(4), a.dp(4));
         rightTitleView = a.text("播放线路", 13.5f, 0xfff5f5f7);
         rightTitleView.setTypeface(null, Typeface.BOLD);
         rightTitleView.setSingleLine(true);
@@ -319,18 +351,44 @@ final class TvDetailSourceDrawer extends TvRemoteDialog {
         rightHeader.addView(menuHint, new LinearLayout.LayoutParams(-2, -2));
         rightPane.addView(rightHeader, new LinearLayout.LayoutParams(-1, -2));
 
+        final FrameLayout rightViewport =
+                new FrameLayout(a) {
+                    @Override
+                    protected void dispatchDraw(android.graphics.Canvas c) {
+                        int save = c.save();
+                        c.clipRect(0, 0, getWidth(), getHeight());
+                        super.dispatchDraw(c);
+                        c.restoreToCount(save);
+                    }
+                };
+        rightViewport.setTag("scroll-viewport-clip");
+        rightViewport.setClipChildren(true);
+        rightViewport.setClipToPadding(true);
+        GradientDrawable rightWellBg = new GradientDrawable();
+        rightWellBg.setColor(0x1f060911);
+        rightWellBg.setCornerRadius(a.dp(14));
+        rightWellBg.setStroke(Math.max(1, a.dp(0.8f)), 0x1affffff);
+        rightViewport.setBackground(rightWellBg);
+        if (android.os.Build.VERSION.SDK_INT >= 21) {
+            rightViewport.setClipToOutline(true);
+        }
+
         ScrollView rightScroll = new ScrollView(a);
         rightScroll.setVerticalScrollBarEnabled(false);
-        rightScroll.setClipChildren(false);
-        rightScroll.setClipToPadding(false);
+        rightScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        rightScroll.setVerticalFadingEdgeEnabled(true);
+        rightScroll.setFadingEdgeLength(a.dp(16));
+        rightScroll.setClipChildren(true);
+        rightScroll.setClipToPadding(true);
         lineListCol = a.vertical();
         lineListCol.setClipChildren(false);
         lineListCol.setClipToPadding(false);
-        lineListCol.setPadding(a.dp(2), a.dp(8), a.dp(4), a.dp(8));
+        lineListCol.setPadding(a.dp(7), a.dp(7), a.dp(7), a.dp(7));
         rightScroll.addView(lineListCol, new FrameLayout.LayoutParams(-1, -2));
+        rightViewport.addView(rightScroll, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout.LayoutParams rightScrollLp = new LinearLayout.LayoutParams(-1, 0, 1f);
-        rightScrollLp.topMargin = a.dp(4);
-        rightPane.addView(rightScroll, rightScrollLp);
+        rightScrollLp.topMargin = a.dp(8);
+        rightPane.addView(rightViewport, rightScrollLp);
 
         renderSourceList();
         renderRightLines(0);

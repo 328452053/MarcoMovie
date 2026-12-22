@@ -119,39 +119,52 @@ final class TvGlassTier {
 
     static void frostWindow(MainActivity a, android.view.Window window) {
         if (window == null
+                || a == null
                 || !a.isTvDevice()
                 || Build.VERSION.SDK_INT < 31
-                || currentTier(a) != TIER_CINEMA) return;
+                || currentTier(a) == TIER_MINIMAL) return;
         FrostApi31.apply(a, window);
     }
 
     private static final class FrostApi31 {
         static void apply(MainActivity a, android.view.Window window) {
-            if (!a.getWindowManager().isCrossWindowBlurEnabled()) return;
-            android.view.WindowManager.LayoutParams attrs = window.getAttributes();
-            attrs.setBlurBehindRadius(a.dp(16));
-            attrs.flags |= android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
-            window.setAttributes(attrs);
+            try {
+                android.view.WindowManager wm = a.getWindowManager();
+                if (wm == null || !wm.isCrossWindowBlurEnabled()) return;
+                android.view.WindowManager.LayoutParams attrs = window.getAttributes();
+                if (attrs == null) return;
+                attrs.setBlurBehindRadius(a.dp(28));
+                attrs.flags |= android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
+                window.setAttributes(attrs);
+            } catch (Throwable ignored) {
+            }
         }
     }
 
-    /** Liquid Glass surface for modal dialogs, playback error panels, and guide cards. */
+    /**
+     * iOS Frosted Glass ({@code UIBlurEffectStyleSystemThickMaterialDark}) surface for all TV modal
+     * dialogs, drawers, sheets, bubbles, and plugin popups. Falls back safely to a pure static
+     * frosted gradient in headless JVM unit tests where {@code a == null}.
+     */
     static Drawable createLiquidPanel(MainActivity a, float radiusPx, int tier) {
+        if (a != null && a.isTvDevice()) {
+            return new TvIosFrostedGlassDrawable(a, radiusPx, tier);
+        }
         int[] baseColors;
         int rimColor;
         int specularTop;
         if (tier == TIER_MINIMAL) {
-            baseColors = new int[] {0xf7181c24, 0xf7131720};
-            rimColor = 0x48ffffff;
+            baseColors = new int[] {0xf825272e, 0xfa1d1f25};
+            rimColor = 0x44ffffff;
             specularTop = 0;
         } else if (tier == TIER_CINEMA) {
-            baseColors = new int[] {0xe0171f2e, 0xd4101622};
-            rimColor = 0x42eaf3ff;
-            specularTop = 0x1effffff;
+            baseColors = new int[] {0xeb2a2d35, 0xf0202229};
+            rimColor = 0x44ffffff;
+            specularTop = 0x1cffffff;
         } else {
-            baseColors = new int[] {0xec171d29, 0xe411151f};
-            rimColor = 0x36ffffff;
-            specularTop = 0x14ffffff;
+            baseColors = new int[] {0xee282a32, 0xf21f2128};
+            rimColor = 0x3affffff;
+            specularTop = 0x16ffffff;
         }
 
         GradientDrawable base =

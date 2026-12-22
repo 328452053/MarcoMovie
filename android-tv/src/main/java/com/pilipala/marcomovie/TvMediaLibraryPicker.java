@@ -112,6 +112,8 @@ final class TvMediaLibraryPicker {
                         a.open(
                                 new MainActivity.Screen(() -> new TvLocalDriveScreen(a).show()),
                                 true));
+        labels.add("📱 微信扫码管理 Emby 与 AList（推荐 · 关码不断联）");
+        actions.add(() -> TvRemoteConfigDialog.show(a, "sync", a::refresh));
         labels.add("连接 Emby（扫码 / 手动配置）");
         actions.add(() -> EmbyEngine.connect(a));
         if (!connectedEmbySites.isEmpty()) {

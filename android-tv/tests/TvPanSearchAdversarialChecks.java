@@ -44,6 +44,7 @@ public final class TvPanSearchAdversarialChecks {
         testCmsVodIdsSharePageAndMirrorRelativeExt();
         testFolderCycleAndRedirectOrder();
         testHostAbiParity();
+        testRegexFreeEligibilityAndClassificationSpeed();
         System.out.println("TV TvPanSearchAdversarialChecks: " + passed + " checks passed");
     }
 
@@ -322,5 +323,67 @@ public final class TvPanSearchAdversarialChecks {
         check(
                 "Wed, 21 Oct 2015 07:28:00 GMT".equals(HttpDate.format(parsed)),
                 "TV HttpDate.format RFC1123");
+    }
+
+    private static void testRegexFreeEligibilityAndClassificationSpeed() {
+        // CspEngine.eligible edge cases (regex-free)
+        check(
+                CspEngine.eligible(makeSite("k1", "S", "csp_AppYsV2$1.Inner", true)),
+                "CspEngine.eligible accepts alphanumeric _ $ .");
+        check(
+                !CspEngine.eligible(makeSite("k2", "S", "csp_", true)),
+                "CspEngine.eligible rejects bare csp_");
+        check(
+                !CspEngine.eligible(makeSite("k3", "S", "csp_Bad-Name", true)),
+                "CspEngine.eligible rejects dash");
+        check(
+                !CspEngine.eligible(makeSite("k4", "S", "https://example.test/a.js", true)),
+                "CspEngine.eligible rejects http");
+
+        // JsEngine.eligible edge cases (regex-free query/fragment stripping)
+        check(
+                JsEngine.eligible(makeSite("j1", "S", "file:///data/rule.js?v=1#frag", true)),
+                "JsEngine.eligible accepts file .js with query+frag");
+        check(
+                JsEngine.eligible(makeSite("j2", "S", "file:///data/rule.mjs#top", true)),
+                "JsEngine.eligible accepts file .mjs with fragment");
+        check(
+                !JsEngine.eligible(makeSite("j3", "S", "file:///data/rule.txt?x=.js", true)),
+                "JsEngine.eligible rejects non-script file extension disguised in query");
+        check(
+                JsEngine.eligible(makeSite("j4", "S", "https://example.test/spider.js?token=1", true)),
+                "JsEngine.eligible accepts http script");
+        check(
+                !JsEngine.eligible(makeSite("j5", "S", "https://example.test/app.jar?v=2", true)),
+                "JsEngine.eligible rejects http .jar");
+
+        // Zero-regex classification throughput across 300 sites x 10 passes
+        Cms.Site[] fleet = new Cms.Site[300];
+        for (int i = 0; i < fleet.length; i++) {
+            fleet[i] =
+                    (i % 15 == 0)
+                            ? makeSite("pan_" + i, "全盘 ┃ 综合·" + i, "csp_SoAiGuard", true)
+                            : makeSite("vod_" + i, "高清·影视-" + i, "csp_AppYsV2_" + i, true);
+        }
+        // Warm JIT briefly
+        for (Cms.Site s : fleet) {
+            PanSearchSupport.isPanSearchSite(s);
+            SourceController.isDedicatedConfigSite(s);
+            CspEngine.eligible(s);
+        }
+        long startNs = System.nanoTime();
+        int panCount = 0;
+        for (int round = 0; round < 10; round++) {
+            for (Cms.Site s : fleet) {
+                if (PanSearchSupport.isPanSearchSite(s)) panCount++;
+                SourceController.isDedicatedConfigSite(s);
+                CspEngine.eligible(s);
+            }
+        }
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+        check(panCount == 200, "Pan classification count exact across 10x300 sites");
+        check(
+                elapsedMs < 250L,
+                "Regex-free classification 10x300 sites must stay fast (took " + elapsedMs + "ms)");
     }
 }

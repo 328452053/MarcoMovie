@@ -32,8 +32,13 @@ public final class TvRemoteConfigChecks {
         try (Socket s = new Socket("127.0.0.1", port)) {
             s.setSoTimeout(4000);
             OutputStream out = s.getOutputStream();
-            out.write(request.getBytes(StandardCharsets.UTF_8));
-            out.flush();
+            try {
+                out.write(request.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                s.shutdownOutput();
+            } catch (java.io.IOException ignoredEarlyClose) {
+                // Server may respond (e.g. 413 Payload Too Large) and close before draining body.
+            }
             InputStream in = s.getInputStream();
             ByteArrayOutputStream buf = new ByteArrayOutputStream();
             byte[] tmp = new byte[4096];
@@ -206,6 +211,72 @@ public final class TvRemoteConfigChecks {
                         boolean ok = !body.optString("apiKey", "").trim().isEmpty();
                         return new JSONObject().put("ok", true).put("connected", ok);
                     }
+
+                    @Override
+                    public JSONObject handleHomeAction(JSONObject body) throws Exception {
+                        return new JSONObject()
+                                .put("ok", true)
+                                .put("action", body.optString("action"));
+                    }
+
+                    @Override
+                    public JSONObject handleNetdiskAction(JSONObject body) throws Exception {
+                        return new JSONObject()
+                                .put("ok", true)
+                                .put("action", body.optString("action"));
+                    }
+
+                    @Override
+                    public JSONObject handleDanmuAction(JSONObject body) throws Exception {
+                        return new JSONObject()
+                                .put("ok", true)
+                                .put("action", body.optString("action"));
+                    }
+
+                    @Override
+                    public JSONObject handleLiveAction(JSONObject body) throws Exception {
+                        return new JSONObject()
+                                .put("ok", true)
+                                .put("action", body.optString("action"));
+                    }
+
+                    @Override
+                    public JSONObject handleWallpaperAction(JSONObject body) throws Exception {
+                        return new JSONObject()
+                                .put("ok", true)
+                                .put("action", body.optString("action"));
+                    }
+
+                    @Override
+                    public TvRemoteConfigServer.BinaryPayload handleWallpaperPreview() {
+                        return new TvRemoteConfigServer.BinaryPayload(
+                                "image/jpeg",
+                                "wallpaper.jpg",
+                                new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xD9},
+                                null);
+                    }
+
+                    @Override
+                    public TvRemoteConfigServer.BinaryPayload handleBackupExport() {
+                        return new TvRemoteConfigServer.BinaryPayload(
+                                "application/json; charset=utf-8",
+                                "MarcoMovie-backup-test.json",
+                                "{\"version\":1}".getBytes(StandardCharsets.UTF_8),
+                                null);
+                    }
+
+                    @Override
+                    public JSONObject handleBackupImport(String rawJsonBody) throws Exception {
+                        boolean valid = rawJsonBody != null && rawJsonBody.trim().startsWith("{");
+                        return new JSONObject().put("ok", valid).put("len", rawJsonBody.length());
+                    }
+
+                    @Override
+                    public JSONObject handleSyncAction(JSONObject body) throws Exception {
+                        return new JSONObject()
+                                .put("ok", true)
+                                .put("action", body.optString("action"));
+                    }
                 };
 
         try (TvRemoteConfigServer server = new TvRemoteConfigServer("127.0.0.1", delegate)) {
@@ -333,7 +404,213 @@ public final class TvRemoteConfigChecks {
                             && crossSiteResp.startsWith("HTTP/1.1 403")
                             && badTokenResp.startsWith("HTTP/1.1 404"),
                     "TvRemoteConfigServer blocks foreign Origin (403), cross-site Sec-Fetch (403), and wrong token (404)");
+
+            // 7. Persistent mode, /api/ping, deep-link URL, all 7 new WeChat tabs & routes
+            String pingResp = httpGet(port, base + "/api/ping");
+            JSONObject pingObj = new JSONObject(bodyOf(pingResp));
+            check(
+                    server.isPersistent()
+                            && server.isRunning()
+                            && server.urlForTab("netdisk").endsWith("#tab=netdisk")
+                            && pingObj.optBoolean("ok")
+                            && pingObj.optBoolean("alive")
+                            && pingObj.optBoolean("persistent"),
+                    "TvRemoteConfigServer runs persistently without auto-expiry and exposes /api/ping & tab deep-link URLs");
+
+            check(
+                    html.contains("网盘与盘搜")
+                            && html.contains("弹幕与屏蔽")
+                            && html.contains("直播管理")
+                            && html.contains("壁纸与备份")
+                            && html.contains("同步与 Emby")
+                            && html.contains("导航与首页")
+                            && html.contains("微信一键复制备份文本")
+                            && html.contains("huangxd-/danmu_api")
+                            && html.contains("data-act=")
+                            && !html.contains("button.btn")
+                            && !html.contains("onclick=\\\"subAct")
+                            && !html.contains("onclick=\\\"siteAct")
+                            && !html.contains("onclick=\\\"ndAct")
+                            && !html.contains("https://")
+                            && !html.contains("http://"),
+                    "TvRemoteConsoleHtml includes all 7 WeChat modules, data-act XSS-free delegation, .btn label styling, and zero external http/https strings");
+
+            // 7b. HTTP hardening: missing Host -> 403, duplicate Host -> 400, truncated body -> 400
+            String noHostResp =
+                    rawHttp(port, "GET " + base + "/api/ping HTTP/1.0\r\nConnection: close\r\n\r\n");
+            String dupHostResp =
+                    rawHttp(
+                            port,
+                            "GET "
+                                    + base
+                                    + "/api/ping HTTP/1.1\r\nHost: 127.0.0.1:"
+                                    + port
+                                    + "\r\nHost: 127.0.0.1:"
+                                    + port
+                                    + "\r\nConnection: close\r\n\r\n");
+            String truncResp =
+                    rawHttp(
+                            port,
+                            "POST "
+                                    + base
+                                    + "/api/settings HTTP/1.1\r\nHost: 127.0.0.1:"
+                                    + port
+                                    + "\r\nOrigin: "
+                                    + okOrigin
+                                    + "\r\nSec-Fetch-Site: same-origin\r\nContent-Length: 50\r\nConnection: close\r\n\r\n{\"a\":1}");
+            check(
+                    noHostResp.startsWith("HTTP/1.1 403")
+                            && dupHostResp.startsWith("HTTP/1.1 400")
+                            && truncResp.startsWith("HTTP/1.1 400"),
+                    "TvRemoteConfigServer rejects missing Host (403), duplicate headers (400), and truncated bodies (400)");
+
+            // 7c. Route-scoped payload caps: 600KB live playlist succeeds, 600KB settings -> 413
+            StringBuilder bigPad = new StringBuilder(600 * 1024);
+            for (int k = 0; k < 600 * 1024; k++) bigPad.append('a');
+            String bigLiveJson = "{\"action\":\"addSource\",\"content\":\"" + bigPad + "\"}";
+            String bigLiveResp =
+                    httpPost(port, base + "/api/live", bigLiveJson, okOrigin, "same-origin");
+            String bigSetResp =
+                    rawHttp(
+                            port,
+                            "POST "
+                                    + base
+                                    + "/api/settings HTTP/1.1\r\nHost: 127.0.0.1:"
+                                    + port
+                                    + "\r\nContent-Type: application/json\r\nOrigin: "
+                                    + okOrigin
+                                    + "\r\nSec-Fetch-Site: same-origin\r\nContent-Length: "
+                                    + bigLiveJson.length()
+                                    + "\r\nConnection: close\r\n\r\n");
+            check(
+                    bigLiveResp.startsWith("HTTP/1.1 200")
+                            && new JSONObject(bodyOf(bigLiveResp)).optBoolean("ok")
+                            && bigSetResp.startsWith("HTTP/1.1 413"),
+                    "TvRemoteConfigServer allows 600KB+ live playlists while capping ordinary JSON routes at 512KB (413)");
+
+            String homeResp =
+                    httpPost(
+                            port,
+                            base + "/api/home",
+                            "{\"action\":\"save\",\"order\":[\"hero\",\"hot_movies\"]}",
+                            okOrigin,
+                            "same-origin");
+            String ndResp =
+                    httpPost(
+                            port,
+                            base + "/api/netdisk",
+                            "{\"action\":\"saveDriveOrder\",\"order\":[\"uc\",\"quark\"]}",
+                            okOrigin,
+                            "same-origin");
+            String dmResp =
+                    httpPost(
+                            port,
+                            base + "/api/danmu",
+                            "{\"action\":\"test\",\"serverUrls\":\"danmu.example/token\"}",
+                            okOrigin,
+                            "same-origin");
+            String lvResp =
+                    httpPost(
+                            port,
+                            base + "/api/live",
+                            "{\"action\":\"listGroups\"}",
+                            okOrigin,
+                            "same-origin");
+            String wpResp =
+                    httpPost(
+                            port,
+                            base + "/api/wallpaper",
+                            "{\"action\":\"prefs\",\"bgMode\":1}",
+                            okOrigin,
+                            "same-origin");
+            String wpPrevResp = httpGet(port, base + "/api/wallpaper/preview");
+            String bakExpResp = httpGet(port, base + "/api/backup/export");
+            String bakInlineResp = httpGet(port, base + "/api/backup/export?inline=1");
+            String bakImpResp =
+                    httpPost(
+                            port,
+                            base + "/api/backup/import",
+                            "{\"version\":1,\"prefs\":{}}",
+                            okOrigin,
+                            "same-origin");
+            String syncResp =
+                    httpPost(
+                            port,
+                            base + "/api/sync",
+                            "{\"action\":\"saveWebdav\"}",
+                            okOrigin,
+                            "same-origin");
+            check(
+                    new JSONObject(bodyOf(homeResp)).optBoolean("ok")
+                            && new JSONObject(bodyOf(ndResp)).optBoolean("ok")
+                            && new JSONObject(bodyOf(dmResp)).optBoolean("ok")
+                            && new JSONObject(bodyOf(lvResp)).optBoolean("ok")
+                            && new JSONObject(bodyOf(wpResp)).optBoolean("ok")
+                            && wpPrevResp.startsWith("HTTP/1.1 200 OK")
+                            && bakExpResp.contains("Content-Disposition: attachment")
+                            && !bakInlineResp.contains("Content-Disposition: attachment")
+                            && bodyOf(bakInlineResp).contains("\"version\":1")
+                            && new JSONObject(bodyOf(bakImpResp)).optBoolean("ok")
+                            && new JSONObject(bodyOf(syncResp)).optBoolean("ok"),
+                    "All 7 new WeChat admin routes (/home, /netdisk, /danmu, /live, /wallpaper, /backup, /sync) work over loopback HTTP");
         }
+
+        // 8. Optional bounded TTL constructor still expires cleanly when requested
+        try (TvRemoteConfigServer expServer =
+                new TvRemoteConfigServer("127.0.0.1", delegate, 5L)) {
+            Thread.sleep(25L);
+            String expiredResp = httpGet(expServer.port(), expServer.basePath() + "/api/ping");
+            check(
+                    !expServer.isPersistent() && expiredResp.startsWith("HTTP/1.1 410"),
+                    "Bounded TTL mode still enforces 410 Gone when explicitly configured");
+        }
+    }
+
+    private static void testNetdiskOrderAndHomeSectionOrder() {
+        List<String> normalized =
+                TvNetdiskOrderStore.normalizeDriveOrder(
+                        java.util.Arrays.asList("uc", "115", "uc", "unknown_drive"));
+        check(
+                normalized.size() == TvNetdiskOrderStore.DEFAULT_DRIVES.size()
+                        && "uc".equals(normalized.get(0))
+                        && "115".equals(normalized.get(1))
+                        && "quark".equals(normalized.get(2)),
+                "TvNetdiskOrderStore normalizes custom drive order without duplicates and preserves canonical drives");
+
+        check(
+                "quark".equals(TvNetdiskOrderStore.detectDriveKey("夸克4K原画"))
+                        && "uc".equals(TvNetdiskOrderStore.detectDriveKey("https://drive.uc.cn/s/abc"))
+                        && "baidu".equals(TvNetdiskOrderStore.detectDriveKey("嘟嘟无限2"))
+                        && "ali".equals(TvNetdiskOrderStore.detectDriveKey("阿里云盘原画"))
+                        && "115".equals(TvNetdiskOrderStore.detectDriveKey("115cdn"))
+                        && TvNetdiskOrderStore.priorityRank(normalized, "UC网盘") == 0
+                        && TvNetdiskOrderStore.priorityRank(normalized, "夸克网盘") == 2,
+                "TvNetdiskOrderStore accurately identifies cloud drives and computes priority rank");
+
+        Cms.Site s1 = new Cms.Site();
+        s1.key = "pansou::a";
+        Cms.Site s2 = new Cms.Site();
+        s2.key = "panapi::b";
+        Cms.Site s3 = new Cms.Site();
+        s3.key = "sub::c";
+        List<Cms.Site> orderedSites =
+                TvNetdiskOrderStore.applyPanSearchOrder(
+                        java.util.Arrays.asList(s1, s2, s3),
+                        java.util.Arrays.asList("sub::c", "panapi::b"));
+        check(
+                orderedSites.size() == 3
+                        && "sub::c".equals(orderedSites.get(0).key)
+                        && "panapi::b".equals(orderedSites.get(1).key)
+                        && "pansou::a".equals(orderedSites.get(2).key),
+                "TvNetdiskOrderStore reorders pan-search sites and appends unlisted sites in original order");
+
+        List<String> secOrder =
+                TvHomeSections.parseOrderIds("hot_movies,hero,unknown,hot_movies");
+        check(
+                secOrder.size() == TvHomeSections.ALL_SPECS.size()
+                        && TvHomeSections.ID_HOT_MOVIES.equals(secOrder.get(0))
+                        && TvHomeSections.ID_HERO.equals(secOrder.get(1)),
+                "TvHomeSections parses and normalizes custom section order while retaining all 7 sections");
     }
 
     private static void testBuiltInCacheManager() throws Exception {
@@ -443,6 +720,7 @@ public final class TvRemoteConfigChecks {
     public static void main(String[] args) throws Exception {
         testNavVisibilityConfig();
         testRemoteAdminServerLoopback();
+        testNetdiskOrderAndHomeSectionOrder();
         testBuiltInCacheManager();
         System.out.println("{\"ok\":true,\"checks\":" + passed + "}");
     }
