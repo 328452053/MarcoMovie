@@ -553,6 +553,7 @@ final class PlaybackControls {
         lastSeekTargetMs = Math.max(0, targetMs);
         PlaybackController.notifyPendingHistoryMigrationSeek(a, lastSeekTargetMs);
         timeline.setProgress(lastSeekTargetMs);
+        lastDanmuTvSeeking = false;
         onDanmuSeekSettled(lastSeekTargetMs);
     }
 
@@ -576,6 +577,48 @@ final class PlaybackControls {
         }
     }
 
+    static boolean shouldRestartDanmuRenderLoop(
+            boolean danmuEnabled,
+            boolean playerPlaying,
+            boolean lastPlayerPlaying,
+            boolean needsAnimationKick) {
+        if (!danmuEnabled) return false;
+        return playerPlaying != lastPlayerPlaying || (playerPlaying && needsAnimationKick);
+    }
+
+    void onDanmuBufferingChanged(boolean buffering) {
+        if (danmaku == null || danmaku.closed) return;
+        syncDanmuPlaybackState();
+        if (!buffering && danmaku.enabled) {
+            danmaku.ensureAnimating();
+        }
+    }
+
+    void onDanmuPlayerIsPlayingChanged(boolean playingNow) {
+        if (danmaku == null || danmaku.closed) return;
+        syncDanmuPlaybackState();
+        if (playingNow && danmaku.enabled) {
+            danmaku.ensureAnimating();
+        }
+    }
+
+    void onDanmuPlaybackSeekCompleted(long actualPositionMs) {
+        if (danmaku == null || danmaku.closed) return;
+        if (danmaku.enabled
+                && danmuSegmentCache != null
+                && danmaku.hasSegmentCache()
+                && a.player != null
+                && a.prepared) {
+            danmuSegmentCache.onPlaybackTick(Math.max(0L, actualPositionMs), a.player.isPlaying());
+        }
+        syncDanmuPlaybackState();
+        if (danmaku.enabled) {
+            // Refresh static paused preview on seek completion too, and guarantee vsync restart
+            // when actively playing.
+            danmaku.invalidate();
+        }
+    }
+
     void syncDanmuPlaybackState() {
         if (danmaku == null || danmaku.closed) return;
         reconcileDetachedSegmentedDanmuSession();
@@ -595,18 +638,25 @@ final class PlaybackControls {
             }
         }
 
-        boolean nowPlaying = a.playing && a.player != null && a.prepared;
-        if (nowPlaying != lastDanmuPlaying) {
+        // Track actual player.isPlaying() rather than user intent a.playing: during seek or
+        // network buffering Media3/ExoPlayer returns isPlaying()==false which stops DanmakuView's
+        // postInvalidateOnAnimation() loop; checking both state transitions and loop liveness
+        // guarantees danmaku resumes immediately when playback resumes even after sub-tick seeks.
+        boolean nowPlaying = a.player != null && a.prepared && a.player.isPlaying();
+        boolean needsKick =
+                nowPlaying && danmaku.needsAnimationKick(android.os.SystemClock.uptimeMillis());
+        if (shouldRestartDanmuRenderLoop(
+                danmaku.enabled, nowPlaying, lastDanmuPlaying, needsKick)) {
             lastDanmuPlaying = nowPlaying;
-            if (danmaku.enabled) {
-                if (danmuSegmentCache != null
-                        && danmaku.hasSegmentCache()
-                        && a.player != null
-                        && a.prepared) {
-                    danmuSegmentCache.onPlaybackTick(a.player.getCurrentPosition(), nowPlaying);
-                }
-                danmaku.invalidate();
+            if (danmuSegmentCache != null
+                    && danmaku.hasSegmentCache()
+                    && a.player != null
+                    && a.prepared) {
+                danmuSegmentCache.onPlaybackTick(a.player.getCurrentPosition(), nowPlaying);
             }
+            danmaku.invalidate();
+        } else {
+            lastDanmuPlaying = nowPlaying;
         }
     }
 
@@ -8288,7 +8338,7 @@ final class PlaybackControls {
     void prepared() {
         resetEpisodeTransientState();
         if (a.player == null) return;
-        if (a.isTvDevice() && !a.isLive() && !a.isCast()) {
+        if (!a.isLive() && !a.isCast()) {
             markerObservedPlayer = a.player;
             final MoviePlayer owner = markerObservedPlayer;
             owner.setOnSeekPositionListener(
@@ -8296,8 +8346,12 @@ final class PlaybackControls {
                         if (a.playbackControls == this
                                 && a.player == owner
                                 && player == owner
-                                && markerObservedPlayer == owner)
-                            markerTail.observe(actualPosition);
+                                && markerObservedPlayer == owner) {
+                            if (a.isTvDevice()) {
+                                markerTail.observe(actualPosition);
+                            }
+                            onDanmuPlaybackSeekCompleted(actualPosition);
+                        }
                     });
         }
         if (resolved.media.optString("danmaku").isEmpty()) {

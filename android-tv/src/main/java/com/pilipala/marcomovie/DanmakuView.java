@@ -104,7 +104,11 @@ final class DanmakuView extends View implements AutoCloseable {
     int configuredMaxRows = 14;
     float subtitleBottomClearanceDp = MIN_BOTTOM_SAFE_INSET_DP;
 
+    private static final long ANIMATION_STALL_THRESHOLD_MS = 350L;
+
     private long lastDrawNanos = 0L;
+    private long lastDrawUptimeMs = 0L;
+    private boolean frameScheduled = false;
 
     DanmakuView(Context context, Clock clock) {
         super(context);
@@ -124,9 +128,46 @@ final class DanmakuView extends View implements AutoCloseable {
         setVisibility(value ? VISIBLE : GONE);
         if (!value) {
             lastDrawNanos = 0L;
+            lastDrawUptimeMs = 0L;
+            frameScheduled = false;
         } else {
+            frameScheduled = false;
             invalidate();
         }
+    }
+
+    private void scheduleNextFrame() {
+        if (!closed && enabled) {
+            frameScheduled = true;
+            postInvalidateOnAnimation();
+        }
+    }
+
+    boolean isFrameScheduled() {
+        return frameScheduled;
+    }
+
+    boolean needsAnimationKick(long nowUptimeMs) {
+        if (closed || !enabled) return false;
+        if (segmentCache == null && filteredLegacyItems.isEmpty()) return false;
+        if (!frameScheduled) return true;
+        return lastDrawUptimeMs > 0L
+                && (nowUptimeMs - lastDrawUptimeMs) >= ANIMATION_STALL_THRESHOLD_MS;
+    }
+
+    /**
+     * Restarts the vsync render loop if playback is active and the loop stopped (e.g. during
+     * Media3/ExoPlayer seek buffering where {@code player.isPlaying()} drops to {@code false} and
+     * later returns to {@code true} without user pause/resume).
+     */
+    boolean ensureAnimating() {
+        if (closed || !enabled) return false;
+        if (clock.playing() && needsAnimationKick(SystemClock.uptimeMillis())) {
+            frameScheduled = false;
+            invalidate();
+            return true;
+        }
+        return false;
     }
 
     void setTvMode(boolean isTv) {
@@ -344,17 +385,22 @@ final class DanmakuView extends View implements AutoCloseable {
     }
 
     void onSeekInitiated() {
+        smoothClock.reset();
         layoutEngine.reset();
         if (segmentCache != null) {
             segmentCache.onSeekInitiated();
         }
+        frameScheduled = false;
+        invalidate();
     }
 
     void onSeekSettled(long targetRawPositionMs) {
+        smoothClock.reset();
         layoutEngine.reset();
         if (segmentCache != null) {
             segmentCache.onSeekSettled(targetRawPositionMs);
         }
+        frameScheduled = false;
         invalidate();
     }
 
@@ -743,6 +789,8 @@ final class DanmakuView extends View implements AutoCloseable {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
+        frameScheduled = false;
+        lastDrawUptimeMs = SystemClock.uptimeMillis();
         if (!enabled || closed) return;
 
         boolean playing = clock.playing();
@@ -772,7 +820,7 @@ final class DanmakuView extends View implements AutoCloseable {
                         ? DanmuSegmentCache.computeEffectiveMs(rawNow, cache.getTimeOffsetMs())
                         : DanmuSegmentCache.computeEffectiveMs(rawNow, timeOffsetMs);
         if (effectiveMs < 0L) {
-            if (playing) postInvalidateOnAnimation();
+            if (playing) scheduleNextFrame();
             return;
         }
 
@@ -823,12 +871,14 @@ final class DanmakuView extends View implements AutoCloseable {
             canvas.drawText(slot.text, slot.x, slot.y, paint);
         }
 
-        if (playing) postInvalidateOnAnimation();
+        if (playing) scheduleNextFrame();
     }
 
     @Override
     protected void onDetachedFromWindow() {
         lastDrawNanos = 0L;
+        lastDrawUptimeMs = 0L;
+        frameScheduled = false;
         smoothClock.reset();
         super.onDetachedFromWindow();
     }
@@ -838,6 +888,8 @@ final class DanmakuView extends View implements AutoCloseable {
         closed = true;
         request++;
         lastDrawNanos = 0L;
+        lastDrawUptimeMs = 0L;
+        frameScheduled = false;
         smoothClock.reset();
         detachSegmentCache();
         loader.shutdownNow();

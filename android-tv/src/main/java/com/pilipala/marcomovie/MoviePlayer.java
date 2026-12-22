@@ -514,8 +514,29 @@ public class MoviePlayer {
         void onBufferingChanged(boolean buffering, int percent);
     }
 
+    public interface OnIsPlayingChangedListener {
+        void onIsPlayingChanged(boolean isPlaying);
+    }
+
+    private OnIsPlayingChangedListener isPlayingChangedListener;
+
     public void setOnBufferingListener(OnBufferingListener listener) {
         this.bufferingListener = listener;
+    }
+
+    public void setOnIsPlayingChangedListener(OnIsPlayingChangedListener listener) {
+        this.isPlayingChangedListener = listener;
+    }
+
+    protected final void notifyIsPlayingChanged(final boolean playingNow) {
+        if (released) return;
+        final OnIsPlayingChangedListener listener = isPlayingChangedListener;
+        if (listener != null) {
+            main.post(
+                    () -> {
+                        if (!released) listener.onIsPlayingChanged(playingNow);
+                    });
+        }
     }
 
     protected final void markBaseReleased() {
@@ -871,6 +892,13 @@ public class MoviePlayer {
                                 public void onPlayWhenReadyChanged(
                                         boolean playWhenReady, int reason) {
                                     notifyPlayIntent(playWhenReady);
+                                }
+
+                                @Override
+                                public void onIsPlayingChanged(boolean isPlaying) {
+                                    if (!released) {
+                                        notifyIsPlayingChanged(isPlaying);
+                                    }
                                 }
 
                                 @Override

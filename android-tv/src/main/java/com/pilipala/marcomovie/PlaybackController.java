@@ -3706,6 +3706,24 @@ final class PlaybackController {
                                                                         && (!buf || a.prepared)) {
                                                                     liveWatchdog.buffering(buf);
                                                                 }
+                                                                if (a.playbackControls != null) {
+                                                                    a.playbackControls
+                                                                            .onDanmuBufferingChanged(
+                                                                                    buf);
+                                                                }
+                                                            });
+                                                    ready.setOnIsPlayingChangedListener(
+                                                            playingNow -> {
+                                                                if (ticket != a.generation
+                                                                        || sessionId
+                                                                                != a.playbackSessionId
+                                                                        || a.player != ready
+                                                                        || a.isFinishing()) return;
+                                                                if (a.playbackControls != null) {
+                                                                    a.playbackControls
+                                                                            .onDanmuPlayerIsPlayingChanged(
+                                                                                    playingNow);
+                                                                }
                                                             });
                                                     ready.setOnVideoOutputListener(
                                                             new MoviePlayer
