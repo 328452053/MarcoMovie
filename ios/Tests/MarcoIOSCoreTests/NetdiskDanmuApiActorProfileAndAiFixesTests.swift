@@ -1204,4 +1204,221 @@ final class NetdiskDanmuApiActorProfileAndAiFixesTests: XCTestCase {
             "All 8 works for 李智雅 must resolve to specific Chinese character names without any leftover blank '主演'"
         )
     }
+
+    // MARK: - 10. All 11 Netdisks Native App Deep Links, LAN Console & CatPaw Baidu 4K MKV Loopback Fast-Path
+
+    func testAll11NetdiskAppDeepLinksLanConsoleAndCatPawBaiduMkvPlayback() async throws {
+        // 1. All 11 canonical netdisks support native App authorization launch on both iPhone & iPad
+        XCTAssertEqual(NetdiskProvider.allCases.count, 11)
+        for provider in NetdiskProvider.allCases {
+            XCTAssertTrue(
+                NetdiskService.supportsNativeAppLaunch(driveKey: provider.rawValue),
+                "Netdisk \(provider.rawValue) must expose native App launch support"
+            )
+            let qrSample = NetdiskService.buildNativeWebAuthUrl(driveKey: provider.rawValue)
+            let phoneLinks = NetdiskService.buildNativeAppDeepLinks(
+                driveKey: provider.rawValue,
+                qrContent: qrSample,
+                isTablet: false
+            )
+            let padLinks = NetdiskService.buildNativeAppDeepLinks(
+                driveKey: provider.rawValue,
+                qrContent: qrSample,
+                isTablet: true
+            )
+            XCTAssertFalse(phoneLinks.isEmpty, "iPhone deep links must be non-empty for \(provider.rawValue)")
+            XCTAssertFalse(padLinks.isEmpty, "iPad deep links must be non-empty for \(provider.rawValue)")
+        }
+        XCTAssertTrue(
+            NetdiskService.buildNativeAppDeepLinks(driveKey: "xunlei", qrContent: "https://auth.marco.test/xunlei").contains(where: { $0.hasPrefix("xunlei://") || $0.hasPrefix("xunleipan://") })
+        )
+        XCTAssertTrue(
+            NetdiskService.buildNativeAppDeepLinks(driveKey: "tianyi", qrContent: "https://auth.marco.test/tianyi").contains(where: { $0.hasPrefix("cloud189://") || $0.hasPrefix("e189://") })
+        )
+        XCTAssertTrue(
+            NetdiskService.buildNativeAppDeepLinks(driveKey: "yidong", qrContent: "https://auth.marco.test/yidong").contains(where: { $0.hasPrefix("hecaiyun://") || $0.hasPrefix("chinamobilecloud://") })
+        )
+        XCTAssertTrue(
+            NetdiskService.buildNativeAppDeepLinks(driveKey: "pan123", qrContent: "https://auth.marco.test/pan123").contains(where: { $0.hasPrefix("pan123://") || $0.hasPrefix("123pan://") })
+        )
+        XCTAssertTrue(
+            NetdiskService.buildNativeAppDeepLinks(driveKey: "pikpak", qrContent: "https://auth.marco.test/pikpak").contains(where: { $0.hasPrefix("pikpak://") || $0.hasPrefix("mypikpak://") })
+        )
+        XCTAssertTrue(
+            NetdiskService.buildNativeAppDeepLinks(driveKey: "guangya", qrContent: "https://auth.marco.test/guangya").contains(where: { $0.hasPrefix("guangyapan://") || $0.hasPrefix("guangya://") })
+        )
+
+        // 2. LAN Mobile Web Console includes all 11 netdisk options + ?drive=<key> auto-focus script
+        let lanHtml = LanConfigServer.buildMobileWebConsoleHtml(fullUrl: "http://127.0.0.1:8899/tok123")
+        for provider in NetdiskProvider.allCases {
+            XCTAssertTrue(
+                lanHtml.contains("value=\"\(provider.rawValue)\""),
+                "LAN mobile web console must include <option value=\"\(provider.rawValue)\">"
+            )
+        }
+        XCTAssertTrue(lanHtml.contains("autoFocusRequestedDrive"))
+
+        // 3. CatPaw 9280 Baidu Base64URL playToken -> mmcloud://baidu/share?... -> CloudShareClient Baidu DLNA fast-path (.mkv)
+        let nestedPlayTokenObj: [String: Any] = [
+            "fsId": 99_887_766,
+            "name": "Proxies.2026.2160p.NF.WEB-DL.DUAL.DDP5.1.Atmos.DV.HDR.H.265.mkv",
+            "uk": 55_443_322,
+            "shareId": 1_122_334_455,
+            "surl": "abcDEF1234567890xyz",
+            "pwd": "8899",
+            "tempCookie": "BAIDUID=1; BDCLND=sekey_abc123",
+        ]
+        let nestedPlayTokenStr = String(
+            data: try JSONSerialization.data(withJSONObject: nestedPlayTokenObj),
+            encoding: .utf8
+        )!
+        let outerTokenObj: [String: Any] = [
+            "providerId": "baidu",
+            "shareId": "1abcDEF1234567890xyz",
+            "fileId": "99887766",
+            "name": "[12.5GB]Proxies.2026.2160p.NF.WEB-DL.DUAL.DDP5.1.Atmos.DV.HDR.H.265.mkv",
+            "playToken": nestedPlayTokenStr,
+        ]
+        let b64Token = try JSONSerialization.data(withJSONObject: outerTokenObj)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+
+        let decodedMmcloud = try XCTUnwrap(
+            CmsClient.decodeCatPawBase64NetdiskShareUrl("mmpaw://play?flag=%E7%99%BE%E5%BA%A6%E7%BD%91%E7%9B%98&id=\(b64Token)")
+        )
+        let decodedComps = try XCTUnwrap(URLComponents(string: decodedMmcloud))
+        let qMap = Dictionary(uniqueKeysWithValues: (decodedComps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(decodedComps.scheme, "mmcloud")
+        XCTAssertEqual(decodedComps.host, "baidu")
+        XCTAssertEqual(qMap["share_id"], "1122334455")
+        XCTAssertEqual(qMap["surl"], "abcDEF1234567890xyz")
+        XCTAssertEqual(qMap["uk"], "55443322")
+        XCTAssertEqual(qMap["sekey"], "sekey_abc123")
+        XCTAssertEqual(qMap["fid"], "99887766")
+        XCTAssertEqual(qMap["pwd"], "8899")
+
+        let tempDir = try makeTempDir(prefix: "marco_baidu_mkv_v29")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let storage = IOSStorageManager(storageDirectory: tempDir, keychain: InMemoryKeychainStore())
+        try storage.setNetdiskCredential("BDUSS=bduss_valid_v29_test_token_1234567890; STOKEN=stoken_v29", for: "baidu")
+
+        final class LockedStringBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var storage = ""
+            func set(_ next: String) {
+                lock.lock()
+                storage = next
+                lock.unlock()
+            }
+            var value: String {
+                lock.lock()
+                defer { lock.unlock() }
+                return storage
+            }
+        }
+        let observedDlnaQueries = V28LockedCounter()
+        let captured115ShareCode = LockedStringBox()
+
+        V28MockURLProtocol.setHandler { req in
+            let url = req.url!
+            let host = url.host?.lowercased() ?? ""
+            let path = url.path
+            if host == "mbd.baidu.com" && path.contains("/userx/v1/info/get") {
+                let json = #"{"errno":0,"data":{"fields":{"uid":"77889900"}}}"#
+                return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            if host == "pan.baidu.com" && path == "/share/list" && (url.query ?? "").contains("origin=dlna") {
+                observedDlnaQueries.increment()
+                let q = url.query ?? ""
+                XCTAssertTrue(q.contains("shareid=1122334455"), "Baidu DLNA query must carry numeric shareid, got \(q)")
+                XCTAssertTrue(q.contains("uk=55443322"), "Baidu DLNA query must carry uk, got \(q)")
+                XCTAssertTrue(q.contains("fid=99887766"), "Baidu DLNA query must carry fid, got \(q)")
+                let json = #"{"errno":0,"list":[{"fs_id":99887766,"server_filename":"Proxies.2026.2160p.mkv","dlink":"https://media.marco.test/baidu/Proxies.2026.2160p.mkv"}]}"#
+                return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            if host.contains("115.com") && path.contains("/share/snap") {
+                let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let code = comps?.queryItems?.first(where: { $0.name == "share_code" })?.value ?? ""
+                captured115ShareCode.set(code)
+                let json = #"{"state":false,"error":"stub_stop"}"#
+                return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            if host == "t4.marco.test" {
+                let pstJson: [String: Any] = [
+                    "url": "https://pan.baidu.com/api/mediadrive/stream",
+                    "headers": [
+                        "User-Agent": "com.android.chrome/131.0.6778.200 (Linux;Android 10) AndroidXMedia3/1.5.1",
+                        "Referer": "https://pan.baidu.com/",
+                        "Cookie": "BDUSS=secret_upstream_cookie_must_not_leak_to_loopback",
+                    ],
+                ]
+                let pstB64 = try JSONSerialization.data(withJSONObject: pstJson)
+                    .base64EncodedString()
+                    .replacingOccurrences(of: "+", with: "-")
+                    .replacingOccurrences(of: "/", with: "_")
+                    .replacingOccurrences(of: "=", with: "")
+                let playReply: [String: Any] = [
+                    "parse": 0,
+                    "url": "http://127.0.0.1:9988/spider/huban/3/proxy/baidu/u1?pst=\(pstB64)",
+                    "header": [:] as [String: String],
+                    "format": "",
+                ]
+                let data = try JSONSerialization.data(withJSONObject: playReply)
+                return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            return (Data("{}".utf8), HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+        }
+
+        let mockSession = makeMockSession()
+        defer { mockSession.invalidateAndCancel() }
+        let shareClient = CloudShareClient(session: mockSession)
+        let baiduResolved = try await shareClient.resolvePlayback(rawUrl: decodedMmcloud, storage: storage)
+        XCTAssertEqual(observedDlnaQueries.value, 1, "mmcloud://baidu/share with share_id+uk+fid+sekey must hit Baidu DLNA fast-path")
+        XCTAssertEqual(baiduResolved.playableUrl.absoluteString, "https://media.marco.test/baidu/Proxies.2026.2160p.mkv")
+        XCTAssertEqual(baiduResolved.containerHint, "mkv")
+
+        // Verify mmcloud://115/share?share_id=sw12345abc never mis-parses '/share' path segment as share_code="share"
+        _ = try? await shareClient.listShare(
+            rawUrl: "mmcloud://115/share?share_id=sw12345abc&pwd=abcd",
+            cookieProvider: { _ in "UID=1; CID=2; SEID=3" }
+        )
+        XCTAssertEqual(captured115ShareCode.value, "sw12345abc")
+
+        // 4. Loopback CatPaw chunk proxy URL (parse == 0, extensionless /proxy/baidu/<uuid>?pst=...) must NEVER trigger 12s webSniffer
+        //    (preventing Baidu 10s scheduleDelete timer expiration!) and must extract User-Agent/Referer while stripping Cookie!
+        let snifferCalls = V28LockedCounter()
+        let cmsClient = CmsClient(timeoutSeconds: 4.0, session: mockSession, cloudShareClient: shareClient)
+        cmsClient.setWebSniffer { _, _, _, _, _ in
+            snifferCalls.increment()
+            return nil
+        }
+        let t4Site = CmsSite(key: "t4_huban", name: "💗虎斑｜4K💗", type: 4, api: "https://t4.marco.test/vod")
+        let mkvEpisode = CmsEpisode(
+            name: "[12.5GB]Proxies.2026.2160p.NF.WEB-DL.DUAL.DDP5.1.Atmos.DV.HDR.H.265.mkv",
+            url: "mmt4://play?flag=%E7%99%BE%E5%BA%A6%E7%BD%91%E7%9B%98&id=ep265"
+        )
+        let loopbackResolved = try await cmsClient.resolvePlayableStream(
+            site: t4Site,
+            lineName: "百度网盘",
+            episode: mkvEpisode,
+            storage: storage
+        )
+        XCTAssertEqual(
+            snifferCalls.value,
+            0,
+            "Extensionless 127.0.0.1 stream proxy URL with parse==0 must skip webSniffer completely so CatPaw 10s temp transfer never expires"
+        )
+        XCTAssertTrue(loopbackResolved.playableUrl.absoluteString.hasPrefix("http://127.0.0.1:9988/spider/huban/3/proxy/baidu/u1?pst="))
+        XCTAssertEqual(
+            loopbackResolved.headers["User-Agent"],
+            "com.android.chrome/131.0.6778.200 (Linux;Android 10) AndroidXMedia3/1.5.1"
+        )
+        XCTAssertNil(
+            loopbackResolved.headers["Cookie"],
+            "extractCatPawPstHeaders must never leak upstream account Cookie onto loopback requests"
+        )
+    }
 }
+

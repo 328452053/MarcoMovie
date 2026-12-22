@@ -138,8 +138,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private var hasTriedAvPlayerForCurrentLoad: Bool = false
     private var hasTriedMpvForCurrentLoad: Bool = false
     private var hasRetriedNetdiskTranscodeForCurrentLoad: Bool = false
+    private var hasRetriedNativeNetdiskFallbackForCurrentLoad: Bool = false
     private var hasSeenUnknownFormatForCurrentLoad: Bool = false
     private var lastProxyUpstreamFailureForCurrentLoad: String?
+    private var primaryMpvFailureReasonForCurrentLoad: String?
     private var hasPlaybackErroredForCurrentLoad: Bool = false
     private var isShowingPlaybackErrorOverlay: Bool = false
     private var lastPlaybackErrorMessage: String = ""
@@ -3461,13 +3463,52 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     private func handleExhaustedMiniPlaybackFailure(positionMs: Int64, failureReason: String) {
         let currentEpIdx = sharedPlaybackSession.currentEpisodeIndex
-        let lowerReason = failureReason.lowercased()
+        let effectiveReason: String = {
+            if let proxyErr = lastProxyUpstreamFailureForCurrentLoad?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !proxyErr.isEmpty
+            {
+                return proxyErr
+            }
+            if let mpvErr = primaryMpvFailureReasonForCurrentLoad?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !mpvErr.isEmpty,
+               (failureReason.contains("-1008") || failureReason.contains("-16848") || failureReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            {
+                return mpvErr
+            }
+            return failureReason
+        }()
+        let lowerReason = effectiveReason.lowercased()
         let isUnknownFormat = hasSeenUnknownFormatForCurrentLoad
             || lowerReason.contains("unrecognized file format")
             || lowerReason.contains("unknown format")
         let isNetdiskContext = sharedPlaybackSession.activeRangeProxyResourceId != nil
             || currentActiveLine?.isNetdiskLine == true
             || (focusedEpisode().flatMap { NetdiskShareResolver.detectDriveKey(for: $0.url, lineName: currentActiveLine?.name ?? "") } != nil)
+        if !hasRetriedNativeNetdiskFallbackForCurrentLoad,
+           let line = currentActiveLine,
+           line.episodes.indices.contains(currentEpIdx)
+        {
+            let ep = line.episodes[currentEpIdx]
+            let resolvedHost = (sharedPlaybackSession.currentResolvedURL?.host ?? "").lowercased()
+            let wasLocalCatpawStream = resolvedHost == "127.0.0.1" || resolvedHost == "localhost" || resolvedHost == "::1"
+            if wasLocalCatpawStream,
+               !CmsClient.isMarcoNativeNetdiskUri(ep.url),
+               let nativeNetdiskUri = CmsClient.decodeCatPawBase64NetdiskShareUrl(ep.url)
+            {
+                var nativeEpisode = ep
+                nativeEpisode.url = nativeNetdiskUri
+                startMiniPlaybackForEpisode(
+                    line: line,
+                    lineIndex: selectedLineIndex,
+                    episode: nativeEpisode,
+                    episodeIndex: currentEpIdx,
+                    startPositionMs: max(sharedPlaybackSession.currentPositionMs, positionMs),
+                    bypassPrewarmer: true,
+                    isNativeNetdiskFallbackRetry: true
+                )
+                return
+            }
+        }
         if isUnknownFormat,
            isNetdiskContext,
            !hasRetriedNetdiskTranscodeForCurrentLoad,
@@ -3487,7 +3528,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
             )
             return
         }
-        let inferredAuthDrive: String? = MarcoError.inferNetdiskAuthIssue(from: failureReason).map { issue in
+        let inferredAuthDrive: String? = MarcoError.inferNetdiskAuthIssue(from: effectiveReason).map { issue in
             if !issue.driveKey.isEmpty { return issue.driveKey }
             return currentActiveLine?.netdiskDriveKey
                 ?? focusedEpisode().flatMap { NetdiskShareResolver.detectDriveKey(for: $0.url, lineName: currentActiveLine?.name ?? "") }
@@ -3510,7 +3551,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
             )
             return
         }
-        presentTerminalMiniPlaybackError(failureReason: failureReason)
+        presentTerminalMiniPlaybackError(failureReason: effectiveReason)
     }
 
     @objc private func handleMiniNetdiskAuthTapped() {
@@ -3835,15 +3876,18 @@ public final class SplitMiniPlayerViewController: UIViewController,
         episodeIndex: Int,
         startPositionMs: Int64,
         bypassPrewarmer: Bool = false,
-        qualityPreferenceOverride: String? = nil
+        qualityPreferenceOverride: String? = nil,
+        isNativeNetdiskFallbackRetry: Bool = false
     ) {
         miniResolveTask?.cancel()
         isEscalatingSilently = false
         hasTriedAvPlayerForCurrentLoad = false
         hasTriedMpvForCurrentLoad = false
         hasRetriedNetdiskTranscodeForCurrentLoad = (qualityPreferenceOverride?.lowercased() == "transcode")
+        hasRetriedNativeNetdiskFallbackForCurrentLoad = isNativeNetdiskFallbackRetry
         hasSeenUnknownFormatForCurrentLoad = false
         lastProxyUpstreamFailureForCurrentLoad = nil
+        primaryMpvFailureReasonForCurrentLoad = nil
         hasPlaybackErroredForCurrentLoad = false
         attemptedLineIndicesForCurrentEpisode.insert(lineIndex)
         hideNetdiskAuthOverlay()
@@ -4407,6 +4451,12 @@ public final class SplitMiniPlayerViewController: UIViewController,
             hasSeenUnknownFormatForCurrentLoad = true
         }
         let session = sharedPlaybackSession
+        if session.activeEngineMode == .mpv {
+            let trimmedReason = failureReason.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedReason.isEmpty && (primaryMpvFailureReasonForCurrentLoad ?? "").isEmpty {
+                primaryMpvFailureReasonForCurrentLoad = trimmedReason
+            }
+        }
         let rawUrlStr = session.currentOriginalStreamURL.isEmpty
             ? (session.currentResolvedURL?.absoluteString ?? "")
             : session.currentOriginalStreamURL
@@ -4429,6 +4479,33 @@ public final class SplitMiniPlayerViewController: UIViewController,
             || session.activeOfflineHlsLease != nil
         let allowWash = !alreadyProxied && (scheme == "http" || scheme == "https") && !baseUrl.isFileURL && !isLoopback
 
+        let activeEpisode: CmsEpisode? = {
+            if let line = currentActiveLine, line.episodes.indices.contains(session.currentEpisodeIndex) {
+                return line.episodes[session.currentEpisodeIndex]
+            }
+            return focusedEpisode()
+        }()
+        let resolvedPlayback = session.currentResolvedPlayback
+        let isExplicitMpvOnlyContainer: Bool = {
+            let mpvOnlyExts: Set<String> = ["mkv", "avi", "flv", "wmv", "iso", "rmvb", "webm"]
+            let hint = (resolvedPlayback?.containerHint.isEmpty == false ? resolvedPlayback?.containerHint : activeEpisode?.containerHint)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() ?? ""
+            if mpvOnlyExts.contains(hint) || hint.contains("matroska") || hint.contains("x-iso") {
+                return true
+            }
+            let urlExt = baseUrl.pathExtension.lowercased()
+            if mpvOnlyExts.contains(urlExt) {
+                return true
+            }
+            let origNameExt = ((activeEpisode?.originalFileName ?? "") as NSString).pathExtension.lowercased()
+            if mpvOnlyExts.contains(origNameExt) {
+                return true
+            }
+            let epNameExt = ((activeEpisode?.name ?? "") as NSString).pathExtension.lowercased()
+            return mpvOnlyExts.contains(epNameExt)
+        }()
+
         let targetTier: IosDecoderTier
         if let step = escalator.escalateAfterFailure(
             mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable,
@@ -4436,7 +4513,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         ) {
             session.fallbackEscalator = escalator
             targetTier = step.nextTier
-        } else if session.activeEngineMode == .mpv && !hasTriedAvPlayerForCurrentLoad {
+        } else if session.activeEngineMode == .mpv && !hasTriedAvPlayerForCurrentLoad && !isExplicitMpvOnlyContainer {
             let needsWash = allowWash
                 && !session.currentResolvedHeaders.isEmpty
                 && session.activeRangeProxyResourceId == nil
@@ -4454,13 +4531,6 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let hardware = DeviceHardwareProfile.current(
             maxPotentialEdrHeadroom: MarcoAvPlayerEngine.potentialEdrHeadroom()
         )
-        let activeEpisode: CmsEpisode? = {
-            if let line = currentActiveLine, line.episodes.indices.contains(session.currentEpisodeIndex) {
-                return line.episodes[session.currentEpisodeIndex]
-            }
-            return focusedEpisode()
-        }()
-        let resolvedPlayback = session.currentResolvedPlayback
         let epDescriptor: String = {
             guard let ep = activeEpisode else { return "" }
             return ep.originalFileName.isEmpty ? ep.name : "\(ep.name) \(ep.originalFileName)"

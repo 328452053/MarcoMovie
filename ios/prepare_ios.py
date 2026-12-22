@@ -172,9 +172,21 @@ LS_APPLICATION_QUERIES_SCHEMES = [
     "u115",
     "thunder",
     "xunlei",
+    "xunleipan",
+    "xlpan",
     "cloud189",
+    "e189",
+    "tycloud",
+    "hecaiyun",
+    "chinamobilecloud",
+    "mcloud",
+    "caiyun",
     "pan123",
+    "123pan",
     "pikpak",
+    "mypikpak",
+    "guangyapan",
+    "guangya",
     "tbopen",
     "taobao",
 ]
@@ -1131,52 +1143,89 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
     }
   }
 
+  function isPlaceholderCred(val) {
+    if (typeof val !== 'string') return true;
+    const s = val.trim().toLowerCase();
+    return !s || s === 'cookie' || s === 'token' || s === 'refreshtoken' || s === 'refresh_token' || s === 'ut' || s === 'null' || s === 'undefined' || s === 'none';
+  }
+
   async function pushAllPanCredentialsToBackend(backend, pan) {
     if (!backend || !pan || typeof pan !== 'object') return;
-    // Never PUT empty strings over an active in-source /website session: only push non-empty Marco credentials.
+    // Never PUT empty strings or literal template placeholders ('cookie'/'token') over an active in-source /website session.
     for (const p of IOS_ALL_PAN_DRIVES) {
       const entry = pan[p] && typeof pan[p] === 'object' ? pan[p] : {};
       if (p === 'uc') {
-        const ucCk = String(entry.cookie || '').trim();
+        const rawUcCk = String(entry.cookie || '').trim();
+        const ucCk = isPlaceholderCred(rawUcCk) ? '' : rawUcCk;
         if (ucCk) {
-          await requestBackend(backend, 'PUT', `/website/api/credential/uc/cookie`, { value: ucCk }).catch(() => {});
+          await requestBackend(backend, 'PUT', `/website/api/credential/uc/cookie`, { value: ucCk, cookie: ucCk }).catch(() => {});
         }
-        const ucTk = String(entry.token || entry.refreshToken || '').trim();
+        const rawUcTk = String(entry.token || entry.refreshToken || '').trim();
+        const ucTk = isPlaceholderCred(rawUcTk) ? '' : rawUcTk;
         if (ucTk) {
-          await requestBackend(backend, 'PUT', `/website/api/credential/uc/token`, { value: ucTk }).catch(() => {});
+          await requestBackend(backend, 'PUT', `/website/api/credential/uc/token`, { value: ucTk, token: ucTk }).catch(() => {});
         }
-        const ucRefresh = String(entry.refreshToken || '').trim();
+        const rawUcRefresh = String(entry.refreshToken || '').trim();
+        const ucRefresh = isPlaceholderCred(rawUcRefresh) ? '' : rawUcRefresh;
         if (ucRefresh) {
-          await requestBackend(backend, 'PUT', `/website/api/credential/uc/refreshtoken`, { value: ucRefresh }).catch(() => {});
+          await requestBackend(backend, 'PUT', `/website/api/credential/uc/refreshtoken`, { value: ucRefresh, refreshToken: ucRefresh }).catch(() => {});
         }
         continue;
       }
-      const ck = String(entry.cookie || entry.token || '').trim();
-      const tk = String(entry.token || entry.cookie || '').trim();
+      const rawCk = String(entry.cookie || entry.token || '').trim();
+      const rawTk = String(entry.token || entry.cookie || '').trim();
+      const ck = isPlaceholderCred(rawCk) ? '' : rawCk;
+      const tk = isPlaceholderCred(rawTk) ? '' : rawTk;
       if (!ck && !tk) continue;
       if (p === '115') {
-        await requestBackend(backend, 'PUT', `/website/api/pan115/cookie`, { value: ck, cookie: ck }).catch(() => {});
-        await requestBackend(backend, 'PUT', `/website/api/credential/115/cookie`, { value: ck }).catch(() => {});
+        const v115 = ck || tk;
+        await requestBackend(backend, 'PUT', `/website/api/pan115/cookie`, { value: v115, cookie: v115 }).catch(() => {});
+        await requestBackend(backend, 'POST', `/spider/pan115/0/cookie`, { value: v115, cookie: v115 }).catch(() => {});
+        await requestBackend(backend, 'PUT', `/website/api/credential/115/cookie`, { value: v115 }).catch(() => {});
         continue;
       }
       if (p === 'tianyi') {
-        await requestBackend(backend, 'PUT', `/website/api/pan189/cookie`, { value: ck, cookie: ck }).catch(() => {});
-        await requestBackend(backend, 'PUT', `/website/api/credential/tianyi/cookie`, { value: ck }).catch(() => {});
+        const v189 = ck || tk;
+        await requestBackend(backend, 'PUT', `/website/api/pan189/cookie`, { value: v189, cookie: v189 }).catch(() => {});
+        await requestBackend(backend, 'PUT', `/website/api/tyi/cookie`, { value: v189, cookie: v189 }).catch(() => {});
+        await requestBackend(backend, 'POST', `/spider/tyi/0/cookie`, { value: v189, cookie: v189 }).catch(() => {});
+        await requestBackend(backend, 'PUT', `/website/api/credential/tianyi/cookie`, { value: v189 }).catch(() => {});
         continue;
       }
       if (p === 'yidong') {
-        await requestBackend(backend, 'PUT', `/website/api/new139/session`, { value: ck }).catch(() => {});
-        await requestBackend(backend, 'PUT', `/website/api/credential/yidong/cookie`, { value: ck }).catch(() => {});
+        const v139 = ck || tk;
+        await requestBackend(backend, 'PUT', `/website/api/new139/session`, { value: v139, session: v139, cookie: v139 }).catch(() => {});
+        await requestBackend(backend, 'POST', `/spider/new139/0/session`, { value: v139, session: v139, cookie: v139 }).catch(() => {});
+        await requestBackend(backend, 'PUT', `/website/api/credential/yidong/cookie`, { value: v139 }).catch(() => {});
         continue;
       }
       if (p === 'guangya') {
-        await requestBackend(backend, 'PUT', `/website/api/guangya/token`, { value: tk, token: tk }).catch(() => {});
-        await requestBackend(backend, 'PUT', `/website/api/credential/guangya/cookie`, { value: ck }).catch(() => {});
+        const gyVal = tk || ck;
+        const gyWrapped = gyVal.startsWith('{') ? gyVal : JSON.stringify({ token: gyVal });
+        await requestBackend(backend, 'PUT', `/website/api/guangya/token`, { value: gyWrapped, token: gyVal }).catch(() => {});
+        await requestBackend(backend, 'POST', `/spider/guangya/0/token`, { value: gyWrapped, token: gyVal }).catch(() => {});
+        await requestBackend(backend, 'PUT', `/website/api/credential/guangya/cookie`, { value: gyVal }).catch(() => {});
         continue;
       }
-      await requestBackend(backend, 'PUT', `/website/api/credential/${p}/cookie`, { value: ck }).catch(() => {});
-      if (p === 'ali' || p === 'pikpak') {
-        await requestBackend(backend, 'PUT', `/website/api/credential/${p}/token`, { value: tk }).catch(() => {});
+      if (p === 'xunlei') {
+        const xlVal = tk || ck;
+        await requestBackend(backend, 'PUT', `/website/api/thunder/config`, { value: xlVal, cookie: ck || xlVal, token: tk || xlVal, config: xlVal }).catch(() => {});
+        await requestBackend(backend, 'POST', `/spider/thunder/0/config`, { value: xlVal, cookie: ck || xlVal, token: tk || xlVal, config: xlVal }).catch(() => {});
+        await requestBackend(backend, 'PUT', `/website/api/credential/xunlei/cookie`, { value: xlVal }).catch(() => {});
+        continue;
+      }
+      if (p === 'pan123') {
+        const p123Val = tk || ck;
+        await requestBackend(backend, 'PUT', `/website/api/pan123/auth`, { value: p123Val, auth: p123Val, token: p123Val }).catch(() => {});
+        await requestBackend(backend, 'POST', `/spider/pan123/0/auth`, { value: p123Val, auth: p123Val, token: p123Val }).catch(() => {});
+        await requestBackend(backend, 'PUT', `/website/api/credential/pan123/cookie`, { value: p123Val }).catch(() => {});
+        continue;
+      }
+      if (ck) {
+        await requestBackend(backend, 'PUT', `/website/api/credential/${p}/cookie`, { value: ck, cookie: ck }).catch(() => {});
+      }
+      if ((p === 'ali' || p === 'pikpak') && tk) {
+        await requestBackend(backend, 'PUT', `/website/api/credential/${p}/token`, { value: tk, token: tk }).catch(() => {});
       }
     }
   }

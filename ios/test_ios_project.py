@@ -7123,7 +7123,98 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertTrue("func testSim28_NetdiskTypeGroupingDanmuApiGatewayAndActorProfileLibrary()" in sim_src_latest)
         self.assertTrue("simulateBackgroundAutoPauseAndForegroundSocketDropForTesting" in sim_src_latest)
 
+    def test_all_11_netdisk_popup_qr_app_auth_xunlei_scroll_and_catpaw_baidu_mkv_guardrails(self) -> None:
+        # 1. Info.plist & prepare_ios.py LSApplicationQueriesSchemes cover all 11 netdisks within Apple's 50-scheme cap
+        self.assertLessEqual(
+            len(prepare_ios.LS_APPLICATION_QUERIES_SCHEMES),
+            50,
+            "iOS LSApplicationQueriesSchemes must stay <= 50 entries",
+        )
+        info_plist = plistlib.loads((IOS_DIR / "RunnerProject" / "Info.plist").read_bytes())
+        plist_schemes = info_plist.get("LSApplicationQueriesSchemes", [])
+        self.assertEqual(plist_schemes, list(prepare_ios.LS_APPLICATION_QUERIES_SCHEMES))
+        for required_scheme in (
+            "quark",
+            "ucbrowser",
+            "smartdrive",
+            "alipan",
+            "aliyundrive",
+            "bdnetdisk",
+            "oof",
+            "115",
+            "u115",
+            "xunlei",
+            "xunleipan",
+            "cloud189",
+            "e189",
+            "hecaiyun",
+            "mcloud",
+            "pan123",
+            "123pan",
+            "pikpak",
+            "mypikpak",
+            "guangyapan",
+        ):
+            self.assertIn(required_scheme, plist_schemes, f"Missing required netdisk URL scheme: {required_scheme}")
+
+        # 2. ConfigCenterViewController: all 11 netdisks enable QR + inline popup auto-start + native App auth button
+        cfg_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "ConfigCenterViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn(
+            "supportsNativeQr: false",
+            cfg_src,
+            "All 11 netdisks must support QR login inside ConfigCenterViewController",
+        )
+        for token in (
+            "autoStartPopupQrIfNeeded(for: provider)",
+            "NetdiskLiveWebQrSession(drive: driveKind)",
+            "isDriveOpenAppButtonVisibleForTesting",
+            "isDriveQrContainerVisibleForTesting",
+        ):
+            self.assertIn(token, cfg_src, f"ConfigCenterViewController.swift missing {token}")
+
+        # 3. NetdiskWebAuthViewController: Xunlei mobile UA + universal scroll unlock + live DOM QR extraction
+        web_auth_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "NativeServices" / "NetdiskWebAuthViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "case .baidu, .ali, .xunlei, .pikpak:",
+            "responsiveScrollUnlockScript",
+            "__marco_netdisk_scroll_unlock",
+            "public final class NetdiskLiveWebQrSession",
+            "extractLiveQrSnapshot()",
+        ):
+            self.assertIn(token, web_auth_src, f"NetdiskWebAuthViewController.swift missing {token}")
+
+        # 4. CmsClient + SplitMiniPlayerViewController + CatPaw host.cjs Baidu 4K MKV loopback stream fixes
+        cms_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "CmsClient.swift").read_text(encoding="utf-8")
+        for token in ("isDirectLoopbackStreamProxy", "public static func extractCatPawPstHeaders("):
+            self.assertIn(token, cms_src, f"CmsClient.swift missing {token}")
+
+        mini_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "SplitMiniPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "isExplicitMpvOnlyContainer",
+            "primaryMpvFailureReasonForCurrentLoad",
+            "hasRetriedNativeNetdiskFallbackForCurrentLoad",
+        ):
+            self.assertIn(token, mini_src, f"SplitMiniPlayerViewController.swift missing {token}")
+
+        catpaw_host_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "catpaw" / "host.cjs"
+        ).read_text(encoding="utf-8")
+        for token in ("function isPlaceholderCred(", "/spider/pan115/", "/spider/new139/", "/spider/thunder/", "/spider/pan123/"):
+            self.assertIn(token, catpaw_host_src, f"catpaw/host.cjs missing {token}")
+
+        sim_src = (
+            IOS_DIR / "Tests" / "MarcoMovieIOSSimulatorTests" / "IOSSimulatorVerificationTests.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("func testSim29_All11NetdiskPopupInlineQrAppAuthAndXunleiMobileScroll()", sim_src)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 

@@ -3981,6 +3981,43 @@ public final class CloudShareClient: @unchecked Sendable {
                     normalizedShareUrl: effNorm
                 )
             }
+            let rawSurl = q.first(where: { ["surl", "shorturl", "share_code", "sharecode"].contains($0.name.lowercased()) })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let pathCode = comps.path.split(separator: "/")
+                .map(String.init)
+                .last(where: { !$0.isEmpty && $0.lowercased() != "share" && $0.lowercased() != "s" }) ?? ""
+            let fallbackShareCode: String = {
+                if !rawSurl.isEmpty { return rawSurl }
+                if !pathCode.isEmpty { return pathCode }
+                let trimmedShareId = shareId.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedShareId.isEmpty, trimmedShareId.contains(where: { !$0.isNumber }) {
+                    return trimmedShareId
+                }
+                return ""
+            }()
+            if !fallbackShareCode.isEmpty {
+                let normalizedCode: String = {
+                    if fallbackShareCode.hasPrefix("1") || fallbackShareCode.count < 16 {
+                        return fallbackShareCode
+                    }
+                    return "1\(fallbackShareCode)"
+                }()
+                var norm = "https://pan.baidu.com/s/\(normalizedCode)"
+                if !outerPwd.isEmpty { norm += "?pwd=\(outerPwd)" }
+                let numericShareId = shareId.allSatisfy(\.isNumber) ? shareId : ""
+                return BaiduDescriptor(
+                    shareCode: normalizedCode,
+                    passcode: outerPwd,
+                    fid: fid,
+                    shareId: numericShareId,
+                    uk: uk,
+                    sekey: sekey,
+                    fileName: fileName,
+                    filePath: filePath,
+                    fileSize: fileSize,
+                    normalizedShareUrl: norm
+                )
+            }
         }
 
         let cleaned = (try? CloudShareUrlNormalizer.normalizeCloudShareUrl(rawUrl)) ?? rawUrl
@@ -4046,9 +4083,10 @@ public final class CloudShareClient: @unchecked Sendable {
                     normalizedShareUrl: effNorm
                 )
             }
-            // Support mm115://share/<shareCode>?pwd=<pwd>&fid=<fid>
-            let pathParts = comps.path.split(separator: "/").map(String.init)
-            let code = pathParts.last ?? q.first(where: { $0.name == "share_code" })?.value ?? ""
+            // Support mm115://share/<shareCode>?pwd=<pwd>&fid=<fid> and mmcloud://115/share?share_id=<shareCode>
+            let pathParts = comps.path.split(separator: "/").map(String.init).filter { $0.lowercased() != "share" && $0.lowercased() != "s" }
+            let queryCode = q.first(where: { ["share_code", "share_id", "code", "id"].contains($0.name.lowercased()) })?.value ?? ""
+            let code = !queryCode.isEmpty ? queryCode : (pathParts.last ?? "")
             guard !code.isEmpty else { throw MarcoError.invalidFormat("115 分享链接缺少 share_code") }
             var norm = "https://115.com/s/\(code)"
             if !outerPwd.isEmpty { norm += "?password=\(outerPwd)" }
@@ -4550,9 +4588,11 @@ public final class CloudShareClient: @unchecked Sendable {
                     normalizedShareUrl: effNorm
                 )
             }
-            let code = comps.path.split(separator: "/").last.map(String.init)
-                ?? q.first(where: { ["share_code", "share_id", "code", "id"].contains($0.name.lowercased()) })?.value
-                ?? ""
+            let queryCode = q.first(where: { ["share_code", "share_id", "code", "id"].contains($0.name.lowercased()) })?.value ?? ""
+            let pathCode = comps.path.split(separator: "/")
+                .map(String.init)
+                .last(where: { !$0.isEmpty && $0.lowercased() != "share" && $0.lowercased() != "s" && $0.lowercased() != "t" }) ?? ""
+            let code = !queryCode.isEmpty ? queryCode : pathCode
             guard !code.isEmpty else {
                 throw MarcoError.invalidFormat("\(NetdiskProvider.fromKey(provider)?.displayName ?? provider)分享链接缺少分享标识")
             }

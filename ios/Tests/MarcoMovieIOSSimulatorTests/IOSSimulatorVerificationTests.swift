@@ -9553,5 +9553,117 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Error overlay must remain hidden during automatic post-background stream recovery"
         )
     }
+
+    func testSim29_All11NetdiskPopupInlineQrAppAuthAndXunleiMobileScroll() async throws {
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+        let originalRoot = window.rootViewController
+        let store = AppStateStore.shared
+        let origDemo = store.isSimulatorDemoMode
+        store.isSimulatorDemoMode = false
+
+        var savedNetdiskCredentials: [String: String] = [:]
+        for provider in NetdiskProvider.allCases {
+            savedNetdiskCredentials[provider.rawValue] = store.storage.netdiskCredential(for: provider.rawValue)
+            try? store.storage.setNetdiskCredential("", for: provider.rawValue)
+        }
+
+        defer {
+            store.lanServer.stop()
+            for (driveKey, cred) in savedNetdiskCredentials {
+                try? store.storage.setNetdiskCredential(cred, for: driveKey)
+            }
+            store.isSimulatorDemoMode = origDemo
+            if let originalRoot = originalRoot {
+                window.rootViewController = originalRoot
+                window.makeKeyAndVisible()
+            }
+        }
+
+        // 1. Mount ConfigCenterViewController on Netdisk tab and verify lifting EVERY ONE of the 11 netdisk cards:
+        //    - Exposes "打开 App 授权" button (`isDriveOpenAppButtonVisibleForTesting == true`)
+        //    - Exposes "扫码登录" button (`isDriveQrAuthButtonVisibleForTesting == true`)
+        //    - Exposes "网页登录" button (`isDriveWebAuthButtonVisibleForTesting == true`)
+        //    - Automatically displays the inline QR login panel inside the popup (`isDriveQrContainerVisibleForTesting == true`)
+        //      and renders an immediate scannable QR image for extended portals (`xunlei`, `guangya`, `tianyi`, `yidong`, `pan123`, `pikpak`).
+        let cfgVC = ConfigCenterViewController(store: store, initialTab: .netdisk)
+        let cfgNav = UINavigationController(rootViewController: cfgVC)
+        _ = await mountInWindow(cfgNav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        await settle(seconds: 0.12)
+        window.layoutIfNeeded()
+
+        let deck = cfgVC.netdiskWalletDeckForTesting
+        XCTAssertGreaterThanOrEqual(deck.cardCountForTesting, 11, "Netdisk wallet deck must render all 11 netdisk cards")
+
+        for provider in NetdiskProvider.allCases {
+            let lifted = deck.liftCard(withId: provider.rawValue, animated: false)
+            XCTAssertTrue(lifted, "Lifting netdisk card '\(provider.rawValue)' must succeed")
+            window.layoutIfNeeded()
+
+            XCTAssertTrue(
+                cfgVC.isDriveOpenAppButtonVisibleForTesting(provider),
+                "Netdisk '\(provider.rawValue)' popup must display '打开 App 授权' button"
+            )
+            XCTAssertTrue(
+                cfgVC.isDriveQrAuthButtonVisibleForTesting(provider),
+                "Netdisk '\(provider.rawValue)' popup must display '扫码登录' button"
+            )
+            XCTAssertTrue(
+                cfgVC.isDriveWebAuthButtonVisibleForTesting(provider),
+                "Netdisk '\(provider.rawValue)' popup must display '网页登录' button"
+            )
+            XCTAssertTrue(
+                cfgVC.isDriveQrContainerVisibleForTesting(provider),
+                "Netdisk '\(provider.rawValue)' popup must automatically show inline QR login container upon opening"
+            )
+            if !NetdiskService.hasDirectRestQrProtocol(driveKey: provider.rawValue) {
+                XCTAssertNotNil(
+                    cfgVC.currentDriveQrImageForTesting(provider),
+                    "Extended netdisk '\(provider.rawValue)' popup must render an immediate scannable QR image inside the modal"
+                )
+            }
+
+            deck.putBackLiftedCard(animated: false)
+            window.layoutIfNeeded()
+            XCTAssertFalse(
+                cfgVC.isDriveQrContainerVisibleForTesting(provider),
+                "Putting netdisk '\(provider.rawValue)' card back must cleanly cancel active QR session"
+            )
+        }
+
+        // 2. Xunlei (& desktop-layout portals) Web Auth modal:
+        //    - Xunlei uses mobile Safari User-Agent (`prefersMobileUserAgent == true`) so `pan.xunlei.com` serves responsive H5 login
+        //    - WKWebView scrollView has vertical/horizontal scrolling unlocked + responsive scroll-unlock user script injected
+        //    - Top-right native App launch button is mounted across all netdisk Web Auth modals
+        XCTAssertEqual(NetdiskDriveKind.allCases.count, 11)
+        XCTAssertTrue(
+            NetdiskDriveKind.xunlei.prefersMobileUserAgent,
+            "Xunlei Web Auth must prefer mobile Safari UA to prevent chopped unscrollable 1180px desktop layout"
+        )
+
+        let xunleiWebVC = NetdiskWebAuthViewController(drive: .xunlei)
+        xunleiWebVC.loadViewIfNeeded()
+        XCTAssertTrue(xunleiWebVC.isScrollEnabledForTesting, "Xunlei Web Auth WKWebView scrollView must be scrollable")
+        XCTAssertTrue(xunleiWebVC.hasOpenAppBarButtonForTesting, "Xunlei Web Auth must mount top-right App launch bar button")
+        XCTAssertTrue(
+            xunleiWebVC.hasResponsiveScrollUnlockScriptForTesting,
+            "Xunlei Web Auth must inject responsive scroll & viewport unlock WKUserScript"
+        )
+        XCTAssertTrue(
+            xunleiWebVC.customUserAgentForTesting.contains("iPhone"),
+            "Xunlei Web Auth WKWebView must apply mobile iPhone Safari User-Agent (got \(xunleiWebVC.customUserAgentForTesting))"
+        )
+
+        let tianyiWebVC = NetdiskWebAuthViewController(drive: .tianyi)
+        tianyiWebVC.loadViewIfNeeded()
+        XCTAssertTrue(tianyiWebVC.isScrollEnabledForTesting, "Tianyi Web Auth WKWebView scrollView must be scrollable")
+        XCTAssertTrue(tianyiWebVC.hasOpenAppBarButtonForTesting, "Tianyi Web Auth must mount top-right App launch bar button")
+        XCTAssertTrue(
+            tianyiWebVC.hasResponsiveScrollUnlockScriptForTesting,
+            "Tianyi Web Auth must inject responsive scroll & viewport unlock WKUserScript"
+        )
+    }
 }
 #endif
+

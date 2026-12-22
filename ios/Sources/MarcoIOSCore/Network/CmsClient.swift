@@ -6472,8 +6472,16 @@ public final class CmsClient: @unchecked Sendable {
             )
         }
 
+        if Self.isLoopbackHttpUrl(urlStr) {
+            let pstHeaders = Self.extractCatPawPstHeaders(from: urlStr)
+            if !pstHeaders.isEmpty {
+                mergedHeaders = LiveCatalogParser.mergeHeaders([pstHeaders, mergedHeaders])
+            }
+        }
+
         let isIsoTarget = BlurayIsoLease.isIsoTarget(urlStr) || BlurayIsoLease.isIsoTarget(episode.name)
-        let needsParseOrSniff = !isIsoTarget && (
+        let isDirectLoopbackStreamProxy = Self.isLoopbackHttpUrl(urlStr) && !forceParseOrSniff
+        let needsParseOrSniff = !isIsoTarget && !isDirectLoopbackStreamProxy && (
             forceParseOrSniff
                 || !CmsEpisode(name: episode.name, url: urlStr).isDirectPlayable
                 || Self.isOfficialVideoPageOrHtmlWrapper(urlStr)
@@ -7000,12 +7008,20 @@ public final class CmsClient: @unchecked Sendable {
             return nil
         }
 
+        func scalarString(_ value: Any?) -> String {
+            if let s = value as? String {
+                return s.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if let n = value as? NSNumber, !(value is Bool) {
+                return n.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return ""
+        }
+
         func firstNonEmpty(_ keys: [String]) -> String {
             for k in keys {
-                if let s = obj[k] as? String {
-                    let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !clean.isEmpty { return clean }
-                }
+                let clean = scalarString(obj[k])
+                if !clean.isEmpty { return clean }
             }
             return ""
         }
@@ -7036,29 +7052,35 @@ public final class CmsClient: @unchecked Sendable {
         default: return nil
         }
 
-        // Support nested `playToken` JSON strings used by pan189 / new139 / pan123 providers.
+        // Support nested `playToken` JSON strings / dicts used by baidu / pan189 / new139 / pan123 providers.
         var nestedObj: [String: Any] = [:]
-        if let tokenStr = obj["playToken"] as? String,
-           let tokenData = tokenStr.data(using: .utf8),
-           let parsed = (try? JSONSerialization.jsonObject(with: tokenData)) as? [String: Any]
+        if let tokenDict = obj["playToken"] as? [String: Any] {
+            nestedObj = tokenDict
+        } else if let tokenStr = obj["playToken"] as? String,
+                  let tokenData = tokenStr.data(using: .utf8),
+                  let parsed = (try? JSONSerialization.jsonObject(with: tokenData)) as? [String: Any]
         {
             nestedObj = parsed
+        }
+        func firstNestedOnly(_ keys: [String]) -> String {
+            for k in keys {
+                let clean = scalarString(nestedObj[k])
+                if !clean.isEmpty { return clean }
+            }
+            return ""
         }
         func firstNestedOrTop(_ keys: [String]) -> String {
             let top = firstNonEmpty(keys)
             if !top.isEmpty { return top }
-            for k in keys {
-                if let s = nestedObj[k] as? String {
-                    let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !clean.isEmpty { return clean }
-                }
-            }
-            return ""
+            return firstNestedOnly(keys)
         }
 
         let shareId = firstNestedOrTop(["shareId", "share_id", "shareCode", "share_code", "pwdId", "pwd_id", "surl", "shortUrl"])
         let fileId = firstNestedOrTop(["fileId", "file_id", "fid", "contentId", "fsId", "fs_id", "pickCode", "pick_code"])
         let passcode = firstNestedOrTop(["passCode", "passcode", "sharePwd", "share_pwd", "pwd", "password"])
+        let fileName = firstNestedOnly(["name", "fileName", "file_name"]).isEmpty
+            ? firstNonEmpty(["name", "fileName", "file_name"])
+            : firstNestedOnly(["name", "fileName", "file_name"])
         guard !shareId.isEmpty else {
             return nil
         }
@@ -7067,15 +7089,107 @@ public final class CmsClient: @unchecked Sendable {
         comps.scheme = "mmcloud"
         comps.host = canonicalDrive
         comps.path = "/share"
-        var queryItems: [URLQueryItem] = [URLQueryItem(name: "share_id", value: shareId)]
+        var queryItems: [URLQueryItem] = []
+
+        if canonicalDrive == "baidu" {
+            let nestedShareId = firstNestedOnly(["shareId", "share_id"])
+            let topShareId = firstNonEmpty(["shareId", "share_id"])
+            let explicitSurl = firstNestedOrTop(["surl", "shortUrl", "shorturl", "shareCode", "share_code"])
+            let resolvedSurl: String = {
+                if !explicitSurl.isEmpty { return explicitSurl }
+                if !topShareId.isEmpty, topShareId.contains(where: { !$0.isNumber }) { return topShareId }
+                return shareId
+            }()
+            let numericShareId: String = {
+                if !nestedShareId.isEmpty, nestedShareId.allSatisfy(\.isNumber) { return nestedShareId }
+                if !topShareId.isEmpty, topShareId.allSatisfy(\.isNumber) { return topShareId }
+                return ""
+            }()
+            if !numericShareId.isEmpty {
+                queryItems.append(URLQueryItem(name: "share_id", value: numericShareId))
+            } else {
+                queryItems.append(URLQueryItem(name: "share_id", value: shareId))
+            }
+            if !resolvedSurl.isEmpty {
+                queryItems.append(URLQueryItem(name: "surl", value: resolvedSurl))
+            }
+            let uk = firstNestedOrTop(["uk"])
+            if !uk.isEmpty {
+                queryItems.append(URLQueryItem(name: "uk", value: uk))
+            }
+            var sekey = firstNestedOrTop(["sekey", "randsk"])
+            if sekey.isEmpty {
+                let tempCookie = firstNestedOrTop(["tempCookie", "temp_cookie", "cookie"])
+                for pair in tempCookie.split(separator: ";") {
+                    let trimmedPair = pair.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmedPair.lowercased().hasPrefix("bdclnd=") {
+                        let val = String(trimmedPair.dropFirst("bdclnd=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !val.isEmpty {
+                            sekey = val
+                            break
+                        }
+                    }
+                }
+            }
+            if !sekey.isEmpty {
+                queryItems.append(URLQueryItem(name: "sekey", value: sekey))
+            }
+        } else {
+            queryItems.append(URLQueryItem(name: "share_id", value: shareId))
+        }
+
         if !fileId.isEmpty {
             queryItems.append(URLQueryItem(name: "fid", value: fileId))
         }
         if !passcode.isEmpty {
             queryItems.append(URLQueryItem(name: "pwd", value: passcode))
         }
+        if !fileName.isEmpty {
+            queryItems.append(URLQueryItem(name: "name", value: fileName))
+        }
         comps.queryItems = queryItems
         return comps.string
+    }
+
+    /// Extracts upstream `User-Agent` / anti-hotlink headers embedded in CatPaw `?pst=<base64url>` proxy URLs
+    /// so that if a local CatPaw chunk proxy falls back to an HTTP 302 redirect (e.g. `baidupcs.com`),
+    /// the player engine preserves the required upstream `User-Agent` instead of failing with HTTP 403.
+    public static func extractCatPawPstHeaders(from rawUrl: String) -> [String: String] {
+        guard let comps = URLComponents(string: rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let pstRaw = comps.queryItems?.first(where: { $0.name.lowercased() == "pst" })?.value?
+                  .trimmingCharacters(in: .whitespacesAndNewlines),
+              pstRaw.count >= 16,
+              pstRaw.count <= 16_384
+        else {
+            return [:]
+        }
+        var b64 = pstRaw
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let rem = b64.count % 4
+        if rem > 0 {
+            b64 += String(repeating: "=", count: 4 - rem)
+        }
+        guard let data = Data(base64Encoded: b64, options: [.ignoreUnknownCharacters]),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let hdrObj = obj["headers"] as? [String: Any]
+        else {
+            return [:]
+        }
+        var out: [String: String] = [:]
+        for (k, v) in hdrObj {
+            let cleanK = k.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lk = cleanK.lowercased()
+            // Only forward safe transport headers (never forward upstream account Cookie onto loopback requests).
+            guard lk == "user-agent" || lk == "referer" else { continue }
+            if let str = v as? String {
+                let cleanV = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleanV.isEmpty && !cleanV.contains("\r") && !cleanV.contains("\n") {
+                    out[cleanK] = cleanV
+                }
+            }
+        }
+        return out
     }
 
     public static func resolveNetdiskFallbackTarget(
