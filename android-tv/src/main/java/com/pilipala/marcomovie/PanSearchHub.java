@@ -246,6 +246,7 @@ final class PanSearchHub {
         final String poster;
         final String remarks;
         final String content;
+        final String searchQuery;
         final List<ShareLinkEntry> links;
 
         ShareItemRecord(
@@ -254,12 +255,14 @@ final class PanSearchHub {
                 String poster,
                 String remarks,
                 String content,
+                String searchQuery,
                 List<ShareLinkEntry> links) {
             this.id = id;
             this.title = title;
             this.poster = poster;
             this.remarks = remarks;
             this.content = content;
+            this.searchQuery = searchQuery == null ? "" : searchQuery.trim();
             this.links = links;
         }
     }
@@ -631,7 +634,7 @@ final class PanSearchHub {
                         Collections.singletonList(
                                 new ShareLinkEntry(
                                         drive, driveDisplayName(drive), trimmed, "分享资源"));
-                rec = new ShareItemRecord(trimmed, "网盘资源", "", driveDisplayName(drive), trimmed, single);
+                rec = new ShareItemRecord(trimmed, "网盘资源", "", driveDisplayName(drive), trimmed, "", single);
             }
             if (rec == null) {
                 return "{\"list\":[]}";
@@ -1169,12 +1172,16 @@ final class PanSearchHub {
     }
 
     private static String buildStatelessRecordId(
-            String title, List<ShareLinkEntry> links, String fallbackId) {
+            String title, String searchQuery, List<ShareLinkEntry> links, String fallbackId) {
         if (links == null || links.isEmpty()) return fallbackId;
         try {
             JSONObject payload = new JSONObject();
             if (title != null && !title.isEmpty()) {
                 payload.put("t", title.length() > 80 ? title.substring(0, 80) : title);
+            }
+            if (searchQuery != null && !searchQuery.trim().isEmpty()) {
+                String q = searchQuery.trim();
+                payload.put("q", q.length() > 48 ? q.substring(0, 48) : q);
             }
             JSONArray arr = new JSONArray();
             int cap = Math.min(links.size(), 6);
@@ -1198,6 +1205,7 @@ final class PanSearchHub {
                             StandardCharsets.UTF_8);
             JSONObject obj = new JSONObject(raw);
             String title = firstNonEmpty(safeOptString(obj, "t"), "网盘资源");
+            String query = safeOptString(obj, "q");
             List<ShareLinkEntry> links = new ArrayList<>();
             Set<String> badges = new LinkedHashSet<>();
             JSONArray arr = obj.optJSONArray("u");
@@ -1222,7 +1230,7 @@ final class PanSearchHub {
             }
             if (links.isEmpty()) return null;
             return new ShareItemRecord(
-                    mmpsId, title, "", TextUtils.join("/", badges), title, links);
+                    mmpsId, title, "", TextUtils.join("/", badges), title, query, links);
         } catch (Throwable ignored) {
             return null;
         }
@@ -1306,10 +1314,17 @@ final class PanSearchHub {
                                                 + ":"
                                                 + Integer.toHexString(fullUrl.hashCode());
                                 String recId =
-                                        buildStatelessRecordId(cleanTitle, links, fallbackId);
+                                        buildStatelessRecordId(
+                                                cleanTitle, fallbackTitle, links, fallbackId);
                                 out.add(
                                         new ShareItemRecord(
-                                                recId, cleanTitle, poster, remarks, title, links));
+                                                recId,
+                                                cleanTitle,
+                                                poster,
+                                                remarks,
+                                                title,
+                                                fallbackTitle,
+                                                links));
                             }
                         }
                     }
@@ -1352,7 +1367,8 @@ final class PanSearchHub {
             List<ShareLinkEntry> single = Collections.singletonList(entry);
             String fallbackId =
                     idPrefix + ":" + (++index) + ":" + Integer.toHexString(entry.shareUrl.hashCode());
-            String recId = buildStatelessRecordId(cleanTitle, single, fallbackId);
+            String recId =
+                    buildStatelessRecordId(cleanTitle, fallbackTitle, single, fallbackId);
             out.add(
                     new ShareItemRecord(
                             recId,
@@ -1360,6 +1376,7 @@ final class PanSearchHub {
                             "",
                             entry.driveLabel,
                             entry.episodeLabel,
+                            fallbackTitle,
                             single));
         }
         return out;
@@ -1494,7 +1511,8 @@ final class PanSearchHub {
                             + (++index)
                             + ":"
                             + Integer.toHexString(uniqueLinks.get(0).shareUrl.hashCode());
-            String recId = buildStatelessRecordId(cleanTitle, uniqueLinks, fallbackId);
+            String recId =
+                    buildStatelessRecordId(cleanTitle, fallbackTitle, uniqueLinks, fallbackId);
             String desc = firstNonEmpty(safeOptString(item, "content"), rawTitle);
             out.add(
                     new ShareItemRecord(
@@ -1503,6 +1521,7 @@ final class PanSearchHub {
                             poster,
                             finalRemarks,
                             desc,
+                            fallbackTitle,
                             uniqueLinks));
         }
         return index;
@@ -1598,6 +1617,16 @@ final class PanSearchHub {
         return "netdisk";
     }
 
+    static String canonicalVaultDriveKey(String panDriveType) {
+        if (panDriveType == null) return "";
+        String t = panDriveType.trim().toLowerCase(Locale.ROOT);
+        if ("aliyun".equals(t) || "alipan".equals(t)) return "ali";
+        if ("tianyi".equals(t)) return "189";
+        if ("xunlei".equals(t)) return "thunder";
+        if ("yidong".equals(t) || "mobile".equals(t)) return "139";
+        return t;
+    }
+
     static String driveDisplayName(String driveType) {
         if ("quark".equals(driveType)) return "夸克网盘";
         if ("uc".equals(driveType)) return "UC网盘";
@@ -1646,6 +1675,9 @@ final class PanSearchHub {
         vod.put("vod_name", rec.title);
         vod.put("vod_pic", rec.poster);
         vod.put("vod_remarks", rec.remarks);
+        if (rec.searchQuery != null && !rec.searchQuery.isEmpty()) {
+            vod.put("_marco_search_query", rec.searchQuery);
+        }
         return vod;
     }
 
@@ -1679,14 +1711,16 @@ final class PanSearchHub {
         Map<String, List<String>> groupedEpisodes = new LinkedHashMap<>();
         for (ShareLinkEntry entry : orderedLinks) {
             List<String> expanded = null;
-            // When push_agent is NOT available, expand Quark/UC share folders directly into
-            // playable episodes so zero-subscription PanSou configurations list every episode!
-            if (!hasPushAgent) {
-                if ("quark".equals(entry.driveType) && vault.containsKey("quark")) {
-                    expanded = tryExpandQuarkShareEpisodes(entry.shareUrl, vault.get("quark"));
-                } else if ("uc".equals(entry.driveType) && vault.containsKey("uc")) {
-                    expanded = tryExpandUcShareEpisodes(entry.shareUrl, vault.get("uc"));
-                }
+            // Always prefer native direct Quark/UC expansion when the user ALREADY logged into
+            // that drive in our vault (even when push_agent exists), avoiding spurious third-party
+            // plugin QR prompts and un-synced cookies; fall back to push_agent if empty or for
+            // drives resolved through push_agent (which now also receives auto-mirrored vault
+            // cookies).
+            String vaultKey = canonicalVaultDriveKey(entry.driveType);
+            if ("quark".equals(vaultKey) && vault.containsKey("quark")) {
+                expanded = tryExpandQuarkShareEpisodes(entry.shareUrl, vault.get("quark"));
+            } else if ("uc".equals(vaultKey) && vault.containsKey("uc")) {
+                expanded = tryExpandUcShareEpisodes(entry.shareUrl, vault.get("uc"));
             }
             List<String> bucket = groupedEpisodes.get(entry.driveLabel);
             if (bucket == null) {
@@ -1850,12 +1884,17 @@ final class PanSearchHub {
             if (sp == null) return null;
             String pwdId = sp[0];
             String passcode = sp[1];
+            String effectiveCookie = TvCloudShareResolver.refreshedUcCookie(cookie);
+            if (effectiveCookie == null || effectiveCookie.isEmpty()) {
+                effectiveCookie = cookie == null ? "" : cookie;
+            }
             Map<String, String> h = new LinkedHashMap<>();
-            h.put("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) uc-cloud-drive/2.5.20");
+            h.put("User-Agent", TvCloudShareResolver.UC_UA);
             h.put("Referer", "https://drive.uc.cn/");
+            h.put("Origin", "https://drive.uc.cn");
             h.put("Accept", "application/json");
             h.put("Content-Type", "application/json; charset=utf-8");
-            if (cookie != null && !cookie.isEmpty()) h.put("Cookie", cookie);
+            if (!effectiveCookie.isEmpty()) h.put("Cookie", effectiveCookie);
 
             JSONObject tokenReq = new JSONObject();
             tokenReq.put("pwd_id", pwdId);
@@ -1871,37 +1910,59 @@ final class PanSearchHub {
             String stoken = tokenData.optString("stoken", "").trim();
             if (stoken.isEmpty()) return null;
 
-            String detailUrl =
-                    "https://pc-api.uc.cn/1/clouddrive/share/sharepage/detail?pr=UCBrowser&fr=pc"
-                            + "&pwd_id="
-                            + URLEncoder.encode(pwdId, "UTF-8")
-                            + "&stoken="
-                            + URLEncoder.encode(stoken, "UTF-8")
-                            + "&pdir_fid=0&force=0&_page=1&_size=100&_sort=file_type:asc,file_name:asc";
-            String raw = httpRequest("GET", detailUrl, h, null);
-            JSONObject data = new JSONObject(raw).optJSONObject("data");
-            JSONArray list = data != null ? data.optJSONArray("list") : null;
-            if (list == null) return null;
             List<String> episodes = new ArrayList<>();
-            for (int i = 0; i < list.length(); i++) {
-                JSONObject f = list.optJSONObject(i);
-                if (f == null) continue;
-                String fid = f.optString("fid", "").trim();
-                String name = f.optString("file_name", "").trim();
-                boolean isDir = f.optBoolean("dir", false) || f.optInt("file_type", 1) == 0;
-                if (!isDir && !fid.isEmpty() && isPlayableVideoFilename(name)) {
-                    JSONObject spec = new JSONObject();
-                    spec.put("fid", fid);
-                    spec.put("sId", pwdId);
-                    spec.put("sToken", stoken);
-                    spec.put("share_fid_token", f.optString("share_fid_token", ""));
-                    spec.put("fileName", name);
-                    episodes.add(cleanEpisodeTitle(name) + "$" + spec.toString());
-                }
-            }
+            collectUcShareVideosRecursive(pwdId, stoken, "0", h, episodes, 0);
             return episodes;
         } catch (Throwable ignored) {
             return null;
+        }
+    }
+
+    private static void collectUcShareVideosRecursive(
+            String pwdId,
+            String stoken,
+            String pdirFid,
+            Map<String, String> headers,
+            List<String> out,
+            int depth)
+            throws Exception {
+        if (depth > 3 || out.size() >= 120) return;
+        String detailUrl =
+                "https://pc-api.uc.cn/1/clouddrive/share/sharepage/detail?pr=UCBrowser&fr=pc"
+                        + "&pwd_id="
+                        + URLEncoder.encode(pwdId, "UTF-8")
+                        + "&stoken="
+                        + URLEncoder.encode(stoken, "UTF-8")
+                        + "&pdir_fid="
+                        + URLEncoder.encode(pdirFid, "UTF-8")
+                        + "&force=0&_page=1&_size=100&_sort=file_type:asc,file_name:asc";
+        String raw = httpRequest("GET", detailUrl, headers, null);
+        JSONObject data = new JSONObject(raw).optJSONObject("data");
+        JSONArray list = data != null ? data.optJSONArray("list") : null;
+        if (list == null) return;
+        List<String> subDirs = new ArrayList<>();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject f = list.optJSONObject(i);
+            if (f == null) continue;
+            String fid = f.optString("fid", "").trim();
+            String name = f.optString("file_name", "").trim();
+            boolean isDir = f.optBoolean("dir", false) || f.optInt("file_type", 1) == 0;
+            if (isDir && !fid.isEmpty()) {
+                if (subDirs.size() < 6) subDirs.add(fid);
+            } else if (!fid.isEmpty() && isPlayableVideoFilename(name)) {
+                JSONObject spec = new JSONObject();
+                spec.put("fid", fid);
+                spec.put("sId", pwdId);
+                spec.put("sToken", stoken);
+                spec.put("pdir_fid", pdirFid);
+                spec.put("share_fid_token", f.optString("share_fid_token", ""));
+                spec.put("fileName", name);
+                out.add(cleanEpisodeTitle(name) + "$" + spec.toString());
+            }
+        }
+        for (String dirFid : subDirs) {
+            if (out.size() >= 120) break;
+            collectUcShareVideosRecursive(pwdId, stoken, dirFid, headers, out, depth + 1);
         }
     }
 

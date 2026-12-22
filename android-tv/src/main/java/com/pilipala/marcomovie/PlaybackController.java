@@ -998,11 +998,21 @@ final class PlaybackController {
                 }
             }
             if (loaded != null) {
-                if (loaded.title == null || loaded.title.trim().isEmpty()) {
+                if (loaded.title == null
+                        || loaded.title.trim().isEmpty()
+                        || TvTitleNormalizer.isGenericPanPlaceholderTitle(loaded.title)) {
                     loaded.title =
-                            picked.title != null && !picked.title.isEmpty()
+                            picked.title != null
+                                            && !picked.title.isEmpty()
+                                            && !TvTitleNormalizer.isGenericPanPlaceholderTitle(
+                                                    picked.title)
                                     ? picked.title
                                     : title.trim();
+                }
+                if ((loaded.searchQuery == null || loaded.searchQuery.trim().isEmpty())
+                        && picked.searchQuery != null
+                        && !picked.searchQuery.trim().isEmpty()) {
+                    loaded.searchQuery = picked.searchQuery.trim();
                 }
                 if (loaded.poster == null || loaded.poster.trim().isEmpty()) {
                     loaded.poster = picked.poster;
@@ -1242,8 +1252,30 @@ final class PlaybackController {
                                             freshVideo.id = v.id;
                                         }
                                         if (freshVideo.title == null
-                                                || freshVideo.title.isEmpty()) {
+                                                || freshVideo.title.isEmpty()
+                                                || (TvTitleNormalizer.isGenericPanPlaceholderTitle(
+                                                                freshVideo.title)
+                                                        && v.title != null
+                                                        && !TvTitleNormalizer
+                                                                .isGenericPanPlaceholderTitle(
+                                                                        v.title))) {
                                             freshVideo.title = v.title;
+                                        }
+                                        if ((freshVideo.searchQuery == null
+                                                        || freshVideo.searchQuery.trim().isEmpty())
+                                                && v.searchQuery != null
+                                                && !v.searchQuery.trim().isEmpty()) {
+                                            freshVideo.searchQuery = v.searchQuery.trim();
+                                        }
+                                        if (v.aliases != null && !v.aliases.isEmpty()) {
+                                            for (String al : v.aliases) {
+                                                if (al != null
+                                                        && !al.trim().isEmpty()
+                                                        && !freshVideo.aliases.contains(
+                                                                al.trim())) {
+                                                    freshVideo.aliases.add(al.trim());
+                                                }
+                                            }
                                         }
                                         if (freshVideo.poster == null
                                                 || freshVideo.poster.isEmpty()) {
@@ -3163,6 +3195,11 @@ final class PlaybackController {
             a.playingBookmark.tmdbKey = resolvedTmdb;
             a.playingBookmark.doubanId = resolvedDouban;
             a.playingBookmark.mediaYear = resolvedYear;
+            String sq = v.searchQuery == null ? "" : v.searchQuery.trim();
+            if (sq.isEmpty() && saved != null && saved.searchQuery != null) {
+                sq = saved.searchQuery.trim();
+            }
+            a.playingBookmark.searchQuery = sq;
             String shareCand =
                     (v.id != null && (v.id.startsWith("push://") || v.id.contains("://")))
                             ? v.id.trim()
@@ -3220,20 +3257,27 @@ final class PlaybackController {
                         ep.media.optBoolean("_dvMpvFallback"),
                         ep.media.optBoolean("_autoMpvFallback"),
                         MpvPlayer::isAvailable);
-        final boolean useDecoderFallback =
+        final boolean explicitMpvSelected =
                 !autoMpvSelected
+                        && a.prefs.getInt(Prefs.PLAYER_ENGINE, 0) == 3
+                        && !ep.media.optBoolean("_mpvFallback")
+                        && !ep.media.optBoolean("_systemFallback")
+                        && MpvPlayer.isAvailable();
+        final boolean mpvSelected = autoMpvSelected || explicitMpvSelected;
+        final boolean useDecoderFallback =
+                !mpvSelected
                         && useAutomaticDecoderFallback(
                                 decoderPreference, ep.media.optBoolean("_softwareFallback"));
         boolean softwareVideoActive =
-                !autoMpvSelected
+                !mpvSelected
                         && (decoderPreference == 2
                                 || (useDecoderFallback
                                         && ep.media.optInt("_fallbackMode", 2) == 2));
         boolean useCompatibleOutput =
-                !autoMpvSelected
-                        && (a.prefs.getInt(Prefs.VIDEO_OUTPUT, 0) == 1
-                                || softwareVideoActive
-                                || ep.media.optBoolean("_videoOutputFallback"));
+                (!mpvSelected
+                                && (a.prefs.getInt(Prefs.VIDEO_OUTPUT, 0) == 1
+                                        || softwareVideoActive))
+                        || ep.media.optBoolean("_videoOutputFallback");
         VideoOutput surface = new VideoOutput(a, useCompatibleOutput);
         VideoOutput.setWindowHdrMode(a, false);
         a.playbackLayer = new FrameLayout(a);
@@ -3970,7 +4014,8 @@ final class PlaybackController {
                                                                 outputState.onDecoderPrepared(
                                                                         SystemClock
                                                                                 .elapsedRealtime(),
-                                                                        a.foreground);
+                                                                        a.foreground
+                                                                                && playWhenPrepared);
                                                                 Boolean knownVideoTrack =
                                                                         mp.hasConfirmedVideoTrack();
                                                                 if (liveWatchdog != null
@@ -5874,6 +5919,12 @@ final class PlaybackController {
                     outputState.evaluateWatchdog(nowMs, mpvVoOk);
             boolean dvMpvSwDecode =
                     a.player instanceof MpvPlayer && ep.media.optBoolean("_dvMpvFallback");
+            if (action == PlaybackOutputState.WatchdogAction.NONE
+                    && a.player instanceof MpvPlayer
+                    && ((MpvPlayer) a.player)
+                            .checkAndRecoverPlaybackStall(a.foreground, curSurface, nowMs)) {
+                action = PlaybackOutputState.WatchdogAction.FALLBACK_ONCE;
+            }
             if (action == PlaybackOutputState.WatchdogAction.REBIND_SURFACE && !dvMpvSwDecode) {
                 a.blackScreenRecoveryCount++;
                 AppLog.w(

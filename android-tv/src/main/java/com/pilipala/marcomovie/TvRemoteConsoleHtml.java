@@ -326,6 +326,11 @@ final class TvRemoteConsoleHtml {
 
         // Tab 8: 源管理
         h.append("<section class='pane' id='p-sites'>")
+                .append("<div class='card'><div class='ct'><span>搜索分组管理（自选站点线路 · 搜索按分组拉取）</span><span class='badge blue' id='sgActiveBadge'>全部分组</span></div>")
+                .append("<div class='muted'>将已添加源中自己常用的站点线路自由组合成多个分组；设为默认搜索分组后，电视搜索时将只在该分组内拉取资源。</div>")
+                .append("<div class='row' style='margin-top:8px'><input type='text' id='sgNewName' placeholder='新分组名称（如：主力4K、高速秒播）' style='flex:1'/><button class='btn pri' onclick='createSearchGroup()'>新建分组</button></div>")
+                .append("<div id='sgList' style='margin-top:8px'></div>")
+                .append("<div class='acts'><button class='btn' onclick='setActiveSearchGroup(\"\")'>恢复搜索全部站点</button></div></div>")
                 .append("<div class='card'><div class='ct'><span>线路搜索、分组筛选与排序</span><span class='badge' id='sitesCnt'></span></div>")
                 .append("<div class='row'><input type='text' id='siteQ' placeholder='搜索片源名称 / 分组 / API…' oninput='SITE_LIMIT=150;renderSites()'/></div>")
                 .append("<div class='chips' id='siteGrpBar' style='margin-top:8px'></div>")
@@ -395,6 +400,14 @@ final class TvRemoteConsoleHtml {
                 .append("<div class='kv' style='margin-top:6px'><div><div>允许参与全站聚合搜索</div><div class='muted'>关闭后仅手动浏览该线路，不参与全站搜片</div></div><div class='sw' id='swSiteSearch' onclick='toggleSw(this)'></div></div>")
                 .append("<div class='acts' style='margin-top:14px'><button class='btn pri' style='flex:1' onclick='submitSiteEdit()'>保存线路修改</button><button class='btn dan' id='btnSiteResetOv' style='display:none' onclick='resetSiteOverrideFromModal()'>恢复原始配置</button><button class='btn' onclick='closeModal(\"siteEditModal\")'>取消</button></div>")
                 .append("</div></div>")
+                // Modal 4: Search Group Members Multi-Select
+                .append("<div class='modal-mask' id='sgMembersModal' onclick='if(event.target===this)closeModal(\"sgMembersModal\")'><div class='modal-sheet'>")
+                .append("<div class='modal-head'><div class='modal-title' id='sgMemTitle'>选择分组站点线路</div><button class='btn sm' onclick='closeModal(\"sgMembersModal\")'>关闭</button></div>")
+                .append("<input type='text' id='sgMemQ' placeholder='搜索站点名称或来源分组…' oninput='renderSgMembersModal()'/>")
+                .append("<div class='acts' style='margin-top:6px'><button class='btn sm' onclick='sgToggleAllVisible(true)'>全选当前列表</button><button class='btn sm' onclick='sgToggleAllVisible(false)'>取消当前列表</button><span class='badge blue' id='sgMemCnt'>已选 0 条</span></div>")
+                .append("<div id='sgMemList' style='margin-top:8px;max-height:50vh;overflow:auto'></div>")
+                .append("<div class='acts' style='margin-top:12px'><button class='btn pri' style='flex:1' onclick='saveSgMembers(true)'>保存并设为当前搜索分组</button><button class='btn' onclick='saveSgMembers(false)'>仅保存</button></div>")
+                .append("</div></div>")
                 .append("<div class='toast' id='toast'></div><script>");
         h.append("const BASE=").append(jsQuote(basePath)).append(";\n");
         appendScript(h);
@@ -403,7 +416,7 @@ final class TvRemoteConsoleHtml {
     }
 
     private static void appendScript(StringBuilder h) {
-        h.append("let ST={},NAV=[],HOME_SEC=[],DRIVES=[],PAN_ORD=[],DM_BLK=[],LIVE_CHS=[],LIVE_GRP='',LIVE_MERGED=false,SUBS=[],SUBS_DIRTY=false,SITES=[],SITES_VIEW=[],SITE_GRP='',SITE_DIRTY=false,SITE_LIMIT=150,SUB_SITES_CUR={subId:'',sites:[]},VTMR=null,PING_FAIL=0;\n")
+        h.append("let ST={},NAV=[],HOME_SEC=[],DRIVES=[],PAN_ORD=[],DM_BLK=[],LIVE_CHS=[],LIVE_GRP='',LIVE_MERGED=false,SUBS=[],SUBS_DIRTY=false,SITES=[],SITES_VIEW=[],SITE_GRP='',SITE_DIRTY=false,SITE_LIMIT=150,SUB_SITES_CUR={subId:'',sites:[]},SEARCH_GROUPS=[],ACTIVE_SEARCH_SCOPE='',SG_EDIT={id:'',name:'',keys:new Set()},VTMR=null,PING_FAIL=0;\n")
                 .append("const $=id=>document.getElementById(id);\n")
                 .append("const esc=s=>String(s==null?'':s).replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\n")
                 .append("const toast=m=>{const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._tm);t._tm=setTimeout(()=>t.classList.remove('show'),2600)};\n")
@@ -462,6 +475,11 @@ final class TvRemoteConsoleHtml {
                 .append("else if(a==='siteRem'){siteAct('remove',d.key);}")
                 .append("else if(a==='siteRes'){siteAct('restore',d.id);}")
                 .append("else if(a==='siteRestoreAll'){siteAct('restoreAll');}")
+                .append("else if(a==='sgUse'){setActiveSearchGroup(d.scope||'');}")
+                .append("else if(a==='sgMem'){openSgMembersModal(d.id);}")
+                .append("else if(a==='sgRen'){renameSearchGroup(d.id);}")
+                .append("else if(a==='sgDel'){deleteSearchGroup(d.id);}")
+                .append("else if(a==='sgMemTog'){toggleSgMemKey(d.key);}")
                 .append("});\n")
                 .append("function openModal(id){const m=$(id);if(m)m.classList.add('show');}\n")
                 .append("function closeModal(id){const m=$(id);if(m)m.classList.remove('show');}\n")
@@ -475,6 +493,7 @@ final class TvRemoteConsoleHtml {
                 .append("renderNetdisk();renderDanmu();renderLiveStatic();renderWallpaper();renderSync();")
                 .append("SUBS=(ST.subs||[]).map(x=>({...x}));SUBS_DIRTY=false;renderSubs();")
                 .append("SITES=(ST.sites||[]).map(x=>({...x}));SITE_DIRTY=false;renderSites();")
+                .append("const sgData=ST.searchGroups||{};SEARCH_GROUPS=(sgData.groups||[]).map(x=>({...x}));ACTIVE_SEARCH_SCOPE=sgData.activeScope||'';renderSearchGroups();")
                 .append("renderVerify(ST.verify||{});renderCache(ST.cache||{},ST.cachePolicy||{});renderSettings(ST.settings||{});});}\n")
 
                 // 1. Nav & Home sections
@@ -654,6 +673,20 @@ final class TvRemoteConsoleHtml {
                 .append("const preset=(ST.siteGroups||['默认分组','常用秒播','4K网盘','备用线路']);$('siteEdGrpChips').innerHTML=preset.map(g=>'<button class=\"fchip\" data-act=\"siteEdGrpChip\" data-g=\"'+esc(g)+'\">'+esc(g)+'</button>').join('');openModal('siteEditModal');}\n")
                 .append("function submitSiteEdit(){const key=$('siteEdKey').value.trim(),name=$('siteEdName').value.trim(),group=$('siteEdGroup').value.trim()||'默认分组',apiVal=$('siteEdApi').value.trim(),playUrl=$('siteEdPlayUrl').value.trim(),ext=$('siteEdExt').value,searchable=getSw('swSiteSearch');if(!name||!apiVal)return toast('线路名称与接口地址不能为空');safeRun(async()=>{const r=await api('sites',{action:'edit',key,name,group,api:apiVal,playUrl,ext,searchable});toast(r.ok?(r.message||'已保存线路修改'):(r.error||'保存失败'));if(r.ok){closeModal('siteEditModal');load();}});}\n")
                 .append("function resetSiteOverrideFromModal(){const key=$('siteEdKey').value.trim();if(!key||!confirm('确定恢复该线路的原始配置？'))return;safeRun(async()=>{const r=await api('sites',{action:'resetOverride',key});toast(r.ok?(r.message||'已恢复原始配置'):(r.error||'失败'));if(r.ok){closeModal('siteEditModal');load();}});}\n")
+                .append("function renderSearchGroups(){const act=SEARCH_GROUPS.find(g=>g.scopeToken===ACTIVE_SEARCH_SCOPE);$('sgActiveBadge').textContent=act?('当前：'+act.name):(ACTIVE_SEARCH_SCOPE?'当前：自定义范围':'全部分组');")
+                .append("$('sgList').innerHTML=SEARCH_GROUPS.length?SEARCH_GROUPS.map(g=>'<div class=\"item\"><div class=\"item-top\"><div class=\"nm\">★ '+esc(g.name)+'</div>'+(g.scopeToken===ACTIVE_SEARCH_SCOPE?'<span class=\"badge ok\">当前搜索分组</span>':'')+'<span class=\"badge\">可用 '+(g.activeCount||0)+'/'+(g.totalCount||0)+'</span></div>'")
+                .append("+'<div class=\"acts\"><button class=\"btn sm pri\" data-act=\"sgUse\" data-scope=\"'+esc(g.scopeToken)+'\">设为搜索分组</button><button class=\"btn sm ok\" data-act=\"sgMem\" data-id=\"'+esc(g.id)+'\">勾选站点线路</button><button class=\"btn sm\" data-act=\"sgRen\" data-id=\"'+esc(g.id)+'\">改名</button><button class=\"btn sm dan\" data-act=\"sgDel\" data-id=\"'+esc(g.id)+'\">删除</button></div></div>').join(''):'<div class=\"muted\">暂无自定义搜索分组，上方输入名称即可创建。</div>';}\n")
+                .append("function createSearchGroup(){const name=($('sgNewName').value||'').trim();if(!name)return toast('请输入分组名称');safeRun(async()=>{const r=await api('groups',{action:'create',name});toast(r.ok?(r.message||'已创建'):(r.error||'创建失败'));if(r.ok){$('sgNewName').value='';await load();if(r.id)openSgMembersModal(r.id);}});}\n")
+                .append("function renameSearchGroup(id){const g=SEARCH_GROUPS.find(x=>x.id===id);const nm=prompt('修改分组名称',g?g.name:'');if(!nm||!nm.trim())return;safeRun(async()=>{const r=await api('groups',{action:'rename',id,name:nm.trim()});toast(r.ok?(r.message||'已更新'):(r.error||'失败'));if(r.ok)load();});}\n")
+                .append("function deleteSearchGroup(id){const g=SEARCH_GROUPS.find(x=>x.id===id);if(!confirm('确定删除搜索分组「'+(g?g.name:id)+'」？'))return;safeRun(async()=>{const r=await api('groups',{action:'delete',id});toast(r.ok?(r.message||'已删除'):(r.error||'失败'));if(r.ok)load();});}\n")
+                .append("function setActiveSearchGroup(scope){safeRun(async()=>{const r=await api('groups',{action:'setActive',scope});toast(r.ok?(r.message||'已切换'):(r.error||'失败'));if(r.ok)load();});}\n")
+                .append("function openSgMembersModal(id){const g=SEARCH_GROUPS.find(x=>x.id===id);if(!g)return;SG_EDIT={id:g.id,name:g.name,keys:new Set(g.siteKeys||[])};$('sgMemTitle').textContent='勾选站点线路 · '+g.name;$('sgMemQ').value='';renderSgMembersModal();openModal('sgMembersModal');}\n")
+                .append("function sgVisibleSites(){const q=($('sgMemQ').value||'').trim().toLowerCase();return SITES.filter(s=>s.searchable!==false&&s.available!==false&&(!q||(s.name+s.group+s.api+s.key).toLowerCase().includes(q)));}\n")
+                .append("function renderSgMembersModal(){const list=sgVisibleSites();$('sgMemCnt').textContent='已选 '+SG_EDIT.keys.size+' 条';")
+                .append("$('sgMemList').innerHTML=list.length?list.map(s=>{const on=SG_EDIT.keys.has(s.key);return '<div class=\"kv\"><div><div class=\"nm\">'+esc(s.name)+'</div><div class=\"muted\">'+esc(s.group||'默认分组')+' · '+esc(s.api||'')+'</div></div><div class=\"sw '+(on?'on':'')+'\" data-act=\"sgMemTog\" data-key=\"'+esc(s.key)+'\"></div></div>';}).join(''):'<div class=\"muted\">没有匹配的可搜索站点线路</div>';}\n")
+                .append("function toggleSgMemKey(k){if(!k)return;if(SG_EDIT.keys.has(k))SG_EDIT.keys.delete(k);else SG_EDIT.keys.add(k);renderSgMembersModal();}\n")
+                .append("function sgToggleAllVisible(on){sgVisibleSites().forEach(s=>{if(on)SG_EDIT.keys.add(s.key);else SG_EDIT.keys.delete(s.key);});renderSgMembersModal();}\n")
+                .append("function saveSgMembers(setActive){safeRun(async()=>{const r=await api('groups',{action:'setMembers',id:SG_EDIT.id,siteKeys:Array.from(SG_EDIT.keys),setActive});toast(r.ok?(r.message||'已保存'):(r.error||'保存失败'));if(r.ok){closeModal('sgMembersModal');load();}});}\n")
                 .append("function renderVerify(v){const run=!!v.running;const tot=v.total||0,chk=v.checked||0;$('vState').textContent=run?'核验中 '+chk+'/'+tot:(tot?'已完成 '+chk+'/'+tot:'空闲');$('vState').className='badge '+(run?'warn':(tot?'ok':''));")
                 .append("$('vBar').style.width=(tot?Math.round(chk*100/tot):0)+'%';$('vMsg').textContent=tot?('可用 '+(v.okCount||0)+' · 异常/空源 '+(v.failCount||0)+' · 跳过 '+(v.skipCount||0)):'点击开始一键核验全部站点';")
                 .append("const items=v.items||[];$('vList').innerHTML=items.slice(0,120).map(x=>'<div class=\"kv\"><span>'+esc(x.name)+' <span class=\"muted\">'+esc(x.detail||'')+'</span></span><span class=\"badge '+(x.status==='ok'?'ok':(x.status==='fail'?'err':''))+'\">'+esc(x.statusLabel||x.status)+'</span></div>').join('');")

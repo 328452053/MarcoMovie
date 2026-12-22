@@ -1280,6 +1280,7 @@ final class NetdiskQrBubble {
         }
         final MainActivity a = session.activityRef.get();
         if (a != null && !a.isFinishing()) {
+            NetdiskCookieSync.mirrorVaultToRuntimeCachesAsync(a);
             if (session.statusView != null) {
                 session.statusView.setText("✓ 扫码成功");
                 session.statusView.setTextColor(0xff34d399);

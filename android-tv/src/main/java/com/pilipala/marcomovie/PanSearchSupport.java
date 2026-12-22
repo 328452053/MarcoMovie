@@ -320,6 +320,30 @@ final class PanSearchSupport {
         return out;
     }
 
+    static boolean isPushSite(Cms.Site site) {
+        return scorePushSite(site) > 0;
+    }
+
+    static boolean isPushOrPanSearchApi(String siteApi) {
+        if (siteApi == null) return false;
+        String api = siteApi.trim().toLowerCase(Locale.ROOT);
+        if (api.isEmpty()) return false;
+        if (api.equals("push_agent")
+                || api.equals("csp_push")
+                || api.equals("csp_pushguard")
+                || api.equals("csp_pushagent")
+                || api.equals("csp_pushagentguard")) {
+            return true;
+        }
+        if (api.contains("config") || api.contains("mydrive") || api.contains("setting")) {
+            return false;
+        }
+        for (int i = 0; i < PAN_SEARCH_API_TOKENS.length; i++) {
+            if (api.contains(PAN_SEARCH_API_TOKENS[i])) return true;
+        }
+        return false;
+    }
+
     /**
      * Scores a candidate site for {@code push_agent} resolution. Higher score wins; {@code <= 0}
      * means not a push resolver (explicitly excludes {@code csp_PushShare} / share-only sites).
@@ -572,16 +596,20 @@ final class PanSearchSupport {
             if (out.id == null || out.id.trim().isEmpty()) {
                 out.id = requestedVodId == null ? "" : requestedVodId.trim();
             }
-            if (out.title == null || out.title.trim().isEmpty()) {
+            if (out.title == null
+                    || out.title.trim().isEmpty()
+                    || TvTitleNormalizer.isGenericPanPlaceholderTitle(out.title)) {
                 out.title = "未命名影片";
             }
         } else if (expansion.firstPushVideo != null) {
             Cms.Video pv = expansion.firstPushVideo;
             if ((out.title == null
                             || out.title.trim().isEmpty()
-                            || "未命名影片".equals(out.title))
+                            || "未命名影片".equals(out.title)
+                            || TvTitleNormalizer.isGenericPanPlaceholderTitle(out.title))
                     && pv.title != null
-                    && !pv.title.trim().isEmpty()) {
+                    && !pv.title.trim().isEmpty()
+                    && !TvTitleNormalizer.isGenericPanPlaceholderTitle(pv.title)) {
                 out.title = pv.title;
             }
             if ((out.poster == null || out.poster.trim().isEmpty())

@@ -521,6 +521,10 @@ final class TvRemoteConfigDialog {
             }
         }
 
+        private JSONObject failMsg(String error) throws Exception {
+            return new JSONObject().put("ok", false).put("error", error);
+        }
+
         private JSONObject okMsg(String message) throws Exception {
             return new JSONObject().put("ok", true).put("message", message);
         }
@@ -664,6 +668,16 @@ final class TvRemoteConfigDialog {
                 if (g != null && !g.trim().isEmpty()) siteGroupsArr.put(g.trim());
             }
             root.put("siteGroups", siteGroupsArr);
+
+            List<Cms.Site> searchableSites = new ArrayList<>();
+            if (a.config != null && a.config.sites != null) {
+                for (Cms.Site s : a.config.sites) {
+                    if (s != null && TvSourceCheck.eligible(a, s)) {
+                        searchableSites.add(s);
+                    }
+                }
+            }
+            root.put("searchGroups", TvSearchGroupStore.buildAdminStateJson(a, searchableSites));
 
             JSONArray removedArr = new JSONArray();
             for (String[] pair : SourcePicker.listRemovedSitesProgrammatic(a)) {
@@ -2499,6 +2513,103 @@ final class TvRemoteConfigDialog {
                 return okMsg("已恢复 " + restored[0] + " 条线路 ✓");
             }
             throw new Exception("未知的源管理操作：" + action);
+        }
+
+        @Override
+        public JSONObject handleGroupsAction(JSONObject body) throws Exception {
+            final MainActivity a = requireActivity();
+            String action = body.optString("action", "").trim();
+            if ("create".equals(action)) {
+                String name = TvSearchGroupStore.sanitizeName(body.optString("name", ""));
+                if (name.isEmpty()) return failMsg("分组名称不能为空");
+                List<String> keys = new ArrayList<>();
+                JSONArray arr = body.optJSONArray("siteKeys");
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        String k = arr.optString(i, "").trim();
+                        if (!k.isEmpty()) keys.add(k);
+                    }
+                }
+                TvSearchGroupStore.SearchGroup created =
+                        TvSearchGroupStore.createGroup(a, name, keys);
+                if (created == null) return failMsg("分组名称重复或已达上限");
+                if (body.optBoolean("setActive", false)) {
+                    TvSearchGroupStore.setActiveScope(a, created.scopeToken());
+                }
+                runOnUiSync(
+                        act -> {
+                            GlobalSearchScreen.onSearchGroupsChanged(act);
+                            SourcePicker.invalidatePickerCache();
+                        });
+                publishRemoteUpdate("已新建搜索分组「" + created.name + "」", true, false);
+                return new JSONObject()
+                        .put("ok", true)
+                        .put("id", created.id)
+                        .put("message", "已新建搜索分组「" + created.name + "」✓");
+            }
+            if ("rename".equals(action)) {
+                String id = body.optString("id", "").trim();
+                String name = TvSearchGroupStore.sanitizeName(body.optString("name", ""));
+                if (id.isEmpty() || name.isEmpty()) return failMsg("参数不完整");
+                if (!TvSearchGroupStore.renameGroup(a, id, name)) {
+                    return failMsg("重命名失败（可能存在同名分组）");
+                }
+                runOnUiSync(GlobalSearchScreen::onSearchGroupsChanged);
+                publishRemoteUpdate("已重命名搜索分组为「" + name + "」", true, false);
+                return okMsg("已重命名为「" + name + "」✓");
+            }
+            if ("delete".equals(action)) {
+                String id = body.optString("id", "").trim();
+                if (id.isEmpty()) return failMsg("缺少分组 ID");
+                if (!TvSearchGroupStore.deleteGroup(a, id)) return failMsg("分组不存在");
+                runOnUiSync(GlobalSearchScreen::onSearchGroupsChanged);
+                publishRemoteUpdate("已删除搜索分组", true, false);
+                return okMsg("已删除搜索分组 ✓");
+            }
+            if ("setMembers".equals(action)) {
+                String id = body.optString("id", "").trim();
+                if (id.isEmpty()) return failMsg("缺少分组 ID");
+                List<String> keys = new ArrayList<>();
+                JSONArray arr = body.optJSONArray("siteKeys");
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        String k = arr.optString(i, "").trim();
+                        if (!k.isEmpty()) keys.add(k);
+                    }
+                }
+                if (!TvSearchGroupStore.setGroupMembers(a, id, keys)) {
+                    return failMsg("分组不存在");
+                }
+                if (body.optBoolean("setActive", false)) {
+                    TvSearchGroupStore.setActiveScope(a, TvSearchGroupStore.scopeTokenForGroupId(id));
+                }
+                runOnUiSync(GlobalSearchScreen::onSearchGroupsChanged);
+                publishRemoteUpdate("已更新搜索分组线路（共 " + keys.size() + " 条）", true, false);
+                return okMsg("已保存分组成员（" + keys.size() + " 条线路）✓");
+            }
+            if ("reorder".equals(action)) {
+                JSONArray arr = body.optJSONArray("ids");
+                if (arr == null || arr.length() == 0) return failMsg("缺少排序列表");
+                List<String> ids = new ArrayList<>();
+                for (int i = 0; i < arr.length(); i++) {
+                    String id = arr.optString(i, "").trim();
+                    if (!id.isEmpty()) ids.add(id);
+                }
+                TvSearchGroupStore.reorderGroups(a, ids);
+                runOnUiSync(GlobalSearchScreen::onSearchGroupsChanged);
+                publishRemoteUpdate("已更新搜索分组排序", true, false);
+                return okMsg("分组排序已同步到电视 ✓");
+            }
+            if ("setActive".equals(action)) {
+                String scope = body.optString("scope", "").trim();
+                TvSearchGroupStore.setActiveScope(a, scope);
+                runOnUiSync(GlobalSearchScreen::onSearchGroupsChanged);
+                String label =
+                        TvSearchGroupStore.formatScopeLabel(TvSearchGroupStore.load(a), scope);
+                publishRemoteUpdate("电视默认搜索范围已切换为：" + label, true, false);
+                return okMsg("电视搜索范围已设为：" + label + " ✓");
+            }
+            return failMsg("未知分组操作：" + action);
         }
 
         @Override

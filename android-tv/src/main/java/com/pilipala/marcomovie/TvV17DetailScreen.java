@@ -1390,6 +1390,8 @@ final class TvV17DetailScreen {
                     ImmersivePoster.extractYearFallback(video.year, video.title);
             final boolean isSeries = likelyTv;
             final String resolveSiteKey = site != null && site.key != null ? site.key : "";
+            final List<String> detailLogoAlts =
+                    ImmersivePoster.collectArtworkAltTitles(video, officialDetails);
             TvClearLogoResolver.LOGO_POOL.execute(
                     () -> {
                         String resolved = "";
@@ -1401,7 +1403,8 @@ final class TvV17DetailScreen {
                                             video,
                                             cleanLogoTitle,
                                             cleanLogoYear,
-                                            isSeries);
+                                            isSeries,
+                                            detailLogoAlts);
                         } catch (Throwable ignored) {
                         }
                         if (resolved == null || resolved.isEmpty()) return;

@@ -909,7 +909,25 @@ final class TvDetailHost {
                                 && !looksLikeNetdiskShareId(target.id)))) {
             target.id = fallbackId;
         }
-        if (target.title == null || target.title.isEmpty()) target.title = fallback.title;
+        if (target.title == null
+                || target.title.isEmpty()
+                || (TvTitleNormalizer.isGenericPanPlaceholderTitle(target.title)
+                        && fallback.title != null
+                        && !TvTitleNormalizer.isGenericPanPlaceholderTitle(fallback.title))) {
+            target.title = fallback.title;
+        }
+        if ((target.searchQuery == null || target.searchQuery.trim().isEmpty())
+                && fallback.searchQuery != null
+                && !fallback.searchQuery.trim().isEmpty()) {
+            target.searchQuery = fallback.searchQuery.trim();
+        }
+        if (fallback.aliases != null && !fallback.aliases.isEmpty()) {
+            for (String al : fallback.aliases) {
+                if (al != null && !al.trim().isEmpty() && !target.aliases.contains(al.trim())) {
+                    target.aliases.add(al.trim());
+                }
+            }
+        }
         if (target.poster == null || target.poster.isEmpty()) target.poster = fallback.poster;
         if (target.year == null || target.year.isEmpty()) target.year = fallback.year;
         if (target.area == null || target.area.isEmpty()) target.area = fallback.area;

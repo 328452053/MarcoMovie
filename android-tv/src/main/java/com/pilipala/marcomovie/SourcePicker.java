@@ -2798,6 +2798,20 @@ final class SourcePicker {
             topToolButtons.add(btnManageTop);
             topToolPreviews.add("当前聚焦：管理线路  ·  批量分组、排序、编辑或恢复已删线路");
 
+            final Button btnSearchGroupsTop =
+                    createLightweightPillButton(
+                            a, "分组管理", "source-search-groups", tv ? 13f : 12f, false, 13, 6, 36);
+            btnSearchGroupsTop.setOnClickListener(
+                    v ->
+                            TvSearchGroupDialog.show(
+                                    a,
+                                    () -> {
+                                        invalidatePickerCache();
+                                        refreshVisibleShellInPlace(a);
+                                    }));
+            topToolButtons.add(btnSearchGroupsTop);
+            topToolPreviews.add("当前聚焦：分组管理  ·  勾选常用站点线路建立搜索分组，搜索时按分组拉取资源");
+
             final Button btnAddTop =
                     createLightweightPillButton(
                             a, "添加新源", "source-add-top", tv ? 13f : 12f, false, 13, 6, 36);

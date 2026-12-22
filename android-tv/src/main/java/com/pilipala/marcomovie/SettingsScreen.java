@@ -994,10 +994,20 @@ final class SettingsScreen {
         boolean configured = hasConfiguredSites();
         if (configured) {
             link("管理订阅", "切换订阅、多源合并自动分组或管理线路", "settings-source-manager", a::chooseOrImport);
+            link(
+                    "搜索分组管理",
+                    TvSearchGroupStore.summaryText(a),
+                    "settings-search-groups",
+                    () -> TvSearchGroupDialog.show(a, a::refresh));
             link("导入订阅", "手机扫码、遥控输入或本地包（支持多行地址自动分组）", "settings-import", a::importDialog);
         } else {
             link("导入订阅", "手机扫码、遥控输入或本地包（首次使用请先导入配置源）", "settings-import", a::importDialog);
             link("管理订阅", "切换订阅、多源合并自动分组或管理线路", "settings-source-manager", a::chooseOrImport);
+            link(
+                    "搜索分组管理",
+                    TvSearchGroupStore.summaryText(a),
+                    "settings-search-groups",
+                    () -> TvSearchGroupDialog.show(a, a::refresh));
         }
         if (!a.privateMode) {
             link(
@@ -5722,6 +5732,14 @@ final class SettingsScreen {
                             w.writeUtf8Raw(msJson.toString());
                         }
                     }
+                    org.json.JSONObject sgJson =
+                            TvSearchGroupStore.exportJson(a.configStore.directory);
+                    if (sgJson != null) {
+                        if (!firstSetting) w.writeByte(',');
+                        firstSetting = false;
+                        w.writeAscii("\"tv_search_groups\":");
+                        w.writeUtf8Raw(sgJson.toString());
+                    }
                 }
                 w.writeAscii("}}");
                 w.flush();
@@ -7960,6 +7978,12 @@ final class SettingsScreen {
                 tx.markPrefsPersisted();
                 tx.finalizeCommit();
                 committed = true;
+                if (a.configStore != null && plan.settings != null) {
+                    org.json.JSONObject sgObj = plan.settings.optJSONObject("tv_search_groups");
+                    if (sgObj != null) {
+                        TvSearchGroupStore.importJson(a.configStore.directory, sgObj);
+                    }
+                }
                 a.multiSourceStore.invalidateCache();
                 long commitMs = Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L);
                 return new BackupRestoreCommitResult(
@@ -7993,6 +8017,12 @@ final class SettingsScreen {
                 tx.finalizeCommit();
             }
             committed = true;
+            if (a.configStore != null && plan.settings != null) {
+                org.json.JSONObject sgObj = plan.settings.optJSONObject("tv_search_groups");
+                if (sgObj != null) {
+                    TvSearchGroupStore.importJson(a.configStore.directory, sgObj);
+                }
+            }
             if (a.multiSourceStore != null) a.multiSourceStore.invalidateCache();
             long commitMs = Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L);
             return new BackupRestoreCommitResult(

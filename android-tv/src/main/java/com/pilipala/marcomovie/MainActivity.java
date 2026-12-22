@@ -1310,7 +1310,13 @@ public final class MainActivity extends Activity {
 
     private void routeListing(Cms.Site s, Cms.Video v) {
         if ("folder".equalsIgnoreCase(v.tag)) {
-            open(new Screen(() -> videos(s, v.id, v.title, 1, null)), true);
+            final String originQuery = v.searchQuery == null ? "" : v.searchQuery.trim();
+            open(
+                    new Screen(
+                            () ->
+                                    CatalogScreen.videos(
+                                            this, s, v.id, v.title, 1, null, 0, originQuery)),
+                    true);
             return;
         }
         if (shouldOpenAsTvCuratedDetail(isTvDevice(), s, v)) {
@@ -4282,8 +4288,12 @@ public final class MainActivity extends Activity {
                                                 getAssets().open("search/pinyin-phrases.dict.yaml"),
                                                 getAssets().open("search/title-phrases.txt"));
                             dictionary = sharedPhoneticDictionary;
+                            PhoneticSearchIndex.setActiveShared(dictionary);
                         }
                         final PhoneticSearchIndex index = dictionary.newSession(publicSpace);
+                        if (publicSpace) {
+                            PhoneticSearchIndex.setActiveShared(index);
+                        }
                         // Old cache/history stay byte-for-byte intact. They have no learning
                         // provenance,
                         // so rebuild suggestions from newly observed public titles instead of

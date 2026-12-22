@@ -145,6 +145,7 @@ final class VideoOutput extends FrameLayout
                     new TextureView.SurfaceTextureListener() {
                         public void onSurfaceTextureAvailable(SurfaceTexture value, int w, int h) {
                             ready(new Surface(value));
+                            if (listener != null && w > 0 && h > 0) listener.resized(w, h);
                         }
 
                         public void onSurfaceTextureSizeChanged(

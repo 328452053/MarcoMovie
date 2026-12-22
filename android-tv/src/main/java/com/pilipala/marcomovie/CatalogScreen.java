@@ -272,7 +272,7 @@ final class CatalogScreen {
 
     static void videos(
             MainActivity a, Cms.Site s, String cat, String title, int page, String search) {
-        videos(a, s, cat, title, page, search, 0);
+        videos(a, s, cat, title, page, search, 0, "");
     }
 
     static void videos(
@@ -283,6 +283,22 @@ final class CatalogScreen {
             int page,
             String search,
             int folderDepth) {
+        videos(a, s, cat, title, page, search, folderDepth, "");
+    }
+
+    static void videos(
+            MainActivity a,
+            Cms.Site s,
+            String cat,
+            String title,
+            int page,
+            String search,
+            int folderDepth,
+            String originSearchQuery) {
+        final String effectiveSearchQuery =
+                (originSearchQuery != null && !originSearchQuery.trim().isEmpty())
+                        ? originSearchQuery.trim()
+                        : (search != null ? search.trim() : "");
         if (a.isTvDevice()) {
             PlaybackControls.resetTvSessionSpeed();
         }
@@ -343,6 +359,11 @@ final class CatalogScreen {
                 payload -> {
                     Cms.Video detailFallback = (Cms.Video) payload[1];
                     if (detailFallback != null) {
+                        if (!effectiveSearchQuery.isEmpty()
+                                && (detailFallback.searchQuery == null
+                                        || detailFallback.searchQuery.trim().isEmpty())) {
+                            detailFallback.searchQuery = effectiveSearchQuery;
+                        }
                         a.open(new MainActivity.Screen(() -> a.detail(s, detailFallback)), false);
                         return;
                     }
@@ -374,6 +395,10 @@ final class CatalogScreen {
                             a.body.addView(cards);
                         }
                         Cms.Video v = list.videos.get(i);
+                        if (!effectiveSearchQuery.isEmpty()
+                                && (v.searchQuery == null || v.searchQuery.trim().isEmpty())) {
+                            v.searchQuery = effectiveSearchQuery;
+                        }
                         boolean alistFolder =
                                 s.api != null
                                         && s.api.startsWith(AlistEngine.PREFIX)
@@ -470,7 +495,8 @@ final class CatalogScreen {
                                                                         v.title,
                                                                         1,
                                                                         null,
-                                                                        folderDepth + 1)),
+                                                                        folderDepth + 1,
+                                                                        effectiveSearchQuery)),
                                                 true);
                                         return;
                                     }
@@ -526,8 +552,14 @@ final class CatalogScreen {
                                                         new MainActivity.Screen(
                                                                 () ->
                                                                         videos(
-                                                                                a, s, cat, title,
-                                                                                page - 1, search)),
+                                                                                a,
+                                                                                s,
+                                                                                cat,
+                                                                                title,
+                                                                                page - 1,
+                                                                                search,
+                                                                                folderDepth,
+                                                                                effectiveSearchQuery)),
                                                         false));
                         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, a.dp(38));
                         plp.rightMargin = a.dp(12);
@@ -544,8 +576,14 @@ final class CatalogScreen {
                                                         new MainActivity.Screen(
                                                                 () ->
                                                                         videos(
-                                                                                a, s, cat, title,
-                                                                                page + 1, search)),
+                                                                                a,
+                                                                                s,
+                                                                                cat,
+                                                                                title,
+                                                                                page + 1,
+                                                                                search,
+                                                                                folderDepth,
+                                                                                effectiveSearchQuery)),
                                                         false));
                         paging.addView(nextBtn, new LinearLayout.LayoutParams(-2, a.dp(38)));
                     }
@@ -894,6 +932,7 @@ final class CatalogScreen {
                 Cms.Video fallbackVideo = new Cms.Video();
                 fallbackVideo.title = e.title.trim();
                 fallbackVideo.poster = e.poster == null ? "" : e.poster;
+                fallbackVideo.searchQuery = e.searchQuery == null ? "" : e.searchQuery.trim();
                 TvDetailHost.openCurated(a, fallbackVideo);
                 return;
             }
@@ -1143,6 +1182,7 @@ final class CatalogScreen {
                         : e.id;
         listing.title = e.title;
         listing.poster = e.poster;
+        listing.searchQuery = e.searchQuery == null ? "" : e.searchQuery.trim();
         a.open(new MainActivity.Screen(() -> a.detail(selected, listing)), true);
     }
 

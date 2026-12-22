@@ -133,6 +133,10 @@ final class TvRemoteConfigServer implements Closeable {
         default JSONObject handleSyncAction(JSONObject body) throws Exception {
             return new JSONObject().put("ok", false).put("error", "not_supported");
         }
+
+        default JSONObject handleGroupsAction(JSONObject body) throws Exception {
+            return new JSONObject().put("ok", false).put("error", "not_supported");
+        }
     }
 
     private final ServerSocket socket;
@@ -499,6 +503,7 @@ final class TvRemoteConfigServer implements Closeable {
         if ("sync".equals(route)) return delegate.handleSyncAction(req);
         if ("subs".equals(route)) return delegate.handleSubsAction(req);
         if ("sites".equals(route)) return delegate.handleSitesAction(req);
+        if ("groups".equals(route)) return delegate.handleGroupsAction(req);
         if ("verify".equals(route)) return delegate.handleVerifyAction(req);
         if ("clean".equals(route)) return delegate.handleCleanAction(req);
         if ("settings".equals(route)) return delegate.handleSettingsSave(req);

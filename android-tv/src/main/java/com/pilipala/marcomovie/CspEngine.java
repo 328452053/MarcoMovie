@@ -2361,17 +2361,14 @@ public final class CspEngine implements SourceEngine {
                                         || (lineDrive.isEmpty() && quarkSpec != null);
                         boolean isUcLine = "uc".equals(lineDrive);
                         Map<String, String> approved =
-                                (isGuardSite || isQuarkLine || isUcLine)
+                                (isGuardSite || !lineDrive.isEmpty())
                                         ? NetdiskCookieSync.approvedCredentials(
                                                 unwrapApplication(app), config, site)
                                         : Collections.<String, String>emptyMap();
 
-                        if (isGuardSite && isUcLine && approved.containsKey("uc")) {
+                        if (isUcLine && approved.containsKey("uc")) {
                             String ucTvToken = approved.get("uc_tv");
-                            if (ucTvToken != null
-                                    && !ucTvToken.trim().isEmpty()
-                                    && id != null
-                                    && !id.trim().isEmpty()) {
+                            if (id != null && !id.trim().isEmpty()) {
                                 try {
                                     String directUc =
                                             TvCloudShareResolver.resolveUcSharePlayerJson(
@@ -2380,7 +2377,7 @@ public final class CspEngine implements SourceEngine {
                                                     site,
                                                     id,
                                                     approved.get("uc"),
-                                                    ucTvToken);
+                                                    ucTvToken == null ? "" : ucTvToken);
                                     if (directUc != null && !directUc.trim().isEmpty()) {
                                         return directUc;
                                     }
@@ -2486,12 +2483,17 @@ public final class CspEngine implements SourceEngine {
                             }
                         }
 
-                        boolean suppressUnsolicitedPluginQr =
-                                isQuarkLine && (approved.containsKey("quark") || vaultHasQuark);
+                        String suppressDrive =
+                                isQuarkLine && (approved.containsKey("quark") || vaultHasQuark)
+                                        ? "quark"
+                                        : (!lineDrive.isEmpty() && approved.containsKey(lineDrive)
+                                                ? lineDrive
+                                                : "");
+                        boolean suppressUnsolicitedPluginQr = !suppressDrive.isEmpty();
                         int qrLeaseId =
                                 suppressUnsolicitedPluginQr
                                         ? beginManagedPlaybackResolveReflectively(
-                                                site != null ? site.key : "", "quark")
+                                                site != null ? site.key : "", suppressDrive)
                                         : 0;
                         String resolved;
                         boolean pluginTriedQr = false;
@@ -2560,7 +2562,7 @@ public final class CspEngine implements SourceEngine {
                                             resolved,
                                             approved.get("uc"),
                                             approved.get("uc_tv"),
-                                            false,
+                                            pluginTriedQr,
                                             "");
                         } else if (isGuardSite
                                 && "baidu".equals(lineDrive)

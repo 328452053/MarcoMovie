@@ -776,7 +776,10 @@ public final class MediaDiskCache {
                 if (k.equalsIgnoreCase("User-Agent")) hasUa = true;
                 rb.header(k, v);
             }
-            if (!hasUa) rb.header("User-Agent", "MarcoMovie/0.2.0");
+            if (!hasUa) {
+                String cloudUa = TvCloudShareResolver.defaultMediaUaForUrl(session.url);
+                rb.header("User-Agent", cloudUa.isEmpty() ? "MarcoMovie/0.2.0" : cloudUa);
+            }
             rb.header("Accept-Encoding", "identity");
             rb.header("Range", "bytes=" + from + "-" + end);
             Call call = getCloudParallelClient().newCall(rb.build());
@@ -1231,7 +1234,8 @@ public final class MediaDiskCache {
             }
         }
         if (!hasUa) {
-            rb.header("User-Agent", "MarcoMovie/0.2.0");
+            String cloudUa = TvCloudShareResolver.defaultMediaUaForUrl(url);
+            rb.header("User-Agent", cloudUa.isEmpty() ? "MarcoMovie/0.2.0" : cloudUa);
         }
         rb.header("Accept-Encoding", "identity");
         if (rangeHeader != null && !rangeHeader.isEmpty()) {

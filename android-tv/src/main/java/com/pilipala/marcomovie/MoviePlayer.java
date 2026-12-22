@@ -3416,7 +3416,12 @@ public class MoviePlayer {
                         ((androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)
                                         ex)
                                 .responseCode;
-                if (code == 400 || code == 401 || code == 403 || code == 404 || code == 410) {
+                if (code == 400
+                        || code == 401
+                        || code == 403
+                        || code == 404
+                        || code == 410
+                        || code == 412) {
                     return C.TIME_UNSET;
                 }
             }

@@ -99,6 +99,26 @@ class TvNetdiskDirectQr {
         return null;
     }
 }
+
+class PanSearchHub {
+    static boolean isManagedSite(Cms.Site site) {
+        return false;
+    }
+}
+
+class PanSearchSupport {
+    static boolean isPushSite(Cms.Site site) {
+        return false;
+    }
+
+    static boolean isPanSearchSite(Cms.Site site) {
+        return false;
+    }
+
+    static boolean isPushOrPanSearchApi(String api) {
+        return false;
+    }
+}
 """
     with tempfile.TemporaryDirectory(prefix="tv-quark-session-a-") as tmp:
         work = Path(tmp)

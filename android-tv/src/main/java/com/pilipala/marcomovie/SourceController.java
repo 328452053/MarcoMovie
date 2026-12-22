@@ -1008,6 +1008,8 @@ final class SourceController {
                                     Cms.Site pushSite = PanSearchSupport.findPushSite(a);
                                     if (pushSite != null
                                             && !PanSearchSupport.isSameSite(site, pushSite)) {
+                                        NetdiskCookieSync.ensureVaultMirrorsForPanSearch(
+                                                a, NetdiskCookieSync.readVaultMap(a));
                                         PanSearchSupport.PushExpansionResult expansion =
                                                 PanSearchSupport.expandTargetsViaPush(
                                                         site,

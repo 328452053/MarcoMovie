@@ -468,6 +468,10 @@ final class TvDetailAllSourceSearchDialog {
 
             allAvailableSites.clear();
             allAvailableSites.addAll(TvDetailHost.collectUserSearchableSites(a));
+            String persistedScope = TvSearchGroupStore.activeScope(a);
+            if (!persistedScope.isEmpty()) {
+                activeSearchGroup = persistedScope;
+            }
             refreshGroupButton();
 
             focusToken =
@@ -570,28 +574,33 @@ final class TvDetailAllSourceSearchDialog {
 
         private void refreshGroupButton() {
             if (groupBtn == null) return;
+            TvSearchGroupStore.State customState = TvSearchGroupStore.load(a);
             List<String> groups = GlobalSearchScreen.collectSearchableGroups(allAvailableSites);
             boolean multiDepots = GlobalSearchScreen.hasMultipleDepots(a.config);
             boolean allDepotsSelected =
                     GlobalSearchScreen.SEARCH_SCOPE_ALL_DEPOTS.equals(activeSearchGroup);
+            boolean customSelected = TvSearchGroupStore.isCustomGroupScope(activeSearchGroup);
+            TvSearchGroupStore.SearchGroup activeCustom =
+                    customSelected ? customState.findByScope(activeSearchGroup) : null;
             if (allDepotsSelected && !multiDepots) {
                 activeSearchGroup = "";
                 allDepotsSelected = false;
+            } else if (customSelected && activeCustom == null) {
+                activeSearchGroup = "";
+                customSelected = false;
             } else if (!allDepotsSelected
+                    && !customSelected
                     && !activeSearchGroup.isEmpty()
                     && !groups.contains(activeSearchGroup)) {
                 activeSearchGroup = "";
-            }
-            if (groups.size() < 2 && !multiDepots) {
-                activeSearchGroup = "";
-                groupBtn.setVisibility(View.GONE);
-                return;
             }
             groupBtn.setVisibility(View.VISIBLE);
             String groupLabel =
                     allDepotsSelected
                             ? ("全部子仓(" + GlobalSearchScreen.depotCount(a.config) + ")")
-                            : (activeSearchGroup.isEmpty() ? "全部分组" : activeSearchGroup);
+                            : (customSelected && activeCustom != null
+                                    ? ("分组：" + activeCustom.name)
+                                    : (activeSearchGroup.isEmpty() ? "全部分组" : activeSearchGroup));
             groupBtn.setText(groupLabel);
             TvUiIcon.attach(a, groupBtn, null, TvUiIcon.Kind.CHEVRON_DOWN, 11, 5);
             groupBtn.setContentDescription("搜索范围：" + groupLabel);
@@ -600,9 +609,10 @@ final class TvDetailAllSourceSearchDialog {
         }
 
         private void chooseGroup() {
+            TvSearchGroupStore.State customState = TvSearchGroupStore.load(a);
             List<String> groups = GlobalSearchScreen.collectSearchableGroups(allAvailableSites);
             boolean multiDepots = GlobalSearchScreen.hasMultipleDepots(a.config);
-            if (groups.size() < 2 && !multiDepots) return;
+            final String MANAGE_SENTINEL = "__manage_groups__";
             List<String> labels = new ArrayList<>();
             final List<String> values = new ArrayList<>();
             labels.add(
@@ -621,6 +631,22 @@ final class TvDetailAllSourceSearchDialog {
                                 + " 仓）");
                 values.add(GlobalSearchScreen.SEARCH_SCOPE_ALL_DEPOTS);
             }
+            for (TvSearchGroupStore.SearchGroup cg : customState.groups) {
+                int cnt = TvSearchGroupStore.countActiveMembers(allAvailableSites, cg);
+                String tok = cg.scopeToken();
+                labels.add(
+                        (tok.equals(activeSearchGroup) ? "● " : "")
+                                + "★ "
+                                + cg.name
+                                + "（"
+                                + cnt
+                                + " / "
+                                + cg.siteKeys.size()
+                                + "）");
+                values.add(tok);
+            }
+            labels.add("⚙ 管理搜索分组…");
+            values.add(MANAGE_SENTINEL);
             if (groups.size() >= 2) {
                 for (int i = 0; i < groups.size(); i++) {
                     String g = groups.get(i);
@@ -639,6 +665,19 @@ final class TvDetailAllSourceSearchDialog {
                             (d, which) -> {
                                 if (which < 0 || which >= values.size()) return;
                                 String next = values.get(which);
+                                if (MANAGE_SENTINEL.equals(next)) {
+                                    TvSearchGroupDialog.show(
+                                            a,
+                                            () -> {
+                                                if (!alive()) return;
+                                                activeSearchGroup =
+                                                        TvSearchGroupStore.activeScope(a);
+                                                refreshGroupButton();
+                                                startSearch();
+                                            });
+                                    return;
+                                }
+                                TvSearchGroupStore.setActiveScope(a, next);
                                 if (!next.equals(activeSearchGroup)) {
                                     activeSearchGroup = next;
                                     refreshGroupButton();
@@ -684,7 +723,7 @@ final class TvDetailAllSourceSearchDialog {
                 return;
             }
             startSearchWithSites(
-                    GlobalSearchScreen.filterSitesByGroup(allAvailableSites, activeSearchGroup),
+                    GlobalSearchScreen.filterSitesByScope(a, allAvailableSites, activeSearchGroup),
                     serial);
         }
 

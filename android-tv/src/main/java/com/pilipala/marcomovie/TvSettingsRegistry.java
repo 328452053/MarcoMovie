@@ -176,6 +176,7 @@ final class TvSettingsRegistry {
                 new String[] {
                     "settings-import",
                     "settings-source-manager",
+                    "settings-search-groups",
                     "settings-qr-remote-console",
                     "settings-source-check",
                     "settings-library-view",

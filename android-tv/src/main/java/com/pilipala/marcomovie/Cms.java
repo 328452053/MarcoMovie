@@ -443,7 +443,8 @@ public final class Cms {
                 tmdbSeriesId = "",
                 tvmazeSeriesId = "",
                 imdbSeriesId = "",
-                tvdbSeriesId = "";
+                tvdbSeriesId = "",
+                searchQuery = "";
         public final List<String> aliases = new ArrayList<>();
         public final List<String> embyItemOrder = new ArrayList<>();
         public final List<Line> lines = new ArrayList<>();
@@ -4007,6 +4008,8 @@ public final class Cms {
         if (v.id.isEmpty()) v.id = optSafeString(j, "vod_ids", "");
         String vTitle = optSafeString(j, "vod_name", "");
         v.title = vTitle.isEmpty() ? "未命名影片" : vTitle;
+        v.searchQuery =
+                optSafeString(j, "_marco_search_query", optSafeString(j, "search_query", ""));
         parseExplicitAliases(j, v.aliases);
         v.poster = optSafeString(j, "vod_pic", "");
         v.remarks = optSafeString(j, "vod_remarks", "");

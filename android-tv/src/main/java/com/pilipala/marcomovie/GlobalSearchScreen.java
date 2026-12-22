@@ -1075,6 +1075,11 @@ public final class GlobalSearchScreen implements AutoCloseable {
         predictedTitle = reuse && priorPredictedTitle != null ? priorPredictedTitle : "";
         if (reuse && priorSearchGroup != null) {
             activeSearchGroup = priorSearchGroup;
+        } else if (activeSearchMode == PanSearchHub.MODE_SUBSCRIPTION && scopedSingleSite == null) {
+            String persistedScope = TvSearchGroupStore.activeScope(a);
+            if (!persistedScope.isEmpty()) {
+                activeSearchGroup = persistedScope;
+            }
         }
         suggestedQuery = null;
         if (pendingInputClick != null) {
@@ -3493,6 +3498,23 @@ public final class GlobalSearchScreen implements AutoCloseable {
         activity.ui.removeCallbacks(activity.learnPendingTitles);
         activity.pendingTitles.clear();
         if (activity.searchScreen != null) activity.searchScreen.discardContext();
+    }
+
+    /**
+     * Live-refreshes custom search group state without revoking or discarding an open {@link
+     * GlobalSearchScreen}, so creating/editing search groups from inside Search or via the QR
+     * remote console immediately updates the active group pill and keeps the page interactive.
+     */
+    static void onSearchGroupsChanged(MainActivity activity) {
+        cache = null;
+        if (activity == null || activity.searchScreen == null) return;
+        GlobalSearchScreen screen = activity.searchScreen;
+        if (!screen.current()) return;
+        screen.scopedSingleSite = null;
+        if (screen.activeSearchMode == PanSearchHub.MODE_SUBSCRIPTION) {
+            screen.activeSearchGroup = TvSearchGroupStore.activeScope(activity);
+        }
+        screen.refreshGroupScopeButton(screen.collectAvailableSearchSites());
     }
 
     private void deferPendingPhoneticLearn() {
@@ -5968,6 +5990,18 @@ public final class GlobalSearchScreen implements AutoCloseable {
         return filtered.isEmpty() ? new ArrayList<>(sites) : filtered;
     }
 
+    static List<Cms.Site> filterSitesByScope(
+            MainActivity a, List<Cms.Site> sites, String scope) {
+        if (sites == null || sites.isEmpty()) return Collections.emptyList();
+        if (scope == null || scope.trim().isEmpty()) return new ArrayList<>(sites);
+        String target = scope.trim();
+        if (TvSearchGroupStore.isCustomGroupScope(target)) {
+            TvSearchGroupStore.State st = a != null ? TvSearchGroupStore.load(a) : null;
+            return TvSearchGroupStore.filterSitesByScope(st, sites, target);
+        }
+        return filterSitesByGroup(sites, target);
+    }
+
     private void refreshSearchModeButtons() {
         boolean isVod = activeSearchMode == PanSearchHub.MODE_SUBSCRIPTION;
         boolean isPan = activeSearchMode == PanSearchHub.MODE_PAN_SEARCH;
@@ -6017,7 +6051,10 @@ public final class GlobalSearchScreen implements AutoCloseable {
         ++searchSerial;
         activeSearchMode = resolved;
         PanSearchHub.setSearchMode(a, resolved);
-        activeSearchGroup = "";
+        activeSearchGroup =
+                resolved == PanSearchHub.MODE_SUBSCRIPTION
+                        ? TvSearchGroupStore.activeScope(a)
+                        : "";
         activeFilter = "";
         refreshSearchModeButtons();
         List<Cms.Site> available = collectAvailableSearchSites();
@@ -6066,6 +6103,14 @@ public final class GlobalSearchScreen implements AutoCloseable {
     private String noSearchSourcesMessage() {
         if (activeSearchMode == PanSearchHub.MODE_PAN_SEARCH) {
             return "暂无可用盘搜源，请点击右上角「盘搜配置」添加 PanSou 地址、自定义接口，或导入含盘搜站点的订阅源。";
+        }
+        if (TvSearchGroupStore.isCustomGroupScope(activeSearchGroup)) {
+            TvSearchGroupStore.State st = TvSearchGroupStore.load(a);
+            TvSearchGroupStore.SearchGroup g = st.findByScope(activeSearchGroup);
+            String gName = g != null ? g.name : "当前分组";
+            return excludedBySourceCheck > 0
+                    ? ("搜索分组「" + gName + "」的 " + excludedBySourceCheck + " 条线路均已跳过，可在「设置 → 片源与直播 → 搜索源核验」恢复。")
+                    : ("搜索分组「" + gName + "」中暂无可用站点线路，请点击上方分组按钮勾选线路或切换为全部分组。");
         }
         return excludedBySourceCheck > 0
                 ? "本组的 " + excludedBySourceCheck + " 个源均已跳过，可在「设置 → 片源与直播 → 搜索源核验」恢复。"
@@ -6117,29 +6162,42 @@ public final class GlobalSearchScreen implements AutoCloseable {
             }
             return;
         }
+        TvSearchGroupStore.State groupState = TvSearchGroupStore.load(a);
         List<String> groups = collectSearchableGroups(allAvailable);
         boolean multiDepots = hasMultipleDepots(a.config);
         boolean allDepotsSelected = SEARCH_SCOPE_ALL_DEPOTS.equals(activeSearchGroup);
+        boolean customSelected = TvSearchGroupStore.isCustomGroupScope(activeSearchGroup);
+        TvSearchGroupStore.SearchGroup activeCustomGroup =
+                customSelected ? groupState.findByScope(activeSearchGroup) : null;
         if (allDepotsSelected && !multiDepots) {
             activeSearchGroup = "";
             allDepotsSelected = false;
+        } else if (customSelected && activeCustomGroup == null) {
+            activeSearchGroup = "";
+            customSelected = false;
         } else if (!allDepotsSelected
+                && !customSelected
                 && !activeSearchGroup.isEmpty()
                 && !groups.contains(activeSearchGroup)) {
             activeSearchGroup = "";
         }
-        if (groups.size() < 2 && !multiDepots) {
+        boolean allowCustomGroupManager = activeSearchMode == PanSearchHub.MODE_SUBSCRIPTION;
+        if (!allowCustomGroupManager && groups.size() < 2 && !multiDepots) {
             activeSearchGroup = "";
             groupScopeBtn.setVisibility(View.GONE);
             return;
         }
         groupScopeBtn.setVisibility(View.VISIBLE);
-        groupScopeBtn.setText(
+        String scopeBtnText =
                 allDepotsSelected
                         ? ("全部子仓(" + depotCount(a.config) + ")")
-                        : (activeSearchGroup.isEmpty()
-                                ? "全部分组"
-                                : ("分组：" + activeSearchGroup)));
+                        : (customSelected && activeCustomGroup != null
+                                ? ("分组：" + activeCustomGroup.name)
+                                : (activeSearchGroup.isEmpty()
+                                        ? "全部分组"
+                                        : ("分组：" + activeSearchGroup)));
+        groupScopeBtn.setText(scopeBtnText);
+        groupScopeBtn.setContentDescription(scopeBtnText);
         TvUiIcon.attach(a, groupScopeBtn, null, TvUiIcon.Kind.CHEVRON_DOWN, 10, 4);
         if (groupScopeSpring != null) {
             groupScopeSpring.refresh();
@@ -6192,13 +6250,19 @@ public final class GlobalSearchScreen implements AutoCloseable {
         final List<Cms.Site> allAvailable = collectAvailableSearchSites();
         final List<String> groups = collectSearchableGroups(allAvailable);
         final boolean multiDepots = hasMultipleDepots(a.config);
-        if (scopedSingleSite == null && groups.size() < 2 && !multiDepots) {
+        final boolean allowCustomManager = activeSearchMode == PanSearchHub.MODE_SUBSCRIPTION;
+        final TvSearchGroupStore.State customState = TvSearchGroupStore.load(a);
+        if (scopedSingleSite == null
+                && !allowCustomManager
+                && groups.size() < 2
+                && !multiDepots) {
             a.toast("当前只有一个片源分组");
             return;
         }
         List<String> optionLabels = new ArrayList<>();
         final List<String> optionValues = new ArrayList<>();
         final String SINGLE_SITE_SENTINEL = "__single_site__";
+        final String MANAGE_GROUPS_SENTINEL = "__manage_search_groups__";
         if (scopedSingleSite != null) {
             optionLabels.add("● 仅搜索当前源：" + scopedSingleSite.name);
             optionValues.add(SINGLE_SITE_SENTINEL);
@@ -6227,6 +6291,26 @@ public final class GlobalSearchScreen implements AutoCloseable {
                             + " 仓 · 同片归并）");
             optionValues.add(SEARCH_SCOPE_ALL_DEPOTS);
         }
+        if (allowCustomManager && !customState.groups.isEmpty()) {
+            for (TvSearchGroupStore.SearchGroup cg : customState.groups) {
+                int activeCnt = TvSearchGroupStore.countActiveMembers(included, cg);
+                String tok = cg.scopeToken();
+                optionLabels.add(
+                        (scopedSingleSite == null && tok.equals(activeSearchGroup) ? "● " : "")
+                                + "★ "
+                                + cg.name
+                                + "（"
+                                + activeCnt
+                                + " / "
+                                + cg.siteKeys.size()
+                                + "）");
+                optionValues.add(tok);
+            }
+        }
+        if (allowCustomManager) {
+            optionLabels.add("⚙ 管理搜索分组（新建 / 勾选站点线路）…");
+            optionValues.add(MANAGE_GROUPS_SENTINEL);
+        }
         if (groups.size() >= 2) {
             for (int i = 0; i < groups.size(); i++) {
                 String g = groups.get(i);
@@ -6248,8 +6332,26 @@ public final class GlobalSearchScreen implements AutoCloseable {
                             if (which < 0 || which >= optionValues.size()) return;
                             String nextGroup = optionValues.get(which);
                             if (SINGLE_SITE_SENTINEL.equals(nextGroup)) return;
+                            if (MANAGE_GROUPS_SENTINEL.equals(nextGroup)) {
+                                TvSearchGroupDialog.show(
+                                        a,
+                                        () -> {
+                                            if (!current()) return;
+                                            scopedSingleSite = null;
+                                            activeSearchGroup = TvSearchGroupStore.activeScope(a);
+                                            List<Cms.Site> refreshed = collectAvailableSearchSites();
+                                            refreshGroupScopeButton(refreshed);
+                                            if (!submitted.isEmpty()) {
+                                                submitInternal(false, "", false);
+                                            }
+                                        });
+                                return;
+                            }
                             boolean wasSingle = scopedSingleSite != null;
                             scopedSingleSite = null;
+                            if (allowCustomManager) {
+                                TvSearchGroupStore.setActiveScope(a, nextGroup);
+                            }
                             if (!wasSingle && nextGroup.equals(activeSearchGroup)) return;
                             activeSearchGroup = nextGroup;
                             refreshGroupScopeButton(allAvailable);
@@ -6508,7 +6610,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                     });
             return;
         }
-        List<Cms.Site> groupSites = filterSitesByGroup(allAvailable, activeSearchGroup);
+        List<Cms.Site> groupSites = filterSitesByScope(a, allAvailable, activeSearchGroup);
         launchSearchWithCandidateSites(groupSites, query, serial, preserveFilter, autoCollapseLeft);
     }
 
@@ -9423,6 +9525,12 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         sourceFocus.put(activeFilter, cardTag);
                         rememberSourcePosition();
                         saveHistory(query);
+                        if (query != null
+                                && !query.trim().isEmpty()
+                                && (video.searchQuery == null
+                                        || video.searchQuery.trim().isEmpty())) {
+                            video.searchQuery = query.trim();
+                        }
                         a.openListing(site, video);
                     });
             holder.itemView.setOnFocusChangeListener(
@@ -9683,6 +9791,11 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         return;
                     }
                     saveHistory(query);
+                    if (query != null
+                            && !query.trim().isEmpty()
+                            && (video.searchQuery == null || video.searchQuery.trim().isEmpty())) {
+                        video.searchQuery = query.trim();
+                    }
                     a.openListing(site, video);
                 });
         card.setOnFocusChangeListener(

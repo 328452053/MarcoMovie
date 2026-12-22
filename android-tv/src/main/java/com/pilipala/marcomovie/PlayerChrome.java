@@ -451,6 +451,17 @@ final class PlayerChrome {
                                     && video.lines.get(0) != null
                                     && video.lines.get(0).episodes != null
                                     && video.lines.get(0).episodes.size() > 1);
+            final java.util.List<String> playbackAltTitles = new java.util.ArrayList<>();
+            if (itemSnap != null) {
+                playbackAltTitles.addAll(ImmersivePoster.collectArtworkAltTitles(itemSnap, null));
+            }
+            String epTitleHint =
+                    episode != null
+                            ? TvTitleNormalizer.extractTitleHintFromEpisodeName(episode.name)
+                            : "";
+            if (!epTitleHint.isEmpty() && !playbackAltTitles.contains(epTitleHint)) {
+                playbackAltTitles.add(epTitleHint);
+            }
             TvClearLogoResolver.LOGO_POOL.execute(
                     () -> {
                         String resolved = "";
@@ -462,7 +473,8 @@ final class PlayerChrome {
                                             itemSnap,
                                             cleanTitle,
                                             cleanYear,
-                                            likelySeries);
+                                            likelySeries,
+                                            playbackAltTitles);
                         } catch (Throwable ignored) {
                         }
                         if (resolved == null || resolved.isEmpty()) return;
