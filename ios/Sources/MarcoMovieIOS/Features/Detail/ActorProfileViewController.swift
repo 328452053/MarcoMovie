@@ -1047,8 +1047,8 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         let curatedSite = CmsSite(
             key: "curated",
             name: "演员作品库",
-            api: "",
-            type: 3
+            type: 3,
+            api: ""
         )
         let placeholderVideo = CmsVideo(
             id: "curated_\(item.id)",
@@ -1057,7 +1057,7 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
             remarks: item.rating > 0 ? String(format: "%.1f", item.rating) : item.year,
             year: item.year,
             actor: profileDetail.actorName,
-            desc: item.subtitleRole
+            description: item.subtitleRole
         )
         let detailVC = VideoDetailViewController(
             store: store,
