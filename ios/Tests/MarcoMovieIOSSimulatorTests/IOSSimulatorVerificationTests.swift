@@ -9175,8 +9175,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
 
         XCTAssertEqual(
             netdiskVC.displayedSectionTitlesForTesting,
-            ["文件夹", "视频", "字幕", "音频", "其他"],
-            "Grouped-by-type mode must partition cloud files into 文件夹 / 视频 / 字幕 / 音频 / 其他 sections"
+            ["文件夹", "视频文件", "外挂字幕", "音频文件", "其他文件"],
+            "Grouped-by-type mode must partition cloud files into 文件夹 / 视频文件 / 外挂字幕 / 音频文件 / 其他文件 sections"
         )
 
         netdiskVC.selectFileCategoryForTesting(.subtitle)
@@ -9222,7 +9222,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         // 3. Actor Profile Library (`ActorProfileViewController`): adaptive HD hero aspect ratio + Bio + 3-column sortable works wall
         let actorVC = ActorProfileViewController(
             store: store,
-            member: CastMember(name: "张若昀", role: "饰 范闲", doubanCelebrityId: "1274567")
+            member: CastMember(name: "张若昀", role: "饰 范闲", doubanCelebrityId: "1274567"),
+            autoLoadOnMount: false
         )
         let actorNav = UINavigationController(rootViewController: actorVC)
         _ = await mountInWindow(actorNav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)

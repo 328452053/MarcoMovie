@@ -194,18 +194,21 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
         }, for: .touchUpInside)
         bioCard.addSubview(searchAllButton)
 
-        metaChipsStack.translatesAutoresizingMaskIntoConstraints = false
+        let bioBodyStack = UIStackView()
+        bioBodyStack.translatesAutoresizingMaskIntoConstraints = false
+        bioBodyStack.axis = .vertical
+        bioBodyStack.spacing = 8
+        bioCard.addSubview(bioBodyStack)
+
         metaChipsStack.axis = .vertical
         metaChipsStack.spacing = 6
-        bioCard.addSubview(metaChipsStack)
+        bioBodyStack.addArrangedSubview(metaChipsStack)
 
-        biographyLabel.translatesAutoresizingMaskIntoConstraints = false
         biographyLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .regular)
         biographyLabel.textColor = MarcoColors.secondaryText
         biographyLabel.numberOfLines = 4
-        bioCard.addSubview(biographyLabel)
+        bioBodyStack.addArrangedSubview(biographyLabel)
 
-        expandBioButton.translatesAutoresizingMaskIntoConstraints = false
         expandBioButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
         expandBioButton.setTitleColor(MarcoColors.accentTint, for: .normal)
         expandBioButton.contentHorizontalAlignment = .leading
@@ -213,7 +216,7 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
             MarcoHaptics.light()
             self?.onTapToggleBio?()
         }, for: .touchUpInside)
-        bioCard.addSubview(expandBioButton)
+        bioBodyStack.addArrangedSubview(expandBioButton)
 
         // 3. Works Poster Wall Header + Sort Control
         worksHeaderRow.translatesAutoresizingMaskIntoConstraints = false
@@ -247,9 +250,6 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
         bioTrailingConstraint = bioCard.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16)
         worksHeaderLeadingConstraint = worksHeaderRow.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
         worksHeaderTrailingConstraint = worksHeaderRow.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16)
-
-        let bottomPin = worksHeaderRow.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10)
-        bottomPin.priority = UILayoutPriority(999)
 
         NSLayoutConstraint.activate([
             heroContainer.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -311,24 +311,15 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
             searchAllButton.trailingAnchor.constraint(equalTo: bioCard.trailingAnchor, constant: -14),
             searchAllButton.leadingAnchor.constraint(greaterThanOrEqualTo: bioSectionTitleLabel.trailingAnchor, constant: 10),
 
-            metaChipsStack.topAnchor.constraint(equalTo: bioSectionTitleLabel.bottomAnchor, constant: 12),
-            metaChipsStack.leadingAnchor.constraint(equalTo: bioCard.leadingAnchor, constant: 16),
-            metaChipsStack.trailingAnchor.constraint(equalTo: bioCard.trailingAnchor, constant: -16),
-
-            biographyLabel.topAnchor.constraint(equalTo: metaChipsStack.bottomAnchor, constant: 10),
-            biographyLabel.leadingAnchor.constraint(equalTo: bioCard.leadingAnchor, constant: 16),
-            biographyLabel.trailingAnchor.constraint(equalTo: bioCard.trailingAnchor, constant: -16),
-
-            expandBioButton.topAnchor.constraint(equalTo: biographyLabel.bottomAnchor, constant: 6),
-            expandBioButton.leadingAnchor.constraint(equalTo: bioCard.leadingAnchor, constant: 16),
-            expandBioButton.trailingAnchor.constraint(lessThanOrEqualTo: bioCard.trailingAnchor, constant: -16),
-            expandBioButton.bottomAnchor.constraint(equalTo: bioCard.bottomAnchor, constant: -14),
+            bioBodyStack.topAnchor.constraint(equalTo: bioSectionTitleLabel.bottomAnchor, constant: 12),
+            bioBodyStack.leadingAnchor.constraint(equalTo: bioCard.leadingAnchor, constant: 16),
+            bioBodyStack.trailingAnchor.constraint(equalTo: bioCard.trailingAnchor, constant: -16),
+            bioBodyStack.bottomAnchor.constraint(equalTo: bioCard.bottomAnchor, constant: -14),
 
             worksHeaderRow.topAnchor.constraint(equalTo: bioCard.bottomAnchor, constant: 20),
             worksHeaderLeadingConstraint,
             worksHeaderTrailingConstraint,
-            worksHeaderRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
-            bottomPin,
+            worksHeaderRow.heightAnchor.constraint(equalToConstant: 38),
 
             worksTitleLabel.leadingAnchor.constraint(equalTo: worksHeaderRow.leadingAnchor),
             worksTitleLabel.centerYAnchor.constraint(equalTo: worksHeaderRow.centerYAnchor),
@@ -604,6 +595,8 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
     private var loadedHeroImage: UIImage?
     private var failedHeroUrls = Set<String>()
     private var lastHeroOrientationIsLandscape: Bool?
+    private var pendingOrientationRelayout: Bool = false
+    private let autoLoadOnMount: Bool
 
     private var profileLoadTask: Task<Void, Never>?
     private var heroImageTask: Task<Void, Never>?
@@ -615,6 +608,7 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         originSite: CmsSite? = nil,
         localCatalogVideos: [CmsVideo] = [],
         isPrivate: Bool = false,
+        autoLoadOnMount: Bool = true,
         onSearchQuery: ((String) -> Void)? = nil
     ) {
         self.store = store
@@ -622,6 +616,7 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         self.originSite = originSite
         self.localCatalogVideos = localCatalogVideos
         self.isPrivateContext = isPrivate || store.isPrivacySpaceUnlocked || (originSite?.isEffectivelyPrivate == true)
+        self.autoLoadOnMount = autoLoadOnMount
         self.onSearchQuery = onSearchQuery
 
         let seedPhotos: [ActorHeroPhoto] = {
@@ -669,10 +664,12 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         setupCollectionView()
         setupFloatingTopControls()
 
-        if !profileDetail.heroPhotos.isEmpty {
-            pickAndLoadAdaptiveHeroPhoto(forceRotate: false)
+        if autoLoadOnMount {
+            if !profileDetail.heroPhotos.isEmpty {
+                pickAndLoadAdaptiveHeroPhoto(forceRotate: false)
+            }
+            startFetchingFullActorProfile()
         }
-        startFetchingFullActorProfile()
     }
 
     public override func viewWillAppear(_ animated: Bool) {
@@ -714,12 +711,22 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         let isLandscapeViewport = (viewport.width / max(1, viewport.height)) >= 1.08
         if let last = lastHeroOrientationIsLandscape, last != isLandscapeViewport {
             lastHeroOrientationIsLandscape = isLandscapeViewport
-            // Re-adapt hero photo aspect ratio when device rotates between portrait and landscape!
-            if profileDetail.heroPhotos.count > 1 {
-                pickAndLoadAdaptiveHeroPhoto(forceRotate: false)
+            guard !pendingOrientationRelayout else { return }
+            pendingOrientationRelayout = true
+            // Defer collection view relayout outside UIKit's active layout pass to prevent re-entrant
+            // compositional layout solver invalidation.
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.pendingOrientationRelayout = false
+                if self.autoLoadOnMount && self.profileDetail.heroPhotos.count > 1 {
+                    self.pickAndLoadAdaptiveHeroPhoto(forceRotate: false)
+                }
+                guard self.isViewLoaded else { return }
+                UIView.performWithoutAnimation {
+                    self.collectionView.collectionViewLayout.invalidateLayout()
+                    self.collectionView.reloadData()
+                }
             }
-            collectionView.collectionViewLayout.invalidateLayout()
-            reloadOverviewSection()
         } else if lastHeroOrientationIsLandscape == nil {
             lastHeroOrientationIsLandscape = isLandscapeViewport
         }
@@ -760,6 +767,82 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         return CGSize(width: w, height: heroH)
     }
 
+    /// Pure deterministic height calculator for Section 0 (Hero + Bio Card + Works Sort Header) so
+    /// `UICollectionViewCompositionalLayout` uses `.absolute` sizing with zero self-sizing solver churn.
+    private func computeOverviewSectionHeight(for containerWidth: CGFloat) -> CGFloat {
+        let w = max(320, containerWidth)
+        let refH = view.bounds.height > 1 ? view.bounds.height : UIScreen.main.bounds.height
+        let heroH = currentHeroViewportSize(for: CGSize(width: w, height: refH)).height
+        let margin = currentHorizontalMargin(for: w)
+        let bioInnerW = max(140, w - margin * 2 - 32)
+
+        var metaRowsCount = 0
+        var metaExtraLineHeight: CGFloat = 0
+        let metaFont = UIFont.systemFont(ofSize: 12.5, weight: .medium)
+        func countMeta(_ val: String) {
+            guard !val.isEmpty else { return }
+            metaRowsCount += 1
+            let availValW = max(80, bioInnerW - 72)
+            let rect = (val as NSString).boundingRect(
+                with: CGSize(width: availValW, height: 40),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: metaFont],
+                context: nil
+            )
+            metaExtraLineHeight += max(18, ceil(rect.height))
+        }
+        countMeta(profileDetail.profession)
+        if !profileDetail.birthday.isEmpty {
+            let bdayVal = profileDetail.constellation.isEmpty
+                ? profileDetail.birthday
+                : "\(profileDetail.birthday) · \(profileDetail.constellation)"
+            countMeta(bdayVal)
+        } else {
+            countMeta(profileDetail.constellation)
+        }
+        countMeta(profileDetail.birthplace)
+
+        let metaTotalH: CGFloat = metaRowsCount > 0
+            ? (metaExtraLineHeight + CGFloat(max(0, metaRowsCount - 1)) * 6 + 8)
+            : 0
+
+        let bioText = profileDetail.biography.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayBio: String
+        if !bioText.isEmpty {
+            displayBio = bioText
+        } else if isLoadingProfile {
+            displayBio = "正在检索演员个人简介与代表作品…"
+        } else {
+            displayBio = "暂无更多文字简介，可在下方浏览个人参演作品或点击右上角「全网搜TA」检索全部片源。"
+        }
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 4
+        let attrBio = NSAttributedString(
+            string: displayBio,
+            attributes: [
+                .font: UIFont.systemFont(ofSize: 13.5, weight: .regular),
+                .paragraphStyle: paragraph,
+            ]
+        )
+        let maxBioBoxH: CGFloat = isBioExpanded ? 8000 : 86
+        let measuredBioH = ceil(
+            attrBio.boundingRect(
+                with: CGSize(width: bioInnerW, height: maxBioBoxH),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                context: nil
+            ).height
+        ) + 4
+
+        let shouldOfferExpand = bioText.count > 96
+        let expandH: CGFloat = shouldOfferExpand ? (8 + 28) : 0
+
+        // bioCard = 15 (top) + 21 (section title) + 12 (stack top) + metaTotalH + measuredBioH + expandH + 14 (bottom)
+        let bioCardH = 15 + 21 + 12 + metaTotalH + measuredBioH + expandH + 14
+        // total = heroH + 10 (bioCard top) + bioCardH + 20 (worksHeader top) + 38 (worksHeader) + 10 (bottom breathing)
+        return heroH + 10 + bioCardH + 20 + 38 + 10
+    }
+
     private func setupCollectionView() {
         let layout = UICollectionViewCompositionalLayout { [weak self] sectionIndex, env in
             guard let self = self else { return nil }
@@ -767,9 +850,10 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
             let margin = self.currentHorizontalMargin(for: containerW)
 
             if sectionIndex == 0 {
+                let overviewH = self.computeOverviewSectionHeight(for: containerW)
                 let itemSize = NSCollectionLayoutSize(
                     widthDimension: .fractionalWidth(1.0),
-                    heightDimension: .estimated(560)
+                    heightDimension: .absolute(overviewH)
                 )
                 let item = NSCollectionLayoutItem(layoutSize: itemSize)
                 let group = NSCollectionLayoutGroup.horizontal(layoutSize: itemSize, subitems: [item])
@@ -782,7 +866,7 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
             if self.sortedWorks.isEmpty {
                 let emptySize = NSCollectionLayoutSize(
                     widthDimension: .fractionalWidth(1.0),
-                    heightDimension: .estimated(96)
+                    heightDimension: .absolute(104)
                 )
                 let item = NSCollectionLayoutItem(layoutSize: emptySize)
                 let group = NSCollectionLayoutGroup.horizontal(layoutSize: emptySize, subitems: [item])
@@ -915,7 +999,10 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
                 self.floatingTitleLabel.text = fetched.actorName
                 self.sortedWorks = ActorProfileService.sortWorks(fetched.works, by: self.sortOrder)
                 self.pickAndLoadAdaptiveHeroPhoto(forceRotate: true)
-                self.collectionView.reloadData()
+                UIView.performWithoutAnimation {
+                    self.collectionView.collectionViewLayout.invalidateLayout()
+                    self.collectionView.reloadData()
+                }
             }
         }
     }
@@ -997,7 +1084,10 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         if let cell = collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? ActorProfileOverviewCell {
             configureOverviewCell(cell)
         } else {
-            collectionView.reloadSections(IndexSet(integer: 0))
+            UIView.performWithoutAnimation {
+                collectionView.collectionViewLayout.invalidateLayout()
+                collectionView.reloadData()
+            }
         }
     }
 
@@ -1005,8 +1095,11 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         guard sortOrder != nextOrder else { return }
         sortOrder = nextOrder
         sortedWorks = ActorProfileService.sortWorks(profileDetail.works, by: nextOrder)
-        collectionView.reloadSections(IndexSet(integer: 1))
-        reloadOverviewSection()
+        guard isViewLoaded else { return }
+        UIView.performWithoutAnimation {
+            collectionView.collectionViewLayout.invalidateLayout()
+            collectionView.reloadData()
+        }
     }
 
     private func triggerSearch(for query: String) {
@@ -1100,7 +1193,10 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         cell.onTapToggleBio = { [weak self] in
             guard let self = self else { return }
             self.isBioExpanded.toggle()
-            self.collectionView.reloadSections(IndexSet(integer: 0))
+            UIView.performWithoutAnimation {
+                self.collectionView.collectionViewLayout.invalidateLayout()
+                self.collectionView.reloadData()
+            }
         }
         cell.onTapSearchAll = { [weak self] in
             guard let self = self else { return }
@@ -1152,8 +1248,8 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
             posterURL: work.posterUrl.isEmpty ? nil : work.posterUrl,
             isPrivate: isPrivateContext,
             year: work.year.isEmpty ? nil : work.year,
-            lookupTitle: work.title,
-            tmdbApiKey: isPrivateContext ? "" : store.storage.tmdbApiKey()
+            lookupTitle: autoLoadOnMount ? work.title : nil,
+            tmdbApiKey: (isPrivateContext || !autoLoadOnMount) ? "" : store.storage.tmdbApiKey()
         )
         cell.configure(with: model)
         return cell
@@ -1210,13 +1306,18 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
             previousUrl: nil,
             randomIndexSelector: { _ in 0 }
         )
-        collectionView.reloadData()
-        collectionView.layoutIfNeeded()
+        UIView.performWithoutAnimation {
+            collectionView.collectionViewLayout.invalidateLayout()
+            collectionView.reloadData()
+            collectionView.layoutIfNeeded()
+        }
     }
 
     public func selectSortOrderForTesting(_ order: ActorWorksSortOrder) {
         loadViewIfNeeded()
         applySortOrder(order)
-        collectionView.layoutIfNeeded()
+        UIView.performWithoutAnimation {
+            collectionView.layoutIfNeeded()
+        }
     }
 }
