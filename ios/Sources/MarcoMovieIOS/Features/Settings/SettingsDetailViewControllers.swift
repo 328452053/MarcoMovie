@@ -4775,7 +4775,11 @@ private final class AiInstanceReorderSheetViewController: UIViewController, UITa
 
         let badge = MarcoGradientSquircleView(cornerRadius: 10, iconSize: 17)
         badge.translatesAutoresizingMaskIntoConstraints = false
-        badge.configure(symbolName: theme.symbolName, startColor: theme.colorStart, endColor: theme.colorEnd)
+        badge.configure(
+            colorStart: theme.colorStart,
+            colorEnd: theme.colorEnd,
+            image: MarcoSymbols.image(theme.symbolName, pointSize: 16, weight: .semibold, hierarchicalColor: .white)
+        )
         badge.alpha = inst.isEnabled ? 1.0 : 0.45
 
         let titleStack = UIStackView()
@@ -5047,7 +5051,11 @@ private final class AiInstanceExpandedBentoView: UIView {
 
         let squircle = MarcoGradientSquircleView(cornerRadius: 11, iconSize: 17)
         squircle.translatesAutoresizingMaskIntoConstraints = false
-        squircle.configure(symbolName: theme.symbolName, startColor: theme.colorStart, endColor: theme.colorEnd)
+        squircle.configure(
+            colorStart: theme.colorStart,
+            colorEnd: theme.colorEnd,
+            image: MarcoSymbols.image(theme.symbolName, pointSize: 16, weight: .semibold, hierarchicalColor: .white)
+        )
         squircle.widthAnchor.constraint(equalToConstant: 36).isActive = true
         squircle.heightAnchor.constraint(equalToConstant: 36).isActive = true
 

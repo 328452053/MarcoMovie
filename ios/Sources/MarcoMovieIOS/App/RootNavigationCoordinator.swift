@@ -2572,15 +2572,16 @@ public final class RootNavigationCoordinator: UIViewController,
         guard let hostView = rootTabBarController?.view ?? view else { return }
         let store = AppStateStore.shared
         let activeSiteName = store.activeSite?.name ?? ""
-        let availableSiteCount = store.availableSites.count
+        let availableSiteCount = store.visibleAvailableSites().count
+        let subs = store.storage.subscriptions()
         let activeDepotName: String = {
             if let siteSubId = store.activeSite?.subscriptionId,
                !siteSubId.isEmpty,
-               let matched = store.subscriptions.first(where: { $0.id == siteSubId && !$0.activeDepotName.isEmpty })
+               let matched = subs.first(where: { $0.id == siteSubId && !$0.activeDepotName.isEmpty })
             {
                 return matched.activeDepotName
             }
-            return store.subscriptions.first(where: { $0.enabled && !$0.activeDepotName.isEmpty })?.activeDepotName ?? ""
+            return subs.first(where: { $0.enabled && !$0.activeDepotName.isEmpty })?.activeDepotName ?? ""
         }()
         let loggedInNetdiskCount = NetdiskProvider.allCases.reduce(into: 0) { count, provider in
             let cred = store.storage.netdiskCredential(for: provider.rawValue).trimmingCharacters(in: .whitespacesAndNewlines)

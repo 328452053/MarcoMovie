@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 // Marco Movie iOS — Hosted iOS / iPadOS Simulator UI, Runtime & HD Screenshot Verification Suite
 
+import CryptoKit
 import Foundation
 import Network
 import XCTest
