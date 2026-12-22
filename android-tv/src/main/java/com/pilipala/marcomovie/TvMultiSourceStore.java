@@ -1873,6 +1873,144 @@ final class TvMultiSourceStore {
         }
     }
 
+    /** Moves a subscription to top/up/down/bottom without altering any site's stable key. */
+    State moveSubscriptionTo(String subscriptionId, String direction) throws IOException {
+        synchronized (LOCK) {
+            State st = readState();
+            int idx = -1;
+            for (int i = 0; i < st.subscriptions.size(); i++) {
+                if (st.subscriptions.get(i).id.equals(subscriptionId)) {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx < 0) return st;
+            int target = idx;
+            if ("top".equals(direction)) target = 0;
+            else if ("up".equals(direction)) target = Math.max(0, idx - 1);
+            else if ("down".equals(direction))
+                target = Math.min(st.subscriptions.size() - 1, idx + 1);
+            else if ("bottom".equals(direction)) target = st.subscriptions.size() - 1;
+            if (target == idx) return st.copy();
+            SubscriptionRecord item = st.subscriptions.remove(idx);
+            st.subscriptions.add(target, item);
+            st.revision++;
+            saveState(st);
+            return st.copy();
+        }
+    }
+
+    static List<SubscriptionRecord> applySubscriptionOrder(
+            List<SubscriptionRecord> current, List<String> orderedIds) {
+        if (current == null || current.isEmpty()) return new ArrayList<>();
+        Map<String, SubscriptionRecord> byId = new LinkedHashMap<>();
+        for (SubscriptionRecord r : current) {
+            if (r != null && r.id != null && !r.id.isEmpty()) {
+                byId.put(r.id, r);
+            }
+        }
+        List<SubscriptionRecord> out = new ArrayList<>(current.size());
+        if (orderedIds != null) {
+            for (String id : orderedIds) {
+                if (id == null) continue;
+                SubscriptionRecord hit = byId.remove(id.trim());
+                if (hit != null) out.add(hit);
+            }
+        }
+        out.addAll(byId.values());
+        return out;
+    }
+
+    /** Persists a full custom subscription priority order without changing any permanent IDs. */
+    State reorderSubscriptions(List<String> orderedIds) throws IOException {
+        synchronized (LOCK) {
+            State st = readState();
+            List<SubscriptionRecord> reordered =
+                    applySubscriptionOrder(st.subscriptions, orderedIds);
+            boolean changed = reordered.size() != st.subscriptions.size();
+            if (!changed) {
+                for (int i = 0; i < reordered.size(); i++) {
+                    if (!reordered.get(i).id.equals(st.subscriptions.get(i).id)) {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if (!changed) return st.copy();
+            st.subscriptions.clear();
+            st.subscriptions.addAll(reordered);
+            st.revision++;
+            saveState(st);
+            return st.copy();
+        }
+    }
+
+    /**
+     * Edits a subscription's display name and/or remote URL while preserving its permanent {@code
+     * id} so WatchHistory/Favorites keys remain stable. When the URL changes, fetches and validates
+     * the new payload before committing to disk.
+     */
+    State editSubscription(
+            ConfigLibrary library,
+            String subscriptionId,
+            String newName,
+            String newOrigin,
+            SubscriptionManager.Fetcher fetcher,
+            long nowMs)
+            throws Exception {
+        final State snap = readState();
+        final SubscriptionRecord target = snap.findById(subscriptionId);
+        if (target == null) throw new IOException("未找到该订阅源");
+        final String cleanName =
+                (newName == null || newName.trim().isEmpty()) ? target.name : newName.trim();
+        final String cleanOrigin = newOrigin == null ? "" : newOrigin.trim();
+        final boolean originChanged =
+                !cleanOrigin.isEmpty() && !cleanOrigin.equals(target.origin == null ? "" : target.origin);
+
+        if (!originChanged) {
+            return renameSubscription(library, subscriptionId, cleanName);
+        }
+        if (!Cms.isHttp(cleanOrigin)) {
+            throw new IOException("订阅地址需以有效网络地址开头");
+        }
+        if (fetcher == null) {
+            throw new IOException("缺少订阅拉取器");
+        }
+        String fetchedRaw = fetcher.fetch(cleanOrigin);
+        if (fetchedRaw == null || fetchedRaw.trim().isEmpty()) {
+            throw new IOException("新订阅地址返回空内容，已保留原配置");
+        }
+        if (Cms.utf8ByteLength(fetchedRaw) > ConfigLibrary.MAX_SUBSCRIPTION_BYTES) {
+            throw new IOException("新订阅正文超过 16 MB 限制，已保留原配置");
+        }
+        Cms.Config parsed = Cms.parseConfig(fetchedRaw, cleanOrigin);
+        boolean hasLiveBlock = fetchedRaw.contains("\"lives\"");
+        if (parsed.sites.isEmpty() && !hasLiveBlock) {
+            throw new IOException("新订阅地址未包含有效片源，已保留原配置");
+        }
+        synchronized (LOCK) {
+            State cur = readState();
+            SubscriptionRecord curTarget = cur.findById(subscriptionId);
+            if (curTarget == null) throw new IOException("订阅已被删除");
+            String toPersist =
+                    parsed.raw != null && !parsed.raw.trim().isEmpty() ? parsed.raw : fetchedRaw;
+            if (library != null) {
+                ConfigLibrary.Entry saved =
+                        library.remember(
+                                toPersist, cleanOrigin, cleanName, "", Math.max(1L, nowMs));
+                curTarget.libraryEntryId = saved.id;
+            }
+            curTarget.name = cleanName;
+            curTarget.origin = cleanOrigin;
+            curTarget.lastUpdated = Math.max(1L, nowMs);
+            curTarget.lastError = "";
+            curTarget.totalSiteCount = parsed.sites.size();
+            cur.revision++;
+            saveState(cur);
+            return cur.copy();
+        }
+    }
+
     State renameSubscription(ConfigLibrary library, String subscriptionId, String newName)
             throws Exception {
         synchronized (LOCK) {

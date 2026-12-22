@@ -424,6 +424,19 @@ public final class TvRemoteConfigChecks {
                             && html.contains("壁纸与备份")
                             && html.contains("同步与 Emby")
                             && html.contains("导航与首页")
+                            && html.contains("首页海报来源")
+                            && html.contains("从订阅源中拉取")
+                            && html.contains("保存订阅源排序到电视")
+                            && html.contains("编辑源")
+                            && html.contains("单站启停")
+                            && html.contains("保存线路排序到电视")
+                            && html.contains("恢复默认排序")
+                            && html.contains("编辑线路")
+                            && html.contains("恢复原始配置")
+                            && html.contains("siteEditModal")
+                            && html.contains("subEditModal")
+                            && html.contains("subSitesModal")
+                            && !html.contains("prompt('片源名称'")
                             && html.contains("微信一键复制备份文本")
                             && html.contains("huangxd-/danmu_api")
                             && html.contains("data-act=")
@@ -433,7 +446,7 @@ public final class TvRemoteConfigChecks {
                             && !html.contains("onclick=\\\"ndAct")
                             && !html.contains("https://")
                             && !html.contains("http://"),
-                    "TvRemoteConsoleHtml includes all 7 WeChat modules, data-act XSS-free delegation, .btn label styling, and zero external http/https strings");
+                    "TvRemoteConsoleHtml includes all WeChat modules, poster source switcher, visual source/line reorder & edit modals, data-act delegation, and zero external http/https strings");
 
             // 7b. HTTP hardening: missing Host -> 403, duplicate Host -> 400, truncated body -> 400
             String noHostResp =
@@ -540,8 +553,72 @@ public final class TvRemoteConfigChecks {
                             "{\"action\":\"saveWebdav\"}",
                             okOrigin,
                             "same-origin");
+            String posterResp =
+                    httpPost(
+                            port,
+                            base + "/api/home",
+                            "{\"action\":\"setPosterSource\",\"posterSource\":1}",
+                            okOrigin,
+                            "same-origin");
+            String subReordResp =
+                    httpPost(
+                            port,
+                            base + "/api/subs",
+                            "{\"action\":\"reorder\",\"ids\":[\"b\",\"a\"]}",
+                            okOrigin,
+                            "same-origin");
+            String subEditResp =
+                    httpPost(
+                            port,
+                            base + "/api/subs",
+                            "{\"action\":\"edit\",\"id\":\"a\",\"name\":\"新源名\",\"origin\":\"https://example.test/sub.json\"}",
+                            okOrigin,
+                            "same-origin");
+            String subListSitesResp =
+                    httpPost(
+                            port,
+                            base + "/api/subs",
+                            "{\"action\":\"listSites\",\"id\":\"a\"}",
+                            okOrigin,
+                            "same-origin");
+            String siteReordResp =
+                    httpPost(
+                            port,
+                            base + "/api/sites",
+                            "{\"action\":\"reorder\",\"keys\":[\"s2\",\"s1\"]}",
+                            okOrigin,
+                            "same-origin");
+            String siteResetOrdResp =
+                    httpPost(
+                            port,
+                            base + "/api/sites",
+                            "{\"action\":\"resetOrder\"}",
+                            okOrigin,
+                            "same-origin");
+            String siteResetOvResp =
+                    httpPost(
+                            port,
+                            base + "/api/sites",
+                            "{\"action\":\"resetOverride\",\"key\":\"s1\"}",
+                            okOrigin,
+                            "same-origin");
+            String siteSetGrpResp =
+                    httpPost(
+                            port,
+                            base + "/api/sites",
+                            "{\"action\":\"setGroup\",\"key\":\"s1\",\"group\":\"4K网盘\"}",
+                            okOrigin,
+                            "same-origin");
             check(
                     new JSONObject(bodyOf(homeResp)).optBoolean("ok")
+                            && new JSONObject(bodyOf(posterResp)).optBoolean("ok")
+                            && new JSONObject(bodyOf(subReordResp)).optBoolean("ok")
+                            && new JSONObject(bodyOf(subEditResp)).optBoolean("ok")
+                            && new JSONObject(bodyOf(subListSitesResp)).optBoolean("ok")
+                            && new JSONObject(bodyOf(siteReordResp)).optBoolean("ok")
+                            && new JSONObject(bodyOf(siteResetOrdResp)).optBoolean("ok")
+                            && new JSONObject(bodyOf(siteResetOvResp)).optBoolean("ok")
+                            && new JSONObject(bodyOf(siteSetGrpResp)).optBoolean("ok")
                             && new JSONObject(bodyOf(ndResp)).optBoolean("ok")
                             && new JSONObject(bodyOf(dmResp)).optBoolean("ok")
                             && new JSONObject(bodyOf(lvResp)).optBoolean("ok")
@@ -552,7 +629,7 @@ public final class TvRemoteConfigChecks {
                             && bodyOf(bakInlineResp).contains("\"version\":1")
                             && new JSONObject(bodyOf(bakImpResp)).optBoolean("ok")
                             && new JSONObject(bodyOf(syncResp)).optBoolean("ok"),
-                    "All 7 new WeChat admin routes (/home, /netdisk, /danmu, /live, /wallpaper, /backup, /sync) work over loopback HTTP");
+                    "All WeChat admin routes including posterSource, sub reorder/edit/listSites, and site reorder/resetOrder/resetOverride/setGroup work over loopback HTTP");
         }
 
         // 8. Optional bounded TTL constructor still expires cleanly when requested
@@ -717,11 +794,206 @@ public final class TvRemoteConfigChecks {
         f.delete();
     }
 
+    private static void testHomePosterSourceAndSourceLineAdmin() throws Exception {
+        // 1. TvHomeSections poster source normalization & labels
+        check(
+                TvHomeSections.normalizePosterSource(TvHomeSections.POSTER_SOURCE_AUTO)
+                                == TvHomeSections.POSTER_SOURCE_AUTO
+                        && TvHomeSections.normalizePosterSource(
+                                        TvHomeSections.POSTER_SOURCE_SUBSCRIPTION)
+                                == TvHomeSections.POSTER_SOURCE_SUBSCRIPTION
+                        && TvHomeSections.normalizePosterSource(99)
+                                == TvHomeSections.POSTER_SOURCE_AUTO
+                        && TvHomeSections.posterSourceLabel(
+                                        TvHomeSections.POSTER_SOURCE_SUBSCRIPTION)
+                                .contains("订阅源")
+                        && TvHomeSections.posterSourceLabel(TvHomeSections.POSTER_SOURCE_AUTO)
+                                .contains("自动拉取"),
+                "TvHomeSections normalizes and labels auto vs subscription home poster sources");
+
+        check(
+                HomeScreen.shouldAutoLoadSourceForSubscriptionHero(
+                                true, false, true, TvHomeSections.POSTER_SOURCE_SUBSCRIPTION)
+                        && !HomeScreen.shouldAutoLoadSourceForSubscriptionHero(
+                                true, false, true, TvHomeSections.POSTER_SOURCE_AUTO)
+                        && !HomeScreen.shouldAutoLoadSourceForSubscriptionHero(
+                                true, true, true, TvHomeSections.POSTER_SOURCE_SUBSCRIPTION)
+                        && !HomeScreen.shouldAutoLoadSourceForSubscriptionHero(
+                                true, false, false, TvHomeSections.POSTER_SOURCE_SUBSCRIPTION),
+                "HomeScreen.shouldAutoLoadSourceForSubscriptionHero gates auto-fetch strictly to non-private TV with Hero visible");
+
+        // 2. HomeScreen.selectSubscriptionHero prioritizes posters, deduplicates, strips action cards & risky titles in Green Mode
+        Cms.Video vAction = new Cms.Video();
+        vAction.id = "act1";
+        vAction.title = "扫码配置网盘";
+        vAction.poster = "https://img.test/a.jpg";
+        vAction.action = "config";
+
+        Cms.Video vNoPoster = new Cms.Video();
+        vNoPoster.id = "np1";
+        vNoPoster.title = "无图新剧";
+        vNoPoster.poster = "";
+
+        Cms.Video vPoster1 = new Cms.Video();
+        vPoster1.id = "p1";
+        vPoster1.title = "庆余年2";
+        vPoster1.poster = "https://img.test/qyn2.jpg";
+        vPoster1.remarks = "更新至36集";
+
+        Cms.Video vDup = new Cms.Video();
+        vDup.id = "p1dup";
+        vDup.title = "庆余年2";
+        vDup.poster = "https://img.test/qyn2b.jpg";
+
+        Cms.Video vRisk = new Cms.Video();
+        vRisk.id = "r1";
+        vRisk.title = "血腥屠杀惊悚片";
+        vRisk.poster = "https://img.test/r.jpg";
+
+        List<Cms.Video> subHero =
+                HomeScreen.selectSubscriptionHero(
+                        java.util.Arrays.asList(vAction, vNoPoster, vPoster1, vDup, vRisk),
+                        null,
+                        true,
+                        4);
+        check(
+                subHero.size() == 2
+                        && "p1".equals(subHero.get(0).id)
+                        && "np1".equals(subHero.get(1).id),
+                "HomeScreen.selectSubscriptionHero prioritizes postered titles, deduplicates, drops action cards and risky items in Green Mode");
+
+        Cms.Site sampleSite = new Cms.Site();
+        sampleSite.name = "玩偶4K";
+        String eyebrow = HomeScreen.buildSubscriptionHeroEyebrow(sampleSite, vPoster1);
+        check(
+                eyebrow.contains("玩偶4K") && eyebrow.contains("更新至36集"),
+                "HomeScreen.buildSubscriptionHeroEyebrow formats active source name and remarks");
+
+        // 3. SourcePicker.applyPartialSiteOrder preserves unlisted slots during filtered drag reorder
+        Cms.Site sa = new Cms.Site();
+        sa.key = "a";
+        sa.group = "g1";
+        Cms.Site sb = new Cms.Site();
+        sb.key = "b";
+        sb.group = "g2";
+        Cms.Site sc = new Cms.Site();
+        sc.key = "c";
+        sc.group = "g1";
+        Cms.Site sd = new Cms.Site();
+        sd.key = "d";
+        sd.group = "g2";
+        Cms.Site se = new Cms.Site();
+        se.key = "e";
+        se.group = "g1";
+        List<Cms.Site> partial =
+                SourcePicker.applyPartialSiteOrder(
+                        java.util.Arrays.asList(sa, sb, sc, sd, se),
+                        java.util.Arrays.asList("e", "a", "c"));
+        check(
+                partial.size() == 5
+                        && "e".equals(partial.get(0).key)
+                        && "b".equals(partial.get(1).key)
+                        && "a".equals(partial.get(2).key)
+                        && "d".equals(partial.get(3).key)
+                        && "c".equals(partial.get(4).key),
+                "SourcePicker.applyPartialSiteOrder reorders filtered subset strictly within its slots without disturbing other groups");
+
+        // 4. TvMultiSourceStore reorderSubscriptions, moveSubscriptionTo, and editSubscription (name + URL)
+        java.io.File cfgDir = java.nio.file.Files.createTempDirectory("tv_sub_edit_test_").toFile();
+        try {
+            ConfigLibrary lib = new ConfigLibrary(cfgDir);
+            TvMultiSourceStore store = new TvMultiSourceStore(cfgDir);
+            String rawA =
+                    "{\"sites\":[{\"key\":\"s1\",\"name\":\"线路A1\",\"type\":1,\"api\":\"https://a.test/api\"}]}";
+            String rawB =
+                    "{\"sites\":[{\"key\":\"s2\",\"name\":\"线路B1\",\"type\":1,\"api\":\"https://b.test/api\"}]}";
+            String rawA2 =
+                    "{\"sites\":[{\"key\":\"s1\",\"name\":\"线路A1新\",\"type\":1,\"api\":\"https://a2.test/api\"},{\"key\":\"s3\",\"name\":\"线路A2\",\"type\":1,\"api\":\"https://a2.test/api2\"}]}";
+            ConfigLibrary.Entry ea = lib.remember(rawA, "https://sub.test/a.json", "源A", "", 10L);
+            ConfigLibrary.Entry eb = lib.remember(rawB, "https://sub.test/b.json", "源B", "", 20L);
+            TvMultiSourceStore.State st = new TvMultiSourceStore.State();
+            st.initialized = true;
+            TvMultiSourceStore.SubscriptionRecord ra = new TvMultiSourceStore.SubscriptionRecord();
+            ra.id = "sub_aaaa1111";
+            ra.libraryEntryId = ea.id;
+            ra.name = "源A";
+            ra.origin = "https://sub.test/a.json";
+            ra.enabled = true;
+            ra.totalSiteCount = 1;
+            TvMultiSourceStore.SubscriptionRecord rb = new TvMultiSourceStore.SubscriptionRecord();
+            rb.id = "sub_bbbb2222";
+            rb.libraryEntryId = eb.id;
+            rb.name = "源B";
+            rb.origin = "https://sub.test/b.json";
+            rb.enabled = true;
+            rb.totalSiteCount = 1;
+            st.subscriptions.add(ra);
+            st.subscriptions.add(rb);
+            store.saveState(st);
+
+            TvMultiSourceStore.State reord =
+                    store.reorderSubscriptions(
+                            java.util.Arrays.asList("sub_bbbb2222", "sub_aaaa1111"));
+            check(
+                    reord.subscriptions.size() == 2
+                            && "sub_bbbb2222".equals(reord.subscriptions.get(0).id)
+                            && "sub_aaaa1111".equals(reord.subscriptions.get(1).id),
+                    "TvMultiSourceStore.reorderSubscriptions persists full custom subscription order");
+
+            TvMultiSourceStore.State movedTop = store.moveSubscriptionTo("sub_aaaa1111", "top");
+            check(
+                    "sub_aaaa1111".equals(movedTop.subscriptions.get(0).id),
+                    "TvMultiSourceStore.moveSubscriptionTo(top) promotes subscription cleanly");
+
+            TvMultiSourceStore.State edited =
+                    store.editSubscription(
+                            lib,
+                            "sub_aaaa1111",
+                            "源A-升级版",
+                            "https://sub.test/a-v2.json",
+                            url -> rawA2,
+                            30L);
+            TvMultiSourceStore.SubscriptionRecord afterEdit = edited.findById("sub_aaaa1111");
+            check(
+                    afterEdit != null
+                            && "sub_aaaa1111".equals(afterEdit.id)
+                            && "源A-升级版".equals(afterEdit.name)
+                            && "https://sub.test/a-v2.json".equals(afterEdit.origin)
+                            && afterEdit.totalSiteCount == 2
+                            && store.listSitesInSubscription(lib, afterEdit).size() == 2,
+                    "TvMultiSourceStore.editSubscription updates name & remote URL atomically while keeping permanent ID stable");
+        } finally {
+            deleteTree(cfgDir);
+        }
+
+        // 5. Source wiring checks across SettingsScreen & SourcePicker
+        String settingsSrc =
+                new String(
+                        java.nio.file.Files.readAllBytes(
+                                java.nio.file.Paths.get(
+                                        "android-tv/src/main/java/com/pilipala/marcomovie/SettingsScreen.java")),
+                        StandardCharsets.UTF_8);
+        String pickerSrc =
+                new String(
+                        java.nio.file.Files.readAllBytes(
+                                java.nio.file.Paths.get(
+                                        "android-tv/src/main/java/com/pilipala/marcomovie/SourcePicker.java")),
+                        StandardCharsets.UTF_8);
+        check(
+                settingsSrc.contains("setting-tv-home-poster-source")
+                        && settingsSrc.contains("TvHomeSections.setPosterSource(")
+                        && pickerSrc.contains("currentTab == TAB_SUBSCRIPTIONS ? \"subs\" : \"sites\"")
+                        && pickerSrc.contains("reorderSitesProgrammatic(")
+                        && pickerSrc.contains("resetSiteOverrideProgrammatic("),
+                "SettingsScreen exposes home poster source selector and SourcePicker deep-links QR management directly to subs/sites");
+    }
+
     public static void main(String[] args) throws Exception {
         testNavVisibilityConfig();
         testRemoteAdminServerLoopback();
         testNetdiskOrderAndHomeSectionOrder();
         testBuiltInCacheManager();
+        testHomePosterSourceAndSourceLineAdmin();
         System.out.println("{\"ok\":true,\"checks\":" + passed + "}");
     }
 }

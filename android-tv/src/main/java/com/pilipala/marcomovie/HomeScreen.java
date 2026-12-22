@@ -91,6 +91,8 @@ final class HomeScreen {
     private boolean heroTextAnimating;
     private int heroTextAnimSeq;
     private List<Cms.Video> activeHeroList;
+    private boolean activeHeroFromSubscription;
+    private String lastSubscriptionHeroSig = "";
     private String activeHeroDisplayKey = "";
     private boolean heroPreviewActive;
     private Cms.Video pendingOffscreenHeroTextItem;
@@ -1193,6 +1195,20 @@ final class HomeScreen {
             a.body.addView(curatedHost, new LinearLayout.LayoutParams(-1, -2));
             curatedCatalog =
                     startupCache != null ? startupCache.curated : TvCuratedHome.peekOrSeed(a);
+            if (TvHomeSections.isSubscriptionPosterSource(a) && site != null) {
+                Snapshot preloaded =
+                        state.snapshot != null ? state.snapshot : a.homeData.get(site.key);
+                if (preloaded == null
+                        && startupCache != null
+                        && site.key.equals(startupCache.siteKey)
+                        && startupCache.library != null
+                        && !startupCache.library.videos.isEmpty()) {
+                    preloaded = startupCache.library;
+                }
+                if (preloaded != null) {
+                    snapshot = preloaded;
+                }
+            }
             long curatedStart = android.os.SystemClock.elapsedRealtime();
             renderCuratedSection(curatedCatalog);
             if (!a.layoutReady) {
@@ -1678,14 +1694,27 @@ final class HomeScreen {
                 return;
             }
         }
+        boolean needHeroFromSub =
+                shouldAutoLoadSourceForSubscriptionHero(
+                        a.isTvDevice(),
+                        a.privateMode,
+                        TvHomeSections.isVisible(a, TvHomeSections.ID_HERO),
+                        TvHomeSections.posterSource(a));
         if (!showSourceLibrary) {
             status.setVisibility(View.GONE);
             if (filterToggle != null) filterToggle.setVisibility(View.GONE);
             if (libraryAction != null) libraryAction.setVisibility(View.GONE);
+            if (needHeroFromSub && snapshot == null) {
+                loadHome();
+            }
         } else if (autoExpand) {
             scheduleAutoOpenSourceLibrary();
         } else if (deferred) {
-            offerSourceLibrary();
+            if (needHeroFromSub && snapshot == null) {
+                loadHome();
+            } else {
+                offerSourceLibrary();
+            }
         } else {
             loadHome();
         }
@@ -2054,6 +2083,9 @@ final class HomeScreen {
 
         this.site = nextSite;
         this.snapshot = null;
+        if (activeHeroFromSubscription) {
+            this.curatedHeroIndex = 0;
+        }
         this.state = new State(nextSite.key);
         this.state.engineEpoch = a.engineEpoch;
         if (a.current != null) {
@@ -2933,6 +2965,7 @@ final class HomeScreen {
                                                 return;
                                             busy = false;
                                             status.setText(a.message(e));
+                                            refreshSubscriptionHeroIfNeeded();
                                             more.setText("重新加载");
                                             more.setVisibility(View.VISIBLE);
                                             wireNavigation();
@@ -3130,6 +3163,175 @@ final class HomeScreen {
                 });
     }
 
+    private void openHeroCard(Cms.Video item) {
+        if (item == null) return;
+        if (activeHeroFromSubscription
+                && site != null
+                && item.id != null
+                && !item.id.trim().isEmpty()) {
+            TvEpisodeFirstPaint.fromClick(
+                    () -> {
+                        ImmersivePoster.primePendingDetailArtwork(a, item);
+                        a.openListing(site, item);
+                    });
+            return;
+        }
+        openCuratedCard(item);
+    }
+
+    private String heroEyebrowForItem(Cms.Video item) {
+        if (activeHeroFromSubscription) {
+            return buildSubscriptionHeroEyebrow(site, item);
+        }
+        return TvCuratedHome.heroEyebrowFor(item);
+    }
+
+    static boolean shouldAutoLoadSourceForSubscriptionHero(
+            boolean tvDevice, boolean privateMode, boolean showHero, int posterSource) {
+        return tvDevice
+                && !privateMode
+                && showHero
+                && TvHomeSections.normalizePosterSource(posterSource)
+                        == TvHomeSections.POSTER_SOURCE_SUBSCRIPTION;
+    }
+
+    static String buildSubscriptionHeroEyebrow(Cms.Site site, Cms.Video item) {
+        String siteName =
+                site != null && site.name != null && !site.name.trim().isEmpty()
+                        ? site.name.trim()
+                        : "当前订阅源";
+        StringBuilder sb = new StringBuilder("订阅源推荐 · ").append(siteName);
+        if (item != null && item.remarks != null) {
+            String rem = item.remarks.trim();
+            if (!rem.isEmpty() && rem.length() <= 18) {
+                sb.append(" · ").append(rem);
+            }
+        }
+        return sb.toString();
+    }
+
+    static List<Cms.Video> selectSubscriptionHero(
+            List<Cms.Video> primaryVideos,
+            List<Cms.Video> fallbackVideos,
+            boolean greenMode,
+            int limit) {
+        int cap = Math.max(1, limit);
+        List<Cms.Video> result = new ArrayList<>(cap);
+        Set<String> seen = new java.util.LinkedHashSet<>();
+        appendSubscriptionHeroPass(result, seen, primaryVideos, greenMode, true, cap);
+        appendSubscriptionHeroPass(result, seen, fallbackVideos, greenMode, true, cap);
+        if (result.size() < cap) {
+            appendSubscriptionHeroPass(result, seen, primaryVideos, greenMode, false, cap);
+            appendSubscriptionHeroPass(result, seen, fallbackVideos, greenMode, false, cap);
+        }
+        return result;
+    }
+
+    private static void appendSubscriptionHeroPass(
+            List<Cms.Video> out,
+            Set<String> seenKeys,
+            List<Cms.Video> source,
+            boolean greenMode,
+            boolean requirePoster,
+            int limit) {
+        if (source == null || out.size() >= limit) return;
+        for (Cms.Video item : source) {
+            if (item == null || item.title == null || item.title.trim().isEmpty()) continue;
+            if (item.action != null && !item.action.trim().isEmpty()) continue;
+            if (greenMode
+                    && TvHomeRecommendationPolicy.assess(item.title, item.genre, item.description)
+                            == TvHomeRecommendationPolicy.Assessment.RISK) {
+                continue;
+            }
+            boolean hasPoster = item.poster != null && !item.poster.trim().isEmpty();
+            if (requirePoster && !hasPoster) continue;
+            String key = TvCuratedHome.normalizeTitleForMatch(item.title);
+            if (key.isEmpty()) key = item.title.trim();
+            if (seenKeys.add(key)) {
+                out.add(item);
+                if (out.size() >= limit) return;
+            }
+        }
+    }
+
+    private List<Cms.Video> filterSubscriptionHeroCandidates(List<Cms.Video> raw) {
+        if (raw == null || raw.isEmpty()) return java.util.Collections.emptyList();
+        List<Cms.Video> filtered = new ArrayList<>(raw.size());
+        for (Cms.Video v : raw) {
+            if (v == null) continue;
+            if (SourceController.isConfigOrNetdiskActionCard(site, v)) continue;
+            filtered.add(v);
+        }
+        return filtered;
+    }
+
+    private List<Cms.Video> selectCurrentSubscriptionHero() {
+        List<Cms.Video> snapList =
+                snapshot != null ? filterSubscriptionHeroCandidates(snapshot.videos) : null;
+        List<Cms.Video> stateList =
+                state != null ? filterSubscriptionHeroCandidates(state.videos) : null;
+        return selectSubscriptionHero(
+                snapList, stateList, greenHomeRecommendations(), TARGET_CURATED_HERO_COUNT);
+    }
+
+    private static String buildSubscriptionHeroSignature(
+            Cms.Site site, List<Cms.Video> items, boolean hasSnapshot, boolean isLoading) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(site != null && site.key != null ? site.key : "")
+                .append('|')
+                .append(hasSnapshot ? '1' : '0')
+                .append(isLoading ? '1' : '0')
+                .append('|');
+        if (items != null) {
+            for (Cms.Video v : items) {
+                if (v == null) continue;
+                sb.append(v.id == null ? "" : v.id)
+                        .append(':')
+                        .append(v.title == null ? "" : v.title)
+                        .append(':')
+                        .append(v.poster == null ? "" : v.poster)
+                        .append(';');
+            }
+        }
+        return sb.toString();
+    }
+
+    private void refreshSubscriptionHeroIfNeeded() {
+        if (!active()
+                || !a.isTvDevice()
+                || a.privateMode
+                || curatedHost == null
+                || curatedCatalog == null
+                || !TvHomeSections.isSubscriptionPosterSource(a)
+                || !TvHomeSections.isVisible(a, TvHomeSections.ID_HERO)) {
+            return;
+        }
+        List<Cms.Video> nextHero = selectCurrentSubscriptionHero();
+        String nextSig =
+                buildSubscriptionHeroSignature(site, nextHero, snapshot != null, busy);
+        if (Objects.equals(nextSig, lastSubscriptionHeroSig)) return;
+        View curF = a.getCurrentFocus();
+        String restoreTag =
+                (curF != null
+                                && curF.getTag() instanceof String
+                                && ((String) curF.getTag()).startsWith("home-curated-"))
+                        ? (String) curF.getTag()
+                        : null;
+        renderCuratedSection(curatedCatalog);
+        wireNavigation();
+        if (restoreTag != null && curatedHost != null) {
+            View match = curatedHost.findViewWithTag(restoreTag);
+            if (match != null && match.isShown()) {
+                match.requestFocus();
+            } else {
+                View fallback = firstVisibleCuratedFocusTarget();
+                if (fallback != null && fallback.isShown()) {
+                    fallback.requestFocus();
+                }
+            }
+        }
+    }
+
     private void renderCuratedSection(final TvCuratedHome.Catalog catalog) {
         if (curatedHost == null || catalog == null) return;
         cancelPosterBackfill();
@@ -3175,7 +3377,21 @@ final class HomeScreen {
                 a.isTvDevice()
                         ? a.prefs.getInt(TvHomeRecommendationPolicy.CATEGORY_KEY, 0)
                         : TvHomeRecommendationPolicy.ALL;
-        final List<Cms.Video> hero = recommendationHero(catalog, heroCategory);
+        final boolean subPosterMode =
+                a.isTvDevice()
+                        && !a.privateMode
+                        && TvHomeSections.isSubscriptionPosterSource(a);
+        final List<Cms.Video> hero;
+        if (subPosterMode) {
+            activeHeroFromSubscription = true;
+            hero = selectCurrentSubscriptionHero();
+            lastSubscriptionHeroSig =
+                    buildSubscriptionHeroSignature(site, hero, snapshot != null, busy);
+        } else {
+            activeHeroFromSubscription = false;
+            lastSubscriptionHeroSig = "";
+            hero = recommendationHero(catalog, heroCategory);
+        }
         final List<Cms.Video> movies =
                 selectCuratedShelf(
                         catalog.hotMovies,
@@ -3205,7 +3421,17 @@ final class HomeScreen {
             if (fullBleedTvHero && tvHeroHiddenTopPadDp > 0) {
                 a.gap(curatedHost, tvHeroHiddenTopPadDp);
             }
-            if (showHero
+            if (showHero && subPosterMode) {
+                boolean waiting =
+                        snapshot == null || busy || snapshot.recommendationsPending;
+                String hintText =
+                        waiting
+                                ? "正在从当前订阅源拉取首页海报…"
+                                : "当前订阅源暂无可展示的首页海报，可切换其他线路或在「设置 → 外观与遥控 → 首页海报来源」改回自动拉取。";
+                TextView empty = a.text(hintText, 14, 0xffd1d1d6);
+                empty.setPadding(a.dp(20), a.dp(12), a.dp(20), a.dp(12));
+                curatedHost.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+            } else if (showHero
                     && (greenHomeRecommendations()
                             || heroCategory != TvHomeRecommendationPolicy.ALL)) {
                 TextView empty = a.text("暂无符合条件的沉浸推荐，可在「设置 → 外观与遥控」调整。搜索不受影响。", 14, 0xffd1d1d6);
@@ -4567,7 +4793,7 @@ final class HomeScreen {
         Cms.Video heroItem = activeHeroList.get(idx);
         bindHeroDisplay(
                 heroItem,
-                TvCuratedHome.heroEyebrowFor(heroItem),
+                heroEyebrowForItem(heroItem),
                 false,
                 animateText,
                 -1,
@@ -5114,7 +5340,7 @@ final class HomeScreen {
                         : heroList.get(
                                 Math.max(0, Math.min(heroList.size() - 1, curatedHeroIndex)));
         final FixedBoundsTextView eyebrow = new FixedBoundsTextView(a);
-        eyebrow.setText(TvCuratedHome.heroEyebrowFor(initialHero));
+        eyebrow.setText(heroEyebrowForItem(initialHero));
         eyebrow.setTextSize(12f);
         eyebrow.setTextColor(0xdceef4ff);
         eyebrow.setFontFeatureSettings("kern");
@@ -5283,7 +5509,7 @@ final class HomeScreen {
                     Cms.Video heroItem = heroList.get(idx);
                     bindHeroDisplay(
                             heroItem,
-                            TvCuratedHome.heroEyebrowFor(heroItem),
+                            heroEyebrowForItem(heroItem),
                             false,
                             switchingHero,
                             lastSlideDir[0],
@@ -5295,7 +5521,7 @@ final class HomeScreen {
                 v -> {
                     if (heroList.isEmpty()) return;
                     int idx = Math.max(0, Math.min(heroList.size() - 1, curatedHeroIndex));
-                    openCuratedCard(heroList.get(idx));
+                    openHeroCard(heroList.get(idx));
                 });
         playBtn.setOnKeyListener(
                 (v, keyCode, ev) -> {
@@ -5988,6 +6214,7 @@ final class HomeScreen {
             }
         }
         buildTabs();
+        refreshSubscriptionHeroIfNeeded();
         boolean switchAnchorActive =
                 pendingSwitchAnchor != null
                         && pendingSwitchAnchor.canApplyFocus(
@@ -6938,6 +7165,11 @@ final class HomeScreen {
                                                                         ? "home-video:" + focusIndex
                                                                         : null;
                                                         drawGrid(!first && !changedWindow);
+                                                        if (activeHeroFromSubscription
+                                                                && (activeHeroList == null
+                                                                        || activeHeroList.isEmpty())) {
+                                                            refreshSubscriptionHeroIfNeeded();
+                                                        }
                                                         if (changedWindow) {
                                                             a.smoothHomeScroll(0);
                                                         }

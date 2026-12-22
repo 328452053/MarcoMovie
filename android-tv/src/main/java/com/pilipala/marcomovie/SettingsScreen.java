@@ -1500,6 +1500,34 @@ final class SettingsScreen {
                     "settings-marco-remote",
                     () -> a.marcoRemote.show());
         }
+        int curPosterSource = TvHomeSections.posterSource(a);
+        link(
+                "首页海报来源",
+                TvHomeSections.posterSourceLabel(curPosterSource),
+                "setting-tv-home-poster-source",
+                () -> {
+                    int activeSource = TvHomeSections.posterSource(a);
+                    String[] labels =
+                            new String[] {
+                                "自动拉取（默认） · 自动拉取热门影视海报与官方简介",
+                                "从订阅源中拉取 · 使用当前订阅源首页片单作为顶部海报"
+                            };
+                    new AppDialog.Builder(a)
+                            .setTitle("首页海报来源")
+                            .setMessage("选择首页顶部大海报轮播的数据来源；可随时切换并立即生效。")
+                            .setSingleChoiceItems(
+                                    labels,
+                                    activeSource,
+                                    (d, which) -> {
+                                        int next = TvHomeSections.normalizePosterSource(which);
+                                        TvHomeSections.setPosterSource(a, next);
+                                        d.dismiss();
+                                        a.toast("首页海报来源已切换为：" + TvHomeSections.posterSourceLabel(next));
+                                        show();
+                                    })
+                            .setNegativeButton("取消", null)
+                            .show();
+                });
         ints(
                 "沉浸推荐类别",
                 TvHomeRecommendationPolicy.CATEGORY_KEY,

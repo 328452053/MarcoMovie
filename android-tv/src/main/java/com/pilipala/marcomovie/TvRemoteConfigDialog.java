@@ -139,9 +139,9 @@ final class TvRemoteConfigDialog {
             case "sync":
                 return "云同步与 Emby";
             case "subs":
-                return "多仓订阅管理";
+                return "多仓与订阅源排序编辑";
             case "sites":
-                return "片源线路管理";
+                return "源管理（线路排序与编辑）";
             case "health":
                 return "一键核验与缓存清理";
             case "settings":
@@ -322,9 +322,9 @@ final class TvRemoteConfigDialog {
         String[] bullets =
                 new String[] {
                     "• 持久后台在线：扫码后可立即关闭本弹窗，手机端在局域网内持续可用、不限时不断联",
-                    "• 网盘与盘搜：触控排网盘优先/搜索顺序、配 PanSou、自定义盘搜与 AList 挂载",
-                    "• 弹幕与直播：配 danmu_api 弹幕源与屏蔽词（一键测连）、管直播源与触控排台",
-                    "• 首页与导航：调整导航栏显隐改名、首页板块顺序，并支持传壁纸、云同步、Emby 与备份"
+                    "• 首页与导航：切换首页海报来源（自动拉取 / 从订阅源拉取）、调整导航栏与首页板块排序",
+                    "• 源与线路管理：触控拖拽排序多仓订阅源与片源线路、可视化编辑源地址与线路全部参数",
+                    "• 网盘/弹幕/直播：配 PanSou 与 AList、danmu_api 弹幕与屏蔽词、直播排台、壁纸、云同步与备份"
                 };
         for (String line : bullets) {
             TextView tv = a.text(line, 12.2f, 0xffd5deeb);
@@ -562,6 +562,7 @@ final class TvRemoteConfigDialog {
                                 .put("visible", !hiddenSecs.contains(spec.id)));
             }
             root.put("homeSections", homeSecs);
+            root.put("homePosterSource", TvHomeSections.posterSource(a));
 
             // 2. Netdisk Priority, PanSou, Custom Pan APIs, Auto-Extracted & AList
             root.put("netdisk", buildNetdiskJson(a));
@@ -657,6 +658,12 @@ final class TvRemoteConfigDialog {
                 }
             }
             root.put("sites", sitesArr);
+
+            JSONArray siteGroupsArr = new JSONArray();
+            for (String g : SourcePicker.collectGroupsForAdmin(a.config)) {
+                if (g != null && !g.trim().isEmpty()) siteGroupsArr.put(g.trim());
+            }
+            root.put("siteGroups", siteGroupsArr);
 
             JSONArray removedArr = new JSONArray();
             for (String[] pair : SourcePicker.listRemovedSitesProgrammatic(a)) {
@@ -870,10 +877,19 @@ final class TvRemoteConfigDialog {
         @Override
         public JSONObject handleHomeAction(JSONObject body) throws Exception {
             String action = body.optString("action", "save").trim();
+            if ("setPosterSource".equals(action)) {
+                final int nextSource =
+                        TvHomeSections.normalizePosterSource(
+                                body.optInt("posterSource", TvHomeSections.POSTER_SOURCE_AUTO));
+                runOnUiSync(act -> TvHomeSections.setPosterSource(act, nextSource));
+                String label = TvHomeSections.posterSourceLabel(nextSource);
+                publishRemoteUpdate("首页海报来源已切换为「" + label + "」", true, false);
+                return okMsg("首页海报来源已切换为：" + label + " ✓");
+            }
             if ("reset".equals(action)) {
                 runOnUiSync(TvHomeSections::reset);
-                publishRemoteUpdate("已恢复默认首页板块", true, false);
-                return okMsg("已恢复默认首页板块 ✓");
+                publishRemoteUpdate("已恢复默认首页板块与海报来源", true, false);
+                return okMsg("已恢复默认首页板块与海报来源 ✓");
             }
             JSONArray ordArr = body.optJSONArray("order");
             List<String> order = new ArrayList<>();
@@ -891,8 +907,18 @@ final class TvRemoteConfigDialog {
                     if (!id.isEmpty()) hidden.add(id);
                 }
             }
+            final boolean hasPosterSource = body.has("posterSource");
+            final int posterSourceVal =
+                    TvHomeSections.normalizePosterSource(
+                            body.optInt("posterSource", TvHomeSections.POSTER_SOURCE_AUTO));
             final AtomicBoolean ok = new AtomicBoolean(false);
-            runOnUiSync(a -> ok.set(TvHomeSections.saveState(a, order, hidden)));
+            runOnUiSync(
+                    act -> {
+                        ok.set(TvHomeSections.saveState(act, order, hidden));
+                        if (ok.get() && hasPosterSource) {
+                            TvHomeSections.setPosterSource(act, posterSourceVal);
+                        }
+                    });
             if (!ok.get()) throw new Exception("至少需要保留 1 个可见的首页板块");
             publishRemoteUpdate("已更新首页板块顺序与显隐", true, false);
             return okMsg("首页板块已同步到电视 ✓");
@@ -2057,6 +2083,7 @@ final class TvRemoteConfigDialog {
                     "subtitle_style",
                     Prefs.clampSubtitleStyle(safeInt(all, Prefs.SUBTITLE_STYLE, 0)));
             s.put("audio_track_preference", safeInt(all, Prefs.AUDIO_TRACK_PREFERENCE, 0));
+            s.put("tv_home_poster_source", TvHomeSections.posterSource(a));
             s.put("tv_bg_mode", HomeAmbient.effectiveBgMode(a));
             s.put("tv_glow_preset", Prefs.clampGlowPreset(safeInt(all, Prefs.TV_GLOW_PRESET, 0)));
             s.put("tv_ambient_percent", safeInt(all, Prefs.TV_AMBIENT_PERCENT, 80));
@@ -2208,8 +2235,74 @@ final class TvRemoteConfigDialog {
             }
             final TvMultiSourceStore store = a.multiSourceStore;
             final ConfigLibrary lib = new ConfigLibrary(a.configStore.directory);
+            if ("reorder".equals(action)) {
+                JSONArray idsArr = body.optJSONArray("ids");
+                List<String> ids = new ArrayList<>();
+                if (idsArr != null) {
+                    for (int i = 0; i < idsArr.length(); i++) {
+                        String sid = idsArr.optString(i, "").trim();
+                        if (!sid.isEmpty()) ids.add(sid);
+                    }
+                }
+                if (ids.isEmpty()) throw new Exception("订阅源排序列表为空");
+                store.reorderSubscriptions(ids);
+                applyMultiSourceBuild(a, store, lib, "已同步多仓订阅源顺序");
+                return okMsg("订阅源顺序已同步到电视 ✓");
+            }
             final String subId = body.optString("id", "").trim();
             if (subId.isEmpty()) throw new Exception("缺少订阅 ID");
+            if ("move".equals(action)) {
+                String dir = body.optString("direction", "up").trim();
+                store.moveSubscriptionTo(subId, dir);
+                applyMultiSourceBuild(a, store, lib, "已调整订阅源顺序");
+                return okMsg("已调整订阅源顺序 ✓");
+            }
+            if ("edit".equals(action)) {
+                String name = body.optString("name", "").trim();
+                String origin = body.optString("origin", "").trim();
+                if (name.isEmpty() && origin.isEmpty()) {
+                    throw new Exception("请填写订阅名称或订阅地址");
+                }
+                store.editSubscription(
+                        lib,
+                        subId,
+                        name,
+                        origin,
+                        url -> SourceController.fetchImport(a, url),
+                        System.currentTimeMillis());
+                applyMultiSourceBuild(a, store, lib, "已保存订阅源修改");
+                return okMsg("已保存订阅源修改 ✓");
+            }
+            if ("listSites".equals(action)) {
+                TvMultiSourceStore.SubscriptionRecord rec = store.readState().findById(subId);
+                if (rec == null) throw new Exception("未找到该订阅");
+                List<Cms.Site> sites = store.listSitesInSubscription(lib, rec);
+                JSONArray arr = new JSONArray();
+                for (Cms.Site s : sites) {
+                    if (s == null) continue;
+                    String rawKey = s.key == null ? "" : s.key;
+                    arr.put(
+                            new JSONObject()
+                                    .put("key", rawKey)
+                                    .put("name", s.name == null ? rawKey : s.name)
+                                    .put("group", SourcePicker.siteGroup(s))
+                                    .put("api", s.api == null ? "" : s.api)
+                                    .put("enabled", !rec.disabledSiteKeys.contains(rawKey)));
+                }
+                return new JSONObject()
+                        .put("ok", true)
+                        .put("subId", rec.id)
+                        .put("subName", rec.name)
+                        .put("sites", arr);
+            }
+            if ("toggleSite".equals(action)) {
+                String rawSiteKey = body.optString("siteKey", "").trim();
+                boolean enabled = body.optBoolean("enabled", true);
+                if (rawSiteKey.isEmpty()) throw new Exception("缺少线路标识");
+                store.setSiteDisabled(subId, rawSiteKey, !enabled);
+                applyMultiSourceBuild(a, store, lib, enabled ? "已启用订阅内线路" : "已停用订阅内线路");
+                return okMsg(enabled ? "已启用该线路 ✓" : "已停用该线路 ✓");
+            }
             if ("toggle".equals(action)) {
                 boolean enabled = body.optBoolean("enabled", true);
                 store.setSubscriptionEnabled(subId, enabled);
@@ -2302,6 +2395,59 @@ final class TvRemoteConfigDialog {
                 if (!ok.get()) throw new Exception("调整顺序失败");
                 publishRemoteUpdate("已调整片源顺序", true, false);
                 return okMsg("已更新片源顺序 ✓");
+            }
+            if ("reorder".equals(action)) {
+                JSONArray keysArr = body.optJSONArray("keys");
+                final List<String> keys = new ArrayList<>();
+                if (keysArr != null) {
+                    for (int i = 0; i < keysArr.length(); i++) {
+                        String k = keysArr.optString(i, "").trim();
+                        if (!k.isEmpty()) keys.add(k);
+                    }
+                }
+                if (keys.isEmpty()) throw new Exception("线路排序列表为空");
+                final AtomicBoolean ok = new AtomicBoolean(false);
+                runOnUiSync(act -> ok.set(SourcePicker.reorderSitesProgrammatic(act, keys)));
+                if (!ok.get()) throw new Exception("保存线路排序失败");
+                publishRemoteUpdate("已同步片源线路排序", true, false);
+                return okMsg("线路排序已同步到电视 ✓");
+            }
+            if ("resetOrder".equals(action)) {
+                final AtomicBoolean ok = new AtomicBoolean(false);
+                runOnUiSync(act -> ok.set(SourcePicker.resetSiteOrderProgrammatic(act)));
+                if (!ok.get()) throw new Exception("恢复默认排序失败");
+                publishRemoteUpdate("已恢复默认线路排序", true, false);
+                return okMsg("已恢复默认线路排序 ✓");
+            }
+            if ("resetOverride".equals(action)) {
+                final String key = body.optString("key", "").trim();
+                if (key.isEmpty()) throw new Exception("缺少线路标识");
+                final AtomicBoolean ok = new AtomicBoolean(false);
+                runOnUiSync(act -> ok.set(SourcePicker.resetSiteOverrideProgrammatic(act, key)));
+                if (!ok.get()) throw new Exception("未找到该线路或恢复失败");
+                publishRemoteUpdate("已恢复线路原始配置", true, false);
+                return okMsg("已恢复线路原始配置 ✓");
+            }
+            if ("setGroup".equals(action)) {
+                JSONArray keysArr = body.optJSONArray("keys");
+                final List<String> keys = new ArrayList<>();
+                if (keysArr != null) {
+                    for (int i = 0; i < keysArr.length(); i++) {
+                        String k = keysArr.optString(i, "").trim();
+                        if (!k.isEmpty()) keys.add(k);
+                    }
+                }
+                String singleKey = body.optString("key", "").trim();
+                if (keys.isEmpty() && !singleKey.isEmpty()) keys.add(singleKey);
+                final String group = body.optString("group", "").trim();
+                if (keys.isEmpty() || group.isEmpty()) throw new Exception("缺少线路或分组名称");
+                final int[] updated = {0};
+                runOnUiSync(
+                        act ->
+                                updated[0] =
+                                        SourcePicker.setSiteGroupProgrammatic(act, keys, group));
+                publishRemoteUpdate("已调整 " + updated[0] + " 条线路分组", true, false);
+                return okMsg("已移动到分组「" + group + "」✓");
             }
             if ("edit".equals(action)) {
                 final String key = body.optString("key", "").trim();
@@ -2588,6 +2734,13 @@ final class TvRemoteConfigDialog {
                                 0,
                                 2,
                                 0);
+                        if (body.has("tv_home_poster_source")) {
+                            TvHomeSections.setPosterSource(
+                                    act,
+                                    body.optInt(
+                                            "tv_home_poster_source",
+                                            TvHomeSections.POSTER_SOURCE_AUTO));
+                        }
                         if (body.has("tv_bg_mode")) {
                             ed.putInt(
                                     Prefs.TV_BG_MODE,

@@ -850,6 +850,20 @@ public final class MainActivity extends Activity {
         startExternalActivitySafely(intent, options);
     }
 
+    void startActivityDirect(Intent intent) {
+        super.startActivity(intent, null);
+    }
+
+    static boolean isPackageInstallIntent(Intent intent) {
+        return intent != null && isPackageInstallIntent(intent.getAction(), intent.getType());
+    }
+
+    static boolean isPackageInstallIntent(String action, String mimeType) {
+        if (Intent.ACTION_INSTALL_PACKAGE.equals(action)) return true;
+        return mimeType != null
+                && "application/vnd.android.package-archive".equalsIgnoreCase(mimeType.trim());
+    }
+
     private void startExternalActivitySafely(Intent intent, android.os.Bundle options) {
         try {
             super.startActivity(intent, options);
@@ -882,10 +896,14 @@ public final class MainActivity extends Activity {
                     }
                 }
             }
+            final boolean isApkInstall = isPackageInstallIntent(intent);
             ui.post(
                     () -> {
                         if (!isFinishing()) {
-                            toast("设备未安装插件请求的外部应用，请在配置中心扫码或手动配置");
+                            toast(
+                                    isApkInstall
+                                            ? "当前电视系统未提供应用安装程序，可保存安装包后在文件管理或媒体中心安装"
+                                            : "设备未安装插件请求的外部应用，请在配置中心扫码或手动配置");
                         }
                     });
         }
@@ -2280,6 +2298,10 @@ public final class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (intent == null) return;
+        if (UpdateScreen.isPackageInstallCallbackIntent(intent)) {
+            UpdateScreen.onPackageInstallerCallback(this, intent);
+            return;
+        }
         setIntent(intent);
         String kw = extractExternalSearchKeyword(intent);
         if (!kw.isEmpty()) {

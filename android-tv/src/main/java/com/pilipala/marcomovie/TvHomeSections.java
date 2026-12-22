@@ -19,6 +19,10 @@ final class TvHomeSections {
     private static final String PREF_FILE = "tv_home_sections_v1";
     private static final String KEY_HIDDEN = "hidden_section_ids";
     private static final String KEY_ORDER = "section_order_v1";
+    private static final String KEY_POSTER_SOURCE = "home_poster_source_v1";
+
+    static final int POSTER_SOURCE_AUTO = 0;
+    static final int POSTER_SOURCE_SUBSCRIPTION = 1;
 
     static final String ID_HERO = "hero";
     static final String ID_CONTINUE_WATCHING = "continue_watching";
@@ -42,9 +46,48 @@ final class TvHomeSections {
         if (ctx == null) return;
         try {
             SharedPreferences sp = ctx.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE);
-            sp.edit().remove(KEY_HIDDEN).remove(KEY_ORDER).apply();
+            sp.edit().remove(KEY_HIDDEN).remove(KEY_ORDER).remove(KEY_POSTER_SOURCE).apply();
         } catch (Throwable ignored) {
         }
+    }
+
+    static int normalizePosterSource(int raw) {
+        return raw == POSTER_SOURCE_SUBSCRIPTION ? POSTER_SOURCE_SUBSCRIPTION : POSTER_SOURCE_AUTO;
+    }
+
+    static int posterSource(Context ctx) {
+        if (ctx == null) return POSTER_SOURCE_AUTO;
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE);
+            return normalizePosterSource(sp.getInt(KEY_POSTER_SOURCE, POSTER_SOURCE_AUTO));
+        } catch (Throwable ignored) {
+            return POSTER_SOURCE_AUTO;
+        }
+    }
+
+    static boolean isSubscriptionPosterSource(Context ctx) {
+        return posterSource(ctx) == POSTER_SOURCE_SUBSCRIPTION;
+    }
+
+    static void setPosterSource(Context ctx, int source) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE);
+            sp.edit().putInt(KEY_POSTER_SOURCE, normalizePosterSource(source)).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static String posterSourceLabel(int source) {
+        return normalizePosterSource(source) == POSTER_SOURCE_SUBSCRIPTION
+                ? "从订阅源中拉取"
+                : "自动拉取（默认）";
+    }
+
+    static String posterSourceDescription(int source) {
+        return normalizePosterSource(source) == POSTER_SOURCE_SUBSCRIPTION
+                ? "直接使用当前订阅源首页片单作为顶部大海报轮播"
+                : "自动拉取近期热门影视高清海报与官方简介";
     }
 
     static final class SectionSpec {
@@ -264,7 +307,11 @@ final class TvHomeSections {
     }
 
     static String signature(Context ctx) {
-        return encodeHiddenIds(hiddenIds(ctx)) + "|" + encodeOrderIds(loadOrder(ctx));
+        return encodeHiddenIds(hiddenIds(ctx))
+                + "|"
+                + encodeOrderIds(loadOrder(ctx))
+                + "|ps="
+                + posterSource(ctx);
     }
 
     static int visibleCount(Context ctx) {

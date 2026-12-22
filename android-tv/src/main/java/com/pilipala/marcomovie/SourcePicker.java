@@ -214,6 +214,8 @@ final class SourcePicker {
             return;
         }
         java.util.List<String> labels = new java.util.ArrayList<>();
+        final int actionQrManage = (a.isTvDevice() && !a.privateMode) ? labels.size() : -1;
+        if (actionQrManage >= 0) labels.add("📱 手机扫码排序与编辑线路…");
         final int actionBatchGroup = config.sites.isEmpty() ? -1 : labels.size();
         if (!config.sites.isEmpty()) labels.add("▸ 批量移动线路到分组…");
         final int actionBatchDelete = config.sites.isEmpty() ? -1 : labels.size();
@@ -231,7 +233,16 @@ final class SourcePicker {
                 .setItems(
                         labels.toArray(new String[0]),
                         (d, index) -> {
-                            if (index == actionBatchGroup) {
+                            if (index == actionQrManage) {
+                                TvRemoteConfigDialog.show(
+                                        a,
+                                        "sites",
+                                        () -> {
+                                            invalidatePickerCache();
+                                            a.refresh();
+                                            refreshVisibleShellInPlace(a);
+                                        });
+                            } else if (index == actionBatchGroup) {
                                 showBatchGroupDialog(a, config);
                             } else if (index == actionBatchDelete) {
                                 showBatchDeleteDialog(a, config);
@@ -953,6 +964,113 @@ final class SourcePicker {
                 .apply();
         invalidatePickerCache();
         return !wasPref;
+    }
+
+    static java.util.List<Cms.Site> applyPartialSiteOrder(
+            java.util.List<Cms.Site> allSites, java.util.List<String> orderedKeysOrIds) {
+        if (allSites == null || allSites.isEmpty()) return new java.util.ArrayList<>();
+        if (orderedKeysOrIds == null || orderedKeysOrIds.isEmpty()) {
+            return new java.util.ArrayList<>(allSites);
+        }
+        java.util.List<Cms.Site> orderedSubset = new java.util.ArrayList<>();
+        java.util.Set<Cms.Site> inSubset =
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (String token : orderedKeysOrIds) {
+            if (token == null || token.trim().isEmpty()) continue;
+            String clean = token.trim();
+            for (Cms.Site s : allSites) {
+                if (s != null
+                        && !inSubset.contains(s)
+                        && (clean.equals(s.key) || clean.equals(s.siteId()))) {
+                    inSubset.add(s);
+                    orderedSubset.add(s);
+                    break;
+                }
+            }
+        }
+        if (orderedSubset.size() <= 1) {
+            return new java.util.ArrayList<>(allSites);
+        }
+        java.util.List<Cms.Site> result = new java.util.ArrayList<>(allSites.size());
+        int subIdx = 0;
+        for (Cms.Site s : allSites) {
+            if (inSubset.contains(s)) {
+                result.add(orderedSubset.get(subIdx++));
+            } else {
+                result.add(s);
+            }
+        }
+        return result;
+    }
+
+    static boolean reorderSitesProgrammatic(
+            MainActivity a, java.util.List<String> orderedKeysOrIds) {
+        if (a == null || a.config == null || a.prefs == null || orderedKeysOrIds == null) {
+            return false;
+        }
+        Cms.Config config = a.config;
+        java.util.List<Cms.Site> reordered =
+                applyPartialSiteOrder(config.sites, orderedKeysOrIds);
+        try {
+            String key = activeProfileKey(a, config);
+            org.json.JSONObject saved = loadSavedProfile(a, config);
+            org.json.JSONArray order = new org.json.JSONArray();
+            for (Cms.Site s : reordered) order.put(s.siteId());
+            saved.put("order", order);
+            a.prefs.edit().putString(key, saved.toString()).apply();
+            config.sites.clear();
+            config.sites.addAll(reordered);
+            invalidatePickerCache();
+            GlobalSearchScreen.invalidateContext(a);
+            return true;
+        } catch (org.json.JSONException ignored) {
+            return false;
+        }
+    }
+
+    static boolean resetSiteOrderProgrammatic(MainActivity a) {
+        if (a == null || a.config == null || a.prefs == null) return false;
+        Cms.Config config = a.config;
+        String key = activeProfileKey(a, config);
+        org.json.JSONObject saved = loadSavedProfile(a, config);
+        saved.remove("order");
+        a.prefs.edit().putString(key, saved.toString()).apply();
+        reloadConfigInPlace(a, config);
+        return true;
+    }
+
+    static boolean resetSiteOverrideProgrammatic(MainActivity a, String siteKey) {
+        if (a == null || a.config == null || a.prefs == null) return false;
+        Cms.Config config = a.config;
+        Cms.Site site = findSiteByKeyOrId(config, siteKey);
+        if (site == null) return false;
+        String key = activeProfileKey(a, config);
+        org.json.JSONObject saved = loadSavedProfile(a, config);
+        org.json.JSONObject overrides = saved.optJSONObject("overrides");
+        if (overrides != null) {
+            overrides.remove(site.siteId());
+            overrides.remove(site.key);
+        }
+        a.prefs.edit().putString(key, saved.toString()).apply();
+        reloadConfigInPlace(a, config);
+        return true;
+    }
+
+    private static void reloadConfigInPlace(MainActivity a, Cms.Config config) {
+        String origin =
+                (config != null && !config.origin.isEmpty()) ? config.origin : a.configOrigin;
+        if (config != null && config.raw != null && !config.raw.isEmpty()) {
+            try {
+                Cms.Config fresh = Cms.parseConfig(config.raw, origin);
+                applyEdits(a, fresh, origin);
+                a.closeEngines();
+                a.config = fresh;
+                ensureValidSelectedSite(a, fresh);
+            } catch (Exception ignored) {
+            }
+        }
+        invalidatePickerCache();
+        GlobalSearchScreen.invalidateContext(a);
     }
 
     static boolean moveSiteProgrammatic(MainActivity a, String siteKey, String direction) {
@@ -2615,6 +2733,7 @@ final class SourcePicker {
                     v ->
                             TvRemoteConfigDialog.show(
                                     a,
+                                    currentTab == TAB_SUBSCRIPTIONS ? "subs" : "sites",
                                     () -> {
                                         invalidatePickerCache();
                                         a.refresh();

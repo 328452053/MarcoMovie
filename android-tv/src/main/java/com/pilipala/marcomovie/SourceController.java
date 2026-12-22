@@ -2676,8 +2676,8 @@ final class SourceController {
     }
 
     static void onActivityResult(MainActivity a, int request, int result, Intent data) {
-        if (request == UpdateScreen.INSTALL) {
-            UpdateScreen.result(a);
+        if (UpdateScreen.isInstallRequestCode(request)) {
+            UpdateScreen.result(a, request, result);
             return;
         }
         if (request == LocalDriveScanner.REQ_LOCAL_DRIVE_TREE) {
