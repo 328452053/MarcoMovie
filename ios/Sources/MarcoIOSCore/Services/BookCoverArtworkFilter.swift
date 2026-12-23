@@ -1463,24 +1463,28 @@ public enum TextlessPosterOcrVerifier {
             return EvaluationResult(isTextless: false, rejectionReason: "promo_or_billing_marker:\(marker)")
         }
 
-        // 3. Reject burned-in work title (targetTitle / cleanedTitle / originalTitle)
+        // 3. Reject burned-in work title (targetTitle / cleanedTitle / season-stripped lookup candidates / originalTitle)
         var candidateTitles: [String] = []
-        let rawTrimmed = targetTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !rawTrimmed.isEmpty {
-            candidateTitles.append(rawTrimmed)
-            let cleaned = CanonicalTitleCleaner.clean(rawTrimmed).trimmingCharacters(in: .whitespacesAndNewlines)
+        func appendTitleVariants(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            if !candidateTitles.contains(trimmed) {
+                candidateTitles.append(trimmed)
+            }
+            let cleaned = CanonicalTitleCleaner.clean(trimmed).trimmingCharacters(in: .whitespacesAndNewlines)
             if !cleaned.isEmpty && !candidateTitles.contains(cleaned) {
                 candidateTitles.append(cleaned)
             }
+            for lookup in CanonicalTitleCleaner.extractLookupCandidates(rawTitle: trimmed, year: nil) {
+                let norm = lookup.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !norm.isEmpty && !candidateTitles.contains(norm) {
+                    candidateTitles.append(norm)
+                }
+            }
         }
-        if let orig = originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !orig.isEmpty {
-            if !candidateTitles.contains(orig) {
-                candidateTitles.append(orig)
-            }
-            let cleanedOrig = CanonicalTitleCleaner.clean(orig).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanedOrig.isEmpty && !candidateTitles.contains(cleanedOrig) {
-                candidateTitles.append(cleanedOrig)
-            }
+        appendTitleVariants(targetTitle)
+        if let orig = originalTitle {
+            appendTitleVariants(orig)
         }
 
         for titleVariant in candidateTitles {

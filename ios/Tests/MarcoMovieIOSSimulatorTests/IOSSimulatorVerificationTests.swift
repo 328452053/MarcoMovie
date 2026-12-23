@@ -9835,6 +9835,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             PosterImageLoader.textlessDiskCacheKeyForTesting("庆余年|2024|P").hasPrefix("textless_v3|"),
             "Disk cache key prefix must stay textless_v3| while v5 schema flag triggers one-time stale titled-cache purge"
         )
+        _ = PosterImageLoader.shared
         XCTAssertTrue(
             UserDefaults.standard.bool(forKey: PosterImageLoader.keyArtCacheSchemaV5UserDefaultsKey),
             "PosterImageLoader initialization must mark keyArtCacheSchemaV5UserDefaultsKey == true after one-time migration"
