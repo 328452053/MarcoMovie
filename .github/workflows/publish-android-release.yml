@@ -180,6 +180,8 @@ jobs:
                       "android-tv/tests/run_tv_remote_config_checks.py",
                       "android-tv/tests/run_tv_update_install_fallback_checks.py",
                       "android-tv/tests/run_tv_five_issues_checks.py",
+                      "android-tv/tests/run_tv_fnos_and_pansearch_checks.py",
+                      "android-tv/tests/run_tv_bluray_iso_checks.py",
                   ],
                   "tag_prefix": "android-tv-v",
                   "title_prefix": "Marco Movie Android TV",

@@ -181,6 +181,28 @@ final class TvDetailAllSourceSearchDialog {
                 + " 项";
     }
 
+    static List<Cms.Site> resolvePopupSitesForMode(
+            MainActivity a, List<Cms.Site> subscriptionSites, int mode, String activeSearchGroup) {
+        int resolvedMode =
+                mode == PanSearchHub.MODE_PAN_SEARCH
+                        ? PanSearchHub.MODE_PAN_SEARCH
+                        : PanSearchHub.MODE_SUBSCRIPTION;
+        List<Cms.Site> partitioned =
+                PanSearchHub.partitionSitesForMode(a, subscriptionSites, resolvedMode);
+        if (resolvedMode == PanSearchHub.MODE_PAN_SEARCH) {
+            return partitioned;
+        }
+        return GlobalSearchScreen.filterSitesByScope(a, partitioned, activeSearchGroup);
+    }
+
+    static SearchVariants.VideoMatch matcherForPopupSite(
+            String keyword, int activeSearchMode, Cms.Site site) {
+        if (activeSearchMode == PanSearchHub.MODE_PAN_SEARCH || PanSearchHub.isManagedSite(site)) {
+            return TvSearchMatcher.tvBoxSearchMatcher(keyword, false);
+        }
+        return TvSearchMatcher.queryRelevantMatcher(keyword);
+    }
+
     static Dialog show(
             final MainActivity a, final String rawTitle, final OnResultSelected callback) {
         if (a == null || a.isFinishing()) return null;
@@ -203,6 +225,7 @@ final class TvDetailAllSourceSearchDialog {
 
         Dialog dialog;
         TvDialogFocusCoordinator.Token focusToken;
+        int activeSearchMode = PanSearchHub.MODE_SUBSCRIPTION;
         String activeSearchGroup = "";
         String activeFilter = "";
         boolean closed = false;
@@ -232,7 +255,10 @@ final class TvDetailAllSourceSearchDialog {
 
         TextView headerMeta;
         TextView statusView;
+        Button subModeBtn;
+        Button panModeBtn;
         Button groupBtn;
+        Button panConfigBtn;
         Button closeBtn;
         HorizontalScrollView filterScroll;
         LinearLayout filterRow;
@@ -319,6 +345,25 @@ final class TvDetailAllSourceSearchDialog {
             titleTv.setIncludeFontPadding(false);
             header.addView(titleTv, new LinearLayout.LayoutParams(0, -2, 1f));
 
+            subModeBtn =
+                    makeHeaderPill(
+                            "订阅源",
+                            "popup-search-mode-sub",
+                            () -> switchSearchMode(PanSearchHub.MODE_SUBSCRIPTION));
+            LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(-2, -2);
+            subLp.leftMargin = a.dp(8);
+            subLp.rightMargin = a.dp(6);
+            header.addView(subModeBtn, subLp);
+
+            panModeBtn =
+                    makeHeaderPill(
+                            "盘搜",
+                            "popup-search-mode-pan",
+                            () -> switchSearchMode(PanSearchHub.MODE_PAN_SEARCH));
+            LinearLayout.LayoutParams panLp = new LinearLayout.LayoutParams(-2, -2);
+            panLp.rightMargin = a.dp(8);
+            header.addView(panModeBtn, panLp);
+
             headerMeta = a.text("搜索中…", 11.5f, TEXT_SECONDARY);
             headerMeta.setSingleLine(true);
             headerMeta.setIncludeFontPadding(false);
@@ -328,8 +373,7 @@ final class TvDetailAllSourceSearchDialog {
             metaBg.setCornerRadius(a.dp(12));
             headerMeta.setBackground(metaBg);
             LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(-2, -2);
-            metaLp.leftMargin = a.dp(8);
-            metaLp.rightMargin = a.dp(10);
+            metaLp.rightMargin = a.dp(8);
             header.addView(headerMeta, metaLp);
 
             groupBtn = makeHeaderPill("全部分组", "popup-search-group", this::chooseGroup);
@@ -338,6 +382,23 @@ final class TvDetailAllSourceSearchDialog {
             LinearLayout.LayoutParams gpLp = new LinearLayout.LayoutParams(-2, -2);
             gpLp.rightMargin = a.dp(6);
             header.addView(groupBtn, gpLp);
+
+            panConfigBtn =
+                    makeHeaderPill(
+                            "盘搜配置",
+                            "popup-search-pan-config",
+                            () ->
+                                    PanSearchHub.showConfigDialog(
+                                            a,
+                                            () -> {
+                                                if (!alive()) return;
+                                                refreshGroupButton();
+                                                startSearch();
+                                            }));
+            panConfigBtn.setVisibility(View.GONE);
+            LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(-2, -2);
+            pcLp.rightMargin = a.dp(6);
+            header.addView(panConfigBtn, pcLp);
 
             closeBtn =
                     makeHeaderPill(
@@ -472,6 +533,16 @@ final class TvDetailAllSourceSearchDialog {
             if (!persistedScope.isEmpty()) {
                 activeSearchGroup = persistedScope;
             }
+            List<Cms.Site> initialSubSites =
+                    PanSearchHub.partitionSitesForMode(
+                            a, allAvailableSites, PanSearchHub.MODE_SUBSCRIPTION);
+            List<Cms.Site> initialPanSites =
+                    PanSearchHub.partitionSitesForMode(
+                            a, allAvailableSites, PanSearchHub.MODE_PAN_SEARCH);
+            activeSearchMode =
+                    initialSubSites.isEmpty() && !initialPanSites.isEmpty()
+                            ? PanSearchHub.MODE_PAN_SEARCH
+                            : PanSearchHub.MODE_SUBSCRIPTION;
             refreshGroupButton();
 
             focusToken =
@@ -541,12 +612,20 @@ final class TvDetailAllSourceSearchDialog {
                     (v, keyCode, event) -> {
                         if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
                         if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-                            if (b == groupBtn || b == closeBtn) {
-                                return focusActiveFilterPill() || focusFirstGridCard();
+                            if (b == subModeBtn
+                                    || b == panModeBtn
+                                    || b == groupBtn
+                                    || b == panConfigBtn
+                                    || b == closeBtn) {
+                                if (focusActiveFilterPill() || focusFirstGridCard()) return true;
+                                if (retryBtn != null && retryBtn.getVisibility() == View.VISIBLE) {
+                                    retryBtn.requestFocus();
+                                    return true;
+                                }
                             }
                         }
                         if (keyCode == KeyEvent.KEYCODE_DPAD_UP && b == retryBtn) {
-                            return focusActiveFilterPill();
+                            return focusActiveFilterPill() || focusActiveHeaderModeButton();
                         }
                         return false;
                     });
@@ -572,10 +651,63 @@ final class TvDetailAllSourceSearchDialog {
             }
         }
 
+        private void switchSearchMode(int nextMode) {
+            int resolved =
+                    nextMode == PanSearchHub.MODE_PAN_SEARCH
+                            ? PanSearchHub.MODE_PAN_SEARCH
+                            : PanSearchHub.MODE_SUBSCRIPTION;
+            if (resolved == activeSearchMode) return;
+            activeSearchMode = resolved;
+            refreshGroupButton();
+            startSearch();
+        }
+
+        private boolean focusActiveHeaderModeButton() {
+            Button preferred =
+                    activeSearchMode == PanSearchHub.MODE_PAN_SEARCH ? panModeBtn : subModeBtn;
+            if (preferred != null && preferred.isShown()) {
+                preferred.requestFocus();
+                return true;
+            }
+            if (groupBtn != null && groupBtn.isShown()) {
+                groupBtn.requestFocus();
+                return true;
+            }
+            if (panConfigBtn != null && panConfigBtn.isShown()) {
+                panConfigBtn.requestFocus();
+                return true;
+            }
+            if (closeBtn != null && closeBtn.isShown()) {
+                closeBtn.requestFocus();
+                return true;
+            }
+            return false;
+        }
+
         private void refreshGroupButton() {
+            boolean isPanMode = activeSearchMode == PanSearchHub.MODE_PAN_SEARCH;
+            if (subModeBtn != null) {
+                subModeBtn.setSelected(!isPanMode);
+                stylePill(subModeBtn, subModeBtn.hasFocus(), subModeBtn.isSelected());
+            }
+            if (panModeBtn != null) {
+                panModeBtn.setSelected(isPanMode);
+                stylePill(panModeBtn, panModeBtn.hasFocus(), panModeBtn.isSelected());
+            }
+            if (panConfigBtn != null) {
+                panConfigBtn.setVisibility(isPanMode && !a.privateMode ? View.VISIBLE : View.GONE);
+                stylePill(panConfigBtn, panConfigBtn.hasFocus(), false);
+            }
             if (groupBtn == null) return;
+            if (isPanMode) {
+                groupBtn.setVisibility(View.GONE);
+                return;
+            }
+            List<Cms.Site> subSites =
+                    PanSearchHub.partitionSitesForMode(
+                            a, allAvailableSites, PanSearchHub.MODE_SUBSCRIPTION);
             TvSearchGroupStore.State customState = TvSearchGroupStore.load(a);
-            List<String> groups = GlobalSearchScreen.collectSearchableGroups(allAvailableSites);
+            List<String> groups = GlobalSearchScreen.collectSearchableGroups(subSites);
             boolean multiDepots = GlobalSearchScreen.hasMultipleDepots(a.config);
             boolean allDepotsSelected =
                     GlobalSearchScreen.SEARCH_SCOPE_ALL_DEPOTS.equals(activeSearchGroup);
@@ -609,8 +741,11 @@ final class TvDetailAllSourceSearchDialog {
         }
 
         private void chooseGroup() {
+            List<Cms.Site> subSites =
+                    PanSearchHub.partitionSitesForMode(
+                            a, allAvailableSites, PanSearchHub.MODE_SUBSCRIPTION);
             TvSearchGroupStore.State customState = TvSearchGroupStore.load(a);
-            List<String> groups = GlobalSearchScreen.collectSearchableGroups(allAvailableSites);
+            List<String> groups = GlobalSearchScreen.collectSearchableGroups(subSites);
             boolean multiDepots = GlobalSearchScreen.hasMultipleDepots(a.config);
             final String MANAGE_SENTINEL = "__manage_groups__";
             List<String> labels = new ArrayList<>();
@@ -618,7 +753,7 @@ final class TvDetailAllSourceSearchDialog {
             labels.add(
                     (activeSearchGroup.isEmpty() ? "● " : "")
                             + "当前仓库全部分组（"
-                            + allAvailableSites.size()
+                            + subSites.size()
                             + "）");
             values.add("");
             if (multiDepots) {
@@ -632,7 +767,7 @@ final class TvDetailAllSourceSearchDialog {
                 values.add(GlobalSearchScreen.SEARCH_SCOPE_ALL_DEPOTS);
             }
             for (TvSearchGroupStore.SearchGroup cg : customState.groups) {
-                int cnt = TvSearchGroupStore.countActiveMembers(allAvailableSites, cg);
+                int cnt = TvSearchGroupStore.countActiveMembers(subSites, cg);
                 String tok = cg.scopeToken();
                 labels.add(
                         (tok.equals(activeSearchGroup) ? "● " : "")
@@ -651,7 +786,7 @@ final class TvDetailAllSourceSearchDialog {
                 for (int i = 0; i < groups.size(); i++) {
                     String g = groups.get(i);
                     int cnt = 0;
-                    for (Cms.Site s : allAvailableSites) {
+                    for (Cms.Site s : subSites) {
                         if (g.equals(SourcePicker.siteGroup(s))) cnt++;
                     }
                     labels.add((g.equals(activeSearchGroup) ? "● " : "") + g + "（" + cnt + "）");
@@ -704,12 +839,12 @@ final class TvDetailAllSourceSearchDialog {
             lastFocusedResultTag = "";
             lastFocusedResultPos = -1;
 
-            if (GlobalSearchScreen.SEARCH_SCOPE_ALL_DEPOTS.equals(activeSearchGroup)
+            if (activeSearchMode == PanSearchHub.MODE_SUBSCRIPTION
+                    && GlobalSearchScreen.SEARCH_SCOPE_ALL_DEPOTS.equals(activeSearchGroup)
                     && GlobalSearchScreen.hasMultipleDepots(a.config)) {
                 searchSites.clear();
                 sourceCount = 0;
-                statusView.setText(
-                        "正在汇集全部 " + GlobalSearchScreen.depotCount(a.config) + " 个子仓站点…");
+                statusView.setText("正在汇集全部 " + GlobalSearchScreen.depotCount(a.config) + " 个子仓站点…");
                 emptyText.setText("正在汇集多仓子仓库并发检索「" + query + "」…");
                 emptyScroll.setVisibility(View.VISIBLE);
                 recycler.setVisibility(View.GONE);
@@ -718,12 +853,16 @@ final class TvDetailAllSourceSearchDialog {
                         allAvailableSites,
                         merged -> {
                             if (!alive() || serial != searchSerial) return;
-                            startSearchWithSites(merged, serial);
+                            startSearchWithSites(
+                                    PanSearchHub.partitionSitesForMode(
+                                            a, merged, PanSearchHub.MODE_SUBSCRIPTION),
+                                    serial);
                         });
                 return;
             }
             startSearchWithSites(
-                    GlobalSearchScreen.filterSitesByScope(a, allAvailableSites, activeSearchGroup),
+                    resolvePopupSitesForMode(
+                            a, allAvailableSites, activeSearchMode, activeSearchGroup),
                     serial);
         }
 
@@ -748,9 +887,16 @@ final class TvDetailAllSourceSearchDialog {
             renderSearch();
 
             if (sourceCount == 0) {
-                statusView.setText(formatPopupStatus(0, 0, 0, 0));
+                boolean isPan = activeSearchMode == PanSearchHub.MODE_PAN_SEARCH;
+                statusView.setText(
+                        isPan
+                                ? "暂无可用盘搜源，可点击「盘搜配置」添加 PanSou 或自定义盘搜接口"
+                                : formatPopupStatus(0, 0, 0, 0));
                 headerMeta.setText("0 项");
-                emptyText.setText("当前仓库没有可搜索来源，请检查订阅配置。");
+                emptyText.setText(
+                        isPan
+                                ? "当前没有可用的盘搜来源。点击右上角「盘搜配置」添加 PanSou 实例或开启订阅盘搜提取。"
+                                : "当前仓库没有可搜索来源，请检查订阅配置。");
                 emptyScroll.setVisibility(View.VISIBLE);
                 recycler.setVisibility(View.GONE);
                 retryBtn.setVisibility(View.GONE);
@@ -785,7 +931,9 @@ final class TvDetailAllSourceSearchDialog {
                                 } finally {
                                     latency.put(
                                             site.key,
-                                            1L + android.os.SystemClock.elapsedRealtime() - started);
+                                            1L
+                                                    + android.os.SystemClock.elapsedRealtime()
+                                                    - started);
                                 }
                             },
                             (site, videos, outcome) ->
@@ -841,7 +989,8 @@ final class TvDetailAllSourceSearchDialog {
             if (Thread.currentThread().isInterrupted() || !alive()) return Collections.emptyList();
             Cms.Listing listing = TvNativeCheckClient.fetchPage(a, searchContext, site, keyword, 1);
             if (listing == null || listing.videos == null) return Collections.emptyList();
-            SearchVariants.VideoMatch matcher = TvSearchMatcher.queryRelevantMatcher(keyword);
+            SearchVariants.VideoMatch matcher =
+                    matcherForPopupSite(keyword, activeSearchMode, site);
             List<Cms.Video> videos = new ArrayList<>();
             Set<String> seen = new HashSet<>();
             for (Cms.Video video : listing.videos) {
@@ -964,7 +1113,7 @@ final class TvDetailAllSourceSearchDialog {
                     (v, keyCode, event) -> {
                         if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
                         if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                            return groupBtn.requestFocus() || closeBtn.requestFocus();
+                            return focusActiveHeaderModeButton();
                         } else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
                             if (focusFirstGridCard()) return true;
                             if (retryBtn != null && retryBtn.getVisibility() == View.VISIBLE) {
@@ -1099,9 +1248,12 @@ final class TvDetailAllSourceSearchDialog {
                 recycler.setVisibility(View.GONE);
                 emptyScroll.setVisibility(View.VISIBLE);
                 if (finished < sourceCount) {
+                    String scopeLabel =
+                            activeSearchMode == PanSearchHub.MODE_PAN_SEARCH ? "盘搜" : "订阅源";
                     emptyText.setText(
-                            "正在搜索"
-                                    + "「"
+                            "正在"
+                                    + scopeLabel
+                                    + "搜索「"
                                     + query
                                     + "」（已完成 "
                                     + finished
@@ -1110,7 +1262,10 @@ final class TvDetailAllSourceSearchDialog {
                                     + " 个来源）…");
                     retryBtn.setVisibility(View.GONE);
                 } else {
-                    emptyText.setText("当前范围内没有片源返回「" + query + "」的结果。");
+                    emptyText.setText(
+                            activeSearchMode == PanSearchHub.MODE_PAN_SEARCH
+                                    ? ("当前盘搜来源没有返回「" + query + "」的结果。")
+                                    : ("当前范围内没有片源返回「" + query + "」的结果。"));
                     retryBtn.setVisibility(View.VISIBLE);
                 }
                 adapter.setItems(Collections.emptyList());
@@ -1315,8 +1470,7 @@ final class TvDetailAllSourceSearchDialog {
                                     public boolean areContentsTheSame(int oldPos, int newPos) {
                                         TvSearchMatcher.Hit aHit = oldList.get(oldPos);
                                         TvSearchMatcher.Hit bHit = newList.get(newPos);
-                                        return TextUtils.equals(
-                                                        aHit.video.title, bHit.video.title)
+                                        return TextUtils.equals(aHit.video.title, bHit.video.title)
                                                 && TextUtils.equals(
                                                         aHit.video.poster, bHit.video.poster)
                                                 && TextUtils.equals(
@@ -1430,6 +1584,13 @@ final class TvDetailAllSourceSearchDialog {
                 holder.sourceBadge.setText(resultSourceLabel(site));
                 holder.titleView.setText(video.title == null ? "" : video.title);
                 String meta = resultMeta(video);
+                if (meta.isEmpty()
+                        && (activeSearchMode == PanSearchHub.MODE_PAN_SEARCH
+                                || PanSearchHub.isManagedSite(site))
+                        && video.remarks != null
+                        && !video.remarks.trim().isEmpty()) {
+                    meta = video.remarks.trim();
+                }
                 holder.metaView.setText(meta);
                 holder.metaView.setVisibility(meta.isEmpty() ? View.GONE : View.VISIBLE);
                 ImageLoader.unbindBitmapTarget(holder.posterImg);

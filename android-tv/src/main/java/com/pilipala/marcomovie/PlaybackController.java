@@ -418,7 +418,8 @@ final class PlaybackController {
         if (lastAttempt != null) return lastAttempt;
         if (lastErr instanceof Exception) throw (Exception) lastErr;
         if (lastErr != null) {
-            throw new java.io.IOException("推送播放解析失败：" + lastErr.getClass().getSimpleName(), lastErr);
+            throw new java.io.IOException(
+                    "推送播放解析失败：" + lastErr.getClass().getSimpleName(), lastErr);
         }
         return null;
     }
@@ -3076,6 +3077,10 @@ final class PlaybackController {
         com.pilipala.emby.EmbyLibrary.Reporter retained = a.embyReporter;
         if (retained != null && retained.matches(embySession)) a.embyReporter = null;
         else retained = null;
+        JSONObject fnosSession = ep.media.optJSONObject("fnosSession");
+        FnosEngine.Reporter retainedFnos = a.fnosReporter;
+        if (retainedFnos != null && retainedFnos.matches(fnosSession)) a.fnosReporter = null;
+        else retainedFnos = null;
         releasePlayer(a, true);
         a.activeDanmuContext = pageDanmuCtx;
         CrashReportStore.notePlayerOpeningStage(a, "ENTER_PAGE");
@@ -3123,6 +3128,7 @@ final class PlaybackController {
         } catch (Throwable ignored) {
         }
         a.embyReporter = retained;
+        a.fnosReporter = retainedFnos;
         a.playingBookmark = null;
         a.deferPlayingBookmarkUntilMigrationCommit = false;
         if (s != null
@@ -3135,6 +3141,14 @@ final class PlaybackController {
                             com.pilipala.emby.EmbyAccounts.open(a, s.api).track(embySession);
             } catch (Exception ignored) {
                 // Check-in setup must not prevent an already resolved video from playing.
+            }
+        }
+        if (s != null && s.api != null && FnosAccounts.isFnosApi(s.api) && fnosSession != null) {
+            try {
+                if (a.fnosReporter == null) {
+                    a.fnosReporter = FnosEngine.Reporter.fromSession(fnosSession);
+                }
+            } catch (Exception ignored) {
             }
         }
         String bookmarkId =
@@ -3167,12 +3181,21 @@ final class PlaybackController {
                 a.pendingHistoryMigration =
                         new WatchHistory.PendingMigration(saved.key(), s.key, bookmarkId);
             }
+            int fnosResumeMs = ep.media != null ? ep.media.optInt("fnosResumeMs", 0) : 0;
             int initialResume =
                     a.resumeAt > 0
                             ? a.resumeAt
                             : (a.resumeAt < 0
                                     ? 0
-                                    : (savedMatch != null ? savedMatch.resumePositionMs : 0));
+                                    : (savedMatch != null && savedMatch.resumePositionMs > 0
+                                            ? savedMatch.resumePositionMs
+                                            : Math.max(0, fnosResumeMs)));
+            if (a.resumeAt == 0
+                    && initialResume > 0
+                    && fnosResumeMs > 0
+                    && (savedMatch == null || savedMatch.resumePositionMs <= 0)) {
+                a.resumeAt = initialResume;
+            }
             String resolvedTmdb = TvCrossSourceHistoryMerger.resolveTmdbKey(a, s, v);
             if (resolvedTmdb.isEmpty() && saved != null) {
                 resolvedTmdb = WatchHistory.sanitizeTmdbKey(saved.tmdbKey);
@@ -3505,7 +3528,11 @@ final class PlaybackController {
                                                                             "_dvProfile5Detected")
                                                                     && engPref != 3));
                                     boolean preferMpvForMountedDisc =
-                                            requiresMpvForMountedDiscStream(playUrl)
+                                            requiresMpvForMountedDisc(
+                                                            playUrl,
+                                                            BlurayIsoProxy
+                                                                    .resolveLeasePrimaryVideoCodingType(
+                                                                            playUrl))
                                                     && drmScheme.isEmpty()
                                                     && !ep.media.optBoolean("_mpvFallback")
                                                     && MpvPlayer.isAvailable();
@@ -3804,6 +3831,47 @@ final class PlaybackController {
                                                                                     hasVideoTrack,
                                                                                     SystemClock
                                                                                             .elapsedRealtime());
+                                                                    if (!hasVideoTrack
+                                                                            && !(ready
+                                                                                    instanceof
+                                                                                    MpvPlayer)
+                                                                            && !ep.media
+                                                                                    .optString(
+                                                                                            "_blurayLeaseId",
+                                                                                            "")
+                                                                                    .isEmpty()
+                                                                            && MpvPlayer
+                                                                                    .isAvailable()
+                                                                            && !ep.media.optBoolean(
+                                                                                    "_autoMpvFallback")
+                                                                            && !ep.media.optBoolean(
+                                                                                    "_mpvFallback")) {
+                                                                        try {
+                                                                            ep.media.put(
+                                                                                    "_autoMpvFallback",
+                                                                                    true);
+                                                                        } catch (
+                                                                                Exception ignored) {
+                                                                        }
+                                                                        a.toast(
+                                                                                "当前原盘视频轨需兼容内核，正在切换 MPV 播放…");
+                                                                        a.ui.post(
+                                                                                () -> {
+                                                                                    if (ticket
+                                                                                                    == a.generation
+                                                                                            && sessionId
+                                                                                                    == a.playbackSessionId
+                                                                                            && !a
+                                                                                                    .isFinishing()) {
+                                                                                        playerPage(
+                                                                                                a,
+                                                                                                s,
+                                                                                                v,
+                                                                                                ep);
+                                                                                    }
+                                                                                });
+                                                                        return;
+                                                                    }
                                                                     syncChromeLoadingForOutputState(
                                                                             a,
                                                                             ready,
@@ -4346,6 +4414,7 @@ final class PlaybackController {
                                                                 }
                                                                 a.playing = false;
                                                                 stopEmbySession(a);
+                                                                stopFnosSession(a);
                                                                 a.playStatus.setText("播放结束");
                                                                 controls.completed();
                                                             });
@@ -5967,6 +6036,13 @@ final class PlaybackController {
                             && !ep.media.optBoolean("_mpvFallback")) {
                         ep.media.put("_mpvFallback", true);
                         canFallback = true;
+                    } else if (!(a.player instanceof MpvPlayer)
+                            && !ep.media.optString("_blurayLeaseId", "").isEmpty()
+                            && MpvPlayer.isAvailable()
+                            && !ep.media.optBoolean("_autoMpvFallback")
+                            && !ep.media.optBoolean("_mpvFallback")) {
+                        ep.media.put("_autoMpvFallback", true);
+                        canFallback = true;
                     } else if (surface != null
                             && surface.usesSurfaceView()
                             && !dvMpvSwDecode
@@ -6025,6 +6101,11 @@ final class PlaybackController {
         try {
             if (a.embyReporter != null)
                 a.embyReporter.update(a.player.getCurrentPosition(), !a.player.isPlaying());
+            if (a.fnosReporter != null)
+                a.fnosReporter.update(
+                        a.player.getCurrentPosition(),
+                        a.player.getDuration(),
+                        !a.player.isPlaying());
             if (a.seekGesture.active) previewSeek(a);
             else if (a.playbackControls == null || !a.playbackControls.isUserSeeking()) {
                 int rawPos = a.player.getCurrentPosition();
@@ -6110,6 +6191,9 @@ final class PlaybackController {
             if (a.playerChrome != null) a.playerChrome.update();
             if (a.embyReporter != null)
                 a.embyReporter.update(a.player.getCurrentPosition(), !a.playing);
+            if (a.fnosReporter != null)
+                a.fnosReporter.update(
+                        a.player.getCurrentPosition(), a.player.getDuration(), !a.playing);
         } catch (Exception error) {
             AppLog.w("PlaybackController", "togglePlayback failed", error);
         }
@@ -6578,6 +6662,7 @@ final class PlaybackController {
         a.playing = false;
         updatePlaybackScreenOn(a, false);
         stopEmbySession(a);
+        stopFnosSession(a);
         clearPendingHistoryMigration(a);
         showControls(a, false);
         if (a.playStatus != null) a.playStatus.setText(reason);
@@ -6798,6 +6883,21 @@ final class PlaybackController {
         a.embyReporter = null;
     }
 
+    static void stopFnosSession(MainActivity a) {
+        if (a.fnosReporter == null) return;
+        int position = 0;
+        int duration = 0;
+        try {
+            if (a.player != null && a.prepared) {
+                position = a.player.getCurrentPosition();
+                duration = a.player.getDuration();
+            }
+        } catch (Exception ignored) {
+        }
+        a.fnosReporter.stop(position, duration);
+        a.fnosReporter = null;
+    }
+
     static void releasePlayer(MainActivity a) {
         releasePlayer(a, false);
     }
@@ -6849,6 +6949,7 @@ final class PlaybackController {
         savePlaybackHistory(a, true);
         a.deferPlayingBookmarkUntilMigrationCommit = false;
         stopEmbySession(a);
+        stopFnosSession(a);
         a.miniMode = false;
         a.miniDetails = null;
         if (a.playbackControls != null) a.playbackControls.close();
@@ -6889,6 +6990,12 @@ final class PlaybackController {
         return lowerNoQuery.endsWith(".vob")
                 || lowerNoQuery.endsWith(".mpg")
                 || lowerNoQuery.endsWith(".mpeg");
+    }
+
+    static boolean requiresMpvForMountedDisc(String preparedUrl, int primaryVideoCodingType) {
+        if (requiresMpvForMountedDiscStream(preparedUrl)) return true;
+        return BlurayIsoProxy.isBlurayProxyUrl(preparedUrl)
+                && primaryVideoCodingType == BdavM2tsExtractor.STREAM_TYPE_VC1;
     }
 
     static boolean shouldProbeIsoOnPlaybackError(

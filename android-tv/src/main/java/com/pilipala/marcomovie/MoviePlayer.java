@@ -1718,6 +1718,71 @@ public class MoviePlayer {
                                         })
                                 .build();
             }
+            if (options.has("fnosSession")) {
+                final org.json.JSONObject fnosSess = options.optJSONObject("fnosSession");
+                final String fnosToken =
+                        fnosSess != null
+                                ? FnosClient.sanitizeHeaderValue(fnosSess.optString("token", ""))
+                                : "";
+                final String fnosBase =
+                        fnosSess != null
+                                ? FnosClient.normalizeBaseUrl(fnosSess.optString("baseUrl", ""))
+                                : "";
+                if (!fnosToken.isEmpty() && !fnosBase.isEmpty()) {
+                    final okhttp3.HttpUrl fnosServer = okhttp3.HttpUrl.parse(fnosBase);
+                    if (fnosServer != null
+                            && ("http".equals(fnosServer.scheme())
+                                    || "https".equals(fnosServer.scheme()))) {
+                        client =
+                                client.newBuilder()
+                                        .addNetworkInterceptor(
+                                                chain -> {
+                                                    okhttp3.Request req = chain.request();
+                                                    okhttp3.HttpUrl dest = req.url();
+                                                    boolean same =
+                                                            fnosServer
+                                                                            .scheme()
+                                                                            .equals(dest.scheme())
+                                                                    && fnosServer
+                                                                            .host()
+                                                                            .equals(dest.host())
+                                                                    && fnosServer.port()
+                                                                            == dest.port();
+                                                    okhttp3.Request.Builder rb = req.newBuilder();
+                                                    if (same) {
+                                                        String path = dest.encodedPath();
+                                                        String query = dest.query();
+                                                        rb.header(
+                                                                        "Authx",
+                                                                        FnosClient.genAuthx(
+                                                                                path, query))
+                                                                .header("Authorization", fnosToken)
+                                                                .header(
+                                                                        "Cookie",
+                                                                        FnosClient.COOKIE_RELAY)
+                                                                .header(
+                                                                        "x-trim-client",
+                                                                        FnosClient.CLIENT_TYPE)
+                                                                .header(
+                                                                        "x-trim-client-version",
+                                                                        FnosClient.CLIENT_VERSION);
+                                                    } else {
+                                                        rb.removeHeader("Authorization")
+                                                                .removeHeader("Authx")
+                                                                .removeHeader("x-trim-client")
+                                                                .removeHeader(
+                                                                        "x-trim-client-version");
+                                                        if (FnosClient.COOKIE_RELAY.equals(
+                                                                req.header("Cookie"))) {
+                                                            rb.removeHeader("Cookie");
+                                                        }
+                                                    }
+                                                    return chain.proceed(rb.build());
+                                                })
+                                        .build();
+                    }
+                }
+            }
             // An in-process proxy can read a cached prefix at memory speed, hiding its uplink.
             final StartupTransferRate startupRate =
                     !ijkMode
@@ -2054,25 +2119,33 @@ public class MoviePlayer {
             @Override
             public androidx.media3.extractor.Extractor[] createExtractors() {
                 return appendBdavM2tsExtractor(
-                        reorderDisguisedMp3Extractors(base.createExtractors()), parserRef[0]);
+                        reorderDisguisedMp3Extractors(base.createExtractors()),
+                        parserRef[0],
+                        java.util.Collections.emptyMap());
             }
 
             @Override
             public androidx.media3.extractor.Extractor[] createExtractors(
                     Uri uri, Map<String, java.util.List<String>> responseHeaders) {
+                Map<Integer, String> pidLanguages =
+                        uri != null
+                                ? BlurayIsoProxy.resolveLeasePidLanguages(uri.toString())
+                                : java.util.Collections.emptyMap();
                 return appendBdavM2tsExtractor(
                         reorderDisguisedMp3Extractors(base.createExtractors(uri, responseHeaders)),
-                        parserRef[0]);
+                        parserRef[0],
+                        pidLanguages);
             }
         };
     }
 
     private static androidx.media3.extractor.Extractor[] appendBdavM2tsExtractor(
             androidx.media3.extractor.Extractor[] list,
-            androidx.media3.extractor.text.SubtitleParser.Factory subtitleParsers) {
+            androidx.media3.extractor.text.SubtitleParser.Factory subtitleParsers,
+            Map<Integer, String> pidLanguages) {
         if (list == null) {
             return new androidx.media3.extractor.Extractor[] {
-                new BdavM2tsExtractor(subtitleParsers)
+                new BdavM2tsExtractor(subtitleParsers, pidLanguages)
             };
         }
         int insertAt = list.length;
@@ -2090,7 +2163,7 @@ public class MoviePlayer {
         androidx.media3.extractor.Extractor[] out =
                 new androidx.media3.extractor.Extractor[list.length + 1];
         System.arraycopy(list, 0, out, 0, insertAt);
-        out[insertAt] = new BdavM2tsExtractor(subtitleParsers);
+        out[insertAt] = new BdavM2tsExtractor(subtitleParsers, pidLanguages);
         System.arraycopy(list, insertAt, out, insertAt + 1, list.length - insertAt);
         return out;
     }
@@ -2254,7 +2327,9 @@ public class MoviePlayer {
         if (m.contains("eac3")) return "EAC3";
         if (m.contains("ac3")) return "AC3";
         if (m.contains("truehd")) return "TrueHD";
+        if (m.contains("dts-hd") || m.contains("dtshd")) return "DTS-HD";
         if (m.contains("dts")) return "DTS";
+        if (m.contains("raw") || m.contains("pcm")) return "LPCM";
         if (m.contains("flac")) return "FLAC";
         if (m.contains("opus")) return "Opus";
         if (m.contains("mp4a") || m.contains("aac")) return "AAC";
@@ -3172,7 +3247,8 @@ public class MoviePlayer {
                             manualVideoTrackOverride = false;
                             p.setForceHighestSupportedBitrate(false);
                         } else if (index == TRACK_AUTO_HIGHEST) {
-                            boolean liveStream = options != null && options.optBoolean("live", false);
+                            boolean liveStream =
+                                    options != null && options.optBoolean("live", false);
                             boolean forceHighest =
                                     shouldForceHighestSupportedBitrate(
                                             liveStream,

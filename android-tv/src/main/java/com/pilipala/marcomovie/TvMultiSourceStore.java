@@ -495,6 +495,11 @@ final class TvMultiSourceStore {
 
     static boolean isStableScopedKey(String key) {
         if (key == null) return false;
+        if (PanSearchHub.isManagedSiteKey(key)
+                || key.startsWith("fnos::")
+                || key.startsWith("emby::")) {
+            return false;
+        }
         int idx = key.lastIndexOf(KEY_SEPARATOR);
         if (idx <= 0 || idx + KEY_SEPARATOR.length() + 8 != key.length()) return false;
         return eightLowerHex(key, idx + KEY_SEPARATOR.length());
@@ -1651,7 +1656,8 @@ final class TvMultiSourceStore {
             if (!appendToExisting) {
                 for (SubscriptionRecord r : st.subscriptions) {
                     boolean enabled = existing.id.equals(r.id);
-                    if (r.enabled != enabled) r.lastUpdated = Math.max(updatedAt, r.lastUpdated + 1);
+                    if (r.enabled != enabled)
+                        r.lastUpdated = Math.max(updatedAt, r.lastUpdated + 1);
                     r.enabled = enabled;
                 }
             }
@@ -1802,8 +1808,10 @@ final class TvMultiSourceStore {
                 st.subscriptions.add(record);
             } else {
                 if (record.lastUpdated > updatedAt) return;
-                if (record.enabled == enabled && record.lastUpdated == updatedAt
-                        && entry.id.equals(record.libraryEntryId) && entry.name.equals(record.name)) return;
+                if (record.enabled == enabled
+                        && record.lastUpdated == updatedAt
+                        && entry.id.equals(record.libraryEntryId)
+                        && entry.name.equals(record.name)) return;
                 record.libraryEntryId = entry.id;
                 record.name = entry.name;
                 record.enabled = enabled;
@@ -1965,7 +1973,8 @@ final class TvMultiSourceStore {
                 (newName == null || newName.trim().isEmpty()) ? target.name : newName.trim();
         final String cleanOrigin = newOrigin == null ? "" : newOrigin.trim();
         final boolean originChanged =
-                !cleanOrigin.isEmpty() && !cleanOrigin.equals(target.origin == null ? "" : target.origin);
+                !cleanOrigin.isEmpty()
+                        && !cleanOrigin.equals(target.origin == null ? "" : target.origin);
 
         if (!originChanged) {
             return renameSubscription(library, subscriptionId, cleanName);
@@ -2554,8 +2563,7 @@ final class TvMultiSourceStore {
                             continue;
                         }
                         JSONObject pObj = new JSONObject(Cms.withoutComments(pRaw));
-                        JSONArray pDepots =
-                                pObj.optJSONArray(com.pilipala.source.Warehouse.DEPOTS);
+                        JSONArray pDepots = pObj.optJSONArray(com.pilipala.source.Warehouse.DEPOTS);
                         if (pDepots == null || pDepots.length() == 0) continue;
                         boolean matchesChild = false;
                         for (int d = 0; d < pDepots.length(); d++) {
@@ -2568,8 +2576,7 @@ final class TvMultiSourceStore {
                         }
                         if (matchesChild) {
                             String parentRoot =
-                                    Cms.optSafeString(
-                                                    pObj, com.pilipala.source.Warehouse.ROOT, "")
+                                    Cms.optSafeString(pObj, com.pilipala.source.Warehouse.ROOT, "")
                                             .trim();
                             if (parentRoot.isEmpty()) parentRoot = sub.origin;
                             if (firstWarehouse.isEmpty() && !parentRoot.isEmpty()) {
@@ -2915,6 +2922,7 @@ final class TvMultiSourceStore {
      * colliding subscriptions or guessing on ambiguous legacy keys.
      */
     private volatile long siteLookupIndexRevision = -1L;
+
     private volatile Map<String, List<SiteResolution.Candidate>> siteLookupIndex;
     private static final java.util.concurrent.ExecutorService SITE_INDEX_POOL =
             java.util.concurrent.Executors.newSingleThreadExecutor(
@@ -2982,9 +2990,7 @@ final class TvMultiSourceStore {
                                         s.name,
                                         rec.disabledSiteKeys.contains(normalizedRaw));
                         String[] indexKeys = {
-                            normalizedRaw,
-                            s.key,
-                            normalizeCrossDeviceRawKey(s.key)
+                            normalizedRaw, s.key, normalizeCrossDeviceRawKey(s.key)
                         };
                         for (String ik : indexKeys) {
                             if (ik == null || ik.isEmpty()) continue;
@@ -3120,14 +3126,17 @@ final class TvMultiSourceStore {
             return new SiteResolution(
                     SiteResolution.STATUS_AMBIGUOUS, null, null, lookupRawKey, "", "", matches);
         }
-        // Fallback when library is absent or not yet indexed: check unique raw-key match in activeConfig.
+        // Fallback when library is absent or not yet indexed: check unique raw-key match in
+        // activeConfig.
         if (activeConfig != null) {
             List<Cms.Site> activeMatches = new ArrayList<>();
             for (Cms.Site s : activeConfig.sites) {
                 if (s == null || s.key == null) continue;
                 String sRaw = normalizeCrossDeviceRawKey(s.key);
                 if (lookupRawKey.equals(sRaw)
-                        || (s.originalKey != null && lookupRawKey.equals(normalizeCrossDeviceRawKey(s.originalKey)))) {
+                        || (s.originalKey != null
+                                && lookupRawKey.equals(
+                                        normalizeCrossDeviceRawKey(s.originalKey)))) {
                     activeMatches.add(s);
                 }
             }
@@ -3145,12 +3154,18 @@ final class TvMultiSourceStore {
                         null);
             }
         }
-        return new SiteResolution(SiteResolution.STATUS_MISSING, null, null, lookupRawKey, "", "", null);
+        return new SiteResolution(
+                SiteResolution.STATUS_MISSING, null, null, lookupRawKey, "", "", null);
     }
 
     /** Returns true if the given stable site key belongs to a currently enabled subscription & site. */
     boolean isSiteCurrentlyEnabled(String stableKey) {
         if (stableKey == null || stableKey.trim().isEmpty()) return false;
+        if (PanSearchHub.isManagedSiteKey(stableKey)
+                || stableKey.startsWith("fnos_")
+                || stableKey.startsWith("emby_")) {
+            return true;
+        }
         State st = readState();
         if (!st.initialized) return true;
         if (st.enabledCount() == 0) return false;
@@ -3367,7 +3382,9 @@ final class TvMultiSourceStore {
                 }
             }
             if (active != null) {
-                if (activeConfig != null && activeConfig.depots != null && activeConfig.origin != null) {
+                if (activeConfig != null
+                        && activeConfig.depots != null
+                        && activeConfig.origin != null) {
                     String curOrigin = activeConfig.origin.trim();
                     for (int i = 0; i < activeConfig.depots.length(); i++) {
                         JSONObject dep = activeConfig.depots.optJSONObject(i);
@@ -3420,7 +3437,9 @@ final class TvMultiSourceStore {
                 }
             }
             if (active != null) {
-                if (activeConfig != null && activeConfig.depots != null && activeConfig.origin != null) {
+                if (activeConfig != null
+                        && activeConfig.depots != null
+                        && activeConfig.origin != null) {
                     String curOrigin = activeConfig.origin.trim();
                     if (!curOrigin.isEmpty()) {
                         for (int i = 0; i < activeConfig.depots.length(); i++) {

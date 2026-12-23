@@ -231,8 +231,7 @@ final class PanSearchHub {
         final String shareUrl;
         final String episodeLabel;
 
-        ShareLinkEntry(
-                String driveType, String driveLabel, String shareUrl, String episodeLabel) {
+        ShareLinkEntry(String driveType, String driveLabel, String shareUrl, String episodeLabel) {
             this.driveType = driveType;
             this.driveLabel = driveLabel;
             this.shareUrl = shareUrl;
@@ -281,7 +280,9 @@ final class PanSearchHub {
         if (ctx == null) return;
         prefs(ctx)
                 .edit()
-                .putInt(KEY_SEARCH_MODE, mode == MODE_PAN_SEARCH ? MODE_PAN_SEARCH : MODE_SUBSCRIPTION)
+                .putInt(
+                        KEY_SEARCH_MODE,
+                        mode == MODE_PAN_SEARCH ? MODE_PAN_SEARCH : MODE_SUBSCRIPTION)
                 .apply();
     }
 
@@ -378,8 +379,37 @@ final class PanSearchHub {
     }
 
     static boolean isManagedSite(Cms.Site site) {
-        if (site == null || site.api == null) return false;
-        return site.api.startsWith(PANSOU_PREFIX) || site.api.startsWith(PANAPI_PREFIX);
+        if (site == null) return false;
+        if (site.api != null
+                && (site.api.startsWith(PANSOU_PREFIX) || site.api.startsWith(PANAPI_PREFIX))) {
+            return true;
+        }
+        return isManagedSiteKey(site.key);
+    }
+
+    static boolean isManagedSiteKey(String siteKey) {
+        if (siteKey == null) return false;
+        return siteKey.startsWith("pansou::") || siteKey.startsWith("panapi::");
+    }
+
+    static boolean isManagedSiteKeyEnabled(Context ctx, String siteKey) {
+        if (!isManagedSiteKey(siteKey)) return false;
+        if (ctx == null) return true;
+        if (siteKey.startsWith("pansou::")) {
+            String id = siteKey.substring("pansou::".length()).trim();
+            for (PanSouInstance inst : listPanSouInstances(ctx)) {
+                if (id.equals(inst.id)) return inst.enabled;
+            }
+            return false;
+        }
+        if (siteKey.startsWith("panapi::")) {
+            String id = siteKey.substring("panapi::".length()).trim();
+            for (CustomPanApi api : listCustomApis(ctx)) {
+                if (id.equals(api.id)) return api.enabled;
+            }
+            return false;
+        }
+        return false;
     }
 
     /**
@@ -634,7 +664,9 @@ final class PanSearchHub {
                         Collections.singletonList(
                                 new ShareLinkEntry(
                                         drive, driveDisplayName(drive), trimmed, "分享资源"));
-                rec = new ShareItemRecord(trimmed, "网盘资源", "", driveDisplayName(drive), trimmed, "", single);
+                rec =
+                        new ShareItemRecord(
+                                trimmed, "网盘资源", "", driveDisplayName(drive), trimmed, "", single);
             }
             if (rec == null) {
                 return "{\"list\":[]}";
@@ -656,7 +688,9 @@ final class PanSearchHub {
                 SourceController.ensureProxy(activity, config);
                 Map<String, String> vault = NetdiskCookieSync.readVaultMap(activity);
                 String drive = TvCloudShareResolver.detectDriveFromLineName(flag);
-                if ("quark".equals(drive) || target.contains("pan.quark.cn") || target.contains("++")) {
+                if ("quark".equals(drive)
+                        || target.contains("pan.quark.cn")
+                        || target.contains("++")) {
                     String quarkCookie = vault.get("quark");
                     TvCloudShareResolver.QuarkShareSpec spec =
                             TvCloudShareResolver.parseQuarkShareSpec(target);
@@ -700,9 +734,7 @@ final class PanSearchHub {
             String cleanShare = PanSearchSupport.stripPushScheme(target);
             JSONObject res = new JSONObject();
             res.put("parse", 0);
-            res.put(
-                    "url",
-                    isShareLink(cleanShare) ? ("push://" + cleanShare) : target);
+            res.put("url", isShareLink(cleanShare) ? ("push://" + cleanShare) : target);
             return res.toString();
         }
 
@@ -712,8 +744,8 @@ final class PanSearchHub {
 
     // ==================== HTTP Execution & Universal Response Parser ====================
 
-    static List<ShareItemRecord> executePanSouSearch(
-            PanSouInstance inst, String keyword, int page) throws Exception {
+    static List<ShareItemRecord> executePanSouSearch(PanSouInstance inst, String keyword, int page)
+            throws Exception {
         String base = normalizePanSouBaseUrl(inst.baseUrl);
         if (base.isEmpty()) throw new IOException("PanSou 地址无效");
         Map<String, String> headers = new LinkedHashMap<>();
@@ -741,7 +773,9 @@ final class PanSearchHub {
             firstErr = e;
         }
         List<ShareItemRecord> parsed =
-                raw != null ? parseUniversalResponse(raw, keyword, "ps:" + inst.id) : Collections.emptyList();
+                raw != null
+                        ? parseUniversalResponse(raw, keyword, "ps:" + inst.id)
+                        : Collections.emptyList();
         if (!parsed.isEmpty()) return parsed;
 
         // Fallback to PanSou POST /api/search JSON contract
@@ -811,8 +845,8 @@ final class PanSearchHub {
         }
     }
 
-    static List<ShareItemRecord> executeCustomApiSearch(
-            CustomPanApi api, String keyword, int page) throws Exception {
+    static List<ShareItemRecord> executeCustomApiSearch(CustomPanApi api, String keyword, int page)
+            throws Exception {
         if (api == null || api.url == null || api.url.trim().isEmpty()) {
             throw new IOException("自定义接口地址为空");
         }
@@ -845,16 +879,8 @@ final class PanSearchHub {
                 urlStr = basePart + sep + "kw=" + encodedKw + "&res=merge" + pagePart + frag;
             } else {
                 urlStr =
-                        basePart
-                                + sep
-                                + "kw="
-                                + encodedKw
-                                + "&wd="
-                                + encodedKw
-                                + "&q="
-                                + encodedKw
-                                + pagePart
-                                + frag;
+                        basePart + sep + "kw=" + encodedKw + "&wd=" + encodedKw + "&q=" + encodedKw
+                                + pagePart + frag;
             }
         }
 
@@ -906,8 +932,7 @@ final class PanSearchHub {
         String pageStr = String.valueOf(page);
         while (m.find()) {
             String tok = m.group(0);
-            String replacement =
-                    ("{page}".equals(tok) || "{pg}".equals(tok)) ? pageStr : repKw;
+            String replacement = ("{page}".equals(tok) || "{pg}".equals(tok)) ? pageStr : repKw;
             m.appendReplacement(sb, Matcher.quoteReplacement(replacement));
         }
         m.appendTail(sb);
@@ -981,7 +1006,9 @@ final class PanSearchHub {
 
     private static void validateHttpUrlProtocol(URL u) throws IOException {
         String proto =
-                u == null || u.getProtocol() == null ? "" : u.getProtocol().toLowerCase(Locale.ROOT);
+                u == null || u.getProtocol() == null
+                        ? ""
+                        : u.getProtocol().toLowerCase(Locale.ROOT);
         if (!"http".equals(proto) && !"https".equals(proto)) {
             throw new IOException("不支持的协议: " + proto);
         }
@@ -1018,12 +1045,10 @@ final class PanSearchHub {
             boolean fastFail = RequestScope.isSearchFastFail();
             conn.setConnectTimeout(
                     Math.min(
-                            stepCap,
-                            RequestScope.boundedTimeoutMs(fastFail ? 5000 : 10000, 1200)));
+                            stepCap, RequestScope.boundedTimeoutMs(fastFail ? 5000 : 10000, 1200)));
             conn.setReadTimeout(
                     Math.min(
-                            stepCap,
-                            RequestScope.boundedTimeoutMs(fastFail ? 8000 : 15000, 1500)));
+                            stepCap, RequestScope.boundedTimeoutMs(fastFail ? 8000 : 15000, 1500)));
             conn.setInstanceFollowRedirects(false);
             conn.setRequestMethod(reqMethod);
             for (Map.Entry<String, String> e : reqHeaders.entrySet()) {
@@ -1252,7 +1277,9 @@ final class PanSearchHub {
             try {
                 if (trimmed.startsWith("[")) {
                     JSONArray arr = new JSONArray(trimmed);
-                    index = parseJsonItemArray(arr, fallbackTitle, idPrefix, seenShareUrls, out, index);
+                    index =
+                            parseJsonItemArray(
+                                    arr, fallbackTitle, idPrefix, seenShareUrls, out, index);
                     if (!out.isEmpty()) return out;
                 } else {
                     JSONObject root = new JSONObject(trimmed);
@@ -1269,7 +1296,9 @@ final class PanSearchHub {
                             String dk = driveKeys.next();
                             JSONArray bucket = merged.optJSONArray(dk);
                             if (bucket == null) continue;
-                            for (int i = 0; i < bucket.length() && out.size() < MAX_PARSED_ITEMS; i++) {
+                            for (int i = 0;
+                                    i < bucket.length() && out.size() < MAX_PARSED_ITEMS;
+                                    i++) {
                                 JSONObject row = bucket.optJSONObject(i);
                                 if (row == null) continue;
                                 String url = safeOptString(row, "url");
@@ -1334,13 +1363,17 @@ final class PanSearchHub {
                         "results", "list", "items", "rows", "records", "resources", "disks"
                     };
                     for (String ak : arrayKeys) {
-                        JSONArray arr =
-                                dataObj != null ? dataObj.optJSONArray(ak) : null;
+                        JSONArray arr = dataObj != null ? dataObj.optJSONArray(ak) : null;
                         if (arr == null) arr = root.optJSONArray(ak);
                         if (arr != null && arr.length() > 0) {
                             index =
                                     parseJsonItemArray(
-                                            arr, fallbackTitle, idPrefix, seenShareUrls, out, index);
+                                            arr,
+                                            fallbackTitle,
+                                            idPrefix,
+                                            seenShareUrls,
+                                            out,
+                                            index);
                         }
                     }
                     if (dataObj == null && root.optJSONArray("data") != null) {
@@ -1366,9 +1399,12 @@ final class PanSearchHub {
             String cleanTitle = cleanVideoTitle(entry.episodeLabel, fallbackTitle);
             List<ShareLinkEntry> single = Collections.singletonList(entry);
             String fallbackId =
-                    idPrefix + ":" + (++index) + ":" + Integer.toHexString(entry.shareUrl.hashCode());
-            String recId =
-                    buildStatelessRecordId(cleanTitle, fallbackTitle, single, fallbackId);
+                    idPrefix
+                            + ":"
+                            + (++index)
+                            + ":"
+                            + Integer.toHexString(entry.shareUrl.hashCode());
+            String recId = buildStatelessRecordId(cleanTitle, fallbackTitle, single, fallbackId);
             out.add(
                     new ShareItemRecord(
                             recId,
@@ -1501,7 +1537,9 @@ final class PanSearchHub {
             String finalRemarks =
                     remarks.isEmpty()
                             ? badgeSummary
-                            : (remarks.contains("盘") || remarks.contains("夸克") || remarks.contains("UC")
+                            : (remarks.contains("盘")
+                                            || remarks.contains("夸克")
+                                            || remarks.contains("UC")
                                     ? remarks
                                     : (badgeSummary + " · " + remarks));
             String cleanTitle = cleanVideoTitle(rawTitle, fallbackTitle);
@@ -1596,16 +1634,22 @@ final class PanSearchHub {
         String h = (hint == null ? "" : hint.toLowerCase(Locale.ROOT));
         if (u.contains("pan.quark.cn") || h.contains("quark") || h.contains("夸克")) return "quark";
         if (u.contains(".uc.cn") || "uc".equals(h) || h.contains("优汐")) return "uc";
-        if (u.contains("pan.baidu.com") || h.contains("baidu") || h.contains("bdy") || h.contains("百度"))
-            return "baidu";
+        if (u.contains("pan.baidu.com")
+                || h.contains("baidu")
+                || h.contains("bdy")
+                || h.contains("百度")) return "baidu";
         if (u.contains("aliyundrive.com")
                 || u.contains("alipan.com")
                 || h.contains("ali")
                 || h.contains("阿里")) return "aliyun";
-        if (u.contains("115.com") || u.contains("115cdn.com") || u.contains("anxia.com") || h.contains("115"))
-            return "115";
-        if (u.contains("cloud.189.cn") || h.contains("tianyi") || h.contains("189") || h.contains("天翼"))
-            return "tianyi";
+        if (u.contains("115.com")
+                || u.contains("115cdn.com")
+                || u.contains("anxia.com")
+                || h.contains("115")) return "115";
+        if (u.contains("cloud.189.cn")
+                || h.contains("tianyi")
+                || h.contains("189")
+                || h.contains("天翼")) return "tianyi";
         if (u.contains("pan.xunlei.com") || h.contains("xunlei") || h.contains("迅雷"))
             return "xunlei";
         if (u.contains("123pan.com")
@@ -1790,7 +1834,9 @@ final class PanSearchHub {
             String pwdId = sp[0];
             String passcode = sp[1];
             Map<String, String> h = new LinkedHashMap<>();
-            h.put("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) quark-cloud-drive/2.5.20");
+            h.put(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) quark-cloud-drive/2.5.20");
             h.put("Referer", "https://pan.quark.cn/");
             h.put("Accept", "application/json");
             h.put("Content-Type", "application/json; charset=utf-8");
@@ -2035,9 +2081,7 @@ final class PanSearchHub {
             actions.add(() -> showExtractedSitesDialog(a, extracted, onChanged));
         }
 
-        items.add(
-                (includeVod ? "✓ " : "○ ")
-                        + "同时将订阅源中的 4K 网盘影视站归入盘搜（如玩偶/木偶）");
+        items.add((includeVod ? "✓ " : "○ ") + "同时将订阅源中的 4K 网盘影视站归入盘搜（如玩偶/木偶）");
         actions.add(
                 () -> {
                     setIncludeNetdiskVodEnabled(a, !includeVod);
@@ -2047,11 +2091,7 @@ final class PanSearchHub {
 
         for (final PanSouInstance inst : pansous) {
             items.add(
-                    (inst.enabled ? "🟢 " : "⚪ ")
-                            + "[PanSou] "
-                            + inst.name
-                            + " · "
-                            + inst.baseUrl);
+                    (inst.enabled ? "🟢 " : "⚪ ") + "[PanSou] " + inst.name + " · " + inst.baseUrl);
             actions.add(() -> showEditPanSouDialog(a, inst, onChanged));
         }
 
@@ -2108,8 +2148,7 @@ final class PanSearchHub {
                 .setNeutralButton(
                         "全部启用",
                         (d, w) -> {
-                            prefs(a)
-                                    .edit()
+                            prefs(a).edit()
                                     .putStringSet(KEY_DISABLED_EXTRACTED, Collections.emptySet())
                                     .apply();
                             notifyConfigUpdated(a, onChanged);
@@ -2182,11 +2221,7 @@ final class PanSearchHub {
                                                                             + hits.size()
                                                                             + " 条网盘分享结果"));
                                         } catch (Exception err) {
-                                            a.ui.post(
-                                                    () ->
-                                                            a.notice(
-                                                                    "测试失败："
-                                                                            + a.message(err)));
+                                            a.ui.post(() -> a.notice("测试失败：" + a.message(err)));
                                         }
                                     });
                         });
@@ -2275,12 +2310,7 @@ final class PanSearchHub {
         form.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
 
         final EditText nameInput =
-                buildFormField(
-                        a,
-                        form,
-                        "接口名称",
-                        "例如：自建聚合盘搜",
-                        existing != null ? existing.name : "");
+                buildFormField(a, form, "接口名称", "例如：自建聚合盘搜", existing != null ? existing.name : "");
         final EditText urlInput =
                 buildFormField(
                         a,
@@ -2341,11 +2371,7 @@ final class PanSearchHub {
                                                                             + hits.size()
                                                                             + " 条资源"));
                                         } catch (Exception err) {
-                                            a.ui.post(
-                                                    () ->
-                                                            a.notice(
-                                                                    "接口测试失败："
-                                                                            + a.message(err)));
+                                            a.ui.post(() -> a.notice("接口测试失败：" + a.message(err)));
                                         }
                                     });
                         });

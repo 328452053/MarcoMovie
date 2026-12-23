@@ -153,6 +153,7 @@ final class SourceController {
         if (s == null) return false;
         String api = s.api == null ? "" : s.api;
         return PanSearchHub.isManagedSite(s)
+                || api.startsWith(FnosAccounts.PREFIX)
                 || api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX)
                 || api.startsWith(AlistEngine.PREFIX)
                 || api.startsWith(TvNetdiskDriveClient.ENGINE_PREFIX)
@@ -290,7 +291,9 @@ final class SourceController {
                     }
                     SourceEngine raw;
                     String api = s.api == null ? "" : s.api;
-                    if (PanSearchHub.isManagedSite(s)) raw = PanSearchHub.openEngine(a, snapshot, s);
+                    if (PanSearchHub.isManagedSite(s))
+                        raw = PanSearchHub.openEngine(a, snapshot, s);
+                    else if (api.startsWith(FnosAccounts.PREFIX)) raw = new FnosEngine(a, s);
                     else if (api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX))
                         raw = new EmbyEngine(a, s);
                     else if (api.startsWith(AlistEngine.PREFIX)) raw = new AlistEngine(a, s);
