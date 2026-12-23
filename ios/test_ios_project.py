@@ -7289,8 +7289,96 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             sim_src,
         )
 
+    def test_v28_3_pure_textless_hd_poster_and_zero_title_overlap_guardrails(self) -> None:
+        """Guardrails for pure-textless HD poster pipeline, Vision OCR title/billing rejection, keyless TMDB ?image_language=xx, v5 cache migration, and zero titled-poster pre-paint behind ClearLogo."""
+        # 1. Core Vision OCR pure-textless verifier (UIKit-free in MarcoIOSCore)
+        filter_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "BookCoverArtworkFilter.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"(?m)^\s*import\s+UIKit\b", filter_src))
+        for token in (
+            "public enum TextlessPosterOcrVerifier",
+            "public static let promoAndBillingMarkers: [String]",
+            "public static func evaluateObservations(",
+            "public static func isTextlessKeyArt(",
+            "public static func isTextlessKeyArtAsync(",
+            "clearlogo_zone_cjk_typography",
+            "burned_in_title_match",
+        ):
+            self.assertIn(token, filter_src, f"BookCoverArtworkFilter.swift missing {token}")
+
+        # 2. TMDB keyless ?image_language=xx web channel + strict requirePureTextless candidate selector
+        tmdb_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "TmdbNetworkCoordinator.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            'URLQueryItem(name: "image_language", value: "xx")',
+            "forceTextlessLanguage: true",
+            'defaultIso639WhenUntagged: "zh"',
+            "public static func selectTopTextlessKeyArtPaths(",
+            "requirePureTextless: Bool = false",
+        ):
+            self.assertIn(token, tmdb_src, f"TmdbNetworkCoordinator.swift missing {token}")
+
+        # 3. PosterImageLoader v5 cache migration, Vision pure-textless gates, and multi-candidate Douban wallpapers/posters/stills
+        loader_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "PosterImageLoader.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            'public static let keyArtCacheSchemaV5UserDefaultsKey = "marco.poster.keyart_cache_schema_v5"',
+            "public static func isTextlessKeyArtVerifiedForTesting(",
+            "allowCleanBackdropRescue: Bool = false",
+            "requireVisionTextless: true",
+            "case portraitWallpaperW",
+            "case portraitStillS",
+            "allowMultiplePortraitCandidates: Bool = false",
+            "TextlessPosterOcrVerifier.isTextlessKeyArtAsync(",
+        ):
+            self.assertIn(token, loader_src, f"PosterImageLoader.swift missing {token}")
+
+        # 4. UI views behind CinemaDepthTitleView (`艺术字`) must await pure-textless key-art first instead of pre-painting titled shelf thumbnails
+        for rel_path, expected_tokens in (
+            (
+                "Features/Home/HomeViewController.swift",
+                ("shouldAwaitPureTextlessFirst", "allowCleanBackdropRescue: true"),
+            ),
+            (
+                "Features/Detail/VideoDetailViewController.swift",
+                ("shouldAwaitPureTextlessFirst", "allowCleanBackdropRescue: true"),
+            ),
+            (
+                "Features/Home/StudioRibbonHelixViewController.swift",
+                ("textlessTokens", "loadTextlessKeyArt("),
+            ),
+            (
+                "Features/Detail/SplitMiniPlayerViewController.swift",
+                ("shouldAwaitPureTextlessFirst", "allowCleanBackdropRescue: true"),
+            ),
+        ):
+            vc_src = (IOS_DIR / "Sources" / "MarcoMovieIOS" / rel_path).read_text(encoding="utf-8")
+            for tok in expected_tokens:
+                self.assertIn(tok, vc_src, f"{rel_path} missing {tok}")
+
+        # 5. Core unit test & Simulator test coverage
+        core_test_src = (
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "NetdiskDanmuApiActorProfileAndAiFixesTests.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"(?m)^\s*import\s+UIKit\b", core_test_src))
+        self.assertIn(
+            "func testPureTextlessPosterVisionOcrEvaluatorTmdbPureTextlessAndReadOnlyXxWebChannel()",
+            core_test_src,
+        )
+        sim_src = (
+            IOS_DIR / "Tests" / "MarcoMovieIOSSimulatorTests" / "IOSSimulatorVerificationTests.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "func testSim31_PureTextlessHdPosterOcrGateCacheSchemaV5AndDoubanMultiCandidates()",
+            sim_src,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 

@@ -9822,6 +9822,145 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         window.layoutIfNeeded()
         XCTAssertEqual(store.storage.aiConfig().activeProfileId, "ai_sim_3")
     }
+
+    // MARK: - Sim Test 31: Pure Textless HD Poster Vision OCR Gate, Cache Schema V5 Migration & Douban Multi-Candidate Extraction
+
+    func testSim31_PureTextlessHdPosterOcrGateCacheSchemaV5AndDoubanMultiCandidates() async throws {
+        // 1. Key-art cache schema v5 key + disk prefix backward compatibility
+        XCTAssertEqual(
+            PosterImageLoader.keyArtCacheSchemaV5UserDefaultsKey,
+            "marco.poster.keyart_cache_schema_v5"
+        )
+        XCTAssertTrue(
+            PosterImageLoader.textlessDiskCacheKeyForTesting("庆余年|2024|P").hasPrefix("textless_v3|"),
+            "Disk cache key prefix must stay textless_v3| while v5 schema flag triggers one-time stale titled-cache purge"
+        )
+        XCTAssertTrue(
+            UserDefaults.standard.bool(forKey: PosterImageLoader.keyArtCacheSchemaV5UserDefaultsKey),
+            "PosterImageLoader initialization must mark keyArtCacheSchemaV5UserDefaultsKey == true after one-time migration"
+        )
+
+        // 2. Douban Rexxar portrait extraction: legacy mode keeps index 0 only, while pure-textless mode scans multiple candidates
+        let rexxarPhotosPayload: [String: Any] = [
+            "photos": [
+                [
+                    "image": [
+                        "large": [
+                            "url": "https://img1.doubanio.com/view/photo/l/public/p10001.jpg",
+                            "width": 1000,
+                            "height": 1500,
+                        ],
+                    ],
+                ],
+                [
+                    "image": [
+                        "large": [
+                            "url": "https://img1.doubanio.com/view/photo/l/public/p10002.jpg",
+                            "width": 1200,
+                            "height": 1800,
+                        ],
+                    ],
+                ],
+                [
+                    "image": [
+                        "large": [
+                            "url": "https://img1.doubanio.com/view/photo/l/public/p10003_landscape.jpg",
+                            "width": 1920,
+                            "height": 1080,
+                        ],
+                    ],
+                ],
+            ],
+        ]
+        let singleLegacy = PosterImageLoader.extractDoubanRexxarPhotoUrlsForTesting(
+            from: rexxarPhotosPayload,
+            preferPortrait: true,
+            allowMultiplePortraitCandidates: false
+        )
+        XCTAssertEqual(singleLegacy.count, 1, "Legacy default must still inspect index 0 only")
+        let multiCandidates = PosterImageLoader.extractDoubanRexxarPhotoUrlsForTesting(
+            from: rexxarPhotosPayload,
+            preferPortrait: true,
+            allowMultiplePortraitCandidates: true
+        )
+        XCTAssertEqual(
+            multiCandidates.count,
+            2,
+            "Pure-textless multi-candidate Douban scan must collect all vertical portrait posters/wallpapers while excluding horizontal items"
+        )
+
+        // 3. Live UIGraphicsImageRenderer + Apple Vision OCR verification on Simulator:
+        //    (a) Clean pure-textless 1000x1500 cinematic key-art poster MUST PASS
+        let posterSize = CGSize(width: 1000, height: 1500)
+        let rendererFormat = UIGraphicsImageRendererFormat()
+        rendererFormat.scale = 1.0
+        rendererFormat.opaque = true
+
+        let cleanTextlessPoster = UIGraphicsImageRenderer(size: posterSize, format: rendererFormat).image { ctx in
+            let cg = ctx.cgContext
+            let colors = [
+                UIColor(red: 0.08, green: 0.11, blue: 0.19, alpha: 1.0).cgColor,
+                UIColor(red: 0.18, green: 0.24, blue: 0.36, alpha: 1.0).cgColor,
+                UIColor(red: 0.05, green: 0.06, blue: 0.10, alpha: 1.0).cgColor,
+            ] as CFArray
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0.0, 0.52, 1.0]) {
+                cg.drawLinearGradient(
+                    grad,
+                    start: CGPoint(x: 0, y: 0),
+                    end: CGPoint(x: posterSize.width, y: posterSize.height),
+                    options: []
+                )
+            }
+            // Draw clean textless silhouette / sun-disc key-art geometry (zero typography)
+            cg.setFillColor(UIColor(red: 0.86, green: 0.58, blue: 0.24, alpha: 0.85).cgColor)
+            cg.fillEllipse(in: CGRect(x: 260, y: 260, width: 480, height: 480))
+            cg.setFillColor(UIColor(red: 0.10, green: 0.12, blue: 0.16, alpha: 1.0).cgColor)
+            cg.fill(CGRect(x: 0, y: 980, width: 1000, height: 520))
+        }
+        let cleanPassed = await PosterImageLoader.isTextlessKeyArtVerifiedForTesting(
+            cleanTextlessPoster,
+            preferPortrait: true,
+            targetTitle: "沙丘2",
+            originalTitle: "Dune: Part Two"
+        )
+        XCTAssertTrue(cleanPassed, "Pure textless 1000x1500 HD key-art poster must pass Vision textless verification")
+
+        //    (b) Titled poster with burned-in title + billing in the ClearLogo zone MUST BE REJECTED
+        let titledPoster = UIGraphicsImageRenderer(size: posterSize, format: rendererFormat).image { ctx in
+            cleanTextlessPoster.draw(in: CGRect(origin: .zero, size: posterSize))
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = .center
+            let titleAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 112, weight: .heavy),
+                .foregroundColor: UIColor.white,
+                .paragraphStyle: paragraph,
+            ]
+            let subAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 48, weight: .bold),
+                .foregroundColor: UIColor.white,
+                .paragraphStyle: paragraph,
+            ]
+            NSString(string: "DUNE: PART TWO").draw(
+                in: CGRect(x: 60, y: 1020, width: 880, height: 150),
+                withAttributes: titleAttrs
+            )
+            NSString(string: "DIRECTED BY DENIS VILLENEUVE").draw(
+                in: CGRect(x: 60, y: 1200, width: 880, height: 80),
+                withAttributes: subAttrs
+            )
+            _ = ctx
+        }
+        let titledPassed = await PosterImageLoader.isTextlessKeyArtVerifiedForTesting(
+            titledPoster,
+            preferPortrait: true,
+            targetTitle: "沙丘2",
+            originalTitle: "Dune: Part Two"
+        )
+        XCTAssertFalse(
+            titledPassed,
+            "Poster carrying burned-in work title and billing typography in ClearLogo zone MUST be rejected by Vision textless gate"
+        )
+    }
 }
 #endif
 

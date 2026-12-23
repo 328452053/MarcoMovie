@@ -3,6 +3,15 @@
 import CryptoKit
 import Foundation
 import XCTest
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+#if canImport(CoreText)
+import CoreText
+#endif
+#if canImport(Vision)
+import Vision
+#endif
 @testable import MarcoIOSCore
 
 private final class V28MockURLProtocol: URLProtocol {
@@ -1671,5 +1680,312 @@ final class NetdiskDanmuApiActorProfileAndAiFixesTests: XCTestCase {
             "AiService.complete must fail over strictly in [primary -> custom card order] and completely skip disabled cards"
         )
     }
+
+    // MARK: - 9. Pure Textless HD Poster Vision OCR Verifier, TMDB `requirePureTextless`, & Read-Only `?image_language=xx`
+
+    func testPureTextlessPosterVisionOcrEvaluatorTmdbPureTextlessAndReadOnlyXxWebChannel() async throws {
+        // 1. Deterministic TextlessPosterOcrVerifier observation matrix
+        XCTAssertTrue(
+            TextlessPosterOcrVerifier.evaluateObservations([], targetTitle: "庆余年").isTextless,
+            "Zero OCR text boxes must pass as pure textless"
+        )
+        let tinyPropSign = TextlessPosterOcrVerifier.OcrTextBox(
+            text: "CAFE",
+            confidence: 0.88,
+            minX: 0.72,
+            minY: 0.76,
+            width: 0.06,
+            height: 0.016
+        )
+        XCTAssertTrue(
+            TextlessPosterOcrVerifier.evaluateObservations([tinyPropSign], targetTitle: "庆余年").isTextless,
+            "Tiny background scene prop sign outside ClearLogo zone must not false-reject clean key-art"
+        )
+
+        let cjkTitleBox = TextlessPosterOcrVerifier.OcrTextBox(
+            text: "庆余年",
+            confidence: 0.96,
+            minX: 0.22,
+            minY: 0.24,
+            width: 0.48,
+            height: 0.09
+        )
+        let cjkEval = TextlessPosterOcrVerifier.evaluateObservations([cjkTitleBox], targetTitle: "庆余年 第二季")
+        XCTAssertFalse(cjkEval.isTextless)
+        XCTAssertEqual(cjkEval.rejectionReason, "burned_in_title_match")
+
+        let latinTitleBox = TextlessPosterOcrVerifier.OcrTextBox(
+            text: "DUNE PART TWO",
+            confidence: 0.94,
+            minX: 0.18,
+            minY: 0.20,
+            width: 0.64,
+            height: 0.07
+        )
+        let latinEval = TextlessPosterOcrVerifier.evaluateObservations(
+            [latinTitleBox],
+            targetTitle: "沙丘2",
+            originalTitle: "Dune: Part Two"
+        )
+        XCTAssertFalse(latinEval.isTextless)
+        XCTAssertEqual(latinEval.rejectionReason, "burned_in_title_match")
+
+        for markerText in ["张若昀 领衔主演", "腾讯视频全网独播", "Directed by Denis Villeneuve"] {
+            let billingBox = TextlessPosterOcrVerifier.OcrTextBox(
+                text: markerText,
+                confidence: 0.90,
+                minX: 0.15,
+                minY: 0.68,
+                width: 0.50,
+                height: 0.025
+            )
+            let billingEval = TextlessPosterOcrVerifier.evaluateObservations([billingBox], targetTitle: "未知剧集")
+            XCTAssertFalse(billingEval.isTextless, "Poster carrying '\(markerText)' must be rejected")
+            XCTAssertEqual(billingEval.rejectionReason?.hasPrefix("promo_or_billing_marker"), true)
+        }
+
+        let clearLogoZoneSlogan = TextlessPosterOcrVerifier.OcrTextBox(
+            text: "风云再起",
+            confidence: 0.91,
+            minX: 0.28,
+            minY: 0.28,
+            width: 0.34,
+            height: 0.036
+        )
+        let zoneEval = TextlessPosterOcrVerifier.evaluateObservations([clearLogoZoneSlogan], targetTitle: "少年歌行")
+        XCTAssertFalse(zoneEval.isTextless)
+        XCTAssertEqual(zoneEval.rejectionReason, "clearlogo_zone_cjk_typography")
+
+        let giantSingleGlyph = TextlessPosterOcrVerifier.OcrTextBox(
+            text: "镖",
+            confidence: 0.93,
+            minX: 0.38,
+            minY: 0.36,
+            width: 0.18,
+            height: 0.14
+        )
+        let singleGlyphEval = TextlessPosterOcrVerifier.evaluateObservations([giantSingleGlyph], targetTitle: "大漠风歌")
+        XCTAssertFalse(singleGlyphEval.isTextless)
+        XCTAssertEqual(singleGlyphEval.rejectionReason, "giant_single_cjk_glyph")
+
+        // 2. Live CoreGraphics + CoreText + Apple Vision OCR check (UIKit-free)
+        #if canImport(CoreGraphics) && canImport(CoreText) && canImport(Vision)
+        let imgW = 800
+        let imgH = 1200
+        if let cleanCtx = CGContext(
+            data: nil,
+            width: imgW,
+            height: imgH,
+            bitsPerComponent: 8,
+            bytesPerRow: imgW * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) {
+            cleanCtx.setFillColor(red: 0.09, green: 0.12, blue: 0.20, alpha: 1.0)
+            cleanCtx.fill(CGRect(x: 0, y: 0, width: imgW, height: imgH))
+            cleanCtx.setFillColor(red: 0.82, green: 0.52, blue: 0.20, alpha: 0.9)
+            cleanCtx.fillEllipse(in: CGRect(x: 200, y: 520, width: 400, height: 400))
+            if let cleanCg = cleanCtx.makeImage() {
+                let cleanOk = await TextlessPosterOcrVerifier.isTextlessKeyArtAsync(
+                    cgImage: cleanCg,
+                    targetTitle: "沙丘2",
+                    originalTitle: "Dune: Part Two"
+                )
+                XCTAssertTrue(cleanOk, "Clean geometric CGImage without typography must pass Vision textless verifier")
+            }
+
+            let ctFont = CTFontCreateWithName("Helvetica-Bold" as CFString, 76, nil)
+            let attrs: [CFString: Any] = [
+                kCTFontAttributeName: ctFont,
+                kCTForegroundColorFromContextAttributeName: kCFBooleanTrue!,
+            ]
+            if let attrStr = CFAttributedStringCreate(kCFAllocatorDefault, "DUNE PART TWO" as CFString, attrs as CFDictionary) {
+                let line = CTLineCreateWithAttributedString(attrStr)
+                cleanCtx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                cleanCtx.textPosition = CGPoint(x: 72, y: 240)
+                CTLineDraw(line, cleanCtx)
+            }
+            if let titledCg = cleanCtx.makeImage() {
+                let titledOk = await TextlessPosterOcrVerifier.isTextlessKeyArtAsync(
+                    cgImage: titledCg,
+                    targetTitle: "沙丘2",
+                    originalTitle: "Dune: Part Two"
+                )
+                XCTAssertFalse(titledOk, "CGImage with rendered title typography must be rejected by Vision textless verifier")
+            }
+        }
+        #endif
+
+        // 3. TMDB `requirePureTextless: true` strictly rejects zh/ja/en titled posters across standard & anime modes
+        let mixedImagesJson: [String: Any] = [
+            "posters": [
+                [
+                    "file_path": "/zh_titled_high_vote.jpg",
+                    "iso_639_1": "zh",
+                    "iso_3166_1": "CN",
+                    "width": 2000,
+                    "height": 3000,
+                    "vote_average": 9.6,
+                    "vote_count": 40,
+                ],
+                [
+                    "file_path": "/ja_titled_anime.jpg",
+                    "iso_639_1": "ja",
+                    "width": 2000,
+                    "height": 3000,
+                    "vote_average": 9.4,
+                    "vote_count": 32,
+                ],
+                [
+                    "file_path": "/en_titled_poster.jpg",
+                    "iso_639_1": "en",
+                    "width": 2000,
+                    "height": 3000,
+                    "vote_average": 9.1,
+                    "vote_count": 28,
+                ],
+                [
+                    "file_path": "/pure_textless_null_1.jpg",
+                    "iso_639_1": NSNull(),
+                    "width": 2000,
+                    "height": 3000,
+                    "vote_average": 5.8,
+                    "vote_count": 8,
+                ],
+                [
+                    "file_path": "/pure_textless_xx_2.jpg",
+                    "iso_639_1": "xx",
+                    "width": 1600,
+                    "height": 2400,
+                    "vote_average": 5.4,
+                    "vote_count": 4,
+                ],
+            ],
+            "backdrops": [
+                [
+                    "file_path": "/zh_titled_backdrop.jpg",
+                    "iso_639_1": "zh",
+                    "width": 3840,
+                    "height": 2160,
+                    "vote_average": 9.2,
+                    "vote_count": 25,
+                ],
+                [
+                    "file_path": "/clean_textless_backdrop.jpg",
+                    "iso_639_1": NSNull(),
+                    "width": 3840,
+                    "height": 2160,
+                    "vote_average": 6.5,
+                    "vote_count": 12,
+                ],
+            ],
+        ]
+
+        let topPureStandard = TmdbNetworkCoordinator.selectTopTextlessKeyArtPaths(
+            fromImagesJson: mixedImagesJson,
+            preferPortrait: true,
+            requirePureTextless: true,
+            preferAnime: false,
+            limit: 4
+        )
+        XCTAssertEqual(
+            topPureStandard,
+            ["/pure_textless_null_1.jpg", "/pure_textless_xx_2.jpg"],
+            "requirePureTextless must return ONLY null/xx textless posters and never include zh/ja/en titled posters"
+        )
+
+        let topPureAnime = TmdbNetworkCoordinator.selectTopTextlessKeyArtPaths(
+            fromImagesJson: mixedImagesJson,
+            preferPortrait: true,
+            requirePureTextless: true,
+            preferAnime: true,
+            limit: 4
+        )
+        XCTAssertEqual(
+            topPureAnime,
+            ["/pure_textless_null_1.jpg", "/pure_textless_xx_2.jpg"],
+            "Even when preferAnime == true, requirePureTextless must strictly exclude zh/ja titled anime covers"
+        )
+
+        let topPureLandscape = TmdbNetworkCoordinator.selectTopTextlessKeyArtPaths(
+            fromImagesJson: mixedImagesJson,
+            preferPortrait: false,
+            requirePureTextless: true,
+            targetAspectRatio: 16.0 / 9.0,
+            limit: 4
+        )
+        XCTAssertEqual(topPureLandscape, ["/clean_textless_backdrop.jpg"])
+
+        let titledOnlyJson: [String: Any] = [
+            "posters": [
+                [
+                    "file_path": "/only_zh_titled.jpg",
+                    "iso_639_1": "zh",
+                    "width": 2000,
+                    "height": 3000,
+                    "vote_average": 8.8,
+                    "vote_count": 15,
+                ],
+            ],
+        ]
+        XCTAssertNil(
+            TmdbNetworkCoordinator.selectBestTextlessKeyArtPath(
+                fromImagesJson: titledOnlyJson,
+                preferPortrait: true,
+                requirePureTextless: true
+            ),
+            "When TMDB only has language-tagged titled posters, requirePureTextless must return nil so clean backdrop/textless channels rescue"
+        )
+
+        // 4. Keyless TMDB web HTML parser: untagged localized `/images/posters` vs `?image_language=xx`
+        let localizedHtml = """
+        <ul class="images posters">
+          <li class="card">
+            <a href="https://image.tmdb.org/t/p/original/untagged_localized_zh.jpg"></a>
+            <div class="info"><span>2000x3000</span></div>
+          </li>
+          <li class="card">
+            <a href="https://image.tmdb.org/t/p/original/explicit_no_language.jpg"></a>
+            <div class="info"><span>2000x3000</span><span>无语言</span></div>
+          </li>
+        </ul>
+        """
+        let parsedLocalized = TmdbNetworkCoordinator.parseReadOnlyTmdbImagesPage(
+            html: localizedHtml,
+            kind: "posters",
+            forceTextlessLanguage: false,
+            defaultIso639WhenUntagged: "zh"
+        )
+        XCTAssertEqual(parsedLocalized.count, 2)
+        XCTAssertEqual(
+            parsedLocalized[0]["iso_639_1"] as? String,
+            "zh",
+            "Untagged cards on default localized /images/posters page must inherit defaultIso639WhenUntagged ('zh') instead of masquerading as textless"
+        )
+        XCTAssertTrue(
+            parsedLocalized[1]["iso_639_1"] is NSNull,
+            "Cards explicitly labeled '无语言' / 'No Language' must remain NSNull() pure textless"
+        )
+
+        let xxTabHtml = """
+        <ul class="images posters">
+          <li class="card">
+            <a href="https://image.tmdb.org/t/p/original/xx_tab_clean_poster.jpg"></a>
+            <div class="info"><span>2000x3000</span></div>
+          </li>
+        </ul>
+        """
+        let parsedXxTab = TmdbNetworkCoordinator.parseReadOnlyTmdbImagesPage(
+            html: xxTabHtml,
+            kind: "posters",
+            forceTextlessLanguage: true
+        )
+        XCTAssertEqual(parsedXxTab.count, 1)
+        XCTAssertTrue(
+            parsedXxTab[0]["iso_639_1"] is NSNull,
+            "Cards fetched from ?image_language=xx tab with forceTextlessLanguage: true must always be tagged NSNull() pure textless"
+        )
+    }
 }
+
 

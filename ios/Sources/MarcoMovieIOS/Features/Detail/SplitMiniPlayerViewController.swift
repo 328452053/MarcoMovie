@@ -176,6 +176,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private var depotSwitchTask: Task<Void, Never>?
     private var depotSearchTask: Task<Void, Never>?
     private var posterToken: PosterImageLoadToken?
+    private var textlessKeyArtToken: UUID?
     private var artworkLoadGeneration: UInt64 = 0
     private var stateObserver: NSObjectProtocol?
     private var postureObserver: NSObjectProtocol?
@@ -455,6 +456,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
         depotSearchTask?.cancel()
         networkRecoveryDebounceTask?.cancel()
         posterToken?.cancel()
+        if let token = textlessKeyArtToken {
+            PosterImageLoader.shared.cancelTextlessKeyArtLoad(token)
+        }
         failoverToastHideWorkItem?.cancel()
         if let observer = stateObserver {
             NotificationCenter.default.removeObserver(observer)
@@ -5676,6 +5680,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
         posterToken?.cancel()
         posterToken = nil
+        if let token = textlessKeyArtToken {
+            PosterImageLoader.shared.cancelTextlessKeyArtLoad(token)
+            textlessKeyArtToken = nil
+        }
         artworkLoadGeneration &+= 1
         let expectedGen = artworkLoadGeneration
 
@@ -5688,6 +5696,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let animeDecision = AnimeContextResolver.resolve(video: displayVideo, override: activeSeriesOverride)
         let wantMotionComic = animeDecision.isMotionComic
         let isAnime = animeDecision.isAnime
+        let shouldAwaitPureTextlessFirst = !isPrivate && !lookupTitle.isEmpty && !store.isSimulatorDemoMode
 
         // Priority 1: 0ms handoff image passed directly from Stage 1 (zero placeholder flash)
         var hasImmediateArtwork = false
@@ -5701,36 +5710,40 @@ public final class SplitMiniPlayerViewController: UIViewController,
                       year: lookupYear,
                       preferPortrait: false,
                       wantMotionComic: wantMotionComic,
-                      isAnime: isAnime
+                      isAnime: isAnime,
+                      allowCleanBackdropRescue: true
                   ) ?? PosterImageLoader.shared.cachedTextlessKeyArt(
                       title: lookupTitle,
                       year: lookupYear,
                       preferPortrait: true,
                       wantMotionComic: wantMotionComic,
-                      isAnime: isAnime
+                      isAnime: isAnime,
+                      allowCleanBackdropRescue: true
                   )
         {
             // Priority 2: 0ms shared textless key-art cache (landscape preferred, portrait fallback)
             miniStagePosterView.image = cachedKeyArt
             currentPosterImage = cachedKeyArt
             hasImmediateArtwork = true
-        } else if let cached = PosterImageLoader.shared.cachedImage(
-            urlString: primaryUrl,
-            headers: siteHeaders,
-            isPrivate: isPrivate,
-            title: displayVideo.title,
-            year: displayVideo.year,
-            preferHighRes: true,
-            maxPixelDimension: 1440,
-            wantMotionComic: wantMotionComic,
-            isAnime: isAnime
-        ) {
-            // Priority 3: 0ms high-res memory cache hit
+        } else if !shouldAwaitPureTextlessFirst,
+                  let cached = PosterImageLoader.shared.cachedImage(
+                      urlString: primaryUrl,
+                      headers: siteHeaders,
+                      isPrivate: isPrivate,
+                      title: displayVideo.title,
+                      year: displayVideo.year,
+                      preferHighRes: true,
+                      maxPixelDimension: 1440,
+                      wantMotionComic: wantMotionComic,
+                      isAnime: isAnime
+                  )
+        {
+            // Priority 3: 0ms high-res memory cache hit (Simulator Demo Mode / Privacy Space)
             miniStagePosterView.image = cached
             currentPosterImage = cached
             hasImmediateArtwork = true
         } else {
-            // Priority 4: Studio placeholder only if all 3 zero-latency paths miss
+            // Priority 4: Clean textless studio placeholder
             let placeholder = PosterImageLoader.makeStudioPlaceholder(
                 title: displayVideo.title,
                 subtitle: displayVideo.remarks,
@@ -5744,22 +5757,71 @@ public final class SplitMiniPlayerViewController: UIViewController,
             }
         }
 
-        guard !hasImmediateArtwork, !primaryUrl.isEmpty else { return }
-        posterToken = PosterImageLoader.shared.loadImage(
-            urlString: primaryUrl,
-            headers: siteHeaders,
-            isPrivate: isPrivate,
-            title: displayVideo.title,
-            year: displayVideo.year,
-            preferHighRes: true,
-            maxPixelDimension: 1440,
-            priority: .heroImmediate,
-            wantMotionComic: wantMotionComic,
-            isAnime: isAnime
-        ) { [weak self] img in
-            guard let self = self, self.artworkLoadGeneration == expectedGen, let img = img else { return }
-            self.currentPosterImage = img
-            self.miniStagePosterView.image = img
+        guard !hasImmediateArtwork else { return }
+
+        let startRegularPosterFallback: () -> Void = { [weak self] in
+            guard let self = self, self.artworkLoadGeneration == expectedGen else { return }
+            if let cached = PosterImageLoader.shared.cachedImage(
+                urlString: primaryUrl,
+                headers: siteHeaders,
+                isPrivate: isPrivate,
+                title: displayVideo.title,
+                year: displayVideo.year,
+                preferHighRes: true,
+                maxPixelDimension: 1440,
+                wantMotionComic: wantMotionComic,
+                isAnime: isAnime
+            ) {
+                self.currentPosterImage = cached
+                self.miniStagePosterView.image = cached
+                return
+            }
+            guard !primaryUrl.isEmpty else { return }
+            self.posterToken?.cancel()
+            self.posterToken = PosterImageLoader.shared.loadImage(
+                urlString: primaryUrl,
+                headers: siteHeaders,
+                isPrivate: isPrivate,
+                title: displayVideo.title,
+                year: displayVideo.year,
+                preferHighRes: true,
+                maxPixelDimension: 1440,
+                priority: .heroImmediate,
+                wantMotionComic: wantMotionComic,
+                isAnime: isAnime
+            ) { [weak self] img in
+                guard let self = self, self.artworkLoadGeneration == expectedGen, let img = img else { return }
+                self.currentPosterImage = img
+                self.miniStagePosterView.image = img
+            }
+        }
+
+        if shouldAwaitPureTextlessFirst {
+            let tmdbApiKey = store.storage.tmdbApiKey()
+            textlessKeyArtToken = PosterImageLoader.shared.loadTextlessKeyArt(
+                title: lookupTitle,
+                year: lookupYear,
+                preferPortrait: false,
+                tmdbApiKey: tmdbApiKey,
+                maxPixelDimension: 1440,
+                videoId: displayVideo.id,
+                videoBackdropUrl: backdropUrl.isEmpty ? nil : backdropUrl,
+                hasOriginalPoster: !posterUrl.isEmpty,
+                wantMotionComic: wantMotionComic,
+                isAnime: isAnime,
+                allowCleanBackdropRescue: true
+            ) { @MainActor [weak self] cleanImage in
+                guard let self = self, self.artworkLoadGeneration == expectedGen else { return }
+                self.textlessKeyArtToken = nil
+                if let cleanImage = cleanImage {
+                    self.currentPosterImage = cleanImage
+                    self.miniStagePosterView.image = cleanImage
+                } else {
+                    startRegularPosterFallback()
+                }
+            }
+        } else {
+            startRegularPosterFallback()
         }
     }
 

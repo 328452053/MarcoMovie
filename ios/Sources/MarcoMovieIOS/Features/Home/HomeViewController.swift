@@ -3110,6 +3110,48 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         let wantMotionComic = animeDecision.isMotionComic
         let isAnime = animeDecision.isAnime
 
+        let startDoubanFallbackLoad: () -> Void = { [weak self] in
+            guard let self = self,
+                  self.currentVideoId == expectedId,
+                  !self.hasAppliedTextlessKeyArt,
+                  !self.hasLoadedRealImage,
+                  !hdPosterUrl.isEmpty
+            else { return }
+            let doubanFallbackPreferPortrait = (HeroArtworkAspectBucket.classify(aspectRatio: targetAspectRatio) != .landscape)
+            self.imageToken?.cancel()
+            self.imageToken = PosterImageLoader.shared.loadImage(
+                urlString: hdPosterUrl,
+                headers: [:],
+                isPrivate: false,
+                title: canonicalTitle.isEmpty ? video.title : canonicalTitle,
+                year: newYear.isEmpty ? nil : newYear,
+                preferHighRes: true,
+                maxPixelDimension: heroMaxPixelDim,
+                priority: .heroImmediate,
+                preferPortrait: doubanFallbackPreferPortrait,
+                wantMotionComic: wantMotionComic,
+                isAnime: isAnime,
+                completion: { [weak self] loaded in
+                    guard let self = self,
+                          self.currentVideoId == expectedId,
+                          !self.hasAppliedTextlessKeyArt,
+                          let loaded = loaded
+                    else { return }
+                    self.hasLoadedRealImage = true
+                    self.needsArtworkReload = false
+                    self.applyArtworkImage(loaded, animated: true, duration: 0.22, isPlaceholder: false)
+                    self.resolveCinemaBackdropColor(
+                        for: loaded,
+                        videoId: expectedId,
+                        posterUrl: hdPosterUrl,
+                        headers: [:],
+                        isPrivate: false,
+                        forceExtract: true
+                    )
+                }
+            )
+        }
+
         if !hasAppliedTextlessKeyArt && (hasEnrichedLookupSignal || !hasLoadedRealImage) {
             let overrideTitle = effectiveOverride?.matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let lookupTitle = !overrideTitle.isEmpty ? overrideTitle : cleanedBaseTitle
@@ -3142,14 +3184,18 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                     hasOriginalPoster: !trimmedPoster.isEmpty || !hdPosterUrl.isEmpty,
                     wantMotionComic: wantMotionComic,
                     isAnime: isAnime,
-                    targetAspectRatio: targetAspectRatio
+                    targetAspectRatio: targetAspectRatio,
+                    allowCleanBackdropRescue: true
                 ) { @MainActor [weak self] cleanImage in
                     guard let self = self,
                           self.currentVideoId == expectedId,
-                          self.textlessRequestGeneration == expectedTextlessGen,
-                          let cleanImage = cleanImage
+                          self.textlessRequestGeneration == expectedTextlessGen
                     else { return }
                     self.textlessLoadToken = nil
+                    guard let cleanImage = cleanImage else {
+                        startDoubanFallbackLoad()
+                        return
+                    }
                     self.hasAppliedTextlessKeyArt = true
                     self.hasLoadedRealImage = true
                     self.needsArtworkReload = false
@@ -3169,40 +3215,10 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             }
         }
 
-        if !hasLoadedRealImage && !hdPosterUrl.isEmpty {
-            let doubanFallbackPreferPortrait = (HeroArtworkAspectBucket.classify(aspectRatio: targetAspectRatio) != .landscape)
-            imageToken?.cancel()
-            imageToken = PosterImageLoader.shared.loadImage(
-                urlString: hdPosterUrl,
-                headers: [:],
-                isPrivate: false,
-                title: canonicalTitle.isEmpty ? video.title : canonicalTitle,
-                year: newYear.isEmpty ? nil : newYear,
-                preferHighRes: true,
-                maxPixelDimension: heroMaxPixelDim,
-                priority: .heroImmediate,
-                preferPortrait: doubanFallbackPreferPortrait,
-                wantMotionComic: wantMotionComic,
-                isAnime: isAnime,
-                completion: { [weak self] loaded in
-                    guard let self = self,
-                          self.currentVideoId == expectedId,
-                          !self.hasAppliedTextlessKeyArt,
-                          let loaded = loaded
-                    else { return }
-                    self.hasLoadedRealImage = true
-                    self.needsArtworkReload = false
-                    self.applyArtworkImage(loaded, animated: true, duration: 0.22, isPlaceholder: false)
-                    self.resolveCinemaBackdropColor(
-                        for: loaded,
-                        videoId: expectedId,
-                        posterUrl: hdPosterUrl,
-                        headers: [:],
-                        isPrivate: false,
-                        forceExtract: true
-                    )
-                }
-            )
+        if (AppStateStore.shared.isSimulatorDemoMode || (textlessLoadToken == nil && !hasAppliedTextlessKeyArt))
+            && !hasLoadedRealImage && !hdPosterUrl.isEmpty
+        {
+            startDoubanFallbackLoad()
         }
     }
 
@@ -3554,7 +3570,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                preferPortrait: preferPortrait,
                wantMotionComic: wantMotionComic,
                isAnime: isAnime,
-               targetAspectRatio: targetAspectRatio
+               targetAspectRatio: targetAspectRatio,
+               allowCleanBackdropRescue: true
            )
         {
             hasAppliedTextlessKeyArt = true
@@ -3572,7 +3589,161 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             return
         }
 
-        // 1. Kick off background clean textless key-art resolution with 0.20s cross-dissolve swap
+        let fallbackPreferPortrait = (targetBucket == .nearSquare)
+            ? true
+            : (explicitPreferPortrait ?? (isDualCabin || targetBucket != .landscape))
+
+        let applyCleanStudioPlaceholderIfNeeded: () -> Void = { [weak self] in
+            guard let self = self else { return }
+            if preserveExistingArtwork {
+                self.needsArtworkReload = false
+                self.reevaluateWidescreenCompositeIfNeeded()
+            } else {
+                let placeholder = PosterImageLoader.makeStudioPlaceholder(
+                    title: video.title,
+                    subtitle: video.sanitizedRemarks,
+                    seed: video.id,
+                    aspectRatio: targetBucket == .landscape ? (16.0 / 9.0) : (4.0 / 5.0),
+                    includeText: false
+                )
+                self.applyArtworkImage(placeholder, animated: false, isPlaceholder: true)
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    if let dom = MarcoDominantColorExtractor.extractCinemaBackdropColor(from: placeholder) {
+                        DispatchQueue.main.async {
+                            guard let self = self,
+                                  self.currentVideoId == expectedId,
+                                  !self.hasLoadedRealImage
+                            else { return }
+                            self.onDominantColorResolved?(expectedId, dom)
+                        }
+                    }
+                }
+            }
+        }
+
+        let startRegularHeroPosterFallback: () -> Void = { [weak self] in
+            guard let self = self,
+                  self.currentVideoId == expectedId,
+                  !self.hasAppliedTextlessKeyArt
+            else { return }
+
+            if let cachedUhd = PosterImageLoader.shared.cachedImage(
+                urlString: posterUrl,
+                headers: headers,
+                isPrivate: isPrivate,
+                title: video.title,
+                year: video.year,
+                preferHighRes: true,
+                maxPixelDimension: heroMaxPixelDim,
+                preferPortrait: fallbackPreferPortrait,
+                wantMotionComic: wantMotionComic,
+                isAnime: isAnime
+            ) {
+                self.hasLoadedRealImage = true
+                self.needsArtworkReload = false
+                self.applyArtworkImage(cachedUhd, animated: false, isPlaceholder: false)
+                self.resolveCinemaBackdropColor(
+                    for: cachedUhd,
+                    videoId: expectedId,
+                    posterUrl: posterUrl,
+                    headers: headers,
+                    isPrivate: isPrivate,
+                    forceExtract: false
+                )
+                return
+            }
+
+            if let cachedPreview = PosterImageLoader.shared.cachedImage(
+                urlString: posterUrl,
+                headers: headers,
+                isPrivate: isPrivate,
+                title: video.title,
+                year: video.year,
+                preferHighRes: false,
+                maxPixelDimension: 1280,
+                preferPortrait: fallbackPreferPortrait,
+                wantMotionComic: wantMotionComic,
+                isAnime: isAnime
+            ) {
+                self.hasLoadedRealImage = true
+                self.needsArtworkReload = false
+                self.applyArtworkImage(cachedPreview, animated: false, isPlaceholder: false)
+                self.resolveCinemaBackdropColor(
+                    for: cachedPreview,
+                    videoId: expectedId,
+                    posterUrl: posterUrl,
+                    headers: headers,
+                    isPrivate: isPrivate,
+                    forceExtract: false
+                )
+            } else {
+                applyCleanStudioPlaceholderIfNeeded()
+            }
+
+            self.imageToken?.cancel()
+            self.imageToken = PosterImageLoader.shared.loadImage(
+                urlString: posterUrl,
+                headers: headers,
+                isPrivate: isPrivate,
+                title: video.title,
+                year: video.year,
+                preferHighRes: true,
+                maxPixelDimension: heroMaxPixelDim,
+                priority: .heroImmediate,
+                preferPortrait: fallbackPreferPortrait,
+                wantMotionComic: wantMotionComic,
+                isAnime: isAnime,
+                onHighResUpgrade: { [weak self] upgraded in
+                    guard let self = self,
+                          self.currentVideoId == expectedId,
+                          !self.hasAppliedTextlessKeyArt
+                    else { return }
+                    self.hasLoadedRealImage = true
+                    self.needsArtworkReload = false
+                    self.applyArtworkImage(upgraded, animated: true, duration: 0.22, isPlaceholder: false)
+                    self.resolveCinemaBackdropColor(
+                        for: upgraded,
+                        videoId: expectedId,
+                        posterUrl: posterUrl,
+                        headers: headers,
+                        isPrivate: isPrivate,
+                        forceExtract: true
+                    )
+                },
+                completion: { [weak self] loaded in
+                    guard let self = self,
+                          self.currentVideoId == expectedId
+                    else { return }
+                    self.imageToken = nil
+                    guard !self.hasAppliedTextlessKeyArt else { return }
+                    guard let loaded = loaded else {
+                        if !self.hasLoadedRealImage {
+                            self.needsArtworkReload = true
+                        }
+                        return
+                    }
+                    let wasPlaceholder = !self.hasLoadedRealImage
+                    self.hasLoadedRealImage = true
+                    self.needsArtworkReload = false
+                    self.applyArtworkImage(loaded, animated: true, duration: wasPlaceholder ? 0.24 : 0.22, isPlaceholder: false)
+                    self.resolveCinemaBackdropColor(
+                        for: loaded,
+                        videoId: expectedId,
+                        posterUrl: posterUrl,
+                        headers: headers,
+                        isPrivate: isPrivate,
+                        forceExtract: false
+                    )
+                }
+            )
+        }
+
+        let shouldAwaitPureTextlessFirst = !isPrivate && !lookupTitle.isEmpty && !AppStateStore.shared.isSimulatorDemoMode
+        if shouldAwaitPureTextlessFirst {
+            applyCleanStudioPlaceholderIfNeeded()
+        }
+
+        // 1. Kick off background clean textless key-art resolution with 0.22s cross-dissolve swap
         if !isPrivate && !lookupTitle.isEmpty {
             let directBackdrop = video.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines)
             let overrideBackdrop = override?.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -3590,17 +3761,25 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 hasOriginalPoster: !trimmedPoster.isEmpty,
                 wantMotionComic: wantMotionComic,
                 isAnime: isAnime,
-                targetAspectRatio: targetAspectRatio
+                targetAspectRatio: targetAspectRatio,
+                allowCleanBackdropRescue: true
             ) { @MainActor [weak self] cleanImage in
                 guard let self = self,
                       self.currentVideoId == expectedId,
                       self.textlessRequestGeneration == expectedTextlessGen
                 else { return }
                 self.textlessLoadToken = nil
-                guard let cleanImage = cleanImage else { return }
+                guard let cleanImage = cleanImage else {
+                    if shouldAwaitPureTextlessFirst {
+                        startRegularHeroPosterFallback()
+                    }
+                    return
+                }
                 self.hasAppliedTextlessKeyArt = true
                 self.hasLoadedRealImage = true
                 self.needsArtworkReload = false
+                self.imageToken?.cancel()
+                self.imageToken = nil
                 self.applyArtworkImage(cleanImage, animated: true, duration: 0.22, isPlaceholder: false)
                 self.resolveCinemaBackdropColor(
                     for: cleanImage,
@@ -3619,142 +3798,10 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         // If loadTextlessKeyArt resolved synchronously, skip fallback poster painting
         guard !hasAppliedTextlessKeyArt else { return }
 
-        // 2. Strict `.heroUhd` (2800px iPad / 2600px iPhone) memory cache fast-path for initial poster
-        let fallbackPreferPortrait = (targetBucket == .nearSquare)
-            ? true
-            : (explicitPreferPortrait ?? (isDualCabin || targetBucket != .landscape))
-        if let cachedUhd = PosterImageLoader.shared.cachedImage(
-            urlString: posterUrl,
-            headers: headers,
-            isPrivate: isPrivate,
-            title: video.title,
-            year: video.year,
-            preferHighRes: true,
-            maxPixelDimension: heroMaxPixelDim,
-            preferPortrait: fallbackPreferPortrait,
-            wantMotionComic: wantMotionComic,
-            isAnime: isAnime
-        ) {
-            hasLoadedRealImage = true
-            needsArtworkReload = false
-            applyArtworkImage(cachedUhd, animated: false, isPlaceholder: false)
-            resolveCinemaBackdropColor(
-                for: cachedUhd,
-                videoId: expectedId,
-                posterUrl: posterUrl,
-                headers: headers,
-                isPrivate: isPrivate,
-                forceExtract: false
-            )
-            return
+        // 2. Immediate regular poster fallback ONLY in Simulator Demo Mode, Privacy Space, or untitled entries
+        if !shouldAwaitPureTextlessFirst {
+            startRegularHeroPosterFallback()
         }
-
-        // 3. Display lower-bucket preview immediately if cached (zero blank flash),
-        //    or preserve existing real artwork for the same video.id, else studio placeholder.
-        if let cachedPreview = PosterImageLoader.shared.cachedImage(
-            urlString: posterUrl,
-            headers: headers,
-            isPrivate: isPrivate,
-            title: video.title,
-            year: video.year,
-            preferHighRes: false,
-            maxPixelDimension: 1280,
-            preferPortrait: fallbackPreferPortrait,
-            wantMotionComic: wantMotionComic,
-            isAnime: isAnime
-        ) {
-            hasLoadedRealImage = true
-            needsArtworkReload = false
-            applyArtworkImage(cachedPreview, animated: false, isPlaceholder: false)
-            resolveCinemaBackdropColor(
-                for: cachedPreview,
-                videoId: expectedId,
-                posterUrl: posterUrl,
-                headers: headers,
-                isPrivate: isPrivate,
-                forceExtract: false
-            )
-        } else if preserveExistingArtwork {
-            needsArtworkReload = false
-            reevaluateWidescreenCompositeIfNeeded()
-        } else {
-            let placeholder = PosterImageLoader.makeStudioPlaceholder(
-                title: video.title,
-                subtitle: video.sanitizedRemarks,
-                seed: video.id,
-                aspectRatio: targetBucket == .landscape ? (16.0 / 9.0) : (4.0 / 5.0),
-                includeText: false
-            )
-            applyArtworkImage(placeholder, animated: false, isPlaceholder: true)
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                if let dom = MarcoDominantColorExtractor.extractCinemaBackdropColor(from: placeholder) {
-                    DispatchQueue.main.async {
-                        guard let self = self,
-                              self.currentVideoId == expectedId,
-                              !self.hasLoadedRealImage
-                        else { return }
-                        self.onDominantColorResolved?(expectedId, dom)
-                    }
-                }
-            }
-        }
-
-        // 4. Fetch full UHD fallback poster on Lane 0 (`.heroImmediate`) with explicit `preferPortrait`
-        imageToken = PosterImageLoader.shared.loadImage(
-            urlString: posterUrl,
-            headers: headers,
-            isPrivate: isPrivate,
-            title: video.title,
-            year: video.year,
-            preferHighRes: true,
-            maxPixelDimension: heroMaxPixelDim,
-            priority: .heroImmediate,
-            preferPortrait: fallbackPreferPortrait,
-            wantMotionComic: wantMotionComic,
-            isAnime: isAnime,
-            onHighResUpgrade: { [weak self] upgraded in
-                guard let self = self,
-                      self.currentVideoId == expectedId,
-                      !self.hasAppliedTextlessKeyArt
-                else { return }
-                self.hasLoadedRealImage = true
-                self.needsArtworkReload = false
-                self.applyArtworkImage(upgraded, animated: true, duration: 0.22, isPlaceholder: false)
-                self.resolveCinemaBackdropColor(
-                    for: upgraded,
-                    videoId: expectedId,
-                    posterUrl: posterUrl,
-                    headers: headers,
-                    isPrivate: isPrivate,
-                    forceExtract: true
-                )
-            },
-            completion: { [weak self] loaded in
-                guard let self = self,
-                      self.currentVideoId == expectedId
-                else { return }
-                self.imageToken = nil
-                guard !self.hasAppliedTextlessKeyArt else { return }
-                guard let loaded = loaded else {
-                    if !self.hasLoadedRealImage {
-                        self.needsArtworkReload = true
-                    }
-                    return
-                }
-                let wasPlaceholder = !self.hasLoadedRealImage
-                self.hasLoadedRealImage = true
-                self.needsArtworkReload = false
-                self.applyArtworkImage(loaded, animated: true, duration: wasPlaceholder ? 0.24 : 0.22, isPlaceholder: false)
-                self.resolveCinemaBackdropColor(
-                    for: loaded,
-                    videoId: expectedId,
-                    posterUrl: posterUrl,
-                    headers: headers,
-                    isPrivate: isPrivate,
-                    forceExtract: false
-                )
-            }
-        )
     }
 
     private func hasCachedArtworkInMemory(for cfg: (
@@ -3785,18 +3832,21 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         let wantMotionComic = animeDecision.isMotionComic
         let isAnime = animeDecision.isAnime
 
-        if !cfg.isPrivate,
-           !lookupTitle.isEmpty,
-           PosterImageLoader.shared.cachedTextlessKeyArt(
-               title: lookupTitle,
-               year: lookupYear,
-               preferPortrait: preferPortrait,
-               wantMotionComic: wantMotionComic,
-               isAnime: isAnime,
-               targetAspectRatio: cfg.targetAspectRatio
-           ) != nil
-        {
-            return true
+        if !cfg.isPrivate, !lookupTitle.isEmpty {
+            if PosterImageLoader.shared.cachedTextlessKeyArt(
+                title: lookupTitle,
+                year: lookupYear,
+                preferPortrait: preferPortrait,
+                wantMotionComic: wantMotionComic,
+                isAnime: isAnime,
+                targetAspectRatio: cfg.targetAspectRatio,
+                allowCleanBackdropRescue: true
+            ) != nil {
+                return true
+            }
+            if !AppStateStore.shared.isSimulatorDemoMode {
+                return false
+            }
         }
         if PosterImageLoader.shared.cachedImage(
             urlString: cfg.video.poster,

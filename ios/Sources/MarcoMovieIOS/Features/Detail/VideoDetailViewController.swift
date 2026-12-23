@@ -5618,7 +5618,8 @@ public final class VideoDetailViewController: UIViewController,
                preferPortrait: preferPortrait,
                wantMotionComic: wantMotionComic,
                isAnime: isAnime,
-               targetAspectRatio: targetAspectRatio
+               targetAspectRatio: targetAspectRatio,
+               allowCleanBackdropRescue: true
            )
         {
             hasAppliedTextlessKeyArt = true
@@ -5633,7 +5634,9 @@ public final class VideoDetailViewController: UIViewController,
             return
         }
 
-        // 2. Immediate cached/placeholder initial artwork so first frame is never blank
+        // 2. Clean textless studio placeholder when awaiting pure-textless key-art so titled shelf thumbnails
+        //    never overlap ClearLogo (`艺术字`); regular `loadImage` runs immediately in Simulator Demo Mode / Privacy Space
+        //    or strictly after `loadTextlessKeyArt` completes with `nil` (offline fallback).
         let placeholder = PosterImageLoader.makeStudioPlaceholder(
             title: lookupTitle.isEmpty ? displayVideo.title : lookupTitle,
             subtitle: displayVideo.remarks,
@@ -5642,9 +5645,81 @@ public final class VideoDetailViewController: UIViewController,
             includeText: false
         )
 
-        var hasHeroUhdCached = false
-        if !keepExistingVisible {
-            if let cachedUhd = PosterImageLoader.shared.cachedImage(
+        let applyCleanPlaceholderIfNeeded: () -> Void = { [weak self] in
+            guard let self = self, !keepExistingVisible else { return }
+            self.currentRawHeroImage = nil
+            self.heroPosterImageView.image = placeholder
+            if self.currentPosterImage == nil {
+                self.currentPosterImage = placeholder
+            }
+            if let cachedBackdropColor = PosterImageLoader.shared.cachedCinemaBackdropColor(
+                for: primaryUrl,
+                headers: siteHeaders,
+                isPrivate: isPrivate
+            ) {
+                self.ambientGlowView.setDominantColor(cachedBackdropColor, animated: false)
+            } else {
+                self.ambientGlowView.updateFromImage(placeholder, animated: false)
+            }
+        }
+
+        let startRegularHeroPosterFallback: () -> Void = { [weak self] in
+            guard let self = self,
+                  self.artworkLoadGeneration == expectedGen,
+                  !self.hasAppliedTextlessKeyArt
+            else { return }
+
+            var hasHeroUhdCached = false
+            if !keepExistingVisible {
+                if let cachedUhd = PosterImageLoader.shared.cachedImage(
+                    urlString: primaryUrl,
+                    headers: siteHeaders,
+                    isPrivate: isPrivate,
+                    title: lookupTitle,
+                    year: lookupYear ?? "",
+                    preferHighRes: true,
+                    maxPixelDimension: heroMaxPixelDimension,
+                    preferPortrait: fallbackPreferPortrait,
+                    wantMotionComic: wantMotionComic,
+                    isAnime: isAnime
+                ) {
+                    hasHeroUhdCached = true
+                    self.applyHeroPosterImage(
+                        cachedUhd,
+                        urlString: primaryUrl,
+                        headers: siteHeaders,
+                        isPrivate: isPrivate,
+                        animated: false
+                    )
+                } else if let cachedPreview = PosterImageLoader.shared.cachedImage(
+                    urlString: primaryUrl,
+                    headers: siteHeaders,
+                    isPrivate: isPrivate,
+                    title: lookupTitle,
+                    year: lookupYear ?? "",
+                    preferHighRes: false,
+                    maxPixelDimension: 1280,
+                    preferPortrait: fallbackPreferPortrait,
+                    wantMotionComic: wantMotionComic,
+                    isAnime: isAnime
+                ) {
+                    self.applyHeroPosterImage(
+                        cachedPreview,
+                        urlString: primaryUrl,
+                        headers: siteHeaders,
+                        isPrivate: isPrivate,
+                        animated: false
+                    )
+                } else {
+                    applyCleanPlaceholderIfNeeded()
+                }
+            }
+
+            guard !primaryUrl.isEmpty, !self.hasAppliedTextlessKeyArt, !hasHeroUhdCached, !keepExistingVisible else {
+                return
+            }
+            self.posterToken?.cancel()
+            self.posterToken = PosterImageLoader.shared.loadImage(
                 urlString: primaryUrl,
                 headers: siteHeaders,
                 isPrivate: isPrivate,
@@ -5652,41 +5727,44 @@ public final class VideoDetailViewController: UIViewController,
                 year: lookupYear ?? "",
                 preferHighRes: true,
                 maxPixelDimension: heroMaxPixelDimension,
+                priority: .heroImmediate,
                 preferPortrait: fallbackPreferPortrait,
                 wantMotionComic: wantMotionComic,
-                isAnime: isAnime
-            ) {
-                hasHeroUhdCached = true
-                applyHeroPosterImage(cachedUhd, urlString: primaryUrl, headers: siteHeaders, isPrivate: isPrivate, animated: false)
-            } else if let cachedPreview = PosterImageLoader.shared.cachedImage(
-                urlString: primaryUrl,
-                headers: siteHeaders,
-                isPrivate: isPrivate,
-                title: lookupTitle,
-                year: lookupYear ?? "",
-                preferHighRes: false,
-                maxPixelDimension: 1280,
-                preferPortrait: fallbackPreferPortrait,
-                wantMotionComic: wantMotionComic,
-                isAnime: isAnime
-            ) {
-                applyHeroPosterImage(cachedPreview, urlString: primaryUrl, headers: siteHeaders, isPrivate: isPrivate, animated: false)
-            } else {
-                currentRawHeroImage = nil
-                heroPosterImageView.image = placeholder
-                if currentPosterImage == nil {
-                    currentPosterImage = placeholder
+                isAnime: isAnime,
+                onHighResUpgrade: { [weak self] upgraded in
+                    guard let self = self,
+                          self.artworkLoadGeneration == expectedGen,
+                          !self.hasAppliedTextlessKeyArt
+                    else { return }
+                    self.applyHeroPosterImage(
+                        upgraded,
+                        urlString: primaryUrl,
+                        headers: siteHeaders,
+                        isPrivate: isPrivate,
+                        animated: true,
+                        transitionDuration: 0.20
+                    )
                 }
-                if let cachedBackdropColor = PosterImageLoader.shared.cachedCinemaBackdropColor(
-                    for: primaryUrl,
+            ) { [weak self] img in
+                guard let self = self,
+                      self.artworkLoadGeneration == expectedGen,
+                      !self.hasAppliedTextlessKeyArt,
+                      let img = img
+                else { return }
+                self.applyHeroPosterImage(
+                    img,
+                    urlString: primaryUrl,
                     headers: siteHeaders,
-                    isPrivate: isPrivate
-                ) {
-                    ambientGlowView.setDominantColor(cachedBackdropColor, animated: false)
-                } else {
-                    ambientGlowView.updateFromImage(placeholder, animated: false)
-                }
+                    isPrivate: isPrivate,
+                    animated: true,
+                    transitionDuration: 0.20
+                )
             }
+        }
+
+        let shouldAwaitPureTextlessFirst = !isPrivate && !lookupTitle.isEmpty && !store.isSimulatorDemoMode
+        if shouldAwaitPureTextlessFirst {
+            applyCleanPlaceholderIfNeeded()
         }
 
         // 3. Async clean textless key-art resolution with 0.20s cross-dissolve swap
@@ -5712,14 +5790,22 @@ public final class VideoDetailViewController: UIViewController,
                 hasOriginalPoster: hasOriginalPoster,
                 wantMotionComic: wantMotionComic,
                 isAnime: isAnime,
-                targetAspectRatio: targetAspectRatio
+                targetAspectRatio: targetAspectRatio,
+                allowCleanBackdropRescue: true
             ) { @MainActor [weak self] cleanImage in
                 guard let self = self,
-                      self.textlessKeyArtGeneration == expectedTextlessGen,
-                      let cleanImage = cleanImage
+                      self.textlessKeyArtGeneration == expectedTextlessGen
                 else { return }
                 self.textlessKeyArtToken = nil
+                guard let cleanImage = cleanImage else {
+                    if shouldAwaitPureTextlessFirst {
+                        startRegularHeroPosterFallback()
+                    }
+                    return
+                }
                 self.hasAppliedTextlessKeyArt = true
+                self.posterToken?.cancel()
+                self.posterToken = nil
                 self.applyHeroPosterImage(
                     cleanImage,
                     urlString: primaryUrl,
@@ -5735,48 +5821,9 @@ public final class VideoDetailViewController: UIViewController,
             }
         }
 
-        // 4. Fallback regular poster fetch — strictly guarded so it NEVER overwrites clean textless key-art
-        guard !primaryUrl.isEmpty, !hasAppliedTextlessKeyArt, !hasHeroUhdCached, !keepExistingVisible else { return }
-        posterToken = PosterImageLoader.shared.loadImage(
-            urlString: primaryUrl,
-            headers: siteHeaders,
-            isPrivate: isPrivate,
-            title: lookupTitle,
-            year: lookupYear ?? "",
-            preferHighRes: true,
-            maxPixelDimension: heroMaxPixelDimension,
-            priority: .heroImmediate,
-            preferPortrait: fallbackPreferPortrait,
-            wantMotionComic: wantMotionComic,
-            isAnime: isAnime,
-            onHighResUpgrade: { [weak self] upgraded in
-                guard let self = self,
-                      self.artworkLoadGeneration == expectedGen,
-                      !self.hasAppliedTextlessKeyArt
-                else { return }
-                self.applyHeroPosterImage(
-                    upgraded,
-                    urlString: primaryUrl,
-                    headers: siteHeaders,
-                    isPrivate: isPrivate,
-                    animated: true,
-                    transitionDuration: 0.20
-                )
-            }
-        ) { [weak self] img in
-            guard let self = self,
-                  self.artworkLoadGeneration == expectedGen,
-                  !self.hasAppliedTextlessKeyArt,
-                  let img = img
-            else { return }
-            self.applyHeroPosterImage(
-                img,
-                urlString: primaryUrl,
-                headers: siteHeaders,
-                isPrivate: isPrivate,
-                animated: true,
-                transitionDuration: 0.20
-            )
+        // 4. Immediate regular poster fallback only for Simulator Demo Mode, Privacy Space, or untitled videos
+        if !shouldAwaitPureTextlessFirst && !hasAppliedTextlessKeyArt {
+            startRegularHeroPosterFallback()
         }
     }
 
