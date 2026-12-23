@@ -590,6 +590,7 @@ public final class CompatChecks {
                                         + "import android.os.Handler;\n"
                                         + "public class MainActivity extends Activity {\n"
                                         + "    public static volatile MainActivity activeActivity;\n"
+                                        + "    public Cms.Config config;\n"
                                         + "    public Handler ui;\n"
                                         + "    public PlaybackControlsStub playbackControls;\n"
                                         + "    public static class PlaybackControlsStub {\n"
@@ -614,6 +615,9 @@ public final class CompatChecks {
                                         + "public final class SourceController {\n"
                                         + "    public static boolean isConfigOrNetdiskSite(Cms.Site s) {\n"
                                         + "        return s != null && s.isNetdiskSite();\n"
+                                        + "    }\n"
+                                        + "    public static boolean available(MainActivity a, Cms.Config cfg, Cms.Site s) {\n"
+                                        + "        return s != null;\n"
                                         + "    }\n"
                                         + "}\n")
                                 .getBytes(StandardCharsets.UTF_8));
@@ -706,6 +710,7 @@ public final class CompatChecks {
                                 pkg.resolve("TvFtyBaiduStream.java").toString(),
                                 pkg.resolve("TvCloudShareResolver.java").toString(),
                                 pkg.resolve("TvUcTvOpenApi.java").toString(),
+                                pkg.resolve("PanSearchSupport.java").toString(),
                                 pkg.resolve("CspEngine.java").toString());
                 JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
                 ByteArrayOutputStream compilerErr = new ByteArrayOutputStream();

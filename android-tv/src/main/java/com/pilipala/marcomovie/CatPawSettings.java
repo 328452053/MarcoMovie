@@ -155,6 +155,7 @@ final class CatPawSettings {
                                     LinearLayout btnRow = a.row();
                                     btnRow.setClipChildren(false);
                                     btnRow.setClipToPadding(false);
+                                    btnRow.setPadding(a.dp(6), a.dp(5), a.dp(6), a.dp(5));
                                     btnRow.setGravity(Gravity.CENTER_VERTICAL);
 
                                     final Button backBtn =

@@ -1005,6 +1005,42 @@ public final class MpvPlayer extends MoviePlayer {
                 long totalFrameDrops,
                 boolean pausedForCache,
                 boolean hasVideoTrack) {
+            return evaluate(
+                    nowMs,
+                    playing,
+                    surfaceAttached,
+                    eofReached,
+                    timePosSec,
+                    estimatedVfFps,
+                    estimatedVfFpsKnown,
+                    voDelayedFrames,
+                    usingGpuNext,
+                    forceSoftwareDovi,
+                    surfaceFrameTrackingActive,
+                    presentedFrames,
+                    totalFrameDrops,
+                    pausedForCache,
+                    hasVideoTrack,
+                    1.0f);
+        }
+
+        int evaluate(
+                long nowMs,
+                boolean playing,
+                boolean surfaceAttached,
+                boolean eofReached,
+                double timePosSec,
+                double estimatedVfFps,
+                boolean estimatedVfFpsKnown,
+                long voDelayedFrames,
+                boolean usingGpuNext,
+                boolean forceSoftwareDovi,
+                boolean surfaceFrameTrackingActive,
+                long presentedFrames,
+                long totalFrameDrops,
+                boolean pausedForCache,
+                boolean hasVideoTrack,
+                float playbackSpeed) {
             if (!playing
                     || !surfaceAttached
                     || eofReached
@@ -1014,6 +1050,7 @@ public final class MpvPlayer extends MoviePlayer {
                 resetStallWindow();
                 return ACTION_NONE;
             }
+            boolean accelerated = !Float.isNaN(playbackSpeed) && playbackSpeed > 1.15f;
             long safePresented = Math.max(0L, presentedFrames);
             long safeDrops = Math.max(0L, totalFrameDrops);
             if (lastRecoveryMs >= 0L && (nowMs - lastRecoveryMs) < RECOVERY_COOLDOWN_MS) {
@@ -1052,10 +1089,15 @@ public final class MpvPlayer extends MoviePlayer {
             }
             boolean fpsStalled = estimatedVfFpsKnown && estimatedVfFps < 0.5;
             boolean surfaceStalled = surfaceFrameTrackingActive && presentedStepDelta == 0L;
-            boolean dropsSpiking = dropsStepDelta >= STEP_DROP_TRIGGER_DELTA;
+            // During >1.15x accelerated playback, high-FPS streams intentionally drop excess
+            // frames; do not mistake expected framedrop counts for a frozen video pipeline.
+            boolean dropsSpiking = !accelerated && dropsStepDelta >= STEP_DROP_TRIGGER_DELTA;
             long safeDelayed = Math.max(0L, voDelayedFrames);
             if (stallStartMs < 0L) {
-                if (fpsStalled || surfaceStalled || safeDelayed > 0L || dropsSpiking) {
+                if (fpsStalled
+                        || surfaceStalled
+                        || (!accelerated && safeDelayed > 0L)
+                        || dropsSpiking) {
                     stallStartMs = nowMs;
                     stallStartDelayedFrames = safeDelayed;
                     stallStartPresentedFrames = safePresented;
@@ -1074,6 +1116,10 @@ public final class MpvPlayer extends MoviePlayer {
                 // When real TextureView surface frames are advancing, framedrop=vo (e.g. 60fps
                 // playing smoothly at 30fps on 4K/SW DV5/Anime4K) is NOT a frozen video frame.
                 videoHealthy = presentedStepDelta > 0L && !fpsStalled;
+            } else if (accelerated) {
+                // On SurfaceView during accelerated playback, healthy vf-fps (>=1fps) means video
+                // is actively presenting even when framedrop=decoder+vo skips excess high-FPS frames.
+                videoHealthy = !fpsStalled && (estimatedVfFpsKnown ? estimatedVfFps >= 1.0 : true);
             } else {
                 videoHealthy =
                         (estimatedVfFpsKnown
@@ -1096,9 +1142,11 @@ public final class MpvPlayer extends MoviePlayer {
                     (nowMs - stallStartMs) >= STALL_TRIGGER_MS
                             && (surfaceFrameTrackingActive
                                     ? (fpsStalled || surfaceFrozen)
-                                    : (fpsStalled
-                                            || delayedDelta >= DELAYED_ONLY_RUNAWAY_DELTA
-                                            || dropsDelta >= DELAYED_ONLY_RUNAWAY_DELTA));
+                                    : (accelerated
+                                            ? fpsStalled
+                                            : (fpsStalled
+                                                    || delayedDelta >= DELAYED_ONLY_RUNAWAY_DELTA
+                                                    || dropsDelta >= DELAYED_ONLY_RUNAWAY_DELTA)));
             if (!confirmedFreeze) {
                 return ACTION_NONE;
             }
@@ -1117,6 +1165,43 @@ public final class MpvPlayer extends MoviePlayer {
             recoveryAttempts++;
             return ACTION_ESCALATE_ERROR;
         }
+    }
+
+    static final class HighFpsSpeedTuning {
+        final String framedrop;
+        final String lavcFramedrop;
+        final String skipLoopFilter;
+
+        HighFpsSpeedTuning(String framedrop, String lavcFramedrop, String skipLoopFilter) {
+            this.framedrop = framedrop;
+            this.lavcFramedrop = lavcFramedrop;
+            this.skipLoopFilter = skipLoopFilter;
+        }
+    }
+
+    /**
+     * Pure-JVM high-FPS accelerated playback tuning for libmpv: switches from VO-only framedrop
+     * (which still decodes and copies 100% of 120-240fps frames) to decoder+vo and non-reference
+     * B-frame skipping when effective frame rate exceeds real-time decode/upload budgets.
+     */
+    static HighFpsSpeedTuning resolveHighFpsSpeedTuning(
+            float playbackSpeed, double sourceFps, String hwdecMode) {
+        if (Float.isNaN(playbackSpeed) || playbackSpeed <= 1.05f) {
+            return new HighFpsSpeedTuning("vo", "default", "default");
+        }
+        double baseFps = (sourceFps > 1.0 && !Double.isNaN(sourceFps)) ? sourceFps : 30.0;
+        double effectiveFps = baseFps * playbackSpeed;
+        String hwLower = hwdecMode == null ? "" : hwdecMode.trim().toLowerCase(Locale.ROOT);
+        boolean softwareOrCopy =
+                hwLower.isEmpty() || "no".equals(hwLower) || hwLower.contains("copy");
+        if (effectiveFps >= 95.0 || (softwareOrCopy && effectiveFps >= 65.0) || playbackSpeed >= 2.25f) {
+            String skipLoop = (softwareOrCopy && effectiveFps >= 110.0) ? "nonref" : "default";
+            return new HighFpsSpeedTuning("decoder+vo", "nonref", skipLoop);
+        }
+        if (effectiveFps >= 65.0 || sourceFps >= 45.0 || playbackSpeed >= 1.5f) {
+            return new HighFpsSpeedTuning("decoder+vo", "default", "default");
+        }
+        return new HighFpsSpeedTuning("vo", "default", "default");
     }
 
     static String resolveLavcDecodeThreads(boolean is64Bit) {
@@ -1604,6 +1689,9 @@ public final class MpvPlayer extends MoviePlayer {
                             estimatedVfFpsKnown = true;
                         } else if ("container-fps".equals(property) && !Double.isNaN(value)) {
                             containerFps = value;
+                            if (speed > 1.05f) {
+                                main.post(MpvPlayer.this::syncHighFpsSpeedTuning);
+                            }
                         } else if ("video-bitrate".equals(property) && !Double.isNaN(value)) {
                             videoBitrateBps = value;
                         } else if ("audio-bitrate".equals(property) && !Double.isNaN(value)) {
@@ -3357,7 +3445,8 @@ public final class MpvPlayer extends MoviePlayer {
                         presented,
                         totalDrops,
                         pausedForCache,
-                        hasVideoTrack);
+                        hasVideoTrack,
+                        speed);
         if (action == VideoFreezeWatchdog.ACTION_NONE) return true;
         if ("mediacodec".equalsIgnoreCase(hwdecCurrent)) {
             // A stalled opaque zero-copy MediaCodec pipeline can block inside native_window /
@@ -4419,12 +4508,39 @@ public final class MpvPlayer extends MoviePlayer {
                 });
     }
 
+    private String lastAppliedFramedrop = "vo";
+    private String lastAppliedLavcFramedrop = "default";
+    private String lastAppliedSkipLoopFilter = "default";
+
+    private void syncHighFpsSpeedTuning() {
+        if (released || !initialized) return;
+        String activeHw =
+                (hwdecCurrent != null && !hwdecCurrent.isEmpty()) ? hwdecCurrent : configuredHwdec;
+        HighFpsSpeedTuning tuning = resolveHighFpsSpeedTuning(speed, containerFps, activeHw);
+        try {
+            if (!tuning.framedrop.equals(lastAppliedFramedrop)) {
+                MPVLib.setPropertyString("framedrop", tuning.framedrop);
+                lastAppliedFramedrop = tuning.framedrop;
+            }
+            if (!tuning.lavcFramedrop.equals(lastAppliedLavcFramedrop)) {
+                MPVLib.setPropertyString("vd-lavc-framedrop", tuning.lavcFramedrop);
+                lastAppliedLavcFramedrop = tuning.lavcFramedrop;
+            }
+            if (!tuning.skipLoopFilter.equals(lastAppliedSkipLoopFilter)) {
+                MPVLib.setPropertyString("vd-lavc-skiploopfilter", tuning.skipLoopFilter);
+                lastAppliedSkipLoopFilter = tuning.skipLoopFilter;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     @Override
     public void setSpeed(float value) {
         onMain(
                 () -> {
                     checkState();
                     speed = Math.max(0.25f, Math.min(4.0f, value));
+                    syncHighFpsSpeedTuning();
                     MPVLib.setPropertyDouble("speed", (double) speed);
                     return null;
                 });

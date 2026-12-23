@@ -33,11 +33,14 @@ public final class FfmpegLibrary {
 
   private static final String TAG = "FfmpegLibrary";
 
+  private static volatile boolean loaded;
+
   private static final LibraryLoader LOADER =
       new LibraryLoader("ffmpegJNI") {
         @Override
         protected void loadLibrary(String name) {
           System.loadLibrary(name);
+          loaded = true;
         }
       };
 
@@ -57,6 +60,11 @@ public final class FfmpegLibrary {
    */
   public static void setLibraries(String... libraries) {
     LOADER.setLibraries(libraries);
+  }
+
+  /** Returns whether the underlying library is already loaded without triggering dlopen. */
+  public static boolean isLoaded() {
+    return loaded;
   }
 
   /** Returns whether the underlying library is available, loading it if necessary. */

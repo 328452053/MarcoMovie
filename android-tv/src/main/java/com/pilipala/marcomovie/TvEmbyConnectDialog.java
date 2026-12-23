@@ -939,6 +939,7 @@ final class TvEmbyConnectDialog {
     }
 
     private static void styleActionButton(MainActivity a, Button b, boolean primary, boolean focused) {
+        if (focused) FocusMotion.unclipAncestors(b);
         if (focused) {
             b.setTextColor(0xff0b0e14);
             b.setBackground(
@@ -977,6 +978,7 @@ final class TvEmbyConnectDialog {
     }
 
     private static void styleProtocolPill(MainActivity a, Button b, boolean active, boolean focused) {
+        if (focused) FocusMotion.unclipAncestors(b);
         if (active && focused) {
             b.setTextColor(Color.WHITE);
             b.setBackground(

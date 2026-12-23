@@ -428,7 +428,7 @@ final class MobileDownloads {
         TextView toggle = a.text(expanded.contains(key) ? "收起" : "选集", 13, p.accent);
         toggle.setPadding(a.dp(10), a.dp(6), a.dp(10), a.dp(6));
         if (batchMode) {
-            toggle.setBackground(MobileTheme.subtleBg(a, 999));
+            toggle.setBackground(MobileTheme.pillBg(a, false, 999));
             toggle.setOnClickListener(
                     v -> {
                         if (!expanded.add(key)) expanded.remove(key);
@@ -568,7 +568,7 @@ final class MobileDownloads {
                                 0,
                                 "选已完成 (" + done + ")",
                                 p.textPrimary,
-                                MobileTheme.subtleBg(a, 999));
+                                MobileTheme.pillBg(a, false, 999));
                 selDoneBtn.setTag("downloads-batch-select-done");
                 selDoneBtn.setOnClickListener(
                         v -> {
@@ -585,7 +585,7 @@ final class MobileDownloads {
                                 0,
                                 "选失败 (" + failed + ")",
                                 p.danger,
-                                MobileTheme.subtleBg(a, 999));
+                                MobileTheme.pillBg(a, false, 999));
                 selFailedBtn.setTag("downloads-batch-select-failed");
                 selFailedBtn.setOnClickListener(
                         v -> {
@@ -630,7 +630,7 @@ final class MobileDownloads {
                                 MobileIcons.IC_PAUSE,
                                 "暂停 (" + stats.selectedActive + ")",
                                 p.textPrimary,
-                                MobileTheme.subtleBg(a, 999));
+                                MobileTheme.pillBg(a, false, 999));
                 pauseSelBtn.setTag("downloads-batch-pause");
                 pauseSelBtn.setOnClickListener(
                         v -> {
@@ -658,7 +658,7 @@ final class MobileDownloads {
                                             MobileTheme.withAlpha(
                                                     p.danger, p.isDark ? 0x33 : 0x1A),
                                             999)
-                                    : MobileTheme.subtleBg(a, 999));
+                                    : MobileTheme.pillBg(a, false, 999));
             deleteSelBtn.setTag("downloads-batch-delete");
             deleteSelBtn.setOnClickListener(
                     v -> {
@@ -684,7 +684,7 @@ final class MobileDownloads {
                         MobileIcons.IC_EDIT,
                         "批量管理",
                         p.textPrimary,
-                        MobileTheme.subtleBg(a, 999));
+                        MobileTheme.pillBg(a, false, 999));
         batchBtn.setTag("downloads-batch-manage");
         batchBtn.setOnClickListener(
                 v -> {
@@ -722,7 +722,7 @@ final class MobileDownloads {
                                 MobileIcons.IC_PAUSE,
                                 "全部暂停",
                                 p.textPrimary,
-                                MobileTheme.subtleBg(a, 999));
+                                MobileTheme.pillBg(a, false, 999));
                 pauseAll.setTag("downloads-pause-all");
                 pauseAll.setOnClickListener(
                         v -> {
@@ -845,7 +845,7 @@ final class MobileDownloads {
 
             FrameLayout removeBtn = new FrameLayout(a);
             removeBtn.setTag("download-delete:" + t.id);
-            removeBtn.setBackground(MobileTheme.subtleBg(a, 999));
+            removeBtn.setBackground(MobileTheme.pillBg(a, false, 999));
             MobileIcons.IconView trashIc = MobileIcons.create(a, MobileIcons.IC_TRASH, 14f, p.danger);
             removeBtn.addView(
                     trashIc, new FrameLayout.LayoutParams(a.dp(14), a.dp(14), Gravity.CENTER));
@@ -878,7 +878,7 @@ final class MobileDownloads {
             return pillButton(
                     MobileIcons.IC_PLAY, "继续", p.accent, MobileTheme.pillBg(a, true, 999));
         }
-        return pillButton(MobileIcons.IC_PAUSE, "暂停", p.textPrimary, MobileTheme.subtleBg(a, 999));
+        return pillButton(MobileIcons.IC_PAUSE, "暂停", p.textPrimary, MobileTheme.pillBg(a, false, 999));
     }
 
     private void bind(Row row, DownloadManager.Task t) {
@@ -1248,7 +1248,7 @@ final class MobileDownloads {
                         startLbl.setTextColor(p.accentOnFill);
                         startLbl.setText("开始缓存 (" + count + " 集)");
                     } else {
-                        startBtn.setBackground(MobileTheme.subtleBg(a, 999));
+                        startBtn.setBackground(MobileTheme.pillBg(a, false, 999));
                         dlIcon.setTint(p.textTertiary);
                         startLbl.setTextColor(p.textTertiary);
                         startLbl.setText("请选择要缓存的剧集");

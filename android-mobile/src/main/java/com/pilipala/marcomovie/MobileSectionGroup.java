@@ -566,11 +566,14 @@ final class MobileSectionGroup {
     static LinearLayout searchBar(
             MainActivity a, EditText outInput, String hint, Runnable onClear) {
         final MobileTheme.Palette p = MobileTheme.of(a);
-        final GradientDrawable barBg = MobileTheme.subtleBg(a, 14);
+        final GradientDrawable barBg = new GradientDrawable();
+        barBg.setColor(Color.TRANSPARENT);
+        barBg.setCornerRadius(a.dp(14));
         final LinearLayout bar = a.row();
-        bar.setBackground(barBg);
+        bar.setBackground(MobileTheme.insetControl(a, MobileTheme.controlTray(a, 14), 0, 4));
+        bar.setForeground(MobileTheme.insetControl(a, barBg, 0, 4));
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setMinimumHeight(a.dp(42));
+        bar.setMinimumHeight(a.dp(48));
         bar.setPadding(a.dp(12), 0, a.dp(8), 0);
 
         MobileIcons.IconView searchIcon =
@@ -597,7 +600,7 @@ final class MobileSectionGroup {
                     if (hasFocus) {
                         barBg.setStroke(
                                 Math.max(1, a.dp(1.2f)),
-                                MobileTheme.withAlpha(p.accent, p.isDark ? 0x99 : 0x77));
+                                MobileTheme.withAlpha(p.accent, p.isDark ? 0x70 : 0x40));
                         searchIcon.setTint(p.accent);
                     } else {
                         barBg.setStroke(0, Color.TRANSPARENT);

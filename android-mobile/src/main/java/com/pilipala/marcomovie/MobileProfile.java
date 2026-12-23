@@ -192,13 +192,29 @@ final class MobileProfile {
         return iv;
     }
 
+    private static volatile String sCachedAvatarEncoded = "";
+    private static volatile Bitmap sCachedAvatarBitmap = null;
+
     private static Bitmap decodeCustomAvatar(SharedPreferences prefs) {
         if (prefs == null) return null;
         String encoded = prefs.getString(AVATAR, "");
-        if (encoded == null || encoded.isEmpty()) return null;
+        if (encoded == null || encoded.isEmpty()) {
+            sCachedAvatarEncoded = "";
+            sCachedAvatarBitmap = null;
+            return null;
+        }
+        Bitmap cached = sCachedAvatarBitmap;
+        if (cached != null && !cached.isRecycled() && encoded.equals(sCachedAvatarEncoded)) {
+            return cached;
+        }
         try {
             byte[] bytes = Base64.decode(encoded, Base64.DEFAULT);
-            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            Bitmap decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            if (decoded != null) {
+                sCachedAvatarEncoded = encoded;
+                sCachedAvatarBitmap = decoded;
+            }
+            return decoded;
         } catch (Throwable ignored) {
             return null;
         }
@@ -361,7 +377,7 @@ final class MobileProfile {
         albumBtn.setTypeface(null, Typeface.BOLD);
         albumBtn.setGravity(Gravity.CENTER);
         albumBtn.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
-        albumBtn.setBackground(MobileTheme.subtleBg(a, 999));
+        albumBtn.setBackground(MobileTheme.pillBg(a, false, 999));
         MobileMotion.bindPress(albumBtn, 0.95f);
         albumBtn.setOnClickListener(
                 v -> {

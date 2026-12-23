@@ -443,7 +443,8 @@ public final class CspEngine implements SourceEngine {
             ClassLoader previous = caller.getContextClassLoader();
             caller.setContextClassLoader(loader);
             try {
-                Class<?> spiderType = loader.loadClass(className);
+                Class<?> spiderType = loadSpiderClass(loader, site.api);
+                className = spiderType.getName();
                 // FTY Guard spiders read files/mybd_cookie during construction, before init().
                 if (usingRequestedJar
                         && isBaseSpiderGuardClass(spiderType)
@@ -1528,11 +1529,22 @@ public final class CspEngine implements SourceEngine {
     }
 
     public static boolean eligible(Cms.Site s) {
-        return s != null
-                && s.type == 3
-                && s.api != null
-                && s.api.startsWith("csp_")
-                && s.api.substring(4).matches("[A-Za-z0-9_$.]+");
+        if (s == null || s.type != 3 || s.api == null) return false;
+        String api = s.api;
+        int len = api.length();
+        if (len <= 4 || !api.startsWith("csp_")) return false;
+        for (int i = 4; i < len; i++) {
+            char c = api.charAt(i);
+            boolean ok =
+                    (c >= 'A' && c <= 'Z')
+                            || (c >= 'a' && c <= 'z')
+                            || (c >= '0' && c <= '9')
+                            || c == '_'
+                            || c == '$'
+                            || c == '.';
+            if (!ok) return false;
+        }
+        return true;
     }
 
     private static final java.util.concurrent.ConcurrentHashMap<String, String>
@@ -1800,8 +1812,31 @@ public final class CspEngine implements SourceEngine {
         return current;
     }
 
+    static Class<?> loadSpiderClass(ClassLoader loader, String api)
+            throws ClassNotFoundException {
+        List<String> candidates = PanSearchSupport.resolveSpiderClassNameCandidates(api);
+        ClassNotFoundException firstErr = null;
+        for (String name : candidates) {
+            try {
+                return loader.loadClass(name);
+            } catch (ClassNotFoundException e) {
+                if (firstErr == null) firstErr = e;
+            }
+        }
+        if (firstErr != null) throw firstErr;
+        throw new ClassNotFoundException(api == null ? "" : api);
+    }
+
     public String home() throws Exception {
-        String res = call("home", () -> spider.homeContent(true));
+        String res =
+                call(
+                        "home",
+                        () -> {
+                            String raw = spider.homeContent(true);
+                            return raw == null || raw.trim().isEmpty()
+                                    ? "{\"class\":[],\"list\":[]}"
+                                    : raw;
+                        });
         homeWarmed = true;
         return res;
     }
@@ -1825,7 +1860,12 @@ public final class CspEngine implements SourceEngine {
 
     public String category(String id, int page, Map<String, String> filters) throws Exception {
         HashMap<String, String> values = new HashMap<>(filters);
-        return call("category", () -> spider.categoryContent(id, "" + page, true, values));
+        return call(
+                "category",
+                () -> {
+                    String raw = spider.categoryContent(id, "" + page, true, values);
+                    return raw == null || raw.trim().isEmpty() ? "{\"list\":[]}" : raw;
+                });
     }
 
     private String requestSpiderDetail(String id) throws Exception {
@@ -1870,6 +1910,46 @@ public final class CspEngine implements SourceEngine {
         return search(keyword, 1, true);
     }
 
+    static boolean isBlankOrEmptySearchPayload(String raw) {
+        if (raw == null) return true;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return true;
+        try {
+            return Cms.listing(trimmed).videos.isEmpty();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isSearchAbortError(Throwable err) {
+        if (err == null) return false;
+        return err instanceof InterruptedIOException
+                || err instanceof InterruptedException
+                || Thread.currentThread().isInterrupted();
+    }
+
+    private static boolean overridesSearchTwoArg(Spider spider) {
+        try {
+            return spider.getClass()
+                            .getMethod("searchContent", String.class, boolean.class)
+                            .getDeclaringClass()
+                    != Spider.class;
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private static boolean overridesSearchThreeArg(Spider spider) {
+        try {
+            return spider.getClass()
+                            .getMethod("searchContent", String.class, boolean.class, String.class)
+                            .getDeclaringClass()
+                    != Spider.class;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private String search(String keyword, int page, boolean requireResponse) throws Exception {
         return call(
                 "search",
@@ -1877,56 +1957,110 @@ public final class CspEngine implements SourceEngine {
                     Throwable lastError = null;
                     String raw = null;
                     boolean quick = site != null && site.quickSearch;
+                    boolean fastSearch = RequestScope.isSearchFastFail();
                     if (page <= 1) {
-                        boolean signatureUnsupported = false;
-                        try {
-                            if (requireResponse
-                                    && spider.getClass()
-                                                    .getMethod(
-                                                            "searchContent",
-                                                            String.class,
-                                                            boolean.class)
-                                                    .getDeclaringClass()
-                                            == Spider.class) {
-                                if (spider.getClass()
-                                                .getMethod(
-                                                        "searchContent",
-                                                        String.class,
-                                                        boolean.class,
-                                                        String.class)
-                                                .getDeclaringClass()
-                                        == Spider.class) throw new IOException("插件未提供搜索接口");
-                                signatureUnsupported = true;
-                            } else raw = spider.searchContent(keyword, quick);
-                        } catch (NoSuchMethodError
-                                | UnsupportedOperationException
-                                | AbstractMethodError unsupported) {
-                            signatureUnsupported = true;
-                            lastError = unwrap(unsupported);
-                        } catch (Throwable t) {
-                            lastError = unwrap(t);
-                            if (lastError instanceof InterruptedIOException
-                                    || lastError instanceof InterruptedException
-                                    || Thread.currentThread().isInterrupted()) {
-                                if (lastError instanceof Exception) throw (Exception) lastError;
-                                throw new InterruptedIOException("搜索已取消");
-                            }
-                            if (lastError instanceof NoSuchMethodException
-                                    || lastError instanceof UnsupportedOperationException) {
-                                signatureUnsupported = true;
-                            }
+                        boolean hasTwoArg = overridesSearchTwoArg(spider);
+                        boolean hasThreeArg = overridesSearchThreeArg(spider);
+                        if (requireResponse && !hasTwoArg && !hasThreeArg) {
+                            throw new IOException("插件未提供搜索接口");
                         }
-                        if (((signatureUnsupported || raw == null) && lastError == null
-                                        || signatureUnsupported)
-                                && !Thread.currentThread().isInterrupted()) {
+                        if (!hasTwoArg && hasThreeArg) {
+                            long c1Start = System.nanoTime();
                             try {
-                                String alt = spider.searchContent(keyword, quick, "1");
-                                if (alt != null && !alt.trim().isEmpty()) {
-                                    raw = alt;
-                                    lastError = null;
-                                }
+                                raw = spider.searchContent(keyword, quick, "1");
                             } catch (Throwable t) {
-                                if (lastError == null) lastError = unwrap(t);
+                                lastError = unwrap(t);
+                                if (isSearchAbortError(lastError)) {
+                                    if (lastError instanceof Exception) throw (Exception) lastError;
+                                    throw new InterruptedIOException("搜索已取消");
+                                }
+                            }
+                            long c1Ms =
+                                    java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                                            System.nanoTime() - c1Start);
+                            if (isBlankOrEmptySearchPayload(raw)
+                                    && !isSearchAbortError(lastError)
+                                    && (!fastSearch
+                                            || (c1Ms < 6000L
+                                                    && RequestScope.remainingBudgetMs() >= 1500L))) {
+                                try {
+                                    String alt = spider.searchContent(keyword, !quick, "1");
+                                    if (!isBlankOrEmptySearchPayload(alt)) {
+                                        raw = alt;
+                                        lastError = null;
+                                    }
+                                } catch (Throwable t) {
+                                    if (lastError == null) lastError = unwrap(t);
+                                }
+                            }
+                        } else {
+                            boolean signatureUnsupported = false;
+                            long c1Start = System.nanoTime();
+                            try {
+                                raw = spider.searchContent(keyword, quick);
+                            } catch (NoSuchMethodError
+                                    | UnsupportedOperationException
+                                    | AbstractMethodError unsupported) {
+                                signatureUnsupported = true;
+                                lastError = unwrap(unsupported);
+                            } catch (Throwable t) {
+                                lastError = unwrap(t);
+                                if (isSearchAbortError(lastError)) {
+                                    if (lastError instanceof Exception) throw (Exception) lastError;
+                                    throw new InterruptedIOException("搜索已取消");
+                                }
+                                if (lastError instanceof NoSuchMethodException
+                                        || lastError instanceof UnsupportedOperationException) {
+                                    signatureUnsupported = true;
+                                }
+                            }
+                            long c1Ms =
+                                    java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                                            System.nanoTime() - c1Start);
+                            long c2Ms = 0L;
+                            if (!signatureUnsupported
+                                    && isBlankOrEmptySearchPayload(raw)
+                                    && !isSearchAbortError(lastError)
+                                    && (!fastSearch
+                                            || (c1Ms < 6000L
+                                                    && RequestScope.remainingBudgetMs() >= 1500L))) {
+                                long c2Start = System.nanoTime();
+                                try {
+                                    String alt = spider.searchContent(keyword, !quick);
+                                    if (!isBlankOrEmptySearchPayload(alt)) {
+                                        raw = alt;
+                                        lastError = null;
+                                    }
+                                } catch (Throwable t) {
+                                    if (lastError == null) lastError = unwrap(t);
+                                }
+                                c2Ms =
+                                        java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                                                System.nanoTime() - c2Start);
+                            }
+                            if ((signatureUnsupported || (hasThreeArg && isBlankOrEmptySearchPayload(raw)))
+                                    && !isSearchAbortError(lastError)
+                                    && (!fastSearch
+                                            || (c1Ms < 4000L
+                                                    && c2Ms < 4000L
+                                                    && RequestScope.remainingBudgetMs() >= 1500L))) {
+                                try {
+                                    String paged = spider.searchContent(keyword, quick, "1");
+                                    if (!isBlankOrEmptySearchPayload(paged)) {
+                                        raw = paged;
+                                        lastError = null;
+                                    } else if (!fastSearch
+                                            || RequestScope.remainingBudgetMs() >= 1500L) {
+                                        String pagedAlt =
+                                                spider.searchContent(keyword, !quick, "1");
+                                        if (!isBlankOrEmptySearchPayload(pagedAlt)) {
+                                            raw = pagedAlt;
+                                            lastError = null;
+                                        }
+                                    }
+                                } catch (Throwable t) {
+                                    if (lastError == null) lastError = unwrap(t);
+                                }
                             }
                         }
                     } else {
@@ -1934,6 +2068,17 @@ public final class CspEngine implements SourceEngine {
                             raw = spider.searchContent(keyword, quick, "" + page);
                         } catch (Throwable t) {
                             lastError = unwrap(t);
+                        }
+                        if (isBlankOrEmptySearchPayload(raw) && !isSearchAbortError(lastError)) {
+                            try {
+                                String alt = spider.searchContent(keyword, !quick, "" + page);
+                                if (!isBlankOrEmptySearchPayload(alt)) {
+                                    raw = alt;
+                                    lastError = null;
+                                }
+                            } catch (Throwable t) {
+                                if (lastError == null) lastError = unwrap(t);
+                            }
                         }
                     }
                     if (raw != null && !raw.trim().isEmpty()) {
@@ -2216,17 +2361,14 @@ public final class CspEngine implements SourceEngine {
                                         || (lineDrive.isEmpty() && quarkSpec != null);
                         boolean isUcLine = "uc".equals(lineDrive);
                         Map<String, String> approved =
-                                (isGuardSite || isQuarkLine || isUcLine)
+                                (isGuardSite || !lineDrive.isEmpty())
                                         ? NetdiskCookieSync.approvedCredentials(
                                                 unwrapApplication(app), config, site)
                                         : Collections.<String, String>emptyMap();
 
-                        if (isGuardSite && isUcLine && approved.containsKey("uc")) {
+                        if (isUcLine && approved.containsKey("uc")) {
                             String ucTvToken = approved.get("uc_tv");
-                            if (ucTvToken != null
-                                    && !ucTvToken.trim().isEmpty()
-                                    && id != null
-                                    && !id.trim().isEmpty()) {
+                            if (id != null && !id.trim().isEmpty()) {
                                 try {
                                     String directUc =
                                             TvCloudShareResolver.resolveUcSharePlayerJson(
@@ -2235,7 +2377,7 @@ public final class CspEngine implements SourceEngine {
                                                     site,
                                                     id,
                                                     approved.get("uc"),
-                                                    ucTvToken);
+                                                    ucTvToken == null ? "" : ucTvToken);
                                     if (directUc != null && !directUc.trim().isEmpty()) {
                                         return directUc;
                                     }
@@ -2341,12 +2483,17 @@ public final class CspEngine implements SourceEngine {
                             }
                         }
 
-                        boolean suppressUnsolicitedPluginQr =
-                                isQuarkLine && (approved.containsKey("quark") || vaultHasQuark);
+                        String suppressDrive =
+                                isQuarkLine && (approved.containsKey("quark") || vaultHasQuark)
+                                        ? "quark"
+                                        : (!lineDrive.isEmpty() && approved.containsKey(lineDrive)
+                                                ? lineDrive
+                                                : "");
+                        boolean suppressUnsolicitedPluginQr = !suppressDrive.isEmpty();
                         int qrLeaseId =
                                 suppressUnsolicitedPluginQr
                                         ? beginManagedPlaybackResolveReflectively(
-                                                site != null ? site.key : "", "quark")
+                                                site != null ? site.key : "", suppressDrive)
                                         : 0;
                         String resolved;
                         boolean pluginTriedQr = false;
@@ -2415,7 +2562,7 @@ public final class CspEngine implements SourceEngine {
                                             resolved,
                                             approved.get("uc"),
                                             approved.get("uc_tv"),
-                                            false,
+                                            pluginTriedQr,
                                             "");
                         } else if (isGuardSite
                                 && "baidu".equals(lineDrive)
@@ -2858,33 +3005,68 @@ public final class CspEngine implements SourceEngine {
                 }
                 boolean done = false;
                 boolean forceDirect = false;
-                for (int redirect = 0; redirect < 5 && !done; redirect++) {
+                InetAddress dohOverrideIp = null;
+                String dohOverrideHost = "";
+                String[] userAgents = {Cms.USER_AGENT, Cms.MOBILE_USER_AGENT, Cms.TVBOX_USER_AGENT};
+                int uaIdx = 0;
+                for (int redirect = 0; redirect < 10 && !done; redirect++) {
                     checkRequest();
+                    InetAddress activeDohIp =
+                            dohOverrideIp != null
+                                            && next.getHost() != null
+                                            && next.getHost().equalsIgnoreCase(dohOverrideHost)
+                                    ? dohOverrideIp
+                                    : null;
                     boolean canFallbackDirect =
-                            !forceDirect && ProxyAddress.hasActiveHttpProxy(next);
-                    HttpURLConnection c = ProxyAddress.openHttpConnection(next, forceDirect);
+                            !forceDirect
+                                    && activeDohIp == null
+                                    && ProxyAddress.hasActiveHttpProxy(next);
+                    HttpURLConnection c =
+                            activeDohIp != null
+                                    ? Cms.openConnectionWithOverride(next, activeDohIp, true)
+                                    : ProxyAddress.openHttpConnection(next, forceDirect);
                     boolean fastFail = RequestScope.isSearchFastFail();
                     c.setConnectTimeout(
-                            RequestScope.boundedTimeoutMs(fastFail ? 4000 : 10000, 1200));
-                    c.setReadTimeout(RequestScope.boundedTimeoutMs(fastFail ? 6000 : 18000, 1500));
+                            RequestScope.boundedTimeoutMs(fastFail ? 5000 : 12000, 1200));
+                    c.setReadTimeout(RequestScope.boundedTimeoutMs(fastFail ? 8000 : 25000, 1500));
                     c.setInstanceFollowRedirects(false);
-                    c.setRequestProperty("User-Agent", Cms.USER_AGENT);
+                    c.setRequestProperty("User-Agent", userAgents[uaIdx]);
+                    c.setRequestProperty("Accept", "*/*");
                     if (authorization != null) c.setRequestProperty("Authorization", authorization);
                     RequestScope.attach(c);
                     try {
                         int code;
                         try {
                             code = c.getResponseCode();
-                        } catch (ConnectException | SocketTimeoutException proxyIo) {
+                        } catch (ConnectException
+                                | SocketTimeoutException
+                                | javax.net.ssl.SSLException
+                                | EOFException
+                                | UnknownHostException proxyIo) {
                             if (canFallbackDirect) {
                                 forceDirect = true;
                                 redirect--;
                                 continue;
                             }
+                            if (activeDohIp == null) {
+                                List<InetAddress> dohAddrs = Cms.resolveViaDoh(next.getHost());
+                                if (!dohAddrs.isEmpty()) {
+                                    dohOverrideHost = next.getHost();
+                                    dohOverrideIp = dohAddrs.get(0);
+                                    forceDirect = true;
+                                    redirect--;
+                                    continue;
+                                }
+                            }
                             throw proxyIo;
                         }
                         if (canFallbackDirect && ProxyAddress.shouldRetryDirectAfterStatus(code)) {
                             forceDirect = true;
+                            redirect--;
+                            continue;
+                        }
+                        if (code == 403 && uaIdx + 1 < userAgents.length) {
+                            uaIdx++;
                             redirect--;
                             continue;
                         }
@@ -2921,6 +3103,11 @@ public final class CspEngine implements SourceEngine {
                                 out.write(b, 0, n);
                             }
                         }
+                        if (looksLikeHtmlInsteadOfJar(temp) && uaIdx + 1 < userAgents.length) {
+                            uaIdx++;
+                            redirect--;
+                            continue;
+                        }
                         done = true;
                     } finally {
                         RequestScope.detach(c);
@@ -2928,6 +3115,9 @@ public final class CspEngine implements SourceEngine {
                     }
                 }
                 if (!done) throw new IOException("插件重定向次数过多");
+                if (looksLikeHtmlInsteadOfJar(temp)) {
+                    throw new IOException("插件地址返回了网页内容而非 JAR/DEX 压缩包");
+                }
                 String actualMd5 = expected.isEmpty() ? "" : digest(temp, "MD5");
                 if (!expected.isEmpty() && !expected.equals(actualMd5))
                     throw new IOException("插件 MD5 与配置不一致，已拒绝加载");
@@ -2950,6 +3140,32 @@ public final class CspEngine implements SourceEngine {
             } finally {
                 temp.delete();
             }
+        }
+    }
+
+    static boolean looksLikeHtmlInsteadOfJar(File file) {
+        if (file == null || !file.isFile() || file.length() < 4) return true;
+        byte[] head = new byte[(int) Math.min(256L, file.length())];
+        try (InputStream in = new FileInputStream(file)) {
+            int read = in.read(head);
+            if (read < 4) return true;
+            if ((head[0] & 0xFF) == 0x50 && (head[1] & 0xFF) == 0x4B) return false;
+            String rawPrefix = new String(head, 0, read, "UTF-8");
+            if (!rawPrefix.isEmpty() && rawPrefix.charAt(0) == '\uFEFF') {
+                rawPrefix = rawPrefix.substring(1);
+            }
+            String prefix = rawPrefix.trim().toLowerCase(Locale.ROOT);
+            return prefix.startsWith("<!doctype html")
+                    || prefix.startsWith("<html")
+                    || prefix.startsWith("<head")
+                    || prefix.startsWith("<script")
+                    || prefix.startsWith("<!--")
+                    || prefix.startsWith("<?xml")
+                    || (prefix.startsWith("{")
+                            && prefix.contains("\"code\"")
+                            && !prefix.contains("dex"));
+        } catch (Exception ignored) {
+            return false;
         }
     }
 

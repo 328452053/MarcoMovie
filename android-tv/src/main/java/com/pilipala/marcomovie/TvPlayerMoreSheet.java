@@ -304,7 +304,7 @@ final class TvPlayerMoreSheet {
         scroll.setClipToPadding(false);
         final LinearLayout listContainer = new LinearLayout(a);
         listContainer.setOrientation(LinearLayout.VERTICAL);
-        listContainer.setPadding(a.dp(4), a.dp(12), a.dp(4), a.dp(8));
+        listContainer.setPadding(a.dp(6), a.dp(12), a.dp(6), a.dp(8));
         listContainer.setClipChildren(false);
         listContainer.setClipToPadding(false);
         scroll.addView(listContainer, new ViewGroup.LayoutParams(-1, -2));

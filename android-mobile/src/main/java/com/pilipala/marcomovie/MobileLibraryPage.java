@@ -43,6 +43,23 @@ final class MobileLibraryPage {
     private static final String[] HISTORY_LAYOUT_NAMES = {"详情列表", "海报墙", "剧照大卡", "时间轴"};
 
     private static int selectedWeekday = 0;
+    private static final int HISTORY_INITIAL_BATCH = 12;
+    private static final int HISTORY_CHUNK_BATCH = 12;
+    private static int sHistoryRenderSeq = 0;
+    private static final java.util.WeakHashMap<android.view.ViewGroup, Runnable> CONTENT_REFRESHERS =
+            new java.util.WeakHashMap<>();
+
+    /**
+     * Incrementally refreshes ONLY the list body inside a warm Library tab container without
+     * rebuilding the profile header, segmented bar, or outer scroll chrome.
+     */
+    static boolean refreshContentIfAttached(android.view.ViewGroup container) {
+        if (container == null || !UiCompat.isAttached(container)) return false;
+        Runnable refresher = CONTENT_REFRESHERS.get(container);
+        if (refresher == null) return false;
+        refresher.run();
+        return true;
+    }
 
     private MobileLibraryPage() {}
 
@@ -271,6 +288,13 @@ final class MobileLibraryPage {
                 scrollArea, sv, () -> shell.updateTopBarScrolled(sv.getScrollY() > a.dp(6)));
         page.addView(scrollArea, new LinearLayout.LayoutParams(-1, 0, 1f));
 
+        CONTENT_REFRESHERS.put(
+                container,
+                () -> {
+                    if (!UiCompat.isAttached(listBody)) return;
+                    refreshSubTab.run();
+                });
+
         refreshSubTab.run();
     }
 
@@ -398,10 +422,8 @@ final class MobileLibraryPage {
             final Runnable reload) {
         final MobileTheme.Palette p = MobileTheme.of(a);
         final List<Cms.Site> availableSites = a.config != null ? a.config.sites : null;
-        final List<WatchHistory.Entry> rawItems = a.watchHistory();
-        final List<WatchHistory.Entry> items =
-                CrossSourceHistoryMerger.collapseForDisplay(
-                        rawItems, availableSites, CrossSourceHistoryMerger.isEnabled(a));
+        final boolean mergeAcrossSources = CrossSourceHistoryMerger.isEnabled(a);
+        final List<WatchHistory.Entry> items = a.collapsedWatchHistory(mergeAcrossSources);
         if (items.isEmpty()) {
             renderEmptyState(
                     a,
@@ -414,6 +436,7 @@ final class MobileLibraryPage {
                     () -> MobileRootShell.openTab(a, MobileRootShell.TAB_HOME));
             return;
         }
+        final List<WatchHistory.Entry> rawItems = a.watchHistory();
 
         final int activeLayout =
                 clampHistoryLayout(
@@ -437,7 +460,7 @@ final class MobileLibraryPage {
         layoutSwitcher.setTag("history-layout-switcher");
         layoutSwitcher.setGravity(Gravity.CENTER_VERTICAL);
         layoutSwitcher.setPadding(a.dp(2.5f), a.dp(2.5f), a.dp(2.5f), a.dp(2.5f));
-        layoutSwitcher.setBackground(MobileTheme.subtleBg(a, 999));
+        layoutSwitcher.setBackground(MobileTheme.pillBg(a, false, 999));
 
         for (int m = 0; m < HISTORY_LAYOUT_ICONS.length; m++) {
             final int mode = m;
@@ -473,7 +496,7 @@ final class MobileLibraryPage {
 
         FrameLayout clearAll = new FrameLayout(a);
         clearAll.setContentDescription("清空观看历史");
-        clearAll.setBackground(MobileTheme.subtleBg(a, 999));
+        clearAll.setBackground(MobileTheme.pillBg(a, false, 999));
         MobileIcons.IconView trashIc = MobileIcons.create(a, MobileIcons.IC_TRASH, 14f, p.danger);
         clearAll.addView(
                 trashIc, new FrameLayout.LayoutParams(a.dp(14), a.dp(14), Gravity.CENTER));
@@ -547,34 +570,131 @@ final class MobileLibraryPage {
     /** Mode 0 · 详情列表 (1 col on phone, 2 cols on unfolded foldable & tablet). */
     private static void renderHistoryDetailList(
             final MainActivity a,
+            final MobileTheme.Palette p,
+            final List<WatchHistory.Entry> items,
+            final List<WatchHistory.Entry> rawItems,
+            final List<Cms.Site> availableSites,
+            final int cols,
+            final long nowMs,
+            final LinearLayout parent,
+            final Runnable reload) {
+        final int renderTicket = ++sHistoryRenderSeq;
+        final int storedCleanMode = a.mobilePrefs().getInt(Prefs.EPISODE_CLEAN_MODE, 1);
+        final int cleanMode =
+                MobileDetailScreen.effectiveEpisodeCleanMode(
+                        storedCleanMode, AiBetaGate.isUnlocked(a));
+        if (cols <= 1) {
+            final LinearLayout groupCard = createGroupedListCard(a, p);
+            parent.addView(groupCard, new LinearLayout.LayoutParams(-1, -2));
+            final int total = items.size();
+            final int firstEnd = Math.min(total, HISTORY_INITIAL_BATCH);
+            for (int i = 0; i < firstEnd; i++) {
+                if (i > 0) addInsetDivider(a, groupCard, p, 76);
+                groupCard.addView(
+                        buildDetailHistoryRow(
+                                a,
+                                p,
+                                items.get(i),
+                                rawItems,
+                                availableSites,
+                                nowMs,
+                                reload,
+                                false,
+                                cleanMode),
+                        new LinearLayout.LayoutParams(-1, -2));
+            }
+            if (firstEnd < total) {
+                final int[] cursor = {firstEnd};
+                final Runnable appendChunk =
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                if (renderTicket != sHistoryRenderSeq
+                                        || a.isFinishing()
+                                        || !UiCompat.isAttached(groupCard)) {
+                                    return;
+                                }
+                                int start = cursor[0];
+                                int end = Math.min(total, start + HISTORY_CHUNK_BATCH);
+                                for (int i = start; i < end; i++) {
+                                    addInsetDivider(a, groupCard, p, 76);
+                                    groupCard.addView(
+                                            buildDetailHistoryRow(
+                                                    a,
+                                                    p,
+                                                    items.get(i),
+                                                    rawItems,
+                                                    availableSites,
+                                                    nowMs,
+                                                    reload,
+                                                    false,
+                                                    cleanMode),
+                                            new LinearLayout.LayoutParams(-1, -2));
+                                }
+                                cursor[0] = end;
+                                if (end < total) {
+                                    groupCard.post(this);
+                                }
+                            }
+                        };
+                groupCard.post(appendChunk);
+            }
+            return;
+        }
+        final int gapPx = a.dp(10);
+        final int total = items.size();
+        final int firstBatchItems = Math.max(cols * 4, HISTORY_INITIAL_BATCH);
+        final int firstEnd = Math.min(total, firstBatchItems);
+        appendDetailHistoryGridRange(
+                a, p, items, rawItems, availableSites, cols, gapPx, nowMs, reload, cleanMode,
+                parent, 0, firstEnd);
+        if (firstEnd < total) {
+            final int[] cursor = {firstEnd};
+            final Runnable appendChunk =
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            if (renderTicket != sHistoryRenderSeq
+                                    || a.isFinishing()
+                                    || !UiCompat.isAttached(parent)) {
+                                return;
+                            }
+                            int start = cursor[0];
+                            int end = Math.min(total, start + Math.max(cols * 4, HISTORY_CHUNK_BATCH));
+                            appendDetailHistoryGridRange(
+                                    a, p, items, rawItems, availableSites, cols, gapPx, nowMs,
+                                    reload, cleanMode, parent, start, end);
+                            cursor[0] = end;
+                            if (end < total) {
+                                parent.post(this);
+                            }
+                        }
+                    };
+            parent.post(appendChunk);
+        }
+    }
+
+    private static void appendDetailHistoryGridRange(
+            MainActivity a,
             MobileTheme.Palette p,
             List<WatchHistory.Entry> items,
             List<WatchHistory.Entry> rawItems,
             List<Cms.Site> availableSites,
             int cols,
+            int gapPx,
             long nowMs,
+            Runnable reload,
+            int cleanMode,
             LinearLayout parent,
-            Runnable reload) {
-        if (cols <= 1) {
-            LinearLayout groupCard = createGroupedListCard(a, p);
-            for (int i = 0; i < items.size(); i++) {
-                if (i > 0) addInsetDivider(a, groupCard, p, 76);
-                groupCard.addView(
-                        buildDetailHistoryRow(
-                                a, p, items.get(i), rawItems, availableSites, nowMs, reload, false),
-                        new LinearLayout.LayoutParams(-1, -2));
-            }
-            parent.addView(groupCard, new LinearLayout.LayoutParams(-1, -2));
-            return;
-        }
-        int gapPx = a.dp(10);
-        for (int i = 0; i < items.size(); i += cols) {
+            int start,
+            int end) {
+        for (int i = start; i < end; i += cols) {
             LinearLayout row = a.row();
             row.setBaselineAligned(false);
             for (int c = 0; c < cols; c++) {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
                 if (c + 1 < cols) lp.rightMargin = gapPx;
-                if (i + c < items.size()) {
+                if (i + c < end) {
                     LinearLayout card = createGroupedListCard(a, p);
                     card.addView(
                             buildDetailHistoryRow(
@@ -585,7 +705,8 @@ final class MobileLibraryPage {
                                     availableSites,
                                     nowMs,
                                     reload,
-                                    true),
+                                    true,
+                                    cleanMode),
                             new LinearLayout.LayoutParams(-1, -2));
                     row.addView(card, lp);
                 } else {
@@ -606,7 +727,8 @@ final class MobileLibraryPage {
             List<Cms.Site> availableSites,
             long nowMs,
             Runnable reload,
-            boolean compactCard) {
+            boolean compactCard,
+            int cleanMode) {
         final String displayTitle = resolveHistoryDisplayTitle(e);
         final Runnable confirmRemove =
                 buildHistoryRemoveConfirm(a, rawItems, availableSites, e, reload);
@@ -650,8 +772,13 @@ final class MobileLibraryPage {
         }
         info.addView(topLine, new LinearLayout.LayoutParams(-1, -2));
 
+        String rawSub = a.historyLabel(e);
         TextView sub =
-                a.text(MobileHomePage.formatCleanHistorySubtitle(a, e), 12f, p.textSecondary);
+                a.text(
+                        MobileHomePage.formatCleanHistoryLabel(
+                                rawSub, e.episode, e.title, e.index, cleanMode),
+                        12f,
+                        p.textSecondary);
         sub.setSingleLine(true);
         sub.setEllipsize(TextUtils.TruncateAt.END);
         sub.setPadding(0, a.dp(4), 0, a.dp(6));
@@ -663,7 +790,7 @@ final class MobileLibraryPage {
 
         if (!compactCard) {
             FrameLayout delBtn = new FrameLayout(a);
-            delBtn.setBackground(MobileTheme.subtleBg(a, 999));
+            delBtn.setBackground(MobileTheme.pillBg(a, false, 999));
             MobileIcons.IconView delIcon =
                     MobileIcons.create(a, MobileIcons.IC_TRASH, 15f, p.danger);
             delBtn.addView(
@@ -1143,7 +1270,7 @@ final class MobileLibraryPage {
             row.addView(info, new LinearLayout.LayoutParams(0, -2, 1f));
 
             FrameLayout removeBtn = new FrameLayout(a);
-            removeBtn.setBackground(MobileTheme.subtleBg(a, 999));
+            removeBtn.setBackground(MobileTheme.pillBg(a, false, 999));
             MobileIcons.IconView heartIcon =
                     MobileIcons.create(a, MobileIcons.IC_HEART_FILLED, 15f, p.danger);
             removeBtn.addView(

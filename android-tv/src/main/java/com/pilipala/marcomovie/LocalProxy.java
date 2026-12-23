@@ -1347,6 +1347,8 @@ public final class LocalProxy implements Closeable {
         return sb.toString();
     }
 
+    static final int MAX_DANMAKU_PAYLOAD_BYTES = 32 * 1024 * 1024;
+
     static String decodeDanmakuResponseStream(InputStream rawStream, String encoding)
             throws IOException {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
@@ -1354,7 +1356,7 @@ public final class LocalProxy implements Closeable {
         int total = 0, read;
         while ((read = rawStream.read(chunk)) != -1) {
             total += read;
-            if (total > 8 * 1024 * 1024) throw new IOException("弹幕文件过大");
+            if (total > MAX_DANMAKU_PAYLOAD_BYTES) throw new IOException("弹幕文件过大");
             buffer.write(chunk, 0, read);
         }
         byte[] bytes = buffer.toByteArray();
@@ -1364,7 +1366,7 @@ public final class LocalProxy implements Closeable {
                 || (bytes.length >= 2 && (bytes[0] & 0xff) == 0x1f && (bytes[1] & 0xff) == 0x8b)) {
             try (InputStream gz =
                     new java.util.zip.GZIPInputStream(new ByteArrayInputStream(bytes))) {
-                return Cms.read(gz, 8 * 1024 * 1024);
+                return Cms.read(gz, MAX_DANMAKU_PAYLOAD_BYTES);
             } catch (Exception ignored) {
             }
         }
@@ -1382,7 +1384,7 @@ public final class LocalProxy implements Closeable {
                         new java.util.zip.InflaterInputStream(
                                 new ByteArrayInputStream(bytes),
                                 new java.util.zip.Inflater(nowrap))) {
-                    String inflated = Cms.read(inf, 8 * 1024 * 1024);
+                    String inflated = Cms.read(inf, MAX_DANMAKU_PAYLOAD_BYTES);
                     String trimmed = inflated.trim();
                     if (trimmed.startsWith("<")
                             || trimmed.startsWith("{")

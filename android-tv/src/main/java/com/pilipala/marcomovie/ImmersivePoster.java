@@ -1369,6 +1369,20 @@ final class ImmersivePoster extends FrameLayout {
         if (!fromFile.isEmpty()) {
             out.add(fromFile);
         }
+        if (v != null) {
+            java.util.List<String> resolvedCands =
+                    TvTitleNormalizer.resolveArtworkCandidateTitles(
+                            null, v, v.title, v.aliases, "");
+            String normPrimary =
+                    v.title == null ? "" : normalizeTitleForBackdrop(v.title);
+            for (String cand : resolvedCands) {
+                if (cand != null
+                        && !cand.trim().isEmpty()
+                        && !cand.equalsIgnoreCase(normPrimary)) {
+                    out.add(cand.trim());
+                }
+            }
+        }
         if (v != null && v.title != null) {
             String cleanTitle = normalizeTitleForBackdrop(v.title);
             String cleanYear = extractFourDigitYear(v.year);
@@ -1524,6 +1538,16 @@ final class ImmersivePoster extends FrameLayout {
         if (bundle == null || bundle.logoUrl.isEmpty()) {
             String cachedLogo =
                     TvClearLogoResolver.peekCachedLogoUrl(context, cleanTitle, cleanYear);
+            if (cachedLogo.isEmpty()) {
+                java.util.List<String> cands =
+                        TvTitleNormalizer.resolveArtworkCandidateTitles(
+                                null, item, item.title, item.aliases, "");
+                for (String cand : cands) {
+                    if (cand.equalsIgnoreCase(cleanTitle)) continue;
+                    cachedLogo = TvClearLogoResolver.peekCachedLogoUrl(context, cand, cleanYear);
+                    if (!cachedLogo.isEmpty()) break;
+                }
+            }
             if (!cachedLogo.isEmpty()) {
                 int left =
                         bundle != null && bundle.leftColor != 0
@@ -2985,6 +3009,9 @@ final class ImmersivePoster extends FrameLayout {
         stub.poster = posterUrl;
         stub.backdrop = backdropSnap;
         stub.tag = likelyTvSeries ? "剧集" : "电影";
+        if (!altTitlesSnap.isEmpty()) {
+            stub.aliases.addAll(altTitlesSnap);
+        }
 
         Bitmap memCached = WIDE_MEM_CACHE.get(cacheKey);
         if (memCached == null && !cleanYear.isEmpty()) {

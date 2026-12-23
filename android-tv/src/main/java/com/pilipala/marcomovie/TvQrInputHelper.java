@@ -1160,8 +1160,15 @@ final class TvQrInputHelper {
                 bubblePath.arcTo(bodyRect, 180f, 90f, false);
                 bubblePath.close();
             }
-            canvas.drawPath(bubblePath, fillPaint);
-            canvas.drawPath(bubblePath, strokePaint);
+            if (getContext() instanceof MainActivity && ((MainActivity) getContext()).isTvDevice()) {
+                MainActivity host = (MainActivity) getContext();
+                bodyRect.set(0, 0, w, h);
+                TvIosFrostedGlassDrawable.drawFrostedPath(
+                        canvas, this, host, bubblePath, bodyRect, TvGlassTier.currentTier(host));
+            } else {
+                canvas.drawPath(bubblePath, fillPaint);
+                canvas.drawPath(bubblePath, strokePaint);
+            }
             super.onDraw(canvas);
         }
     }

@@ -47,6 +47,9 @@ class DanmuSettingsSheet extends StatefulWidget {
   });
 
   static Color resolveSurfaceColor(BuildContext context) {
+    if (isWindowsDesktopUi) {
+      return const Color(0xFF1A1B1F);
+    }
     final reduce = GlassworkBackdrop.reduceTransparency.value ||
         GlassworkBackdrop.intensity.value <= 0.02 ||
         MediaQuery.highContrastOf(context);

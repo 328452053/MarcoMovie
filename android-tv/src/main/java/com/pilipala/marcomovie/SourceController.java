@@ -80,12 +80,16 @@ final class SourceController {
     }
 
     static String importOrigin(String address) {
-        return com.pilipala.emby.CheckedScript.matches(address) ? "" : address;
+        if (address == null) return "";
+        return (com.pilipala.emby.CheckedScript.matches(address)
+                        || com.pilipala.emby.CheckedScript.hasCredentials(address))
+                ? ""
+                : address;
     }
 
-    static String fetchImport(android.content.Context context, String address) throws Exception {
-        if (!com.pilipala.emby.CheckedScript.matches(address)) return Cms.fetchImport(address);
-        com.pilipala.emby.CheckedScript script = com.pilipala.emby.CheckedScript.read(address);
+    private static String installOrWrapCheckedScript(
+            android.content.Context context, com.pilipala.emby.CheckedScript script)
+            throws Exception {
         if (com.pilipala.catpaw.CatPawHost.isBundle(script.code))
             return new com.pilipala.catpaw.CatPawHost(context).install(script.code);
         if (!Cms.looksLikeJsSpider(script.code, "")) throw new IOException("已校验的文件没有兼容的来源入口");
@@ -101,6 +105,46 @@ final class SourceController {
                 .toString();
     }
 
+    static String fetchImport(android.content.Context context, String address) throws Exception {
+        if (com.pilipala.emby.CheckedScript.matches(address)) {
+            return installOrWrapCheckedScript(
+                    context, com.pilipala.emby.CheckedScript.read(address));
+        }
+        if (com.pilipala.emby.CheckedScript.isConfigJs(address)) {
+            boolean hasAuth = com.pilipala.emby.CheckedScript.hasCredentials(address);
+            Exception lastErr = null;
+            for (String candidate :
+                    com.pilipala.emby.CheckedScript.companionBundleCandidates(address)) {
+                try {
+                    if (com.pilipala.emby.CheckedScript.matches(candidate)) {
+                        return installOrWrapCheckedScript(
+                                context, com.pilipala.emby.CheckedScript.read(candidate));
+                    }
+                    String raw = Cms.fetchImport(candidate);
+                    if (com.pilipala.catpaw.CatPawHost.isBundle(raw)) {
+                        return new com.pilipala.catpaw.CatPawHost(context).install(raw);
+                    }
+                } catch (Exception err) {
+                    lastErr = err;
+                }
+            }
+            if (hasAuth) {
+                throw new IOException("猫源配置文件未找到可用的同目录入口，请改用 .js.md5 或检查账号密码");
+            }
+            if (lastErr != null) {
+                AppLog.w(
+                        "SourceController",
+                        "CatPaw config.js companion resolution fallback: "
+                                + lastErr.getClass().getSimpleName());
+            }
+        }
+        String raw = Cms.fetchImport(address);
+        if (raw != null && com.pilipala.catpaw.CatPawHost.isBundle(raw)) {
+            return new com.pilipala.catpaw.CatPawHost(context).install(raw);
+        }
+        return raw;
+    }
+
     static boolean available(MainActivity a, Cms.Site s) {
         return available(a, a != null ? a.config : null, s);
     }
@@ -108,8 +152,11 @@ final class SourceController {
     static boolean available(MainActivity a, Cms.Config cfg, Cms.Site s) {
         if (s == null) return false;
         String api = s.api == null ? "" : s.api;
-        return api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX)
+        return PanSearchHub.isManagedSite(s)
+                || api.startsWith(FnosAccounts.PREFIX)
+                || api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX)
                 || api.startsWith(AlistEngine.PREFIX)
+                || api.startsWith(TvNetdiskDriveClient.ENGINE_PREFIX)
                 || api.startsWith("catpaw://")
                 || HttpT4Engine.eligible(s)
                 || s.supported()
@@ -235,7 +282,8 @@ final class SourceController {
                         if (existing != null) return existing;
                     }
                     if (s == null) throw new IOException("来源配置无效");
-                    if (!s.supported()
+                    if (!PanSearchHub.isManagedSite(s)
+                            && !s.supported()
                             && !HttpT4Engine.eligible(s)
                             && snapshot != null
                             && a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)) {
@@ -243,9 +291,14 @@ final class SourceController {
                     }
                     SourceEngine raw;
                     String api = s.api == null ? "" : s.api;
-                    if (api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX))
+                    if (PanSearchHub.isManagedSite(s))
+                        raw = PanSearchHub.openEngine(a, snapshot, s);
+                    else if (api.startsWith(FnosAccounts.PREFIX)) raw = new FnosEngine(a, s);
+                    else if (api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX))
                         raw = new EmbyEngine(a, s);
                     else if (api.startsWith(AlistEngine.PREFIX)) raw = new AlistEngine(a, s);
+                    else if (api.startsWith(TvNetdiskDriveClient.ENGINE_PREFIX))
+                        raw = new TvNetdiskDriveClient.Engine(a, s);
                     else if (api.startsWith("catpaw://")) raw = new CatPawEngine(a, snapshot, s);
                     else if (HttpT4Engine.eligible(s)) raw = new HttpT4Engine(s);
                     else if (s.supported()) raw = new JsonCmsEngine(s);
@@ -415,6 +468,7 @@ final class SourceController {
 
     static boolean isDedicatedConfigSite(Cms.Site site) {
         if (site == null) return false;
+        if (PanSearchSupport.isPanSearchSite(site)) return false;
         String api = site.api == null ? "" : site.api.toLowerCase(java.util.Locale.ROOT);
         String key = site.key == null ? "" : site.key.toLowerCase(java.util.Locale.ROOT);
         String name = site.name == null ? "" : site.name;
@@ -889,39 +943,56 @@ final class SourceController {
                                 timing.cached = cachedVideo != null;
                                 if (cachedVideo == null) {
                                     final long[] phases = new long[2];
-                                    raw =
-                                            a.detailFlights.get(
-                                                    refresh ? "manual-refresh:" + key : key,
-                                                    () -> {
-                                                        String cached =
-                                                                skipDetailCache
-                                                                        ? null
-                                                                        : usableDetailResponse(
-                                                                                requireFreshNetwork
-                                                                                        ? a
-                                                                                                .detailCache
-                                                                                                .getFreshNetwork(
-                                                                                                        key)
-                                                                                        : a
-                                                                                                .detailCache
-                                                                                                .get(
-                                                                                                        key));
-                                                        if (cached != null) return cached;
-                                                        SourceEngine source =
-                                                                engine(a, site, detailContext);
-                                                        timing.engineReady =
-                                                                SystemClock.elapsedRealtime();
-                                                        String fetched =
-                                                                SourceGate.measured(
-                                                                        phases,
-                                                                        () -> source.detail(id));
-                                                        return fetched;
-                                                    });
+                                    Throwable detailFetchErr = null;
+                                    try {
+                                        raw =
+                                                a.detailFlights.get(
+                                                        refresh ? "manual-refresh:" + key : key,
+                                                        () -> {
+                                                            String cached =
+                                                                    skipDetailCache
+                                                                            ? null
+                                                                            : usableDetailResponse(
+                                                                                    requireFreshNetwork
+                                                                                            ? a
+                                                                                                    .detailCache
+                                                                                                    .getFreshNetwork(
+                                                                                                            key)
+                                                                                            : a
+                                                                                                    .detailCache
+                                                                                                    .get(
+                                                                                                            key));
+                                                            if (cached != null) return cached;
+                                                            SourceEngine source =
+                                                                    engine(a, site, detailContext);
+                                                            timing.engineReady =
+                                                                    SystemClock.elapsedRealtime();
+                                                            String fetched =
+                                                                    SourceGate.measured(
+                                                                            phases,
+                                                                            () ->
+                                                                                    source.detail(
+                                                                                            id));
+                                                            return fetched;
+                                                        });
+                                    } catch (Throwable err) {
+                                        if (err instanceof InterruptedException
+                                                || Thread.currentThread().isInterrupted()) {
+                                            throw err;
+                                        }
+                                        if (!PanSearchSupport.isShareOrPushTarget(id)) {
+                                            throw err;
+                                        }
+                                        detailFetchErr = err;
+                                    }
                                     if (timing.engineReady == 0)
                                         timing.engineReady = SystemClock.elapsedRealtime();
                                     timing.gateWaitNanos = phases[0];
                                     timing.delegateNanos = phases[1];
                                     timing.returned = SystemClock.elapsedRealtime();
+                                    if (raw == null && detailFetchErr != null) {
+                                        raw = "{\"list\":[]}";
+                                    }
                                 } else
                                     timing.engineReady =
                                             timing.returned = SystemClock.elapsedRealtime();
@@ -929,10 +1000,36 @@ final class SourceController {
                                 Cms.Video video = cachedVideo;
                                 if (video == null) {
                                     Cms.Listing listing = Cms.listing(raw);
-                                    if (listing.videos.isEmpty())
-                                        throw new IOException("来源没有返回影片详情");
-                                    video = listing.videos.get(0);
+                                    if (!listing.videos.isEmpty()) {
+                                        video = listing.videos.get(0);
+                                    }
                                 }
+                                boolean expandedViaPush = false;
+                                List<String> shareTargets =
+                                        PanSearchSupport.extractExpandableShareTargets(video, id);
+                                if (!shareTargets.isEmpty()) {
+                                    Cms.Site pushSite = PanSearchSupport.findPushSite(a);
+                                    if (pushSite != null
+                                            && !PanSearchSupport.isSameSite(site, pushSite)) {
+                                        NetdiskCookieSync.ensureVaultMirrorsForPanSearch(
+                                                a, NetdiskCookieSync.readVaultMap(a));
+                                        PanSearchSupport.PushExpansionResult expansion =
+                                                PanSearchSupport.expandTargetsViaPush(
+                                                        site,
+                                                        pushSite,
+                                                        shareTargets,
+                                                        (ps, target) ->
+                                                                engine(a, ps, detailContext)
+                                                                        .detail(target));
+                                        if (expansion.expanded) {
+                                            video =
+                                                    PanSearchSupport.applyPushExpansion(
+                                                            video, id, expansion);
+                                            expandedViaPush = true;
+                                        }
+                                    }
+                                }
+                                if (video == null) throw new IOException("来源没有返回影片详情");
                                 timing.parsed = SystemClock.elapsedRealtime();
                                 final Cms.Video resolvedVideo = video;
                                 if ((resolvedVideo.id == null || resolvedVideo.id.trim().isEmpty())
@@ -940,8 +1037,11 @@ final class SourceController {
                                     resolvedVideo.id = id.trim();
                                 }
                                 if (!timing.cached
+                                        && !expandedViaPush
                                         && (site == null || !site.isNetdiskSite())
                                         && Cms.hasReadyLines(resolvedVideo)
+                                        && !PanSearchSupport.isPlaceholderFailureDetail(
+                                                resolvedVideo)
                                         && detailContext.matches(
                                                 a.config, a.privateMode, a.engineEpoch)) {
                                     a.detailCache.put(key, raw);
@@ -2027,7 +2127,7 @@ final class SourceController {
                     Future<FetchedSpecOutcome> f = futures.get(i);
                     FetchedSpecOutcome o = new FetchedSpecOutcome(spec);
                     try {
-                        o = f.get(20L, java.util.concurrent.TimeUnit.SECONDS);
+                        o = f.get(55L, java.util.concurrent.TimeUnit.SECONDS);
                     } catch (Exception err) {
                         f.cancel(true);
                         o.error =
@@ -2581,8 +2681,8 @@ final class SourceController {
     }
 
     static void onActivityResult(MainActivity a, int request, int result, Intent data) {
-        if (request == UpdateScreen.INSTALL) {
-            UpdateScreen.result(a);
+        if (UpdateScreen.isInstallRequestCode(request)) {
+            UpdateScreen.result(a, request, result);
             return;
         }
         if (request == LocalDriveScanner.REQ_LOCAL_DRIVE_TREE) {
@@ -2606,16 +2706,21 @@ final class SourceController {
                 a.worker.execute(
                         () -> {
                             try (InputStream in = a.getContentResolver().openInputStream(file)) {
-                                String text = Cms.read(in, 8 * 1024 * 1024);
+                                String text = LocalProxy.decodeDanmakuResponseStream(in, "");
                                 a.ui.post(
                                         () -> {
                                             if (controls == a.playbackControls) {
                                                 controls.loadLocalDanmakuText(text);
                                             }
                                         });
-                            } catch (Exception error) {
+                            } catch (Throwable error) {
                                 AppLog.w("SourceController", "load danmaku file failed", error);
-                                a.ui.post(() -> a.notice("弹幕文件无法读取。"));
+                                a.ui.post(
+                                        () ->
+                                                a.notice(
+                                                        error instanceof OutOfMemoryError
+                                                                ? "弹幕文件过大，内存不足无法读取。"
+                                                                : "弹幕文件无法读取。"));
                             }
                         });
             }
@@ -2925,6 +3030,20 @@ final class SourceController {
                                     return;
                                 }
                                 importLiveTextOrUrl(a, clipText);
+                            }),
+                    new LinearLayout.LayoutParams(-1, -2));
+            a.gap(panel, 8);
+        }
+
+        if (a.isTvDevice() && !a.privateMode) {
+            panel.addView(
+                    liveDialogAction(
+                            a,
+                            "📱 微信扫码管理直播源与排台（推荐 · 关码不断联）",
+                            true,
+                            () -> {
+                                if (holder[0] != null) holder[0].dismiss();
+                                TvRemoteConfigDialog.show(a, "live", a::refresh);
                             }),
                     new LinearLayout.LayoutParams(-1, -2));
             a.gap(panel, 8);

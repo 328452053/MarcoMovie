@@ -564,7 +564,7 @@ final class PersonalNetdiskBrowser {
                         rankBadge.setTypeface(null, Typeface.BOLD);
                         rankBadge.setGravity(Gravity.CENTER);
                         rankBadge.setBackground(
-                                isFirst ? a.bg(p.accent, 999) : MobileTheme.subtleBg(a, 999));
+                                isFirst ? MobileTheme.accentPillBg(a, 999) : MobileTheme.pillBg(a, false, 999));
                         LinearLayout.LayoutParams rbLp =
                                 new LinearLayout.LayoutParams(a.dp(26), a.dp(26));
                         rbLp.rightMargin = a.dp(10);
@@ -1356,7 +1356,7 @@ final class PersonalNetdiskBrowser {
                                             siteKey,
                                             item.canonicalPlayId());
                             FrameLayout favBtn = new FrameLayout(a);
-                            favBtn.setBackground(MobileTheme.subtleBg(a, 999));
+                            favBtn.setBackground(MobileTheme.pillBg(a, false, 999));
                             favBtn.addView(
                                     MobileIcons.create(
                                             a,
@@ -1618,7 +1618,7 @@ final class PersonalNetdiskBrowser {
         btn.setSingleLine(true);
         btn.setEllipsize(TextUtils.TruncateAt.END);
         btn.setPadding(a.dp(12), a.dp(8), a.dp(12), a.dp(8));
-        btn.setBackground(primary ? a.bg(p.accent, 999) : MobileTheme.subtleBg(a, 999));
+        btn.setBackground(primary ? MobileTheme.accentPillBg(a, 999) : MobileTheme.pillBg(a, false, 999));
         MobileMotion.bindPress(btn, 0.95f);
         return btn;
     }

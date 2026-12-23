@@ -12,6 +12,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart' show SubtitleViewState;
 import '../core/ai_lab_features.dart';
 import '../core/ai_service.dart';
+import '../core/ali_share.dart';
 import '../core/anime4k_controller.dart';
 import '../core/bluray_iso_proxy.dart';
 import '../core/cast_service.dart';
@@ -2064,6 +2065,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         if (!mounted || _windowsDarkSurfaceApplied) return;
         _windowsDarkSurfaceApplied = true;
         WindowsImmersiveFrame.darkSurfaceDepth.value += 1;
+        WindowsImmersiveFrame.playerSurfaceDepth.value += 1;
       });
     }
     final initIosMdk = _isIosPlayerPlatform &&
@@ -5213,9 +5215,13 @@ class _PlayerScreenState extends State<PlayerScreen>
       // falling back to LocalMediaLease automatically only if direct fails.
       final preferDirectLive =
           _isLiveStream && !forceLiveLocalProxy && !forceProxyForWindowsHttps;
+      final isAlreadyLoopbackProxied = parsedTargetUri != null &&
+          (parsedTargetUri.host == '127.0.0.1' ||
+              parsedTargetUri.host == 'localhost');
       if (pendingBlurayLease == null &&
           (!bypassLocalProxy && !preferDirectLive || forceProxyForWindowsHttps) &&
-          pendingLease == null &&
+          (pendingLease == null ||
+              (forceProxyForWindowsHttps && !isAlreadyLoopbackProxied)) &&
           parsedTargetUri != null &&
           LocalMediaLease.shouldProxy(parsedTargetUri)) {
         _activeEpisodeUsedLocalProxy = true;
@@ -6624,6 +6630,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       scheduleMicrotask(() {
         final next = WindowsImmersiveFrame.darkSurfaceDepth.value - 1;
         WindowsImmersiveFrame.darkSurfaceDepth.value = next < 0 ? 0 : next;
+        final nextPlayer = WindowsImmersiveFrame.playerSurfaceDepth.value - 1;
+        WindowsImmersiveFrame.playerSurfaceDepth.value =
+            nextPlayer < 0 ? 0 : nextPlayer;
       });
     }
     if (!OhosRuntime.isOhos && defaultTargetPlatform == TargetPlatform.iOS) {
@@ -9670,9 +9679,19 @@ class _PlayerScreenState extends State<PlayerScreen>
                                           vertical: 3.5,
                                         ),
                                         decoration: BoxDecoration(
-                                          color: const Color(0x88101218),
-                                          borderRadius:
-                                              BorderRadius.circular(999),
+                                          color: isWindowsDesktopUi
+                                              ? const Color(0xEB18191D)
+                                              : const Color(0x88101218),
+                                          borderRadius: BorderRadius.circular(
+                                            isWindowsDesktopUi ? 6 : 999,
+                                          ),
+                                          border: isWindowsDesktopUi
+                                              ? Border.all(
+                                                  color:
+                                                      const Color(0x28FFF7EB),
+                                                  width: 0.8,
+                                                )
+                                              : null,
                                         ),
                                         child: Text(
                                           _clockText.isEmpty
@@ -9768,16 +9787,47 @@ class _PlayerScreenState extends State<PlayerScreen>
                               Center(
                                 child: FittedBox(
                                   fit: BoxFit.scaleDown,
-                                  child: AppleGlassSurface(
-                                    key: const Key('player-error-card'),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 16,
-                                      vertical: 12,
-                                    ),
-                                    borderRadius: BorderRadius.circular(18),
-                                    child:
-                                        _buildPlaybackErrorCardContent(context),
-                                  ),
+                                  child: isWindowsDesktopUi
+                                      ? Container(
+                                          key: const Key('player-error-card'),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 18,
+                                            vertical: 14,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFF1A1B1F),
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                            border: Border.all(
+                                              color: const Color(0x28FFF7EB),
+                                              width: 1.0,
+                                            ),
+                                            boxShadow: const [
+                                              BoxShadow(
+                                                color: Color(0x8A000000),
+                                                blurRadius: 28,
+                                                offset: Offset(0, 12),
+                                              ),
+                                            ],
+                                          ),
+                                          child:
+                                              _buildPlaybackErrorCardContent(
+                                            context,
+                                          ),
+                                        )
+                                      : AppleGlassSurface(
+                                          key: const Key('player-error-card'),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 16,
+                                            vertical: 12,
+                                          ),
+                                          borderRadius:
+                                              BorderRadius.circular(18),
+                                          child:
+                                              _buildPlaybackErrorCardContent(
+                                            context,
+                                          ),
+                                        ),
                                 ),
                               ),
                             if (_castController.isCasting)
@@ -9868,12 +9918,19 @@ class _PlayerScreenState extends State<PlayerScreen>
                                             vertical: 4.5,
                                           ),
                                           decoration: BoxDecoration(
-                                            color: const Color(0x88101218),
-                                            borderRadius:
-                                                BorderRadius.circular(999),
+                                            color: isWindowsDesktopUi
+                                                ? const Color(0xEB18191D)
+                                                : const Color(0x88101218),
+                                            borderRadius: BorderRadius.circular(
+                                              isWindowsDesktopUi ? 6 : 999,
+                                            ),
                                             border: Border.all(
-                                              color: const Color(0x2EFFFFFF),
-                                              width: 0.6,
+                                              color: isWindowsDesktopUi
+                                                  ? const Color(0x28FFF7EB)
+                                                  : const Color(0x2EFFFFFF),
+                                              width: isWindowsDesktopUi
+                                                  ? 0.9
+                                                  : 0.6,
                                             ),
                                           ),
                                           child: Text(
@@ -10110,38 +10167,68 @@ class _PlayerScreenState extends State<PlayerScreen>
                                 !_screenLocked &&
                                 !_castController.isCasting)
                               Center(
-                                child: effectiveReduceTransparency
+                                child: isWindowsDesktopUi
                                     ? Container(
                                         key: const Key('player-error-card'),
                                         padding: const EdgeInsets.symmetric(
-                                          horizontal: 22,
-                                          vertical: 18,
+                                          horizontal: 24,
+                                          vertical: 20,
                                         ),
                                         decoration: BoxDecoration(
-                                          color: const Color(0xF51E1E22),
+                                          color: const Color(0xFF1A1B1F),
                                           borderRadius:
-                                              BorderRadius.circular(22),
+                                              BorderRadius.circular(12),
                                           border: Border.all(
-                                            color: Colors.white
-                                                .withValues(alpha: 0.48),
+                                            color: const Color(0x28FFF7EB),
                                             width: 1.0,
                                           ),
+                                          boxShadow: const [
+                                            BoxShadow(
+                                              color: Color(0x99000000),
+                                              blurRadius: 32,
+                                              offset: Offset(0, 14),
+                                            ),
+                                          ],
                                         ),
                                         child: _buildPlaybackErrorCardContent(
                                           context,
                                         ),
                                       )
-                                    : AppleGlassSurface(
-                                        key: const Key('player-error-card'),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 22,
-                                          vertical: 18,
-                                        ),
-                                        borderRadius: BorderRadius.circular(22),
-                                        child: _buildPlaybackErrorCardContent(
-                                          context,
-                                        ),
-                                      ),
+                                    : effectiveReduceTransparency
+                                        ? Container(
+                                            key: const Key('player-error-card'),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 22,
+                                              vertical: 18,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xF51E1E22),
+                                              borderRadius:
+                                                  BorderRadius.circular(22),
+                                              border: Border.all(
+                                                color: Colors.white
+                                                    .withValues(alpha: 0.48),
+                                                width: 1.0,
+                                              ),
+                                            ),
+                                            child:
+                                                _buildPlaybackErrorCardContent(
+                                              context,
+                                            ),
+                                          )
+                                        : AppleGlassSurface(
+                                            key: const Key('player-error-card'),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 22,
+                                              vertical: 18,
+                                            ),
+                                            borderRadius:
+                                                BorderRadius.circular(22),
+                                            child:
+                                                _buildPlaybackErrorCardContent(
+                                              context,
+                                            ),
+                                          ),
                               ),
                             // Wave 2 FirstPlayGestureHint slot
                             if (!OhosRuntime.isOhos &&
@@ -11229,7 +11316,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             ),
           Positioned.fill(
             child: IgnorePointer(
-              child: _isIosPlayerPlatform
+              child: (_isIosPlayerPlatform || isWindowsDesktopUi)
                   ? DecoratedBox(
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
@@ -11867,7 +11954,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                 onPressed: () => showNetdiskAccountSheet(
                   context,
                   widget.storage,
-                  initialDriveKey: _currentEpisode.cloudProvider,
+                  initialDriveKey: _currentEpisode.cloudProvider ??
+                      (_playbackErrorCause is AliShareException ? 'ali' : null),
                   onChanged: () {
                     if (mounted) {
                       _failedLinesForEpisode.clear();
@@ -11922,31 +12010,64 @@ class _PlayerScreenState extends State<PlayerScreen>
               padding: EdgeInsets.zero,
               minimumSize: Size.square(44 * scale),
               onPressed: () => _setScreenLocked(false),
-              child: reduceTransparency
-                  ? Container(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: 15 * scale,
-                        vertical: 10.5 * scale,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xF51E1E22),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.48),
-                          width: 1.0,
+              child: isWindowsDesktopUi
+                  ? ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                        child: Container(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 14 * scale,
+                            vertical: 9.5 * scale,
+                          ),
+                          decoration: BoxDecoration(
+                            gradient: const LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [Color(0xDC24211E), Color(0xEC171513)],
+                            ),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: const Color(0x2EFFF5E6),
+                              width: 1.0,
+                            ),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Color(0x66000000),
+                                blurRadius: 16,
+                                offset: Offset(0, 6),
+                              ),
+                            ],
+                          ),
+                          child: innerRow,
                         ),
                       ),
-                      child: innerRow,
                     )
-                  : AppleGlassSurface(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: 15 * scale,
-                        vertical: 10.5 * scale,
-                      ),
-                      borderRadius: BorderRadius.circular(999),
-                      backgroundColor: const Color(0xCC181A22),
-                      child: innerRow,
-                    ),
+                  : reduceTransparency
+                      ? Container(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 15 * scale,
+                            vertical: 10.5 * scale,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xF51E1E22),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.48),
+                              width: 1.0,
+                            ),
+                          ),
+                          child: innerRow,
+                        )
+                      : AppleGlassSurface(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 15 * scale,
+                            vertical: 10.5 * scale,
+                          ),
+                          borderRadius: BorderRadius.circular(999),
+                          backgroundColor: const Color(0xCC181A22),
+                          child: innerRow,
+                        ),
             ),
           ),
         ),
@@ -12315,10 +12436,16 @@ class _PlayerScreenState extends State<PlayerScreen>
           width: btnSize,
           height: btnSize,
           decoration: BoxDecoration(
-            color: const Color(0xB8141821),
-            shape: BoxShape.circle,
+            color: isWindowsDesktopUi
+                ? const Color(0xEB1B1C20)
+                : const Color(0xB8141821),
+            shape: isWindowsDesktopUi ? BoxShape.rectangle : BoxShape.circle,
+            borderRadius:
+                isWindowsDesktopUi ? BorderRadius.circular(8) : null,
             border: Border.all(
-              color: Colors.white.withValues(alpha: 0.22),
+              color: isWindowsDesktopUi
+                  ? const Color(0x28FFF7EB)
+                  : Colors.white.withValues(alpha: 0.22),
               width: 1.0,
             ),
             boxShadow: const [
@@ -12926,7 +13053,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       progressBar: _isLiveStream
           ? null
           : _buildDesktopFullWidthProgressBar(context, scale),
-      transportButtons: _buildCenterTransportButtons(scale),
+      transportButtons: _playbackError.isNotEmpty
+          ? const SizedBox.shrink()
+          : _buildCenterTransportButtons(scale),
       moreToolsDock: _buildDesktopMoreMenuPopover(context, width),
       onExit: _exitPlayer,
       onPlayPause: _enginePlayOrPause,
@@ -13022,7 +13151,9 @@ class _PlayerScreenState extends State<PlayerScreen>
             progressBar: _isLiveStream
                 ? null
                 : _buildDesktopFullWidthProgressBar(darkContext, scale),
-            transportButtons: _buildCenterTransportButtons(scale),
+            transportButtons: _playbackError.isNotEmpty
+                ? const SizedBox.shrink()
+                : _buildCenterTransportButtons(scale),
             moreToolsDock: _buildDesktopMoreMenuPopover(darkContext, width),
             onExit: _exitPlayer,
             onPlayPause: _enginePlayOrPause,
@@ -13071,32 +13202,66 @@ class _PlayerScreenState extends State<PlayerScreen>
               _exitPlayer();
             }
           },
-          child: AppleGlassSurface(
-            padding: EdgeInsets.symmetric(
-              horizontal: 13 * scale,
-              vertical: 7.5 * scale,
-            ),
-            borderRadius: const BorderRadius.all(Radius.circular(999)),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  CupertinoIcons.chevron_back,
-                  color: AppleColors.labelPrimary,
-                  size: 16 * scale,
-                ),
-                SizedBox(width: 4 * scale),
-                Text(
-                  '返回',
-                  style: TextStyle(
-                    color: AppleColors.labelPrimary,
-                    fontSize: 13 * scale,
-                    fontWeight: FontWeight.w600,
+          child: isWindowsDesktopUi
+              ? Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: 12 * scale,
+                    vertical: 7 * scale,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xEB1B1C20),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: const Color(0x28FFF7EB),
+                      width: 1.0,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        CupertinoIcons.chevron_back,
+                        color: AppleColors.labelPrimary,
+                        size: 16 * scale,
+                      ),
+                      SizedBox(width: 4 * scale),
+                      Text(
+                        '返回',
+                        style: TextStyle(
+                          color: AppleColors.labelPrimary,
+                          fontSize: 13 * scale,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              : AppleGlassSurface(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: 13 * scale,
+                    vertical: 7.5 * scale,
+                  ),
+                  borderRadius: const BorderRadius.all(Radius.circular(999)),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        CupertinoIcons.chevron_back,
+                        color: AppleColors.labelPrimary,
+                        size: 16 * scale,
+                      ),
+                      SizedBox(width: 4 * scale),
+                      Text(
+                        '返回',
+                        style: TextStyle(
+                          color: AppleColors.labelPrimary,
+                          fontSize: 13 * scale,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ],
-            ),
-          ),
         ),
         SizedBox(width: 12 * scale),
         Expanded(
@@ -13356,12 +13521,12 @@ class _PlayerScreenState extends State<PlayerScreen>
           width: size,
           height: size,
           decoration: BoxDecoration(
-            color: hero ? const Color(0xF2FFFFFF) : const Color(0xB8141821),
-            shape: BoxShape.circle,
+            color: hero ? const Color(0xF5F6F2EB) : const Color(0xEB1A1B1F),
+            borderRadius: BorderRadius.circular(hero ? 16 : 12),
             border: Border.all(
               color: hero
-                  ? Colors.white
-                  : Colors.white.withValues(alpha: 0.22),
+                  ? const Color(0xFFF6F2EB)
+                  : const Color(0x28FFF7EB),
               width: 1.0,
             ),
             boxShadow: const [
@@ -17945,29 +18110,42 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (targetEpisode.isLocalFile) {
         resolvedTarget = targetEpisode;
       } else {
+        final switchAbort = Completer<void>();
         try {
           resolvedTarget = await _client
-              .resolveEpisodeForPlayback(
-                targetRef.site,
-                targetEpisode,
-                parses: savedCfg?.parses ?? const [],
-                rules: savedCfg?.rules ?? const [],
-                ads: savedCfg?.ads ?? const [],
+              .runSourceOperation(
+                () => _client.resolveEpisodeForPlayback(
+                  targetRef.site,
+                  targetEpisode,
+                  parses: savedCfg?.parses ?? const [],
+                  rules: savedCfg?.rules ?? const [],
+                  ads: savedCfg?.ads ?? const [],
+                ),
+                cancellation: switchAbort,
               )
-              .timeout(const Duration(seconds: 25));
+              .timeout(
+                const Duration(seconds: 25),
+                onTimeout: () {
+                  if (!switchAbort.isCompleted) switchAbort.complete();
+                  throw TimeoutException('切换片源解析超时');
+                },
+              );
           if (isSuperseded()) {
+            if (!switchAbort.isCompleted) switchAbort.complete();
             await _cloudMedia.discard(
               PlayerCloudMediaSession.of(resolvedTarget),
             );
             return;
           }
           if (resolvedTarget.url.trim().isEmpty) {
+            if (!switchAbort.isCompleted) switchAbort.complete();
             await _cloudMedia.discard(
               PlayerCloudMediaSession.of(resolvedTarget),
             );
             throw const FormatException('目标片源解析结果为空');
           }
         } catch (e) {
+          if (!switchAbort.isCompleted) switchAbort.complete();
           if (isSuperseded()) return;
           final errMsg = CmsClient.cleanErrorMessage(e);
           _crossSiteErrors[targetRef.identityKey] = errMsg;
@@ -18850,29 +19028,42 @@ class _PlayerEpisodePickerSheetState extends State<PlayerEpisodePickerSheet> {
                               vertical: 7,
                             ),
                             decoration: BoxDecoration(
-                              gradient: selected
-                                  ? const LinearGradient(
-                                      begin: Alignment.topLeft,
-                                      end: Alignment.bottomRight,
-                                      colors: [
-                                        Color(0xFF2897FF),
-                                        Color(0xFF0A84FF),
-                                      ],
-                                    )
-                                  : const LinearGradient(
-                                      begin: Alignment.topCenter,
-                                      end: Alignment.bottomCenter,
-                                      colors: [
-                                        Color(0xD82C2C32),
-                                        Color(0xCC1E1E24),
-                                      ],
-                                    ),
-                              borderRadius: BorderRadius.circular(999),
+                              color: isWindowsDesktopUi
+                                  ? (selected
+                                      ? const Color(0xFF0A84FF)
+                                      : const Color(0xFF26272C))
+                                  : null,
+                              gradient: isWindowsDesktopUi
+                                  ? null
+                                  : (selected
+                                      ? const LinearGradient(
+                                          begin: Alignment.topLeft,
+                                          end: Alignment.bottomRight,
+                                          colors: [
+                                            Color(0xFF2897FF),
+                                            Color(0xFF0A84FF),
+                                          ],
+                                        )
+                                      : const LinearGradient(
+                                          begin: Alignment.topCenter,
+                                          end: Alignment.bottomCenter,
+                                          colors: [
+                                            Color(0xD82C2C32),
+                                            Color(0xCC1E1E24),
+                                          ],
+                                        )),
+                              borderRadius: BorderRadius.circular(
+                                isWindowsDesktopUi ? 8 : 999,
+                              ),
                               border: Border.all(
                                 color: selected
-                                    ? const Color(0x90FFFFFF)
-                                    : const Color(0x2EFFFFFF),
-                                width: 0.7,
+                                    ? (isWindowsDesktopUi
+                                        ? const Color(0xFF4CA8FF)
+                                        : const Color(0x90FFFFFF))
+                                    : (isWindowsDesktopUi
+                                        ? const Color(0x28FFF7EB)
+                                        : const Color(0x2EFFFFFF)),
+                                width: isWindowsDesktopUi ? 1.0 : 0.7,
                               ),
                             ),
                             child: Row(
@@ -18923,7 +19114,9 @@ class _PlayerEpisodePickerSheetState extends State<PlayerEpisodePickerSheet> {
                   ),
                   decoration: BoxDecoration(
                     color: const Color(0x380A84FF),
-                    borderRadius: BorderRadius.circular(999),
+                    borderRadius: BorderRadius.circular(
+                      isWindowsDesktopUi ? 8 : 999,
+                    ),
                     border: Border.all(
                       color: const Color(0x8060A5FA),
                       width: 0.7,
@@ -18963,13 +19156,19 @@ class _PlayerEpisodePickerSheetState extends State<PlayerEpisodePickerSheet> {
                   decoration: BoxDecoration(
                     color: !widget.episodeScrapeOverride.isDefault
                         ? const Color(0x330A84FF)
-                        : const Color(0xCC26262C),
-                    borderRadius: BorderRadius.circular(999),
+                        : (isWindowsDesktopUi
+                            ? const Color(0xFF26272C)
+                            : const Color(0xCC26262C)),
+                    borderRadius: BorderRadius.circular(
+                      isWindowsDesktopUi ? 8 : 999,
+                    ),
                     border: Border.all(
                       color: !widget.episodeScrapeOverride.isDefault
                           ? AppleColors.systemBlue
-                          : const Color(0x30FFFFFF),
-                      width: 0.65,
+                          : (isWindowsDesktopUi
+                              ? const Color(0x28FFF7EB)
+                              : const Color(0x30FFFFFF)),
+                      width: isWindowsDesktopUi ? 1.0 : 0.65,
                     ),
                   ),
                   child: const Row(
@@ -19007,11 +19206,17 @@ class _PlayerEpisodePickerSheetState extends State<PlayerEpisodePickerSheet> {
                     vertical: 7,
                   ),
                   decoration: BoxDecoration(
-                    color: const Color(0xCC26262C),
-                    borderRadius: BorderRadius.circular(999),
+                    color: isWindowsDesktopUi
+                        ? const Color(0xFF26272C)
+                        : const Color(0xCC26262C),
+                    borderRadius: BorderRadius.circular(
+                      isWindowsDesktopUi ? 8 : 999,
+                    ),
                     border: Border.all(
-                      color: const Color(0x30FFFFFF),
-                      width: 0.65,
+                      color: isWindowsDesktopUi
+                          ? const Color(0x28FFF7EB)
+                          : const Color(0x30FFFFFF),
+                      width: isWindowsDesktopUi ? 1.0 : 0.65,
                     ),
                   ),
                   child: Row(
@@ -19199,25 +19404,46 @@ class _PlayerEpisodePickerSheetState extends State<PlayerEpisodePickerSheet> {
                         vertical: 7,
                       ),
                       decoration: BoxDecoration(
-                        gradient: selected
-                            ? const LinearGradient(
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                                colors: [Color(0xFF1D8BFF), Color(0xFF0A6CE8)],
-                              )
-                            : const LinearGradient(
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                                colors: [Color(0xCC28282F), Color(0xB81D1D23)],
-                              ),
-                        borderRadius: BorderRadius.circular(14),
+                        color: isWindowsDesktopUi
+                            ? (selected
+                                ? const Color(0xFF1A6CE0)
+                                : const Color(0xFF24252A))
+                            : null,
+                        gradient: isWindowsDesktopUi
+                            ? null
+                            : (selected
+                                ? const LinearGradient(
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                    colors: [
+                                      Color(0xFF1D8BFF),
+                                      Color(0xFF0A6CE8),
+                                    ],
+                                  )
+                                : const LinearGradient(
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                    colors: [
+                                      Color(0xCC28282F),
+                                      Color(0xB81D1D23),
+                                    ],
+                                  )),
+                        borderRadius: BorderRadius.circular(
+                          isWindowsDesktopUi ? 8 : 14,
+                        ),
                         border: Border.all(
                           color: selected
-                              ? const Color(0xAAFFFFFF)
-                              : const Color(0x28FFFFFF),
-                          width: selected ? 0.9 : 0.65,
+                              ? (isWindowsDesktopUi
+                                  ? const Color(0xFF5CA8FF)
+                                  : const Color(0xAAFFFFFF))
+                              : (isWindowsDesktopUi
+                                  ? const Color(0x22FFF7EB)
+                                  : const Color(0x28FFFFFF)),
+                          width: isWindowsDesktopUi
+                              ? 1.0
+                              : (selected ? 0.9 : 0.65),
                         ),
-                        boxShadow: selected
+                        boxShadow: (!isWindowsDesktopUi && selected)
                             ? const [
                                 BoxShadow(
                                   color: Color(0x450A84FF),

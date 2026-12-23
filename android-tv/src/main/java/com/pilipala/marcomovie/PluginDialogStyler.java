@@ -90,6 +90,11 @@ final class PluginDialogStyler {
             Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
     private static final Set<View> SCROLL_WRAPPED_CARDS =
             Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+    private static final Set<View> WIDE_DECORS =
+            Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+    private static final Set<View> BOUNDS_ENFORCED_CARDS =
+            Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+    private static final WeakHashMap<View, Integer> DECOR_STRUCTURAL_HASH = new WeakHashMap<>();
     private static final Set<Object> SUPPRESSED_PLAYBACK_QR_WINDOWS =
             Collections.newSetFromMap(new WeakHashMap<Object, Boolean>());
     private static final int[] WATCH_DELAYS_MS = {
@@ -530,7 +535,7 @@ final class PluginDialogStyler {
                         } else if (activeSearch) {
                             mainHandler().postDelayed(this, 300);
                         } else if (anyPlugin) {
-                            mainHandler().postDelayed(this, 420);
+                            mainHandler().postDelayed(this, 650);
                         } else {
                             continuousMonitorScheduled = false;
                         }
@@ -682,7 +687,7 @@ final class PluginDialogStyler {
                         AccountPanel.setTvOverlaySuspended(a, false, decor);
                         continue;
                     }
-                    decor.setAlpha(1f);
+                    if (decor.getAlpha() != 1f) decor.setAlpha(1f);
                     stylePluginDecor(a, decor, content);
                     continue;
                 }
@@ -690,7 +695,7 @@ final class PluginDialogStyler {
                     continue;
                 }
                 NetdiskQrBubble.hideLoadingPlaceholderIfNotCaptured();
-                decor.setAlpha(1f);
+                if (decor.getAlpha() != 1f) decor.setAlpha(1f);
                 stylePluginDecor(a, decor, content);
             }
             return !pluginDecors.isEmpty() || NetdiskQrBubble.hasActiveCapturedWindow();
@@ -1321,7 +1326,20 @@ final class PluginDialogStyler {
             int winH = a.windowHeight() > 0 ? a.windowHeight() : dm.heightPixels;
             final boolean tv = a.isTvDevice();
             final boolean isQrDialog = isStandaloneQrCandidate(a, content);
-            final boolean wideConfigDialog = tv && !isQrDialog && looksLikeWideConfigCenter(content, 0);
+            final boolean wideConfigDialog =
+                    tv
+                            && !isQrDialog
+                            && (WIDE_DECORS.contains(decor)
+                                    || looksLikeWideConfigCenter(content, 0));
+            if (wideConfigDialog) {
+                WIDE_DECORS.add(decor);
+            }
+            final int structureHash = computeContentStructureHash(content, 0);
+            final Integer prevStructureHash = DECOR_STRUCTURAL_HASH.put(decor, structureHash);
+            final boolean structureChanged =
+                    firstPass
+                            || prevStructureHash == null
+                            || prevStructureHash.intValue() != structureHash;
             final int maxDialogWidth =
                     isQrDialog
                             ? (tv
@@ -1393,7 +1411,7 @@ final class PluginDialogStyler {
                                                     || now - lastPassUptimeMs >= 240L) {
                                                 lastPassUptimeMs = now;
                                                 if (!COMPACTED_QR_DECORS.contains(decor)) {
-                                                    refreshSpiderButtonStates(a, content);
+                                                    refreshSpiderButtonVisualsOnly(a, content);
                                                     if (isStandaloneQrCandidate(a, content)) {
                                                         recheckAsyncQrImages(a, content, winH);
                                                         if (NetdiskQrBubble
@@ -1423,6 +1441,9 @@ final class PluginDialogStyler {
                                                             && curH > maxDialogHeight - a.dp(16))
                                                     || (first instanceof ViewGroup
                                                             && !SCROLL_WRAPPED_CARDS.contains(first)
+                                                            && !BOUNDS_ENFORCED_CARDS.contains(first)
+                                                            && !hasVisibleListOrRecycler(
+                                                                    (ViewGroup) first)
                                                             && hasClippedVerticalOverflow(
                                                                     (ViewGroup) first,
                                                                     maxDialogWidth,
@@ -1443,8 +1464,10 @@ final class PluginDialogStyler {
             }
 
             if (tv && isQrDialog) {
-                compactStandaloneQrDialogToSquare(a, decor, content);
-            } else {
+                if (structureChanged) {
+                    compactStandaloneQrDialogToSquare(a, decor, content);
+                }
+            } else if (structureChanged) {
                 styleHierarchyPass(a, decor, content, maxDialogWidth, winH);
                 enforceVerticalBounds(a, decor, content, maxDialogWidth, maxDialogHeight);
             }
@@ -1473,15 +1496,17 @@ final class PluginDialogStyler {
                                 });
                     }
                 }
-                decor.post(
-                        () -> {
-                            try {
-                                if (decor.isAttachedToWindow() && decor.findFocus() == null) {
-                                    ensureInitialTvFocus(content);
+                if (structureChanged) {
+                    decor.post(
+                            () -> {
+                                try {
+                                    if (decor.isAttachedToWindow() && decor.findFocus() == null) {
+                                        ensureInitialTvFocus(content);
+                                    }
+                                } catch (Throwable ignored) {
                                 }
-                            } catch (Throwable ignored) {
-                            }
-                        });
+                            });
+                }
             }
         } catch (Throwable t) {
             AppLog.w("PluginDialogStyler", "stylePluginDecor skipped", t);
@@ -1530,6 +1555,26 @@ final class PluginDialogStyler {
             }
         }
         return false;
+    }
+
+    private static int computeContentStructureHash(View v, int depth) {
+        if (v == null || depth > 8) return 0;
+        int h = v.getClass().getName().hashCode() * 31 + v.getVisibility();
+        if (v instanceof ListView) {
+            ListView lv = (ListView) v;
+            h = h * 31 + lv.getCount();
+            h = h * 31 + lv.getChildCount();
+            return h;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            int cnt = vg.getChildCount();
+            h = h * 31 + cnt;
+            for (int i = 0; i < cnt; i++) {
+                h = h * 31 + computeContentStructureHash(vg.getChildAt(i), depth + 1);
+            }
+        }
+        return h;
     }
 
     private static boolean looksLikeWideConfigCenter(View v, int depth) {
@@ -1764,11 +1809,14 @@ final class PluginDialogStyler {
         if (!(firstChild instanceof ViewGroup)) return;
         ViewGroup cardRoot = (ViewGroup) firstChild;
         constrainListViewHeights(a, cardRoot, maxHeight);
+        boolean hasVisibleList = hasVisibleListOrRecycler(cardRoot);
+        if (BOUNDS_ENFORCED_CARDS.contains(cardRoot) && hasVisibleList) {
+            return;
+        }
         cardRoot.measure(
                 View.MeasureSpec.makeMeasureSpec(maxWidth, View.MeasureSpec.AT_MOST),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
         int desiredH = Math.max(cardRoot.getMeasuredHeight(), cardRoot.getHeight());
-        boolean hasVisibleList = hasVisibleListOrRecycler(cardRoot);
         if (desiredH <= maxHeight && !hasVisibleList) return;
         if (desiredH <= maxHeight && hasVisibleList) {
             // ListView/RecyclerView under UNSPECIFIED only measures ~1 row; clamp window height
@@ -1778,6 +1826,7 @@ final class PluginDialogStyler {
         }
 
         // Clamp window height and ensure the body region scrolls cleanly inside cardRoot!
+        BOUNDS_ENFORCED_CARDS.add(cardRoot);
         adjustWindowLayoutParams(a, decor, maxWidth, maxHeight, true);
         ViewGroup.LayoutParams cardLp = cardRoot.getLayoutParams();
         if (cardLp != null && cardLp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
@@ -3087,9 +3136,34 @@ final class PluginDialogStyler {
         return btnCount >= 1 || clickableTextCount >= 2;
     }
 
+    private static void refreshHorizontalButtonBarVisualsOnly(MainActivity a, LinearLayout row) {
+        List<TextView> buttons = new ArrayList<>();
+        for (int i = 0; i < row.getChildCount(); i++) {
+            View c = row.getChildAt(i);
+            boolean isActionPill =
+                    c instanceof Button
+                            || (c instanceof TextView
+                                    && !(c instanceof EditText)
+                                    && (c.hasOnClickListeners() || c.isClickable()));
+            if (isActionPill && !isPluginToggleWidget(c) && c.getVisibility() != View.GONE) {
+                buttons.add((TextView) c);
+            }
+        }
+        for (int i = 0; i < buttons.size(); i++) {
+            TextView b = buttons.get(i);
+            ensureTvFocusableControl(a, b);
+            applyIosActionCapsuleStyle(
+                    a, b, buttons.size() > 1 && i == 0 && !isCancelLabel(textOf(b)));
+        }
+    }
+
     private static void stylePluginHorizontalButtonBar(
             MainActivity a, LinearLayout row, int maxInnerW) {
-        STYLED_BUTTON_ROWS.add(row);
+        boolean firstRowPass = STYLED_BUTTON_ROWS.add(row);
+        if (!firstRowPass) {
+            refreshHorizontalButtonBarVisualsOnly(a, row);
+            return;
+        }
         row.setBackgroundColor(Color.TRANSPARENT);
         row.setMinimumWidth(0);
         row.setWeightSum(-1f);
@@ -3411,6 +3485,39 @@ final class PluginDialogStyler {
             applySpiderDriveAccountButton(a, accountBtn, true);
         }
         if (statusBtn != null) applySpiderDriveStatusPill(a, statusBtn);
+    }
+
+    private static void refreshSpiderButtonVisualsOnly(MainActivity a, ViewGroup root) {
+        if (root == null) return;
+        for (int i = 0; i < root.getChildCount(); i++) {
+            View child = root.getChildAt(i);
+            if (child instanceof LinearLayout && isSpiderDriveRow((LinearLayout) child)) {
+                styleSpiderDriveRow(a, (LinearLayout) child);
+            } else if (child instanceof LinearLayout && STYLED_BUTTON_ROWS.contains(child)) {
+                refreshHorizontalButtonBarVisualsOnly(a, (LinearLayout) child);
+            } else if (child instanceof ListView) {
+                ListView lv = (ListView) child;
+                int maxW = lv.getWidth() > a.dp(160) ? lv.getWidth() : a.dp(620);
+                for (int j = 0; j < lv.getChildCount(); j++) {
+                    View item = lv.getChildAt(j);
+                    if (item != null && !STYLED_LIST_ITEMS.contains(item)) {
+                        styleListItem(a, item, maxW);
+                    }
+                }
+            } else if (isPluginToggleWidget(child)) {
+                styleCompoundToggle(a, child);
+            } else if (child instanceof Button) {
+                Button btn = (Button) child;
+                int id = btn.getId();
+                if (id != android.R.id.button1
+                        && id != android.R.id.button2
+                        && id != android.R.id.button3) {
+                    applyIosActionCapsuleStyle(a, btn, false);
+                }
+            } else if (child instanceof ViewGroup) {
+                refreshSpiderButtonVisualsOnly(a, (ViewGroup) child);
+            }
+        }
     }
 
     private static void refreshSpiderButtonStates(MainActivity a, ViewGroup root) {

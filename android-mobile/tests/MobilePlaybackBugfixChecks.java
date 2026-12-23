@@ -592,7 +592,8 @@ public final class MobilePlaybackBugfixChecks {
         // 8. Static wiring checks
         String cspSrc = readUtf8(new File(srcRoot, "CspEngine.java"));
         check(
-                cspSrc.contains("private CloudMediaProxy.Lease quarkShareLease;")
+                cspSrc.contains(".selectedQuarkFile(parsedSpec, grant, guard)")
+                        && readUtf8(new File(srcRoot, "PlaybackController.java")).contains("library.openQuarkDestination(")
                         && cspSrc.contains("recoverQuarkShare(")
                         && cspSrc.contains("isFtyLocalProxyUrl(")
                         && cspSrc.contains("deliversLocalProxyBytes("),

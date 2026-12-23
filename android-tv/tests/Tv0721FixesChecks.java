@@ -2814,7 +2814,8 @@ public final class Tv0721FixesChecks {
                         && mainSrc.contains("spiderGatewayLock")
                         && !mainSrc.contains("synchronized void syncCastService()")
                         && mainSrc.contains("CrashReportStore.ExitPhase.HOME_READY")
-                        && dlgSrc.contains("Build.VERSION.SDK_INT < 31")
+                        && (dlgSrc.contains("Build.VERSION.SDK_INT < 31")
+                                || !dlgSrc.contains("GlassworkSurface.attach("))
                         && webSrc.contains("web-cookie-flush")
                         && webSrc.contains("cmRef.flush()")
                         && crashSrc.contains("EXIT_STATE_POOL"),

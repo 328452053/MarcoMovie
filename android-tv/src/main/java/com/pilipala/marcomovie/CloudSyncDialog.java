@@ -1260,6 +1260,8 @@ final class CloudSyncDialog {
         }
 
         LinearLayout panel = a.vertical();
+        panel.setClipChildren(false);
+        panel.setClipToPadding(false);
         panel.setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(6));
 
         TextView intro =
@@ -1274,7 +1276,21 @@ final class CloudSyncDialog {
         TextView statusBadge = a.text("状态：" + statusSummary(a), 12.5f, 0xff5ac8fa);
         statusBadge.setTypeface(null, Typeface.BOLD);
         panel.addView(statusBadge);
-        a.gap(panel, 12);
+        a.gap(panel, 10);
+
+        if (a.isTvDevice()) {
+            Button wechatSyncBtn =
+                    a.button(
+                            "📱 微信扫码配置 WebDAV 与 Emby（推荐 · 关码不断联）",
+                            "cloud-sync-wechat-qr",
+                            () -> {
+                                AppDialog cur = activeDialogRef != null ? activeDialogRef.get() : null;
+                                if (cur != null && cur.isShowing()) cur.dismiss();
+                                TvRemoteConfigDialog.show(a, "sync", onUpdated);
+                            });
+            panel.addView(wechatSyncBtn, new LinearLayout.LayoutParams(-1, a.dp(42)));
+            a.gap(panel, 10);
+        }
 
         TextView secWebdav = a.text("一、WebDAV 自动云同步", 14, MainActivity.WHITE);
         secWebdav.setTypeface(null, Typeface.BOLD);

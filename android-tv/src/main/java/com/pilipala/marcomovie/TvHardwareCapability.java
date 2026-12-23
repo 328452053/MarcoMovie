@@ -43,11 +43,11 @@ final class TvHardwareCapability {
 
     /**
      * Standalone TV preference key (intentionally outside {@link Prefs#KEYS} backup list) letting
-     * users on borderline ~1.4–1.8 GB TVs explicitly accept stability risks to unlock the 3
-     * memory-borderline switches ({@code TV_SEEK_PREVIEW}, {@code HDR_TONE_MAPPING}, {@code
-     * CATPAW_NODE_ENABLED}).
+     * users on basic/entry-level TVs & boxes explicitly enable 「进阶解锁（自担风险）」 to unlock
+     * non-hardware-bound features that were protected by default memory/CPU guards.
      */
     static final String PREF_BORDERLINE_OVERRIDE = "tv_hw_borderline_override";
+    private static final String PREF_DETAIL_ARTWORK_RESTORED = "tv_detail_artwork_unlock_migrated";
 
     static final class Snapshot {
         final int sdkInt;
@@ -277,22 +277,36 @@ final class TvHardwareCapability {
         }
 
         boolean hasMarginalFeatures() {
-            return seekPreview.marginal || hdrToneMapping.marginal || catpawNode.marginal;
+            return seekPreview.marginal
+                    || episodeCards.marginal
+                    || nativePython.marginal
+                    || catpawNode.marginal
+                    || hdrToneMapping.marginal
+                    || anime4k.marginal
+                    || tunneledPlayback.marginal;
         }
 
         int marginalFeatureCount() {
             int c = 0;
             if (seekPreview.marginal) c++;
-            if (hdrToneMapping.marginal) c++;
+            if (episodeCards.marginal) c++;
+            if (nativePython.marginal) c++;
             if (catpawNode.marginal) c++;
+            if (hdrToneMapping.marginal) c++;
+            if (anime4k.marginal) c++;
+            if (tunneledPlayback.marginal) c++;
             return c;
         }
 
         List<Gate> marginalGates() {
-            List<Gate> list = new ArrayList<>(3);
+            List<Gate> list = new ArrayList<>(7);
             if (seekPreview.marginal) list.add(seekPreview);
-            if (hdrToneMapping.marginal) list.add(hdrToneMapping);
+            if (episodeCards.marginal) list.add(episodeCards);
+            if (nativePython.marginal) list.add(nativePython);
             if (catpawNode.marginal) list.add(catpawNode);
+            if (hdrToneMapping.marginal) list.add(hdrToneMapping);
+            if (anime4k.marginal) list.add(anime4k);
+            if (tunneledPlayback.marginal) list.add(tunneledPlayback);
             return list;
         }
 
@@ -309,36 +323,33 @@ final class TvHardwareCapability {
 
         private static String shortFeatureName(String prefKey) {
             if (Prefs.TV_SEEK_PREVIEW.equals(prefKey)) return "快进预览";
-            if (Prefs.HDR_TONE_MAPPING.equals(prefKey)) return "HDR 色调映射";
+            if (Prefs.TV_EPISODE_CARDS.equals(prefKey)) return "选集详情卡";
+            if (Prefs.NATIVE_PYTHON_ENABLED.equals(prefKey)) return "Python 爬虫";
             if (Prefs.CATPAW_NODE_ENABLED.equals(prefKey)) return "CatPaw Node";
+            if (Prefs.HDR_TONE_MAPPING.equals(prefKey)) return "HDR 色调映射";
+            if (Prefs.ANIME4K_ENABLED.equals(prefKey)) return "Anime4K 超分";
+            if (Prefs.TUNNELED_PLAYBACK.equals(prefKey)) return "4K 隧道模式";
             return prefKey;
         }
 
         String buildBorderlineRiskMessage() {
             StringBuilder sb = new StringBuilder();
-            sb.append("检测到本机为边缘临界配置（")
+            sb.append("当前本机配置：")
                     .append(snapshot.summaryLabel())
-                    .append("），系统扣减显存/CMA 后可用内存处于 1.35～1.8 GB 临界区间。\n\n");
-            sb.append("允许自担风险解锁以下 ").append(marginalFeatureCount()).append(" 项开关，但开启后可能出现以下异常：\n");
+                    .append("。\n为保证基础电视和盒子开箱流畅，以下非强绑定物理硬件的功能默认处于保护锁定状态。\n\n");
+            sb.append("开启「进阶解锁」后，可按需放开以下 ").append(marginalFeatureCount()).append(" 项开关：\n");
             int idx = 1;
-            if (seekPreview.marginal) {
-                sb.append(idx++).append("）快进画面预览：").append(seekPreview.riskNotice).append('\n');
-            }
-            if (hdrToneMapping.marginal) {
+            for (Gate g : marginalGates()) {
                 sb.append(idx++)
-                        .append("）MPV · HDR 自动峰值色调映射：")
-                        .append(hdrToneMapping.riskNotice)
-                        .append('\n');
-            }
-            if (catpawNode.marginal) {
-                sb.append(idx++)
-                        .append("）CatPaw Node 运行环境：")
-                        .append(catpawNode.riskNotice)
+                        .append("）")
+                        .append(shortFeatureName(g.prefKey))
+                        .append("：")
+                        .append(g.riskNotice)
                         .append('\n');
             }
             sb.append("\n提示：解锁后上述开关仍默认为「关闭」，需你按需逐项开启；随时可关闭本开关一键恢复默认保护。");
             sb.append(
-                    "\n\n注：Anime4K 超分、4K 隧道模式、未接功放时的 HDMI 直通与 Android 12 级影院毛玻璃属于硬件物理限制，仍保持锁定以防直接崩溃。");
+                    "\n\n注：真正依赖硬件或系统底层能力的功能（如未接功放时的 HDMI 直通、无硬件隧道解码器时的隧道模式、低版本 GPU/系统不支持的着色器与实时毛玻璃）仍保持硬件保护以防直接黑屏或崩溃。");
             return sb.toString();
         }
     }
@@ -417,77 +428,103 @@ final class TvHardwareCapability {
         boolean coresGe4 = s.cpuCores <= 0 || s.cpuCores >= 4;
         boolean gles3 = s.glEsMajorVersion >= 3;
 
-        // 1. 快进预览小窗：边播边二次解码需要 ≥2GB 内存 + ≥4 核 + Android 8.0+（或实测支持多路硬件 VPU）
+        // 1. 快进预览小窗：不强绑特定硬件（有软解帧抽取兜底），默认需 ≥2GB + ≥4核 + API26+（或双路硬解），
+        //    其余基础电视/盒子均可通过「进阶解锁」按需下放启用
         boolean seekCpuApiOk =
                 coresGe4 && (s.sdkInt >= 26 || (s.sdkInt >= 23 && s.maxHwVideoInstances >= 2));
         boolean seekOk = ramGe2g && seekCpuApiOk;
-        boolean seekMarginal = !seekOk && ramGeBorderline && seekCpuApiOk;
+        boolean seekMarginal = !seekOk;
         String seekReason =
                 seekOk
                         ? ""
-                        : seekMarginal
-                                ? "本机内存处于临界区间（"
-                                        + s.formattedRam()
-                                        + "，推荐 ≥2 GB），已默认保护关闭；开启「边缘临界配置解锁」后可自担风险启用"
-                                : buildHardwareReason(
-                                        "需 ≥2 GB 内存、四核及以上且 Android 8.0+（或双路硬解）",
-                                        describeShortSpec(s, true, true, false, true));
+                        : "本机（"
+                                + describeShortSpec(s, true, true, false, true)
+                                + "）默认保护关闭，开启「进阶解锁」后可自担风险启用";
         Gate seekPreview =
                 new Gate(
                         Prefs.TV_SEEK_PREVIEW,
                         seekOk,
                         false,
                         seekMarginal,
-                        seekMarginal ? "临界锁定" : "硬件受限",
+                        "进阶可解",
                         seekReason,
-                        "快进拖动时同时拉起解码与帧抓取，可能导致快进卡顿、缩略图延迟，或在 4K 播放时因内存吃紧被系统回收。");
+                        "快进拖动时同时拉起解码与帧抓取，在基础设备上可能导致拖动卡顿、缩略图延迟，或在 4K 播放时内存吃紧。");
 
-        // 2. MPV Anime4K 实时超分：多通道 GPU 卷积着色器，需 ≥3GB 内存 + ≥4 核 + GLES 3.0+ + Android 8.0+
+        // 2. MPV Anime4K 实时超分：物理底层强依赖 OpenGL ES 3.0+ 与 Android 8.0+；
+        //    仅内存/核心数未达推荐档（3GB/4核）时允许通过「进阶解锁」下放
         boolean anime4kOk = ramGe3g && coresGe4 && gles3 && s.sdkInt >= 26;
+        boolean anime4kMarginal = !anime4kOk && gles3 && s.sdkInt >= 26;
         String anime4kReason =
                 anime4kOk
                         ? ""
-                        : buildHardwareReason(
-                                "需 ≥3 GB 内存、四核、OpenGL ES 3.0+ 且 Android 8.0+",
-                                describeShortSpec(s, true, true, true, true));
-        Gate anime4k = new Gate(Prefs.ANIME4K_ENABLED, anime4kOk, false, "硬件受限", anime4kReason);
+                        : anime4kMarginal
+                                ? "本机（"
+                                        + describeShortSpec(s, true, true, false, false)
+                                        + "，推荐 ≥3 GB 内存与四核）默认保护关闭，开启「进阶解锁」后可自担风险启用"
+                                : buildHardwareReason(
+                                        "需 OpenGL ES 3.0+ 且 Android 8.0+（物理 GPU/系统要求）",
+                                        describeShortSpec(s, false, false, true, true));
+        Gate anime4k =
+                new Gate(
+                        Prefs.ANIME4K_ENABLED,
+                        anime4kOk,
+                        false,
+                        anime4kMarginal,
+                        anime4kMarginal ? "进阶可解" : "硬件受限",
+                        anime4kReason,
+                        "多通道 GPU 实时超分着色器在 2GB 及以下设备或高分辨率片源下可能引发明显掉帧、发热或音画不同步。");
 
-        // 3. 4K HDR 隧道模式：强依赖硬件解码器原生 FEATURE_TunneledPlayback，强开会导致黑屏或卡死
+        // 3. 4K HDR 隧道模式：强依赖硬件解码器原生 FEATURE_TunneledPlayback 且 API 24+；
+        //    若解码器确实声明支持隧道，仅内存低于 2GB 时允许通过「进阶解锁」下放
         boolean tunneledOk = s.sdkInt >= 24 && ramGe2g && s.hasTunneledVideoCodec;
+        boolean tunneledMarginal = !tunneledOk && s.hasTunneledVideoCodec && s.sdkInt >= 24;
         String tunneledReason;
         if (tunneledOk) {
             tunneledReason = "";
         } else if (!s.hasTunneledVideoCodec) {
             tunneledReason = "当前电视硬件解码器未声明支持视频隧道直通 · 已自动关闭";
+        } else if (tunneledMarginal) {
+            tunneledReason =
+                    "本机支持硬件隧道但内存偏低（"
+                            + s.formattedRam()
+                            + "，推荐 ≥2 GB），默认保护关闭；开启「进阶解锁」后可自担风险启用";
         } else {
             tunneledReason =
                     buildHardwareReason(
-                            "需 ≥2 GB 内存且 Android 7.0+",
-                            describeShortSpec(s, true, false, false, true));
+                            "需 Android 7.0+ 且硬件解码器支持隧道直通",
+                            describeShortSpec(s, false, false, false, true));
         }
         Gate tunneled =
-                new Gate(Prefs.TUNNELED_PLAYBACK, tunneledOk, false, "硬件不支持", tunneledReason);
+                new Gate(
+                        Prefs.TUNNELED_PLAYBACK,
+                        tunneledOk,
+                        false,
+                        tunneledMarginal,
+                        tunneledMarginal ? "进阶可解" : "硬件不支持",
+                        tunneledReason,
+                        "低内存设备启用硬件隧道播放时，部分盒子固件可能出现切集黑屏或快进缓冲异常。");
 
-        // 4. MPV HDR 自动峰值色调映射 (libplacebo)：依赖 GLES 3.0+ GPU 与 ≥2GB 内存
+        // 4. MPV HDR 自动峰值色调映射 (libplacebo)：物理强依赖 GLES 3.0+ 与 Android 8.0+；
+        //    内存未达 2GB 时允许通过「进阶解锁」下放
         boolean hdrTmOk = ramGe2g && gles3 && s.sdkInt >= 26;
-        boolean hdrMarginal = !hdrTmOk && ramGeBorderline && gles3 && s.sdkInt >= 26;
+        boolean hdrMarginal = !hdrTmOk && gles3 && s.sdkInt >= 26;
         String hdrTmReason =
                 hdrTmOk
                         ? ""
                         : hdrMarginal
-                                ? "本机内存处于临界区间（"
+                                ? "本机内存偏低（"
                                         + s.formattedRam()
-                                        + "，推荐 ≥2 GB），已默认保护关闭；开启「边缘临界配置解锁」后可自担风险启用"
+                                        + "，推荐 ≥2 GB），已默认保护关闭；开启「进阶解锁」后可自担风险启用"
                                 : buildHardwareReason(
-                                        "需 ≥2 GB 内存、OpenGL ES 3.0+ 且 Android 8.0+",
-                                        describeShortSpec(s, true, false, true, true));
+                                        "需 OpenGL ES 3.0+ 且 Android 8.0+（物理 GPU/系统要求）",
+                                        describeShortSpec(s, false, false, true, true));
         Gate hdrToneMapping =
                 new Gate(
                         Prefs.HDR_TONE_MAPPING,
                         hdrTmOk,
                         false,
                         hdrMarginal,
-                        hdrMarginal ? "临界锁定" : "硬件受限",
+                        hdrMarginal ? "进阶可解" : "硬件受限",
                         hdrTmReason,
                         "启用 libplacebo 实时色域峰值计算，在 4K 高码率 HDR 片源下可能引发 GPU 过载掉帧、发烫或音画不同步。");
 
@@ -496,50 +533,68 @@ final class TvHardwareCapability {
         String hdmiReason = hdmiOk ? "" : "未检测到支持源码直通的 HDMI / ARC / eARC 功放或回音壁 · 已自动关闭";
         Gate hdmiPassthrough = new Gate(Prefs.TV_MPV_PASSTHROUGH, hdmiOk, true, "未接功放", hdmiReason);
 
-        // 6. CatPaw Node 运行环境：内嵌 V8 引擎占 80-150MB 独立内存，1-1.5GB 盒子极易 OOM 闪退
+        // 6. CatPaw Node 运行环境：原生库最低要求 Android 7.0+ (API 24+)；
+        //    基础内存设备（1GB/1.5GB 等）可通过「进阶解锁」下放按需开启
         boolean nodeOk = ramGe2g && s.sdkInt >= 24;
-        boolean nodeMarginal = !nodeOk && ramGeBorderline && s.sdkInt >= 24;
+        boolean nodeMarginal = !nodeOk && s.sdkInt >= 24;
         String nodeReason =
                 nodeOk
                         ? ""
                         : nodeMarginal
-                                ? "本机内存处于临界区间（"
+                                ? "本机内存偏低（"
                                         + s.formattedRam()
-                                        + "，推荐 ≥2 GB），已默认保护关闭；开启「边缘临界配置解锁」后可自担风险启用"
+                                        + "，推荐 ≥2 GB），已默认保护关闭；开启「进阶解锁」后可自担风险启用"
                                 : buildHardwareReason(
-                                        "Node 运行时需 ≥2 GB 内存且 Android 7.0+ 以避免闪退",
-                                        describeShortSpec(s, true, false, false, true));
+                                        "Node 运行时底层库最低需要 Android 7.0+",
+                                        describeShortSpec(s, false, false, false, true));
         Gate catpawNode =
                 new Gate(
                         Prefs.CATPAW_NODE_ENABLED,
                         nodeOk,
                         false,
                         nodeMarginal,
-                        nodeMarginal ? "临界锁定" : "内存不足",
+                        nodeMarginal ? "进阶可解" : "系统受限",
                         nodeReason,
-                        "常驻独立 Node.js V8 进程（额外占用约 80～150 MB 内存），播放 4K 影片时可能加剧内存抖动、切换卡顿或偶发 OOM 闪退。");
+                        "常驻独立 Node.js V8 进程（额外占用约 80～150 MB 内存），低内存设备播放 4K 影片时可能加剧内存抖动或偶发闪退。");
 
-        // 7. 内置 CPython 3.11 爬虫引擎：1GB 严重低内存盒子易触发系统查杀
+        // 7. 内置 CPython 3.11 爬虫引擎：非物理硬件绑定，1GB 设备默认保护但可通过「进阶解锁」放开
         boolean pyOk = ramGe15g;
+        boolean pyMarginal = !pyOk;
         String pyReason =
                 pyOk
                         ? ""
-                        : buildHardwareReason(
-                                "Python 运行时需 ≥1.5 GB 内存以避免低内存闪退",
-                                describeShortSpec(s, true, false, false, false));
-        Gate nativePython = new Gate(Prefs.NATIVE_PYTHON_ENABLED, pyOk, false, "内存不足", pyReason);
+                        : "本机内存较低（"
+                                + s.formattedRam()
+                                + "，推荐 ≥1.5 GB），默认保护关闭；开启「进阶解锁」后可自担风险启用";
+        Gate nativePython =
+                new Gate(
+                        Prefs.NATIVE_PYTHON_ENABLED,
+                        pyOk,
+                        false,
+                        pyMarginal,
+                        "进阶可解",
+                        pyReason,
+                        "内置 CPython 引擎会在内存偏紧的老盒子上增加常驻内存占用，极端情况下可能触发系统后台查杀。");
 
-        // 8. 选集详情卡 & 详情页海报背景：仅在 1GB 严重低内存设备上自动关灰以防剧照纹理 OOM / 卡顿
-        String severeReason =
+        // 8. 选集详情卡：1GB 严重低内存默认保护，但可通过「进阶解锁」放开；
+        //    详情页沉浸式高清海报背景：已由 TvMemoryBudget 按设备内存自动限制解码尺寸（1GB 封顶 1152px），
+        //    不再被硬件门控自动关闭，所有设备均直接可用并可随时在设置中手动开关。
+        boolean episodeCardsMarginal = !notSevereLowRam;
+        String episodeCardsReason =
                 notSevereLowRam
                         ? ""
-                        : buildHardwareReason(
-                                "1 GB 级低内存设备已自动降级为精简布局防卡顿",
-                                describeShortSpec(s, true, false, false, false));
+                        : "1 GB 级低内存设备默认保护为精简集数按钮；开启「进阶解锁」后可恢复图文选集详情卡";
         Gate episodeCards =
-                new Gate(Prefs.TV_EPISODE_CARDS, notSevereLowRam, false, "低内存保护", severeReason);
+                new Gate(
+                        Prefs.TV_EPISODE_CARDS,
+                        notSevereLowRam,
+                        false,
+                        episodeCardsMarginal,
+                        "进阶可解",
+                        episodeCardsReason,
+                        "图文选集详情卡会加载更多分集剧照纹理，1 GB 低内存电视在长剧集滚动时可能略微增加内存压力。");
         Gate detailArtwork =
-                new Gate(Prefs.TV_DETAIL_ARTWORK, notSevereLowRam, false, "低内存保护", severeReason);
+                new Gate(Prefs.TV_DETAIL_ARTWORK, true, false, "", "");
 
         // 9. 影院通透玻璃档位（用于毛玻璃分级弹窗说明与降级保护）
         boolean cinemaGlassOk = ramGe2g && (s.sdkInt >= 31 || s.hasCrossWindowBlur);
@@ -668,8 +723,8 @@ final class TvHardwareCapability {
         if (currentlyOn) {
             AppDialog.Builder b =
                     new AppDialog.Builder(a)
-                            .setTitle("关闭边缘临界配置解锁？")
-                            .setMessage("关闭后将立即恢复默认硬件保护，并自动关闭并锁定「" + marginalNames + "」中处于临界档的开关。")
+                            .setTitle("关闭进阶解锁？")
+                            .setMessage("关闭后将立即恢复默认保护，并自动关闭并锁定「" + marginalNames + "」中处于保护档的开关。")
                             .setNegativeButton("保持解锁", null)
                             .setPositiveButton(
                                     "恢复默认保护",
@@ -677,7 +732,7 @@ final class TvHardwareCapability {
                                         acted[0] = true;
                                         setBorderlineOverride(a, a.prefs, false);
                                         a.closeEngines();
-                                        a.toast("已恢复默认硬件保护并关闭临界功能");
+                                        a.toast("已恢复默认保护并关闭进阶功能");
                                         if (onChanged != null) onChanged.run();
                                     })
                             .setDefaultFocusButton(DialogInterface.BUTTON_POSITIVE);
@@ -692,18 +747,18 @@ final class TvHardwareCapability {
         }
         AppDialog.Builder b =
                 new AppDialog.Builder(a)
-                        .setTitle("开启边缘临界配置解锁（自担风险）")
+                        .setTitle("开启进阶解锁（自担风险）")
                         .setMessage(report.buildBorderlineRiskMessage())
                         .setNegativeButton("保持默认保护", null)
                         .setPositiveButton(
-                                "我已知晓风险，解锁开关",
+                                "我已知晓，开启进阶解锁",
                                 (d, w) -> {
                                     acted[0] = true;
                                     setBorderlineOverride(a, a.prefs, true);
                                     a.toast(
-                                            "已解锁 "
+                                            "已开启进阶解锁，放开 "
                                                     + report.marginalFeatureCount()
-                                                    + " 项临界开关，可按需逐项开启");
+                                                    + " 项开关，可按需逐项开启");
                                     if (onChanged != null) onChanged.run();
                                 })
                         .setDefaultFocusButton(DialogInterface.BUTTON_NEGATIVE);
@@ -744,6 +799,16 @@ final class TvHardwareCapability {
         if (prefs == null) return;
         Report report = probe(context);
         SharedPreferences.Editor ed = null;
+        // One-time recovery for 1GB basic TVs where older releases auto-disabled detail HD artwork.
+        if (report.memoryProfile.isSevereLowRam()
+                && !prefs.getBoolean(PREF_DETAIL_ARTWORK_RESTORED, false)) {
+            ed = prefs.edit();
+            if (prefs.contains(Prefs.TV_DETAIL_ARTWORK)
+                    && !prefs.getBoolean(Prefs.TV_DETAIL_ARTWORK, true)) {
+                ed.putBoolean(Prefs.TV_DETAIL_ARTWORK, true);
+            }
+            ed.putBoolean(PREF_DETAIL_ARTWORK_RESTORED, true);
+        }
         String[] staticKeys = {
             Prefs.TV_SEEK_PREVIEW,
             Prefs.ANIME4K_ENABLED,

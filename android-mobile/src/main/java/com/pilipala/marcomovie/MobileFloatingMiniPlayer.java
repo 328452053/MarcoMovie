@@ -635,7 +635,8 @@ final class MobileFloatingMiniPlayer {
                 });
         player.setOnCompletionListener(
                 mp -> {
-                    if (closed) return;
+                    if (closed || player != mp || playbackErrored) return;
+                    PlaybackController.finishCloudTransfer(a, resolvedEpisode, player);
                     completed = true;
                     saveHistoryProgress(true);
                     syncPlayIcon(false);

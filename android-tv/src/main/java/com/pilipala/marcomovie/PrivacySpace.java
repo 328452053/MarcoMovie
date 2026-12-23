@@ -89,6 +89,9 @@ final class PrivacySpace {
                     });
             for (String digits : new String[] {"123", "456", "789", "0⌫"}) {
                 LinearLayout row = a.row();
+                row.setClipChildren(false);
+                row.setClipToPadding(false);
+                row.setPadding(a.dp(2), a.dp(2), a.dp(2), a.dp(2));
                 for (int i = 0; i < digits.length(); i++) {
                     final String digit = digits.substring(i, i + 1);
                     a.addButton(
@@ -289,6 +292,9 @@ final class PrivacySpace {
                 session.close();
                 if (session.dialog != null) session.dialog.dismiss();
             }
+        }
+        if (privateMode) {
+            TvRemoteConfigDialog.onEnterPrivacySpace();
         }
         a.cancelPageRequests();
         a.closeEngines();

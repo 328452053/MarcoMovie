@@ -299,7 +299,7 @@ final class MobileFilterSheet {
             pill.setTextColor(p.accentOnFill);
             pill.setTypeface(null, Typeface.BOLD);
         } else {
-            pill.setBackground(MobileTheme.subtleBg(a, 999));
+            pill.setBackground(MobileTheme.pillBg(a, false, 999));
             pill.setTextColor(p.textPrimary);
             pill.setTypeface(null, Typeface.NORMAL);
         }

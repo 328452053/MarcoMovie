@@ -447,6 +447,20 @@ final class NetdiskStore {
         return "";
     }
 
+    // Capture storage identity only after validating the actual credential. Media proxy reads
+    // can check revocation on every packet without repeatedly invoking Android Keystore.
+    static CloudMediaProxy.AccessGuard credentialGuard(KeyValueStore store, String drive, String grant) {
+        String key = normalizeDriveKey(drive);
+        if (store == null || key.isEmpty() || grant == null || grant.isEmpty()) return () -> false;
+        long epoch = SecureStorage.keyEpoch();
+        String encrypted = store.getString(KEY_CRED_ENC_PREFIX + key, "");
+        String plain = store.getString(KEY_CRED_PREFIX + key, "");
+        if (!grant.equals(getCredential(store,key))) return () -> false;
+        return () -> epoch == SecureStorage.keyEpoch()
+                && encrypted.equals(store.getString(KEY_CRED_ENC_PREFIX + key, ""))
+                && plain.equals(store.getString(KEY_CRED_PREFIX + key, ""));
+    }
+
     static boolean isLoggedIn(Context context, String driveKey) {
         return isLoggedIn(storeFor(context), driveKey);
     }

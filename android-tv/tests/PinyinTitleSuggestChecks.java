@@ -60,6 +60,11 @@ public final class PinyinTitleSuggestChecks {
             {"qyqx", "千与千寻"},
             {"agzz", "阿甘正传"},
             {"rzdf", "让子弹飞"},
+            {"gh", "光环"},
+            {"hgf", "黑寡妇"},
+            {"ghz", "古惑仔"},
+            {"guanghuan", "光环"},
+            {"heiguafu", "黑寡妇"},
             {"wbssy", "我不是药神"},
         };
         for (String[] pair : exactFirstCases) {
@@ -84,6 +89,13 @@ public final class PinyinTitleSuggestChecks {
         check(
                 !wbsys.isEmpty() && "我不是药神".equals(wbsys.get(0)),
                 "cold offline exact first: 'wbsys' -> 我不是药神 (got " + wbsys + ")");
+        // Archaic low-weight single-char readings (戏=hu, 红=gong, 轧=ga) must never pollute 'gh'
+        List<String> ghSugs = cold.suggestTitles("gh", 8, true);
+        check(
+                !ghSugs.contains("轧戏") && !ghSugs.contains("红海行动") && ghSugs.contains("古惑仔"),
+                "cold offline 'gh' rejects archaic false positives 轧戏/红海行动 while keeping 光环 & 古惑仔 (got "
+                        + ghSugs
+                        + ")");
 
         // Prefix match: ttn -> first page includes 泰坦尼克号
         List<String> ttn = cold.suggestTitles("ttn", 8, true);

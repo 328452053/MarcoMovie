@@ -87,6 +87,7 @@ final class UpdateManager {
                     .remove("pending_code")
                     .apply();
             apk().delete();
+            cleanupStagedInstallApks();
         } else if (prefs.contains("pending_code"))
             prefs.edit()
                     .putString("result", "上次安装未完成，当前版本仍可使用。可重新选择安装。")
@@ -215,6 +216,7 @@ final class UpdateManager {
                 .apply();
         available = null;
         apk().delete();
+        cleanupStagedInstallApks();
         new File(folder(), "release.part").delete();
         prefs.edit().remove("partial_sha").apply();
         noticedCode = 0;
@@ -314,6 +316,26 @@ final class UpdateManager {
         available = null;
         prefs.edit().remove("metadata").remove("download_sha").apply();
         apk().delete();
+        cleanupStagedInstallApks();
+    }
+
+    void cleanupStagedInstallApks() {
+        try {
+            File extCache = context.getExternalCacheDir();
+            if (extCache != null) {
+                new File(new File(extCache, "updates"), "release.apk").delete();
+                new File(new File(extCache, "updates"), "release.apk.tmp").delete();
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            File extDl = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+            if (extDl != null) {
+                new File(extDl, "MarcoMovie-update.apk").delete();
+                new File(extDl, "MarcoMovie-update.apk.tmp").delete();
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     void cancel() {

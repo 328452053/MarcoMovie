@@ -1107,32 +1107,96 @@ final class MobileDetailRoutePicker {
             }
 
             // Also expose other saved subscriptions (when not in private mode) as selectable
-            // sub-depots
+            // sub-depots without blocking the UI thread on disk I/O or multi-MB SHA-256 hashing.
             if (!a.privateMode && a.configStore != null) {
-                try {
-                    ConfigLibrary lib = new ConfigLibrary(a.configStore.directory);
-                    List<ConfigLibrary.Entry> entries = lib.entries();
-                    for (ConfigLibrary.Entry e : entries) {
-                        if (e == null) continue;
-                        String o = e.origin == null ? "" : e.origin.trim();
-                        if (!o.isEmpty() && !seenUrls.add(o)) continue;
-                        if (o.isEmpty() && a.config != null && a.config.raw != null) {
-                            try {
-                                if (e.digest.equals(ConfigLibrary.hash(a.config.raw))) continue;
-                            } catch (Exception ignored) {
-                            }
-                        }
-                        String label =
-                                (e.name == null || e.name.trim().isEmpty())
-                                        ? "已保存订阅"
-                                        : e.name.trim();
-                        DepotOption libOpt = new DepotOption("lib:" + e.id, label, o, false, e);
-                        depots.add(libOpt);
-                        states.put(libOpt.id, new DepotState(libOpt));
-                    }
-                } catch (Exception ignored) {
+                final ConfigLibrary lib = new ConfigLibrary(a.configStore.directory);
+                final Cms.Config cfgSnap = a.config;
+                final Set<String> seenSnapshot = new LinkedHashSet<>(seenUrls);
+                List<ConfigLibrary.Entry> warmEntries = lib.peekCachedEntries();
+                boolean digestWarm =
+                        cfgSnap == null
+                                || cfgSnap.raw == null
+                                || (cfgSnap.cachedRawDigest != null
+                                        && !cfgSnap.cachedRawDigest.isEmpty());
+                if (warmEntries != null && digestWarm) {
+                    appendSavedLibraryDepots(
+                            warmEntries,
+                            cfgSnap != null ? cfgSnap.cachedRawDigest : "",
+                            seenSnapshot);
+                } else if (!a.isTerminating() && a.worker != null && !a.worker.isShutdown()) {
+                    pendingAsyncDepots = true;
+                    a.worker.execute(
+                            () -> {
+                                List<ConfigLibrary.Entry> loaded = null;
+                                String activeDigest = "";
+                                try {
+                                    loaded = lib.entries();
+                                    activeDigest = cfgSnap != null ? cfgSnap.rawDigest() : "";
+                                } catch (Exception ignored) {
+                                }
+                                final List<ConfigLibrary.Entry> finalLoaded = loaded;
+                                final String finalDigest = activeDigest;
+                                a.ui.post(
+                                        () -> {
+                                            pendingAsyncDepots = false;
+                                            if (!isAlive()) return;
+                                            boolean added =
+                                                    appendSavedLibraryDepots(
+                                                            finalLoaded,
+                                                            finalDigest,
+                                                            seenSnapshot);
+                                            if (added) {
+                                                notifyUi();
+                                            }
+                                            if (deferredCascadePending && !hasPresentedPlayable) {
+                                                deferredCascadePending = false;
+                                                maybeCascadeNextDepot(
+                                                        null,
+                                                        deferredCascadeAutoApply,
+                                                        true,
+                                                        deferredCascadeExcludeSiteKey);
+                                            }
+                                        });
+                            });
                 }
             }
+        }
+
+        private volatile boolean pendingAsyncDepots;
+        private boolean deferredCascadePending;
+        private boolean deferredCascadeAutoApply;
+        private String deferredCascadeExcludeSiteKey;
+
+        boolean hasExtraOrPendingDepots() {
+            return depots.size() > 1 || pendingAsyncDepots;
+        }
+
+        private boolean appendSavedLibraryDepots(
+                List<ConfigLibrary.Entry> entries, String activeDigest, Set<String> seenUrls) {
+            if (entries == null || entries.isEmpty()) return false;
+            boolean addedAny = false;
+            for (ConfigLibrary.Entry e : entries) {
+                if (e == null) continue;
+                String optId = "lib:" + e.id;
+                if (states.containsKey(optId)) continue;
+                String o = e.origin == null ? "" : e.origin.trim();
+                if (!o.isEmpty() && !seenUrls.add(o)) continue;
+                if (o.isEmpty()
+                        && activeDigest != null
+                        && !activeDigest.isEmpty()
+                        && activeDigest.equals(e.digest)) {
+                    continue;
+                }
+                String label =
+                        (e.name == null || e.name.trim().isEmpty())
+                                ? "已保存订阅"
+                                : e.name.trim();
+                DepotOption libOpt = new DepotOption(optId, label, o, false, e);
+                depots.add(libOpt);
+                states.put(libOpt.id, new DepotState(libOpt));
+                addedAny = true;
+            }
+            return addedAny;
         }
 
         boolean isAlive() {
@@ -1650,6 +1714,12 @@ final class MobileDetailRoutePicker {
                     startStreamingDepot(opt.id, autoApplyFirst, true, excludeSiteKey);
                     return;
                 }
+            }
+            if (pendingAsyncDepots) {
+                deferredCascadePending = true;
+                deferredCascadeAutoApply = autoApplyFirst;
+                deferredCascadeExcludeSiteKey = excludeSiteKey;
+                return;
             }
             if (!hasPresentedPlayable && observer != null) {
                 observer.onCuratedStreamExhausted(this);
@@ -2432,7 +2502,7 @@ final class MobileDetailRoutePicker {
         if (onManage != null) {
             TextView manageTv = a.text("管理", 11f, MobileTheme.ceramicControlSubInk(p));
             manageTv.setPadding(a.dp(8), a.dp(4), a.dp(8), a.dp(4));
-            manageTv.setBackground(MobileTheme.subtleBg(a, 999f));
+            manageTv.setBackground(MobileTheme.pillBg(a, false, 999));
             manageTv.setOnClickListener(v -> onManage.run());
             LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-2, -2);
             mlp.leftMargin = a.dp(6);

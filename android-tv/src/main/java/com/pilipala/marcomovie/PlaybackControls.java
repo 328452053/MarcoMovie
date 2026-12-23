@@ -553,6 +553,7 @@ final class PlaybackControls {
         lastSeekTargetMs = Math.max(0, targetMs);
         PlaybackController.notifyPendingHistoryMigrationSeek(a, lastSeekTargetMs);
         timeline.setProgress(lastSeekTargetMs);
+        lastDanmuTvSeeking = false;
         onDanmuSeekSettled(lastSeekTargetMs);
     }
 
@@ -576,6 +577,48 @@ final class PlaybackControls {
         }
     }
 
+    static boolean shouldRestartDanmuRenderLoop(
+            boolean danmuEnabled,
+            boolean playerPlaying,
+            boolean lastPlayerPlaying,
+            boolean needsAnimationKick) {
+        if (!danmuEnabled) return false;
+        return playerPlaying != lastPlayerPlaying || (playerPlaying && needsAnimationKick);
+    }
+
+    void onDanmuBufferingChanged(boolean buffering) {
+        if (danmaku == null || danmaku.closed) return;
+        syncDanmuPlaybackState();
+        if (!buffering && danmaku.enabled) {
+            danmaku.ensureAnimating();
+        }
+    }
+
+    void onDanmuPlayerIsPlayingChanged(boolean playingNow) {
+        if (danmaku == null || danmaku.closed) return;
+        syncDanmuPlaybackState();
+        if (playingNow && danmaku.enabled) {
+            danmaku.ensureAnimating();
+        }
+    }
+
+    void onDanmuPlaybackSeekCompleted(long actualPositionMs) {
+        if (danmaku == null || danmaku.closed) return;
+        if (danmaku.enabled
+                && danmuSegmentCache != null
+                && danmaku.hasSegmentCache()
+                && a.player != null
+                && a.prepared) {
+            danmuSegmentCache.onPlaybackTick(Math.max(0L, actualPositionMs), a.player.isPlaying());
+        }
+        syncDanmuPlaybackState();
+        if (danmaku.enabled) {
+            // Refresh static paused preview on seek completion too, and guarantee vsync restart
+            // when actively playing.
+            danmaku.invalidate();
+        }
+    }
+
     void syncDanmuPlaybackState() {
         if (danmaku == null || danmaku.closed) return;
         reconcileDetachedSegmentedDanmuSession();
@@ -595,18 +638,25 @@ final class PlaybackControls {
             }
         }
 
-        boolean nowPlaying = a.playing && a.player != null && a.prepared;
-        if (nowPlaying != lastDanmuPlaying) {
+        // Track actual player.isPlaying() rather than user intent a.playing: during seek or
+        // network buffering Media3/ExoPlayer returns isPlaying()==false which stops DanmakuView's
+        // postInvalidateOnAnimation() loop; checking both state transitions and loop liveness
+        // guarantees danmaku resumes immediately when playback resumes even after sub-tick seeks.
+        boolean nowPlaying = a.player != null && a.prepared && a.player.isPlaying();
+        boolean needsKick =
+                nowPlaying && danmaku.needsAnimationKick(android.os.SystemClock.uptimeMillis());
+        if (shouldRestartDanmuRenderLoop(
+                danmaku.enabled, nowPlaying, lastDanmuPlaying, needsKick)) {
             lastDanmuPlaying = nowPlaying;
-            if (danmaku.enabled) {
-                if (danmuSegmentCache != null
-                        && danmaku.hasSegmentCache()
-                        && a.player != null
-                        && a.prepared) {
-                    danmuSegmentCache.onPlaybackTick(a.player.getCurrentPosition(), nowPlaying);
-                }
-                danmaku.invalidate();
+            if (danmuSegmentCache != null
+                    && danmaku.hasSegmentCache()
+                    && a.player != null
+                    && a.prepared) {
+                danmuSegmentCache.onPlaybackTick(a.player.getCurrentPosition(), nowPlaying);
             }
+            danmaku.invalidate();
+        } else {
+            lastDanmuPlaying = nowPlaying;
         }
     }
 
@@ -3381,7 +3431,9 @@ final class PlaybackControls {
                 (a.player != null && a.prepared)
                         ? a.player.trackLabels(2)
                         : Collections.emptyList();
-        int vTrackMenuCount = videoTracks.size() > 1 ? videoTracks.size() + 1 : 0;
+        final boolean supportsAbr = a.player != null && a.player.supportsAdaptiveVideoBitrate();
+        int vTrackMenuCount =
+                videoTracks.size() > 1 ? videoTracks.size() + (supportsAbr ? 2 : 1) : 0;
         boolean isLiveMode = "live".equals(site.key);
         int embyVerCount =
                 (!isLiveMode
@@ -3468,16 +3520,21 @@ final class PlaybackControls {
         }
         final int vTrackStart = nextActionIdx;
         if (vTrackMenuCount > 0) {
-            boolean anyChecked = false;
-            for (String vt : videoTracks) {
-                if (vt != null && vt.startsWith("✓")) {
-                    anyChecked = true;
-                    break;
-                }
+            boolean manualOverride = a.player != null && a.player.hasManualVideoTrackOverride();
+            boolean abrMode =
+                    supportsAbr && a.player != null && a.player.isAdaptiveVideoBitrateMode();
+            rows.add(
+                    PlayerBubble.Row.item(
+                            nextActionIdx++, "视频轨 · 自动最高画质", !manualOverride && !abrMode));
+            if (supportsAbr) {
+                rows.add(
+                        PlayerBubble.Row.item(
+                                nextActionIdx++,
+                                "视频轨 · 自适应网速 (流畅优先)",
+                                !manualOverride && abrMode));
             }
-            rows.add(PlayerBubble.Row.item(nextActionIdx++, "视频轨 · 自动优选画质", !anyChecked));
             for (String vt : videoTracks) {
-                boolean checked = vt != null && vt.startsWith("✓");
+                boolean checked = manualOverride && vt != null && vt.startsWith("✓");
                 String clean = vt == null ? "" : vt.replaceFirst("^✓\\s*", "");
                 rows.add(PlayerBubble.Row.item(nextActionIdx++, "视频轨 · " + clean, checked));
             }
@@ -3546,8 +3603,16 @@ final class PlaybackControls {
                             && i < vTrackStart + finalVTrackMenuCount) {
                         int vtChoice = i - vTrackStart;
                         if (a.player != null && a.prepared) {
-                            a.player.selectTrack(2, vtChoice == 0 ? -1 : vtChoice - 1);
-                            a.toast(vtChoice == 0 ? "已切换为自动优选画质" : "已锁定所选视频画质轨道");
+                            if (vtChoice == 0) {
+                                a.player.selectTrack(2, MoviePlayer.TRACK_AUTO_HIGHEST);
+                                a.toast("已切换为自动最高画质");
+                            } else if (supportsAbr && vtChoice == 1) {
+                                a.player.selectTrack(2, MoviePlayer.TRACK_ADAPTIVE_ABR);
+                                a.toast("已切换为自适应网速 (流畅优先)");
+                            } else {
+                                a.player.selectTrack(2, vtChoice - (supportsAbr ? 2 : 1));
+                                a.toast("已锁定所选视频画质轨道");
+                            }
                         }
                         return;
                     }
@@ -4965,6 +5030,9 @@ final class PlaybackControls {
         ScrollView scroll = new ScrollView(a);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout list = a.vertical();
+        list.setClipChildren(false);
+        list.setClipToPadding(false);
+        list.setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(4));
         Button initialFocus = null;
         for (int i = 0; i < SubtitleOverlayView.STYLE_LABELS.length; i++) {
             final int idx = i;
@@ -7347,7 +7415,7 @@ final class PlaybackControls {
                                 "快进画面预览",
                                 seekPrevGate.supported
                                         ? "长按方向键快进时实时提取缩略图预览"
-                                        : "[临界自担风险] 长按方向键快进时实时提取缩略图预览",
+                                        : "[进阶解锁] 长按方向键快进时实时提取缩略图预览",
                                 seekPrevOn,
                                 () -> {
                                     boolean nextPrev =
@@ -7366,13 +7434,15 @@ final class PlaybackControls {
                 uiItems.add(
                         TvPlayerMoreSheet.Item.nav(
                                 tvBorderlineIdx,
-                                "边缘临界配置解锁",
+                                "进阶解锁（自担风险）",
                                 borderlineOn
                                         ? ("已解锁 " + marginalNames + "（点击恢复保护）")
-                                        : ("查看异常风险说明，愿意承担可解锁 "
+                                        : ("可按需放开 "
                                                 + moreHwReport.marginalFeatureCount()
-                                                + " 项临界开关"),
-                                borderlineOn ? "已解锁" : "自担风险",
+                                                + " 项默认保护功能（"
+                                                + marginalNames
+                                                + "）"),
+                                borderlineOn ? "已解锁" : "进阶解锁",
                                 () ->
                                         TvHardwareCapability.showBorderlineOverrideDialog(
                                                 a,
@@ -8268,7 +8338,7 @@ final class PlaybackControls {
     void prepared() {
         resetEpisodeTransientState();
         if (a.player == null) return;
-        if (a.isTvDevice() && !a.isLive() && !a.isCast()) {
+        if (!a.isLive() && !a.isCast()) {
             markerObservedPlayer = a.player;
             final MoviePlayer owner = markerObservedPlayer;
             owner.setOnSeekPositionListener(
@@ -8276,8 +8346,12 @@ final class PlaybackControls {
                         if (a.playbackControls == this
                                 && a.player == owner
                                 && player == owner
-                                && markerObservedPlayer == owner)
-                            markerTail.observe(actualPosition);
+                                && markerObservedPlayer == owner) {
+                            if (a.isTvDevice()) {
+                                markerTail.observe(actualPosition);
+                            }
+                            onDanmuPlaybackSeekCompleted(actualPosition);
+                        }
                     });
         }
         if (resolved.media.optString("danmaku").isEmpty()) {

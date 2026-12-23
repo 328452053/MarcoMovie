@@ -194,7 +194,7 @@ final class TvSourceCheck {
         }
     }
 
-    List<Cms.Site> prioritizeSearch(Cms.Config config, boolean privateMode, int epoch,
+    synchronized List<Cms.Site> prioritizeSearch(Cms.Config config, boolean privateMode, int epoch,
             List<Cms.Site> sites, String preferredKey, long now) {
         ensureTimingContext(config, privateMode, epoch);
         List<Cms.Site> ordered = new ArrayList<>(sites);
@@ -224,7 +224,7 @@ final class TvSourceCheck {
     private Cms.Config config;
     private final IdentityHashMap<Cms.Site, String> ids = new IdentityHashMap<>();
 
-    String id(Cms.Config current, Cms.Site site) {
+    synchronized String id(Cms.Config current, Cms.Site site) {
         if (current != config) {
             ids.clear();
             config = current;
@@ -237,7 +237,7 @@ final class TvSourceCheck {
         add(digest, Integer.toString(site.type));
         add(digest, site.api);
         add(digest, site.jar == null || site.jar.isEmpty() ? current.spider : site.jar);
-        add(digest, site.ext == null ? "" : site.ext.toString());
+        add(digest, site.extAsString());
         // Header order is immaterial to source identity.
         List<String> names = new ArrayList<>(site.headers.keySet());
         Collections.sort(names);
@@ -310,7 +310,7 @@ final class TvSourceCheck {
         add(digest, site.playUrl);
         add(digest, Boolean.toString(site.requiresParser));
         add(digest, site.ext == null ? "" : site.ext.getClass().getName());
-        add(digest, site.ext == null ? "" : site.ext.toString());
+        add(digest, site.extAsString());
         List<String> headers = new ArrayList<>(site.headers.keySet());
         Collections.sort(headers);
         for (String header : headers) {

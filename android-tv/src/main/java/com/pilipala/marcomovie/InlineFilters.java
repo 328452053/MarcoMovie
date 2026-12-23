@@ -316,6 +316,8 @@ final class InlineFilters extends LinearLayout {
     void addRow(VideoFilters.Definition def) {
         LinearLayout row = a.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setClipChildren(false);
+        row.setClipToPadding(false);
         TextView title = a.text(def.label, 11.5f * home.navScale, MainActivity.MUTED);
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.END);
@@ -327,6 +329,9 @@ final class InlineFilters extends LinearLayout {
         viewport.setFocusable(false);
         final LinearLayout options = a.row();
         options.setGravity(Gravity.CENTER_VERTICAL);
+        options.setClipChildren(false);
+        options.setClipToPadding(false);
+        options.setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(4));
         List<View> line = new ArrayList<>();
         rows.add(line);
         for (int index = 0; index < def.choices.size(); index++) {
@@ -377,7 +382,7 @@ final class InlineFilters extends LinearLayout {
             line.add(button);
         }
         viewport.addView(options, new HorizontalScrollView.LayoutParams(-2, -1));
-        row.addView(viewport, new LayoutParams(0, a.dp(Math.round(38 * home.navScale)), 1));
+        row.addView(viewport, new LayoutParams(0, a.dp(Math.round(42 * home.navScale)), 1));
         addView(row, new LayoutParams(-1, -2));
     }
 
