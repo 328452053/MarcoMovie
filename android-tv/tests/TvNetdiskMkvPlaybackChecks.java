@@ -528,7 +528,7 @@ public final class TvNetdiskMkvPlaybackChecks {
         Uri quarkDirect = Uri.parse("https://dl-pc.quark.cn/movie.mkv");
         Uri ucDirect = Uri.parse("https://dl.ucweb.com/movie.mkv");
         Uri baiduDirect = Uri.parse("https://yqall02.baidupcs.com/file/movie.mkv");
-        Uri lanEmby = Uri.parse("http://192.168.1.10:8096/Items/1/Download.mkv");
+        Uri lanEmby = Uri.parse("http://nas.example:8096/Items/1/Download.mkv");
 
         check(
                 !MoviePlayer.shouldUseLargeChunkDirectMovie(false, false, proxyUri, null, true)
@@ -904,7 +904,7 @@ public final class TvNetdiskMkvPlaybackChecks {
                         + " audio stubs while keeping AOSP decoders");
 
         // 2. Netdisk line-name & CDN routing protects unknown redirect IPs/CDNs across all sources
-        Uri opaqueCdn = Uri.parse("https://198.51.100.24/dl/video_stream_01.mkv");
+        Uri opaqueCdn = Uri.parse("https://opaque.cdn.example/dl/video_stream_01.mkv");
         check(
                 !MoviePlayer.shouldUseLargeChunkDirectMovie(
                                 false, false, opaqueCdn, null, true, "夸克4K原画")
