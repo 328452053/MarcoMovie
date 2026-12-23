@@ -509,27 +509,22 @@ final class TvPlaybackDetailsDialog extends TvRemoteDialog {
             h.loudnessBoostDb = a.prefs.getInt(Prefs.LOUDNESS_BOOST, 0);
         }
 
-        // Real Display mode & HDR capabilities (API 23+ / 24+).
+        // Real Display mode, physical panel size (vendor.display-size / sys.display-size / Bravia
+        // QFHD), switchable modes, and HDR capabilities (API 23+ / 24+).
         try {
-            WindowManager wm = (WindowManager) a.getSystemService(Context.WINDOW_SERVICE);
-            Display display = wm != null ? wm.getDefaultDisplay() : null;
-            if (display != null) {
-                h.displayRefreshHz = display.getRefreshRate();
-                if (Build.VERSION.SDK_INT >= 23) {
-                    Display.Mode mode = display.getMode();
-                    if (mode != null) {
-                        h.displayWidth = mode.getPhysicalWidth();
-                        h.displayHeight = mode.getPhysicalHeight();
-                        if (mode.getRefreshRate() > 1f) {
-                            h.displayRefreshHz = mode.getRefreshRate();
-                        }
-                    }
-                }
-                if (Build.VERSION.SDK_INT >= 24) {
-                    Display.HdrCapabilities caps = display.getHdrCapabilities();
-                    if (caps != null) {
-                        h.displaySupportedHdrTypes = caps.getSupportedHdrTypes();
-                    }
+            VideoOutput.DisplayResolutionProbe probe = VideoOutput.probeDisplayResolution(a);
+            h.displayWidth = probe.activeWidth;
+            h.displayHeight = probe.activeHeight;
+            h.displayRefreshHz = probe.activeRefreshHz;
+            h.physicalDisplayWidth = probe.physicalWidth;
+            h.physicalDisplayHeight = probe.physicalHeight;
+            h.maxSupportedDisplayWidth = probe.maxSupportedWidth;
+            h.maxSupportedDisplayHeight = probe.maxSupportedHeight;
+            Display display = VideoOutput.primaryDisplay(a);
+            if (display != null && Build.VERSION.SDK_INT >= 24) {
+                Display.HdrCapabilities caps = display.getHdrCapabilities();
+                if (caps != null) {
+                    h.displaySupportedHdrTypes = caps.getSupportedHdrTypes();
                 }
             }
         } catch (Throwable ignored) {

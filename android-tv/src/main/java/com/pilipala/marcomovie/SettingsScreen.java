@@ -28,11 +28,8 @@ final class SettingsScreen {
         if (a.isTvDevice()) {
             // Fast TV split-pane host: avoids creating & immediately discarding an outer
             // TvScrollView and skips full-screen HomeAmbient shader overdraw on Settings.
+            // renderDirectTvPage() -> presentRoot() already manages the shared TV wallpaper layer.
             a.renderDirectTvPage();
-            if (HomeAmbient.effectiveBgMode(a) == Prefs.BG_MODE_WALLPAPER && a.root != null) {
-                a.root.addView(
-                        ImageLoader.createAtmosphere(a), 0, new FrameLayout.LayoutParams(-1, -1));
-            }
             tvPage(title, note);
             return;
         }
@@ -1100,11 +1097,7 @@ final class SettingsScreen {
                             new String[] {"10 秒", "20 秒", "30 秒"},
                             new int[] {10, 20, 30},
                             20);
-                    toggle(
-                            "允许外部语音 / Intent 搜索",
-                            Prefs.TV_EXTERNAL_SEARCH_ENABLED,
-                            true,
-                            null);
+                    toggle("允许外部语音 / Intent 搜索", Prefs.TV_EXTERNAL_SEARCH_ENABLED, true, null);
                     toggle(
                             "内置 CPython 3.11 爬虫引擎",
                             Prefs.NATIVE_PYTHON_ENABLED,
@@ -1519,8 +1512,7 @@ final class SettingsScreen {
                     int activeSource = TvHomeSections.posterSource(a);
                     String[] labels =
                             new String[] {
-                                "自动拉取（默认） · 自动拉取热门影视海报与官方简介",
-                                "从订阅源中拉取 · 使用当前订阅源首页片单作为顶部海报"
+                                "自动拉取（默认） · 自动拉取热门影视海报与官方简介", "从订阅源中拉取 · 使用当前订阅源首页片单作为顶部海报"
                             };
                     new AppDialog.Builder(a)
                             .setTitle("首页海报来源")
@@ -1532,7 +1524,9 @@ final class SettingsScreen {
                                         int next = TvHomeSections.normalizePosterSource(which);
                                         TvHomeSections.setPosterSource(a, next);
                                         d.dismiss();
-                                        a.toast("首页海报来源已切换为：" + TvHomeSections.posterSourceLabel(next));
+                                        a.toast(
+                                                "首页海报来源已切换为："
+                                                        + TvHomeSections.posterSourceLabel(next));
                                         show();
                                     })
                             .setNegativeButton("取消", null)
@@ -2598,16 +2592,13 @@ final class SettingsScreen {
 
     private void applyTvBackgroundMode(int mode) {
         int clamped = Prefs.clampBgMode(mode);
-        android.content.SharedPreferences.Editor edit =
-                a.prefs
-                        .edit()
-                        .putInt(Prefs.TV_BG_MODE, clamped)
-                        .putBoolean(Prefs.WALLPAPER_ENABLED, clamped == Prefs.BG_MODE_WALLPAPER)
-                        .putBoolean(
-                                Prefs.HOME_AMBIENT,
-                                clamped == Prefs.BG_MODE_ADAPTIVE
-                                        || clamped == Prefs.BG_MODE_GRADIENT);
+        android.content.SharedPreferences.Editor edit = a.prefs.edit();
+        HomeAmbient.applyWallpaperModePrefs(edit, clamped);
         edit.apply();
+        if (clamped == Prefs.BG_MODE_WALLPAPER) {
+            ImageLoader.clearWallpaperCache();
+            a.toast("已启用自定义壁纸，并自动关闭详情页剧集海报");
+        }
         a.refresh();
     }
 
@@ -4567,11 +4558,7 @@ final class SettingsScreen {
         String sub =
                 unlocked
                         ? "已开启进阶解锁，放开 " + count + " 项功能开关（" + marginalNames + "）· 点击可恢复默认保护"
-                        : "当前设备默认保护了 "
-                                + count
-                                + " 项高负载开关（"
-                                + marginalNames
-                                + "）· 基础电视/盒子点此可按需解锁";
+                        : "当前设备默认保护了 " + count + " 项高负载开关（" + marginalNames + "）· 基础电视/盒子点此可按需解锁";
         LinearLayout row = a.row();
         row.setTag(tag);
         row.setId(View.generateViewId());
@@ -5011,8 +4998,7 @@ final class SettingsScreen {
                 () -> {
                     String stampedName =
                             "marco-movie-backup-"
-                                    + new java.text.SimpleDateFormat(
-                                                    "yyyyMMdd-HHmmss", Locale.ROOT)
+                                    + new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT)
                                             .format(new java.util.Date())
                                     + ".json";
                     File target = new File(dir, stampedName);
@@ -5033,12 +5019,14 @@ final class SettingsScreen {
                                                             + "\n\n后续可在「还原配置与偏好」中直接从本机/U盘目录选择该文件还原。")
                                             .setNeutralButton(
                                                     "扫码发送到手机",
-                                                    (d, w) -> TvBackupTransferDialog.showExportQr(a))
+                                                    (d, w) ->
+                                                            TvBackupTransferDialog.showExportQr(a))
                                             .setPositiveButton("确定", null)
                                             .show();
                                 });
                     } catch (Exception err) {
-                        // Fall back cleanly to app-specific external backup folder if public storage write is restricted
+                        // Fall back cleanly to app-specific external backup folder if public
+                        // storage write is restricted
                         File fallbackDir =
                                 a.getExternalFilesDir(null) != null
                                         ? new File(a.getExternalFilesDir(null), "backups")
@@ -5278,11 +5266,10 @@ final class SettingsScreen {
             image.recycle();
             temporary.delete();
         }
-        a.prefs
-                .edit()
-                .putInt(Prefs.TV_BG_MODE, Prefs.BG_MODE_WALLPAPER)
-                .putBoolean(Prefs.WALLPAPER_ENABLED, true)
-                .apply();
+        android.content.SharedPreferences.Editor ed = a.prefs.edit();
+        HomeAmbient.applyWallpaperModePrefs(ed, Prefs.BG_MODE_WALLPAPER);
+        ed.apply();
+        ImageLoader.clearWallpaperCache();
     }
 
     static final String[] KEYS = Prefs.KEYS;

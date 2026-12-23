@@ -478,10 +478,7 @@ final class CrashReportStore {
                 if (filesDir == null) return;
                 CrashReport base = createBaseReport(activity, KIND_NATIVE);
                 collectPreApi30Breadcrumb(
-                        filesDir,
-                        android.os.Process.myPid(),
-                        System.currentTimeMillis(),
-                        base);
+                        filesDir, android.os.Process.myPid(), System.currentTimeMillis(), base);
             }
         } catch (Throwable ignored) {
         }
@@ -507,8 +504,16 @@ final class CrashReportStore {
             int versionCode,
             String versionName) {
         updatePreApi30PhaseBreadcrumb(
-                filesDir, phase, currentPid, nowMs, engine, decoder, output, versionCode,
-                versionName, null);
+                filesDir,
+                phase,
+                currentPid,
+                nowMs,
+                engine,
+                decoder,
+                output,
+                versionCode,
+                versionName,
+                null);
     }
 
     static synchronized void updatePreApi30PhaseBreadcrumb(
@@ -669,7 +674,8 @@ final class CrashReportStore {
         template.screen = "上次播放启动阶段进程异常终止";
         template.playbackSnapshot =
                 "engine=" + engine + ", decoder=" + decoder + ", output=" + output;
-        String stateDesc = describeExitState(encodeExitState(ExitPhase.PLAYER_OPENING, engine, decoder));
+        String stateDesc =
+                describeExitState(encodeExitState(ExitPhase.PLAYER_OPENING, engine, decoder));
         template.summary =
                 "播放启动阶段异常终止 (API "
                         + template.sdkInt
@@ -697,7 +703,13 @@ final class CrashReportStore {
         return true;
     }
 
-    enum ExitPhase { STARTUP, PLAYER_OPENING, PLAYER_PREPARED, PLAYER_RELEASE, HOME_READY }
+    enum ExitPhase {
+        STARTUP,
+        PLAYER_OPENING,
+        PLAYER_PREPARED,
+        PLAYER_RELEASE,
+        HOME_READY
+    }
 
     private static final java.util.concurrent.atomic.AtomicInteger exitStateSerial =
             new java.util.concurrent.atomic.AtomicInteger();
@@ -891,9 +903,11 @@ final class CrashReportStore {
         }
         final byte[] state = activity.privateMode ? null : encodeExitState(phase, engine, decoder);
         final int serial = exitStateSerial.incrementAndGet();
-        EXIT_STATE_POOL.execute(() -> {
-            if (serial == exitStateSerial.get()) Api30ExitReasonHelper.updateState(activity, state, serial);
-        });
+        EXIT_STATE_POOL.execute(
+                () -> {
+                    if (serial == exitStateSerial.get())
+                        Api30ExitReasonHelper.updateState(activity, state, serial);
+                });
     }
 
     private static CrashReport createMinimalBaseReport(
@@ -923,14 +937,24 @@ final class CrashReportStore {
     }
 
     static byte[] encodeExitState(ExitPhase phase, int engine, int decoder) {
-        return new byte[] {'M', 'M', 1, (byte) phase.ordinal(),
-                (byte) (engine >= 0 && engine <= 3 ? engine : -1),
-                (byte) (decoder >= 0 && decoder <= 2 ? decoder : -1)};
+        return new byte[] {
+            'M',
+            'M',
+            1,
+            (byte) phase.ordinal(),
+            (byte) (engine >= 0 && engine <= 3 ? engine : -1),
+            (byte) (decoder >= 0 && decoder <= 2 ? decoder : -1)
+        };
     }
 
     static String describeExitState(byte[] state) {
-        if (state == null || state.length != 6 || state[0] != 'M' || state[1] != 'M'
-                || state[2] != 1 || state[3] < 0 || state[3] >= ExitPhase.values().length) return "";
+        if (state == null
+                || state.length != 6
+                || state[0] != 'M'
+                || state[1] != 'M'
+                || state[2] != 1
+                || state[3] < 0
+                || state[3] >= ExitPhase.values().length) return "";
         String[] engines = {"Exo", "System", "IJK", "MPV"};
         String[] decoders = {"Auto", "Hardware", "Software preferred"};
         StringBuilder out = new StringBuilder(ExitPhase.values()[state[3]].name());
@@ -970,13 +994,176 @@ final class CrashReportStore {
         return frames.toString();
     }
 
+    private static final java.util.regex.Pattern TOMBSTONE_FRAME_PATTERN =
+            java.util.regex.Pattern.compile(
+                    "^#(\\d{2})\\s+pc\\s+[0-9a-fA-F]+\\s+([^\\s(]+)(?:\\s*\\(offset\\s+0x[0-9a-fA-F]+\\))?(?:\\s*\\(([^)]{1,140})\\))?");
+    private static final java.util.regex.Pattern TOMBSTONE_LIB_TOKEN =
+            java.util.regex.Pattern.compile("([A-Za-z0-9_.+-]{2,64}\\.(?:so|oat|odex|vdex))");
+
+    /**
+     * Extracts a privacy-safe diagnostic summary from an Android 11+ {@code ApplicationExitInfo}
+     * native tombstone stream (both API 30 text tombstones and API 31+ protobuf tombstones).
+     * Never exposes URLs, tokens, or private app paths — only signal, sanitized abort reason,
+     * thread name, and faulting library basenames + symbol names.
+     */
+    static String extractNativeTombstoneSummary(java.io.InputStream trace)
+            throws java.io.IOException {
+        if (trace == null) return "";
+        byte[] buffer = new byte[256 * 1024];
+        int total = 0, n;
+        while (total < buffer.length && (n = trace.read(buffer, total, buffer.length - total)) > 0)
+            total += n;
+        if (total <= 0) return "";
+
+        // Android 12+ protobuf3 tombstones use varint/length-delimited tags (non-whitespace control
+        // bytes < 0x20) and often contain zero NUL bytes.
+        int ctrlCount = 0;
+        int checkLen = Math.min(total, 512);
+        for (int i = 0; i < checkLen; i++) {
+            int b = buffer[i] & 0xFF;
+            if (b < 0x20 && b != '\n' && b != '\r' && b != '\t') ctrlCount++;
+        }
+        if (ctrlCount > 4) {
+            return extractBinaryTombstoneSummary(buffer, total);
+        }
+        String textOut =
+                extractTextTombstoneSummary(new String(buffer, 0, total, StandardCharsets.UTF_8));
+        if (textOut.isEmpty() && ctrlCount > 0) {
+            return extractBinaryTombstoneSummary(buffer, total);
+        }
+        return textOut;
+    }
+
+    private static String extractTextTombstoneSummary(String text) {
+        if (text == null || text.isEmpty()) return "";
+        String signalLine = "";
+        String abortLine = "";
+        String threadName = "";
+        StringBuilder backtrace = new StringBuilder();
+        int frameCount = 0;
+        boolean inBacktrace = false;
+        for (String raw : text.split("\\r?\\n")) {
+            String line = raw.trim();
+            if (line.isEmpty()) continue;
+            if (threadName.isEmpty() && line.startsWith("pid:") && line.contains("name:")) {
+                int idx = line.indexOf("name:");
+                int end = line.indexOf(">>>", idx);
+                String name =
+                        sanitize(
+                                (end > idx ? line.substring(idx + 5, end) : line.substring(idx + 5))
+                                        .trim());
+                if (!name.isEmpty()) {
+                    threadName = name.length() > 48 ? name.substring(0, 48) : name;
+                }
+            } else if (signalLine.isEmpty() && line.startsWith("signal ")) {
+                signalLine = sanitize(line);
+                if (signalLine.length() > 140) signalLine = signalLine.substring(0, 140);
+            } else if (abortLine.isEmpty() && line.startsWith("Abort message:")) {
+                abortLine = sanitize(line.substring("Abort message:".length()).trim());
+                if (abortLine.length() > 160) abortLine = abortLine.substring(0, 160) + "…";
+            } else if (line.equals("backtrace:")) {
+                inBacktrace = true;
+            } else if (inBacktrace) {
+                java.util.regex.Matcher m = TOMBSTONE_FRAME_PATTERN.matcher(line);
+                if (m.find()) {
+                    String num = m.group(1);
+                    String rawLib = m.group(2);
+                    int bang = rawLib.lastIndexOf('!');
+                    if (bang >= 0 && bang + 1 < rawLib.length()) {
+                        rawLib = rawLib.substring(bang + 1);
+                    }
+                    int slash = Math.max(rawLib.lastIndexOf('/'), rawLib.lastIndexOf('\\'));
+                    String libBase = slash >= 0 ? rawLib.substring(slash + 1) : rawLib;
+                    String sym = m.group(3);
+                    backtrace.append("\n  #").append(num).append(' ').append(libBase);
+                    if (sym != null && !sym.trim().isEmpty()) {
+                        String cleanSym = sanitize(sym.trim());
+                        if (cleanSym.length() > 96) cleanSym = cleanSym.substring(0, 96);
+                        backtrace.append(" (").append(cleanSym).append(')');
+                    }
+                    if (++frameCount >= 12) break;
+                } else if (frameCount > 0) {
+                    break;
+                }
+            }
+        }
+        StringBuilder out = new StringBuilder();
+        if (!threadName.isEmpty()) out.append("\nNative thread: ").append(threadName);
+        if (!signalLine.isEmpty()) out.append("\nNative signal: ").append(signalLine);
+        if (!abortLine.isEmpty()) out.append("\nAbort message: ").append(abortLine);
+        if (backtrace.length() > 0) out.append("\nNative backtrace:").append(backtrace);
+        return out.toString();
+    }
+
+    private static String extractBinaryTombstoneSummary(byte[] buf, int len) {
+        // Android 12+ protobuf tombstone: extract printable ASCII runs for abort clues & .so names.
+        java.util.LinkedHashSet<String> libs = new java.util.LinkedHashSet<>();
+        String abortClue = "";
+        String signalFallback = "";
+        StringBuilder run = new StringBuilder();
+        for (int i = 0; i <= len; i++) {
+            int b = i < len ? (buf[i] & 0xFF) : 0;
+            if (b >= 0x20 && b <= 0x7E) {
+                if (run.length() < 240) run.append((char) b);
+            } else {
+                if (run.length() >= 4) {
+                    String tok = run.toString().trim();
+                    if (abortClue.isEmpty()
+                            && (tok.contains("JNI DETECTED ERROR")
+                                    || tok.contains("CheckJNI")
+                                    || tok.contains("Py_FatalError")
+                                    || tok.contains("Fatal")
+                                    || tok.contains("FATAL")
+                                    || tok.contains("__assert2")
+                                    || tok.contains("Scudo ERROR")
+                                    || tok.contains("FORTIFY")
+                                    || tok.contains("OutOfMemory")
+                                    || tok.contains("recycled bitmap")
+                                    || tok.contains("Abort message")
+                                    || (tok.contains("abort") && tok.length() >= 12))) {
+                        abortClue = sanitize(tok);
+                        if (abortClue.length() > 160) abortClue = abortClue.substring(0, 160) + "…";
+                    } else if (signalFallback.isEmpty()
+                            && ("SIGABRT".equals(tok)
+                                    || "SIGSEGV".equals(tok)
+                                    || "SIGBUS".equals(tok)
+                                    || "SIGILL".equals(tok)
+                                    || "SIGFPE".equals(tok))) {
+                        signalFallback = tok;
+                    }
+                    if (libs.size() < 12) {
+                        java.util.regex.Matcher lm = TOMBSTONE_LIB_TOKEN.matcher(tok);
+                        while (lm.find() && libs.size() < 12) {
+                            libs.add(lm.group(1));
+                        }
+                    }
+                }
+                run.setLength(0);
+            }
+        }
+        StringBuilder out = new StringBuilder();
+        if (!signalFallback.isEmpty()) out.append("\nNative signal: ").append(signalFallback);
+        if (!abortClue.isEmpty()) out.append("\nAbort clue: ").append(abortClue);
+        if (!libs.isEmpty()) {
+            out.append("\nNative libs: ");
+            boolean first = true;
+            for (String lib : libs) {
+                if (!first) out.append(", ");
+                first = false;
+                out.append(lib);
+            }
+        }
+        return out.toString();
+    }
+
     private static final class Api30ExitReasonHelper {
         private static byte[] writtenState;
 
         static synchronized void updateState(Context context, byte[] state, int serial) {
             if (serial != exitStateSerial.get() || Arrays.equals(writtenState, state)) return;
             try {
-                ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+                ActivityManager am =
+                        (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
                 if (am != null) {
                     am.setProcessStateSummary(state);
                     writtenState = state;
@@ -1056,12 +1243,23 @@ final class CrashReportStore {
                     } catch (Exception unavailable) {
                         // Some television firmware supplies an exit reason without a trace.
                     }
-                    r.stackTrace += frames.isEmpty()
-                            ? "\nMain thread: no Java frames available from Android"
-                            : "\nMain thread:" + frames;
+                    r.stackTrace +=
+                            frames.isEmpty()
+                                    ? "\nMain thread: no Java frames available from Android"
+                                    : "\nMain thread:" + frames;
+                } else if (reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
+                    try (java.io.InputStream input = info.getTraceInputStream()) {
+                        frames = extractNativeTombstoneSummary(input);
+                    } catch (Exception unavailable) {
+                        // Some television firmware supplies an exit reason without a tombstone.
+                    }
+                    if (!frames.isEmpty()) {
+                        r.stackTrace += frames;
+                    }
                 }
-                r.fingerprint = computeFingerprint(
-                        kind, "reason_" + reason + "_sig_" + info.getStatus(), frames);
+                r.fingerprint =
+                        computeFingerprint(
+                                kind, "reason_" + reason + "_sig_" + info.getStatus(), frames);
                 saveReport(filesDir, r);
                 existing.add(r);
             }

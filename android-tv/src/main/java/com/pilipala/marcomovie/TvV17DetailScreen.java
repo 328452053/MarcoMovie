@@ -539,10 +539,14 @@ final class TvV17DetailScreen {
         boolean showArtwork =
                 TvHardwareCapability.isEffectiveEnabled(a, a.prefs, Prefs.TV_DETAIL_ARTWORK, true);
         this.artworkEnabled = showArtwork;
+        final boolean wallpaperOnDetail =
+                HomeAmbient.shouldUseWallpaperOnDetail(
+                        HomeAmbient.isTvWallpaperActive(a), showArtwork);
         int initialAmbient = MobileDetailScreen.defaultAmbientForTitle(video.title);
         view = new FrameLayout(a);
         view.setTag("tv-v17-detail");
-        view.setBackgroundColor(initialAmbient);
+        view.setBackgroundColor(
+                wallpaperOnDetail ? android.graphics.Color.TRANSPARENT : initialAmbient);
 
         // Full-bleed cinema backdrop with Apple TV+ left-aligned directional vignette
         cover = new ImmersivePoster(a, "detail-cover");
@@ -556,7 +560,10 @@ final class TvV17DetailScreen {
         cover.backdrop.setTag("detail-backdrop");
         cover.backdrop.leftAlignedHero = true;
         cover.backdrop.ambientColor = initialAmbient;
-        cover.onAmbientChanged = color -> view.setBackgroundColor(color);
+        cover.onAmbientChanged =
+                color -> {
+                    if (!wallpaperOnDetail) view.setBackgroundColor(color);
+                };
         view.addView(cover.backdrop, new FrameLayout.LayoutParams(-1, -1));
         view.addView(
                 cover,

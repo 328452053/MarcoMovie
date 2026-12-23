@@ -2929,6 +2929,7 @@ final class PlaybackController {
             setPlayerLocked(a, false);
         }
         a.miniMode = true;
+        VideoOutput.clearPreferredDisplayMode(a);
         if (a.playerChrome != null && a.playerChrome.startSpecBanner != null) {
             a.playerChrome.startSpecBanner.setMiniModeSuppressed(true);
         }
@@ -2961,6 +2962,16 @@ final class PlaybackController {
                     if (a.playbackControls != null) {
                         a.playbackControls.resize(
                                 a.playbackControls.videoWidth, a.playbackControls.videoHeight);
+                        if (a.isTvDevice()
+                                && a.playbackControls.videoWidth > 0
+                                && a.playbackControls.videoHeight > 0) {
+                            float fps = a.player != null ? a.player.videoFrameRate() : 0f;
+                            VideoOutput.applyPreferredDisplayModeForVideo(
+                                    a,
+                                    a.playbackControls.videoWidth,
+                                    a.playbackControls.videoHeight,
+                                    fps);
+                        }
                         showControls(a, true);
                         a.playbackControls.timeline.requestFocus();
                     }
@@ -4254,6 +4265,16 @@ final class PlaybackController {
                                                                                         true,
                                                                                         SystemClock
                                                                                                 .elapsedRealtime());
+                                                                        if (a.isTvDevice()
+                                                                                && !a.miniMode) {
+                                                                            VideoOutput
+                                                                                    .applyPreferredDisplayModeForVideo(
+                                                                                            a,
+                                                                                            w,
+                                                                                            h,
+                                                                                            mp
+                                                                                                    .videoFrameRate());
+                                                                        }
                                                                     }
                                                                     if (w > 0
                                                                             && h > 0
@@ -6952,6 +6973,9 @@ final class PlaybackController {
         stopFnosSession(a);
         a.miniMode = false;
         a.miniDetails = null;
+        if (!preserveDanmuScope) {
+            VideoOutput.clearPreferredDisplayMode(a);
+        }
         if (a.playbackControls != null) a.playbackControls.close();
         a.playbackControls = null;
         a.prepared = false;

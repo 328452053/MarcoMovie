@@ -32,6 +32,7 @@ final class HomeAmbient extends View {
     static final float MORPH_SECONDS = 0.45f;
     private static final int TV_CACHE_W = 320;
     private static final int TV_CACHE_H = 180;
+
     /** Toggle preserving the original synchronous TV texture fallback path for A/B rollback. */
     static volatile boolean asyncTvTextureEnabled = true;
 
@@ -128,7 +129,10 @@ final class HomeAmbient extends View {
                 inFlightSecond = pendingSecond;
                 inFlightStrength = pendingStrength;
                 return new int[] {
-                    pendingSerial, pendingFirst, pendingSecond, Float.floatToRawIntBits(pendingStrength)
+                    pendingSerial,
+                    pendingFirst,
+                    pendingSecond,
+                    Float.floatToRawIntBits(pendingStrength)
                 };
             }
             inFlight = false;
@@ -454,6 +458,42 @@ final class HomeAmbient extends View {
                 host.prefs.getBoolean(Prefs.HOME_AMBIENT, true));
     }
 
+    /** Returns true when switching to {@code bgMode} should auto-close detail poster artwork. */
+    static boolean shouldDisableDetailArtworkForBgMode(int bgMode) {
+        return Prefs.clampBgMode(bgMode) == Prefs.BG_MODE_WALLPAPER;
+    }
+
+    /**
+     * Writes unified TV background mode preferences; automatically turns off {@link
+     * Prefs#TV_DETAIL_ARTWORK} whenever custom image wallpaper mode is activated so the custom
+     * wallpaper displays cleanly across Home, Detail, Search, History, and Settings pages.
+     */
+    static void applyWallpaperModePrefs(android.content.SharedPreferences.Editor ed, int bgMode) {
+        if (ed == null) return;
+        int clamped = Prefs.clampBgMode(bgMode);
+        boolean isWallpaper = clamped == Prefs.BG_MODE_WALLPAPER;
+        ed.putInt(Prefs.TV_BG_MODE, clamped)
+                .putBoolean(Prefs.WALLPAPER_ENABLED, isWallpaper)
+                .putBoolean(
+                        Prefs.HOME_AMBIENT,
+                        clamped == Prefs.BG_MODE_ADAPTIVE || clamped == Prefs.BG_MODE_GRADIENT);
+        if (shouldDisableDetailArtworkForBgMode(clamped)) {
+            ed.putBoolean(Prefs.TV_DETAIL_ARTWORK, false);
+        }
+    }
+
+    static boolean isTvWallpaperActive(MainActivity host) {
+        if (host == null || !host.isTvDevice()) return false;
+        if (effectiveBgMode(host) != Prefs.BG_MODE_WALLPAPER) return false;
+        java.io.File f = new java.io.File(host.getFilesDir(), "wallpaper.jpg");
+        return f.isFile() && f.length() > 0L;
+    }
+
+    static boolean shouldUseWallpaperOnDetail(
+            boolean wallpaperActive, boolean detailArtworkEnabled) {
+        return wallpaperActive && !detailArtworkEnabled;
+    }
+
     static int[] activeGradientColors(MainActivity host) {
         if (host == null || host.prefs == null) {
             return new int[] {PRESET_LEFT[0], PRESET_RIGHT[0]};
@@ -655,8 +695,8 @@ final class HomeAmbient extends View {
                     samplePool.execute(
                             () -> {
                                 try {
-                                    if (tvSampleSerial.get() != sampleToken
-                                            || bitmap.isRecycled()) return;
+                                    if (tvSampleSerial.get() != sampleToken || bitmap.isRecycled())
+                                        return;
                                     final int c0 = sample(bitmap, 0);
                                     final int c1 = harmonizeSecondary(c0, sample(bitmap, 1));
                                     final int[] target = new int[] {c0, c1};
@@ -903,8 +943,7 @@ final class HomeAmbient extends View {
             return;
         }
         if (a.isTvDevice()) {
-            boolean hasCurrent =
-                    cachedCurrBitmap != null && !cachedCurrBitmap.isRecycled();
+            boolean hasCurrent = cachedCurrBitmap != null && !cachedCurrBitmap.isRecycled();
             if (asyncTvTextureEnabled && hasCurrent && isAttachedToWindow() && !stagePaused) {
                 enqueueAsyncTvFieldRender(left, right, strength);
                 return;
@@ -920,7 +959,8 @@ final class HomeAmbient extends View {
         invalidate();
     }
 
-    private void enqueueAsyncTvFieldRender(final int first, final int second, final float rawStrength) {
+    private void enqueueAsyncTvFieldRender(
+            final int first, final int second, final float rawStrength) {
         int token = tvRenderGate.request(first, second, rawStrength);
         if (token < 0) return; // coalesced into single pending slot
         dispatchAsyncTvFieldRender(token, first, second, rawStrength);
@@ -1042,8 +1082,7 @@ final class HomeAmbient extends View {
         return Math.min(1f, (float) Math.pow(rawStrength, 0.72));
     }
 
-    private static void renderFieldIntoBitmap(
-            Bitmap b, int first, int second, float rawStrength) {
+    private static void renderFieldIntoBitmap(Bitmap b, int first, int second, float rawStrength) {
         float eff = effectiveStrengthFor(rawStrength);
         int mid = deriveTertiary(first, second);
         b.eraseColor(0xff0b0e16);

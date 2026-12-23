@@ -397,13 +397,18 @@ public final class DanmuSettingsPanel {
                 isTv);
     }
 
-    private interface ScopeChoice { void accept(String series); }
+    private interface ScopeChoice {
+        void accept(String series);
+    }
 
     private static final String SERIES_PREFIX = "danmu_series_enabled:";
 
     private static SharedPreferences preferences(Context context) {
-        return context.getSharedPreferences(context instanceof MainActivity && ((MainActivity) context).privateMode
-                ? "movie-private" : PREFS_FILE, Context.MODE_PRIVATE);
+        return context.getSharedPreferences(
+                context instanceof MainActivity && ((MainActivity) context).privateMode
+                        ? "movie-private"
+                        : PREFS_FILE,
+                Context.MODE_PRIVATE);
     }
 
     static boolean isExplicitlyDisabled(Context context, String series) {
@@ -443,8 +448,7 @@ public final class DanmuSettingsPanel {
         }
         SharedPreferences.Editor editor = prefs.edit();
         if (saveEnabled) editor.putBoolean(KEY_ENABLED, config.enabled);
-        editor
-                .putString(KEY_SERVER_URLS, config.serverUrls)
+        editor.putString(KEY_SERVER_URLS, config.serverUrls)
                 .putString(KEY_APP_ID, config.appId)
                 .putString(KEY_APP_SECRET, config.appSecret)
                 .putFloat(KEY_OPACITY, config.opacity)
@@ -473,8 +477,12 @@ public final class DanmuSettingsPanel {
         return showAppDialog(ma, isTv, "", listener, afterDismiss);
     }
 
-    static AppDialog showAppDialog(final MainActivity ma, boolean isTv, String series,
-            OnConfigChangedListener listener, DialogInterface.OnDismissListener afterDismiss) {
+    static AppDialog showAppDialog(
+            final MainActivity ma,
+            boolean isTv,
+            String series,
+            OnConfigChangedListener listener,
+            DialogInterface.OnDismissListener afterDismiss) {
         DisplayMetrics dm = ma.getResources().getDisplayMetrics();
         Rect visibleRect = new Rect();
         if (ma.getWindow() != null && ma.getWindow().getDecorView() != null) {
@@ -638,8 +646,7 @@ public final class DanmuSettingsPanel {
         final DanmuConfig[] state = new DanmuConfig[] {loadConfig(context, isTv, series)};
         final int[] activeTab = new int[] {0};
         final float d = context.getResources().getDisplayMetrics().density;
-        final SharedPreferences prefs =
-                preferences(context);
+        final SharedPreferences prefs = preferences(context);
         final boolean reducedMotion = prefs.getBoolean(Prefs.REDUCED, false);
         final boolean reducedTransparency = prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
 
@@ -773,8 +780,8 @@ public final class DanmuSettingsPanel {
         if (context instanceof MainActivity) {
             scroll = new TvScrollView((MainActivity) context);
             scroll.setVerticalScrollBarEnabled(false);
-            scroll.setClipChildren(false);
-            scroll.setClipToPadding(false);
+            scroll.setClipChildren(true);
+            scroll.setClipToPadding(true);
             scroll.setPadding(dp(d, 4), dp(d, 4), dp(d, 4), dp(d, 4));
             scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
             FrameLayout scrollCap =
@@ -789,8 +796,9 @@ public final class DanmuSettingsPanel {
                             super.onMeasure(widthMeasureSpec, capped);
                         }
                     };
-            scrollCap.setClipChildren(false);
-            scrollCap.setClipToPadding(false);
+            scrollCap.setTag("scroll-viewport-clip");
+            scrollCap.setClipChildren(true);
+            scrollCap.setClipToPadding(true);
             scrollCap.addView(
                     scroll,
                     new FrameLayout.LayoutParams(
@@ -815,8 +823,8 @@ public final class DanmuSettingsPanel {
                         }
                     };
             scroll.setVerticalScrollBarEnabled(false);
-            scroll.setClipChildren(false);
-            scroll.setClipToPadding(false);
+            scroll.setClipChildren(true);
+            scroll.setClipToPadding(true);
             scroll.setPadding(dp(d, 4), dp(d, 4), dp(d, 4), dp(d, 4));
             scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
             shell.addView(
@@ -1399,18 +1407,23 @@ public final class DanmuSettingsPanel {
                     @Override
                     public void onClick(View v) {
                         final boolean enable = !state[0].enabled;
-                        ScopeChoice apply = scope -> {
-                            setEnabled(context, scope, enable);
-                            state[0] = loadConfig(context, isTv, series);
-                            if (listener != null) listener.onDanmuConfigChanged(state[0]);
-                            refreshAll.run();
-                        };
+                        ScopeChoice apply =
+                                scope -> {
+                                    setEnabled(context, scope, enable);
+                                    state[0] = loadConfig(context, isTv, series);
+                                    if (listener != null) listener.onDanmuConfigChanged(state[0]);
+                                    refreshAll.run();
+                                };
                         if (series.isEmpty()) apply.accept("");
-                        else new AppDialog.Builder((MainActivity) context)
-                                .setTitle(enable ? "开启弹幕" : "关闭弹幕")
-                                .setItems(new String[] {"本剧集", "全局"},
-                                        (dialog, index) -> apply.accept(index == 0 ? series : ""))
-                                .setNegativeButton("取消", null).show();
+                        else
+                            new AppDialog.Builder((MainActivity) context)
+                                    .setTitle(enable ? "开启弹幕" : "关闭弹幕")
+                                    .setItems(
+                                            new String[] {"本剧集", "全局"},
+                                            (dialog, index) ->
+                                                    apply.accept(index == 0 ? series : ""))
+                                    .setNegativeButton("取消", null)
+                                    .show();
                     }
                 });
 
@@ -1755,13 +1768,9 @@ public final class DanmuSettingsPanel {
                                                         testServerBtn.setText("测试连接");
                                                         if (finalOk > 0) {
                                                             serverFeedback.setText(
-                                                                    "✓ 连接成功（"
-                                                                            + finalOk
-                                                                            + "/"
-                                                                            + total
-                                                                            + " 可用 · "
-                                                                            + finalMs
-                                                                            + "ms）");
+                                                                    "✓ 连接成功（" + finalOk + "/"
+                                                                            + total + " 可用 · "
+                                                                            + finalMs + "ms）");
                                                             serverFeedback.setTextColor(
                                                                     COLOR_GREEN);
                                                         } else {

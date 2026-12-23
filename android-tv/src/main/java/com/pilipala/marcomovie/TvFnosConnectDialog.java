@@ -436,17 +436,29 @@ final class TvFnosConnectDialog {
         final Runnable cleanup =
                 () -> {
                     if (timeoutTask[0] != null) a.ui.removeCallbacks(timeoutTask[0]);
-                    if (webViewRef[0] != null) {
-                        try {
-                            webViewRef[0].stopLoading();
-                            webViewRef[0].destroy();
-                        } catch (Throwable ignored) {
-                        }
-                        webViewRef[0] = null;
-                    }
                     if (webDialog[0] != null && webDialog[0].isShowing()) {
                         try {
                             webDialog[0].dismiss();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (webViewRef[0] != null) {
+                        WebView wv = webViewRef[0];
+                        webViewRef[0] = null;
+                        try {
+                            wv.stopLoading();
+                            wv.removeJavascriptInterface("marcoFnosBridge");
+                            wv.loadUrl("about:blank");
+                        } catch (Throwable ignored) {
+                        }
+                        try {
+                            if (wv.getParent() instanceof ViewGroup) {
+                                ((ViewGroup) wv.getParent()).removeView(wv);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        try {
+                            wv.destroy();
                         } catch (Throwable ignored) {
                         }
                     }

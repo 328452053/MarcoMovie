@@ -589,6 +589,15 @@ public final class WebViewJsEngine implements SourceEngine {
                         try {
                             wv.stopLoading();
                             wv.loadUrl("about:blank");
+                        } catch (Throwable ignored) {
+                        }
+                        try {
+                            if (wv.getParent() instanceof android.view.ViewGroup) {
+                                ((android.view.ViewGroup) wv.getParent()).removeView(wv);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        try {
                             wv.destroy();
                         } catch (Throwable ignored) {
                         }

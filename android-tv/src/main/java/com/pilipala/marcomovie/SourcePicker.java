@@ -1009,8 +1009,7 @@ final class SourcePicker {
             return false;
         }
         Cms.Config config = a.config;
-        java.util.List<Cms.Site> reordered =
-                applyPartialSiteOrder(config.sites, orderedKeysOrIds);
+        java.util.List<Cms.Site> reordered = applyPartialSiteOrder(config.sites, orderedKeysOrIds);
         try {
             String key = activeProfileKey(a, config);
             org.json.JSONObject saved = loadSavedProfile(a, config);
@@ -1519,6 +1518,31 @@ final class SourcePicker {
         return 1;
     }
 
+    /**
+     * Compact TV site-grid column count driven by workspace width and font scale so long site names
+     * never collapse the entire dialog down to 2 giant rows. Full focused names are always shown in
+     * the top preview strip.
+     */
+    static int computeTvCompactSiteColumns(int gridWidthPx, float density, float fontScale) {
+        float safeD = Math.max(0.5f, density);
+        float safeF = Math.max(1.0f, fontScale);
+        float widthDp = Math.max(1, gridWidthPx) / safeD;
+        if (widthDp >= 580f * safeF) return 4;
+        if (widthDp >= 410f * safeF) return 3;
+        if (widthDp >= 260f * safeF) return 2;
+        return 1;
+    }
+
+    /** Fixed left-rail width on TV (clamped to <= 25% of dialog width on compact displays). */
+    static int computeTvRailWidthPx(int innerWidthPx, float density, float fontScale) {
+        float safeD = Math.max(0.5f, density);
+        float safeF = Math.max(1.0f, fontScale);
+        float targetDp = Math.min(182f, Math.max(148f, 158f * safeF));
+        int targetPx = Math.round(targetDp * safeD);
+        int maxPx = Math.max(1, innerWidthPx / 4);
+        return Math.min(targetPx, maxPx);
+    }
+
     static String formatSiteSubtitle(
             String group,
             boolean multiGroupAllView,
@@ -1763,8 +1787,7 @@ final class SourcePicker {
                         }
                         final long startNs = a.beginColdStartupTask("source_picker_prewarm");
                         final boolean prewarmViews =
-                                shouldPrewarmOffscreenDialogViews(
-                                        a.isTvDevice(), a.isLowRamTv());
+                                shouldPrewarmOffscreenDialogViews(a.isTvDevice(), a.isLowRamTv());
                         if (!prewarmViews) {
                             warmSnapshotAsync(
                                     a,
@@ -1913,47 +1936,53 @@ final class SourcePicker {
                             ViewGroup.LayoutParams.WRAP_CONTENT));
 
             strokePx = Math.max(1, a.dp(tv ? 2 : 1));
-            cardBg = makeCardDrawable(a, tv ? 0xff1e2734 : 0xff222a36, 0, 0, tv ? 10 : 14);
+            cardBg = makeCardDrawable(a, tv ? 0xff1c2532 : 0xff222a36, 0, 0, tv ? 10 : 14);
 
             card.setFocusable(true);
             card.setFocusableInTouchMode(tv);
             card.setClickable(true);
             card.setGravity(Gravity.CENTER_VERTICAL);
             card.setPadding(
-                    a.dp(tv ? 16 : 12), a.dp(tv ? 11 : 9), a.dp(tv ? 16 : 12), a.dp(tv ? 11 : 9));
-            card.setMinimumHeight(a.dp(tv ? 74 : 60));
+                    a.dp(tv ? 11 : 12), a.dp(tv ? 6 : 9), a.dp(tv ? 11 : 12), a.dp(tv ? 6 : 9));
+            card.setMinimumHeight(a.dp(tv ? 42 : 60));
             UiCompat.setDefaultFocusHighlightEnabled(card, false);
             card.setBackground(cardBg);
 
-            titleView = a.text("", tv ? 16.5f : 14.5f, MainActivity.WHITE);
+            titleView = a.text("", tv ? 13.5f : 14.5f, MainActivity.WHITE);
             titleView.setTypeface(null, Typeface.BOLD);
-            titleView.setMaxLines(2);
+            if (tv) {
+                titleView.setSingleLine(true);
+                titleView.setIncludeFontPadding(false);
+            } else {
+                titleView.setMaxLines(2);
+                titleView.setLineSpacing(a.dp(2), 1.05f);
+            }
             titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            titleView.setLineSpacing(a.dp(2), 1.05f);
             applyFastTextProps(titleView);
             card.addView(titleView, new LinearLayout.LayoutParams(-1, -2));
 
-            subView = a.text("", tv ? 13f : 11.5f, 0xff9fb0c4);
+            subView = a.text("", tv ? 10.5f : 11.5f, 0xff9fb0c4);
             subView.setSingleLine(true);
             subView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            if (tv) subView.setIncludeFontPadding(false);
             applyFastTextProps(subView);
             LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
-            slp.topMargin = a.dp(4);
+            slp.topMargin = a.dp(tv ? 2 : 4);
             card.addView(subView, slp);
 
             focusSpring =
                     FocusMotion.bindCustomSpring(
                             a,
                             card,
-                            tv ? 1.018f : 1.015f,
+                            tv ? 1.028f : 1.015f,
                             p -> {
                                 SiteRow r = boundRow;
                                 if (r == null) return;
                                 int idleFill =
-                                        r.current ? 0xff16343c : (tv ? 0xff1e2734 : 0xff222a36);
+                                        r.current ? 0xff16343c : (tv ? 0xff1c2532 : 0xff222a36);
                                 int focusFill = r.current ? 0xff1f4d57 : 0xff2f4156;
                                 int idleStroke =
-                                        r.current ? 0xff49c5b6 : (tv ? 0x00000000 : 0xff3b4657);
+                                        r.current ? 0xff49c5b6 : (tv ? 0x26ffffff : 0xff3b4657);
                                 int focusStroke = MainActivity.WHITE;
                                 int idleTitle = r.available ? 0xfff1f5f9 : 0xff8b96a6;
                                 int idleSub =
@@ -2131,28 +2160,29 @@ final class SourcePicker {
             card.setFocusable(true);
             card.setFocusableInTouchMode(tv);
             card.setClickable(true);
-            card.setPadding(a.dp(18), a.dp(14), a.dp(18), a.dp(14));
-            card.setMinimumHeight(a.dp(tv ? 112 : 92));
+            card.setPadding(
+                    a.dp(tv ? 14 : 18), a.dp(tv ? 10 : 14), a.dp(tv ? 14 : 18), a.dp(tv ? 10 : 14));
+            card.setMinimumHeight(a.dp(tv ? 86 : 92));
             UiCompat.setDefaultFocusHighlightEnabled(card, false);
             card.setBackground(cardBg);
 
-            titleView = a.text("", tv ? 18f : 15.5f, MainActivity.WHITE);
+            titleView = a.text("", tv ? 15f : 15.5f, MainActivity.WHITE);
             titleView.setTypeface(null, Typeface.BOLD);
-            titleView.setMaxLines(2);
+            titleView.setMaxLines(tv ? 1 : 2);
             titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
             card.addView(titleView, new LinearLayout.LayoutParams(-1, -2));
 
-            metaView = a.text("", tv ? 13f : 12f, 0xffb9c4cf);
-            metaView.setMaxLines(2);
+            metaView = a.text("", tv ? 11.5f : 12f, 0xffb9c4cf);
+            metaView.setMaxLines(tv ? 1 : 2);
             metaView.setEllipsize(android.text.TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-1, -2);
-            mlp.topMargin = a.dp(5);
+            mlp.topMargin = a.dp(tv ? 4 : 5);
             card.addView(metaView, mlp);
 
             LinearLayout statesRow = a.row();
             statesRow.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(-1, -2);
-            srLp.topMargin = a.dp(10);
+            srLp.topMargin = a.dp(tv ? 7 : 10);
 
             enabledBadge = a.text("", tv ? 12.5f : 11.5f, 0xffb2e7cf);
             enabledBadge.setTypeface(null, Typeface.BOLD);
@@ -2381,8 +2411,7 @@ final class SourcePicker {
                     int pos = getPosition(itemView);
                     int total = getItemCount();
                     if (pos != RecyclerView.NO_POSITION && total > 0) {
-                        int next =
-                                computeNextGridPosition(pos, getSpanCount(), total, direction);
+                        int next = computeNextGridPosition(pos, getSpanCount(), total, direction);
                         if (next >= 0) {
                             View target = findViewByPosition(next);
                             return target != null ? target : focused;
@@ -2411,8 +2440,7 @@ final class SourcePicker {
                     int total = getItemCount();
                     if (pos != RecyclerView.NO_POSITION && total > 0) {
                         int next =
-                                computeNextGridPosition(
-                                        pos, getSpanCount(), total, focusDirection);
+                                computeNextGridPosition(pos, getSpanCount(), total, focusDirection);
                         if (next >= 0 || next == GRID_HOLD) {
                             return focused;
                         }
@@ -2464,8 +2492,10 @@ final class SourcePicker {
         final int panelWidth;
         final int maxDialogH;
         final int columns;
+        final float density;
         final float fontScale;
         final boolean tv;
+        final int tvGridWidthPx;
         final Dialog dialog;
         final LinearLayout panel;
         final Button tabLines;
@@ -2491,6 +2521,9 @@ final class SourcePicker {
         int prewarmedHolders;
         final Button topQrBtn;
         final Button btnManageSubs;
+        final java.util.List<Button> tvRailButtons = new java.util.ArrayList<>();
+        ScrollView tvRailScroll;
+        View lastFocusedRailBtn;
         final java.util.List<Button> groupPillButtons = new java.util.ArrayList<>();
         final java.util.Map<Button, FocusMotion.SpringHandle> groupPillSprings =
                 new java.util.HashMap<>();
@@ -2526,12 +2559,16 @@ final class SourcePicker {
         HorizontalScrollView topToolsScroll;
         FocusMotion.SpringHandle topQrSpring;
         final int depotCount;
+        final boolean privateMode;
+        final boolean catPawAvailable;
+        final int glassTier;
 
         PickerShell(
                 final MainActivity a,
                 final int panelWidth,
                 final int maxDialogH,
                 final int columns,
+                final float density,
                 final float fontScale,
                 final boolean tv,
                 final int padH,
@@ -2543,6 +2580,7 @@ final class SourcePicker {
             this.panelWidth = panelWidth;
             this.maxDialogH = maxDialogH;
             this.columns = columns;
+            this.density = density;
             this.fontScale = fontScale;
             this.tv = tv;
             this.cardGap = cardGap;
@@ -2550,6 +2588,15 @@ final class SourcePicker {
                     a != null && a.config != null && a.config.depots != null
                             ? a.config.depots.length()
                             : 0;
+            this.privateMode = a != null && a.privateMode;
+            this.catPawAvailable = a != null && CatPawSettings.available(a);
+            this.glassTier = a != null && tv ? TvGlassTier.currentTier(a) : 0;
+            final int tvRailWidthPx = tv ? computeTvRailWidthPx(innerWidth, density, fontScale) : 0;
+            final int tvDividerSpanPx = tv ? (a.dp(1) + a.dp(12)) : 0;
+            this.tvGridWidthPx =
+                    tv
+                            ? Math.max(a.dp(240), innerWidth - tvRailWidthPx - tvDividerSpanPx)
+                            : innerWidth;
 
             this.dialog =
                     new TvRemoteDialog(a) {
@@ -2593,71 +2640,62 @@ final class SourcePicker {
                 a.glass(panel, 22);
             }
 
-            LinearLayout topBar = a.row();
-            topBar.setGravity(Gravity.CENTER_VERTICAL);
-            topBar.setClipChildren(false);
-            topBar.setClipToPadding(false);
-
             this.tabLines =
                     createLightweightPillButton(
-                            a, "选线路", "source-tab-lines", tv ? 15f : 13.5f, true, 16, 6, 38);
+                            a,
+                            "选线路",
+                            "source-tab-lines",
+                            tv ? 13f : 13.5f,
+                            true,
+                            tv ? 11 : 16,
+                            tv ? 5 : 6,
+                            tv ? 32 : 38);
             this.tabSubs =
                     createLightweightPillButton(
-                            a, "管理订阅源", "source-tab-subs", tv ? 15f : 13.5f, true, 16, 6, 38);
+                            a,
+                            "管理订阅源",
+                            "source-tab-subs",
+                            tv ? 13f : 13.5f,
+                            true,
+                            tv ? 11 : 16,
+                            tv ? 5 : 6,
+                            tv ? 32 : 38);
             tabLines.setId(View.generateViewId());
             tabSubs.setId(View.generateViewId());
-            LinearLayout.LayoutParams tLp1 = new LinearLayout.LayoutParams(-2, -2);
-            tLp1.rightMargin = a.dp(8);
-            topBar.addView(tabLines, tLp1);
-            topBar.addView(tabSubs, new LinearLayout.LayoutParams(-2, -2));
 
-            this.headerSummary = a.text("", 12.5f, 0xffb9c5cd);
+            this.headerSummary = a.text("", tv ? 11.5f : 12.5f, 0xffb9c5cd);
             headerSummary.setTag("source-picker-summary");
             headerSummary.setSingleLine(true);
             headerSummary.setEllipsize(android.text.TextUtils.TruncateAt.END);
             headerSummary.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-            LinearLayout.LayoutParams hsLp = new LinearLayout.LayoutParams(0, -2, 1f);
-            hsLp.leftMargin = a.dp(12);
-            topBar.addView(headerSummary, hsLp);
+            applyFastTextProps(headerSummary);
 
             final Button prefBtn =
-                    a.navButton("默认偏好源", "source-preferred", () -> SourcePreferences.choose(a));
+                    tv
+                            ? createLightweightPillButton(
+                                    a, "默认偏好源", "source-preferred", 12.5f, false, 11, 5, 31)
+                            : a.navButton(
+                                    "默认偏好源", "source-preferred", () -> SourcePreferences.choose(a));
             prefBtn.setId(View.generateViewId());
-            prefBtn.setTextSize(12.5f);
-            prefBtn.setPadding(a.dp(12), a.dp(4), a.dp(12), a.dp(4));
-            prefBtn.setMinHeight(a.dp(34));
-            prefBtn.setMinimumHeight(a.dp(34));
-            LinearLayout.LayoutParams pfLp = new LinearLayout.LayoutParams(-2, a.dp(34));
-            pfLp.leftMargin = a.dp(10);
-            topBar.addView(prefBtn, pfLp);
-            if (tv && innerWidth < a.dp(400)) {
-                headerSummary.setVisibility(View.GONE);
-                HorizontalScrollView tabs = new HorizontalScrollView(a);
-                tabs.setHorizontalScrollBarEnabled(false);
-                tabs.setFocusable(false);
-                tabs.setClipChildren(false);
-                tabs.setClipToPadding(false);
-                topBar.setClipChildren(false);
-                topBar.setClipToPadding(false);
-                topBar.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
-                tabs.addView(topBar, new HorizontalScrollView.LayoutParams(-2, -2));
-                panel.addView(tabs, new LinearLayout.LayoutParams(-1, -2));
+            if (tv) {
+                prefBtn.setOnClickListener(v -> SourcePreferences.choose(a));
             } else {
-                topBar.setClipChildren(false);
-                topBar.setClipToPadding(false);
-                topBar.setPadding(a.dp(2), a.dp(4), a.dp(4), a.dp(4));
-                panel.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
+                prefBtn.setTextSize(12.5f);
+                prefBtn.setPadding(a.dp(12), a.dp(4), a.dp(12), a.dp(4));
+                prefBtn.setMinHeight(a.dp(34));
+                prefBtn.setMinimumHeight(a.dp(34));
             }
 
             this.tabLinesSpring =
                     FocusMotion.bindCustomSpring(
                             a,
                             tabLines,
-                            1.035f,
+                            tv ? 1.04f : 1.035f,
                             p -> {
-                                int baseBg = currentTab == TAB_LINES ? 0xff2b5a84 : 0x28ffffff;
+                                int baseBg = currentTab == TAB_LINES ? 0xff2b5a84 : 0x24ffffff;
                                 if (!(tabLines.getBackground() instanceof GradientDrawable)) {
-                                    tabLines.setBackground(makeCardDrawable(a, baseBg, 0, 0, 12));
+                                    tabLines.setBackground(
+                                            makeCardDrawable(a, baseBg, 0, 0, tv ? 10 : 12));
                                 }
                                 ((GradientDrawable) tabLines.getBackground())
                                         .setColor(
@@ -2671,11 +2709,12 @@ final class SourcePicker {
                     FocusMotion.bindCustomSpring(
                             a,
                             tabSubs,
-                            1.035f,
+                            tv ? 1.04f : 1.035f,
                             p -> {
-                                int baseBg = currentTab != TAB_LINES ? 0xff2b5a84 : 0x28ffffff;
+                                int baseBg = currentTab != TAB_LINES ? 0xff2b5a84 : 0x24ffffff;
                                 if (!(tabSubs.getBackground() instanceof GradientDrawable)) {
-                                    tabSubs.setBackground(makeCardDrawable(a, baseBg, 0, 0, 12));
+                                    tabSubs.setBackground(
+                                            makeCardDrawable(a, baseBg, 0, 0, tv ? 10 : 12));
                                 }
                                 ((GradientDrawable) tabSubs.getBackground())
                                         .setColor(
@@ -2691,29 +2730,6 @@ final class SourcePicker {
                         tabLinesSpring.refresh();
                         tabSubsSpring.refresh();
                     };
-            tabLines.setOnFocusChangeListener((v, f) -> tabLinesSpring.setFocused(f));
-            tabSubs.setOnFocusChangeListener((v, f) -> tabSubsSpring.setFocused(f));
-            tabLines.setNextFocusRightId(tabSubs.getId());
-            tabSubs.setNextFocusLeftId(tabLines.getId());
-            tabSubs.setNextFocusRightId(prefBtn.getId());
-            prefBtn.setNextFocusLeftId(tabSubs.getId());
-
-            // Pinned TV-first quick management bar directly beneath top tabs so management actions
-            // (QR console, one-click verify, one-click clean, manage lines, add source) are always
-            // reachable in 1 click — even when the user has 100+ sources!
-            final HorizontalScrollView topToolsScroll = new HorizontalScrollView(a);
-            this.topToolsScroll = topToolsScroll;
-            topToolsScroll.setTag("source-top-toolbar-scroll");
-            topToolsScroll.setHorizontalScrollBarEnabled(false);
-            topToolsScroll.setClipChildren(false);
-            topToolsScroll.setClipToPadding(false);
-            final LinearLayout topToolsRow = a.row();
-            topToolsRow.setTag("source-top-toolbar");
-            topToolsRow.setGravity(Gravity.CENTER_VERTICAL);
-            topToolsRow.setClipChildren(false);
-            topToolsRow.setClipToPadding(false);
-            topToolsRow.setPadding(a.dp(8), a.dp(7), a.dp(8), a.dp(7));
-            topToolsScroll.addView(topToolsRow, new HorizontalScrollView.LayoutParams(-2, -2));
 
             final java.util.List<Button> topToolButtons = new java.util.ArrayList<>();
             final java.util.List<String> topToolPreviews = new java.util.ArrayList<>();
@@ -2722,11 +2738,11 @@ final class SourcePicker {
                             a,
                             "手机扫码管理",
                             "source-qr-console",
-                            tv ? 13.5f : 12.5f,
+                            tv ? 12.5f : 12.5f,
                             true,
-                            15,
-                            6,
-                            36);
+                            tv ? 10 : 15,
+                            tv ? 5 : 6,
+                            tv ? 34 : 36);
             TvUiIcon.attach(a, btnQrConsole, TvUiIcon.Kind.CLOUD, 13, 6);
             this.topQrBtn = btnQrConsole;
             btnQrConsole.setOnClickListener(
@@ -2740,23 +2756,33 @@ final class SourcePicker {
                                         refreshVisibleShellInPlace(a);
                                     }));
             topToolButtons.add(btnQrConsole);
-            topToolPreviews.add("当前聚焦：📱 手机扫码管理  ·  按确认键扫码管理全部片源与设置  ·  ↓ 选择片源线路");
+            topToolPreviews.add(
+                    tv
+                            ? "当前聚焦：📱 手机扫码管理  ·  按确认键扫码管理全部片源与设置  ·  → 右键选线路"
+                            : "当前聚焦：📱 手机扫码管理  ·  按确认键扫码管理全部片源与设置  ·  ↓ 选择片源线路");
             if (tv && !a.privateMode) {
                 Button mediaLibraries =
                         createLightweightPillButton(
-                                a, "媒体库", "source-media-libraries", 13.5f, true, 15, 6, 36);
+                                a, "媒体库", "source-media-libraries", 12.5f, true, 11, 5, 31);
                 mediaLibraries.setOnClickListener(
                         v -> {
                             dialog.dismiss();
                             TvMediaLibraryPicker.show(a);
                         });
                 topToolButtons.add(mediaLibraries);
-                topToolPreviews.add("浏览此电视的 Emby、本地硬盘和 AList 网盘");
+                topToolPreviews.add("浏览此电视的飞牛影视、Emby、本地硬盘和 AList 网盘");
             }
 
             final Button btnQuickVerify =
                     createLightweightPillButton(
-                            a, "一键核验", "source-quick-verify", tv ? 13f : 12f, false, 13, 6, 36);
+                            a,
+                            "一键核验",
+                            "source-quick-verify",
+                            tv ? 12.5f : 12f,
+                            false,
+                            tv ? 11 : 13,
+                            tv ? 5 : 6,
+                            tv ? 31 : 36);
             TvUiIcon.attach(a, btnQuickVerify, TvUiIcon.Kind.BOLT, 12, 5);
             btnQuickVerify.setOnClickListener(
                     v ->
@@ -2771,7 +2797,14 @@ final class SourcePicker {
 
             final Button btnQuickClean =
                     createLightweightPillButton(
-                            a, "一键清理", "source-quick-clean", tv ? 13f : 12f, false, 13, 6, 36);
+                            a,
+                            "一键清理",
+                            "source-quick-clean",
+                            tv ? 12.5f : 12f,
+                            false,
+                            tv ? 11 : 13,
+                            tv ? 5 : 6,
+                            tv ? 31 : 36);
             TvUiIcon.attach(a, btnQuickClean, TvUiIcon.Kind.REFRESH, 12, 5);
             btnQuickClean.setOnClickListener(
                     v ->
@@ -2784,23 +2817,16 @@ final class SourcePicker {
             topToolButtons.add(btnQuickClean);
             topToolPreviews.add("当前聚焦：🧹 一键清理  ·  清理失效线路、应用缓存或搜索历史");
 
-            final Button btnManageTop =
-                    createLightweightPillButton(
-                            a, "管理线路", "source-manage-top", tv ? 13f : 12f, false, 13, 6, 36);
-            btnManageTop.setOnClickListener(
-                    v -> {
-                        if (a.config == null || a.config.sites.isEmpty()) {
-                            a.toast("暂无可管理的已启用线路");
-                            return;
-                        }
-                        manage(a);
-                    });
-            topToolButtons.add(btnManageTop);
-            topToolPreviews.add("当前聚焦：管理线路  ·  批量分组、排序、编辑或恢复已删线路");
-
             final Button btnSearchGroupsTop =
                     createLightweightPillButton(
-                            a, "分组管理", "source-search-groups", tv ? 13f : 12f, false, 13, 6, 36);
+                            a,
+                            "分组管理",
+                            "source-search-groups",
+                            tv ? 12.5f : 12f,
+                            false,
+                            tv ? 11 : 13,
+                            tv ? 5 : 6,
+                            tv ? 31 : 36);
             btnSearchGroupsTop.setOnClickListener(
                     v ->
                             TvSearchGroupDialog.show(
@@ -2812,9 +2838,42 @@ final class SourcePicker {
             topToolButtons.add(btnSearchGroupsTop);
             topToolPreviews.add("当前聚焦：分组管理  ·  勾选常用站点线路建立搜索分组，搜索时按分组拉取资源");
 
+            final Button btnManageTop =
+                    createLightweightPillButton(
+                            a,
+                            "管理线路",
+                            "source-manage-top",
+                            tv ? 12.5f : 12f,
+                            false,
+                            tv ? 11 : 13,
+                            tv ? 5 : 6,
+                            tv ? 31 : 36);
+            btnManageTop.setOnClickListener(
+                    v -> {
+                        if (a.config == null || a.config.sites.isEmpty()) {
+                            a.toast("暂无可管理的已启用线路");
+                            return;
+                        }
+                        manage(a);
+                    });
+            topToolButtons.add(btnManageTop);
+            topToolPreviews.add("当前聚焦：管理线路  ·  批量分组、排序、编辑或恢复已删线路");
+
+            if (tv) {
+                topToolButtons.add(prefBtn);
+                topToolPreviews.add("当前聚焦：默认偏好源  ·  设置多源匹配与搜索优先线路");
+            }
+
             final Button btnAddTop =
                     createLightweightPillButton(
-                            a, "添加新源", "source-add-top", tv ? 13f : 12f, false, 13, 6, 36);
+                            a,
+                            "添加新源",
+                            "source-add-top",
+                            tv ? 12.5f : 12f,
+                            false,
+                            tv ? 11 : 13,
+                            tv ? 5 : 6,
+                            tv ? 31 : 36);
             btnAddTop.setOnClickListener(v -> a.importDialog());
             topToolButtons.add(btnAddTop);
             topToolPreviews.add("当前聚焦：添加新源  ·  扫码、遥控输入或导入新片源订阅");
@@ -2825,142 +2884,51 @@ final class SourcePicker {
                                 a,
                                 "子仓库 (" + a.config.depots.length() + ")",
                                 "source-depots-top",
-                                tv ? 13f : 12f,
+                                tv ? 12.5f : 12f,
                                 false,
-                                13,
-                                6,
-                                36);
+                                tv ? 11 : 13,
+                                tv ? 5 : 6,
+                                tv ? 31 : 36);
                 btnDepotTop.setOnClickListener(v -> showWarehouses(a));
                 topToolButtons.add(btnDepotTop);
                 topToolPreviews.add("当前聚焦：子仓库  ·  切换或合并多仓订阅中的其他子仓库");
             }
 
-            final int qrStrokeRestPx = Math.max(1, a.dp(1.25f));
-            final int qrStrokeFocusPx = Math.max(2, a.dp(2.5f));
-            final int toolStrokeFocusPx = Math.max(1, a.dp(1.5f));
-            for (int ti = 0; ti < topToolButtons.size(); ti++) {
-                final int idx = ti;
-                final Button tb = topToolButtons.get(ti);
-                final String previewMsg = topToolPreviews.get(ti);
-                final boolean accent = (ti == 0);
-                final int baseBg = accent ? 0xff1e4e8c : 0x28ffffff;
-                final int baseStroke = accent ? 0x997dd3fc : 0x34ffffff;
-                final int focusStroke = accent ? 0xff7dd3fc : 0xffffffff;
-                final float focusScale = accent ? 1.085f : 1.06f;
-                final float focusElev = a.dp(accent ? 10 : 6);
-                tb.setId(View.generateViewId());
-                tb.setBackground(
-                        makeCardDrawable(
-                                a,
-                                baseBg,
-                                baseStroke,
-                                accent ? qrStrokeRestPx : 1,
-                                accent ? 12 : 10));
-                final FocusMotion.SpringHandle tbSpring =
-                        FocusMotion.bindCustomSpring(
-                                a,
-                                tb,
-                                focusScale,
-                                p -> {
-                                    if (!(tb.getBackground() instanceof GradientDrawable)) {
-                                        tb.setBackground(
-                                                makeCardDrawable(
-                                                        a,
-                                                        baseBg,
-                                                        baseStroke,
-                                                        accent ? qrStrokeRestPx : 1,
-                                                        accent ? 12 : 10));
-                                    }
-                                    GradientDrawable gd = (GradientDrawable) tb.getBackground();
-                                    gd.setColor(
-                                            FocusMotion.lerpColor(baseBg, MainActivity.WHITE, p));
-                                    int strokeW =
-                                            accent
-                                                    ? Math.round(
-                                                            qrStrokeRestPx
-                                                                    + (qrStrokeFocusPx
-                                                                                    - qrStrokeRestPx)
-                                                                            * p)
-                                                    : (p > 0.25f ? toolStrokeFocusPx : 1);
-                                    gd.setStroke(
-                                            Math.max(1, strokeW),
-                                            FocusMotion.lerpColor(baseStroke, focusStroke, p));
-                                    tb.setTextColor(
-                                            FocusMotion.lerpColor(
-                                                    MainActivity.WHITE, 0xff080c14, p));
-                                    if (Build.VERSION.SDK_INT >= 21) {
-                                        tb.setElevation(focusElev * p);
-                                    }
-                                });
-                if (accent) this.topQrSpring = tbSpring;
-                tb.setOnFocusChangeListener(
-                        (v, f) -> {
-                            tbSpring.setFocused(f);
-                            if (f) {
-                                if (!previewMsg.equals(lastPreview)) {
-                                    lastPreview = previewMsg;
-                                    if (PickerShell.this.focusPreview != null) {
-                                        PickerShell.this.focusPreview.setText(previewMsg);
-                                    }
-                                }
-                                if (topToolsScroll.getWidth() > 0) {
-                                    topToolsScroll.smoothScrollTo(
-                                            Math.max(
-                                                    0,
-                                                    v.getLeft()
-                                                            - (topToolsScroll.getWidth()
-                                                                            - v.getWidth())
-                                                                    / 2),
-                                            0);
-                                }
-                            }
-                        });
-                tb.setOnKeyListener(
-                        (v, keyCode, ev) -> {
-                            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN
-                                    && ev.getAction() == KeyEvent.ACTION_DOWN) {
-                                return focusContentFromTopToolbar();
-                            }
-                            return false;
-                        });
-                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-2, a.dp(36));
-                if (idx > 0) tlp.leftMargin = a.dp(9);
-                topToolsRow.addView(tb, tlp);
+            if (tv && CatPawSettings.available(a)) {
+                final Button btnCatPawRail =
+                        createLightweightPillButton(
+                                a, "CatPaw 配置", "catpaw-settings", 12.5f, false, 11, 5, 31);
+                btnCatPawRail.setOnClickListener(v -> CatPawSettings.choose(a));
+                topToolButtons.add(btnCatPawRail);
+                topToolPreviews.add("当前聚焦：CatPaw 配置  ·  管理外部 CatPaw 源服务");
             }
-            for (int ti = 0; ti < topToolButtons.size(); ti++) {
-                Button tb = topToolButtons.get(ti);
-                tb.setNextFocusLeftId(ti > 0 ? topToolButtons.get(ti - 1).getId() : tb.getId());
-                tb.setNextFocusRightId(
-                        ti + 1 < topToolButtons.size()
-                                ? topToolButtons.get(ti + 1).getId()
-                                : tb.getId());
-                tb.setNextFocusUpId(tabLines.getId());
-            }
-            tabLines.setNextFocusDownId(btnQrConsole.getId());
-            tabSubs.setNextFocusDownId(btnQrConsole.getId());
-            prefBtn.setNextFocusDownId(btnQrConsole.getId());
-            LinearLayout.LayoutParams ttLp = new LinearLayout.LayoutParams(innerWidth, a.dp(52));
-            ttLp.topMargin = a.dp(4);
-            panel.addView(topToolsScroll, ttLp);
 
-            // Fixed exact pixel width + height eliminates WRAP_CONTENT re-measure +
-            // WindowManager.relayoutWindow stalls when rapid DPAD_DOWN bursts update the preview.
-            this.focusPreview = a.text("", 12.5f, 0xffe8f0f8);
+            final Button btnDoneTv =
+                    tv
+                            ? createLightweightPillButton(
+                                    a, "完成关闭", "source-close", 12.5f, false, 11, 5, 31)
+                            : null;
+            if (tv && btnDoneTv != null) {
+                btnDoneTv.setOnClickListener(v -> dialog.dismiss());
+                topToolButtons.add(btnDoneTv);
+                topToolPreviews.add("当前聚焦：完成关闭  ·  返回当前页面");
+            }
+
+            this.focusPreview = a.text("", tv ? 12f : 12.5f, 0xffe8f0f8);
             focusPreview.setTag("source-focus-preview");
             focusPreview.setFocusable(false);
-            focusPreview.setMaxLines(2);
+            if (tv) {
+                focusPreview.setSingleLine(true);
+                focusPreview.setIncludeFontPadding(false);
+            } else {
+                focusPreview.setMaxLines(2);
+                focusPreview.setLineSpacing(a.dp(1), 1.06f);
+            }
             focusPreview.setEllipsize(android.text.TextUtils.TruncateAt.END);
             focusPreview.setGravity(Gravity.CENTER_VERTICAL);
-            focusPreview.setLineSpacing(a.dp(1), 1.06f);
             applyFastTextProps(focusPreview);
-            focusPreview.setPadding(a.dp(12), a.dp(3), a.dp(12), a.dp(3));
-            focusPreview.setBackground(a.bg(0xff1e2a38, 10));
-            LinearLayout.LayoutParams fpLp =
-                    new LinearLayout.LayoutParams(
-                            innerWidth, a.dp(tv ? Math.max(42, Math.round(34 * fontScale)) : 38));
-            if (tv && maxDialogH < a.dp(360)) focusPreview.setVisibility(View.GONE);
-            fpLp.topMargin = a.dp(6);
-            panel.addView(focusPreview, fpLp);
+            focusPreview.setPadding(a.dp(11), a.dp(3), a.dp(11), a.dp(3));
+            focusPreview.setBackground(a.bg(0xff1b2634, 9));
 
             this.linesPane = a.vertical();
             linesPane.setTag("source-lines-pane");
@@ -2975,7 +2943,7 @@ final class SourcePicker {
             this.grpRow = a.row();
             grpRow.setClipChildren(false);
             grpRow.setClipToPadding(false);
-            grpRow.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(6));
+            grpRow.setPadding(a.dp(2), a.dp(tv ? 3 : 6), a.dp(2), a.dp(tv ? 4 : 6));
             grpScroll.addView(grpRow, new HorizontalScrollView.LayoutParams(-2, -2));
             linesPane.addView(grpScroll, new LinearLayout.LayoutParams(-1, -2));
 
@@ -2993,13 +2961,15 @@ final class SourcePicker {
             sitesRv.setItemAnimator(null);
             sitesRv.setHasFixedSize(true);
             sitesRv.setPreserveFocusAfterLayout(true);
-            sitesRv.setItemViewCacheSize(16);
-            sitesRv.getRecycledViewPool().setMaxRecycledViews(0, 24);
+            sitesRv.setItemViewCacheSize(tv ? 28 : 16);
+            sitesRv.getRecycledViewPool().setMaxRecycledViews(0, tv ? 40 : 24);
             sitesRv.addItemDecoration(new GapItemDecoration(cardGap));
             sitesRv.setPadding(a.dp(2), a.dp(2), a.dp(2), a.dp(4));
-            this.sitesLm = new FocusStableGridLayoutManager(a, columns);
+            int initialSiteSpan =
+                    tv ? computeTvCompactSiteColumns(tvGridWidthPx, density, fontScale) : columns;
+            this.sitesLm = new FocusStableGridLayoutManager(a, initialSiteSpan);
             sitesLm.setSpanSizeLookup(new UniformSpanSizeLookup());
-            sitesLm.setInitialPrefetchItemCount(8);
+            sitesLm.setInitialPrefetchItemCount(tv ? 16 : 8);
             sitesRv.setLayoutManager(sitesLm);
 
             // Lazily populate subsPane contents only when the user actually switches to
@@ -3009,160 +2979,475 @@ final class SourcePicker {
             subsPane.setClipChildren(true);
             subsPane.setClipToPadding(true);
 
-            int chromeBudget = a.dp(tv ? 266 : 244);
-            int listHeightPx =
-                    Math.max(a.dp(136), Math.min(a.dp(tv ? 310 : 284), maxDialogH - chromeBudget));
-            int tabStackHeightPx =
-                    Math.min(
-                            Math.max(a.dp(172), maxDialogH - a.dp(tv ? 250 : 228)),
-                            listHeightPx + a.dp(tv ? 50 : 44));
-            int sitesRvHeightPx = Math.max(a.dp(116), tabStackHeightPx - a.dp(tv ? 46 : 42));
-            linesPane.addView(
-                    sitesRv,
-                    tv
-                            ? new LinearLayout.LayoutParams(-1, 0, 1f)
-                            : new LinearLayout.LayoutParams(innerWidth, sitesRvHeightPx));
+            final int qrStrokeRestPx = Math.max(1, a.dp(1.25f));
+            final int qrStrokeFocusPx = Math.max(2, a.dp(2.5f));
+            final int toolStrokeFocusPx = Math.max(1, a.dp(1.5f));
 
-            FrameLayout tabStack = new FrameLayout(a);
-            tabStack.setClipChildren(true);
-            tabStack.setClipToPadding(true);
-            tabStack.addView(linesPane, new FrameLayout.LayoutParams(-1, -1));
-            tabStack.addView(subsPane, new FrameLayout.LayoutParams(-1, -1));
-            // The fixed window still avoids DPAD relayout; measure only the contents left over
-            // after a taller font or reflowed footer claims its real height.
-            panel.addView(
-                    tabStack,
-                    tv
-                            ? new LinearLayout.LayoutParams(-1, 0, 1f)
-                            : new LinearLayout.LayoutParams(innerWidth, tabStackHeightPx));
+            if (tv) {
+                // TV two-column layout: Left functional sidebar rail (always 1 LEFT click away from
+                // any row) + Right high-density compact multi-column site grid (~24-32 cards/page).
+                this.btnManageSubs = a.navButton("管理订阅源", "source-library", () -> {});
+                LinearLayout tvSplit = a.row();
+                tvSplit.setTag("source-tv-split");
+                tvSplit.setClipChildren(true);
+                tvSplit.setClipToPadding(true);
 
-            a.gap(panel, 8);
-            this.btnManageSubs = a.navButton("管理订阅源", "source-library", () -> {});
-            final Button btnManageLines =
-                    a.navButton(
-                            "管理线路",
-                            "source-manage",
-                            () -> {
-                                if (a.config == null || a.config.sites.isEmpty()) {
-                                    a.toast("暂无可管理的已启用线路");
-                                    return;
+                ScrollView railScroll = new ScrollView(a);
+                this.tvRailScroll = railScroll;
+                railScroll.setTag("source-tv-rail-scroll");
+                railScroll.setVerticalScrollBarEnabled(false);
+                railScroll.setFocusable(false);
+                railScroll.setClipChildren(true);
+                railScroll.setClipToPadding(true);
+
+                LinearLayout railCol = a.vertical();
+                railCol.setTag("source-tv-sidebar");
+                railCol.setClipChildren(false);
+                railCol.setClipToPadding(false);
+                railCol.setPadding(a.dp(6), a.dp(6), a.dp(6), a.dp(8));
+                railScroll.addView(railCol, new ScrollView.LayoutParams(-1, -2));
+
+                TextView viewSection = a.text("视图", 11f, 0xff8ea3ba);
+                viewSection.setPadding(a.dp(6), a.dp(1), a.dp(4), a.dp(3));
+                applyFastTextProps(viewSection);
+                railCol.addView(viewSection, new LinearLayout.LayoutParams(-1, -2));
+
+                tabLines.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+                tabSubs.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams rTab1 = new LinearLayout.LayoutParams(-1, -2);
+                rTab1.bottomMargin = a.dp(4);
+                railCol.addView(tabLines, rTab1);
+                LinearLayout.LayoutParams rTab2 = new LinearLayout.LayoutParams(-1, -2);
+                rTab2.bottomMargin = a.dp(7);
+                railCol.addView(tabSubs, rTab2);
+                tvRailButtons.add(tabLines);
+                tvRailButtons.add(tabSubs);
+
+                tabLines.setOnFocusChangeListener(
+                        (v, f) -> {
+                            tabLinesSpring.setFocused(f);
+                            if (f) {
+                                lastFocusedRailBtn = v;
+                                scrollRailToButton(v);
+                                String msg = "当前聚焦：选线路  ·  → 右键浏览全部站点线路";
+                                if (!msg.equals(lastPreview)) {
+                                    lastPreview = msg;
+                                    focusPreview.setText(msg);
                                 }
-                                manage(a);
+                            }
+                        });
+                tabSubs.setOnFocusChangeListener(
+                        (v, f) -> {
+                            tabSubsSpring.setFocused(f);
+                            if (f) {
+                                lastFocusedRailBtn = v;
+                                scrollRailToButton(v);
+                                String msg = "当前聚焦：管理订阅源  ·  启用、停用或编辑多订阅源";
+                                if (!msg.equals(lastPreview)) {
+                                    lastPreview = msg;
+                                    focusPreview.setText(msg);
+                                }
+                            }
+                        });
+
+                TextView toolsSection = a.text("快捷管理", 11f, 0xff8ea3ba);
+                toolsSection.setPadding(a.dp(6), a.dp(1), a.dp(4), a.dp(3));
+                applyFastTextProps(toolsSection);
+                railCol.addView(toolsSection, new LinearLayout.LayoutParams(-1, -2));
+
+                for (int ti = 0; ti < topToolButtons.size(); ti++) {
+                    final Button tb = topToolButtons.get(ti);
+                    final String previewMsg = topToolPreviews.get(ti);
+                    final boolean accent = (ti == 0);
+                    final int baseBg = accent ? 0xff1e4e8c : 0x20ffffff;
+                    final int baseStroke = accent ? 0x997dd3fc : 0x26ffffff;
+                    final int focusStroke = accent ? 0xff7dd3fc : 0xffffffff;
+                    final float focusScale = accent ? 1.085f : 1.045f;
+                    final float focusElev = a.dp(accent ? 8 : 5);
+                    tb.setId(View.generateViewId());
+                    tb.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+                    tb.setBackground(makeCardDrawable(a, baseBg, baseStroke, 1, accent ? 10 : 9));
+                    final FocusMotion.SpringHandle tbSpring =
+                            FocusMotion.bindCustomSpring(
+                                    a,
+                                    tb,
+                                    focusScale,
+                                    p -> {
+                                        if (!(tb.getBackground() instanceof GradientDrawable)) {
+                                            tb.setBackground(
+                                                    makeCardDrawable(
+                                                            a,
+                                                            baseBg,
+                                                            baseStroke,
+                                                            1,
+                                                            accent ? 10 : 9));
+                                        }
+                                        GradientDrawable gd = (GradientDrawable) tb.getBackground();
+                                        gd.setColor(
+                                                FocusMotion.lerpColor(
+                                                        baseBg, MainActivity.WHITE, p));
+                                        int strokeW =
+                                                accent
+                                                        ? Math.round(
+                                                                qrStrokeRestPx
+                                                                        + (qrStrokeFocusPx
+                                                                                        - qrStrokeRestPx)
+                                                                                * p)
+                                                        : (p > 0.25f ? toolStrokeFocusPx : 1);
+                                        gd.setStroke(
+                                                Math.max(1, strokeW),
+                                                FocusMotion.lerpColor(baseStroke, focusStroke, p));
+                                        tb.setTextColor(
+                                                FocusMotion.lerpColor(
+                                                        MainActivity.WHITE, 0xff080c14, p));
+                                        if (Build.VERSION.SDK_INT >= 21) {
+                                            tb.setElevation(focusElev * p);
+                                        }
+                                    });
+                    if (accent) this.topQrSpring = tbSpring;
+                    tb.setOnFocusChangeListener(
+                            (v, f) -> {
+                                if (accent && !f) {
+                                    tb.animate().cancel();
+                                }
+                                tbSpring.setFocused(f);
+                                if (f) {
+                                    lastFocusedRailBtn = v;
+                                    scrollRailToButton(v);
+                                    if (!previewMsg.equals(lastPreview)) {
+                                        lastPreview = previewMsg;
+                                        focusPreview.setText(previewMsg);
+                                    }
+                                }
                             });
-            final Button btnAddSource =
-                    a.navButton(tv ? "添加新源" : "更新配置", "source-update", a::importDialog);
-            final Button btnDone = a.navButton("完成", "source-close", dialog::dismiss);
-            final java.util.List<Button> footerBtns = new java.util.ArrayList<>();
-            footerBtns.add(btnManageSubs);
-            footerBtns.add(btnManageLines);
-            if (a.config != null && a.config.depots != null && a.config.depots.length() > 0) {
-                final Button btnWarehouses =
-                        a.navButton(
-                                "切换子仓库 (" + a.config.depots.length() + ")",
-                                "warehouse-switch",
-                                () -> showWarehouses(a));
-                footerBtns.add(btnWarehouses);
-            }
-            if (CatPawSettings.available(a)) {
-                final Button btnCatPaw =
-                        a.navButton("CatPaw 配置", "catpaw-settings", () -> CatPawSettings.choose(a));
-                footerBtns.add(btnCatPaw);
-            }
-            footerBtns.add(btnAddSource);
-            footerBtns.add(btnDone);
-            int maxFootNeed = 0;
-            for (Button fb : footerBtns) {
-                fb.setId(View.generateViewId());
-                fb.setTextSize(tv ? 13.5f : 12.5f);
-                fb.setPadding(a.dp(10), a.dp(6), a.dp(10), a.dp(6));
-                int need =
-                        Math.round(fb.getPaint().measureText(String.valueOf(fb.getText())))
-                                + a.dp(26);
-                if (need > maxFootNeed) maxFootNeed = need;
-            }
-            int footCols =
-                    computeFooterColumns(innerWidth, maxFootNeed, a.dp(8), footerBtns.size());
-            int tvFooterGap = a.dp(8);
-            int tvFooterW = Math.max(1, (innerWidth - (footCols - 1) * tvFooterGap) / footCols);
-            int tvFooterH = a.dp(44);
-            if (tv)
-                for (Button fb : footerBtns) {
-                    boolean fits =
-                            fb.getPaint().measureText(String.valueOf(fb.getText())) + a.dp(20)
-                                    <= tvFooterW;
-                    fb.setSingleLine(fits);
-                    fb.setEllipsize(null);
-                    if (!fits) fb.setMaxLines(Integer.MAX_VALUE);
-                    fb.setMinHeight(a.dp(44));
-                    fb.setMinimumHeight(a.dp(44));
-                    fb.measure(
-                            View.MeasureSpec.makeMeasureSpec(tvFooterW, View.MeasureSpec.EXACTLY),
-                            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-                    tvFooterH = Math.max(tvFooterH, fb.getMeasuredHeight());
+                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+                    rlp.bottomMargin = a.dp(4);
+                    railCol.addView(tb, rlp);
+                    tvRailButtons.add(tb);
                 }
-            LinearLayout footerGrid = a.vertical();
-            footerGrid.setClipChildren(false);
-            footerGrid.setClipToPadding(false);
-            LinearLayout fRow = null;
-            for (int i = 0; i < footerBtns.size(); i++) {
-                Button fb = footerBtns.get(i);
-                if (i % footCols == 0) {
-                    fRow = a.row();
-                    if (tv) {
-                        fRow.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.CENTER_VERTICAL);
-                        fRow.setBaselineAligned(false);
-                    }
-                    fRow.setClipChildren(false);
-                    fRow.setClipToPadding(false);
-                    footerGrid.addView(fRow, new LinearLayout.LayoutParams(-1, -2));
-                }
-                int col = i % footCols;
-                boolean lastInRow = (col == footCols - 1) || (i == footerBtns.size() - 1);
-                LinearLayout.LayoutParams flp =
-                        tv
-                                ? new LinearLayout.LayoutParams(tvFooterW, tvFooterH)
-                                : new LinearLayout.LayoutParams(0, a.dp(40), 1f);
-                if (tv) flp.setMargins(col == 0 ? 0 : tvFooterGap, a.dp(3), 0, a.dp(3));
-                else
-                    flp.setMargins(
-                            col == 0 ? 0 : a.dp(4), a.dp(3), lastInRow ? 0 : a.dp(4), a.dp(3));
-                fRow.addView(fb, flp);
-                fb.setNextFocusLeftId(col > 0 ? footerBtns.get(i - 1).getId() : fb.getId());
-                fb.setNextFocusRightId(
-                        (col + 1 < footCols && i + 1 < footerBtns.size())
-                                ? footerBtns.get(i + 1).getId()
-                                : fb.getId());
-                if (i + footCols < footerBtns.size()) {
-                    fb.setNextFocusDownId(footerBtns.get(i + footCols).getId());
-                } else {
-                    fb.setNextFocusDownId(fb.getId());
-                }
-                if (i >= footCols) {
-                    fb.setNextFocusUpId(footerBtns.get(i - footCols).getId());
-                } else {
-                    fb.setOnKeyListener(
+
+                for (int ri = 0; ri < tvRailButtons.size(); ri++) {
+                    Button rb = tvRailButtons.get(ri);
+                    rb.setNextFocusLeftId(rb.getId());
+                    rb.setNextFocusUpId(ri > 0 ? tvRailButtons.get(ri - 1).getId() : rb.getId());
+                    rb.setNextFocusDownId(
+                            ri + 1 < tvRailButtons.size()
+                                    ? tvRailButtons.get(ri + 1).getId()
+                                    : rb.getId());
+                    rb.setOnKeyListener(
                             (v, keyCode, ev) -> {
-                                if (keyCode == KeyEvent.KEYCODE_DPAD_UP
+                                if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
                                         && ev.getAction() == KeyEvent.ACTION_DOWN) {
-                                    return focusBottomVisibleGridCard();
+                                    return focusContentFromRail();
                                 }
                                 return false;
                             });
                 }
-            }
-            panel.addView(footerGrid, new LinearLayout.LayoutParams(-1, -2));
 
-            int footRows = (footerBtns.size() + footCols - 1) / footCols;
-            int footerH = footRows * (tv ? tvFooterH + a.dp(6) : a.dp(46));
-            int fixedOverhead =
-                    padTop
-                            + padBottom
-                            + a.dp(tv ? 46 : 42)
-                            + a.dp(52)
-                            + a.dp(tv ? 48 : 44)
-                            + a.dp(8)
-                            + footerH;
-            this.dialogHeightPx = Math.min(maxDialogH, fixedOverhead + tabStackHeightPx);
+                tvSplit.addView(railScroll, new LinearLayout.LayoutParams(tvRailWidthPx, -1));
+
+                View vDivider = new View(a);
+                vDivider.setBackgroundColor(0x22ffffff);
+                LinearLayout.LayoutParams dvLp = new LinearLayout.LayoutParams(a.dp(1), -1);
+                dvLp.leftMargin = a.dp(6);
+                dvLp.rightMargin = a.dp(6);
+                tvSplit.addView(vDivider, dvLp);
+
+                LinearLayout rightCol = a.vertical();
+                rightCol.setTag("source-tv-main");
+                rightCol.setClipChildren(false);
+                rightCol.setClipToPadding(false);
+
+                LinearLayout statusRow = a.row();
+                statusRow.setGravity(Gravity.CENTER_VERTICAL);
+                statusRow.setClipChildren(false);
+                statusRow.setClipToPadding(false);
+                int statusH = a.dp(Math.max(30, Math.round(28 * fontScale)));
+                LinearLayout.LayoutParams fpLp = new LinearLayout.LayoutParams(0, statusH, 1f);
+                statusRow.addView(focusPreview, fpLp);
+                LinearLayout.LayoutParams hsLp = new LinearLayout.LayoutParams(-2, -2);
+                hsLp.leftMargin = a.dp(8);
+                statusRow.addView(headerSummary, hsLp);
+                LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(-1, -2);
+                srLp.bottomMargin = a.dp(4);
+                rightCol.addView(statusRow, srLp);
+
+                linesPane.addView(sitesRv, new LinearLayout.LayoutParams(-1, 0, 1f));
+                FrameLayout tabStack = new FrameLayout(a);
+                tabStack.setClipChildren(true);
+                tabStack.setClipToPadding(true);
+                tabStack.addView(linesPane, new FrameLayout.LayoutParams(-1, -1));
+                tabStack.addView(subsPane, new FrameLayout.LayoutParams(-1, -1));
+                rightCol.addView(tabStack, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+                tvSplit.addView(rightCol, new LinearLayout.LayoutParams(0, -1, 1f));
+                panel.addView(tvSplit, new LinearLayout.LayoutParams(-1, -1));
+                this.dialogHeightPx = maxDialogH;
+            } else {
+                LinearLayout topBar = a.row();
+                topBar.setGravity(Gravity.CENTER_VERTICAL);
+                topBar.setClipChildren(false);
+                topBar.setClipToPadding(false);
+                LinearLayout.LayoutParams tLp1 = new LinearLayout.LayoutParams(-2, -2);
+                tLp1.rightMargin = a.dp(8);
+                topBar.addView(tabLines, tLp1);
+                topBar.addView(tabSubs, new LinearLayout.LayoutParams(-2, -2));
+                LinearLayout.LayoutParams hsLp = new LinearLayout.LayoutParams(0, -2, 1f);
+                hsLp.leftMargin = a.dp(12);
+                topBar.addView(headerSummary, hsLp);
+                LinearLayout.LayoutParams pfLp = new LinearLayout.LayoutParams(-2, a.dp(34));
+                pfLp.leftMargin = a.dp(10);
+                topBar.addView(prefBtn, pfLp);
+                topBar.setPadding(a.dp(2), a.dp(4), a.dp(4), a.dp(4));
+                panel.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
+
+                tabLines.setOnFocusChangeListener((v, f) -> tabLinesSpring.setFocused(f));
+                tabSubs.setOnFocusChangeListener((v, f) -> tabSubsSpring.setFocused(f));
+                tabLines.setNextFocusRightId(tabSubs.getId());
+                tabSubs.setNextFocusLeftId(tabLines.getId());
+                tabSubs.setNextFocusRightId(prefBtn.getId());
+                prefBtn.setNextFocusLeftId(tabSubs.getId());
+
+                final HorizontalScrollView topToolsScroll = new HorizontalScrollView(a);
+                this.topToolsScroll = topToolsScroll;
+                topToolsScroll.setTag("source-top-toolbar-scroll");
+                topToolsScroll.setHorizontalScrollBarEnabled(false);
+                topToolsScroll.setClipChildren(false);
+                topToolsScroll.setClipToPadding(false);
+                final LinearLayout topToolsRow = a.row();
+                topToolsRow.setTag("source-top-toolbar");
+                topToolsRow.setGravity(Gravity.CENTER_VERTICAL);
+                topToolsRow.setClipChildren(false);
+                topToolsRow.setClipToPadding(false);
+                topToolsRow.setPadding(a.dp(8), a.dp(7), a.dp(8), a.dp(7));
+                topToolsScroll.addView(topToolsRow, new HorizontalScrollView.LayoutParams(-2, -2));
+
+                for (int ti = 0; ti < topToolButtons.size(); ti++) {
+                    final int idx = ti;
+                    final Button tb = topToolButtons.get(ti);
+                    final String previewMsg = topToolPreviews.get(ti);
+                    final boolean accent = (ti == 0);
+                    final int baseBg = accent ? 0xff1e4e8c : 0x28ffffff;
+                    final int baseStroke = accent ? 0x997dd3fc : 0x34ffffff;
+                    final int focusStroke = accent ? 0xff7dd3fc : 0xffffffff;
+                    final float focusScale = accent ? 1.085f : 1.06f;
+                    final float focusElev = a.dp(accent ? 10 : 6);
+                    tb.setId(View.generateViewId());
+                    tb.setBackground(
+                            makeCardDrawable(
+                                    a,
+                                    baseBg,
+                                    baseStroke,
+                                    accent ? qrStrokeRestPx : 1,
+                                    accent ? 12 : 10));
+                    final FocusMotion.SpringHandle tbSpring =
+                            FocusMotion.bindCustomSpring(
+                                    a,
+                                    tb,
+                                    focusScale,
+                                    p -> {
+                                        if (!(tb.getBackground() instanceof GradientDrawable)) {
+                                            tb.setBackground(
+                                                    makeCardDrawable(
+                                                            a,
+                                                            baseBg,
+                                                            baseStroke,
+                                                            accent ? qrStrokeRestPx : 1,
+                                                            accent ? 12 : 10));
+                                        }
+                                        GradientDrawable gd = (GradientDrawable) tb.getBackground();
+                                        gd.setColor(
+                                                FocusMotion.lerpColor(
+                                                        baseBg, MainActivity.WHITE, p));
+                                        int strokeW =
+                                                accent
+                                                        ? Math.round(
+                                                                qrStrokeRestPx
+                                                                        + (qrStrokeFocusPx
+                                                                                        - qrStrokeRestPx)
+                                                                                * p)
+                                                        : (p > 0.25f ? toolStrokeFocusPx : 1);
+                                        gd.setStroke(
+                                                Math.max(1, strokeW),
+                                                FocusMotion.lerpColor(baseStroke, focusStroke, p));
+                                        tb.setTextColor(
+                                                FocusMotion.lerpColor(
+                                                        MainActivity.WHITE, 0xff080c14, p));
+                                        if (Build.VERSION.SDK_INT >= 21) {
+                                            tb.setElevation(focusElev * p);
+                                        }
+                                    });
+                    if (accent) this.topQrSpring = tbSpring;
+                    tb.setOnFocusChangeListener(
+                            (v, f) -> {
+                                tbSpring.setFocused(f);
+                                if (f) {
+                                    if (!previewMsg.equals(lastPreview)) {
+                                        lastPreview = previewMsg;
+                                        if (PickerShell.this.focusPreview != null) {
+                                            PickerShell.this.focusPreview.setText(previewMsg);
+                                        }
+                                    }
+                                    if (topToolsScroll.getWidth() > 0) {
+                                        topToolsScroll.smoothScrollTo(
+                                                Math.max(
+                                                        0,
+                                                        v.getLeft()
+                                                                - (topToolsScroll.getWidth()
+                                                                                - v.getWidth())
+                                                                        / 2),
+                                                0);
+                                    }
+                                }
+                            });
+                    tb.setOnKeyListener(
+                            (v, keyCode, ev) -> {
+                                if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                                        && ev.getAction() == KeyEvent.ACTION_DOWN) {
+                                    return focusContentFromTopToolbar();
+                                }
+                                return false;
+                            });
+                    LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-2, a.dp(36));
+                    if (idx > 0) tlp.leftMargin = a.dp(9);
+                    topToolsRow.addView(tb, tlp);
+                }
+                for (int ti = 0; ti < topToolButtons.size(); ti++) {
+                    Button tb = topToolButtons.get(ti);
+                    tb.setNextFocusLeftId(ti > 0 ? topToolButtons.get(ti - 1).getId() : tb.getId());
+                    tb.setNextFocusRightId(
+                            ti + 1 < topToolButtons.size()
+                                    ? topToolButtons.get(ti + 1).getId()
+                                    : tb.getId());
+                    tb.setNextFocusUpId(tabLines.getId());
+                }
+                tabLines.setNextFocusDownId(btnQrConsole.getId());
+                tabSubs.setNextFocusDownId(btnQrConsole.getId());
+                prefBtn.setNextFocusDownId(btnQrConsole.getId());
+                LinearLayout.LayoutParams ttLp =
+                        new LinearLayout.LayoutParams(innerWidth, a.dp(52));
+                ttLp.topMargin = a.dp(4);
+                panel.addView(topToolsScroll, ttLp);
+
+                LinearLayout.LayoutParams fpLp =
+                        new LinearLayout.LayoutParams(innerWidth, a.dp(38));
+                fpLp.topMargin = a.dp(6);
+                panel.addView(focusPreview, fpLp);
+
+                int chromeBudget = a.dp(244);
+                int listHeightPx =
+                        Math.max(a.dp(136), Math.min(a.dp(284), maxDialogH - chromeBudget));
+                int tabStackHeightPx =
+                        Math.min(
+                                Math.max(a.dp(172), maxDialogH - a.dp(228)),
+                                listHeightPx + a.dp(44));
+                int sitesRvHeightPx = Math.max(a.dp(116), tabStackHeightPx - a.dp(42));
+                linesPane.addView(
+                        sitesRv, new LinearLayout.LayoutParams(innerWidth, sitesRvHeightPx));
+
+                FrameLayout tabStack = new FrameLayout(a);
+                tabStack.setClipChildren(true);
+                tabStack.setClipToPadding(true);
+                tabStack.addView(linesPane, new FrameLayout.LayoutParams(-1, -1));
+                tabStack.addView(subsPane, new FrameLayout.LayoutParams(-1, -1));
+                panel.addView(
+                        tabStack, new LinearLayout.LayoutParams(innerWidth, tabStackHeightPx));
+
+                a.gap(panel, 8);
+                this.btnManageSubs = a.navButton("管理订阅源", "source-library", () -> {});
+                final Button btnManageLines =
+                        a.navButton(
+                                "管理线路",
+                                "source-manage",
+                                () -> {
+                                    if (a.config == null || a.config.sites.isEmpty()) {
+                                        a.toast("暂无可管理的已启用线路");
+                                        return;
+                                    }
+                                    manage(a);
+                                });
+                final Button btnAddSource = a.navButton("更新配置", "source-update", a::importDialog);
+                final Button btnDone = a.navButton("完成", "source-close", dialog::dismiss);
+                final java.util.List<Button> footerBtns = new java.util.ArrayList<>();
+                footerBtns.add(btnManageSubs);
+                footerBtns.add(btnManageLines);
+                if (a.config != null && a.config.depots != null && a.config.depots.length() > 0) {
+                    final Button btnWarehouses =
+                            a.navButton(
+                                    "切换子仓库 (" + a.config.depots.length() + ")",
+                                    "warehouse-switch",
+                                    () -> showWarehouses(a));
+                    footerBtns.add(btnWarehouses);
+                }
+                if (CatPawSettings.available(a)) {
+                    final Button btnCatPaw =
+                            a.navButton(
+                                    "CatPaw 配置", "catpaw-settings", () -> CatPawSettings.choose(a));
+                    footerBtns.add(btnCatPaw);
+                }
+                footerBtns.add(btnAddSource);
+                footerBtns.add(btnDone);
+                int maxFootNeed = 0;
+                for (Button fb : footerBtns) {
+                    fb.setId(View.generateViewId());
+                    fb.setTextSize(12.5f);
+                    fb.setPadding(a.dp(10), a.dp(6), a.dp(10), a.dp(6));
+                    int need =
+                            Math.round(fb.getPaint().measureText(String.valueOf(fb.getText())))
+                                    + a.dp(26);
+                    if (need > maxFootNeed) maxFootNeed = need;
+                }
+                int footCols =
+                        computeFooterColumns(innerWidth, maxFootNeed, a.dp(8), footerBtns.size());
+                LinearLayout footerGrid = a.vertical();
+                footerGrid.setClipChildren(false);
+                footerGrid.setClipToPadding(false);
+                LinearLayout fRow = null;
+                for (int i = 0; i < footerBtns.size(); i++) {
+                    Button fb = footerBtns.get(i);
+                    if (i % footCols == 0) {
+                        fRow = a.row();
+                        fRow.setClipChildren(false);
+                        fRow.setClipToPadding(false);
+                        footerGrid.addView(fRow, new LinearLayout.LayoutParams(-1, -2));
+                    }
+                    int col = i % footCols;
+                    boolean lastInRow = (col == footCols - 1) || (i == footerBtns.size() - 1);
+                    LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0, a.dp(40), 1f);
+                    flp.setMargins(
+                            col == 0 ? 0 : a.dp(4), a.dp(3), lastInRow ? 0 : a.dp(4), a.dp(3));
+                    fRow.addView(fb, flp);
+                    fb.setNextFocusLeftId(col > 0 ? footerBtns.get(i - 1).getId() : fb.getId());
+                    fb.setNextFocusRightId(
+                            (col + 1 < footCols && i + 1 < footerBtns.size())
+                                    ? footerBtns.get(i + 1).getId()
+                                    : fb.getId());
+                    if (i + footCols < footerBtns.size()) {
+                        fb.setNextFocusDownId(footerBtns.get(i + footCols).getId());
+                    } else {
+                        fb.setNextFocusDownId(fb.getId());
+                    }
+                    if (i >= footCols) {
+                        fb.setNextFocusUpId(footerBtns.get(i - footCols).getId());
+                    } else {
+                        fb.setOnKeyListener(
+                                (v, keyCode, ev) -> {
+                                    if (keyCode == KeyEvent.KEYCODE_DPAD_UP
+                                            && ev.getAction() == KeyEvent.ACTION_DOWN) {
+                                        return focusBottomVisibleGridCard();
+                                    }
+                                    return false;
+                                });
+                    }
+                }
+                panel.addView(footerGrid, new LinearLayout.LayoutParams(-1, -2));
+
+                int footRows = (footerBtns.size() + footCols - 1) / footCols;
+                int footerH = footRows * a.dp(46);
+                int fixedOverhead =
+                        padTop + padBottom + a.dp(42) + a.dp(52) + a.dp(44) + a.dp(8) + footerH;
+                this.dialogHeightPx = Math.min(maxDialogH, fixedOverhead + tabStackHeightPx);
+            }
 
             this.updateGroupPills =
                     () -> {
@@ -3189,7 +3474,7 @@ final class SourcePicker {
                                     String text =
                                             "当前聚焦："
                                                     + row.previewLine
-                                                    + (tv ? "  ·  ← 直达顶部管理栏 · 菜单键管此源" : "");
+                                                    + (tv ? "  ·  ← 左侧功能栏 · 菜单键管理" : "");
                                     if (!text.equals(lastPreview)) {
                                         lastPreview = text;
                                         focusPreview.setText(text);
@@ -3236,12 +3521,16 @@ final class SourcePicker {
                                                         }
                                                     }
                                                     groupPillButtons.get(0).requestFocus();
+                                                } else if (tv) {
+                                                    focusLeftRail();
                                                 } else {
                                                     topQrBtn.requestFocus();
                                                 }
                                             },
-                                            btnManageSubs::requestFocus,
-                                            topQrBtn::requestFocus,
+                                            tv ? null : btnManageSubs::requestFocus,
+                                            tv
+                                                    ? PickerShell.this::focusLeftRail
+                                                    : topQrBtn::requestFocus,
                                             false);
                                 }
                             });
@@ -3300,11 +3589,11 @@ final class SourcePicker {
                                                     a,
                                                     grp + " (" + gCnt + ")",
                                                     "source-group:" + grp,
-                                                    12.5f,
+                                                    tv ? 11.5f : 12.5f,
                                                     false,
-                                                    12,
-                                                    5,
-                                                    32);
+                                                    tv ? 10 : 12,
+                                                    tv ? 3 : 5,
+                                                    tv ? 26 : 32);
                                     pill.setId(View.generateViewId());
                                     final FocusMotion.SpringHandle pillSpring =
                                             FocusMotion.bindCustomSpring(
@@ -3372,13 +3661,22 @@ final class SourcePicker {
                                             });
                                     LinearLayout.LayoutParams plp =
                                             new LinearLayout.LayoutParams(-2, -2);
-                                    if (gi > 0) plp.leftMargin = a.dp(7);
-                                    pill.setNextFocusUpId(topQrBtn.getId());
+                                    if (gi > 0) plp.leftMargin = a.dp(6);
+                                    pill.setNextFocusUpId(tv ? pill.getId() : topQrBtn.getId());
+                                    final int pillIdx = gi;
                                     pill.setOnKeyListener(
                                             (v, keyCode, ev) -> {
-                                                if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN
-                                                        && ev.getAction() == KeyEvent.ACTION_DOWN) {
+                                                if (ev.getAction() != KeyEvent.ACTION_DOWN) {
+                                                    return false;
+                                                }
+                                                if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
                                                     return focusTopVisibleSiteCard();
+                                                }
+                                                if (tv
+                                                        && pillIdx == 0
+                                                        && keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                                                    focusLeftRail();
+                                                    return true;
                                                 }
                                                 return false;
                                             });
@@ -3391,11 +3689,11 @@ final class SourcePicker {
                                                     a,
                                                     "批量分组",
                                                     "source-batch-group",
-                                                    12.5f,
+                                                    tv ? 11.5f : 12.5f,
                                                     false,
-                                                    12,
-                                                    5,
-                                                    32);
+                                                    tv ? 10 : 12,
+                                                    tv ? 3 : 5,
+                                                    tv ? 26 : 32);
                                     batchBtn.setId(View.generateViewId());
                                     final FocusMotion.SpringHandle batchSpring =
                                             FocusMotion.bindCustomSpring(
@@ -3431,7 +3729,8 @@ final class SourcePicker {
                                             v -> showBatchGroupDialog(a, a.config, activeGroup));
                                     batchBtn.setOnFocusChangeListener(
                                             (v, f) -> batchSpring.setFocused(f));
-                                    batchBtn.setNextFocusUpId(topQrBtn.getId());
+                                    batchBtn.setNextFocusUpId(
+                                            tv ? batchBtn.getId() : topQrBtn.getId());
                                     batchBtn.setOnKeyListener(
                                             (v, keyCode, ev) -> {
                                                 if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN
@@ -3442,14 +3741,18 @@ final class SourcePicker {
                                             });
                                     LinearLayout.LayoutParams blp =
                                             new LinearLayout.LayoutParams(-2, -2);
-                                    blp.leftMargin = a.dp(7);
+                                    blp.leftMargin = a.dp(6);
                                     grpRow.addView(batchBtn, blp);
                                     groupPillButtons.add(batchBtn);
                                 }
                                 for (int pi = 0; pi < groupPillButtons.size(); pi++) {
                                     View pill = groupPillButtons.get(pi);
                                     pill.setNextFocusLeftId(
-                                            groupPillButtons.get(Math.max(0, pi - 1)).getId());
+                                            pi > 0
+                                                    ? groupPillButtons.get(pi - 1).getId()
+                                                    : (tv
+                                                            ? topQrBtn.getId()
+                                                            : groupPillButtons.get(0).getId()));
                                     pill.setNextFocusRightId(
                                             groupPillButtons
                                                     .get(
@@ -3470,16 +3773,8 @@ final class SourcePicker {
 
                         java.util.List<SiteRow> curItems = nextSnap.rowsForGroup(activeGroup);
                         if (tv) {
-                            TextView measure = a.text("", 16.5f, MainActivity.WHITE);
-                            measure.setTypeface(null, Typeface.BOLD);
                             int span =
-                                    tvSiteColumns(
-                                            innerWidth,
-                                            cardGap * 2,
-                                            a.dp(32),
-                                            a.dp(132),
-                                            measure.getPaint(),
-                                            curItems);
+                                    computeTvCompactSiteColumns(tvGridWidthPx, density, fontScale);
                             if (sitesLm.getSpanCount() != span) sitesLm.setSpanCount(span);
                         }
                         siteAdapter.submit(curItems, "全部".equals(activeGroup));
@@ -3534,12 +3829,14 @@ final class SourcePicker {
                                                     int total = finalSt.subscriptions.size();
                                                     int enabled = finalSt.enabledCount();
                                                     if (currentTab == TAB_SUBSCRIPTIONS) {
-                                                        headerSummary.setText(
+                                                        String subsSummary =
                                                                 "已添加 "
                                                                         + total
                                                                         + " 个订阅 · 已启用 "
                                                                         + enabled
-                                                                        + " 个");
+                                                                        + " 个";
+                                                        lastHeaderSummary = subsSummary;
+                                                        headerSummary.setText(subsSummary);
                                                     }
                                                     subsZeroBanner.setVisibility(
                                                             total == 0 || enabled == 0
@@ -3584,7 +3881,9 @@ final class SourcePicker {
                                                                             }));
                                                     subsZeroBanner.setText(
                                                             total == 0
-                                                                    ? "尚未添加任何订阅。点击下方「添加新源」即可导入。"
+                                                                    ? (tv
+                                                                            ? "尚未添加任何订阅。点击左侧「添加新源」即可导入。"
+                                                                            : "尚未添加任何订阅。点击下方「添加新源」即可导入。")
                                                                     : "所有订阅均已停用。选择下方任一卡片即可重新启用，配置、收藏与历史均已保留。");
                                                     subsAdapter.submit(
                                                             finalSt.subscriptions,
@@ -3653,6 +3952,17 @@ final class SourcePicker {
                         if (lines) {
                             if (snap == null || snap != cachedPickerSnapshot) {
                                 bindLinesTab.run();
+                            } else {
+                                String lineSummary =
+                                        "可用 "
+                                                + snap.supportedCount
+                                                + " / 共 "
+                                                + snap.siteCount
+                                                + " 线路";
+                                if (!lineSummary.equals(lastHeaderSummary)) {
+                                    lastHeaderSummary = lineSummary;
+                                    headerSummary.setText(lineSummary);
+                                }
                             }
                             int targetIdx =
                                     snap == null ? -1 : siteAdapter.indexOfKey(snap.selectedKey);
@@ -3777,6 +4087,31 @@ final class SourcePicker {
             btnEnableAllSubs.setMinHeight(a.dp(32));
             btnEnableAllSubs.setMinimumHeight(a.dp(32));
             btnEnableAllSubs.setVisibility(View.GONE);
+            if (tv) {
+                btnEnableAllSubs.setNextFocusUpId(btnEnableAllSubs.getId());
+                btnEnableAllSubs.setNextFocusRightId(btnEnableAllSubs.getId());
+                btnEnableAllSubs.setOnKeyListener(
+                        (v, keyCode, ev) -> {
+                            if (ev.getAction() != KeyEvent.ACTION_DOWN) return false;
+                            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                                focusLeftRail();
+                                return true;
+                            }
+                            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                                    && subsRv != null
+                                    && subsAdapter != null
+                                    && subsAdapter.getItemCount() > 0) {
+                                int pos = Math.max(0, subsLm.findFirstVisibleItemPosition());
+                                RecyclerView.ViewHolder vh =
+                                        subsRv.findViewHolderForAdapterPosition(pos);
+                                if (vh instanceof SubscriptionViewHolder) {
+                                    ((SubscriptionViewHolder) vh).card.requestFocus();
+                                    return true;
+                                }
+                            }
+                            return false;
+                        });
+            }
             LinearLayout.LayoutParams eaLp = new LinearLayout.LayoutParams(-2, -2);
             eaLp.bottomMargin = a.dp(6);
             subsPane.addView(btnEnableAllSubs, eaLp);
@@ -3790,7 +4125,11 @@ final class SourcePicker {
             subsRv.setPreserveFocusAfterLayout(true);
             subsRv.setItemViewCacheSize(6);
             subsRv.setPadding(a.dp(2), a.dp(2), a.dp(2), a.dp(4));
-            this.subsLm = new FocusStableGridLayoutManager(a, columns);
+            int subsCols =
+                    tv
+                            ? (tvGridWidthPx >= Math.round(520f * density * fontScale) ? 2 : 1)
+                            : columns;
+            this.subsLm = new FocusStableGridLayoutManager(a, subsCols);
             subsLm.setSpanSizeLookup(new UniformSpanSizeLookup());
             subsRv.setLayoutManager(subsLm);
             subsPane.addView(subsRv, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -3852,12 +4191,16 @@ final class SourcePicker {
                                                         && btnEnableAllSubs.getVisibility()
                                                                 == View.VISIBLE) {
                                                     btnEnableAllSubs.requestFocus();
+                                                } else if (tv) {
+                                                    focusLeftRail();
                                                 } else {
                                                     topQrBtn.requestFocus();
                                                 }
                                             },
-                                            btnManageSubs::requestFocus,
-                                            topQrBtn::requestFocus,
+                                            tv ? null : btnManageSubs::requestFocus,
+                                            tv
+                                                    ? PickerShell.this::focusLeftRail
+                                                    : topQrBtn::requestFocus,
                                             true);
                                 }
                             });
@@ -4037,12 +4380,100 @@ final class SourcePicker {
             b.setTextColor(focused ? MainActivity.DARK : MainActivity.WHITE);
         }
 
+        private void scrollRailToButton(View btn) {
+            if (tvRailScroll == null || btn == null || tvRailScroll.getHeight() <= 0) return;
+            int targetY =
+                    Math.max(0, btn.getTop() - (tvRailScroll.getHeight() - btn.getHeight()) / 2);
+            tvRailScroll.smoothScrollTo(0, targetY);
+        }
+
+        void focusLeftRail() {
+            View target = lastFocusedRailBtn;
+            if (target != null
+                    && target.isAttachedToWindow()
+                    && target.getVisibility() == View.VISIBLE) {
+                scrollRailToButton(target);
+                target.requestFocus();
+                return;
+            }
+            if (topQrBtn != null) {
+                scrollRailToButton(topQrBtn);
+                topQrBtn.requestFocus();
+            }
+        }
+
+        boolean focusContentFromRail() {
+            defaultFocusQrOnShow = false;
+            if (currentTab == TAB_LINES) {
+                if (sitesRv != null && siteAdapter != null && siteAdapter.getItemCount() > 0) {
+                    if (snap != null && !snap.selectedKey.isEmpty()) {
+                        int selIdx = siteAdapter.indexOfKey(snap.selectedKey);
+                        if (selIdx >= 0) {
+                            View selView = sitesLm.findViewByPosition(selIdx);
+                            if (selView != null && selView.isAttachedToWindow()) {
+                                selView.requestFocus();
+                                return true;
+                            }
+                            if (sitesLm.findFirstVisibleItemPosition()
+                                    == RecyclerView.NO_POSITION) {
+                                pendingFocusSitePos = selIdx;
+                                sitesLm.scrollToPositionWithOffset(selIdx, 0);
+                                sitesRv.post(this::tryFocusPendingSiteCard);
+                                return true;
+                            }
+                        }
+                    }
+                    if (focusTopVisibleSiteCard()) return true;
+                }
+                if (grpScroll != null
+                        && grpScroll.getVisibility() == View.VISIBLE
+                        && !groupPillButtons.isEmpty()) {
+                    for (Button pill : groupPillButtons) {
+                        if (("source-group:" + activeGroup).equals(pill.getTag())) {
+                            pill.requestFocus();
+                            return true;
+                        }
+                    }
+                    groupPillButtons.get(0).requestFocus();
+                    return true;
+                }
+                return false;
+            }
+            if (subsRv != null && subsAdapter != null && subsAdapter.getItemCount() > 0) {
+                int pos = subsLm.findFirstCompletelyVisibleItemPosition();
+                if (pos == RecyclerView.NO_POSITION) pos = subsLm.findFirstVisibleItemPosition();
+                if (pos < 0 || pos >= subsAdapter.getItemCount()) pos = 0;
+                RecyclerView.ViewHolder vh = subsRv.findViewHolderForAdapterPosition(pos);
+                if (vh instanceof SubscriptionViewHolder) {
+                    ((SubscriptionViewHolder) vh).card.requestFocus();
+                    return true;
+                }
+                pendingFocusSubPos = pos;
+                subsLm.scrollToPositionWithOffset(pos, 0);
+                subsRv.post(this::tryFocusPendingSubCard);
+                return true;
+            }
+            if (btnEnableAllSubs != null && btnEnableAllSubs.getVisibility() == View.VISIBLE) {
+                btnEnableAllSubs.requestFocus();
+                return true;
+            }
+            return false;
+        }
+
         void focusTopQrConsole(boolean animateEntrance) {
             if (topQrBtn == null) return;
-            if (topToolsScroll != null) topToolsScroll.scrollTo(0, 0);
+            if (tv) {
+                lastFocusedRailBtn = topQrBtn;
+                scrollRailToButton(topQrBtn);
+            } else if (topToolsScroll != null) {
+                topToolsScroll.scrollTo(0, 0);
+            }
             topQrBtn.requestFocus();
             if (topQrSpring != null) topQrSpring.setFocused(true);
-            String preview = "当前聚焦：📱 手机扫码管理  ·  按确认键扫码管理全部片源与设置  ·  ↓ 选择片源线路";
+            String preview =
+                    tv
+                            ? "当前聚焦：📱 手机扫码管理  ·  按确认键扫码管理全部片源与设置  ·  → 右键选线路"
+                            : "当前聚焦：📱 手机扫码管理  ·  按确认键扫码管理全部片源与设置  ·  ↓ 选择片源线路";
             if (!preview.equals(lastPreview)) {
                 lastPreview = preview;
                 focusPreview.setText(preview);
@@ -4155,10 +4586,8 @@ final class SourcePicker {
 
             defaultFocusQrOnShow = false;
             View curView = lm.findViewByPosition(position);
-            int rowStep =
-                    Math.max(
-                            curView != null ? curView.getHeight() + cardGap : 0,
-                            activity.dp(tv ? 86 : 70));
+            int minRowStep = isSubs ? activity.dp(tv ? 92 : 96) : activity.dp(tv ? 50 : 70);
+            int rowStep = Math.max(curView != null ? curView.getHeight() + cardGap : 0, minRowStep);
             View target = lm.findViewByPosition(next);
             if (target == null || !target.isAttachedToWindow()) {
                 if (dir == View.FOCUS_DOWN) {
@@ -4200,6 +4629,10 @@ final class SourcePicker {
             if (sitesRv == null || sitesLm == null || siteAdapter == null) return false;
             int total = siteAdapter.getItemCount();
             if (total <= 0) {
+                if (tv) {
+                    focusLeftRail();
+                    return true;
+                }
                 if (btnManageSubs != null) {
                     btnManageSubs.requestFocus();
                     return true;
@@ -4284,18 +4717,25 @@ final class SourcePicker {
             return false;
         }
 
-        boolean matches(MainActivity a, int pw, int mh, int cols, float fs, boolean isTv) {
+        boolean matches(MainActivity a, int pw, int mh, int cols, float d, float fs, boolean isTv) {
             int curDepots =
                     a != null && a.config != null && a.config.depots != null
                             ? a.config.depots.length()
                             : 0;
+            boolean curPrivate = a != null && a.privateMode;
+            boolean curCatPaw = a != null && CatPawSettings.available(a);
+            int curGlassTier = a != null && isTv ? TvGlassTier.currentTier(a) : 0;
             return activity == a
                     && panelWidth == pw
                     && maxDialogH == mh
                     && columns == cols
+                    && Math.abs(density - d) < 0.01f
                     && Math.abs(fontScale - fs) < 0.01f
                     && tv == isTv
-                    && depotCount == curDepots;
+                    && depotCount == curDepots
+                    && privateMode == curPrivate
+                    && catPawAvailable == curCatPaw
+                    && glassTier == curGlassTier;
         }
     }
 
@@ -4350,6 +4790,7 @@ final class SourcePicker {
         b.setTextColor(MainActivity.WHITE);
         b.setAllCaps(false);
         b.setSingleLine(true);
+        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
         b.setGravity(Gravity.CENTER);
         b.setIncludeFontPadding(false);
         b.setStateListAnimator(null);
@@ -4386,18 +4827,26 @@ final class SourcePicker {
                         : (a.root != null && a.root.getHeight() > 0
                                 ? a.root.getHeight()
                                 : a.windowHeight());
-        int marginH = Math.min(a.dp(tv ? 48 : 20), Math.max(0, screenW / 14));
-        int panelWidth = Math.min(a.dp(tv ? 800 : 560), Math.max(1, screenW - marginH));
-        int maxDialogH = visiblePickerHeight(screenH, a.dp(40));
-        int padH = Math.min(a.dp(tv ? 22 : 16), Math.max(0, panelWidth / 16));
-        int padTop = Math.min(a.dp(tv ? 16 : 14), maxDialogH / 12);
-        int padBottom = Math.min(a.dp(tv ? 14 : 12), maxDialogH / 12);
+        int marginH =
+                tv
+                        ? Math.min(a.dp(32), Math.max(0, screenW / 24))
+                        : Math.min(a.dp(20), Math.max(0, screenW / 14));
+        int panelWidth = Math.min(a.dp(tv ? 912 : 560), Math.max(1, screenW - marginH));
+        int maxDialogH = visiblePickerHeight(screenH, a.dp(tv ? 24 : 40));
+        int padH =
+                tv
+                        ? Math.min(a.dp(14), Math.max(0, panelWidth / 24))
+                        : Math.min(a.dp(16), Math.max(0, panelWidth / 16));
+        int padTop = tv ? Math.min(a.dp(12), maxDialogH / 16) : Math.min(a.dp(14), maxDialogH / 12);
+        int padBottom =
+                tv ? Math.min(a.dp(12), maxDialogH / 16) : Math.min(a.dp(12), maxDialogH / 12);
         int innerWidth = Math.max(1, panelWidth - padH * 2);
         final int columns = computePickerColumns(innerWidth, density, fontScale, tv);
-        final int cardGap = a.dp(tv ? 6 : 4);
+        final int cardGap = a.dp(4);
 
         PickerShell shell = cachedPickerShell;
-        if (shell != null && shell.matches(a, panelWidth, maxDialogH, columns, fontScale, tv)) {
+        if (shell != null
+                && shell.matches(a, panelWidth, maxDialogH, columns, density, fontScale, tv)) {
             return shell;
         }
         if (shell != null) clearCachedShell(null);
@@ -4407,6 +4856,7 @@ final class SourcePicker {
                         panelWidth,
                         maxDialogH,
                         columns,
+                        density,
                         fontScale,
                         tv,
                         padH,
@@ -5328,8 +5778,7 @@ final class SourcePicker {
                                     explicitSubId != null && !explicitSubId.isEmpty()
                                             ? explicitSubId
                                             : rowObj.optString("_subId", "");
-                            String fallbackRoot =
-                                    rowObj.optString("_warehouseRoot", "").trim();
+                            String fallbackRoot = rowObj.optString("_warehouseRoot", "").trim();
                             if (fallbackRoot.isEmpty()
                                     && previous != null
                                     && previous.warehouse != null) {

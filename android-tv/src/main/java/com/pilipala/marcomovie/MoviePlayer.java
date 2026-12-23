@@ -749,6 +749,11 @@ public class MoviePlayer {
                                             .setPreferredTextLanguages(
                                                     "zh-Hans", "zh-CN", "zh", "zho", "chi",
                                                     "zh-Hant", "zh-TW");
+                    if (!lowRamDevice) {
+                        // On 4K Android TVs whose UI framebuffer reports 1080p, prevent adaptive
+                        // HLS/DASH track selection from preferring 1080p variants over 4K streams.
+                        trackParams.clearViewportSizeConstraints();
+                    }
                     android.content.SharedPreferences sp =
                             this.context.getSharedPreferences(Prefs.FILE, 0);
                     int audioPrefMode = sp.getInt(Prefs.AUDIO_TRACK_PREFERENCE, 0);
@@ -2307,6 +2312,17 @@ public class MoviePlayer {
                                 : Math.round(
                                         exo.getVideoSize().width
                                                 * exo.getVideoSize().pixelWidthHeightRatio));
+    }
+
+    float videoFrameRate() {
+        return onMain(
+                () -> {
+                    if (released || exo == null) return 0f;
+                    androidx.media3.common.Format vf = exo.getVideoFormat();
+                    if (vf != null && vf.frameRate > 0f) return vf.frameRate;
+                    androidx.media3.common.Format srcVf = selectedSourceVideoFormat;
+                    return srcVf != null && srcVf.frameRate > 0f ? srcVf.frameRate : 0f;
+                });
     }
 
     private static String shortVideoCodec(String mime) {

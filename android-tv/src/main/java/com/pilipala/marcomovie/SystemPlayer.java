@@ -79,6 +79,34 @@ public final class SystemPlayer extends MoviePlayer {
         return -1L;
     }
 
+    @Override
+    float videoFrameRate() {
+        return onMain(
+                () -> {
+                    if (released || nativePlayer == null || !prepared) return 0f;
+                    try {
+                        MediaPlayer.TrackInfo[] info = nativePlayer.getTrackInfo();
+                        if (info != null) {
+                            for (MediaPlayer.TrackInfo tr : info) {
+                                if (tr != null
+                                        && tr.getTrackType()
+                                                == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_VIDEO) {
+                                    MediaFormat fmt = tr.getFormat();
+                                    float fps =
+                                            fmt != null
+                                                    ? readMediaFormatFloat(
+                                                            fmt, MediaFormat.KEY_FRAME_RATE)
+                                                    : 0f;
+                                    if (fps > 0.5f) return fps;
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return 0f;
+                });
+    }
+
     public SystemPlayer(Context host) {
         super(host, false);
         context = host.getApplicationContext();

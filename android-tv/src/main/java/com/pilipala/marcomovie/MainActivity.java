@@ -2848,6 +2848,44 @@ public final class MainActivity extends Activity {
     }
 
     /**
+     * Ensures TV pages (Home, Detail, Search, History, Favorites, Categories, Settings, NAS) share
+     * the custom {@link ImageLoader.Atmosphere} wallpaper layer whenever {@link
+     * Prefs#BG_MODE_WALLPAPER} is active, and cleanly removes stale wallpaper layers otherwise.
+     */
+    void ensureTvWallpaperBackdrop(FrameLayout targetRoot) {
+        if (targetRoot == null || !isTvDevice()) return;
+        if (targetRoot == playbackLayer
+                || "player-surface".equals(targetRoot.getTag())
+                || (current != null && current.player)) {
+            return;
+        }
+        boolean wantWallpaper = HomeAmbient.effectiveBgMode(this) == Prefs.BG_MODE_WALLPAPER;
+        ImageLoader.Atmosphere primary = null;
+        for (int i = targetRoot.getChildCount() - 1; i >= 0; i--) {
+            View child = targetRoot.getChildAt(i);
+            if (child instanceof ImageLoader.Atmosphere) {
+                if (!wantWallpaper) {
+                    targetRoot.removeViewAt(i);
+                } else if (primary == null) {
+                    primary = (ImageLoader.Atmosphere) child;
+                } else {
+                    targetRoot.removeViewAt(i);
+                }
+            }
+        }
+        if (wantWallpaper) {
+            if (primary == null) {
+                targetRoot.addView(
+                        ImageLoader.createAtmosphere(this),
+                        0,
+                        new FrameLayout.LayoutParams(-1, -1));
+            } else {
+                primary.ensureWallpaperLoaded();
+            }
+        }
+    }
+
+    /**
      * Presents {@code nextRoot} inside a persistent TV stage container so navigating from Home to
      * secondary pages (History / Settings / Search / Detail) keeps {@code HomeScreen.retainedRoot}
      * (and any {@code GlobalSearchScreen.retainedRoot} under Detail) attached underneath (INVISIBLE
@@ -2862,6 +2900,7 @@ public final class MainActivity extends Activity {
             setContentView(nextRoot);
             return;
         }
+        ensureTvWallpaperBackdrop(nextRoot);
         if (tvStage == null) {
             tvStage = new TvStageLayout(this);
             tvStage.setBackgroundColor(TvV17Theme.BACKGROUND);

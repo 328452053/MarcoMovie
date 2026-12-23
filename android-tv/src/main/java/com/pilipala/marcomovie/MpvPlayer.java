@@ -126,8 +126,7 @@ public final class MpvPlayer extends MoviePlayer {
             return StallRecoveryAction.NONE;
         }
         if (currentStage == 1) {
-            long threshold =
-                    pausedForCache ? STALL_STAGE2_BUFFERING_MS : STALL_STAGE2_RECOVERY_MS;
+            long threshold = pausedForCache ? STALL_STAGE2_BUFFERING_MS : STALL_STAGE2_RECOVERY_MS;
             if (stalledElapsedMs >= threshold) {
                 return StallRecoveryAction.DOWNGRADE_TO_SW_AND_AUDIO_SAFE;
             }
@@ -816,6 +815,7 @@ public final class MpvPlayer extends MoviePlayer {
     private volatile int height;
     private volatile int rawWidth;
     private volatile int rawHeight;
+    private volatile float containerFpsValue;
     private volatile double positionSec;
     private volatile double durationSec;
     private volatile double firstObservedPlayPosSec = -1.0;
@@ -899,8 +899,7 @@ public final class MpvPlayer extends MoviePlayer {
                         String msg = text == null ? "" : text.trim();
                         if (!msg.isEmpty()) {
                             AppLog.w(
-                                    "MpvNative",
-                                    "[" + (prefix == null ? "" : prefix) + "] " + msg);
+                                    "MpvNative", "[" + (prefix == null ? "" : prefix) + "] " + msg);
                         }
                         if (!playbackProgressConfirmed
                                 && !hwdecDirectFailureDetected
@@ -983,6 +982,8 @@ public final class MpvPlayer extends MoviePlayer {
                             }
                         } else if ("duration".equals(property) && value > 0) {
                             durationSec = value;
+                        } else if ("container-fps".equals(property) && value > 0.5 && value < 240) {
+                            containerFpsValue = (float) value;
                         }
                     } catch (Throwable ignored) {
                     }
@@ -1043,7 +1044,8 @@ public final class MpvPlayer extends MoviePlayer {
                                         () -> {
                                             if (released || !initialized) return;
                                             try {
-                                                MPVLib.setPropertyString("hwdec", "mediacodec-copy");
+                                                MPVLib.setPropertyString(
+                                                        "hwdec", "mediacodec-copy");
                                                 MPVLib.setPropertyString("deinterlace", "yes");
                                             } catch (Throwable ignored) {
                                             }
@@ -1457,6 +1459,7 @@ public final class MpvPlayer extends MoviePlayer {
                 MPVLib.addLogObserver(logObserver);
                 MPVLib.observeProperty("time-pos", MPVLib.MPV_FORMAT_DOUBLE);
                 MPVLib.observeProperty("duration", MPVLib.MPV_FORMAT_DOUBLE);
+                MPVLib.observeProperty("container-fps", MPVLib.MPV_FORMAT_DOUBLE);
                 MPVLib.observeProperty("pause", MPVLib.MPV_FORMAT_FLAG);
                 MPVLib.observeProperty("core-idle", MPVLib.MPV_FORMAT_FLAG);
                 MPVLib.observeProperty("eof-reached", MPVLib.MPV_FORMAT_FLAG);
@@ -2028,7 +2031,8 @@ public final class MpvPlayer extends MoviePlayer {
                     }
                     final String targetPath = resolveMpvTarget(mediaUri);
                     if (!explicitUa) {
-                        String hostFallbackUa = TvCloudShareResolver.defaultMediaUaForUrl(targetPath);
+                        String hostFallbackUa =
+                                TvCloudShareResolver.defaultMediaUaForUrl(targetPath);
                         if (!hostFallbackUa.isEmpty()) ua = hostFallbackUa;
                     }
                     finalUserAgent = ua;
@@ -2453,6 +2457,11 @@ public final class MpvPlayer extends MoviePlayer {
     @Override
     public int getVideoHeight() {
         return released ? 0 : height;
+    }
+
+    @Override
+    float videoFrameRate() {
+        return released ? 0f : containerFpsValue;
     }
 
     @Override
