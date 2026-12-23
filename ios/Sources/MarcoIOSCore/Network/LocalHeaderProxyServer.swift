@@ -3157,10 +3157,19 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             let slice = (offset == data.startIndex && nextOffset == data.endIndex)
                 ? data
                 : Data(data[offset..<nextOffset])
-            try await Self.sendPacket(connection: connection, data: slice)
+            let sliceByteCount = Int64(slice.count)
             withLock {
                 totalStreamedChunks += 1
-                totalStreamedBytes += Int64(slice.count)
+                totalStreamedBytes += sliceByteCount
+            }
+            do {
+                try await Self.sendPacket(connection: connection, data: slice)
+            } catch {
+                withLock {
+                    totalStreamedChunks = max(0, totalStreamedChunks - 1)
+                    totalStreamedBytes = max(0, totalStreamedBytes - sliceByteCount)
+                }
+                throw error
             }
             offset = nextOffset
         }

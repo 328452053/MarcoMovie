@@ -10018,6 +10018,16 @@ final class IOSSimulatorVerificationTests: XCTestCase {
 
         let sortBtn = splitVC.sortOrderButtonForTesting
         let dlBtn = splitVC.episodeDownloadButtonForTesting
+        if sortBtn.title(for: .normal) == "倒序" {
+            sortBtn.sendActions(for: .touchUpInside)
+            splitVC.view.setNeedsLayout()
+            splitVC.view.layoutIfNeeded()
+        }
+        defer {
+            if sortBtn.title(for: .normal) == "倒序" {
+                sortBtn.sendActions(for: .touchUpInside)
+            }
+        }
 
         XCTAssertEqual(sortBtn.accessibilityIdentifier, "marco.stage2.sort_order_button")
         XCTAssertEqual(dlBtn.accessibilityIdentifier, "marco.stage2.download_button")

@@ -115,7 +115,8 @@ final class TvExoLoadControl extends DefaultLoadControl {
      * ExoPlayer's allocator target to half the remaining headroom (floor 4 MiB) to prevent OOM/LMK
      * kills without reducing the buffer when headroom is healthy.
      */
-    static int clampToLiveHeadroom(int targetBytes, int heapMb, boolean lowRam, long headroomBytes) {
+    static int clampToLiveHeadroom(
+            int targetBytes, int heapMb, boolean lowRam, long headroomBytes) {
         if (targetBytes <= 4 * MIB) return targetBytes;
         if (!(lowRam || (heapMb > 0 && heapMb <= 192))) return targetBytes;
         if (headroomBytes <= 0L) return Math.min(targetBytes, 6 * MIB);
@@ -141,13 +142,10 @@ final class TvExoLoadControl extends DefaultLoadControl {
         }
         long playoutUs =
                 Util.getPlayoutDurationForMediaDuration(p.bufferedDurationUs, p.playbackSpeed);
+        Allocator allocator = selectedAllocator;
+        int allocated = allocator != null ? allocator.getTotalBytesAllocated() : 0;
         boolean normal =
-                hasMovieReserve(
-                        localFile,
-                        p.rebuffering,
-                        playoutUs,
-                        selectedAllocator.getTotalBytesAllocated(),
-                        selectedBytes);
+                hasMovieReserve(localFile, p.rebuffering, playoutUs, allocated, selectedBytes);
         if (rate == null) return normal;
         if (normal || p.rebuffering || p.playbackPositionUs != 0) {
             rate.abandon();

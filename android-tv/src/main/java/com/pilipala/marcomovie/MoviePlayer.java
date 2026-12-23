@@ -184,8 +184,8 @@ public class MoviePlayer {
             if (sharedMediaHttp == null) {
                 sharedMediaHttp =
                         new OkHttpClient.Builder()
-                                .connectTimeout(15, TimeUnit.SECONDS)
-                                .readTimeout(30, TimeUnit.SECONDS)
+                                .connectTimeout(20, TimeUnit.SECONDS)
+                                .readTimeout(45, TimeUnit.SECONDS)
                                 .followRedirects(true)
                                 .followSslRedirects(true)
                                 .retryOnConnectionFailure(true)
@@ -385,7 +385,8 @@ public class MoviePlayer {
         return true;
     }
 
-    private int lastHttpStatus, lastErrorTrack;
+    private int lastHttpStatus, lastErrorTrack, lastErrorCode;
+    private int effectiveDecoderMode;
     private volatile boolean lastTlsError;
     private volatile Surface currentSurface;
     private volatile boolean firstFrameRenderedOnCurrentSurface;
@@ -610,7 +611,11 @@ public class MoviePlayer {
     }
 
     public static MoviePlayer createDv5Gl(Context context) {
-        return new MoviePlayer(context, true, -1, false, true);
+        return createDv5Gl(context, -1);
+    }
+
+    public static MoviePlayer createDv5Gl(Context context, int requestedDecoder) {
+        return new MoviePlayer(context, true, requestedDecoder, false, true);
     }
 
     public MoviePlayer(Context context) {
@@ -666,6 +671,7 @@ public class MoviePlayer {
                                     this.ijkMode,
                                     memoryClassMb,
                                     lowRamDevice);
+                    effectiveDecoderMode = decoderMode;
                     audioEffects =
                             new TvAudioEffectProcessor(
                                     initialPrefs.getInt(Prefs.AUDIO_EFFECT, 0),
@@ -765,6 +771,8 @@ public class MoviePlayer {
                         trackParams.setPreferredAudioMimeTypes(MimeTypes.AUDIO_AAC);
                     if (!this.ijkMode
                             && !this.dv5GlToneMap
+                            && decoderMode != 2
+                            && decoderMode != 3
                             && TvHardwareCapability.isEffectiveEnabled(
                                     this.context, sp, Prefs.TUNNELED_PLAYBACK, false))
                         trackParams.setTunnelingEnabled(true);
@@ -1054,6 +1062,9 @@ public class MoviePlayer {
                                         unsupportedVideo = true;
                                         unsupportedDvProfile5 = detectedDvP5;
                                         lastError = "ERROR_CODE_DECODING_FORMAT_UNSUPPORTED";
+                                        lastErrorCode =
+                                                PlaybackException
+                                                        .ERROR_CODE_DECODING_FORMAT_UNSUPPORTED;
                                         lastErrorTrack = C.TRACK_TYPE_VIDEO;
                                         exo.pause();
                                         if (errorListener != null)
@@ -1107,11 +1118,8 @@ public class MoviePlayer {
                                                             ambiguousMediaName,
                                                             explicitMediaMime,
                                                             error.errorCode)
-                                                    || ((ijkMode
-                                                                    || options.optBoolean(
-                                                                            "live", false))
-                                                            && MimeTypes.APPLICATION_M3U8
-                                                                    .equalsIgnoreCase(mediaMime)
+                                                    || (MimeTypes.APPLICATION_M3U8.equalsIgnoreCase(
+                                                                    mediaMime)
                                                             && (error.errorCode
                                                                             == PlaybackException
                                                                                     .ERROR_CODE_PARSING_MANIFEST_MALFORMED
@@ -1138,6 +1146,7 @@ public class MoviePlayer {
                                         }
                                     }
                                     lastError = error.getErrorCodeName();
+                                    lastErrorCode = error.errorCode;
                                     lastErrorTrack =
                                             error
                                                             instanceof
@@ -1575,6 +1584,8 @@ public class MoviePlayer {
                     firstFrameRenderedOnCurrentSurface = false;
                     hasVideoTrack = null;
                     lastTlsError = false;
+                    lastErrorCode = 0;
+                    lastErrorTrack = C.TRACK_TYPE_UNKNOWN;
 
                     String declared = MediaOptions.mime(options);
                     String fullLower = address.toString().toLowerCase(Locale.ROOT);
@@ -1693,16 +1704,18 @@ public class MoviePlayer {
         try {
             String userAgent =
                     options.optBoolean("live", false) ? Cms.USER_AGENT : defaultUserAgent(context);
-            for (Map.Entry<String, String> header : requestHeaders.entrySet())
-                if (header.getKey().equalsIgnoreCase("User-Agent")) userAgent = header.getValue();
-            OkHttpClient client =
-                    ijkMode
-                            ? mediaHttpClient()
-                                    .newBuilder()
-                                    .connectTimeout(20, TimeUnit.SECONDS)
-                                    .readTimeout(45, TimeUnit.SECONDS)
-                                    .build()
-                            : mediaHttpClient();
+            boolean explicitUa = false;
+            for (Map.Entry<String, String> header : requestHeaders.entrySet()) {
+                if (header.getKey().equalsIgnoreCase("User-Agent")) {
+                    userAgent = header.getValue();
+                    explicitUa = true;
+                }
+            }
+            if (!explicitUa && address != null) {
+                String cloudUa = TvCloudShareResolver.defaultMediaUaForUrl(address.toString());
+                if (!cloudUa.isEmpty()) userAgent = cloudUa;
+            }
+            OkHttpClient client = mediaHttpClient();
             if (options.has("embySession") && requestHeaders.containsKey("X-Emby-Token")) {
                 okhttp3.HttpUrl server = okhttp3.HttpUrl.get(address.toString());
                 client =
@@ -1788,7 +1801,8 @@ public class MoviePlayer {
                     }
                 }
             }
-            // An in-process proxy can read a cached prefix at memory speed, hiding its uplink.
+            // An in-process or plugin loopback proxy can read cached/chunked slices at memory
+            // speed, hiding its uplink throughput.
             final StartupTransferRate startupRate =
                     !ijkMode
                                     && !options.optBoolean("live", false)
@@ -1796,6 +1810,7 @@ public class MoviePlayer {
                                             || "https".equalsIgnoreCase(address.getScheme()))
                                     && Util.inferContentTypeForUriAndMimeType(address, resolvedMime)
                                             == C.CONTENT_TYPE_OTHER
+                                    && !ProxyAddress.isLoopbackHost(address.getHost())
                                     && !ProxyAddress.isInProcessMediaProxy(address.toString())
                                     && !ProxyAddress.isSourceProxy(address.toString())
                                     && !BlurayIsoProxy.isBlurayProxyUrl(address.toString())
@@ -1941,20 +1956,19 @@ public class MoviePlayer {
                     new androidx.media3.extractor.DefaultExtractorsFactory()
                             .setSubtitleParserFactory(subtitleParsers)
                             .setConstantBitrateSeekingEnabled(true)
-                            .setTsExtractorTimestampSearchBytes(
-                                    (ijkMode || liveStream || mountedBlurayStream ? 3600 : 1500)
-                                            * 188);
-            if (ijkMode || liveStream || mountedBlurayStream) {
-                extractors.setTsExtractorFlags(
-                        androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
-                                        .FLAG_ALLOW_NON_IDR_KEYFRAMES
-                                | androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
-                                        .FLAG_DETECT_ACCESS_UNITS
-                                | androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
-                                        .FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS
-                                | androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
-                                        .FLAG_IGNORE_SPLICE_INFO_STREAM);
-            }
+                            .setTsExtractorTimestampSearchBytes(3600 * 188)
+                            .setTsExtractorFlags(
+                                    androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
+                                                    .FLAG_ALLOW_NON_IDR_KEYFRAMES
+                                            | androidx.media3.extractor.ts
+                                                    .DefaultTsPayloadReaderFactory
+                                                    .FLAG_DETECT_ACCESS_UNITS
+                                            | androidx.media3.extractor.ts
+                                                    .DefaultTsPayloadReaderFactory
+                                                    .FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS
+                                            | androidx.media3.extractor.ts
+                                                    .DefaultTsPayloadReaderFactory
+                                                    .FLAG_IGNORE_SPLICE_INFO_STREAM);
             androidx.media3.extractor.ExtractorsFactory containers =
                     wrapDisguisedMp3Extractors(extractors, subtitleParsers);
             ResilientLoadErrorPolicy loadErrors =
@@ -1963,21 +1977,38 @@ public class MoviePlayer {
                     new DefaultMediaSourceFactory(data, containers)
                             .setSubtitleParserFactory(subtitleParsers)
                             .setLoadErrorHandlingPolicy(loadErrors);
-            boolean progressiveVodHttp =
-                    !ijkMode
-                            && !liveStream
-                            && ("http".equalsIgnoreCase(address.getScheme())
-                                    || "https".equalsIgnoreCase(address.getScheme()))
-                            && Util.inferContentTypeForUriAndMimeType(address, resolvedMime)
-                                    == C.CONTENT_TYPE_OTHER;
+            String lineNameForRouting = options != null ? options.optString("_lineName", "") : "";
             directMovieFactory =
-                    (startupRate != null || progressiveVodHttp) && loadControl.canReadLargeChunks()
+                    shouldUseLargeChunkDirectMovie(
+                                    ijkMode,
+                                    liveStream,
+                                    address,
+                                    resolvedMime,
+                                    loadControl.canReadLargeChunks(),
+                                    lineNameForRouting)
                             ? new androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(
                                             data, containers)
                                     .setLoadErrorHandlingPolicy(loadErrors)
                                     .setContinueLoadingCheckIntervalBytes(
                                             startupRate != null ? 4 * 1024 * 1024 : 2 * 1024 * 1024)
                             : null;
+            String logExt =
+                    detectKnownContainer(
+                            options != null ? options.optString("_episodeName", "") : "", address);
+            AppLog.i(
+                    "MoviePlayer",
+                    "prepare engine="
+                            + (ijkMode ? "ijk" : "exo")
+                            + " dec="
+                            + effectiveDecoderMode
+                            + " route="
+                            + classifyRouteForLog(address)
+                            + " ext="
+                            + (logExt.isEmpty() ? "unknown" : logExt)
+                            + " live="
+                            + liveStream
+                            + " direct="
+                            + (directMovieFactory != null));
             subtitleDataSourceFactory = data;
             boolean forceHighest =
                     shouldForceHighestSupportedBitrate(
@@ -2075,22 +2106,128 @@ public class MoviePlayer {
     private static boolean isCloudDriveOrLocalProxyHost(String host, String fullLower) {
         if (fullLower == null || fullLower.isEmpty()) return false;
         if (fullLower.contains("m3u8") || fullLower.contains(".mpd")) return false;
-        if (("127.0.0.1".equals(host) || "localhost".equals(host))
-                && (fullLower.contains("/proxy") || fullLower.contains("/bluray/"))) {
+        if (ProxyAddress.isLoopbackHost(host)
+                && (fullLower.contains("/proxy")
+                        || fullLower.contains("/kcache/")
+                        || fullLower.contains("/bluray/"))) {
             return true;
         }
         return host.contains("quark.cn")
                 || host.contains("uc.cn")
+                || host.contains("ucweb.com")
                 || host.contains("aliyundrive")
                 || host.contains("alipan")
+                || host.contains("alicdn")
                 || host.contains("baidupcs")
                 || host.contains("pcs.baidu")
+                || host.contains("pan.baidu")
+                || host.contains("bdstatic")
+                || host.contains("bcebos")
                 || host.contains("115.com")
                 || host.contains("115cdn")
+                || host.contains("anxia.com")
                 || host.contains("123pan")
+                || host.contains("123957")
+                || host.contains("123865")
                 || host.contains("189.cn")
+                || host.contains("ctyunxs")
+                || host.contains("189cube")
                 || host.contains("139.com")
-                || host.contains("xunlei");
+                || host.contains("mypikpak")
+                || host.contains("xunlei")
+                || host.contains("sandai.net");
+    }
+
+    static boolean isNetdiskLineName(String lineName) {
+        if (lineName == null || lineName.trim().isEmpty()) return false;
+        String lower = lineName.trim().toLowerCase(Locale.ROOT);
+        return lower.contains("夸克")
+                || lower.contains("夸父")
+                || lower.contains("quark")
+                || lower.contains("优汐")
+                || lower.contains("uc")
+                || lower.contains("百度")
+                || lower.contains("嘟嘟")
+                || lower.contains("baidu")
+                || lower.contains("阿里")
+                || lower.contains("阿狸")
+                || lower.contains("ali")
+                || lower.contains("115")
+                || lower.contains("天翼")
+                || lower.contains("189")
+                || lower.contains("移动")
+                || lower.contains("139")
+                || lower.contains("和彩云")
+                || lower.contains("123")
+                || lower.contains("迅雷")
+                || lower.contains("光鸭")
+                || lower.contains("pikpak")
+                || lower.contains("网盘");
+    }
+
+    static boolean shouldUseLargeChunkDirectMovie(
+            boolean ijkMode,
+            boolean liveStream,
+            Uri address,
+            String resolvedMime,
+            boolean canReadLargeChunks) {
+        return shouldUseLargeChunkDirectMovie(
+                ijkMode, liveStream, address, resolvedMime, canReadLargeChunks, "");
+    }
+
+    static boolean shouldUseLargeChunkDirectMovie(
+            boolean ijkMode,
+            boolean liveStream,
+            Uri address,
+            String resolvedMime,
+            boolean canReadLargeChunks,
+            String lineName) {
+        if (ijkMode || liveStream || !canReadLargeChunks || address == null) return false;
+        if (isNetdiskLineName(lineName)) return false;
+        String scheme = address.getScheme();
+        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return false;
+        if (Util.inferContentTypeForUriAndMimeType(address, resolvedMime) != C.CONTENT_TYPE_OTHER) {
+            return false;
+        }
+        if (ProxyAddress.isLoopbackHost(address.getHost())) return false;
+        String fullLower = address.toString().toLowerCase(Locale.ROOT);
+        return !isCloudDriveOrLocalProxyContainer(address, fullLower);
+    }
+
+    static boolean shouldEnableProgressiveVodReserve(
+            boolean ijkMode, boolean liveStream, Uri address, String mimeType) {
+        return shouldEnableProgressiveVodReserve(ijkMode, liveStream, address, mimeType, "");
+    }
+
+    static boolean shouldEnableProgressiveVodReserve(
+            boolean ijkMode, boolean liveStream, Uri address, String mimeType, String lineName) {
+        if (ijkMode || liveStream || address == null) return false;
+        if (isNetdiskLineName(lineName)) return false;
+        if (Util.inferContentTypeForUriAndMimeType(address, mimeType) != C.CONTENT_TYPE_OTHER) {
+            return false;
+        }
+        if (ProxyAddress.isLoopbackHost(address.getHost())) return false;
+        String fullLower = address.toString().toLowerCase(Locale.ROOT);
+        return !isCloudDriveOrLocalProxyContainer(address, fullLower);
+    }
+
+    static String classifyRouteForLog(Uri address) {
+        if (address == null) return "empty";
+        String scheme = address.getScheme();
+        if ("file".equalsIgnoreCase(scheme) || "content".equalsIgnoreCase(scheme)) {
+            return "local";
+        }
+        String host = address.getHost() == null ? "" : address.getHost().toLowerCase(Locale.ROOT);
+        String fullLower = address.toString().toLowerCase(Locale.ROOT);
+        if (ProxyAddress.isLoopbackHost(host)) {
+            if (fullLower.contains("/kcache/")) return "kcache";
+            if (fullLower.contains("/hls")) return "hls-proxy";
+            if (fullLower.contains("/bluray/")) return "bluray-proxy";
+            if (fullLower.contains("/proxy")) return "proxy";
+            return "loopback";
+        }
+        if (isCloudDriveOrLocalProxyHost(host, fullLower)) return "cloud";
+        return "direct";
     }
 
     static androidx.media3.extractor.ExtractorsFactory wrapDisguisedMp3Extractors(
@@ -2561,8 +2698,27 @@ public class MoviePlayer {
         return onMain(() -> lastError);
     }
 
+    static boolean isAudioPlaybackError(int errorCode, int errorTrack) {
+        return errorTrack == C.TRACK_TYPE_AUDIO || (errorCode >= 5000 && errorCode < 6000);
+    }
+
+    public int getLastErrorTrack() {
+        return onMain(() -> lastErrorTrack);
+    }
+
+    public boolean isUsingFfmpegAudio() {
+        return onMain(
+                () ->
+                        effectiveDecoderMode == 2
+                                || effectiveDecoderMode == 3
+                                || (audioDecoder != null
+                                        && audioDecoder
+                                                .toLowerCase(Locale.ROOT)
+                                                .contains("ffmpeg")));
+    }
+
     public int softFallbackMode() {
-        return onMain(() -> lastErrorTrack == C.TRACK_TYPE_AUDIO ? 3 : 2);
+        return onMain(() -> isAudioPlaybackError(lastErrorCode, lastErrorTrack) ? 3 : 2);
     }
 
     public String getFailureMessage(int code) {
@@ -3004,11 +3160,12 @@ public class MoviePlayer {
                 "file".equalsIgnoreCase(address.getScheme())
                         || (address.getScheme() == null && address.toString().startsWith("/"));
         loadControl.progressiveVod =
-                !ijkMode
-                        && !options.optBoolean("live", false)
-                        && Util.inferContentTypeForUriAndMimeType(
-                                        address, item.localConfiguration.mimeType)
-                                == C.CONTENT_TYPE_OTHER;
+                shouldEnableProgressiveVodReserve(
+                        ijkMode,
+                        options.optBoolean("live", false),
+                        address,
+                        item.localConfiguration.mimeType,
+                        options.optString("_lineName", ""));
         // Reduce loader handoffs while the playback thread configures a codec for a direct movie.
         boolean directMovie =
                 directMovieFactory != null

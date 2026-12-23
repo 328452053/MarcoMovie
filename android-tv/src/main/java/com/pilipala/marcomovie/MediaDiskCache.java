@@ -103,6 +103,8 @@ public final class MediaDiskCache {
         final String cacheKey;
         final boolean quark;
         final boolean cloudDrive;
+        final int cloudParallelLanes;
+        volatile boolean parallelRejected;
 
         Session(String id, String url, Map<String, String> headers, String cacheKey) {
             this.id = id;
@@ -113,16 +115,22 @@ public final class MediaDiskCache {
                             : Collections.unmodifiableMap(new LinkedHashMap<>(headers));
             this.cacheKey = cacheKey;
             boolean namedQuark = quarkHost(url);
-            boolean namedCloud = namedQuark || ucHost(url);
+            boolean namedUc = ucHost(url);
+            boolean namedBaidu = baiduHost(url);
             for (Map.Entry<String, String> header : this.headers.entrySet()) {
                 if ("Referer".equalsIgnoreCase(header.getKey())
                         || "Origin".equalsIgnoreCase(header.getKey())) {
                     namedQuark |= quarkHost(header.getValue());
-                    namedCloud |= quarkHost(header.getValue()) || ucHost(header.getValue());
+                    namedUc |= ucHost(header.getValue());
+                    namedBaidu |= baiduHost(header.getValue());
                 }
             }
             this.quark = namedQuark;
-            this.cloudDrive = namedCloud;
+            this.cloudDrive = namedQuark || namedUc || namedBaidu;
+            // Quark supports 6-lane concurrent 512 KiB slices cleanly; UC stays fast without
+            // tripping rate limits at 3 lanes; Baidu PCS prefers 2 lanes to avoid 403/429 spikes.
+            this.cloudParallelLanes =
+                    namedQuark ? CLOUD_PARALLEL_LANES : namedUc ? 3 : namedBaidu ? 2 : 1;
         }
 
         private static boolean quarkHost(String value) {
@@ -141,13 +149,40 @@ public final class MediaDiskCache {
             if (value == null) return false;
             try {
                 String host = new URI(value).getHost();
-                return host != null
-                        && ("uc.cn".equalsIgnoreCase(host)
-                                || host.toLowerCase(Locale.ROOT).endsWith(".uc.cn"));
+                if (host == null) return false;
+                String lower = host.toLowerCase(Locale.ROOT);
+                return "uc.cn".equals(lower)
+                        || lower.endsWith(".uc.cn")
+                        || "ucweb.com".equals(lower)
+                        || lower.endsWith(".ucweb.com");
             } catch (Exception ignored) {
                 return false;
             }
         }
+
+        private static boolean baiduHost(String value) {
+            if (value == null) return false;
+            try {
+                String host = new URI(value).getHost();
+                if (host == null) return false;
+                String lower = host.toLowerCase(Locale.ROOT);
+                return "baidupcs.com".equals(lower)
+                        || lower.endsWith(".baidupcs.com")
+                        || "pcs.baidu.com".equals(lower)
+                        || lower.endsWith(".pcs.baidu.com")
+                        || "pan.baidu.com".equals(lower);
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+    }
+
+    static boolean isCloudDriveUrl(String url, Map<String, String> headers) {
+        return new Session("probe", url, headers, "probe").cloudDrive;
+    }
+
+    static int parallelLanesForUrl(String url, Map<String, String> headers) {
+        return new Session("probe", url, headers, "probe").cloudParallelLanes;
     }
 
     static final class Meta {
@@ -155,6 +190,7 @@ public final class MediaDiskCache {
         String contentType = "application/octet-stream";
         boolean rangeSupported = true;
         boolean cappedRanges;
+        volatile boolean parallelRejected;
     }
 
     private final File rootDir;
@@ -517,6 +553,8 @@ public final class MediaDiskCache {
         long windowEnd = Math.min(alignEnd, endPos);
         if (session.cloudDrive
                 && !meta.cappedRanges
+                && !meta.parallelRejected
+                && !session.parallelRejected
                 && meta.contentLength >= cloudParallelMinFileBytes
                 && (windowEnd - missStart + 1L) >= cloudParallelMinSpanBytes) {
             long parallelPos =
@@ -540,7 +578,7 @@ public final class MediaDiskCache {
                         ? ("bytes=" + missStart + "-")
                         : ("bytes=" + missStart + "-" + alignEnd);
 
-        try (UpstreamCall up = openUpstreamCall(session.url, session.headers, rangeSpec)) {
+        try (UpstreamCall up = openUpstreamCallWithRetry(session.url, session.headers, rangeSpec)) {
             int code = up.response.code();
             if (code == 416) {
                 up.close();
@@ -564,6 +602,7 @@ public final class MediaDiskCache {
                 if (cr != null && cr[1] < alignEnd) {
                     if (cr[1] < cr[0]) throw new IOException("Invalid upstream range");
                     meta.cappedRanges = true;
+                    saveMeta(entryDir, meta);
                     if (cr[1] < startPos) {
                         // The origin capped this aligned response before the requested offset.
                         // Retry once at the exact client position; a matching range now covers it.
@@ -666,12 +705,12 @@ public final class MediaDiskCache {
         ArrayDeque<long[]> bounds = new ArrayDeque<>();
         long nextSliceStart = missStart;
         long curPos = startPos;
+        final int laneLimit =
+                Math.max(1, Math.min(CLOUD_PARALLEL_LANES, session.cloudParallelLanes));
         try {
             while (curPos <= Math.min(alignEnd, endPos)) {
                 RequestScope.checkCurrent();
-                while (!cancelled.get()
-                        && queue.size() < CLOUD_PARALLEL_LANES
-                        && nextSliceStart <= alignEnd) {
+                while (!cancelled.get() && queue.size() < laneLimit && nextSliceStart <= alignEnd) {
                     final long sFrom = nextSliceStart;
                     final long sTo = Math.min(alignEnd, sFrom + CLOUD_PARALLEL_SLICE - 1L);
                     nextSliceStart = sTo + 1L;
@@ -703,16 +742,32 @@ public final class MediaDiskCache {
                     Thread.currentThread().interrupt();
                     throw new IOException("Cloud parallel range interrupted", ie);
                 } catch (ExecutionException ee) {
+                    Throwable cause = ee.getCause();
+                    String msg = cause != null ? cause.getMessage() : null;
+                    if (curPos == startPos
+                            || (msg != null
+                                    && (msg.contains("HTTP 403")
+                                            || msg.contains("HTTP 412")
+                                            || msg.contains("HTTP 429")
+                                            || msg.contains("HTTP 503")))) {
+                        meta.parallelRejected = true;
+                        session.parallelRejected = true;
+                    }
                     // Fall back cleanly from curPos via single-connection path if origin rejected
-                    // 206.
+                    // 206 or rate-limited parallel lanes.
                     return curPos;
                 }
                 if (sliceBytes == null || sliceBytes.length == 0) {
+                    if (curPos == startPos) {
+                        meta.parallelRejected = true;
+                        session.parallelRejected = true;
+                    }
                     return curPos;
                 }
                 long sliceEnd = span[0] + sliceBytes.length - 1L;
                 if (sliceEnd < span[1]) {
                     meta.cappedRanges = true;
+                    saveMeta(entryDir, meta);
                 }
                 curPos =
                         pumpUpstreamAndCacheBlocks(
@@ -744,6 +799,10 @@ public final class MediaDiskCache {
                 activeCalls.clear();
             }
         }
+    }
+
+    private static boolean isNonRetryableCloudStatus(int code) {
+        return code == 401 || code == 403 || code == 404 || code == 410 || code == 412;
     }
 
     private static byte[] fetchCloudSlice(
@@ -784,10 +843,12 @@ public final class MediaDiskCache {
             rb.header("Range", "bytes=" + from + "-" + end);
             Call call = getCloudParallelClient().newCall(rb.build());
             activeCalls.add(call);
+            int lastHttpCode = 0;
             try (Response resp = call.execute()) {
-                if (resp.code() != 206 || resp.body() == null) {
-                    if (resp.code() == 416) return null;
-                    throw new IOException("Cloud slice HTTP " + resp.code());
+                lastHttpCode = resp.code();
+                if (lastHttpCode != 206 || resp.body() == null) {
+                    if (lastHttpCode == 416) return null;
+                    throw new IOException("Cloud slice HTTP " + lastHttpCode);
                 }
                 long[] cr = LocalProxy.parseContentRange(resp.header("Content-Range"));
                 if (cr == null || cr[0] != from || cr[2] != total || cr[1] < cr[0]) {
@@ -814,8 +875,20 @@ public final class MediaDiskCache {
                     return partial;
                 }
             } catch (IOException err) {
-                if (cancelled.get() || Thread.currentThread().isInterrupted()) throw err;
-                if (++retries <= 1) continue;
+                if (cancelled.get()
+                        || Thread.currentThread().isInterrupted()
+                        || isNonRetryableCloudStatus(lastHttpCode)) {
+                    throw err;
+                }
+                if (++retries <= 1) {
+                    try {
+                        Thread.sleep(300L);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw err;
+                    }
+                    continue;
+                }
                 throw err;
             } finally {
                 activeCalls.remove(call);
@@ -1076,16 +1149,21 @@ public final class MediaDiskCache {
                 if (code == 206 && body != null) {
                     long[] cr = LocalProxy.parseContentRange(resp.header("Content-Range"));
                     if (cr != null && cr[2] > 0) {
-                        if (cr[0] != 0L) throw new IOException("Unexpected upstream probe offset");
+                        if (cr[0] != 0L || cr[1] < 0L || cr[1] >= cr[2]) {
+                            throw new IOException("Unexpected upstream probe offset");
+                        }
                         long expectedEnd = Math.min(requestedEnd, cr[2] - 1);
                         long length = body.contentLength();
-                        if (cr[1] > expectedEnd || (length >= 0 && length != cr[1] + 1)) {
+                        if (length >= 0 && length != cr[1] + 1) {
                             throw new IOException("Inconsistent upstream probe range");
                         }
                         meta.contentLength = cr[2];
                         meta.rangeSupported = true;
                         meta.cappedRanges = cr[1] < expectedEnd;
-                        if (initialEnd >= 0 && length >= 0) {
+                        boolean cloudWide206 = session.cloudDrive && cr[1] > expectedEnd;
+                        if (initialEnd >= 0
+                                && !cloudWide206
+                                && (length >= 0 || cr[1] <= expectedEnd)) {
                             saveMeta(entryDir, meta);
                             return serveWithMeta(
                                     session, entryDir, method, rangeHeader, out, meta, up, cr[1]);
@@ -1206,6 +1284,44 @@ public final class MediaDiskCache {
                 response.close();
             } catch (Throwable ignored) {
             }
+        }
+    }
+
+    private static UpstreamCall openUpstreamCallWithRetry(
+            String url, Map<String, String> headers, String rangeHeader) throws IOException {
+        IOException lastErr = null;
+        for (int attempt = 0; attempt <= 2; attempt++) {
+            RequestScope.checkCurrent();
+            try {
+                UpstreamCall up = openUpstreamCall(url, headers, rangeHeader);
+                int code = up.response.code();
+                if (attempt < 2 && (code == 408 || code == 429 || (code >= 500 && code < 600))) {
+                    up.close();
+                    sleepUpstreamRetry(attempt);
+                    continue;
+                }
+                return up;
+            } catch (IOException err) {
+                if ((err instanceof java.io.InterruptedIOException
+                                && !(err instanceof java.net.SocketTimeoutException))
+                        || Thread.currentThread().isInterrupted()) {
+                    throw err;
+                }
+                lastErr = err;
+                if (attempt >= 2) throw err;
+                sleepUpstreamRetry(attempt);
+            }
+        }
+        throw lastErr != null ? lastErr : new IOException("Upstream open failed");
+    }
+
+    private static void sleepUpstreamRetry(int attempt) throws IOException {
+        long delayMs = attempt == 0 ? 300L : 800L;
+        try {
+            Thread.sleep(delayMs);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new java.io.InterruptedIOException("Interrupted during upstream retry");
         }
     }
 

@@ -42,6 +42,14 @@ TEST_AUTHORITIES = {
     'android-tv/tests/TvPanSearchAdversarialChecks.java': {
         'h5.cloud.189.cn',
     },
+    'android-tv/tests/TvNetdiskMkvPlaybackChecks.java': {
+        'cdn.anxia.com',
+        'dl-pc.quark.cn',
+        'dl.ctyunxs.cn',
+        'dl.ucweb.com',
+        'pcs.baidu.com',
+        'yqall02.baidupcs.com',
+    },
     'android-mobile/tests/DrpyChecks.java': {'new:login@127.0.0.1:', 'user:p%2Bss@', 'user:pass@', 'user:p%2Bss@source.test', 'user:pass@source.test'},
     'android-mobile/tests/MobileUiRedesignChecks.java': {'puui.qpic.cn', 'pic1.iqiyipic.com', '1img.hitv.com'},
     'android-mobile/tests/GuardChecks.java': {'user:pass@media.test'},

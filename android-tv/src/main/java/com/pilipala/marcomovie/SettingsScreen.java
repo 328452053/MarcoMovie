@@ -1207,8 +1207,8 @@ final class SettingsScreen {
             addBorderlineOverrideRowIfNeeded(hwReport, "setting-tv-borderline-playback");
         }
         toggle(
-                "MPV · HDMI 音频直通",
-                "仅透传 HDMI 设备声明支持的音轨；关闭后由电视解码",
+                "HDMI 音频源码直通（Exo / MPV）",
+                "仅外接功放或回音壁时开启；关闭后统一由内置 FFmpeg 解码输出 PCM，兼容性更佳",
                 Prefs.TV_MPV_PASSTHROUGH,
                 false,
                 null);

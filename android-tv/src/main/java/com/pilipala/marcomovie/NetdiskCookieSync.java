@@ -1636,6 +1636,24 @@ final class NetdiskCookieSync {
                 || lower.contains("tv_nav_custom")
                 || lower.contains("series_scrape")
                 || lower.contains("marco_player_hud")
+                || lower.equals("tv_nas_workspace")
+                || lower.equals("tv_home_sections_v1")
+                || lower.equals("tv_artwork_credentials")
+                || lower.equals("tv_cache_policy")
+                || lower.equals("tv_netdisk_order_v1")
+                || lower.equals("tv_tmdb_artwork")
+                || lower.equals("fnos.accounts")
+                || lower.equals("marco_remote_v1")
+                || lower.equals("marco_onboarding_local")
+                || lower.equals("marco_remote_notice")
+                || lower.equals("movie_secure_credentials")
+                || lower.equals("pan_search_hub")
+                || lower.equals("private-lock")
+                || lower.equals("live_channel_order")
+                || lower.equals("live_state")
+                || lower.equals("local_drive_library")
+                || lower.equals("startup_boot_guard_v1")
+                || lower.equals("updates")
                 || lower.equals("sputils")
                 || lower.equals("guazi_auth")
                 || lower.equals("ff_sp")
@@ -2950,12 +2968,7 @@ final class NetdiskCookieSync {
         if (ctx != null && !approved.isEmpty() && isPanAutoGrantSite(site)) {
             ensureVaultMirrorsForPanSearch(ctx, approved);
         }
-        return rewriteSiteExtForRuntime(
-                site.ext,
-                site.name,
-                site.api,
-                approved,
-                ProxyAddress.port);
+        return rewriteSiteExtForRuntime(site.ext, site.name, site.api, approved, ProxyAddress.port);
     }
 
     static Object panFileExt(Context ctx, Object original, Map<String, String> approved) {

@@ -3886,6 +3886,8 @@ public final class CinemaPlayerViewController: UIViewController,
         let errMinWidth = errorOverlaySurface.widthAnchor.constraint(greaterThanOrEqualToConstant: 316)
         errMinWidth.priority = UILayoutPriority(998)
         let errMaxWidth = errorOverlaySurface.widthAnchor.constraint(lessThanOrEqualToConstant: 388)
+        let errStackWidth = errStack.widthAnchor.constraint(equalTo: errorOverlaySurface.widthAnchor, constant: -40)
+        errStackWidth.priority = UILayoutPriority(999)
         errorOverlayCenterXConstraint = errCenterX
         errorOverlayCenterYConstraint = errCenterY
         errorOverlayMaxWidthConstraint = errMaxWidth
@@ -3893,6 +3895,7 @@ public final class CinemaPlayerViewController: UIViewController,
         NSLayoutConstraint.activate([
             retryMinW,
             switchMinW,
+            errStackWidth,
             errStack.topAnchor.constraint(equalTo: errorOverlaySurface.contentView.topAnchor, constant: 20),
             errStack.bottomAnchor.constraint(equalTo: errorOverlaySurface.contentView.bottomAnchor, constant: -20),
             errStack.leadingAnchor.constraint(equalTo: errorOverlaySurface.contentView.leadingAnchor, constant: 20),
@@ -12872,6 +12875,7 @@ public final class CinemaPlayerViewController: UIViewController,
         let canSwitchLine = lines.count > 1 || (context.isLive && (lines.first?.episodes.count ?? 0) > 1)
         errorSwitchLineButton.isHidden = !canSwitchLine
         errorOverlaySurface.isHidden = false
+        flushErrorOverlayLayout()
         setHudVisible(true, animated: true)
     }
 
@@ -12891,7 +12895,17 @@ public final class CinemaPlayerViewController: UIViewController,
         let canSwitchLine = lines.count > 1 || (context.isLive && (lines.first?.episodes.count ?? 0) > 1)
         errorSwitchLineButton.isHidden = !canSwitchLine
         errorOverlaySurface.isHidden = false
+        flushErrorOverlayLayout()
         setHudVisible(true, animated: true)
+    }
+
+    private func flushErrorOverlayLayout() {
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        errorOverlaySurface.setNeedsLayout()
+        errorOverlaySurface.layoutIfNeeded()
+        errorOverlaySurface.contentView.setNeedsLayout()
+        errorOverlaySurface.contentView.layoutIfNeeded()
     }
 
     private func refreshMetadataLabels() {
@@ -13837,8 +13851,9 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func showPlaybackErrorForTesting(_ detail: String) {
         loadViewIfNeeded()
+        resolveTask?.cancel()
         showPlaybackError(detail)
-        view.layoutIfNeeded()
+        flushErrorOverlayLayout()
     }
 
     public var isErrorOverlayVisibleForTesting: Bool {
