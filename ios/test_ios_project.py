@@ -7376,6 +7376,33 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             sim_src,
         )
 
+    def test_v28_4_stage2_mini_player_download_right_of_sort_order_guardrails(self) -> None:
+        """Guardrails ensuring SplitMiniPlayerViewController places downloadButton immediately to the right of sortOrderButton ('正序')."""
+        mini_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "SplitMiniPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn(
+            "lowerActionsRow",
+            mini_src,
+            "SplitMiniPlayerViewController must remove standalone lowerActionsRow download button row from compactHeaderSection",
+        )
+        for token in (
+            'sortOrderButton.accessibilityIdentifier = "marco.stage2.sort_order_button"',
+            'downloadButton.accessibilityIdentifier = "marco.stage2.download_button"',
+            "public var episodeDownloadButtonForTesting: UIButton",
+            "public var sortOrderButtonForTesting: UIButton",
+            "scrapeTriggerButton,\n            sortOrderButton,\n            downloadButton,",
+        ):
+            self.assertIn(token, mini_src, f"SplitMiniPlayerViewController.swift missing {token}")
+
+        sim_src = (
+            IOS_DIR / "Tests" / "MarcoMovieIOSSimulatorTests" / "IOSSimulatorVerificationTests.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "func testSim32_Stage2MiniPlayerDownloadButtonPlacedRightOfSortOrderButton()",
+            sim_src,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

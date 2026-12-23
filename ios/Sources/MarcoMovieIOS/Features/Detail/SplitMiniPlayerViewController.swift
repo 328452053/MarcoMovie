@@ -291,7 +291,6 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private let matchedFileNameLabel = UILabel()
     private let synopsisLabel = UILabel()
     private let synopsisToggleHintLabel = UILabel()
-    private let downloadButton = DetailCompactActionButton(title: "下载", symbolName: "arrow.down.circle")
     private let favoriteButton = DetailCompactActionButton(title: "收藏", symbolName: "heart")
 
     // Optional Netdisk Notice Banner
@@ -311,8 +310,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private let seasonStack = UIStackView()
     private let episodesHeaderLabel = UILabel()
     private let episodesCountLabel = UILabel()
-    private let sortOrderButton = UIButton(type: .system)
-    private let scrapeTriggerButton = UIButton(type: .system)
+    private let scrapeTriggerButton = DetailCapsulePillButton(type: .system)
+    private let sortOrderButton = DetailCapsulePillButton(type: .system)
+    private let downloadButton = DetailCapsulePillButton(type: .system)
     private let paginationScroll = UIScrollView()
     private let paginationStack = UIStackView()
     private var pillsFlowLayout: UICollectionViewFlowLayout!
@@ -605,6 +605,14 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     public var headerDownloadButtonForTesting: UIView {
         downloadButton
+    }
+
+    public var episodeDownloadButtonForTesting: UIButton {
+        downloadButton
+    }
+
+    public var sortOrderButtonForTesting: UIButton {
+        sortOrderButton
     }
 
     public var headerFavoriteButtonForTesting: UIView {
@@ -2569,9 +2577,6 @@ public final class SplitMiniPlayerViewController: UIViewController,
         leftHeaderStack.addArrangedSubview(depthTitleView)
         leftHeaderStack.addArrangedSubview(matchedFileNameLabel)
 
-        downloadButton.accessibilityIdentifier = "marco.stage2.download_button"
-        downloadButton.addTarget(self, action: #selector(handleOpenDownloadPicker), for: .touchUpInside)
-
         favoriteButton.accessibilityIdentifier = "marco.stage2.favorite_button"
         favoriteButton.addTarget(self, action: #selector(handleToggleFavorite), for: .touchUpInside)
 
@@ -2611,23 +2616,13 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let hintTap = UITapGestureRecognizer(target: self, action: #selector(toggleSynopsisExpansion))
         synopsisToggleHintLabel.addGestureRecognizer(hintTap)
 
-        let lowerActionsSpacer = UIView()
-        lowerActionsSpacer.translatesAutoresizingMaskIntoConstraints = false
-        lowerActionsSpacer.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        let lowerActionsRow = UIStackView(arrangedSubviews: [downloadButton, lowerActionsSpacer])
-        lowerActionsRow.translatesAutoresizingMaskIntoConstraints = false
-        lowerActionsRow.axis = .horizontal
-        lowerActionsRow.alignment = .center
-        lowerActionsRow.spacing = 8
-
-        let headerOuterStack = UIStackView(arrangedSubviews: [headerRow, synopsisLabel, synopsisToggleHintLabel, lowerActionsRow])
+        let headerOuterStack = UIStackView(arrangedSubviews: [headerRow, synopsisLabel, synopsisToggleHintLabel])
         headerOuterStack.translatesAutoresizingMaskIntoConstraints = false
         headerOuterStack.axis = .vertical
         headerOuterStack.alignment = .fill
         headerOuterStack.spacing = 4
         headerOuterStack.setCustomSpacing(8, after: headerRow)
         headerOuterStack.setCustomSpacing(2, after: synopsisLabel)
-        headerOuterStack.setCustomSpacing(8, after: synopsisToggleHintLabel)
         compactHeaderSection.addSubview(headerOuterStack)
 
         let headerLeading = headerOuterStack.leadingAnchor.constraint(
@@ -2737,11 +2732,17 @@ public final class SplitMiniPlayerViewController: UIViewController,
         episodesHeaderLabel.font = MarcoTypography.sectionHeader
         episodesHeaderLabel.textColor = MarcoColors.primaryText
         episodesHeaderLabel.text = "选集"
+        episodesHeaderLabel.setContentHuggingPriority(.required, for: .horizontal)
+        episodesHeaderLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         episodesCountLabel.font = MarcoTypography.caption
         episodesCountLabel.textColor = MarcoColors.tertiaryText
+        episodesCountLabel.lineBreakMode = .byTruncatingTail
+        episodesCountLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        sortOrderButton.accessibilityIdentifier = "marco.stage2.sort_order_button"
         sortOrderButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.0, weight: .semibold)
+        sortOrderButton.titleLabel?.lineBreakMode = .byClipping
         sortOrderButton.setTitleColor(MarcoColors.primaryText, for: .normal)
         sortOrderButton.setImage(
             MarcoSymbols.image("arrow.up.arrow.down", pointSize: 10.5, weight: .semibold)?
@@ -2755,14 +2756,42 @@ public final class SplitMiniPlayerViewController: UIViewController,
         sortOrderButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 11, bottom: 6, right: 12)
         sortOrderButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
         sortOrderButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
+        sortOrderButton.setContentHuggingPriority(.required, for: .horizontal)
+        sortOrderButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        sortOrderButton.addInteraction(UIPointerInteraction())
         sortOrderButton.addTarget(self, action: #selector(handleToggleEpisodeSort), for: .touchUpInside)
 
+        downloadButton.accessibilityIdentifier = "marco.stage2.download_button"
+        downloadButton.accessibilityLabel = "下载"
+        downloadButton.setTitle("下载", for: .normal)
+        downloadButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.0, weight: .semibold)
+        downloadButton.titleLabel?.lineBreakMode = .byClipping
+        downloadButton.setTitleColor(MarcoColors.primaryText, for: .normal)
+        downloadButton.setImage(
+            MarcoSymbols.image("arrow.down.circle", pointSize: 11.0, weight: .semibold)?
+                .withRenderingMode(.alwaysTemplate),
+            for: .normal
+        )
+        downloadButton.tintColor = MarcoColors.secondaryText
+        downloadButton.backgroundColor = MarcoColors.subtleFill
+        downloadButton.applyHairlineBorder()
+        downloadButton.applyContinuousCorners(14, clipsToBounds: true)
+        downloadButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 11, bottom: 6, right: 12)
+        downloadButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
+        downloadButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
+        downloadButton.setContentHuggingPriority(.required, for: .horizontal)
+        downloadButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        downloadButton.addInteraction(UIPointerInteraction())
+        downloadButton.addTarget(self, action: #selector(handleOpenDownloadPicker), for: .touchUpInside)
+
+        scrapeTriggerButton.accessibilityIdentifier = "marco.stage2.scrape_button"
         scrapeTriggerButton.setTitle("手动刮削", for: .normal)
         scrapeTriggerButton.setImage(
             MarcoSymbols.image("sparkles", pointSize: 11, weight: .semibold)?.withRenderingMode(.alwaysTemplate),
             for: .normal
         )
         scrapeTriggerButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.0, weight: .semibold)
+        scrapeTriggerButton.titleLabel?.lineBreakMode = .byClipping
         scrapeTriggerButton.tintColor = MarcoColors.accentTint
         scrapeTriggerButton.setTitleColor(MarcoColors.accentTint, for: .normal)
         scrapeTriggerButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
@@ -2771,6 +2800,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
         scrapeTriggerButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 11, bottom: 6, right: 12)
         scrapeTriggerButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
         scrapeTriggerButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
+        scrapeTriggerButton.setContentHuggingPriority(.required, for: .horizontal)
+        scrapeTriggerButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        scrapeTriggerButton.addInteraction(UIPointerInteraction())
         scrapeTriggerButton.addTarget(self, action: #selector(handleOpenScrapeSheet), for: .touchUpInside)
 
         let titleGroup = UIStackView(arrangedSubviews: [episodesHeaderLabel, episodesCountLabel])
@@ -2782,9 +2814,15 @@ public final class SplitMiniPlayerViewController: UIViewController,
         controlsSpacer.translatesAutoresizingMaskIntoConstraints = false
         controlsSpacer.heightAnchor.constraint(equalToConstant: 1).isActive = true
 
-        let controlsRow = UIStackView(arrangedSubviews: [titleGroup, controlsSpacer, scrapeTriggerButton, sortOrderButton])
+        let controlsRow = UIStackView(arrangedSubviews: [
+            titleGroup,
+            controlsSpacer,
+            scrapeTriggerButton,
+            sortOrderButton,
+            downloadButton,
+        ])
         controlsRow.axis = .horizontal
-        controlsRow.spacing = 8
+        controlsRow.spacing = 6
         controlsRow.alignment = .center
 
         // Multi-season pills bar
@@ -6091,6 +6129,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         episodesSection.isHidden = (currentActiveLine == nil || totalCount == 0)
         episodesCountLabel.text = "共 \(totalCount) 集"
         sortOrderButton.setTitle(isDescending ? "倒序" : "正序", for: .normal)
+        downloadButton.isHidden = isLiveRoomDetail
 
         for sub in paginationStack.arrangedSubviews {
             paginationStack.removeArrangedSubview(sub)

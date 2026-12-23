@@ -9962,6 +9962,116 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Poster carrying burned-in work title and billing typography in ClearLogo zone MUST be rejected by Vision textless gate"
         )
     }
+
+    // MARK: - Sim Test 32: Stage 2 SplitMiniPlayerViewController Download Button Placed Right of Sort Order ("正序")
+
+    func testSim32_Stage2MiniPlayerDownloadButtonPlacedRightOfSortOrderButton() async throws {
+        MarcoFormFactorPostureCoordinator.shared.clearSimulatedOverride()
+        defer {
+            MarcoFormFactorPostureCoordinator.shared.clearSimulatedOverride()
+        }
+
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+
+        let prevDemoMode = AppStateStore.shared.isSimulatorDemoMode
+        let prevRoot = window.rootViewController
+        let prevFrame = window.frame
+        defer {
+            AppStateStore.shared.isSimulatorDemoMode = prevDemoMode
+            window.rootViewController = prevRoot
+            window.frame = prevFrame
+            window.makeKeyAndVisible()
+        }
+
+        AppStateStore.shared.isSimulatorDemoMode = true
+
+        let splitVC = SplitMiniPlayerViewController(
+            store: AppStateStore.shared,
+            site: SimulatorDemoFixtures.demoSite,
+            video: SimulatorDemoFixtures.featuredVideo
+        )
+        let nav = UINavigationController(rootViewController: splitVC)
+        _ = await mountInWindow(
+            nav,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+        await settle(seconds: 0.25)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        splitVC.view.setNeedsLayout()
+        splitVC.view.layoutIfNeeded()
+
+        let headerSection = try XCTUnwrap(
+            findView(accessibilityIdentifier: "marco.stage2.section.header", in: splitVC.view),
+            "Stage 2 header section missing"
+        )
+        let episodesSection = try XCTUnwrap(
+            findView(accessibilityIdentifier: "marco.stage2.section.episodes", in: splitVC.view),
+            "Stage 2 episodes section missing"
+        )
+        XCTAssertFalse(episodesSection.isHidden, "Stage 2 episodes section must be visible for VOD series")
+
+        let sortBtn = splitVC.sortOrderButtonForTesting
+        let dlBtn = splitVC.episodeDownloadButtonForTesting
+
+        XCTAssertEqual(sortBtn.accessibilityIdentifier, "marco.stage2.sort_order_button")
+        XCTAssertEqual(dlBtn.accessibilityIdentifier, "marco.stage2.download_button")
+        XCTAssertEqual(sortBtn.title(for: .normal), "正序")
+        XCTAssertEqual(dlBtn.title(for: .normal), "下载")
+        XCTAssertFalse(sortBtn.isHidden)
+        XCTAssertFalse(dlBtn.isHidden)
+
+        XCTAssertTrue(
+            dlBtn.isDescendant(of: episodesSection),
+            "Stage 2 download button must live inside episodesSection controlsRow"
+        )
+        XCTAssertFalse(
+            dlBtn.isDescendant(of: headerSection),
+            "Stage 2 download button must no longer occupy a separate row inside compactHeaderSection"
+        )
+
+        let sortFrame = sortBtn.convert(sortBtn.bounds, to: splitVC.view)
+        let dlFrame = dlBtn.convert(dlBtn.bounds, to: splitVC.view)
+
+        XCTAssertGreaterThan(sortFrame.width, 44.0)
+        XCTAssertGreaterThan(dlFrame.width, 44.0)
+        XCTAssertGreaterThanOrEqual(
+            dlFrame.minX,
+            sortFrame.maxX + 4.0,
+            "Download button ('下载') must sit strictly to the right of sort button ('正序') without overlap (sort=\(sortFrame), download=\(dlFrame))"
+        )
+        XCTAssertEqual(
+            dlFrame.midY,
+            sortFrame.midY,
+            accuracy: 1.5,
+            "Download button and sort button must align vertically on the same episode header row"
+        )
+        XCTAssertEqual(
+            dlFrame.height,
+            sortFrame.height,
+            accuracy: 1.5,
+            "Download button and sort button must share uniform capsule pill height"
+        )
+        XCTAssertLessThanOrEqual(
+            dlFrame.maxX,
+            splitVC.view.bounds.maxX + 0.5,
+            "Download button must fit within SplitMiniPlayerViewController trailing edge without clipping"
+        )
+
+        // Toggling sort order ('正序' -> '倒序') keeps download button anchored cleanly on the right
+        sortBtn.sendActions(for: .touchUpInside)
+        splitVC.view.setNeedsLayout()
+        splitVC.view.layoutIfNeeded()
+        XCTAssertEqual(sortBtn.title(for: .normal), "倒序")
+        let sortFrameDesc = sortBtn.convert(sortBtn.bounds, to: splitVC.view)
+        let dlFrameDesc = dlBtn.convert(dlBtn.bounds, to: splitVC.view)
+        XCTAssertGreaterThanOrEqual(dlFrameDesc.minX, sortFrameDesc.maxX + 4.0)
+    }
 }
 #endif
 
