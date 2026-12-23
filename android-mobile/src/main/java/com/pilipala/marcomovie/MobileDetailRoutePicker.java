@@ -2502,7 +2502,7 @@ final class MobileDetailRoutePicker {
         if (onManage != null) {
             TextView manageTv = a.text("管理", 11f, MobileTheme.ceramicControlSubInk(p));
             manageTv.setPadding(a.dp(8), a.dp(4), a.dp(8), a.dp(4));
-            manageTv.setBackground(MobileTheme.subtleBg(a, 999f));
+            manageTv.setBackground(MobileTheme.pillBg(a, false, 999));
             manageTv.setOnClickListener(v -> onManage.run());
             LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-2, -2);
             mlp.leftMargin = a.dp(6);

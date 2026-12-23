@@ -599,7 +599,6 @@ public final class CspEngine implements SourceEngine {
     private String warmedQuarkGrant = "";
     private long warmedQuarkAt;
     private String warmedQuarkCookie = "";
-    private String lastSyncedPanAuthDigest = "";
     public final String pluginSha256;
     private volatile boolean homeWarmed = false;
 
@@ -728,8 +727,6 @@ public final class CspEngine implements SourceEngine {
                                                 if (panHelper instanceof Spider) {
                                                     ((Spider) panHelper)
                                                             .init(spiderScopedApp, panPayload);
-                                                    lastSyncedPanAuthDigest =
-                                                            NetdiskStore.sha256Hex(panPayload);
                                                 }
                                             } catch (Throwable ignored) {
                                             }
@@ -2543,9 +2540,8 @@ public final class CspEngine implements SourceEngine {
 
     private static final int MAX_RETAINED_SHARE_LEASES = 6;
     private CloudMediaProxy.Lease ucShareLease;
-    private CloudMediaProxy.Lease quarkShareLease;
+    private final Deque<CloudMediaProxy.Lease> baiduShareLeases = new ArrayDeque<>();
     private final Deque<CloudMediaProxy.Lease> ucShareLeases = new ArrayDeque<>();
-    private final Deque<CloudMediaProxy.Lease> quarkShareLeases = new ArrayDeque<>();
 
     private void retainShareLease(
             CloudMediaProxy proxy,
@@ -3083,7 +3079,6 @@ public final class CspEngine implements SourceEngine {
             boolean emptyQuarkResult =
                     selected.isEmpty()
                             && result.optString("playUrl").isEmpty()
-                            && !PlaybackController.netdiskLoginRequired(result)
                             && (parsedSpec != null
                                     || (isGuardSite
                                             && ("quark"
@@ -3136,74 +3131,20 @@ public final class CspEngine implements SourceEngine {
                                                         NetdiskCookieSync.authorizedSiteAccounts(
                                                                         context, accountScope)
                                                                 .get("quark"));
-                        String rejectedMsg = "";
-                        try {
-                            CloudMediaProxy.Lease next =
-                                    new PersonalNetdiskLibrary(context)
-                                            .openQuarkShare(parsedSpec, grant, guard);
-                            if (next != null) {
-                                CloudMediaProxy proxy = CloudMediaProxy.shared();
-                                if (!guard.isCurrent()) {
-                                    proxy.releaseLease(next);
-                                    return new JSONObject().put("url", "").toString();
-                                }
-                                if (HlsStreamProxy.looksLikeHls(next.upstreamUrl, "")) {
-                                    proxy.releaseLease(next);
-                                    JSONObject recovered =
-                                            new JSONObject()
-                                                    .put("url", next.upstreamUrl)
-                                                    .put("parse", 0)
-                                                    .put("mimeType", "application/x-mpegURL");
-                                    if (next.upstreamHeaders != null
-                                            && !next.upstreamHeaders.isEmpty()) {
-                                        recovered.put(
-                                                "header", new JSONObject(next.upstreamHeaders));
-                                    }
-                                    copyAuxMediaFields(result, recovered);
-                                    return recovered.toString();
-                                }
-                                quarkShareLease = next;
-                                retainShareLease(proxy, quarkShareLeases, next);
-                                JSONObject recovered =
-                                        new JSONObject()
-                                                .put("url", proxy.leaseUrl(next))
-                                                .put("parse", 0);
-                                if (next.discImageHint) {
-                                    recovered.put("_isoHint", true);
-                                }
-                                copyAuxMediaFields(result, recovered);
-                                return recovered.toString();
-                            }
-                        } catch (PersonalNetdiskLibrary.PersonalCloudException error) {
-                            if (error.requiresReauth) {
-                                AppLog.i("CloudPlayback", "Quark share recovery requires reauth");
-                                return new JSONObject()
-                                        .put("url", "")
-                                        .put("code", 401)
-                                        .put("msg", error.getMessage())
-                                        .toString();
-                            }
-                            rejectedMsg = error.getMessage() == null ? "" : error.getMessage();
-                            AppLog.i(
-                                    "CloudPlayback",
-                                    "Quark share recovery rejected: " + error.code);
+                        if (deadLocalProxy || deadDirectQuark) {
+                            JSONObject promoted = promoteWorkingQualityFromResult(result, CspEngine::deliversLocalProxyBytes);
+                            if (promoted != null) return promoted.toString();
                         }
-                        if (!rejectedMsg.isEmpty()) {
-                            if (deadLocalProxy || deadDirectQuark) {
-                                JSONObject promoted =
-                                        promoteWorkingQualityFromResult(
-                                                result, CspEngine::deliversLocalProxyBytes);
-                                if (promoted != null) {
-                                    AppLog.i(
-                                            "CloudPlayback",
-                                            "Quark dead proxy bypassed via alternate quality");
-                                    return promoted.toString();
-                                }
-                            }
-                            return new JSONObject()
-                                    .put("url", "")
-                                    .put("msg", rejectedMsg)
-                                    .toString();
+                        // Background lookups and downloads must not trigger a cloud write.
+                        JSONObject file = new PersonalNetdiskLibrary(context)
+                                .selectedQuarkFile(parsedSpec, grant, guard);
+                        if (file != null && guard.isCurrent()) {
+                            JSONObject offer = new JSONObject().put("url", "")
+                                    .put("quarkFileName", file.getString("name"))
+                                    .put("quarkFileSize", file.getLong("size"))
+                                    .put("msg", "夸克分享暂时无法直接播放");
+                            copyAuxMediaFields(result, offer);
+                            return offer.toString();
                         }
                     }
                 }
@@ -3249,20 +3190,14 @@ public final class CspEngine implements SourceEngine {
         try {
             JSONObject result =
                     raw == null || raw.trim().isEmpty() ? new JSONObject() : new JSONObject(raw);
-            if (!result.optString("url").isEmpty()
-                    || !result.optString("playUrl").isEmpty()
-                    || PlaybackController.netdiskLoginRequired(result)) return raw;
+            if (!MediaOptions.extractPlayUrl(result.opt("url"), new JSONArray()).isEmpty()
+                    || !Cms.optSafeString(result, "playUrl", "").isEmpty()) return raw;
             String grant =
                     NetdiskCookieSync.authorizedSiteAccounts(context, accountScope).get("uc");
             if (grant == null) return raw;
-            CloudMediaProxy.AccessGuard guard =
-                    () ->
-                            MainActivity.activeActivity != null
-                                    && !MainActivity.activeActivity.privateMode
-                                    && grant.equals(
-                                            NetdiskCookieSync.authorizedSiteAccounts(
-                                                            context, accountScope)
-                                                    .get("uc"));
+            CloudMediaProxy.AccessGuard access = NetdiskCookieSync.sitePlaybackGuard(context,accountScope,"uc",grant);
+            CloudMediaProxy.AccessGuard guard = () -> MainActivity.activeActivity != null
+                    && !MainActivity.activeActivity.privateMode && access.isCurrent();
             CloudMediaProxy.Lease next =
                     new PersonalNetdiskLibrary(context)
                             .openUcShare(new JSONObject(id), grant, guard);
@@ -3280,7 +3215,8 @@ public final class CspEngine implements SourceEngine {
                 AppLog.i("CloudPlayback", "UC share rejected: placeholder file");
                 return "{\"url\":\"\",\"ucSharePlaceholder\":true,\"msg\":"
                         + JSONObject.quote(error.getMessage())
-                        + "}";
+                        + ",\"ucFileName\":" + JSONObject.quote(error.ucFileName)
+                        + ",\"ucFileSize\":" + error.ucFileSize + "}";
             }
             return raw;
         } catch (Exception unavailable) {
@@ -3291,12 +3227,64 @@ public final class CspEngine implements SourceEngine {
         }
     }
 
+    private String checkBaiduLoginFailure(String id, String raw) {
+        MainActivity activity = MainActivity.activeActivity;
+        if (activity == null || activity.privateMode || accountScope.isEmpty()) return raw;
+        try {
+            JSONObject result = new JSONObject(raw);
+            if (!PlaybackController.netdiskLoginRequired(result)
+                    || !MediaOptions.extractPlayUrl(result.opt("url"), new JSONArray()).isEmpty()
+                    || !Cms.optSafeString(result,"playUrl","").isEmpty()) return raw;
+            Application context = unwrapApplication(app);
+            String grant = NetdiskCookieSync.authorizedSiteAccounts(context, accountScope).get("baidu");
+            if (grant == null) return raw;
+            JSONObject info = id != null && id.startsWith("{") ? new JSONObject(id) : new JSONObject();
+            PersonalNetdiskLibrary library = new PersonalNetdiskLibrary(context);
+            if (library.verifyBaiduGrant(grant)) {
+                CloudMediaProxy.AccessGuard access = NetdiskCookieSync.sitePlaybackGuard(context,accountScope,"baidu",grant);
+                CloudMediaProxy.AccessGuard current = () -> MainActivity.activeActivity == activity
+                        && !activity.privateMode && access.isCurrent();
+                CloudMediaProxy.Lease lease = null;
+                try {
+                    lease = library.openBaiduShare(info, grant, current);
+                } catch (java.io.IOException unavailable) {
+                    AppLog.i("CloudPlayback", "Baidu shared stream unavailable");
+                }
+                if (lease != null) {
+                    CloudMediaProxy proxy = CloudMediaProxy.shared();
+                    retainShareLease(proxy, baiduShareLeases, lease);
+                    return new JSONObject().put("url", proxy.leaseUrl(lease)).put("parse", 0).toString();
+                }
+                JSONObject file = library.selectedBaiduFile(info, grant, current);
+                if (file != null) {
+                    if (!library.canTransferBaiduShare(info, file.optLong("size"), grant, current)) {
+                        return new JSONObject().put("url", "").put("baiduWebUnavailable", true)
+                                .put("msg", "百度已登录，暂时无法播放或转存此分享")
+                                .toString();
+                    }
+                    result.put("baiduFileName", file.optString("server_filename"));
+                    result.put("baiduFileSize", file.optLong("size"));
+                }
+                result.put("msg", file == null ? "百度已登录，未能核对本集分享文件，请刷新剧集"
+                        : "百度已登录，分享暂未提供可播放的原文件");
+                AppLog.i("CloudPlayback", "Baidu web account verified, adapter login failed");
+                return result.toString();
+            }
+        } catch (PersonalNetdiskLibrary.PersonalCloudException failure) {
+            if (failure.requiresReauth)
+                return "{\"url\":\"\",\"code\":401,\"msg\":\"百度网盘登录已过期，请在云盘中心重新登录\"}";
+        } catch (Exception failure) {
+            AppLog.i("CloudPlayback","Baidu share check failed: " + failure.getClass().getSimpleName());
+        }
+        return "{\"url\":\"\",\"msg\":\"百度网盘暂时无法核验账号或分享，请重试\"}";
+    }
+
     private void prepareBaiduDrive() {
         Application context = unwrapApplication(app);
         MainActivity activity = MainActivity.activeActivity;
         if (context == null || activity == null || activity.privateMode) return;
-        FtyBaiduSession.restore(context, ownerConfig, site, spider.getClass());
         if (accountScope.isEmpty()) return;
+        FtyBaiduSession.restore(context, ownerConfig, site, spider.getClass());
         Map<String, String> authMap =
                 NetdiskCookieSync.authorizedSiteAccounts(context, accountScope);
         if (authMap.isEmpty() || !authMap.containsKey("baidu")) return;
@@ -3310,16 +3298,18 @@ public final class CspEngine implements SourceEngine {
         JSONObject panOnlyExt =
                 NetdiskCookieSync.panAuthorizedExt(accountScope, authMap, ProxyAddress.port);
         if (panOnlyExt == null) return;
-        String payload = panOnlyExt.toString();
-        String digest = NetdiskStore.sha256Hex(payload);
-        if (digest.equals(lastSyncedPanAuthDigest)) return;
+        Object scoped = NetdiskCookieSync.rewriteSiteExtForRuntime(
+                panOnlyExt, site.name, site.api, authMap, ProxyAddress.port, accountScope);
+        String payload = scoped.toString();
+        // A scoped URL is stable across account changes. Pan's static clients may also
+        // have been reset by a different search engine since this instance was opened.
         ScopedPluginApplication scopedApp =
                 new ScopedPluginApplication(context, panClass.getClassLoader());
         try {
             Object panHelper = panClass.getDeclaredConstructor().newInstance();
             if (panHelper instanceof Spider) {
                 ((Spider) panHelper).init(scopedApp, payload);
-                lastSyncedPanAuthDigest = digest;
+                AppLog.i("CloudPlayback", "Baidu scoped adapter initialized");
             }
         } catch (Throwable ignored) {
         } finally {
@@ -3407,7 +3397,7 @@ public final class CspEngine implements SourceEngine {
                             }
                         }
                     }
-                    if (isUcLine && NetdiskCookieSync.isGuardCloudDriveSite(site.api)) {
+                    if (isUcLine && !accountScope.isEmpty()) {
                         raw = recoverUcShare(id, raw);
                     }
                     if (isQuarkLine) {
@@ -3446,6 +3436,7 @@ public final class CspEngine implements SourceEngine {
                                     } catch (Throwable ignored) {
                                     }
                                 }
+                                if (isBaiduLine) trimmed = checkBaiduLoginFailure(id, trimmed);
                                 return FtyBaiduStream.route(this, flag, trimmed);
                             }
                             if (Cms.isHttp(trimmed)
@@ -3620,14 +3611,11 @@ public final class CspEngine implements SourceEngine {
         closed = true;
         List<CloudMediaProxy.Lease> leasesToRelease = new ArrayList<>();
         synchronized (leaseLock) {
+            while (!baiduShareLeases.isEmpty()) leasesToRelease.add(baiduShareLeases.removeFirst());
             while (!ucShareLeases.isEmpty()) {
                 leasesToRelease.add(ucShareLeases.removeFirst());
             }
-            while (!quarkShareLeases.isEmpty()) {
-                leasesToRelease.add(quarkShareLeases.removeFirst());
-            }
             ucShareLease = null;
-            quarkShareLease = null;
         }
         if (!leasesToRelease.isEmpty()) {
             try {

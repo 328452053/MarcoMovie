@@ -47,7 +47,7 @@ final class CatalogScreen {
 
         FrameLayout backBtn = new FrameLayout(a);
         backBtn.setTag(backTag);
-        backBtn.setBackground(MobileTheme.subtleBg(a, 999));
+        backBtn.setBackground(MobileTheme.pillBg(a, false, 999));
         MobileIcons.IconView backIc =
                 MobileIcons.create(a, MobileIcons.IC_BACK, 18f, p.textPrimary);
         backIc.setStrokeWidthUnits(2.2f);
@@ -76,7 +76,7 @@ final class CatalogScreen {
         if (onSearch != null) {
             FrameLayout searchBtn = new FrameLayout(a);
             searchBtn.setTag("search");
-            searchBtn.setBackground(MobileTheme.subtleBg(a, 999));
+            searchBtn.setBackground(MobileTheme.pillBg(a, false, 999));
             MobileIcons.IconView searchIc =
                     MobileIcons.create(a, MobileIcons.IC_SEARCH, 17f, p.textPrimary);
             searchBtn.addView(

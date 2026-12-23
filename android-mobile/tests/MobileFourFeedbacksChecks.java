@@ -294,7 +294,8 @@ public final class MobileFourFeedbacksChecks {
         String cspSrc = readUtf8(srcDir.resolve("CspEngine.java"));
         check(
                 cspSrc.contains("MAX_RETAINED_SHARE_LEASES = 6")
-                        && cspSrc.contains("retainShareLease(proxy, quarkShareLeases, next)")
+                        && cspSrc.contains("retainShareLease(proxy, baiduShareLeases, lease)")
+                        && !cspSrc.contains(".openQuarkShare(")
                         && cspSrc.contains("retainShareLease(proxy, ucShareLeases, next)"),
                 "CspEngine retains bounded FIFO ring of CloudMediaProxy leases for concurrent play + download");
     }
@@ -953,7 +954,9 @@ public final class MobileFourFeedbacksChecks {
                         && scSrc.contains("!NetdiskCookieSync.isDriveCredentialSynced(a, drive)")
                         && scSrc.contains("diagnoseEmptyDownloadResult(")
                         && syncSrc.contains("Map<String, String> consentedOnly = readUnifiedVaultMap(app);")
-                        && pcSrc.contains("MobileSearchPage.cloneDepotSite("),
+                        && pcSrc.contains("PanSearchSupport.findPushSite(")
+                        && readUtf8(srcDir.resolve("PanSearchSupport.java"))
+                                .contains("MobileSearchPage.cloneDepotSite("),
                 "SourceController, NetdiskCookieSync & PlaybackController enforce consented-only sub-depot grant without exporting unsynced drives and clone sub-depot push sites safely");
         check(
                 searchSrc.contains("depotOrigIndices.add(i);")

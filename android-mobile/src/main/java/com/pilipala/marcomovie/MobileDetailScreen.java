@@ -2245,7 +2245,8 @@ final class MobileDetailScreen {
                 if (pill == null) continue;
                 pill.setTextColor(sel ? p.accentOnFill : p.textPrimary);
                 pill.setBackground(
-                        sel ? MobileTheme.accentPillBg(a, 10) : MobileTheme.subtleBg(a, 10));
+                        MobileTheme.insetControl(a, sel ? MobileTheme.accentPillBg(a, 11) : MobileTheme.pillBg(a, false, 11), 3, 4));
+                pill.setPadding(a.dp(8), 0, a.dp(8), 0);
                 if (sel) {
                     MobileMotion.popBounce(pill);
                 }
@@ -5090,11 +5091,8 @@ final class MobileDetailScreen {
                                     ? null
                                     : a.root.findViewWithTag("detail-inline-switch-lbl");
                     if (inlineSwitchLbl instanceof TextView) {
-                        ((TextView) inlineSwitchLbl)
-                                .setText(
-                                        matchedSrcCount > 1
-                                                ? ("切换片源 · " + matchedSrcCount + "源")
-                                                : "切换片源");
+                        inlineSwitchLbl.setContentDescription(matchedSrcCount > 1
+                                ? "切换片源，共" + matchedSrcCount + "个源" : "切换片源");
                     }
                 };
 
@@ -5531,7 +5529,7 @@ final class MobileDetailScreen {
                                 final TextView sheetBtn = a.text("弹窗全文", 11.5f, p.textSecondary);
                                 sheetBtn.setTag("detail-synopsis-sheet-btn");
                                 sheetBtn.setPadding(a.dp(8), a.dp(2), a.dp(8), a.dp(2));
-                                sheetBtn.setBackground(MobileTheme.subtleBg(a, 999));
+                                sheetBtn.setBackground(MobileTheme.pillBg(a, false, 999));
                                 sheetBtn.setVisibility(
                                         descRaw.length() > 72 || !castRaw.isEmpty()
                                                 ? View.VISIBLE
@@ -5873,9 +5871,9 @@ final class MobileDetailScreen {
                     playBtn.setTextSize(15f);
                     playBtn.setTypeface(null, Typeface.BOLD);
                     playBtn.setTextColor(p.accentOnFill);
-                    playBtn.setBackground(MobileTheme.accentPillBg(a, 999));
+                    playBtn.setBackground(MobileTheme.primaryActionBg(a));
                     playBtn.setPadding(a.dp(18), 0, a.dp(18), 0);
-                    UiCompat.setElevation(playBtn, a.dp(p.isDark ? 4f : 3f));
+                    UiCompat.setElevation(playBtn, a.dp(1f));
                     MobileMotion.bindPress(playBtn, 0.96f);
                     bindPrimaryPlayButton(
                             a,
@@ -6812,7 +6810,7 @@ final class MobileDetailScreen {
             noSrcPlay.setTextSize(14.5f);
             noSrcPlay.setTypeface(null, Typeface.BOLD);
             noSrcPlay.setTextColor(p.accentOnFill);
-            noSrcPlay.setBackground(MobileTheme.accentPillBg(a, 999));
+            noSrcPlay.setBackground(MobileTheme.primaryActionBg(a));
             noSrcPlay.setText("暂无数据 · 请添加订阅资源");
             MobileMotion.bindPress(noSrcPlay, 0.96f);
             noSrcPlay.setOnClickListener(
@@ -8048,12 +8046,23 @@ final class MobileDetailScreen {
                         boolean activeLine = (i == safeLineIdx);
                         lPill.setTextColor(activeLine ? p.accent : p.textSecondary);
                         lPill.setTypeface(null, activeLine ? Typeface.BOLD : Typeface.NORMAL);
-                        lPill.setBackground(MobileTheme.pillBg(a, activeLine, 999));
+                        lPill.setBackground(activeLine ? MobileTheme.insetControl(a,
+                                MobileTheme.pillBg(a, true, 11), 0, 7) : null);
+                        lPill.setPadding(a.dp(11), a.dp(8), a.dp(11), a.dp(8));
                     }
                 }
                 final HorizontalScrollView preservedLineScroll = existingLineScroll;
                 final int preservedX = savedLineScrollX;
-                preservedLineScroll.post(() -> preservedLineScroll.scrollTo(preservedX, 0));
+                View selected = existingLineRow.getChildAt(safeLineIdx);
+                preservedLineScroll.post(() -> {
+                    int x = preservedX;
+                    if (selected != null) {
+                        int visibleWidth = preservedLineScroll.getWidth();
+                        x = Math.max(x, selected.getRight() - visibleWidth);
+                        x = Math.min(x, selected.getLeft());
+                    }
+                    preservedLineScroll.scrollTo(Math.max(0, x), 0);
+                });
             }
         }
 
@@ -8066,7 +8075,8 @@ final class MobileDetailScreen {
                 lineScroll.setTag("detail-line-scroll");
                 lineScroll.setHorizontalScrollBarEnabled(false);
                 disableClippingCompat(lineScroll);
-                lineScroll.setPadding(a.dp(2), a.dp(4), a.dp(2), a.dp(4));
+                lineScroll.setClipToPadding(true);
+                lineScroll.setClipChildren(true);
                 LinearLayout lineRow = a.row();
                 disableClippingCompat(lineRow);
                 lineRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -8083,8 +8093,9 @@ final class MobileDetailScreen {
                     lPill.setTypeface(null, activeLine ? Typeface.BOLD : Typeface.NORMAL);
                     lPill.setGravity(Gravity.CENTER);
                     lPill.setMinimumHeight(a.dp(48));
-                    lPill.setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10));
-                    lPill.setBackground(MobileTheme.pillBg(a, activeLine, 999));
+                    lPill.setBackground(activeLine ? MobileTheme.insetControl(a,
+                                MobileTheme.pillBg(a, true, 11), 0, 7) : null);
+                    lPill.setPadding(a.dp(11), a.dp(8), a.dp(11), a.dp(8));
                     MobileMotion.bindPress(lPill, 0.94f);
                     lPill.setOnClickListener(
                             v -> {
@@ -8133,7 +8144,7 @@ final class MobileDetailScreen {
                                 return true;
                             });
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-                    lp.rightMargin = a.dp(8);
+                    lp.rightMargin = a.dp(2);
                     lineRow.addView(lPill, lp);
                 }
 
@@ -8141,8 +8152,7 @@ final class MobileDetailScreen {
                 crossBtn.setTag("detail-inline-switch-route");
                 crossBtn.setGravity(Gravity.CENTER_VERTICAL);
                 crossBtn.setMinimumHeight(a.dp(48));
-                crossBtn.setPadding(a.dp(12), a.dp(10), a.dp(14), a.dp(10));
-                crossBtn.setBackground(MobileTheme.ceramicChipBg(a, false, 999f));
+                crossBtn.setPadding(a.dp(10), 0, a.dp(2), 0);
                 MobileIcons.IconView csIcon =
                         MobileIcons.create(
                                 a,
@@ -8159,9 +8169,9 @@ final class MobileDetailScreen {
                                 : activeRouteSession.totalMatchedSourcesAllDepots();
                 TextView csLbl =
                         a.text(
-                                matchedCount > 1 ? ("切换片源 · " + matchedCount + "源") : "切换片源",
-                                12.5f,
-                                MobileTheme.ceramicControlInk(p));
+                                "切换片源", 13f, p.accent);
+                csLbl.setContentDescription(matchedCount > 1 ? ("切换片源，共" + matchedCount + "个源") : "切换片源");
+                csIcon.setTint(p.accent);
                 csLbl.setTag("detail-inline-switch-lbl");
                 csLbl.setTypeface(null, Typeface.BOLD);
                 crossBtn.addView(csLbl);
@@ -8177,12 +8187,14 @@ final class MobileDetailScreen {
                                         remembered,
                                         discoveredSeasons,
                                         discoveredLabels));
-                lineRow.addView(crossBtn);
-
                 lineScroll.addView(lineRow);
-                LinearLayout.LayoutParams lsLp = new LinearLayout.LayoutParams(-1, -2);
-                lsLp.bottomMargin = a.dp(14);
-                panel.addView(lineScroll, lsLp);
+                LinearLayout sources = a.row();
+                sources.addView(lineScroll, new LinearLayout.LayoutParams(0, -2, 1f));
+                sources.addView(crossBtn, new LinearLayout.LayoutParams(-2, -2));
+                panel.addView(sources, new LinearLayout.LayoutParams(-1, -2));
+                View chosenLine = lineRow.getChildAt(safeLineIdx);
+                if (chosenLine != null) lineScroll.post(() -> lineScroll.scrollTo(
+                        Math.max(0, chosenLine.getLeft() - (lineScroll.getWidth() - chosenLine.getWidth()) / 2), 0));
             }
 
             bodyHost = a.vertical();
@@ -8227,7 +8239,12 @@ final class MobileDetailScreen {
         // 1. Header Row: Season Selector + Cleaner + (multi-episode only: Sort & All-Episodes)
         LinearLayout headerRow = a.row();
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        bodyHost.addView(headerRow, new LinearLayout.LayoutParams(-1, -2));
+        // Use an independently scrollable toolbar when large system type needs more room.
+        LinearLayout episodeHeader = a.row();
+        HorizontalScrollView toolsScroll = new HorizontalScrollView(a);
+        toolsScroll.setHorizontalScrollBarEnabled(false);
+        toolsScroll.addView(headerRow, new FrameLayout.LayoutParams(-2, -2));
+        bodyHost.addView(episodeHeader, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout seasonBtn = a.row();
         seasonBtn.setTag("detail-season-picker");
@@ -8236,7 +8253,7 @@ final class MobileDetailScreen {
 
         String headerTitle =
                 multiEpisode || discoveredSeasons.size() > 1 ? curSeason.seasonLabel : "正片资源";
-        TextView seasonTitle = a.text(headerTitle, 18, p.textPrimary);
+        TextView seasonTitle = a.text(headerTitle, 16, p.textPrimary);
         seasonTitle.setTypeface(null, Typeface.BOLD);
         seasonBtn.addView(seasonTitle);
 
@@ -8266,22 +8283,30 @@ final class MobileDetailScreen {
                                     discoveredSeasons,
                                     discoveredLabels));
         }
-        headerRow.addView(seasonBtn, new LinearLayout.LayoutParams(0, -2, 1f));
+        seasonTitle.setSingleLine(true);
+        seasonTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        seasonTitle.setMaxWidth(a.dp(116));
+        episodeHeader.addView(seasonBtn, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams toolbarLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        toolbarLp.leftMargin = a.dp(6);
+        toolsScroll.setFillViewport(true);
+        headerRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        episodeHeader.addView(toolsScroll, toolbarLp);
 
         LinearLayout inlineDownload = a.row();
         inlineDownload.setTag("inline-episode-download");
         inlineDownload.setContentDescription("下载剧集");
         inlineDownload.setGravity(Gravity.CENTER_VERTICAL);
         inlineDownload.setMinimumHeight(a.dp(48));
-        inlineDownload.setPadding(a.dp(10), a.dp(8), a.dp(11), a.dp(8));
-        inlineDownload.setBackground(MobileTheme.pillBg(a, true, 999));
+        inlineDownload.setPadding(a.dp(7), 0, a.dp(7), 0);
+        inlineDownload.setMinimumWidth(a.dp(48));
         MobileIcons.IconView inlineDlIcon =
                 MobileIcons.create(a, MobileIcons.IC_DOWNLOAD, 13f, p.accent);
         LinearLayout.LayoutParams idlIcLp = new LinearLayout.LayoutParams(a.dp(13), a.dp(13));
         idlIcLp.rightMargin = a.dp(4);
         inlineDownload.addView(inlineDlIcon, idlIcLp);
         TextView inlineDlTv = a.text("下载", 12, p.accent);
-        inlineDlTv.setTypeface(null, Typeface.BOLD);
+        inlineDlTv.setTypeface(null, Typeface.NORMAL);
         inlineDownload.addView(inlineDlTv);
         MobileMotion.bindPress(inlineDownload, 0.94f);
         View inlineSlot = a.root != null ? a.root.findViewWithTag("detail-inline-slot") : null;
@@ -8299,7 +8324,6 @@ final class MobileDetailScreen {
                     if (download != null) download.performClick();
                 });
         LinearLayout.LayoutParams idlLp = new LinearLayout.LayoutParams(-2, -2);
-        idlLp.rightMargin = a.dp(6);
         headerRow.addView(inlineDownload, idlLp);
 
         // Episode Name Purifier Pill (Local Regex / AI when unlocked / Raw)
@@ -8312,8 +8336,8 @@ final class MobileDetailScreen {
         cleanBtn.setTag("episodes-cleaner");
         cleanBtn.setGravity(Gravity.CENTER_VERTICAL);
         cleanBtn.setMinimumHeight(a.dp(48));
-        cleanBtn.setPadding(a.dp(10), a.dp(8), a.dp(11), a.dp(8));
-        cleanBtn.setBackground(MobileTheme.pillBg(a, cleanActive, 999));
+        cleanBtn.setPadding(a.dp(7), 0, a.dp(7), 0);
+        cleanBtn.setMinimumWidth(a.dp(48));
         MobileIcons.IconView cleanIcon =
                 MobileIcons.create(
                         a, MobileIcons.IC_SPARKLE, 12f, cleanActive ? p.accent : p.textSecondary);
@@ -8322,7 +8346,7 @@ final class MobileDetailScreen {
         ciLp.rightMargin = a.dp(4);
         cleanBtn.addView(cleanIcon, ciLp);
         TextView cleanTv = a.text(cleanLabel, 12, cleanActive ? p.accent : p.textSecondary);
-        cleanTv.setTypeface(null, Typeface.BOLD);
+        cleanTv.setTypeface(null, Typeface.NORMAL);
         cleanBtn.addView(cleanTv);
         MobileMotion.bindPress(cleanBtn, 0.94f);
         cleanBtn.setOnClickListener(
@@ -8377,7 +8401,6 @@ final class MobileDetailScreen {
                             discoveredLabels);
                 });
         LinearLayout.LayoutParams cleanLp = new LinearLayout.LayoutParams(-2, -2);
-        if (multiEpisode) cleanLp.rightMargin = a.dp(6);
         headerRow.addView(cleanBtn, cleanLp);
 
         // Sort Pill (`正序` / `倒序`) — hidden on single-episode movies
@@ -8385,15 +8408,15 @@ final class MobileDetailScreen {
         sortBtn.setTag("episodes-order");
         sortBtn.setGravity(Gravity.CENTER_VERTICAL);
         sortBtn.setMinimumHeight(a.dp(48));
-        sortBtn.setPadding(a.dp(10), a.dp(8), a.dp(11), a.dp(8));
-        sortBtn.setBackground(MobileTheme.subtleBg(a, 999));
+        sortBtn.setPadding(a.dp(7), 0, a.dp(7), 0);
+        sortBtn.setMinimumWidth(a.dp(48));
         MobileIcons.IconView sortIcon =
                 MobileIcons.create(a, MobileIcons.IC_SORT, 12.5f, p.textSecondary);
         LinearLayout.LayoutParams soiLp = new LinearLayout.LayoutParams(a.dp(12.5f), a.dp(12.5f));
         soiLp.rightMargin = a.dp(4);
         sortBtn.addView(sortIcon, soiLp);
         TextView sortTv = a.text(descending ? "倒序" : "正序", 12, p.textPrimary);
-        sortTv.setTypeface(null, Typeface.BOLD);
+        sortTv.setTypeface(null, Typeface.NORMAL);
         sortBtn.addView(sortTv);
         MobileMotion.bindPress(sortBtn, 0.94f);
         sortBtn.setOnClickListener(
@@ -8426,7 +8449,6 @@ final class MobileDetailScreen {
                 });
         sortBtn.setVisibility(multiEpisode ? View.VISIBLE : View.GONE);
         LinearLayout.LayoutParams sortLp = new LinearLayout.LayoutParams(-2, -2);
-        sortLp.rightMargin = a.dp(6);
         headerRow.addView(sortBtn, sortLp);
 
         // All Episodes Pill — hidden on single-episode movies
@@ -8434,10 +8456,10 @@ final class MobileDetailScreen {
         allGridBtn.setTag("episodes-all-grid");
         allGridBtn.setGravity(Gravity.CENTER_VERTICAL);
         allGridBtn.setMinimumHeight(a.dp(48));
-        allGridBtn.setPadding(a.dp(11), a.dp(8), a.dp(9), a.dp(8));
-        allGridBtn.setBackground(MobileTheme.subtleBg(a, 999));
+        allGridBtn.setPadding(a.dp(7), 0, a.dp(2), 0);
+        allGridBtn.setMinimumWidth(a.dp(48));
         TextView allTv = a.text("全部(" + total + ")", 12, p.textPrimary);
-        allTv.setTypeface(null, Typeface.BOLD);
+        allTv.setTypeface(null, Typeface.NORMAL);
         allGridBtn.addView(allTv);
         MobileIcons.IconView allChev =
                 MobileIcons.create(a, MobileIcons.IC_CHEVRON_RIGHT, 12f, p.textSecondary);
@@ -8567,9 +8589,9 @@ final class MobileDetailScreen {
                 numPill.setMinWidth(pillTouchPx);
                 numPill.setMinimumWidth(pillTouchPx);
                 numPill.setMinimumHeight(pillTouchPx);
-                numPill.setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(10));
                 numPill.setBackground(
-                        isCurrent ? MobileTheme.accentPillBg(a, 10) : MobileTheme.subtleBg(a, 10));
+                        MobileTheme.insetControl(a, isCurrent ? MobileTheme.accentPillBg(a, 11) : MobileTheme.pillBg(a, false, 11), 3, 4));
+                numPill.setPadding(a.dp(8), 0, a.dp(8), 0);
                 MobileMotion.bindPress(numPill, 0.94f);
                 numPill.setOnClickListener(
                         v -> {
@@ -8621,7 +8643,7 @@ final class MobileDetailScreen {
                         });
                 selectionState.putNumPill(posIdx, numPill);
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, pillTouchPx);
-                lp.rightMargin = a.dp(8);
+                lp.rightMargin = a.dp(2);
                 numRow.addView(numPill, lp);
             }
         }
@@ -9035,7 +9057,7 @@ final class MobileDetailScreen {
             TextView manageLineBtn = a.text("管理", 12f, p.textSecondary);
             manageLineBtn.setTag("line-picker-manage:" + cand.lineId());
             manageLineBtn.setPadding(a.dp(10), a.dp(5), a.dp(10), a.dp(5));
-            manageLineBtn.setBackground(MobileTheme.subtleBg(a, 999));
+            manageLineBtn.setBackground(MobileTheme.pillBg(a, false, 999));
             MobileMotion.bindPress(manageLineBtn, 0.92f);
             Runnable openLineManage =
                     () -> {
@@ -9349,8 +9371,8 @@ final class MobileDetailScreen {
             cell.setSingleLine(true);
             cell.setEllipsize(TextUtils.TruncateAt.END);
             cell.setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(10));
-            cell.setBackground(
-                    isCurrent ? MobileTheme.accentPillBg(a, 10) : MobileTheme.subtleBg(a, 10));
+            cell.setBackground(isCurrent ? MobileTheme.accentPillBg(a, 11)
+                    : MobileTheme.pillBg(a, false, 11));
             MobileMotion.bindPress(cell, 0.94f);
             cell.setOnClickListener(
                     v -> {

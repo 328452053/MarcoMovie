@@ -2074,7 +2074,7 @@ final class NetdiskCookieSync {
             int localProxyPort,
             String scope) {
         if (vault == null || vault.isEmpty()) return rawExt;
-        if (rawExt == null
+        if ((rawExt == null || (rawExt instanceof String && rawExt.toString().trim().isEmpty()))
                 && isGuardCloudDriveSite(siteApi)
                 && localProxyPort > 0
                 && !scope.isEmpty()
@@ -2180,7 +2180,9 @@ final class NetdiskCookieSync {
         if (isWoggGuard(siteApi)) return true;
         String lower = siteApi.trim().toLowerCase(Locale.ROOT);
         if (!lower.startsWith("csp_") || !lower.endsWith("guard")) return false;
-        return lower.contains("wogg")
+        return lower.equals("csp_uussguard")
+                || lower.equals("csp_pushguard")
+                || lower.contains("wogg")
                 || lower.contains("mydrive")
                 || lower.contains("config")
                 || lower.contains("muou")
@@ -3476,6 +3478,23 @@ final class NetdiskCookieSync {
         }
     }
 
+    static boolean hasPlaybackGrant(java.util.Map<String, String> accounts, String drive) {
+        return accounts.containsKey(drive)
+                || (NetdiskStore.DRIVE_UC.equals(drive)
+                        && accounts.containsKey(NetdiskStore.DRIVE_UC_TV));
+    }
+
+    static CloudMediaProxy.AccessGuard sitePlaybackGuard(Context ctx, String scope, String drive, String grant) {
+        if (scope==null || scope.isEmpty() || grant==null || grant.isEmpty()
+                || !grant.equals(authorizedSiteAccounts(ctx,scope).get(drive))) return () -> false;
+        SharedPreferences prefs = ctx.getSharedPreferences(VAULT_PREF_NAME,Context.MODE_PRIVATE);
+        String account = sha256(drive + ":" + grant);
+        CloudMediaProxy.AccessGuard credential = NetdiskStore.credentialGuard(NetdiskStore.storeFor(ctx),drive,grant);
+        return () -> prefs.getStringSet("shared_sites",Collections.<String>emptySet()).contains(scope)
+                && prefs.getStringSet("shared_accounts",Collections.<String>emptySet()).contains(account)
+                && credential.isCurrent();
+    }
+
     static Map<String, String> authorizedSiteAccounts(Context ctx, String scope) {
         SharedPreferences prefs = ctx.getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE);
         Set<String> allowed = prefs.getStringSet("shared_sites", Collections.<String>emptySet());
@@ -3629,12 +3648,12 @@ final class NetdiskCookieSync {
         String scope = siteScope(effCfg, site);
         if (scope.isEmpty() || effCfg == null) return false;
         if (!isDriveCredentialSynced(a, dk)) return false;
-        if (authorizedSiteAccounts(a, scope).containsKey(dk)) return false;
+        if (hasPlaybackGrant(authorizedSiteAccounts(a, scope), dk)) return false;
         Context app = a.getApplicationContext();
         if (app == null) app = a;
         synchronized (SYNC_LOCK) {
             if (!isDriveCredentialSynced(app, dk)) return false;
-            if (authorizedSiteAccounts(app, scope).containsKey(dk)) return false;
+            if (hasPlaybackGrant(authorizedSiteAccounts(app, scope), dk)) return false;
             SharedPreferences vaultSp =
                     app.getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE);
             Set<String> accounts =

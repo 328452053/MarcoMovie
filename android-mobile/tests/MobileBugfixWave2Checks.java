@@ -1396,7 +1396,7 @@ public final class MobileBugfixWave2Checks {
                         && inlineSrc.contains("playbackErrored = true;")
                         && inlineSrc.contains("&& !playbackErrored")
                         && netdiskLibSrc.contains("boolean sleptFor404 = false;")
-                        && netdiskLibSrc.contains("boolean resavedFor404 = false;")
+                        && !netdiskLibSrc.contains("resavedFor404") && netdiskLibSrc.contains("boolean refreshedFor412 = false;")
                         && netdiskLibSrc.contains("if (!guard.isCurrent()) return null;"),
                 "Audit 9f: Detail rebind/multipage/line-hop, inline failure loop guard, and Quark 404/412 retry budget wired");
 
@@ -1711,16 +1711,17 @@ public final class MobileBugfixWave2Checks {
                 "Audit 12c: applyCandidateHeaders preserves episode-level headers and applies case-insensitive candidate overrides");
 
         // 12d. Static wiring checks for CspEngine HLS lease release, MediaDiskCache exact block guard,
-        //      and PersonalNetdiskLibrary trimQuarkTempFolderBestEffort guard
+        //      and PersonalNetdiskLibrary scoped transfer cleanup
         check(
-                cspSrc.contains("if (HlsStreamProxy.looksLikeHls(next.upstreamUrl, \"\"))")
-                        && cspSrc.contains("proxy.releaseLease(next);")
+                netdiskLibSrc.contains("HlsStreamProxy.looksLikeHls(lease.upstreamUrl, \"\")")
+                        && netdiskLibSrc.contains("if (hls) proxy.releaseLease(lease);")
                         && diskCacheSrc.contains("cached != null && cached.length >= expectedBlockLen")
                         && diskCacheSrc.contains("catch (java.io.FileNotFoundException prunedConcurrently)")
                         && diskCacheSrc.contains("firstBlock.length == expectedFirstLen")
                         && diskCacheSrc.contains("firstBlock.length == BLOCK_SIZE")
-                        && netdiskLibSrc.contains(
-                                "httpRequest(\"GET\", url, quarkCookieHeaders(cookies, false), null, cookies);\n            if (!guard.isCurrent()) return;"),
+                        && !netdiskLibSrc.contains("trimQuarkTempFolderBestEffort")
+                        && netdiskLibSrc.contains("!r.matches(page.items.get(0)) || !guard.isCurrent()")
+                        && netdiskLibSrc.contains("new JSONArray().put(r.fid)"),
                 "Audit 12d: Round 4 fixes wired across Quark HLS handoff, MediaDiskCache truncation/TOCTOU guards, and temp-folder deletion guard");
     }
 }

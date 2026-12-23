@@ -1078,7 +1078,7 @@ final class MobileLivePage {
 
             FrameLayout refreshBtn = new FrameLayout(a);
             refreshBtn.setTag("live-refresh-btn");
-            refreshBtn.setBackground(MobileTheme.subtleBg(a, 999));
+            refreshBtn.setBackground(MobileTheme.pillBg(a, false, 999));
             refreshBtn.setContentDescription("刷新频道列表");
             MobileIcons.IconView refIcon =
                     MobileIcons.create(a, MobileIcons.IC_REFRESH, 16f, p.textSecondary);
@@ -3381,7 +3381,7 @@ final class MobileLivePage {
                     LinearLayout addLive = a.row();
                     addLive.setGravity(Gravity.CENTER_VERTICAL);
                     addLive.setPadding(a.dp(11), a.dp(6), a.dp(12), a.dp(6));
-                    addLive.setBackground(MobileTheme.subtleBg(a, 999));
+                    addLive.setBackground(MobileTheme.pillBg(a, false, 999));
                     MobileIcons.IconView plus =
                             MobileIcons.create(a, MobileIcons.IC_PLUS, 12.5f, p.accent);
                     LinearLayout.LayoutParams plp =

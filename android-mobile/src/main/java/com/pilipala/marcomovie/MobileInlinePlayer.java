@@ -111,7 +111,6 @@ final class MobileInlinePlayer {
     private final TextView statusLabel;
     private final LinearLayout retryBtn;
     private final TextView retryLbl;
-    private String ucSharePage = "";
     private boolean renewedDriveStream;
     private long lastDriveRenewAtMs;
     private int driveRenewCount;
@@ -1071,10 +1070,6 @@ final class MobileInlinePlayer {
 
     private void retryInlineLoad() {
         if (closed) return;
-        if (!ucSharePage.isEmpty()) {
-            PlaybackController.openUcSharePage(a, ucSharePage);
-            return;
-        }
         if (resolvedEpisode != null && !streamDrive().isEmpty()) {
             if (site != null && video != null && activeLine != null && rawEpisode != null) {
                 startEpisode(site, video, activeLine, rawEpisode, tmdbId, isTv, seasonNum, epNum);
@@ -1122,11 +1117,6 @@ final class MobileInlinePlayer {
                         ? resolvedEpisode.url
                         : (rawEpisode != null && rawEpisode.url != null ? rawEpisode.url : "");
         return NetdiskStore.detectDriveKeyFromLineName(rawUrl);
-    }
-
-    void offerUcSharePage(String page) {
-        ucSharePage = page;
-        retryLbl.setText("查看 UC 官方分享");
     }
 
     boolean isActiveForPip() {
@@ -1252,8 +1242,7 @@ final class MobileInlinePlayer {
         setCenterPlayVisible(showCenter);
     }
 
-    private void showInlineLoading(String message) {
-        ucSharePage = "";
+    void showInlineLoading(String message) {
         if (statusLabel != null) {
             statusLabel.setText(message == null ? "" : message);
         }
@@ -1269,7 +1258,6 @@ final class MobileInlinePlayer {
 
     private void showInlineFailure(String message) {
         playbackErrored = true;
-        ucSharePage = "";
         pendingExpandFullscreen = false;
         pendingExpandShortDrama = false;
         retryLbl.setText("点击重试");
@@ -1287,7 +1275,6 @@ final class MobileInlinePlayer {
     }
 
     private void hideInlineStatus() {
-        ucSharePage = "";
         if (retryBtn != null) {
             retryBtn.setVisibility(View.GONE);
         }
@@ -2383,6 +2370,7 @@ final class MobileInlinePlayer {
                     if (closed || serial != loadSerial || player != mp) {
                         return;
                     }
+                    PlaybackController.finishCloudTransfer(a, resolvedEpisode, mp);
                     if (!stepNextEpisode()) {
                         completed = true;
                         userPaused = true;

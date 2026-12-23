@@ -377,7 +377,7 @@ final class MobileProfile {
         albumBtn.setTypeface(null, Typeface.BOLD);
         albumBtn.setGravity(Gravity.CENTER);
         albumBtn.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
-        albumBtn.setBackground(MobileTheme.subtleBg(a, 999));
+        albumBtn.setBackground(MobileTheme.pillBg(a, false, 999));
         MobileMotion.bindPress(albumBtn, 0.95f);
         albumBtn.setOnClickListener(
                 v -> {

@@ -299,117 +299,6 @@ final class MobileDynamicPill {
     }
 
     /**
-     * Sculpted frosted-glass outer capsule shell with directional top catchlight and crisp HWUI
-     * rounded shadow outline — cool silver-pearl frosted tray in Light Mode so luminous ceramic
-     * cards pop crisply, and smoked obsidian glass in Dark Mode.
-     */
-    private static final class CapsuleShellDrawable extends Drawable {
-        private final boolean isDark;
-        private final float radiusPx;
-        private final float strokePx;
-        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint innerHighlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF rect = new RectF();
-        private final RectF insetRect = new RectF();
-
-        CapsuleShellDrawable(boolean isDark, float radiusPx, float strokePx) {
-            this.isDark = isDark;
-            this.radiusPx = radiusPx;
-            this.strokePx = Math.max(1f, strokePx);
-            rimPaint.setStyle(Paint.Style.STROKE);
-            rimPaint.setStrokeWidth(this.strokePx);
-            innerHighlightPaint.setStyle(Paint.Style.STROKE);
-            innerHighlightPaint.setStrokeWidth(this.strokePx);
-        }
-
-        @Override
-        protected void onBoundsChange(Rect b) {
-            super.onBoundsChange(b);
-            if (b.width() <= 0 || b.height() <= 0) return;
-            rect.set(b.left, b.top, b.right, b.bottom);
-            float half = strokePx * 0.5f;
-            insetRect.set(b.left + half, b.top + half, b.right - half, b.bottom - half);
-            fillPaint.setShader(
-                    new LinearGradient(
-                            0f,
-                            b.top,
-                            0f,
-                            b.bottom,
-                            isDark ? 0xF2171B26 : 0xF4EAEFF7,
-                            isDark ? 0xF80A0D15 : 0xF6D8E0EE,
-                            Shader.TileMode.CLAMP));
-            rimPaint.setShader(
-                    new LinearGradient(
-                            0f,
-                            b.top,
-                            0f,
-                            b.bottom,
-                            isDark ? 0x42FFFFFF : 0xF4FFFFFF,
-                            isDark ? 0x16FFFFFF : 0x260F172A,
-                            Shader.TileMode.CLAMP));
-            innerHighlightPaint.setShader(
-                    new LinearGradient(
-                            0f,
-                            b.top,
-                            0f,
-                            b.top + b.height() * 0.45f,
-                            isDark ? 0x1EFFFFFF : 0x80FFFFFF,
-                            Color.TRANSPARENT,
-                            Shader.TileMode.CLAMP));
-        }
-
-        @Override
-        public void draw(Canvas canvas) {
-            if (rect.isEmpty()) return;
-            float r = Math.min(radiusPx, Math.min(rect.width(), rect.height()) * 0.5f);
-            canvas.drawRoundRect(rect, r, r, fillPaint);
-            canvas.drawRoundRect(insetRect, r, r, rimPaint);
-            canvas.save();
-            canvas.clipRect(rect.left, rect.top, rect.right, rect.top + rect.height() * 0.45f);
-            float inset2 = strokePx * 1.5f;
-            canvas.drawRoundRect(
-                    rect.left + inset2,
-                    rect.top + inset2,
-                    rect.right - inset2,
-                    rect.bottom - inset2,
-                    Math.max(1f, r - inset2),
-                    Math.max(1f, r - inset2),
-                    innerHighlightPaint);
-            canvas.restore();
-        }
-
-        @Override
-        public void getOutline(Outline outline) {
-            if (Build.VERSION.SDK_INT >= 21) {
-                Rect b = getBounds();
-                if (!b.isEmpty()) {
-                    float r = Math.min(radiusPx, Math.min(b.width(), b.height()) * 0.5f);
-                    outline.setRoundRect(b, r);
-                }
-            }
-        }
-
-        @Override
-        public void setAlpha(int alpha) {
-            fillPaint.setAlpha(alpha);
-            rimPaint.setAlpha(alpha);
-            invalidateSelf();
-        }
-
-        @Override
-        public void setColorFilter(ColorFilter cf) {
-            fillPaint.setColorFilter(cf);
-            invalidateSelf();
-        }
-
-        @Override
-        public int getOpacity() {
-            return PixelFormat.TRANSLUCENT;
-        }
-    }
-
-    /**
      * Day/Night adaptive tactile card surface (cached GPU shaders, ZERO per-frame allocations):
      * 135° satin ceramic/metallic base gradient + soft radial ambient halo + diagonal specular
      * glass sheen + top-lit bevel rim + real HWUI rounded elevation shadow.
@@ -574,107 +463,6 @@ final class MobileDynamicPill {
         }
     }
 
-    /** Sculpted frosted glass circular action medallion for Search &amp; Settings buttons. */
-    private static final class SculptedActionDrawable extends Drawable {
-        private final boolean isDark;
-        private final boolean active;
-        private final int accentColor;
-        private final float strokePx;
-        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF rect = new RectF();
-        private final RectF insetRect = new RectF();
-
-        SculptedActionDrawable(boolean isDark, boolean active, int accentColor, float strokePx) {
-            this.isDark = isDark;
-            this.active = active;
-            this.accentColor = accentColor;
-            this.strokePx = Math.max(1f, strokePx);
-            rimPaint.setStyle(Paint.Style.STROKE);
-            rimPaint.setStrokeWidth(this.strokePx);
-        }
-
-        @Override
-        protected void onBoundsChange(Rect b) {
-            super.onBoundsChange(b);
-            if (b.width() <= 0 || b.height() <= 0) return;
-            rect.set(b.left, b.top, b.right, b.bottom);
-            float half = strokePx * 0.5f;
-            insetRect.set(b.left + half, b.top + half, b.right - half, b.bottom - half);
-            if (active) {
-                int topTint = blendWhite(accentColor, 0.22f);
-                fillPaint.setShader(
-                        new LinearGradient(
-                                0f, b.top, 0f, b.bottom, topTint, accentColor, Shader.TileMode.CLAMP));
-                rimPaint.setShader(
-                        new LinearGradient(
-                                0f, b.top, 0f, b.bottom, 0x70FFFFFF, 0x18FFFFFF, Shader.TileMode.CLAMP));
-            } else {
-                fillPaint.setShader(
-                        new LinearGradient(
-                                0f,
-                                b.top,
-                                0f,
-                                b.bottom,
-                                isDark ? 0x2EFFFFFF : 0xFAFFFFFF,
-                                isDark ? 0x12FFFFFF : 0xE6E4EAF4,
-                                Shader.TileMode.CLAMP));
-                rimPaint.setShader(
-                        new LinearGradient(
-                                0f,
-                                b.top,
-                                0f,
-                                b.bottom,
-                                isDark ? 0x46FFFFFF : 0xFFFFFFFF,
-                                isDark ? 0x14FFFFFF : 0x240F172A,
-                                Shader.TileMode.CLAMP));
-            }
-        }
-
-        private static int blendWhite(int color, float ratio) {
-            int r = (int) (Color.red(color) + (255 - Color.red(color)) * ratio);
-            int g = (int) (Color.green(color) + (255 - Color.green(color)) * ratio);
-            int bl = (int) (Color.blue(color) + (255 - Color.blue(color)) * ratio);
-            return Color.argb(255, Math.min(255, r), Math.min(255, g), Math.min(255, bl));
-        }
-
-        @Override
-        public void draw(Canvas canvas) {
-            if (rect.isEmpty()) return;
-            float r = Math.min(rect.width(), rect.height()) * 0.5f;
-            canvas.drawRoundRect(rect, r, r, fillPaint);
-            canvas.drawRoundRect(insetRect, r, r, rimPaint);
-        }
-
-        @Override
-        public void getOutline(Outline outline) {
-            if (Build.VERSION.SDK_INT >= 21) {
-                Rect b = getBounds();
-                if (!b.isEmpty()) {
-                    outline.setOval(b);
-                }
-            }
-        }
-
-        @Override
-        public void setAlpha(int alpha) {
-            fillPaint.setAlpha(alpha);
-            rimPaint.setAlpha(alpha);
-            invalidateSelf();
-        }
-
-        @Override
-        public void setColorFilter(ColorFilter cf) {
-            fillPaint.setColorFilter(cf);
-            invalidateSelf();
-        }
-
-        @Override
-        public int getOpacity() {
-            return PixelFormat.TRANSLUCENT;
-        }
-    }
-
     static final class Controller {
         final FrameLayout hostStage;
         final LinearLayout pillBody;
@@ -750,7 +538,7 @@ final class MobileDynamicPill {
             pillBody.setGravity(Gravity.CENTER_VERTICAL);
             pillBody.setPadding(a.dp(10), 0, a.dp(10), 0);
             pillBody.setBackground(
-                    new CapsuleShellDrawable(p.isDark, radiusPx, MobileTheme.hairlinePx(a)));
+                    new MobileTheme.CapsuleShellDrawable(p.isDark, radiusPx, MobileTheme.hairlinePx(a)));
             UiCompat.setElevation(pillBody, elev);
             pillBody.setClickable(true);
 
@@ -1417,13 +1205,13 @@ final class MobileDynamicPill {
             float stroke = MobileTheme.hairlinePx(a);
 
             searchBtn.setBackground(
-                    new SculptedActionDrawable(p.isDark, searchAct, p.accent, stroke));
+                    new MobileTheme.SculptedActionDrawable(p.isDark, searchAct, p.accent, stroke));
             UiCompat.setElevation(searchBtn, a.dp(searchAct ? 4f : (p.isDark ? 1.5f : 2.5f)));
             searchIcon.setTint(searchAct ? p.accentOnFill : p.textPrimary);
             searchIcon.setFilled(searchAct);
 
             settingsBtn.setBackground(
-                    new SculptedActionDrawable(p.isDark, settingsAct, p.accent, stroke));
+                    new MobileTheme.SculptedActionDrawable(p.isDark, settingsAct, p.accent, stroke));
             UiCompat.setElevation(settingsBtn, a.dp(settingsAct ? 4f : (p.isDark ? 1.5f : 2.5f)));
             settingsIcon.setTint(settingsAct ? p.accentOnFill : p.textPrimary);
             settingsIcon.setFilled(settingsAct);

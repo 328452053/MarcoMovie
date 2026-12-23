@@ -2966,7 +2966,7 @@ final class MobileRootShell {
             TextView manageBtn = a.text("全部分组与整理", 13f, p.textPrimary);
             manageBtn.setTypeface(null, Typeface.BOLD);
             manageBtn.setGravity(Gravity.CENTER);
-            manageBtn.setBackground(MobileTheme.subtleBg(a, 999));
+            manageBtn.setBackground(MobileTheme.pillBg(a, false, 999));
             MobileMotion.bindPress(manageBtn, 0.95f);
             manageBtn.setOnClickListener(
                     v -> {
@@ -3196,7 +3196,7 @@ final class MobileRootShell {
                                     moreBtn.setTypeface(null, Typeface.BOLD);
                                     moreBtn.setGravity(Gravity.CENTER);
                                     moreBtn.setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10));
-                                    moreBtn.setBackground(MobileTheme.subtleBg(a, 14));
+                                    moreBtn.setBackground(MobileTheme.pillBg(a, false, 999));
                                     MobileMotion.bindPress(moreBtn, 0.96f);
                                     moreBtn.setOnClickListener(v -> appendChunk[0].run());
                                     LinearLayout.LayoutParams mlp =
@@ -3218,7 +3218,7 @@ final class MobileRootShell {
             TextView fullPickerBtn = a.text("管理线路", 12.5f, p.textPrimary);
             fullPickerBtn.setTypeface(null, Typeface.BOLD);
             fullPickerBtn.setGravity(Gravity.CENTER);
-            fullPickerBtn.setBackground(MobileTheme.subtleBg(a, 999));
+            fullPickerBtn.setBackground(MobileTheme.pillBg(a, false, 999));
             MobileMotion.bindPress(fullPickerBtn, 0.95f);
             fullPickerBtn.setOnClickListener(
                     v -> {
@@ -3237,7 +3237,7 @@ final class MobileRootShell {
                             p.textPrimary);
             depotBtn.setTypeface(null, Typeface.BOLD);
             depotBtn.setGravity(Gravity.CENTER);
-            depotBtn.setBackground(MobileTheme.subtleBg(a, 999));
+            depotBtn.setBackground(MobileTheme.pillBg(a, false, 999));
             MobileMotion.bindPress(depotBtn, 0.95f);
             depotBtn.setOnClickListener(
                     v -> {

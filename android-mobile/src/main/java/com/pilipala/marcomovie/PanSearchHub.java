@@ -97,9 +97,11 @@ final class PanSearchHub {
                             + "|pan\\.baidu\\.com/s/[A-Za-z0-9_-]+"
                             + "|(?:www\\.)?(?:aliyundrive|alipan)\\.com/s/[A-Za-z0-9_-]+"
                             + "|(?:115|115cdn|anxia)\\.com/s/[A-Za-z0-9_-]+"
-                            + "|cloud\\.189\\.cn/t/[A-Za-z0-9_-]+"
+                            + "|(?:h5\\.)?cloud\\.189\\.cn/(?:t/[A-Za-z0-9_-]+|web/share|share\\.html)"
+                            + "|(?:caiyun|yun)\\.139\\.com/(?:w/i/[A-Za-z0-9_-]+|m/i)"
+                            + "|(?:www\\.)?guangyapan\\.com/s/[A-Za-z0-9_-]+"
                             + "|pan\\.xunlei\\.com/s/[A-Za-z0-9_-]+"
-                            + "|(?:www\\.)?(?:123pan|123684|123865|123912)\\.com/s/[A-Za-z0-9_-]+"
+                            + "|(?:www\\.)?(?:(?:123pan|123684|123865|123912|123592)\\.com|123pan\\.cn)/s/[A-Za-z0-9_-]+(?:\\.html)?"
                             + "|mypikpak\\.com/s/[A-Za-z0-9_-]+)"
                             + "(?:\\?[^\\s\"'<>\\]\\)]*)?)",
                     Pattern.CASE_INSENSITIVE);
@@ -634,8 +636,38 @@ final class PanSearchHub {
                 NetdiskStore.KeyValueStore store = NetdiskStore.storeFor(activity);
                 String quarkCred = NetdiskStore.getCredential(store, NetdiskStore.DRIVE_QUARK);
                 String ucCred = NetdiskStore.getCredential(store, NetdiskStore.DRIVE_UC);
+                if (target.startsWith(MobileShareReader.PREFIX)) {
+                    if (activity.privateMode) throw new IOException("隐私模式不读取网盘账号");
+                    JSONObject choice = MobileShareReader.decode(target);
+                    String link = choice.getString("share");
+                    String drive = MobileShareReader.key(link);
+                    PersonalNetdiskLibrary lib = new PersonalNetdiskLibrary(activity);
+                    if ("ali".equals(drive)) lib.prepareAliShare();
+                    String grant = NetdiskCookieSync.getDriveCredential(activity, drive);
+                    CloudMediaProxy.AccessGuard guard = () -> !activity.privateMode && !activity.isFinishing()
+                            && grant.equals(NetdiskCookieSync.getDriveCredential(activity, drive));
+                    MobileShareReader reader = lib.shareReader(link, grant, guard);
+                    MobileShareReader.Entry file = reader.verify(choice);
+                    if (file == null || !guard.isCurrent()) throw new IOException("分享文件已变化，请刷新后重新选择");
+                    CloudMediaProxy.Lease lease = null;
+                    try {
+                        lease = lib.openManagedShare(reader, file, guard);
+                    } catch (IOException unavailable) {
+                        // The user can explicitly approve a verified single-file copy below.
+                    }
+                    if (lease != null) return new JSONObject().put("parse",0)
+                            .put("url",CloudMediaProxy.shared().leaseUrl(lease)).toString();
+                    JSONObject failed = new JSONObject().put("url","").put("parse",0)
+                            .put("msg","网盘未提供可验证的直链，请核对授权或切换片源");
+                    if (("ali".equals(drive) || (MobileShareCopy.supported(drive) && reader.hasAccount()))
+                            && !grant.isEmpty() && guard.isCurrent()) {
+                        failed.put("mobileCopyDrive",drive).put(drive+"FileName",file.name).put(drive+"FileSize",file.size)
+                                .put("nativeTransferSelection",choice.toString());
+                    }
+                    return failed.toString();
+                }
                 String lowerFlag = flag == null ? "" : flag.toLowerCase(Locale.ROOT);
-                if ((lowerFlag.contains("夸克")
+                if (!activity.privateMode && (lowerFlag.contains("夸克")
                                 || lowerFlag.contains("quark")
                                 || target.contains("pan.quark.cn")
                                 || target.contains("++"))
@@ -650,22 +682,26 @@ final class PanSearchHub {
                         final String expected = quarkCred;
                         CloudMediaProxy.AccessGuard guard =
                                 () ->
-                                        expected.equals(
+                                        !activity.privateMode && expected.equals(
                                                 NetdiskStore.getCredential(
                                                         NetdiskStore.storeFor(activity),
                                                         NetdiskStore.DRIVE_QUARK));
-                        CloudMediaProxy.Lease lease =
-                                new PersonalNetdiskLibrary(activity)
-                                        .openQuarkShare(spec, quarkCred, guard);
-                        if (lease != null) {
-                            JSONObject res = new JSONObject();
-                            res.put("url", CloudMediaProxy.shared().leaseUrl(lease));
-                            res.put("parse", 0);
-                            return res.toString();
+                        JSONObject selected = new PersonalNetdiskLibrary(activity)
+                                .selectedQuarkFile(spec, quarkCred, guard);
+                        if (selected != null && guard.isCurrent()) {
+                            // Only pass the selected share identity to the player. The native
+                            // resolver will request fresh file metadata after confirmation.
+                            JSONObject item = new JSONObject().put("sId", spec.shareId).put("fid", spec.fid)
+                                    .put("pdir_fid", spec.pdirFid).put("passcode", spec.passcode)
+                                    .put("size", selected.getLong("size"));
+                            return new JSONObject().put("url", "").put("nativeTransferSelection", item.toString())
+                                    .put("quarkFileName", selected.getString("name"))
+                                    .put("quarkFileSize", selected.getLong("size"))
+                                    .put("msg", "夸克分享需要转存后播放").toString();
                         }
                     }
                 }
-                if ((lowerFlag.contains("uc")
+                if (!activity.privateMode && (lowerFlag.contains("uc")
                                 || lowerFlag.contains("优汐")
                                 || target.contains(".uc.cn")
                                 || (target.startsWith("{") && target.contains("\"share_fid_token\"")))
@@ -676,16 +712,19 @@ final class PanSearchHub {
                         ucJson = resolveFirstUcVideoSpecJsonFromShareUrl(ucJson, ucCred);
                     }
                     if (ucJson != null && ucJson.startsWith("{")) {
-                        final String expected = ucCred;
-                        CloudMediaProxy.AccessGuard guard =
-                                () ->
-                                        expected.equals(
-                                                NetdiskStore.getCredential(
-                                                        NetdiskStore.storeFor(activity),
-                                                        NetdiskStore.DRIVE_UC));
-                        CloudMediaProxy.Lease lease =
-                                new PersonalNetdiskLibrary(activity)
-                                        .openUcShare(new JSONObject(ucJson), ucCred, guard);
+                        CloudMediaProxy.AccessGuard current = NetdiskStore.credentialGuard(
+                                store, NetdiskStore.DRIVE_UC, ucCred);
+                        CloudMediaProxy.AccessGuard guard = () -> !activity.privateMode && current.isCurrent();
+                        CloudMediaProxy.Lease lease;
+                        try {
+                            lease = new PersonalNetdiskLibrary(activity).openUcShare(new JSONObject(ucJson), ucCred, guard);
+                        } catch (PersonalNetdiskLibrary.PersonalCloudException failure) {
+                            if (!"uc_share_placeholder".equals(failure.code) || !guard.isCurrent()) throw failure;
+                            return new JSONObject().put("url", "").put("ucSharePlaceholder", true)
+                                    .put("nativeTransferSelection", ucJson)
+                                    .put("ucFileName", failure.ucFileName).put("ucFileSize", failure.ucFileSize)
+                                    .put("msg", "UC 分享暂时无法直接播放").toString();
+                        }
                         if (lease != null) {
                             JSONObject res = new JSONObject();
                             res.put("url", CloudMediaProxy.shared().leaseUrl(lease));
@@ -1576,7 +1615,9 @@ final class PanSearchHub {
                 || h.contains("天翼")) return "tianyi";
         if (u.contains("pan.xunlei.com") || h.contains("xunlei") || h.contains("迅雷"))
             return "xunlei";
-        if (u.contains("123pan.com")
+        if (u.contains("guangyapan.com") || h.contains("guangya") || h.contains("光鸭")) return "guangya";
+        if (u.contains("yun.139.com") || "139".equals(h) || h.contains("移动云")) return "139";
+        if (u.contains("123pan.cn") || u.contains("123592.com") || u.contains("123pan.com")
                 || u.contains("123684.com")
                 || u.contains("123865.com")
                 || u.contains("123912.com")
@@ -1593,6 +1634,8 @@ final class PanSearchHub {
         if ("115".equals(driveType)) return "115网盘";
         if ("tianyi".equals(driveType)) return "天翼云盘";
         if ("xunlei".equals(driveType)) return "迅雷云盘";
+        if ("guangya".equals(driveType)) return "光鸭盘";
+        if ("139".equals(driveType)) return "移动云盘";
         if ("123".equals(driveType)) return "123云盘";
         if ("pikpak".equals(driveType)) return "PikPak";
         return "网盘分享";
@@ -1648,6 +1691,8 @@ final class PanSearchHub {
         String ucCred = NetdiskStore.getCredential(store, NetdiskStore.DRIVE_UC);
 
         Map<String, List<String>> groupedEpisodes = new LinkedHashMap<>();
+        long nativeDeadline = System.nanoTime() + (hasPushAgent ? 6000L : HTTP_TOTAL_BUDGET_MS) * 1000000L;
+        int nativeReads = 0;
         for (ShareLinkEntry entry : rec.links) {
             List<String> expanded = null;
             if (!hasPushAgent) {
@@ -1657,10 +1702,34 @@ final class PanSearchHub {
                     expanded = tryExpandUcShareEpisodes(entry.shareUrl, ucCred);
                 }
             }
-            List<String> bucket = groupedEpisodes.get(entry.driveLabel);
+            if (a != null && !a.privateMode && !MobileShareReader.key(entry.shareUrl).isEmpty()
+                    && System.nanoTime() < nativeDeadline && nativeReads++ < PanSearchSupport.MAX_SHARE_TARGETS_PER_DETAIL) {
+                String drive = MobileShareReader.key(entry.shareUrl);
+                String grant = NetdiskCookieSync.getDriveCredential(a, drive);
+                if (!grant.isEmpty() || !("ali".equals(drive) || "115".equals(drive))) {
+                    try {
+                        MobileShareReader reader = new PersonalNetdiskLibrary(a).shareReader(entry.shareUrl,
+                                grant, () -> !a.privateMode && !a.isFinishing()
+                                        && grant.equals(NetdiskCookieSync.getDriveCredential(a,drive)),nativeDeadline);
+                        expanded = new ArrayList<>();
+                        for (MobileShareReader.Entry file : reader.videos())
+                            expanded.add(cleanEpisodeTitle(file.name) + "$" + reader.selection(file));
+                    } catch (Exception unavailable) {
+                        expanded = null;
+                    }
+                }
+            }
+            if (hasPushAgent && expanded != null && !expanded.isEmpty()) {
+                String alternate = entry.driveLabel + " · 订阅";
+                if (!groupedEpisodes.containsKey(alternate)) groupedEpisodes.put(alternate,new ArrayList<>());
+                groupedEpisodes.get(alternate).add(entry.episodeLabel + "$push://" + entry.shareUrl);
+            }
+            String group = expanded != null && !expanded.isEmpty() && !MobileShareReader.key(entry.shareUrl).isEmpty()
+                    ? entry.driveLabel + " · 直连" : entry.driveLabel;
+            List<String> bucket = groupedEpisodes.get(group);
             if (bucket == null) {
                 bucket = new ArrayList<>();
-                groupedEpisodes.put(entry.driveLabel, bucket);
+                groupedEpisodes.put(group, bucket);
             }
             if (expanded != null && !expanded.isEmpty()) {
                 bucket.addAll(expanded);
@@ -1863,6 +1932,9 @@ final class PanSearchHub {
                     spec.put("fid", fid);
                     spec.put("sId", pwdId);
                     spec.put("sToken", stoken);
+                    spec.put("size", f.optLong("size"));
+                    spec.put("passcode", passcode);
+                    spec.put("pdir_fid", f.optString("pdir_fid", "0"));
                     spec.put("share_fid_token", f.optString("share_fid_token", ""));
                     spec.put("fileName", name);
                     episodes.add(cleanEpisodeTitle(name) + "$" + spec.toString());

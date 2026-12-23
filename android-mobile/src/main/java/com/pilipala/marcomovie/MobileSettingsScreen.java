@@ -235,7 +235,7 @@ final class MobileSettingsScreen {
         navRow.setPadding(0, 0, 0, a.dp(16));
 
         FrameLayout backBtn = new FrameLayout(a);
-        backBtn.setBackground(MobileTheme.subtleBg(a, 999));
+        backBtn.setBackground(MobileTheme.pillBg(a, false, 999));
         MobileIcons.IconView backIcon =
                 MobileIcons.create(a, MobileIcons.IC_BACK, 18f, p.textPrimary);
         backIcon.setStrokeWidthUnits(2.2f);
@@ -2708,7 +2708,7 @@ final class MobileSettingsScreen {
         LinearLayout pill = a.row();
         pill.setTag(tagKey);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setBackground(MobileTheme.subtleBg(a, 12));
+        pill.setBackground(MobileTheme.pillBg(a, false, 999));
         pill.setPadding(a.dp(10), a.dp(10), a.dp(10), a.dp(10));
         pill.addView(
                 MobileIcons.badge(a, icon, tint, 28, 15),
@@ -4139,7 +4139,7 @@ final class MobileSettingsScreen {
                         boolean sel = anchors[i] == curAnchor[0];
                         chipViews[i].setTextColor(sel ? p.accentOnFill : p.textPrimary);
                         chipViews[i].setBackground(
-                                sel ? a.bg(p.accent, 999) : MobileTheme.subtleBg(a, 999));
+                                sel ? MobileTheme.accentPillBg(a, 999) : MobileTheme.pillBg(a, false, 999));
                     }
                     previewStage.post(
                             () -> {
@@ -5106,7 +5106,7 @@ final class MobileSettingsScreen {
         LinearLayout btn = a.row();
         btn.setGravity(Gravity.CENTER_VERTICAL);
         btn.setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(10));
-        btn.setBackground(MobileTheme.subtleBg(a, 12));
+        btn.setBackground(MobileTheme.pillBg(a, false, 999));
 
         TextView tv = a.text(labelText, 13.5f, p.textPrimary);
         tv.setTypeface(null, Typeface.BOLD);

@@ -460,7 +460,7 @@ final class MobileLibraryPage {
         layoutSwitcher.setTag("history-layout-switcher");
         layoutSwitcher.setGravity(Gravity.CENTER_VERTICAL);
         layoutSwitcher.setPadding(a.dp(2.5f), a.dp(2.5f), a.dp(2.5f), a.dp(2.5f));
-        layoutSwitcher.setBackground(MobileTheme.subtleBg(a, 999));
+        layoutSwitcher.setBackground(MobileTheme.pillBg(a, false, 999));
 
         for (int m = 0; m < HISTORY_LAYOUT_ICONS.length; m++) {
             final int mode = m;
@@ -496,7 +496,7 @@ final class MobileLibraryPage {
 
         FrameLayout clearAll = new FrameLayout(a);
         clearAll.setContentDescription("清空观看历史");
-        clearAll.setBackground(MobileTheme.subtleBg(a, 999));
+        clearAll.setBackground(MobileTheme.pillBg(a, false, 999));
         MobileIcons.IconView trashIc = MobileIcons.create(a, MobileIcons.IC_TRASH, 14f, p.danger);
         clearAll.addView(
                 trashIc, new FrameLayout.LayoutParams(a.dp(14), a.dp(14), Gravity.CENTER));
@@ -790,7 +790,7 @@ final class MobileLibraryPage {
 
         if (!compactCard) {
             FrameLayout delBtn = new FrameLayout(a);
-            delBtn.setBackground(MobileTheme.subtleBg(a, 999));
+            delBtn.setBackground(MobileTheme.pillBg(a, false, 999));
             MobileIcons.IconView delIcon =
                     MobileIcons.create(a, MobileIcons.IC_TRASH, 15f, p.danger);
             delBtn.addView(
@@ -1270,7 +1270,7 @@ final class MobileLibraryPage {
             row.addView(info, new LinearLayout.LayoutParams(0, -2, 1f));
 
             FrameLayout removeBtn = new FrameLayout(a);
-            removeBtn.setBackground(MobileTheme.subtleBg(a, 999));
+            removeBtn.setBackground(MobileTheme.pillBg(a, false, 999));
             MobileIcons.IconView heartIcon =
                     MobileIcons.create(a, MobileIcons.IC_HEART_FILLED, 15f, p.danger);
             removeBtn.addView(

@@ -40,10 +40,79 @@ public final class PanSearchAdversarialChecks {
         testPushSiteRankingAdversarial();
         testDetailShareExpansionAndAdversarialLoops();
         testPushPlaybackCandidateSelection();
+        testResolvedLineOwnership();
+        testMobileControlsAndGrants();
         testGuardClassResolution();
         testCmsVodIdsSharePageAndRelativeExt();
         testFolderCycleAndCuratedRedirectOrder();
         System.out.println("Mobile PanSearchAdversarialChecks: " + passed + " checks passed");
+    }
+
+    private static void testMobileControlsAndGrants() throws Exception {
+        for (int width : new int[] {240, 280, 320, 360, 600, 840, 1024}) {
+            for (int font : new int[] {39, 52, 65, 78}) {
+                boolean stacked = MobileSearchPage.stackSearchModes(width, 48, font, 8);
+                int each = stacked ? (width - 6) / 2 : (width - 8 - 12) / 4;
+                check(each >= 48 && each >= font + 8, "search label fits at " + width + "/" + font);
+                if (width >= 600) check(!stacked, "wide modes share one row");
+            }
+        }
+        check(NetdiskCookieSync.isGuardCloudDriveSite("csp_UuSsGuard")
+                && NetdiskCookieSync.isGuardCloudDriveSite("csp_PushGuard")
+                && !NetdiskCookieSync.isGuardCloudDriveSite("csp_UnknownGuard"),
+                "known pan adapters accept scoped cloud config");
+        HashMap<String, String> grants = new HashMap<>();
+        grants.put("quark", "dummy");
+        check(!NetdiskCookieSync.hasPlaybackGrant(grants, "uc")
+                && !NetdiskCookieSync.hasPlaybackGrant(grants, "baidu"), "other drives do not grant access");
+        grants.put("uc_tv", "dummy");
+        check(NetdiskCookieSync.hasPlaybackGrant(grants, "uc")
+                && !NetdiskCookieSync.hasPlaybackGrant(grants, "baidu"), "UC TV grant is UC only");
+        check(PlaybackController.netdiskLoginRequired(new JSONObject().put("msg", "扫码超时请退出重进"))
+                && !PlaybackController.netdiskLoginRequired(new JSONObject().put("msg", "获取到无效链接")),
+                "distinguish QR timeout from invalid link");
+    }
+
+    private static void testResolvedLineOwnership() throws Exception {
+        Cms.Site search = makeSite("search", "盘搜", "csp_S_zpsGuard", true);
+        Cms.Site push = makeSite("push_agent", "推送", "csp_Push", false);
+        String detail = "{\"list\":[{\"vod_id\":\"id\",\"vod_name\":\"影片\","
+                + "\"vod_play_from\":\"优汐无限1$$$嘟嘟无限3$$$UC无限1$$$阿里云盘\","
+                + "\"vod_play_url\":\"第10集$uc-id$$$第3集$bd-id$$$正片$uc2-id$$$正片$ali-id\"}]}";
+        PanSearchSupport.PushExpansionResult expansion =
+                PanSearchSupport.expandTargetsViaPush(search, push,
+                        Collections.singletonList("https://drive.uc.cn/s/abc12345"), (ps,t) -> detail);
+        String mobile = "https://yun.139.com/w/i/demo";
+        check("139".equals(PanSearchHub.detectDriveType(mobile,"")) && Cms.isNetdiskSharePage(mobile)
+                && PanSearchHub.isShareLink(mobile),"139 delegated share");
+        Cms.Video mixed = Cms.listing("{\"list\":[{\"vod_id\":\"v\",\"vod_name\":\"电影\","
+                + "\"vod_play_from\":\"阿里直连$$$移动云盘\",\"vod_play_url\":\"第一集$mmshare:one$$$第二集$push://"
+                + mobile + "\"}]}").videos.get(0);
+        List<String> targets = PanSearchSupport.extractExpandableShareTargets(mixed,"v");
+        check(targets.equals(Collections.singletonList(mobile)), "only mobile subscription link sent for expansion");
+        PanSearchSupport.PushExpansionResult cm = PanSearchSupport.expandTargetsViaPush(search,push,targets,
+                (ps,t) -> "{\"list\":[{\"vod_id\":\"m\",\"vod_name\":\"电影\",\"vod_play_from\":\"移动云盘\","
+                        + "\"vod_play_url\":\"第二集$https://media.fixture.invalid/second.mp4\"}]}");
+        Cms.Video combined = PanSearchSupport.applyPushExpansion(mixed,"v",cm);
+        check(combined.lines.size()==2 && combined.lines.get(0).playbackSite==null
+                && combined.lines.get(0).episodes.get(0).url.equals("mmshare:one")
+                && combined.lines.get(1).playbackSite==push
+                && combined.lines.get(1).episodes.get(0).url.endsWith("second.mp4"),"139 and native share coexist");
+        Cms.Video video = PanSearchSupport.applyPushExpansion(null, "id", expansion);
+        JSONObject rule = new JSONObject()
+                .put("aliases", new JSONObject().put("嘟嘟无限3", "我的线路"))
+                .put("order", new JSONArray().put("嘟嘟无限3"));
+        List<Cms.Line> lines = PlaybackLineRules.applyToLines(video.lines, rule);
+        lines = PlaybackLineRules.applyToLines(lines, rule);
+        check(lines.size() == 4 && "我的线路".equals(lines.get(0).name), "renamed Baidu first");
+        for (Cms.Line line : lines) {
+            check(line.playbackSite == push, "line rules preserve the actual player and account scope");
+        }
+        check("bd-id".equals(lines.get(0).episodes.get(0).url)
+                        && "嘟嘟无限3".equals(lines.get(0).rawName()),
+                "Baidu plugin flag and exact episode remain intact");
+        check(PlaybackLineRules.applyToLines(Collections.singletonList(new Cms.Line()), null)
+                        .get(0).playbackSite == null, "ordinary source still uses its own engine");
     }
 
     private static void testConfigSiteClassification() {

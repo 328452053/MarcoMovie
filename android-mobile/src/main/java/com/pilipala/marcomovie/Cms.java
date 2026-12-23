@@ -713,6 +713,8 @@ public final class Cms {
                 case "115.com":
                 case "115cdn.com":
                 case "anxia.com":
+                case "guangyapan.com":
+                case "www.guangyapan.com":
                 case "mypikpak.com":
                     return SHARE_PATH.matcher(path).matches();
                 default:

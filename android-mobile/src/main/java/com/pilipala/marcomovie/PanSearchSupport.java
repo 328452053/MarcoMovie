@@ -427,7 +427,7 @@ final class PanSearchSupport {
                         if (!clean.isEmpty() && targets.size() < MAX_SHARE_TARGETS_PER_DETAIL) {
                             targets.add(clean);
                         }
-                    } else {
+                    } else if (!url.startsWith(MobileShareReader.PREFIX)) {
                         hasNonSharePlayable = true;
                     }
                 }
@@ -584,7 +584,23 @@ final class PanSearchSupport {
                 out.description = pv.description;
             }
         }
+        // The managed hub can already have expanded one or more native shares.
+        List<Cms.Line> nativeLines = new ArrayList<>();
+        if (original != null) {
+            for (Cms.Line line : original.lines) {
+                if (line == null || line.episodes.isEmpty()) continue;
+                boolean nativeOnly = true;
+                for (Cms.Episode episode : line.episodes) {
+                    if (episode == null || episode.url == null || !episode.url.startsWith(MobileShareReader.PREFIX)) {
+                        nativeOnly = false;
+                        break;
+                    }
+                }
+                if (nativeOnly) nativeLines.add(line);
+            }
+        }
         out.lines.clear();
+        out.lines.addAll(nativeLines);
         out.lines.addAll(expansion.lines);
         return out;
     }

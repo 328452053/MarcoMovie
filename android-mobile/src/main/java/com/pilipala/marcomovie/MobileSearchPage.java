@@ -5,6 +5,8 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.InsetDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -1634,6 +1636,49 @@ final class MobileSearchPage {
         }
     }
 
+    // Use the actual pane, including split windows and side rails. Each segment needs a
+    // touch target plus room for its widest label at the current system text size.
+    static boolean stackSearchModes(int width, int touch, int labelWidth, int gap) {
+        return width < 4 * Math.max(touch, labelWidth + gap) + 3 * gap;
+    }
+
+    private static TextView searchChoice(MainActivity a, String label, String description) {
+        TextView button = a.text(label, 13f, MobileTheme.of(a).textPrimary);
+        button.setContentDescription(description);
+        button.setGravity(Gravity.CENTER);
+        button.setSingleLine(true);
+        button.setEllipsize(TextUtils.TruncateAt.END);
+        button.setMinHeight(a.dp(48));
+        button.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
+        MobileMotion.bindPress(button, 0.96f);
+        return button;
+    }
+
+    // Keep the touch target at least 48dp high while drawing a compact inner capsule.
+    private static void searchCapsule(MainActivity a, TextView button, Drawable fill, int insetDp) {
+        int inset = a.dp(insetDp);
+        button.setBackground(fill == null ? null : new InsetDrawable(fill, 0, inset, 0, inset));
+        button.setPadding(a.dp(4), a.dp(9), a.dp(4), a.dp(9));
+    }
+
+    private static void selectSearchSegment(MainActivity a, TextView button, boolean selected) {
+        MobileTheme.Palette p = MobileTheme.of(a);
+        button.setSelected(selected);
+        button.setTextColor(selected ? p.textPrimary : p.textSecondary);
+        button.setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
+        button.setElevation(selected ? a.dp(1f) : 0);
+        searchCapsule(a, button, selected ? MobileTheme.selectedSegment(a) : null, 9);
+    }
+
+    private static LinearLayout searchPair(MainActivity a, TextView first, TextView second) {
+        LinearLayout pair = a.row();
+        pair.setBackground(MobileTheme.insetControl(a, MobileTheme.controlTray(a, 12), 0, 6));
+        pair.setPadding(a.dp(3), 0, a.dp(3), 0);
+        pair.addView(first, new LinearLayout.LayoutParams(0, -2, 1f));
+        pair.addView(second, new LinearLayout.LayoutParams(0, -2, 1f));
+        return pair;
+    }
+
     static void render(final MobileRootShell shell, final FrameLayout container) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
@@ -1714,16 +1759,15 @@ final class MobileSearchPage {
             FrameLayout backChip = new FrameLayout(a);
             backChip.setTag("search-back-btn");
             backChip.setContentDescription("返回");
-            backChip.setBackground(MobileTheme.unifiedChromeBg(a, false, 999f));
             MobileIcons.IconView backIc =
-                    MobileIcons.create(a, MobileIcons.IC_BACK, 16.5f, p.textPrimary);
+                    MobileIcons.create(a, MobileIcons.IC_BACK, 20f, p.textPrimary);
             backIc.setStrokeWidthUnits(2.1f);
             backChip.addView(
-                    backIc, new FrameLayout.LayoutParams(a.dp(16.5f), a.dp(16.5f), Gravity.CENTER));
+                    backIc, new FrameLayout.LayoutParams(a.dp(20), a.dp(20), Gravity.CENTER));
             MobileMotion.bindPress(backChip, 0.90f);
             backChip.setOnClickListener(v -> shell.returnFromOverlayTab());
-            LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(a.dp(38), a.dp(38));
-            bkLp.rightMargin = a.dp(8);
+            LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(a.dp(48), a.dp(48));
+            bkLp.leftMargin = -a.dp(10);
             searchRow.addView(backChip, bkLp);
         }
 
@@ -1740,28 +1784,32 @@ final class MobileSearchPage {
                             }
                             input.requestFocus();
                         });
-        searchRow.addView(searchBar, new LinearLayout.LayoutParams(0, a.dp(42), 1f));
+        searchBar.setMinimumHeight(a.dp(48));
+        searchBar.setPadding(a.dp(12), 0, 0, 0);
+        searchRow.addView(searchBar, new LinearLayout.LayoutParams(0, -2, 1f));
 
         FrameLayout pasteChip = new FrameLayout(a);
-        pasteChip.setBackground(MobileTheme.subtleBg(a, 14));
         pasteChip.setContentDescription("粘贴剪贴板");
         MobileIcons.IconView pasteIcon =
                 MobileIcons.create(a, MobileIcons.IC_CLIPBOARD, 17f, p.textSecondary);
         pasteChip.addView(
                 pasteIcon, new FrameLayout.LayoutParams(a.dp(17), a.dp(17), Gravity.CENTER));
         MobileMotion.bindPress(pasteChip, 0.92f);
-        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(a.dp(40), a.dp(42));
-        pLp.leftMargin = a.dp(8);
-        searchRow.addView(pasteChip, pLp);
+        // Paste replaces the decorative magnifier, so the editable area keeps its width.
+        searchBar.getChildAt(0).setVisibility(View.GONE);
+        searchBar.addView(pasteChip, new LinearLayout.LayoutParams(a.dp(48), a.dp(48)));
 
-        TextView goBtn = a.text("搜索", 13.5f, p.accentOnFill);
+        TextView goBtn = a.text("搜索", 15f, p.accent);
         goBtn.setTypeface(null, Typeface.BOLD);
         goBtn.setGravity(Gravity.CENTER);
-        goBtn.setPadding(a.dp(16), 0, a.dp(16), 0);
-        goBtn.setBackground(MobileTheme.accentPillBg(a, 14));
+        goBtn.setSingleLine(true);
+        goBtn.setMinWidth(a.dp(48));
+        goBtn.setMinHeight(a.dp(48));
+        goBtn.setPadding(a.dp(6), 0, a.dp(6), 0);
         MobileMotion.bindPress(goBtn, 0.94f);
-        LinearLayout.LayoutParams goLp = new LinearLayout.LayoutParams(-2, a.dp(42));
-        goLp.leftMargin = a.dp(8);
+        LinearLayout.LayoutParams goLp = new LinearLayout.LayoutParams(-2, -2);
+        goLp.leftMargin = a.dp(4);
+        goLp.rightMargin = -a.dp(6);
         searchRow.addView(goBtn, goLp);
 
         page.addView(searchRow, new LinearLayout.LayoutParams(-1, -2));
@@ -1776,57 +1824,109 @@ final class MobileSearchPage {
         };
         final Runnable[] retriggerActiveQueryRef = {null};
         final Runnable[] abortModeSessionRef = {null};
-        LinearLayout channelRow = a.row();
-        channelRow.setGravity(Gravity.CENTER_VERTICAL);
-        channelRow.setPadding(0, a.dp(10), 0, a.dp(2));
+        // Keep the query pinned. If the keyboard, a short window or large text crowds
+        // the page, filters and history scroll without consuming the whole results area.
+        ScrollView filters = new ScrollView(a) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                if (MeasureSpec.getMode(heightSpec) == MeasureSpec.AT_MOST) {
+                    int available = MeasureSpec.getSize(heightSpec);
+                    heightSpec = MeasureSpec.makeMeasureSpec(available / 2, MeasureSpec.AT_MOST);
+                }
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
+        LinearLayout controls = a.vertical();
+        filters.addView(controls, new FrameLayout.LayoutParams(-1, -2));
+        page.addView(filters, new LinearLayout.LayoutParams(-1, -2));
 
-        final TextView vodTabPill = a.text("订阅源搜索", 13f, p.textPrimary);
+        final TextView vodTabPill = searchChoice(a, "订阅源", "订阅源搜索");
         vodTabPill.setTag("mobile-search-tab-vod");
-        vodTabPill.setSingleLine(true);
-        vodTabPill.setPadding(a.dp(14), a.dp(7), a.dp(14), a.dp(7));
-        MobileMotion.bindPress(vodTabPill, 0.94f);
-        LinearLayout.LayoutParams vtLp = new LinearLayout.LayoutParams(-2, -2);
-        vtLp.rightMargin = a.dp(8);
-        channelRow.addView(vodTabPill, vtLp);
-
-        final TextView panTabPill = a.text("盘搜", 13f, p.textPrimary);
+        final TextView panTabPill = searchChoice(a, "盘搜", "盘搜");
         panTabPill.setTag("mobile-search-tab-pan");
-        panTabPill.setSingleLine(true);
-        panTabPill.setPadding(a.dp(16), a.dp(7), a.dp(16), a.dp(7));
-        MobileMotion.bindPress(panTabPill, 0.94f);
-        LinearLayout.LayoutParams ptLp = new LinearLayout.LayoutParams(-2, -2);
-        ptLp.rightMargin = a.dp(8);
-        channelRow.addView(panTabPill, ptLp);
-
-        View channelSpacer = new View(a);
-        channelRow.addView(channelSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
-
-        final TextView panConfigPill = a.text("盘搜配置", 12f, p.accent);
+        final boolean[] exactMode = {
+            a.mobilePrefs().getBoolean(Prefs.MOBILE_SEARCH_EXACT_MODE, false)
+        };
+        final TextView fuzzyPill = searchChoice(a, "模糊", "模糊聚合，精确命中优先");
+        final TextView exactPill = searchChoice(a, "精准", "精准匹配，仅显示完整片名一致的结果");
+        final LinearLayout channelRow = searchPair(a, vodTabPill, panTabPill);
+        final LinearLayout modeRow = searchPair(a, fuzzyPill, exactPill);
+        LinearLayout switches = new LinearLayout(a) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int gap = a.dp(8);
+                int labelWidth = (int) Math.ceil(vodTabPill.getPaint().measureText("订阅源"));
+                boolean stack = stackSearchModes(
+                        MeasureSpec.getSize(widthSpec), a.dp(48), labelWidth, gap);
+                setOrientation(stack ? VERTICAL : HORIZONTAL);
+                for (int i = 0; i < getChildCount(); i++) {
+                    LayoutParams lp = (LayoutParams) getChildAt(i).getLayoutParams();
+                    lp.width = stack ? -1 : 0;
+                    lp.weight = stack ? 0f : 1f;
+                    lp.leftMargin = !stack && i > 0 ? gap : 0;
+                    lp.topMargin = 0;
+                }
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
+        switches.setPadding(0, a.dp(2), 0, 0);
+        switches.addView(channelRow, new LinearLayout.LayoutParams(0, -2, 1f));
+        switches.addView(modeRow, new LinearLayout.LayoutParams(0, -2, 1f));
+        LinearLayout tools = a.row();
+        tools.addView(switches, new LinearLayout.LayoutParams(0, -2, 1f));
+        FrameLayout panConfigPill = new FrameLayout(a);
         panConfigPill.setTag("mobile-search-pan-config");
-        panConfigPill.setTypeface(null, Typeface.BOLD);
-        panConfigPill.setSingleLine(true);
-        panConfigPill.setPadding(a.dp(12), a.dp(6), a.dp(12), a.dp(6));
-        panConfigPill.setBackground(
-                a.bg(MobileTheme.withAlpha(p.accent, p.isDark ? 0x24 : 0x16), 999));
+        panConfigPill.setContentDescription("盘搜配置");
+        if (android.os.Build.VERSION.SDK_INT >= 26) panConfigPill.setTooltipText("盘搜配置");
+        panConfigPill.addView(MobileIcons.create(a, MobileIcons.IC_SETTINGS, 20f, p.textSecondary),
+                new FrameLayout.LayoutParams(a.dp(20), a.dp(20), Gravity.CENTER));
         MobileMotion.bindPress(panConfigPill, 0.94f);
-        channelRow.addView(panConfigPill, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams settingsLp = new LinearLayout.LayoutParams(a.dp(48), a.dp(48));
+        settingsLp.leftMargin = a.dp(4);
+        settingsLp.rightMargin = -a.dp(6);
+        settingsLp.topMargin = a.dp(2);
+        settingsLp.gravity = Gravity.TOP;
+        tools.addView(panConfigPill, settingsLp);
+        controls.addView(tools, new LinearLayout.LayoutParams(-1, -2));
+
+        final LinearLayout actions = a.row();
+        final LinearLayout subscriptionExtras = a.vertical();
+        final FrameLayout groupSlot = new FrameLayout(a);
+        groupSlot.setVisibility(View.GONE);
+        final boolean hasMultiDepots =
+                a.config != null && a.config.depots != null && a.config.depots.length() > 1;
+        final boolean hasScope = a.config != null && (!a.config.sites.isEmpty() || hasMultiDepots);
+        final TextView multiScopeBtn = searchChoice(a, "指定片源", "选择片源或仓库");
+        multiScopeBtn.setTag("search-multi-source-btn");
+        final TextView allDepotsBtn = searchChoice(a, hasMultiDepots ? "全仓搜索" : "全部片源",
+                hasMultiDepots ? "一键搜索全部仓库" : "搜索全部片源");
+        allDepotsBtn.setTag("search-all-depots-btn");
+        final TextView aiDiscoverPill =
+                AiBetaGate.isUnlocked(a) ? searchChoice(a, "AI 找片", "AI 找片") : null;
+        for (TextView action : new TextView[] {multiScopeBtn, allDepotsBtn, aiDiscoverPill}) {
+            if (action == null) continue;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+            if (action == allDepotsBtn || action == aiDiscoverPill) lp.leftMargin = a.dp(6);
+            actions.addView(action, lp);
+        }
+        if (aiDiscoverPill != null) {
+            searchCapsule(a, aiDiscoverPill, MobileTheme.pillBg(a, false, 999), 6);
+            aiDiscoverPill.setTextColor(p.accent);
+        }
+        actions.addView(groupSlot, new LinearLayout.LayoutParams(0, -2, 1f));
+        controls.addView(actions, new LinearLayout.LayoutParams(-1, -2));
+        controls.addView(subscriptionExtras, new LinearLayout.LayoutParams(-1, -2));
 
         final Runnable syncChannelPills =
                 () -> {
                     boolean pan = searchChannelMode[0] == PanSearchHub.MODE_PAN_SEARCH;
-                    vodTabPill.setTypeface(null, pan ? Typeface.NORMAL : Typeface.BOLD);
-                    vodTabPill.setTextColor(pan ? p.textSecondary : p.accentOnFill);
-                    vodTabPill.setBackground(
-                            pan ? MobileTheme.subtleBg(a, 999) : a.bg(p.accent, 999));
-
-                    panTabPill.setTypeface(null, pan ? Typeface.BOLD : Typeface.NORMAL);
-                    panTabPill.setTextColor(pan ? p.accentOnFill : p.textSecondary);
-                    panTabPill.setBackground(
-                            pan ? a.bg(p.accent, 999) : MobileTheme.subtleBg(a, 999));
-
+                    selectSearchSegment(a, vodTabPill, !pan);
+                    selectSearchSegment(a, panTabPill, pan);
+                    subscriptionExtras.setVisibility(!pan && hasScope ? View.VISIBLE : View.GONE);
+                    groupSlot.setVisibility(!pan && groupSlot.getChildCount() > 0 ? View.VISIBLE : View.GONE);
+                    multiScopeBtn.setVisibility(!pan && hasScope ? View.VISIBLE : View.GONE);
+                    allDepotsBtn.setVisibility(!pan && hasScope ? View.VISIBLE : View.GONE);
                     panConfigPill.setVisibility(
                             pan && !a.privateMode ? View.VISIBLE : View.GONE);
-                    input.setHint(pan ? "盘搜（PanSou / 自定义接口 / 订阅盘搜）…" : "搜索电影、剧集、动漫、综艺…");
+                    input.setHint(pan ? "搜索网盘资源" : "片名、首字母或演员");
                 };
         syncChannelPills.run();
 
@@ -1857,93 +1957,6 @@ final class MobileSearchPage {
                                         retriggerActiveQueryRef[0].run();
                                     }
                                 }));
-        page.addView(channelRow, new LinearLayout.LayoutParams(-1, -2));
-
-        // 1b. Fuzzy vs Exact Match mode toggle row (原 7: 精准搜索模式)
-        final boolean[] exactMode = {
-            a.mobilePrefs().getBoolean(Prefs.MOBILE_SEARCH_EXACT_MODE, false)
-        };
-        LinearLayout modeRow = a.row();
-        modeRow.setGravity(Gravity.CENTER_VERTICAL);
-        modeRow.setPadding(0, a.dp(10), 0, a.dp(2));
-
-        final TextView fuzzyPill = a.text("模糊聚合", 12.5f, p.textPrimary);
-        fuzzyPill.setSingleLine(true);
-        fuzzyPill.setPadding(a.dp(13), a.dp(6), a.dp(13), a.dp(6));
-        MobileMotion.bindPress(fuzzyPill, 0.94f);
-        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(-2, -2);
-        fLp.rightMargin = a.dp(8);
-        modeRow.addView(fuzzyPill, fLp);
-
-        final TextView exactPill = a.text("精准匹配", 12.5f, p.textPrimary);
-        exactPill.setSingleLine(true);
-        exactPill.setPadding(a.dp(13), a.dp(6), a.dp(13), a.dp(6));
-        MobileMotion.bindPress(exactPill, 0.94f);
-        LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(-2, -2);
-        eLp.rightMargin = a.dp(8);
-        modeRow.addView(exactPill, eLp);
-
-        final TextView modeHint = a.text("", 11.5f, p.textTertiary);
-        modeHint.setSingleLine(true);
-        modeHint.setEllipsize(TextUtils.TruncateAt.END);
-        modeRow.addView(modeHint, new LinearLayout.LayoutParams(0, -2, 1f));
-
-        final TextView aiDiscoverPill;
-        if (AiBetaGate.isUnlocked(a)) {
-            aiDiscoverPill = a.text("AI 找片", 12f, p.accent);
-            aiDiscoverPill.setTypeface(null, Typeface.BOLD);
-            aiDiscoverPill.setSingleLine(true);
-            aiDiscoverPill.setPadding(a.dp(11), a.dp(6), a.dp(11), a.dp(6));
-            aiDiscoverPill.setBackground(
-                    a.bg(MobileTheme.withAlpha(p.accent, p.isDark ? 0x26 : 0x16), 999));
-            MobileMotion.bindPress(aiDiscoverPill, 0.94f);
-            LinearLayout.LayoutParams aiLp = new LinearLayout.LayoutParams(-2, -2);
-            aiLp.leftMargin = a.dp(8);
-            modeRow.addView(aiDiscoverPill, aiLp);
-        } else {
-            aiDiscoverPill = null;
-        }
-        page.addView(modeRow, new LinearLayout.LayoutParams(-1, -2));
-
-        // 1c. Multi-depot / Multi-source scope selector + One-Tap Search All (指定片源多选 & 一键全搜)
-        LinearLayout scopeRow = a.row();
-        scopeRow.setGravity(Gravity.CENTER_VERTICAL);
-        scopeRow.setPadding(0, a.dp(6), 0, a.dp(2));
-
-        final boolean hasMultiDepots =
-                a.config != null && a.config.depots != null && a.config.depots.length() > 1;
-        final TextView multiScopeBtn = a.text(hasMultiDepots ? "指定片源 / 多仓" : "指定片源", 12f, p.textPrimary);
-        multiScopeBtn.setTag("search-multi-source-btn");
-        multiScopeBtn.setTypeface(null, Typeface.BOLD);
-        multiScopeBtn.setSingleLine(true);
-        multiScopeBtn.setEllipsize(TextUtils.TruncateAt.END);
-        multiScopeBtn.setPadding(a.dp(12), a.dp(6), a.dp(12), a.dp(6));
-        multiScopeBtn.setBackground(MobileTheme.subtleBg(a, 999));
-        MobileMotion.bindPress(multiScopeBtn, 0.94f);
-        LinearLayout.LayoutParams msLp = new LinearLayout.LayoutParams(-2, -2);
-        msLp.rightMargin = a.dp(8);
-        scopeRow.addView(multiScopeBtn, msLp);
-
-        final TextView allDepotsBtn = a.text(hasMultiDepots ? "一键全搜 (全仓)" : "全部片源", 12f, p.accent);
-        allDepotsBtn.setTag("search-all-depots-btn");
-        allDepotsBtn.setTypeface(null, Typeface.BOLD);
-        allDepotsBtn.setSingleLine(true);
-        allDepotsBtn.setPadding(a.dp(12), a.dp(6), a.dp(12), a.dp(6));
-        allDepotsBtn.setBackground(
-                a.bg(MobileTheme.withAlpha(p.accent, p.isDark ? 0x24 : 0x16), 999));
-        MobileMotion.bindPress(allDepotsBtn, 0.94f);
-        LinearLayout.LayoutParams adLp = new LinearLayout.LayoutParams(-2, -2);
-        adLp.rightMargin = a.dp(8);
-        scopeRow.addView(allDepotsBtn, adLp);
-
-        final TextView scopeSummaryTv = a.text("", 11f, p.textTertiary);
-        scopeSummaryTv.setSingleLine(true);
-        scopeSummaryTv.setEllipsize(TextUtils.TruncateAt.END);
-        scopeRow.addView(scopeSummaryTv, new LinearLayout.LayoutParams(0, -2, 1f));
-        if (a.config != null && (!a.config.sites.isEmpty() || hasMultiDepots)) {
-            page.addView(scopeRow, new LinearLayout.LayoutParams(-1, -2));
-        }
-
         // 1c-2. Quick-Switch Custom Search Groups Strip (多个自定义搜索分组一键切换)
         final HorizontalScrollView groupStripScroll = new HorizontalScrollView(a);
         groupStripScroll.setTag("search-group-chips-strip");
@@ -1953,7 +1966,7 @@ final class MobileSearchPage {
         groupStripRow.setGravity(Gravity.CENTER_VERTICAL);
         groupStripScroll.addView(groupStripRow);
         if (a.config != null && (!a.config.sites.isEmpty() || hasMultiDepots)) {
-            page.addView(groupStripScroll, new LinearLayout.LayoutParams(-1, -2));
+            subscriptionExtras.addView(groupStripScroll, new LinearLayout.LayoutParams(-1, -2));
         }
 
         // 1d. Active pinned-sources removable chip strip (visible whenever user pins fixed sources)
@@ -1966,7 +1979,7 @@ final class MobileSearchPage {
         pinnedStripRow.setGravity(Gravity.CENTER_VERTICAL);
         pinnedStripScroll.addView(pinnedStripRow);
         if (a.config != null && (!a.config.sites.isEmpty() || hasMultiDepots)) {
-            page.addView(pinnedStripScroll, new LinearLayout.LayoutParams(-1, -2));
+            subscriptionExtras.addView(pinnedStripScroll, new LinearLayout.LayoutParams(-1, -2));
         }
 
         final Runnable[] runSearchRefForChips = new Runnable[1];
@@ -1996,7 +2009,7 @@ final class MobileSearchPage {
                     if (activeGrp != null) {
                         multiScopeBtn.setText(
                                 "分组 · " + activeGrp.name + " (" + activeGrpAvailCount + ")");
-                        scopeSummaryTv.setText(
+                        multiScopeBtn.setContentDescription(
                                 "仅搜分组「"
                                         + activeGrp.name
                                         + "」的 "
@@ -2004,29 +2017,35 @@ final class MobileSearchPage {
                                         + " 个片源");
                     } else if (depCount > 0 && siteCount > 0) {
                         multiScopeBtn.setText("已选 " + depCount + "仓+" + siteCount + "源");
-                        scopeSummaryTv.setText("仅搜索已勾选的仓与片源");
+                        multiScopeBtn.setContentDescription("仅搜索已勾选的仓与片源");
                     } else if (depCount > 0 && customActive) {
                         multiScopeBtn.setText("多仓 · " + depCount + " 个子仓");
-                        scopeSummaryTv.setText("同步搜索已勾选子仓库");
+                        multiScopeBtn.setContentDescription("同步搜索已勾选子仓库");
                     } else if (siteCount > 0) {
                         multiScopeBtn.setText("固定源 · " + siteCount + " 个");
-                        scopeSummaryTv.setText("仅搜索已固定的 " + siteCount + " 个片源");
+                        multiScopeBtn.setContentDescription("仅搜索已固定的 " + siteCount + " 个片源");
                     } else {
-                        multiScopeBtn.setText(hasMultiDepots ? "指定片源 / 多仓" : "指定片源");
-                        scopeSummaryTv.setText(
+                        multiScopeBtn.setText(hasMultiDepots ? "选仓 / 片源" : "指定片源");
+                        multiScopeBtn.setContentDescription(
                                 hasMultiDepots ? ("当前仓库 · 共" + totalDepots + "子仓") : "当前全部可用片源");
                     }
                     // Issue #214: Mutually exclusive active pill styling matching 模糊/精准模式
+                    multiScopeBtn.setContentDescription(multiScopeBtn.getText() + "，"
+                            + multiScopeBtn.getContentDescription());
+                    multiScopeBtn.setSelected(customActive);
+                    allDepotsBtn.setSelected(!customActive);
                     multiScopeBtn.setTextColor(customActive ? p.accent : p.textSecondary);
                     multiScopeBtn.setTypeface(null, customActive ? Typeface.BOLD : Typeface.NORMAL);
-                    multiScopeBtn.setBackground(MobileTheme.pillBg(a, customActive, 999));
+                    searchCapsule(a, multiScopeBtn, customActive ? MobileTheme.pillBg(a, true, 11) : null, 7);
 
                     allDepotsBtn.setTextColor(!customActive ? p.accent : p.textSecondary);
                     allDepotsBtn.setTypeface(null, !customActive ? Typeface.BOLD : Typeface.NORMAL);
-                    allDepotsBtn.setBackground(MobileTheme.pillBg(a, !customActive, 999));
+                    searchCapsule(a, allDepotsBtn, !customActive ? MobileTheme.pillBg(a, true, 11) : null, 7);
 
                     // Render Quick-Switch Custom Search Groups Strip
                     groupStripRow.removeAllViews();
+                    groupSlot.removeAllViews();
+                    groupSlot.setVisibility(View.GONE);
                     if (a.config != null && !a.config.sites.isEmpty()) {
                         groupStripScroll.setVisibility(View.VISIBLE);
                         Set<String> availKeys = new LinkedHashSet<>();
@@ -2098,7 +2117,7 @@ final class MobileSearchPage {
                         newGrpChip.setTag("search-group-create-btn");
                         newGrpChip.setGravity(Gravity.CENTER_VERTICAL);
                         newGrpChip.setPadding(a.dp(10), a.dp(5), a.dp(11), a.dp(5));
-                        newGrpChip.setBackground(MobileTheme.subtleBg(a, 999));
+                        newGrpChip.setBackground(MobileTheme.pillBg(a, false, 999));
                         MobileIcons.IconView plusIc =
                                 MobileIcons.create(a, MobileIcons.IC_PLUS, 11.5f, p.accent);
                         LinearLayout.LayoutParams picLp =
@@ -2131,13 +2150,29 @@ final class MobileSearchPage {
                                                         runSearchRefForChips[0].run();
                                                     }
                                                 }));
-                        groupStripRow.addView(newGrpChip, new LinearLayout.LayoutParams(-2, -2));
+                        if (grpState.groups.isEmpty() && aiDiscoverPill == null) {
+                            // Keep an empty group shortcut in the same toolbar as source selection.
+                            groupStripScroll.setVisibility(View.GONE);
+                            newGrpChip.setGravity(Gravity.CENTER);
+                            newGrpChip.setBackground(null);
+                            newGrpChip.setPadding(a.dp(3), 0, a.dp(3), 0);
+                            newGrpChip.setMinimumHeight(a.dp(48));
+                            newGrpChip.setContentDescription("新建搜索分组");
+                            newGrpTv.setText("新建分组");
+                            newGrpTv.setTextSize(13);
+                            newGrpTv.setEllipsize(TextUtils.TruncateAt.END);
+                            groupSlot.addView(newGrpChip, new FrameLayout.LayoutParams(-1, -2));
+                            groupSlot.setVisibility(searchChannelMode[0] == PanSearchHub.MODE_SUBSCRIPTION
+                                    ? View.VISIBLE : View.GONE);
+                        } else {
+                            groupStripRow.addView(newGrpChip, new LinearLayout.LayoutParams(-2, -2));
+                        }
                         if (!grpState.groups.isEmpty()) {
                             TextView manageGrpChip = a.text("管理分组", 11.5f, p.textSecondary);
                             manageGrpChip.setTag("search-group-manage-btn");
                             manageGrpChip.setSingleLine(true);
                             manageGrpChip.setPadding(a.dp(10), a.dp(5), a.dp(10), a.dp(5));
-                            manageGrpChip.setBackground(MobileTheme.subtleBg(a, 999));
+                            manageGrpChip.setBackground(MobileTheme.pillBg(a, false, 999));
                             MobileMotion.bindPress(manageGrpChip, 0.94f);
                             manageGrpChip.setOnClickListener(
                                     v ->
@@ -2205,7 +2240,7 @@ final class MobileSearchPage {
                         saveAsGrp.setTypeface(null, Typeface.BOLD);
                         saveAsGrp.setSingleLine(true);
                         saveAsGrp.setPadding(a.dp(10), a.dp(4.5f), a.dp(10), a.dp(4.5f));
-                        saveAsGrp.setBackground(MobileTheme.subtleBg(a, 999));
+                        saveAsGrp.setBackground(MobileTheme.pillBg(a, false, 999));
                         MobileMotion.bindPress(saveAsGrp, 0.94f);
                         saveAsGrp.setOnClickListener(
                                 v ->
@@ -2234,7 +2269,7 @@ final class MobileSearchPage {
                         clearPinned.setTag("search-pinned-clear-btn");
                         clearPinned.setSingleLine(true);
                         clearPinned.setPadding(a.dp(10), a.dp(4.5f), a.dp(10), a.dp(4.5f));
-                        clearPinned.setBackground(MobileTheme.subtleBg(a, 999));
+                        clearPinned.setBackground(MobileTheme.pillBg(a, false, 999));
                         MobileMotion.bindPress(clearPinned, 0.94f);
                         clearPinned.setOnClickListener(
                                 v -> {
@@ -2259,20 +2294,15 @@ final class MobileSearchPage {
         final Runnable updateModePills =
                 () -> {
                     boolean exact = exactMode[0];
-                    fuzzyPill.setTextColor(!exact ? p.accent : p.textSecondary);
-                    fuzzyPill.setTypeface(null, !exact ? Typeface.BOLD : Typeface.NORMAL);
-                    fuzzyPill.setBackground(MobileTheme.pillBg(a, !exact, 999));
-                    exactPill.setTextColor(exact ? p.accent : p.textSecondary);
-                    exactPill.setTypeface(null, exact ? Typeface.BOLD : Typeface.NORMAL);
-                    exactPill.setBackground(MobileTheme.pillBg(a, exact, 999));
-                    modeHint.setText(exact ? "仅保留原始完整片名完全一致的结果" : "精确命中优先 · 跨源聚合");
+                    selectSearchSegment(a, fuzzyPill, !exact);
+                    selectSearchSegment(a, exactPill, exact);
                 };
         updateModePills.run();
 
         // 2. History chips + status row
         final LinearLayout historySection = a.vertical();
-        historySection.setPadding(0, a.dp(10), 0, a.dp(4));
-        page.addView(historySection, new LinearLayout.LayoutParams(-1, -2));
+        historySection.setPadding(0, 0, 0, 0);
+        controls.addView(historySection, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout statusRow = a.row();
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -2284,6 +2314,7 @@ final class MobileSearchPage {
         statusRow.addView(statusText, new LinearLayout.LayoutParams(0, -2, 1f));
 
         final TextView pauseResumeBtn = a.text("暂停", 11.5f, p.accent);
+        pauseResumeBtn.setMinHeight(a.dp(36));
         pauseResumeBtn.setTag("search-pause-resume-btn");
         pauseResumeBtn.setTypeface(null, Typeface.BOLD);
         pauseResumeBtn.setSingleLine(true);
@@ -2297,6 +2328,7 @@ final class MobileSearchPage {
         statusRow.addView(pauseResumeBtn, prLp);
 
         final TextView stopBtn = a.text("结束", 11.5f, p.danger);
+        stopBtn.setMinHeight(a.dp(36));
         stopBtn.setTag("search-stop-btn");
         stopBtn.setTypeface(null, Typeface.BOLD);
         stopBtn.setSingleLine(true);
@@ -2882,14 +2914,16 @@ final class MobileSearchPage {
                     @Override
                     public void run() {
                         historySection.removeAllViews();
+                        historySection.setPadding(0, 0, 0, 0);
                         if (a.privateMode) return;
                         List<String> hist = readSearchHistory(a);
                         if (hist.isEmpty()) return;
+                        historySection.setPadding(0, a.dp(6), 0, a.dp(2));
                         LinearLayout hRow = a.row();
                         hRow.setGravity(Gravity.CENTER_VERTICAL);
                         TextView hTitle = a.text("最近搜索", 12.5f, p.textSecondary);
                         hTitle.setTypeface(null, Typeface.BOLD);
-                        hRow.addView(hTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+                        hRow.addView(hTitle);
 
                         TextView clear = a.text("清空", 12.5f, p.danger);
                         clear.setTypeface(null, Typeface.BOLD);
@@ -2911,17 +2945,23 @@ final class MobileSearchPage {
                                                     }
                                                     run();
                                                 }));
-                        hRow.addView(clear);
-                        historySection.addView(hRow);
+                        clear.setMinHeight(a.dp(40));
+                        clear.setGravity(Gravity.CENTER);
+                        clear.setMinWidth(a.dp(48));
 
                         HorizontalScrollView hsv = new HorizontalScrollView(a);
                         hsv.setHorizontalScrollBarEnabled(false);
-                        hsv.setPadding(0, a.dp(8), 0, 0);
+                        hsv.setPadding(a.dp(8), 0, 0, 0);
                         LinearLayout pills = a.row();
                         for (final String kw : hist) {
                             TextView chip = a.text(kw, 12.5f, p.textPrimary);
-                            chip.setPadding(a.dp(13), a.dp(6), a.dp(13), a.dp(6));
-                            chip.setBackground(MobileTheme.subtleBg(a, 999));
+                            chip.setMinHeight(a.dp(40));
+                            chip.setGravity(Gravity.CENTER);
+                            chip.setSingleLine(true);
+                            chip.setMaxWidth(a.dp(180));
+                            chip.setEllipsize(TextUtils.TruncateAt.END);
+                            chip.setBackground(MobileTheme.insetControl(a, MobileTheme.subtleBg(a, 10), 0, 5));
+                            chip.setPadding(a.dp(11), a.dp(7), a.dp(11), a.dp(7));
                             MobileMotion.bindPress(chip, 0.94f);
                             chip.setOnClickListener(
                                     v -> {
@@ -2937,7 +2977,9 @@ final class MobileSearchPage {
                             pills.addView(chip, lp);
                         }
                         hsv.addView(pills);
-                        historySection.addView(hsv);
+                        hRow.addView(hsv, new LinearLayout.LayoutParams(0, -2, 1f));
+                        hRow.addView(clear);
+                        historySection.addView(hRow);
                     }
                 };
 
@@ -3035,7 +3077,7 @@ final class MobileSearchPage {
                         displayedSession[0] = null;
                         statusText.setText(
                                 isPanModeNow
-                                        ? "暂无可用盘搜源，请点击上方「盘搜配置」添加 PanSou 地址、自定义接口或导入含盘搜的订阅源"
+                                        ? "暂无可用盘搜源，请点击上方齿轮「盘搜配置」添加 PanSou 地址、自定义接口或导入含盘搜的订阅源"
                                         : (activeGroup != null
                                                 ? ("当前搜索分组「" + activeGroup.name + "」中没有可用片源")
                                                 : "当前勾选的仓库/片源中没有可搜索的线路"));
@@ -3503,7 +3545,7 @@ final class MobileSearchPage {
                     TextView collapseBtn = a.text("收起", 12f, p.textSecondary);
                     collapseBtn.setTag("search-suggest-dismiss-btn");
                     collapseBtn.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
-                    collapseBtn.setBackground(MobileTheme.subtleBg(a, 999));
+                    collapseBtn.setBackground(MobileTheme.pillBg(a, false, 999));
                     MobileMotion.bindPress(collapseBtn, 0.94f);
                     collapseBtn.setOnClickListener(
                             v -> {
@@ -4009,7 +4051,7 @@ final class MobileSearchPage {
         MobileTheme.Palette p = MobileTheme.of(a);
         tv.setTextColor(active ? p.accent : p.textSecondary);
         tv.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
-        tv.setBackground(MobileTheme.pillBg(a, active, verticalSidebar ? 12 : 999));
+        tv.setBackground(active ? MobileTheme.pillBg(a, true, 11) : null);
     }
 
     private static TextView addPlatformFilterItem(
@@ -4026,12 +4068,14 @@ final class MobileSearchPage {
         if (verticalSidebar) tv.setMaxLines(2);
         tv.setEllipsize(TextUtils.TruncateAt.END);
         tv.setPadding(
-                a.dp(12), a.dp(verticalSidebar ? 9 : 6), a.dp(12), a.dp(verticalSidebar ? 9 : 6));
-        tv.setBackground(MobileTheme.pillBg(a, active, verticalSidebar ? 12 : 999));
+                a.dp(9), a.dp(verticalSidebar ? 8 : 6), a.dp(9), a.dp(verticalSidebar ? 8 : 6));
+        tv.setMinHeight(a.dp(40));
+        tv.setGravity(Gravity.CENTER_VERTICAL);
+        tv.setBackground(active ? MobileTheme.pillBg(a, true, 11) : null);
         MobileMotion.bindPress(tv, 0.94f);
         tv.setOnClickListener(v -> onTap.run());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(verticalSidebar ? -1 : -2, -2);
-        if (verticalSidebar) lp.bottomMargin = a.dp(7);
+        if (verticalSidebar) lp.bottomMargin = a.dp(3);
         else lp.rightMargin = a.dp(8);
         parent.addView(tv, lp);
         return tv;
@@ -4436,7 +4480,7 @@ final class MobileSearchPage {
 
                             FrameLayout editBtn = new FrameLayout(a);
                             editBtn.setContentDescription("编辑分组");
-                            editBtn.setBackground(MobileTheme.subtleBg(a, 999));
+                            editBtn.setBackground(MobileTheme.pillBg(a, false, 999));
                             editBtn.addView(
                                     MobileIcons.create(a, MobileIcons.IC_EDIT, 14f, p.textPrimary),
                                     new FrameLayout.LayoutParams(
@@ -4459,7 +4503,7 @@ final class MobileSearchPage {
 
                             FrameLayout delBtn = new FrameLayout(a);
                             delBtn.setContentDescription("删除分组");
-                            delBtn.setBackground(MobileTheme.subtleBg(a, 999));
+                            delBtn.setBackground(MobileTheme.pillBg(a, false, 999));
                             delBtn.addView(
                                     MobileIcons.create(a, MobileIcons.IC_TRASH, 14f, p.danger),
                                     new FrameLayout.LayoutParams(
@@ -4517,7 +4561,7 @@ final class MobileSearchPage {
         TextView allBtn = a.text("恢复搜索全源", 12.5f, p.textPrimary);
         allBtn.setTypeface(null, Typeface.BOLD);
         allBtn.setGravity(Gravity.CENTER);
-        allBtn.setBackground(MobileTheme.subtleBg(a, 999));
+        allBtn.setBackground(MobileTheme.pillBg(a, false, 999));
         MobileMotion.bindPress(allBtn, 0.95f);
         allBtn.setOnClickListener(
                 v -> {
@@ -4610,7 +4654,7 @@ final class MobileSearchPage {
                 TextView pChip = a.text(preset, 11.5f, p.textSecondary);
                 pChip.setSingleLine(true);
                 pChip.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
-                pChip.setBackground(MobileTheme.subtleBg(a, 999));
+                pChip.setBackground(MobileTheme.pillBg(a, false, 999));
                 MobileMotion.bindPress(pChip, 0.94f);
                 pChip.setOnClickListener(
                         v -> {
@@ -4665,13 +4709,13 @@ final class MobileSearchPage {
         final TextView selAllVisBtn = a.text("全选当前", 11.5f, p.accent);
         selAllVisBtn.setTypeface(null, Typeface.BOLD);
         selAllVisBtn.setPadding(a.dp(8), a.dp(4), a.dp(8), a.dp(4));
-        selAllVisBtn.setBackground(MobileTheme.subtleBg(a, 999));
+        selAllVisBtn.setBackground(MobileTheme.pillBg(a, false, 999));
         MobileMotion.bindPress(selAllVisBtn, 0.94f);
         batchRow.addView(selAllVisBtn);
 
         final TextView clearDraftBtn = a.text("清空已选", 11.5f, p.textSecondary);
         clearDraftBtn.setPadding(a.dp(8), a.dp(4), a.dp(8), a.dp(4));
-        clearDraftBtn.setBackground(MobileTheme.subtleBg(a, 999));
+        clearDraftBtn.setBackground(MobileTheme.pillBg(a, false, 999));
         MobileMotion.bindPress(clearDraftBtn, 0.94f);
         LinearLayout.LayoutParams cdlp = new LinearLayout.LayoutParams(-2, -2);
         cdlp.leftMargin = a.dp(6);
@@ -4708,7 +4752,7 @@ final class MobileSearchPage {
                         pager.setPadding(0, 0, 0, a.dp(6));
                         TextView prevB = a.text("上一页", 11.5f, pageIndex[0] > 0 ? p.accent : p.textTertiary);
                         prevB.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
-                        prevB.setBackground(MobileTheme.subtleBg(a, 999));
+                        prevB.setBackground(MobileTheme.pillBg(a, false, 999));
                         if (pageIndex[0] > 0) {
                             prevB.setOnClickListener(
                                     v -> {
@@ -4730,7 +4774,7 @@ final class MobileSearchPage {
                                         11.5f,
                                         pageIndex[0] + 1 < pages ? p.accent : p.textTertiary);
                         nextB.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
-                        nextB.setBackground(MobileTheme.subtleBg(a, 999));
+                        nextB.setBackground(MobileTheme.pillBg(a, false, 999));
                         if (pageIndex[0] + 1 < pages) {
                             nextB.setOnClickListener(
                                     v -> {
@@ -4847,7 +4891,7 @@ final class MobileSearchPage {
             TextView cancelBtn = a.text("取消", 12.5f, p.textPrimary);
             cancelBtn.setTypeface(null, Typeface.BOLD);
             cancelBtn.setGravity(Gravity.CENTER);
-            cancelBtn.setBackground(MobileTheme.subtleBg(a, 999));
+            cancelBtn.setBackground(MobileTheme.pillBg(a, false, 999));
             MobileMotion.bindPress(cancelBtn, 0.95f);
             cancelBtn.setOnClickListener(
                     v -> {
@@ -5182,7 +5226,7 @@ final class MobileSearchPage {
         TextView clearBtn = a.text("恢复全源", 12.5f, p.textPrimary);
         clearBtn.setTypeface(null, Typeface.BOLD);
         clearBtn.setGravity(Gravity.CENTER);
-        clearBtn.setBackground(MobileTheme.subtleBg(a, 999));
+        clearBtn.setBackground(MobileTheme.pillBg(a, false, 999));
         MobileMotion.bindPress(clearBtn, 0.95f);
         clearBtn.setOnClickListener(
                 v -> {
@@ -5201,7 +5245,7 @@ final class MobileSearchPage {
         TextView selectAllBtn = a.text("全选当前", 12.5f, p.textPrimary);
         selectAllBtn.setTypeface(null, Typeface.BOLD);
         selectAllBtn.setGravity(Gravity.CENTER);
-        selectAllBtn.setBackground(MobileTheme.subtleBg(a, 999));
+        selectAllBtn.setBackground(MobileTheme.pillBg(a, false, 999));
         MobileMotion.bindPress(selectAllBtn, 0.95f);
         selectAllBtn.setOnClickListener(
                 v -> {

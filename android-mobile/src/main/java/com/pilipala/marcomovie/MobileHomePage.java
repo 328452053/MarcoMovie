@@ -995,7 +995,7 @@ final class MobileHomePage {
             chip.setSingleLine(true);
             chip.setEllipsize(TextUtils.TruncateAt.END);
             chip.setGravity(Gravity.CENTER);
-            chip.setBackground(MobileTheme.subtleBg(a, 999));
+            chip.setBackground(MobileTheme.pillBg(a, false, 999));
             chip.setPadding(a.dp(10), a.dp(7), a.dp(10), a.dp(7));
             MobileMotion.bindPress(chip, 0.95f);
             chip.setOnClickListener(
@@ -1021,7 +1021,7 @@ final class MobileHomePage {
         TextView globalBtn = a.text("去全局聚合搜索", 13f, p.accent);
         globalBtn.setTypeface(null, Typeface.BOLD);
         globalBtn.setGravity(Gravity.CENTER);
-        globalBtn.setBackground(MobileTheme.subtleBg(a, 12));
+        globalBtn.setBackground(MobileTheme.pillBg(a, false, 999));
         globalBtn.setPadding(a.dp(12), a.dp(9), a.dp(12), a.dp(9));
         MobileMotion.bindPress(globalBtn, 0.95f);
         globalBtn.setOnClickListener(
@@ -1040,7 +1040,7 @@ final class MobileHomePage {
             TextView switchBtn = a.text("切换其他片源", 13f, p.textSecondary);
             switchBtn.setTypeface(null, Typeface.BOLD);
             switchBtn.setGravity(Gravity.CENTER);
-            switchBtn.setBackground(MobileTheme.subtleBg(a, 12));
+            switchBtn.setBackground(MobileTheme.pillBg(a, false, 999));
             switchBtn.setPadding(a.dp(12), a.dp(9), a.dp(12), a.dp(9));
             MobileMotion.bindPress(switchBtn, 0.95f);
             switchBtn.setOnClickListener(v -> shell.showQuickSourceAndModeSheet());
@@ -3200,7 +3200,7 @@ final class MobileHomePage {
             FrameLayout barTrack = new FrameLayout(a);
             barTrack.setBackground(MobileTheme.subtleBg(a, 999));
             View barFill = new View(a);
-            barFill.setBackground(MobileTheme.accentPillBg(a, 999));
+            barFill.setBackground(a.bg(p.accent, 999));
             barTrack.addView(
                     barFill, new FrameLayout.LayoutParams(Math.round(a.dp(136) * frac), -1));
             col.addView(barTrack, new LinearLayout.LayoutParams(a.dp(136), a.dp(3.5f)));
@@ -5492,7 +5492,7 @@ final class MobileHomePage {
         settingsBtn.setTypeface(null, Typeface.BOLD);
         settingsBtn.setGravity(Gravity.CENTER);
         settingsBtn.setPadding(a.dp(16), a.dp(10), a.dp(16), a.dp(10));
-        settingsBtn.setBackground(MobileTheme.subtleBg(a, 999));
+        settingsBtn.setBackground(MobileTheme.pillBg(a, false, 999));
         MobileMotion.bindPress(settingsBtn, 0.95f);
         settingsBtn.setOnClickListener(v -> shell.switchTab(MobileRootShell.TAB_SETTINGS));
         btnRow.addView(settingsBtn, new LinearLayout.LayoutParams(0, -2, 1f));
