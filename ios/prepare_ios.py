@@ -205,8 +205,8 @@ def parse_version_tuple(version_str: str) -> tuple[int, int, int]:
 
 
 def read_ios_edition_version(path: Path = EDITION_VERSIONS_PATH) -> tuple[str, str]:
-    version = "0.8.20"
-    build = "127"
+    version = "0.9.0"
+    build = "128"
     if path.is_file():
         data = json.loads(path.read_text(encoding="utf-8")).get("ios", {})
         version = str(data.get("versionName") or version)
@@ -1321,37 +1321,26 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
 
     # 4b. Main thread: extend spider & standard media proxy route whitelists (including UTF-8 spider names, /imageProxy, /lrcproxy)
     spider_proxy_anchor = r"""  function isSpiderProxyPath(pathname) {
-    const m = /^\/spider\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/proxy(?:\/(.*))?$/.exec(pathname);
-    if (!m || m[1] === '.' || m[1] === '..' || m[2] === '.' || m[2] === '..') return false;
+    const m = /^\/spider\/([^/]+)\/([^/]+)\/proxy(?:\/(.*))?$/.exec(pathname);
+    if (!m || !isSafeSpiderSegment(m[1]) || !isSafeSpiderSegment(m[2])) return false;
     return m[3] === undefined || isSafeProxyTail(m[3]);
   }"""
-    spider_proxy_replacement = r"""  function isSpiderProxyPath(pathname) {
-    const m = /^\/spider\/([^/]+)\/([A-Za-z0-9._-]+)\/proxy(?:\/(.*))?$/.exec(pathname);
-    if (!m || m[1] === '.' || m[1] === '..' || m[2] === '.' || m[2] === '..') return false;
-    if (!isSafeProxyTail(m[1])) return false;
-    return m[3] === undefined || isSafeProxyTail(m[3]);
-  }"""
-    text = _patch_replace_once(
-        text,
-        spider_proxy_anchor,
-        spider_proxy_replacement,
-        "host.cjs isSpiderProxyPath utf8 spider names",
-    )
+    if spider_proxy_anchor not in text:
+        raise RuntimeError("iOS CatPaw patch anchor 'host.cjs isSpiderProxyPath utf8 spider names' missing")
 
     std_proxy_anchor = r"""  function isStandardProxyPath(pathname) {
     const m = /^\/(?:api\/)?proxy(?:\/(.*))?$/.exec(pathname);
     if (m) return m[1] === undefined || isSafeProxyTail(m[1]);
-    const apiSpider = /^\/api\/spider\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/proxy(?:\/(.*))?$/.exec(pathname);
-    if (!apiSpider || apiSpider[1] === '.' || apiSpider[1] === '..' || apiSpider[2] === '.' || apiSpider[2] === '..') return false;
+    const apiSpider = /^\/api\/spider\/([^/]+)\/([^/]+)\/proxy(?:\/(.*))?$/.exec(pathname);
+    if (!apiSpider || !isSafeSpiderSegment(apiSpider[1]) || !isSafeSpiderSegment(apiSpider[2])) return false;
     return apiSpider[3] === undefined || isSafeProxyTail(apiSpider[3]);
   }"""
     std_proxy_replacement = r"""  function isStandardProxyPath(pathname) {
     if (isAdminOrInternalPath(pathname)) return false;
     const m = /^\/(?:api\/)?(?:proxy|imageProxy|lrcproxy)(?:\/(.*))?$/.exec(pathname);
     if (m) return m[1] === undefined || isSafeProxyTail(m[1]);
-    const apiSpider = /^\/api\/spider\/([^/]+)\/([A-Za-z0-9._-]+)\/proxy(?:\/(.*))?$/.exec(pathname);
-    if (!apiSpider || apiSpider[1] === '.' || apiSpider[1] === '..' || apiSpider[2] === '.' || apiSpider[2] === '..') return false;
-    if (!isSafeProxyTail(apiSpider[1])) return false;
+    const apiSpider = /^\/api\/spider\/([^/]+)\/([^/]+)\/proxy(?:\/(.*))?$/.exec(pathname);
+    if (!apiSpider || !isSafeSpiderSegment(apiSpider[1]) || !isSafeSpiderSegment(apiSpider[2])) return false;
     return apiSpider[3] === undefined || isSafeProxyTail(apiSpider[3]);
   }"""
     text = _patch_replace_once(
@@ -1419,32 +1408,55 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
     )
     text = _patch_replace_once(text, whitelist_anchor, whitelist_replacement, "host.cjs direct endpoint whitelist")
 
-    # 6b. Main thread: enhance GET /t4 fallback (/config & /full-config) to trigger on 404 OR empty/non-site /t4 responses (e.g. `200 {}`)
-    t4_fallback_anchor = r"""          if (t4Resp.status === 404) {
-            let cfgResp = await requestBackend(backend, 'GET', '/config');
-            if (cfgResp.status !== 200) cfgResp = await requestBackend(backend, 'GET', '/full-config');
-            if (cfgResp.status === 200) {
-              const cfg = JSON.parse(cfgResp.text);
+    # 6b. Main thread: enhance GET /t4 fallback (/config & /full-config) with multi-category collectConfigSites + deduplication + extra config fields
+    t4_fallback_anchor = r"""          let hasT4Sites = false;
+          if (t4Resp.status === 200) {
+            try {
+              const parsedT4 = JSON.parse(t4Resp.text);
+              const t4Sites = Array.isArray(parsedT4?.sites)
+                ? parsedT4.sites
+                : (Array.isArray(parsedT4?.video?.sites) ? parsedT4.video.sites : null);
+              hasT4Sites = Array.isArray(t4Sites) && t4Sites.length > 0;
+            } catch (_) {}
+          }
+          if (!hasT4Sites) {
+            for (const cfgPath of ['/config', '/full-config']) {
+              const cfgResp = await requestBackend(backend, 'GET', cfgPath);
+              if (cfgResp.status !== 200) continue;
+              let cfg;
+              try { cfg = JSON.parse(cfgResp.text); } catch (_) { continue; }
               const rawSites = Array.isArray(cfg?.video?.sites)
                 ? cfg.video.sites
                 : (Array.isArray(cfg?.sites) ? cfg.sites : null);
-              if (rawSites) {
-                const skipKeys = new Set(['nodejs_baseset', 'nodejs_gengxin', 'nodejs_mypan']);
-                const sites = rawSites
-                  .filter(s => s && typeof s === 'object' && typeof s.api === 'string' && s.api.startsWith('/spider/') && !skipKeys.has(s.key))
-                  .map(s => {
-                    const isDouban = s.key === 'nodejs_douban' || /\/douban\//i.test(s.api);
-                    return {
-                      ...s,
-                      type: 4,
-                      searchable: isDouban ? 0 : (s.searchable ?? 1),
-                      quickSearch: isDouban ? 0 : (s.quickSearch ?? 1),
-                      api: `${publicBase}/api${s.api}`,
-                    };
-                  });
-                if (sites.length > 0 && !res.destroyed) {
-                  return respond(res, 200, { sites });
+              if (!rawSites) continue;
+              const skipKeys = new Set(['nodejs_baseset', 'nodejs_gengxin', 'nodejs_mypan']);
+              const sites = [];
+              for (const s of rawSites) {
+                if (!s || typeof s !== 'object' || typeof s.api !== 'string' || skipKeys.has(s.key)) continue;
+                const encodedApi = encodeSpiderApi(s.api);
+                if (!encodedApi) continue;
+                const isDouban = s.key === 'nodejs_douban' || /\/douban\//i.test(s.api);
+                sites.push({
+                  ...s,
+                  type: 4,
+                  searchable: isDouban ? 0 : (s.searchable ?? 1),
+                  quickSearch: isDouban ? 0 : (s.quickSearch ?? 1),
+                  api: `${publicBase}/api${encodedApi}`,
+                });
+              }
+              if (sites.length > 0 && !res.destroyed) {
+                const payload = { sites };
+                const videoCfg = cfg?.video && typeof cfg.video === 'object' ? cfg.video : null;
+                for (const extraKey of ['lives', 'parses', 'danmaku', 'danmu', 'danmakuApi', 'danmuApi', 'rules', 'wallpaper']) {
+                  const val = cfg?.[extraKey] !== undefined ? cfg[extraKey] : videoCfg?.[extraKey];
+                  if (val !== undefined && val !== null) payload[extraKey] = val;
                 }
+                res.writeHead(200, {
+                  'Content-Type': 'application/json; charset=utf-8',
+                  'Cache-Control': 'no-store',
+                });
+                res.end(rewrite(JSON.stringify(payload)));
+                return;
               }
             }
           }"""
@@ -1460,41 +1472,45 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
           })();
           if (t4NeedsFallback) {
             const skipKeys = new Set(['nodejs_baseset', 'nodejs_gengxin', 'nodejs_mypan']);
-            const extractT4Sites = (cfgText) => {
-              const cfg = JSON.parse(cfgText);
+            for (const cfgPath of ['/config', '/full-config']) {
+              const cfgResp = await requestBackend(backend, 'GET', cfgPath);
+              if (cfgResp.status !== 200) continue;
+              let cfg;
+              try { cfg = JSON.parse(cfgResp.text); } catch (_) { continue; }
               const rawSites = collectConfigSites(cfg);
+              if (rawSites.length === 0) continue;
               const seen = new Set();
-              const out = [];
+              const sites = [];
               for (const s of rawSites) {
-                if (!s || typeof s !== 'object' || typeof s.api !== 'string' || !s.api.startsWith('/spider/') || skipKeys.has(s.key)) {
-                  continue;
-                }
-                const dedupId = (typeof s.key === 'string' && s.key.trim()) ? s.key.trim() : s.api.trim();
+                if (!s || typeof s !== 'object' || typeof s.api !== 'string' || skipKeys.has(s.key)) continue;
+                const encodedApi = encodeSpiderApi(s.api);
+                if (!encodedApi) continue;
+                const dedupId = (typeof s.key === 'string' && s.key.trim()) ? s.key.trim() : encodedApi;
                 if (seen.has(dedupId)) continue;
                 seen.add(dedupId);
                 const isDouban = s.key === 'nodejs_douban' || /\/douban\//i.test(s.api);
-                out.push({
+                sites.push({
                   ...s,
                   type: 4,
                   searchable: isDouban ? 0 : (s.searchable ?? 1),
                   quickSearch: isDouban ? 0 : (s.quickSearch ?? 1),
-                  api: `${publicBase}/api${s.api}`,
+                  api: `${publicBase}/api${encodedApi}`,
                 });
               }
-              return out;
-            };
-            let sites = [];
-            for (const cfgPath of ['/config', '/full-config']) {
-              const cfgResp = await requestBackend(backend, 'GET', cfgPath);
-              if (cfgResp.status === 200) {
-                try {
-                  sites = extractT4Sites(cfgResp.text);
-                } catch (_) {}
-                if (sites.length > 0) break;
+              if (sites.length > 0 && !res.destroyed) {
+                const payload = { sites };
+                const videoCfg = cfg?.video && typeof cfg.video === 'object' ? cfg.video : null;
+                for (const extraKey of ['lives', 'parses', 'danmaku', 'danmu', 'danmakuApi', 'danmuApi', 'rules', 'wallpaper']) {
+                  const val = cfg?.[extraKey] !== undefined ? cfg[extraKey] : videoCfg?.[extraKey];
+                  if (val !== undefined && val !== null) payload[extraKey] = val;
+                }
+                res.writeHead(200, {
+                  'Content-Type': 'application/json; charset=utf-8',
+                  'Cache-Control': 'no-store',
+                });
+                res.end(rewrite(JSON.stringify(payload)));
+                return;
               }
-            }
-            if (sites.length > 0 && !res.destroyed) {
-              return respond(res, 200, { sites });
             }
           }"""
     text = _patch_replace_once(
@@ -1504,9 +1520,19 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
         "host.cjs /t4 multi-category config aggregation",
     )
 
-    # 6c. Main thread: support safe percent-encoded UTF-8 spider keys (e.g. Chinese spider names) in GET /api/spider/<key>/<ver>
-    api_spider_get_anchor = "      if (req.method === 'GET' && /^\\/api\\/spider\\/[A-Za-z0-9_-]+\\/[0-9]+(?:\\?|$)/.test(resource)) {"
-    api_spider_get_replacement = "      if (req.method === 'GET' && /^\\/api\\/spider\\/[^/?#]+\\/[A-Za-z0-9._-]+(?:\\?|$)/.test(resource) && isSafeProxyTail(normalizedPath.slice(1))) {"
+    # 6c. Main thread: allow safe alphanumeric/dot/dash spider version tokens alongside UTF-8 spider keys in matchSpiderApiRoute
+    api_spider_get_anchor = r"""  function matchSpiderApiRoute(rawPath) {
+    if (typeof rawPath !== 'string') return null;
+    const m = /^\/api\/spider\/([^/?#]+)\/([0-9]+)$/.exec(rawPath);
+    if (!m || !isSafeSpiderSegment(m[1])) return null;
+    return `/spider/${encodeURIComponent(decodeURIComponent(m[1]))}/${m[2]}`;
+  }"""
+    api_spider_get_replacement = r"""  function matchSpiderApiRoute(rawPath) {
+    if (typeof rawPath !== 'string') return null;
+    const m = /^\/api\/spider\/([^/?#]+)\/([A-Za-z0-9._-]+)$/.exec(rawPath);
+    if (!m || !isSafeSpiderSegment(m[1]) || !isSafeSpiderSegment(m[2])) return null;
+    return `/spider/${encodeURIComponent(decodeURIComponent(m[1]))}/${m[2]}`;
+  }"""
     text = _patch_replace_once(
         text,
         api_spider_get_anchor,
@@ -1592,8 +1618,9 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
               try { p = new URL(p).pathname; } catch (_) { p = ''; }
             }
             if (p.startsWith('/api/spider/')) p = p.slice(4);
-            if (/^\\/spider\\/[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$/.test(p)) {
-              spiderPath = p;
+            const encodedCandidate = encodeSpiderApi(p);
+            if (encodedCandidate) {
+              spiderPath = encodedCandidate;
             }
           }
           if (!spiderPath) {
@@ -1606,13 +1633,13 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
               try {
                 const cfg = JSON.parse(cfgResp.text);
                 const rawSites = collectConfigSites(cfg).filter(s =>
-                  s && typeof s.api === 'string' && /^\\/spider\\/[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$/.test(s.api) && !skipKeys.has(s.key)
+                  s && typeof s.api === 'string' && Boolean(encodeSpiderApi(s.api)) && !skipKeys.has(s.key)
                 );
                 const matched = (wantedKey
                   ? rawSites.find(s => s.key === wantedKey || s.key === strippedKey)
                   : null) || rawSites[0];
                 if (matched) {
-                  spiderPath = matched.api;
+                  spiderPath = encodeSpiderApi(matched.api) || '';
                   break;
                 }
               } catch (_) {}
