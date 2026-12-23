@@ -2791,6 +2791,7 @@ final class PlaybackController {
             episode.media.remove("_eofReconnectCount");
             episode.media.remove("_ioReconnectCount");
             episode.media.remove("_hwRetry");
+            episode.media.remove("_audioSoftwareFallback");
             episode.media.remove("_dvMpvFallback");
             episode.media.remove("_autoMpvFallback");
             episode.media.remove("_dvToneMapMpv");
@@ -2980,6 +2981,27 @@ final class PlaybackController {
 
     static boolean useAutomaticDecoderFallback(int decoderPreference, boolean fallbackRequested) {
         return decoderPreference == 0 && fallbackRequested;
+    }
+
+    static boolean shouldUseAudioSoftwareFallback(
+            int errorCode, int errorTrack, boolean alreadyAttempted, boolean isMpv) {
+        return shouldUseAudioSoftwareFallback(
+                errorCode, errorTrack, alreadyAttempted, isMpv, false, false, 0);
+    }
+
+    static boolean shouldUseAudioSoftwareFallback(
+            int errorCode,
+            int errorTrack,
+            boolean alreadyAttempted,
+            boolean isMpv,
+            boolean stuckTimeout,
+            boolean alreadyUsingFfmpegAudio,
+            int currentPosMs) {
+        if (isMpv || alreadyAttempted || alreadyUsingFfmpegAudio) return false;
+        if (MoviePlayer.isAudioPlaybackError(errorCode, errorTrack)) return true;
+        // A broken HDMI passthrough / vendor audio HAL can stall AudioTrack.getPlaybackHeadPosition
+        // at 0ms until Media3 raises StuckPlayerException (1003) with TRACK_TYPE_UNKNOWN.
+        return stuckTimeout && currentPosMs <= 1000;
     }
 
     static final class StoppedPlayback {
@@ -3302,6 +3324,8 @@ final class PlaybackController {
                 !mpvSelected
                         && useAutomaticDecoderFallback(
                                 decoderPreference, ep.media.optBoolean("_softwareFallback"));
+        final boolean useAudioSoftwareFallback =
+                !mpvSelected && ep.media.optBoolean("_audioSoftwareFallback");
         boolean softwareVideoActive =
                 !mpvSelected
                         && (decoderPreference == 2
@@ -3575,7 +3599,9 @@ final class PlaybackController {
                                     if (useDv5GlMedia3) {
                                         if (foregroundVod)
                                             TvPlatformCodecList.onForegroundVodSelected(a);
-                                        candidate = MoviePlayer.createDv5Gl(a);
+                                        candidate =
+                                                MoviePlayer.createDv5Gl(
+                                                        a, useAudioSoftwareFallback ? 3 : -1);
                                     } else if (!ep.media.optBoolean("_systemErrorFallback")
                                             && !ep.media.optBoolean("_dvMpvFallback")
                                             && !ep.media.optBoolean("_dvProfile5Detected")
@@ -3626,6 +3652,10 @@ final class PlaybackController {
                                                         a,
                                                         ep.media.optInt("_fallbackMode", 2),
                                                         preferIjk);
+                                    } else if (useAudioSoftwareFallback) {
+                                        if (foregroundVod)
+                                            TvPlatformCodecList.onForegroundVodSelected(a);
+                                        candidate = new MoviePlayer(a, 3, preferIjk);
                                     } else if (preferIjk) {
                                         candidate = MoviePlayer.createIjk(a);
                                     } else {
@@ -3633,6 +3663,20 @@ final class PlaybackController {
                                             TvPlatformCodecList.onForegroundVodSelected(a);
                                         candidate = new MoviePlayer(a);
                                     }
+                                    AppLog.i(
+                                            "PlaybackController",
+                                            "player_open engine="
+                                                    + (candidate instanceof MpvPlayer
+                                                            ? "mpv"
+                                                            : candidate instanceof SystemPlayer
+                                                                    ? "system"
+                                                                    : preferIjk ? "ijk" : "exo")
+                                                    + " decPref="
+                                                    + decoderModePref
+                                                    + " audioSw="
+                                                    + useAudioSoftwareFallback
+                                                    + " swFb="
+                                                    + useDecoderFallback);
                                     if (mpvCancelled.isCancelled()) {
                                         safeReleasePlayer(candidate);
                                         BlurayIsoProxy.releaseLeaseIfActive(mountedIsoLease[0]);
@@ -4535,6 +4579,56 @@ final class PlaybackController {
                                                                         what == 1003
                                                                                 || mp
                                                                                         .isLastErrorStuckPlayer();
+                                                                if (mp instanceof MoviePlayer
+                                                                        && shouldUseAudioSoftwareFallback(
+                                                                                what,
+                                                                                mp
+                                                                                        .getLastErrorTrack(),
+                                                                                ep.media.optBoolean(
+                                                                                        "_audioSoftwareFallback"),
+                                                                                false,
+                                                                                stuckTimeout,
+                                                                                mp
+                                                                                        .isUsingFfmpegAudio(),
+                                                                                currentPos)) {
+                                                                    try {
+                                                                        ep.media.put(
+                                                                                "_audioSoftwareFallback",
+                                                                                true);
+                                                                    } catch (Exception ignored) {
+                                                                    }
+                                                                    AppLog.w(
+                                                                            "PlaybackController",
+                                                                            "audio_sw_fallback"
+                                                                                    + " code="
+                                                                                    + what
+                                                                                    + " track="
+                                                                                    + mp
+                                                                                            .getLastErrorTrack(),
+                                                                            null);
+                                                                    a.resumeAt = preservedResumePos;
+                                                                    if (a.playStatus != null) {
+                                                                        a.playStatus.setText(
+                                                                                "音频解码兼容切换中…");
+                                                                    }
+                                                                    a.ui.post(
+                                                                            () -> {
+                                                                                if (ticket
+                                                                                                == a.generation
+                                                                                        && sessionId
+                                                                                                == a.playbackSessionId
+                                                                                        && !a
+                                                                                                .isFinishing()) {
+                                                                                    playerPage(
+                                                                                            a,
+                                                                                            s,
+                                                                                            v,
+                                                                                            ep,
+                                                                                            playWhenPrepared);
+                                                                                }
+                                                                            });
+                                                                    return true;
+                                                                }
                                                                 if (!"live".equals(s.key)
                                                                         && ((what >= 2000
                                                                                         && what
@@ -6409,6 +6503,7 @@ final class PlaybackController {
             ep.media.remove("_liveResolveStarted");
             if (tvLive) ep.media.remove("embySession");
             ep.media.remove("_softwareFallback");
+            ep.media.remove("_audioSoftwareFallback");
             ep.media.remove("_systemFallback");
             ep.media.remove("_systemErrorFallback");
             ep.media.remove("_mpvFallback");
@@ -7134,6 +7229,9 @@ final class PlaybackController {
                                 rawPlayUrl,
                                 mediaHeaders,
                                 a.prefs.getBoolean(Prefs.HLS_AD_STRIP, false));
+                if (mediaHeaders != null && ProxyAddress.isInProcessMediaProxy(playUrl)) {
+                    mediaHeaders.clear();
+                }
             } catch (Exception proxyErr) {
                 AppLog.w("PlaybackController", "HLS proxy fallback to direct URL", proxyErr);
             }
@@ -7150,6 +7248,9 @@ final class PlaybackController {
                     playUrl =
                             MediaDiskCache.getInstance(a.getCacheDir(), cacheMb)
                                     .register(rawPlayUrl, mediaHeaders);
+                    if (mediaHeaders != null && ProxyAddress.isInProcessMediaProxy(playUrl)) {
+                        mediaHeaders.clear();
+                    }
                 } catch (Exception cacheErr) {
                     AppLog.w(
                             "PlaybackController",

@@ -60,6 +60,8 @@ final class TvCloudShareResolver {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Safari/537.36";
 
+    static final String BAIDU_UA = "netdisk;P2SP;3.0.10.22";
+
     static String defaultMediaUaForUrl(String url) {
         if (url == null || url.trim().isEmpty()) return "";
         try {
@@ -71,6 +73,13 @@ final class TvCloudShareResolver {
                     || host.equals("ucweb.com")
                     || host.endsWith(".ucweb.com")) {
                 return UC_UA;
+            }
+            if (host.equals("baidupcs.com")
+                    || host.endsWith(".baidupcs.com")
+                    || host.equals("pcs.baidu.com")
+                    || host.endsWith(".pcs.baidu.com")
+                    || host.equals("pan.baidu.com")) {
+                return BAIDU_UA;
             }
         } catch (Throwable ignored) {
         }
@@ -2075,8 +2084,7 @@ final class TvCloudShareResolver {
         return false;
     }
 
-    private static void checkQuarkShareInvalid(HttpRes response)
-            throws CloudShareInvalidException {
+    private static void checkQuarkShareInvalid(HttpRes response) throws CloudShareInvalidException {
         if (response == null) return;
         JSONObject json = parseJsonSafe(response.body);
         int status = json != null ? json.optInt("status", 200) : 200;

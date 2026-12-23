@@ -2095,6 +2095,7 @@ final class TvRemoteConfigDialog {
             s.put("media_cache_mb", safeInt(all, Prefs.MEDIA_CACHE_MB, 256));
             s.put("buffer_seconds", safeInt(all, Prefs.BUFFER_SECONDS, 30));
             s.put("software_audio", safeBool(all, Prefs.SOFTWARE_AUDIO, false));
+            s.put("tv_mpv_passthrough", safeBool(all, Prefs.TV_MPV_PASSTHROUGH, false));
             s.put("prefer_aac", safeBool(all, Prefs.PREFER_AAC, false));
             s.put("danmaku_default", safeBool(all, Prefs.DANMAKU_DEFAULT, true));
             DanmuSettingsPanel.DanmuConfig dm = DanmuSettingsPanel.loadConfig(a, true);
@@ -2812,6 +2813,7 @@ final class TvRemoteConfigDialog {
                         putBoolIfHas(body, ed, "hls_proxy_enabled", Prefs.HLS_PROXY_ENABLED);
                         putBoolIfHas(body, ed, "hls_ad_strip", Prefs.HLS_AD_STRIP);
                         putBoolIfHas(body, ed, "software_audio", Prefs.SOFTWARE_AUDIO);
+                        putBoolIfHas(body, ed, "tv_mpv_passthrough", Prefs.TV_MPV_PASSTHROUGH);
                         putBoolIfHas(body, ed, "prefer_aac", Prefs.PREFER_AAC);
                         putBoolIfHas(body, ed, "danmaku_default", Prefs.DANMAKU_DEFAULT);
                         putBoolIfHas(body, ed, "tv_focus_sound", Prefs.TV_FOCUS_SOUND);
@@ -2840,9 +2842,9 @@ final class TvRemoteConfigDialog {
                         putIntRange(body, ed, "picture_effect", Prefs.PICTURE_EFFECT, 0, 3, 0);
                         putIntRange(body, ed, "player_engine", Prefs.PLAYER_ENGINE, 0, 3, 0);
                         putIntRange(body, ed, "decoder_mode", Prefs.DECODER_MODE, 0, 2, 0);
-                        putIntRange(body, ed, "video_output", Prefs.VIDEO_OUTPUT, 0, 2, 0);
+                        putIntRange(body, ed, "video_output", Prefs.VIDEO_OUTPUT, 0, 1, 0);
                         putIntRange(body, ed, "media_cache_mb", Prefs.MEDIA_CACHE_MB, 0, 1024, 256);
-                        putIntRange(body, ed, "buffer_seconds", Prefs.BUFFER_SECONDS, 10, 90, 30);
+                        putIntRange(body, ed, "buffer_seconds", Prefs.BUFFER_SECONDS, 15, 50, 30);
                         if (body.has("subtitle_size")) {
                             ed.putInt(
                                     Prefs.SUBTITLE_SIZE,

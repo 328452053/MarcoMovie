@@ -184,6 +184,7 @@ jobs:
                       "android-tv/tests/run_tv_bluray_iso_checks.py",
                       "android-tv/tests/run_tv_feedback_batch_checks.py",
                       "android-tv/tests/run_tv_playback_details_checks.py",
+                      "android-tv/tests/run_tv_netdisk_mkv_playback_checks.py",
                   ],
                   "tag_prefix": "android-tv-v",
                   "title_prefix": "Marco Movie Android TV",

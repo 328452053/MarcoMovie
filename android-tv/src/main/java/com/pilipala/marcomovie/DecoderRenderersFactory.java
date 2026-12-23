@@ -154,7 +154,14 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
     static boolean isSilentOrUnreliableVendorAudioCodec(String codecName, String mime) {
         if (codecName == null || codecName.isEmpty()) return false;
         String lower = codecName.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("omx.amlogic.audio.") || lower.startsWith("c2.amlogic.audio.")) {
+        if (lower.startsWith("omx.amlogic.audio.")
+                || lower.startsWith("c2.amlogic.audio.")
+                || lower.startsWith("omx.rk.audio.")
+                || lower.startsWith("c2.rk.audio.")
+                || lower.startsWith("omx.realtek.audio.")
+                || lower.startsWith("c2.realtek.audio.")
+                || lower.startsWith("omx.hisi.audio.")
+                || lower.startsWith("omx.allwinner.audio.")) {
             return true;
         }
         if (isCinemaAudioMime(mime)
@@ -163,6 +170,36 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Routes clear MKV/VOD cinema surround tracks (AC-3, E-AC-3, Atmos, DTS, DTS-HD, DTS:X,
+     * TrueHD) away from {@code MediaCodecAudioRenderer}'s unsolicited HDMI bitstream passthrough
+     * onto bundled {@code FfmpegAudioRenderer} PCM decoding whenever HDMI passthrough was not
+     * explicitly enabled (or in-app EQ/loudness DSP is active), matching IJK compat reliability
+     * while preserving 100% hardware video decoding and DRM-protected tracks.
+     */
+    static boolean shouldRouteClearCinemaAudioToFfmpeg(
+            Format format,
+            boolean ffmpegExtensionEnabled,
+            boolean passthroughRequested,
+            boolean inAppAudioEffectActive,
+            boolean ffmpegAvailable,
+            boolean ffmpegSupportsMime,
+            boolean sinkSupportsPcm) {
+        if (!ffmpegExtensionEnabled
+                || format == null
+                || format.cryptoType != C.CRYPTO_TYPE_NONE
+                || format.drmInitData != null) {
+            return false;
+        }
+        if (!isCinemaAudioMime(format.sampleMimeType)) {
+            return false;
+        }
+        if (passthroughRequested && !inAppAudioEffectActive) {
+            return false;
+        }
+        return ffmpegAvailable && ffmpegSupportsMime && sinkSupportsPcm;
     }
 
     /**
@@ -301,6 +338,15 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                 eventListener,
                 out);
         final boolean ffmpegExtensionEnabled = extensionRendererMode != EXTENSION_RENDERER_MODE_OFF;
+        boolean passthroughPref = false;
+        try {
+            android.content.SharedPreferences sp = context.getSharedPreferences(Prefs.FILE, 0);
+            passthroughPref =
+                    TvHardwareCapability.isEffectiveEnabled(
+                            appContext, sp, Prefs.TV_MPV_PASSTHROUGH, false);
+        } catch (Throwable ignored) {
+        }
+        final boolean passthroughRequested = passthroughPref;
         MediaCodecAudioRenderer drmAwareAudioRenderer =
                 new MediaCodecAudioRenderer(
                         context,
@@ -310,6 +356,20 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                         eventHandler,
                         eventListener,
                         audioSink) {
+                    private boolean audioSinkSupportsPcmFor(Format format) {
+                        if (format == null) return false;
+                        return audioSink.supportsFormat(
+                                        Util.getPcmFormat(
+                                                C.ENCODING_PCM_16BIT,
+                                                format.channelCount,
+                                                format.sampleRate))
+                                || audioSink.supportsFormat(
+                                        Util.getPcmFormat(
+                                                C.ENCODING_PCM_FLOAT,
+                                                format.channelCount,
+                                                format.sampleRate));
+                    }
+
                     private MediaCodecSelector wrapForFormat(
                             final MediaCodecSelector delegate, final Format format) {
                         return (mime, secure, tunneling) -> {
@@ -337,17 +397,7 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                                 return filterAudioDecodersForFfmpegFallback(
                                         mime, raw, tunneling, true);
                             }
-                            boolean sinkSupportsPcm =
-                                    (audioSink.supportsFormat(
-                                                    Util.getPcmFormat(
-                                                            C.ENCODING_PCM_16BIT,
-                                                            format.channelCount,
-                                                            format.sampleRate))
-                                            || audioSink.supportsFormat(
-                                                    Util.getPcmFormat(
-                                                            C.ENCODING_PCM_FLOAT,
-                                                            format.channelCount,
-                                                            format.sampleRate)));
+                            boolean sinkSupportsPcm = audioSinkSupportsPcmFor(format);
                             boolean ffmpegAvail = sinkSupportsPcm && FfmpegLibrary.isAvailable();
                             String checkMime =
                                     (format.sampleMimeType != null
@@ -374,6 +424,39 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                     @Override
                     protected int supportsFormat(MediaCodecSelector selector, Format format)
                             throws MediaCodecUtil.DecoderQueryException {
+                        if (ffmpegExtensionEnabled
+                                && format != null
+                                && format.cryptoType == C.CRYPTO_TYPE_NONE
+                                && format.drmInitData == null
+                                && isCinemaAudioMime(format.sampleMimeType)) {
+                            boolean effectActive =
+                                    audioEffectProcessor != null
+                                            && (audioEffectProcessor.getAudioEffect()
+                                                            != TvAudioEffectProcessor
+                                                                    .PRESET_ORIGINAL
+                                                    || audioEffectProcessor.getLoudnessBoostDb()
+                                                            > 0);
+                            if (!passthroughRequested || effectActive) {
+                                boolean sinkSupportsPcm = audioSinkSupportsPcmFor(format);
+                                boolean ffmpegAvail =
+                                        sinkSupportsPcm && FfmpegLibrary.isAvailable();
+                                boolean ffmpegSupports =
+                                        ffmpegAvail
+                                                && FfmpegLibrary.supportsFormat(
+                                                        format.sampleMimeType);
+                                if (shouldRouteClearCinemaAudioToFfmpeg(
+                                        format,
+                                        ffmpegExtensionEnabled,
+                                        passthroughRequested,
+                                        effectActive,
+                                        ffmpegAvail,
+                                        ffmpegSupports,
+                                        sinkSupportsPcm)) {
+                                    return RendererCapabilities.create(
+                                            C.FORMAT_UNSUPPORTED_SUBTYPE);
+                                }
+                            }
+                        }
                         return super.supportsFormat(wrapForFormat(selector, format), format);
                     }
 
