@@ -10082,6 +10082,158 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let dlFrameDesc = dlBtn.convert(dlBtn.bounds, to: splitVC.view)
         XCTAssertGreaterThanOrEqual(dlFrameDesc.minX, sortFrameDesc.maxX + 4.0)
     }
+
+    // MARK: - Sim Test 33: Adversarial Player Touch Responsiveness, Adjust-Panel Races & Orphaned Modal Safe Back Dismissal
+
+    func testSim33_AdversarialPlayerTouchResponsivenessAdjustPanelsAndSafeBackDismissal() async throws {
+        MarcoFormFactorPostureCoordinator.shared.clearSimulatedOverride()
+        defer {
+            MarcoFormFactorPostureCoordinator.shared.clearSimulatedOverride()
+        }
+
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+
+        let prevDemoMode = AppStateStore.shared.isSimulatorDemoMode
+        let prevRoot = window.rootViewController
+        let prevFrame = window.frame
+        defer {
+            AppStateStore.shared.isSimulatorDemoMode = prevDemoMode
+            window.rootViewController = prevRoot
+            window.frame = prevFrame
+            window.makeKeyAndVisible()
+        }
+
+        AppStateStore.shared.isSimulatorDemoMode = true
+
+        let splitVC = SplitMiniPlayerViewController(
+            store: AppStateStore.shared,
+            site: SimulatorDemoFixtures.demoSite,
+            video: SimulatorDemoFixtures.featuredVideo
+        )
+        let nav = UINavigationController(rootViewController: splitVC)
+        let host = await mountInWindow(
+            nav,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+        await settle(seconds: 0.35)
+
+        let originalSessionId = splitVC.sharedPlaybackSessionIdentifierForTesting
+        splitVC.openFullscreenPlayer(mode: .landscapeCinema)
+        await settle(seconds: 0.55)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+
+        let playerVC = try XCTUnwrap(
+            findDescendant(ofType: CinemaPlayerViewController.self, in: nav)
+                ?? findDescendant(ofType: CinemaPlayerViewController.self, in: host)
+                ?? (host.presentedViewController as? CinemaPlayerViewController),
+            "CinemaPlayerViewController missing after openFullscreenPlayer"
+        )
+        playerVC.view.setNeedsLayout()
+        playerVC.view.layoutIfNeeded()
+        playerVC.setHudVisibleForTesting(true)
+        await settle(seconds: 0.15)
+
+        // Attack 1: Toolbar scroll views allow both immediate taps (delaysContentTouches == false)
+        // AND horizontal drag scrolling starting on a UIButton (touchesShouldCancel(in: UIButton) == true).
+        let probeButton = UIButton(type: .system)
+        let bottomScroll = playerVC.bottomActionsScrollViewForTesting
+        let specScroll = playerVC.specBadgeScrollViewForTesting
+        XCTAssertFalse(bottomScroll.delaysContentTouches, "bottomActionsScroll must not delay button taps")
+        XCTAssertFalse(specScroll.delaysContentTouches, "specBadgeScrollView must not delay badge taps")
+        XCTAssertTrue(
+            bottomScroll.touchesShouldCancel(in: probeButton),
+            "bottomActionsScroll must allow horizontal scrolling initiated on a UIButton"
+        )
+        XCTAssertTrue(
+            specScroll.touchesShouldCancel(in: probeButton),
+            "specBadgeScrollView must allow horizontal scrolling initiated on a UIButton"
+        )
+
+        // Attack 2: Rapid interleaved animated open/close across all 3 inline adjust panels must NEVER
+        // leave hudContainerView.isUserInteractionEnabled trapped at false.
+        playerVC.openSpeedAdjustPanelForTesting()
+        playerVC.closeSpeedAdjustPanelForTesting(animated: true)
+        playerVC.openSubtitleAdjustPanelForTesting()
+        playerVC.closeSubtitleAdjustPanelForTesting(animated: true)
+        playerVC.openClearLogoAdjustPanelForTesting()
+        playerVC.closeClearLogoAdjustPanelForTesting(animated: true)
+        playerVC.openSpeedAdjustPanelForTesting()
+        playerVC.closeSpeedAdjustPanelForTesting(animated: true)
+        await settle(seconds: 0.45)
+
+        XCTAssertTrue(
+            playerVC.hudContainerViewForTesting.isUserInteractionEnabled,
+            "HUD container must remain interactive after rapid interleaved adjust-panel animations"
+        )
+        XCTAssertFalse(
+            playerVC.hudContainerViewForTesting.isHidden,
+            "HUD container must remain visible after closing inline adjust panels"
+        )
+
+        // Attack 3: Control Center / App Switcher resign-active -> become-active cycle keeps HUD interactive.
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        await settle(seconds: 0.2)
+        XCTAssertTrue(
+            playerVC.hudContainerViewForTesting.isUserInteractionEnabled,
+            "HUD container must self-heal interactivity after resign/become-active transition"
+        )
+
+        // Attack 4 & 5: Present an anchored child modal via MarcoModalPresenter on top of
+        // CinemaPlayerViewController:
+        // - On compact-height landscape iPhone, it must NOT choose an overflowing 540x520 .popover.
+        // - Rapid double Back tap with that orphaned child modal open must cleanly dismiss BOTH
+        //   child modal AND CinemaPlayerViewController without stranding the player on screen.
+        let orphanModal = UIViewController()
+        orphanModal.view.backgroundColor = .darkGray
+        let presentedOrphan = MarcoModalPresenter.present(
+            orphanModal,
+            from: playerVC,
+            options: MarcoModalOptions(
+                preferredFormSheetSize: CGSize(width: 540, height: 520),
+                sourceView: bottomScroll
+            ),
+            animated: false
+        )
+        await settle(seconds: 0.2)
+        if !isPad && wantLandscape {
+            XCTAssertNotEqual(
+                presentedOrphan.modalPresentationStyle,
+                .popover,
+                "Compact-height landscape iPhone must not present an overflowing 540x520 popover from bottomActionsScroll"
+            )
+        }
+        XCTAssertTrue(playerVC.presentedViewController === presentedOrphan)
+
+        playerVC.triggerBackButtonForTesting()
+        playerVC.triggerBackButtonForTesting()
+        await settle(seconds: 0.65)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+
+        XCTAssertNil(
+            host.presentedViewController,
+            "dismissPlayerSafely must dismiss both orphaned child modal and CinemaPlayerViewController cleanly"
+        )
+        XCTAssertNil(
+            nav.presentedViewController,
+            "nav.presentedViewController must be nil after safe player dismissal"
+        )
+        XCTAssertNil(
+            findDescendant(ofType: CinemaPlayerViewController.self, in: host),
+            "CinemaPlayerViewController must not remain stranded after Back tap with orphaned child modal"
+        )
+        XCTAssertNotNil(splitVC.view.window, "Stage 2 SplitMiniPlayerViewController must remain visible after return")
+        XCTAssertEqual(splitVC.sharedPlaybackSessionIdentifierForTesting, originalSessionId)
+        XCTAssertTrue(splitVC.isMiniPlayerStageAttachedForTesting)
+    }
 }
 #endif
+
 

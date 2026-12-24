@@ -333,6 +333,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private var isClearLogoAdjustPanelVisible = false
     private var isSubtitleAdjustPanelVisible = false
     private var isSpeedAdjustPanelVisible = false
+    private var inlineAdjustPanelGeneration: Int = 0
     private var isAnyInlineAdjustPanelVisible: Bool {
         isClearLogoAdjustPanelVisible || isSubtitleAdjustPanelVisible || isSpeedAdjustPanelVisible
     }
@@ -524,7 +525,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     // Duo Tabletop Inline Compact Cascading Route & Episode Selector Deck (strictly inside bottomDeckPaneRect)
     private let duoTabletopDeckAccessoryBar = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 18, isInteractive: true)
-    private let tabletopDeckScrollView = UIScrollView()
+    private let tabletopDeckScrollView = CinemaHudActionScrollView()
     private let tabletopDeckStackView = UIStackView()
     private let tabletopBackButton = UIButton(type: .system)
     private let tabletopRouteButton = UIButton(type: .system)
@@ -554,7 +555,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private let mergedTopRightMoreButton = CinemaHudButton(symbolName: "ellipsis", pointSize: 16, diameter: 44)
 
     // Row 2: Borderless Monochrome Studio Decoded Spec Badge Bar (Android `mono_160` parity)
-    private let specBadgeScrollView = UIScrollView()
+    private let specBadgeScrollView = CinemaHudActionScrollView()
     private let specBadgeStackView = UIStackView()
     private let livePulseBadgeView = CinemaLivePulseBadgeView()
     private let resolutionBadgePill = CinemaSpecBadgePill()
@@ -624,7 +625,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private let liveEpgTimeLabel = UILabel()
     private let epgProgressBar = UIProgressView(progressViewStyle: .default)
 
-    private let bottomActionsScroll = UIScrollView()
+    private let bottomActionsScroll = CinemaHudActionScrollView()
     private var lastBottomActionsScrollBoundsWidth: CGFloat = 0
     private let bottomActionsStack = UIStackView()
     private let bottomPlayPauseButton = CinemaHudButton(symbolName: "play.fill", pointSize: 13, diameter: 34)
@@ -813,6 +814,38 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func openClearLogoAdjustPanelForTesting() {
         presentClearLogoAdjustPanel()
+    }
+
+    public func closeClearLogoAdjustPanelForTesting(animated: Bool = true) {
+        dismissClearLogoAdjustPanel(animated: animated)
+    }
+
+    public func openSpeedAdjustPanelForTesting() {
+        presentSpeedAdjustPanel()
+    }
+
+    public func closeSpeedAdjustPanelForTesting(animated: Bool = true) {
+        dismissSpeedAdjustPanel(animated: animated)
+    }
+
+    public func openSubtitleAdjustPanelForTesting() {
+        presentSubtitleAdjustPanel()
+    }
+
+    public func closeSubtitleAdjustPanelForTesting(animated: Bool = true) {
+        dismissSubtitleAdjustPanel(animated: animated)
+    }
+
+    public var hudContainerViewForTesting: UIView {
+        hudContainerView
+    }
+
+    public var bottomActionsScrollViewForTesting: UIScrollView {
+        bottomActionsScroll
+    }
+
+    public var specBadgeScrollViewForTesting: UIScrollView {
+        specBadgeScrollView
     }
 
     public var mergedTopRightMoreButtonForTesting: UIButton {
@@ -1181,6 +1214,7 @@ public final class CinemaPlayerViewController: UIViewController,
             clearLogoOverlayImageView.alpha = 0
             hudContainerView.isHidden = true
             hudContainerView.alpha = 0
+            hudContainerView.isUserInteractionEnabled = false
             lockToggleButton.isHidden = true
             lockToggleButton.alpha = 0
             aiFloatingButton.isHidden = true
@@ -1196,12 +1230,6 @@ public final class CinemaPlayerViewController: UIViewController,
                     let miniHeight = floor(size.width * 9.0 / 16.0)
                     self.stageTopConstraint?.constant = safeTop
                     self.stageHeightConstraint?.constant = miniHeight
-                    self.stageContainer.frame = CGRect(
-                        x: 0,
-                        y: safeTop,
-                        width: size.width,
-                        height: miniHeight
-                    )
                     self.view.backgroundColor = .black
                     self.portraitAmbientGlowView.isHidden = true
                     self.portraitAmbientGlowView.alpha = 0
@@ -1209,6 +1237,7 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.clearLogoOverlayImageView.alpha = 0
                     self.hudContainerView.isHidden = true
                     self.hudContainerView.alpha = 0
+                    self.hudContainerView.isUserInteractionEnabled = false
                     self.lockToggleButton.isHidden = true
                     self.lockToggleButton.alpha = 0
                     self.aiFloatingButton.isHidden = true
@@ -1218,13 +1247,19 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.view.layoutIfNeeded()
                 }
             }, completion: { [weak self] _ in
-                guard let self = self else { return }
-                if self.isReturningToMiniPortrait && isNowPortrait {
-                    self.completePendingPortraitMiniReturnIfNeeded()
+                // Defer dismissal to the next main runloop turn so UIKit finishes tearing down
+                // its rotation transition coordinator before modal dismissal runs (prevents 90-degree
+                // rotated half-black UITransitionView corruption on iOS 16-26).
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    if self.isReturningToMiniPortrait && isNowPortrait {
+                        self.completePendingPortraitMiniReturnIfNeeded()
+                    }
                 }
             })
             return
         }
+        resetTransientInteractionState(keepActiveSpeedRate: false, resetMenuCount: false)
         let transitionSnapshot = resolvedPostureSnapshot(overrideSize: size)
         if !transitionSnapshot.isDuoTabletop && size.width > size.height && presentationMode == .portraitCinema {
             normalizePresentationModeToLandscapeFullscreen(snapshot: transitionSnapshot)
@@ -1644,6 +1679,24 @@ public final class CinemaPlayerViewController: UIViewController,
         }
     }
 
+    private static func interfaceOrientation(
+        _ orientation: UIInterfaceOrientation,
+        matches mask: UIInterfaceOrientationMask
+    ) -> Bool {
+        switch orientation {
+        case .portrait:
+            return mask.contains(.portrait)
+        case .portraitUpsideDown:
+            return mask.contains(.portraitUpsideDown)
+        case .landscapeLeft:
+            return mask.contains(.landscapeLeft)
+        case .landscapeRight:
+            return mask.contains(.landscapeRight)
+        default:
+            return false
+        }
+    }
+
     private func requestDeviceOrientation(_ targetMask: UIInterfaceOrientationMask) {
         let processInfo = ProcessInfo.processInfo
         if processInfo.isiOSAppOnMac || processInfo.isMacCatalystApp {
@@ -1651,8 +1704,10 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         if #available(iOS 16.0, *) {
             setNeedsUpdateOfSupportedInterfaceOrientations()
-            presentingViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-            view.window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            if isDismissing || isReturningToMiniPortrait {
+                presentingViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                view.window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
 
             let windowScene = view.window?.windowScene
                 ?? presentingViewController?.view.window?.windowScene
@@ -1663,14 +1718,17 @@ public final class CinemaPlayerViewController: UIViewController,
                     .compactMap { $0 as? UIWindowScene }
                     .first
 
-            if let windowScene = windowScene {
+            if let windowScene = windowScene,
+               !Self.interfaceOrientation(windowScene.interfaceOrientation, matches: targetMask)
+            {
                 let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: targetMask)
                 windowScene.requestGeometryUpdate(prefs) { [weak self] _ in
                     DispatchQueue.main.async {
                         guard let self = self else { return }
                         self.setNeedsUpdateOfSupportedInterfaceOrientations()
-                        self.presentingViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-                        self.view.window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                        if self.isDismissing || self.isReturningToMiniPortrait {
+                            self.view.window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                        }
                     }
                 }
             }
@@ -2590,6 +2648,7 @@ public final class CinemaPlayerViewController: UIViewController,
         specBadgeScrollView.showsHorizontalScrollIndicator = false
         specBadgeScrollView.alwaysBounceHorizontal = false
         specBadgeScrollView.contentInsetAdjustmentBehavior = .never
+        specBadgeScrollView.delaysContentTouches = false
         specBadgeScrollView.clipsToBounds = true
         topHudContainer.addSubview(specBadgeScrollView)
 
@@ -3141,6 +3200,7 @@ public final class CinemaPlayerViewController: UIViewController,
         bottomActionsScroll.showsHorizontalScrollIndicator = false
         bottomActionsScroll.alwaysBounceHorizontal = true
         bottomActionsScroll.contentInsetAdjustmentBehavior = .never
+        bottomActionsScroll.delaysContentTouches = false
         bottomActionsScroll.clipsToBounds = true
         bottomActionsScroll.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 4)
 
@@ -3228,6 +3288,7 @@ public final class CinemaPlayerViewController: UIViewController,
         tabletopDeckScrollView.showsHorizontalScrollIndicator = false
         tabletopDeckScrollView.alwaysBounceHorizontal = true
         tabletopDeckScrollView.contentInsetAdjustmentBehavior = .never
+        tabletopDeckScrollView.delaysContentTouches = false
         tabletopDeckScrollView.clipsToBounds = true
         duoTabletopDeckAccessoryBar.contentView.addSubview(tabletopDeckScrollView)
 
@@ -4008,15 +4069,55 @@ public final class CinemaPlayerViewController: UIViewController,
         gestureOverlayView.addGestureRecognizer(pan)
     }
 
+    private func resetTransientInteractionState(
+        keepActiveSpeedRate: Bool = false,
+        resetMenuCount: Bool = true
+    ) {
+        if let originalRate = rateBeforeLongPress {
+            rateBeforeLongPress = nil
+            longPressLockArmed = false
+            longPressLastNotch = nil
+            stopLongPressChevronWaveAnimation()
+            longPressDismissWorkItem?.cancel()
+            longPressDismissWorkItem = nil
+            longPressPill.alpha = 0
+            longPressPill.isHidden = true
+            longPressPill.transform = .identity
+            if !keepActiveSpeedRate {
+                applyPlaybackRate(originalRate, persist: false)
+            }
+        }
+        if panAxis != .undecided {
+            panAxis = .undecided
+            hideGestureHud()
+        }
+        if resetMenuCount && activePresentedMenuCount > 0 {
+            activePresentedMenuCount = 0
+        }
+    }
+
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if isDismissing || isReturningToMiniPortrait {
+            return false
+        }
         if let touchedView = touch.view {
-            if touchedView is UIControl || touchedView is AVRoutePickerView {
-                return false
+            var cursor: UIView? = touchedView
+            while let current = cursor {
+                if current is UIControl || current is AVRoutePickerView {
+                    return false
+                }
+                if current === gestureOverlayView || current === view {
+                    break
+                }
+                cursor = current.superview
             }
             if touchedView.isDescendant(of: topHudContainer)
                 || touchedView.isDescendant(of: backButtonGlass)
                 || touchedView.isDescendant(of: topRightGlassCapsule)
                 || touchedView.isDescendant(of: mergedTopRightMoreButton)
+                || touchedView.isDescendant(of: centerTransportStack)
+                || touchedView.isDescendant(of: lockToggleButton)
+                || touchedView.isDescendant(of: aiFloatingButton)
                 || touchedView.isDescendant(of: bottomBarSurface)
                 || touchedView.isDescendant(of: clearLogoAdjustPanel)
                 || touchedView.isDescendant(of: subtitleAdjustPanel)
@@ -4034,6 +4135,11 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     @objc private func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
+        guard !isDismissing, !isReturningToMiniPortrait else { return }
+        if isClearLogoAdjustPanelVisible {
+            dismissClearLogoAdjustPanel(animated: true)
+            return
+        }
         if isSpeedAdjustPanelVisible {
             dismissSpeedAdjustPanel(animated: true)
             return
@@ -4050,6 +4156,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+        guard !isDismissing, !isReturningToMiniPortrait else { return }
         let location = recognizer.location(in: view)
         let width = max(1, view.bounds.width)
         let ratio = location.x / width
@@ -4277,7 +4384,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
-        guard !isScreenLocked, !context.isLive else { return }
+        guard !isDismissing, !isReturningToMiniPortrait, !isScreenLocked, !context.isLive else { return }
         switch recognizer.state {
         case .began:
             guard rateBeforeLongPress == nil, !isHudVisible, !isAnyInlineAdjustPanelVisible else { return }
@@ -4454,7 +4561,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     @objc private func handlePanGesture(_ recognizer: UIPanGestureRecognizer) {
-        guard !isScreenLocked, rateBeforeLongPress == nil else { return }
+        guard !isDismissing, !isReturningToMiniPortrait, !isScreenLocked, rateBeforeLongPress == nil else { return }
         let translation = recognizer.translation(in: view)
         let location = recognizer.location(in: view)
 
@@ -5545,6 +5652,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func handleAppWillResignActive() {
+        resetTransientInteractionState(keepActiveSpeedRate: false)
         guard !isDismissing, !context.demoPreviewMode, !isAppCurrentlyInBackground else { return }
         if avEngine.state.isPipActive { return }
         // Snapshot active playing state & timestamp BEFORE iOS AVPlayer auto-pauses on resign-active!
@@ -5557,6 +5665,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private func handleAppDidEnterBackground() {
         foregroundStallWatchdogWorkItem?.cancel()
         foregroundStallWatchdogWorkItem = nil
+        resetTransientInteractionState(keepActiveSpeedRate: false)
         guard !isDismissing, !context.demoPreviewMode else { return }
         if avEngine.state.isPipActive {
             return
@@ -5586,7 +5695,20 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func handleAppDidBecomeActive() {
-        guard !isDismissing, !context.demoPreviewMode, !isAppCurrentlyInBackground else { return }
+        guard !isDismissing, !isReturningToMiniPortrait, !context.demoPreviewMode, !isAppCurrentlyInBackground else { return }
+        // Self-heal any interrupted gesture/menu state or HUD interactivity desync after Control Center,
+        // Notification Center, or App Switcher transitions.
+        resetTransientInteractionState(keepActiveSpeedRate: true)
+        if isViewLoaded && view.window != nil {
+            _ = applyHudVisibilityStateForCurrentPosture(hideFullyTransparentViews: true)
+            if let winBounds = view.window?.bounds,
+               winBounds.width > 1, winBounds.height > 1,
+               (abs(view.bounds.width - winBounds.width) > 2 || abs(view.bounds.height - winBounds.height) > 2)
+            {
+                view.setNeedsLayout()
+                view.layoutIfNeeded()
+            }
+        }
         if let wasPlaying = preResignPlayingSnapshot {
             preResignPlayingSnapshot = nil
             // Brief Control Center / Notification Center pull-down without entering background:
@@ -8578,7 +8700,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func presentClearLogoAdjustPanel() {
-        guard !context.isLive else { return }
+        guard !isDismissing, !isReturningToMiniPortrait, !context.isLive else { return }
         dismissSubtitleAdjustPanel(animated: false)
         dismissSpeedAdjustPanel(animated: false)
         if playerClearLogoVisibilityMode == .hidden {
@@ -8589,6 +8711,7 @@ public final class CinemaPlayerViewController: UIViewController,
         if resolvedPlayerClearLogoImage == nil {
             loadPlayerClearLogoIfNeeded()
         }
+        inlineAdjustPanelGeneration += 1
         isClearLogoAdjustPanelVisible = true
         isClearLogoTemporarilyFadedOut = false
         clearLogoAutoFadeWorkItem?.cancel()
@@ -8605,9 +8728,13 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func dismissClearLogoAdjustPanel(animated: Bool) {
         guard isClearLogoAdjustPanelVisible || !clearLogoAdjustPanel.isHidden else { return }
+        inlineAdjustPanelGeneration += 1
+        let generation = inlineAdjustPanelGeneration
         isClearLogoAdjustPanelVisible = false
         persistClearLogoTuningPreferences()
-        let finish = {
+        let finish = { [weak self] in
+            guard let self = self else { return }
+            guard !self.isClearLogoAdjustPanelVisible else { return }
             self.clearLogoAdjustPanel.alpha = 0.0
             self.clearLogoAdjustPanel.isHidden = true
             self.applyHudVisibilityStateForCurrentPosture()
@@ -8625,7 +8752,10 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.clearLogoAdjustPanel.alpha = 0.0
                     self.applyHudVisibilityStateForCurrentPosture()
                 },
-                completion: { _ in finish() }
+                completion: { [weak self] _ in
+                    guard let self = self, self.inlineAdjustPanelGeneration == generation else { return }
+                    finish()
+                }
             )
         } else {
             finish()
@@ -8862,8 +8992,10 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func presentSubtitleAdjustPanel() {
+        guard !isDismissing, !isReturningToMiniPortrait else { return }
         dismissClearLogoAdjustPanel(animated: false)
         dismissSpeedAdjustPanel(animated: false)
+        inlineAdjustPanelGeneration += 1
         isSubtitleAdjustPanelVisible = true
         cancelHudAutoHide()
         syncSubtitleAdjustPanelControls()
@@ -8879,10 +9011,14 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func dismissSubtitleAdjustPanel(animated: Bool) {
         guard isSubtitleAdjustPanelVisible || !subtitleAdjustPanel.isHidden else { return }
+        inlineAdjustPanelGeneration += 1
+        let generation = inlineAdjustPanelGeneration
         isSubtitleAdjustPanelVisible = false
         persistSubtitleAppearancePreferences()
         refreshRenderedSubtitleAppearance()
-        let finish = {
+        let finish = { [weak self] in
+            guard let self = self else { return }
+            guard !self.isSubtitleAdjustPanelVisible else { return }
             self.subtitleAdjustPanel.alpha = 0.0
             self.subtitleAdjustPanel.isHidden = true
             self.applyHudVisibilityStateForCurrentPosture()
@@ -8899,7 +9035,10 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.subtitleAdjustPanel.alpha = 0.0
                     self.applyHudVisibilityStateForCurrentPosture()
                 },
-                completion: { _ in finish() }
+                completion: { [weak self] _ in
+                    guard let self = self, self.inlineAdjustPanelGeneration == generation else { return }
+                    finish()
+                }
             )
         } else {
             finish()
@@ -9126,8 +9265,10 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func presentSpeedAdjustPanel() {
+        guard !isDismissing, !isReturningToMiniPortrait else { return }
         dismissClearLogoAdjustPanel(animated: false)
         dismissSubtitleAdjustPanel(animated: false)
+        inlineAdjustPanelGeneration += 1
         isSpeedAdjustPanelVisible = true
         speedSliderLastNotch = PlayerSpeedGestureMath.matchingNotch(for: Double(currentRate))
         cancelHudAutoHide()
@@ -9151,8 +9292,12 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func dismissSpeedAdjustPanel(animated: Bool) {
         guard isSpeedAdjustPanelVisible || !speedAdjustPanel.isHidden else { return }
+        inlineAdjustPanelGeneration += 1
+        let generation = inlineAdjustPanelGeneration
         isSpeedAdjustPanelVisible = false
-        let finish = {
+        let finish = { [weak self] in
+            guard let self = self else { return }
+            guard !self.isSpeedAdjustPanelVisible else { return }
             self.speedAdjustPanel.alpha = 0.0
             self.speedAdjustPanel.transform = .identity
             self.speedAdjustPanel.isHidden = true
@@ -9171,7 +9316,10 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.speedAdjustPanel.transform = CGAffineTransform(translationX: 0, y: 10).scaledBy(x: 0.96, y: 0.96)
                     self.applyHudVisibilityStateForCurrentPosture()
                 },
-                completion: { _ in finish() }
+                completion: { [weak self] _ in
+                    guard let self = self, self.inlineAdjustPanelGeneration == generation else { return }
+                    finish()
+                }
             )
         } else {
             finish()
@@ -11432,9 +11580,137 @@ public final class CinemaPlayerViewController: UIViewController,
         completion()
     }
 
+    /// Safely dismisses `self` (and any child modal/alert/popover presented on top of `self`)
+    /// strictly AFTER any in-flight `UIWindowScene` rotation or sheet transition completes.
+    /// Calling `dismiss` on `presentingViewController` instead of `self` prevents an orphaned
+    /// `presentedViewController` from stranding `CinemaPlayerViewController` half-rotated on screen.
+    private func dismissPlayerSafely(
+        animated: Bool,
+        retriesRemaining: Int = 24,
+        completion: @escaping () -> Void
+    ) {
+        var didInvokeCompletion = false
+        let finishOnce: () -> Void = {
+            guard !didInvokeCompletion else { return }
+            didInvokeCompletion = true
+            completion()
+        }
+
+        if retriesRemaining > 0,
+           let activeCoordinator = transitionCoordinator
+            ?? presentedViewController?.transitionCoordinator
+            ?? presentingViewController?.transitionCoordinator
+        {
+            activeCoordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                DispatchQueue.main.async {
+                    guard let self = self else {
+                        finishOnce()
+                        return
+                    }
+                    self.dismissPlayerSafely(
+                        animated: animated,
+                        retriesRemaining: retriesRemaining - 1,
+                        completion: finishOnce
+                    )
+                }
+            }
+            return
+        }
+
+        guard let hostPresenter = presentingViewController else {
+            if let nav = navigationController, nav.viewControllers.contains(self) {
+                nav.popViewController(animated: animated)
+            }
+            finishOnce()
+            return
+        }
+
+        let isMidTransition = isBeingDismissed
+            || isBeingPresented
+            || hostPresenter.isBeingDismissed
+            || hostPresenter.isBeingPresented
+            || (presentedViewController?.isBeingPresented == true)
+            || (presentedViewController?.isBeingDismissed == true)
+        if isMidTransition {
+            if retriesRemaining > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+                    guard let self = self else {
+                        finishOnce()
+                        return
+                    }
+                    self.dismissPlayerSafely(
+                        animated: animated,
+                        retriesRemaining: retriesRemaining - 1,
+                        completion: finishOnce
+                    )
+                }
+            } else {
+                finishOnce()
+            }
+            return
+        }
+
+        hostPresenter.dismiss(animated: animated) { [weak self] in
+            if let self = self,
+               self.presentingViewController != nil,
+               !self.isBeingDismissed,
+               retriesRemaining > 0
+            {
+                DispatchQueue.main.async {
+                    self.dismissPlayerSafely(
+                        animated: false,
+                        retriesRemaining: retriesRemaining - 1,
+                        completion: finishOnce
+                    )
+                }
+                return
+            }
+            finishOnce()
+        }
+    }
+
+    private func hideAllChromeImmediatelyForPortraitReturn() {
+        isReturningToMiniPortrait = true
+        isClearLogoAdjustPanelVisible = false
+        isSubtitleAdjustPanelVisible = false
+        isSpeedAdjustPanelVisible = false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        portraitAmbientGlowView.isHidden = true
+        portraitAmbientGlowView.alpha = 0
+        clearLogoOverlayImageView.isHidden = true
+        clearLogoOverlayImageView.alpha = 0
+        hudContainerView.isHidden = true
+        hudContainerView.alpha = 0
+        hudContainerView.isUserInteractionEnabled = false
+        lockToggleButton.isHidden = true
+        lockToggleButton.alpha = 0
+        aiFloatingButton.isHidden = true
+        aiFloatingButton.alpha = 0
+        clearLogoAdjustPanel.isHidden = true
+        clearLogoAdjustPanel.alpha = 0
+        subtitleAdjustPanel.isHidden = true
+        subtitleAdjustPanel.alpha = 0
+        speedAdjustPanel.isHidden = true
+        speedAdjustPanel.alpha = 0
+        topScrimLayer.isHidden = true
+        bottomScrimLayer.isHidden = true
+        subtitleBackdropView.alpha = 0
+        portraitSubtitleDanmakuDeck.alpha = 0
+        portraitToLandscapeButton.alpha = 0
+        toastPill.alpha = 0
+        gestureHudSurface.alpha = 0
+        skipBannerSurface.alpha = 0
+        alwaysClockSurface.alpha = 0
+        bufferingContainer.alpha = 0
+        view.backgroundColor = .black
+        CATransaction.commit()
+    }
+
     private func closePlayer() {
         guard !isDismissing else { return }
         isDismissing = true
+        resetTransientInteractionState(keepActiveSpeedRate: false, resetMenuCount: true)
         persistWatchHistoryIfAllowed(force: true)
         onPlaybackStateChanged?(currentLineIndex, currentEpisodeIndex, currentPositionMs, currentDurationMs)
 
@@ -11447,13 +11723,42 @@ public final class CinemaPlayerViewController: UIViewController,
             return .portrait
         }()
 
+        let isPhoneIdiom = UIDevice.current.userInterfaceIdiom == .phone
+        let isDemoPreview = context.demoPreviewMode
+        let capturedPresenter = presentingViewController
+        let capturedRootVC = view.window?.rootViewController
+            ?? capturedPresenter?.view.window?.rootViewController
+        let capturedWindowScene = view.window?.windowScene
+            ?? capturedPresenter?.view.window?.windowScene
+
+        let restoreRootOrientationIfNeeded: () -> Void = {
+            guard isPhoneIdiom, !isDemoPreview else { return }
+            if #available(iOS 16.0, *) {
+                capturedPresenter?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                capturedRootVC?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                if let scene = capturedWindowScene,
+                   !Self.interfaceOrientation(scene.interfaceOrientation, matches: restoreMask)
+                {
+                    let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: restoreMask)
+                    scene.requestGeometryUpdate(prefs) { _ in }
+                }
+            } else {
+                let targetRaw: Int = restoreMask.contains(.portrait)
+                    ? UIInterfaceOrientation.portrait.rawValue
+                    : UIInterfaceOrientation.landscapeRight.rawValue
+                UIDevice.current.setValue(targetRaw, forKey: "orientation")
+                UIViewController.attemptRotationToDeviceOrientation()
+            }
+        }
+
         let canReturnToMiniDetail = (onReturnToMiniDetail != nil) || (!context.isLive && !context.demoPreviewMode)
         if canReturnToMiniDetail {
             shouldPreserveSharedSessionOnDismiss = true
 
             let performSeamlessMiniReturn: () -> Void = { [weak self] in
                 guard let self = self else { return }
-                self.isReturningToMiniPortrait = false
+                // Keep `isReturningToMiniPortrait = true` for the entire remainder of this
+                // dismissing controller's lifetime so late layout/tap callbacks can never unhide HUD.
                 self.pendingPortraitReturnFallbackWorkItem?.cancel()
                 self.pendingPortraitReturnFallbackWorkItem = nil
                 self.pendingPortraitReturnCompletion = nil
@@ -11473,14 +11778,16 @@ public final class CinemaPlayerViewController: UIViewController,
                 let isLiveStream = self.context.isLive
 
                 if let returnHandler = returnHandler {
-                    // Dismiss non-animated FIRST so SplitMiniPlayerViewController.view is reattached to
-                    // the portrait UIWindow with restored .regular vertical SizeClass BEFORE mounting
-                    // the live video stage on the exact same completion frame.
-                    self.dismiss(animated: false) {
+                    // Dismiss non-animated AFTER any rotation transition settles so
+                    // SplitMiniPlayerViewController.view is reattached to the portrait UIWindow
+                    // cleanly BEFORE mounting the live video stage.
+                    self.dismissPlayerSafely(animated: false) {
+                        restoreRootOrientationIfNeeded()
                         returnHandler(sessionToReturn)
                     }
                 } else {
-                    self.dismiss(animated: false) {
+                    self.dismissPlayerSafely(animated: false) {
+                        restoreRootOrientationIfNeeded()
                         if !isLiveStream, let presenter = presentingVC, let site = fallbackSite {
                             let nav: UINavigationController? = {
                                 if let coord = presenter as? RootNavigationCoordinator {
@@ -11521,36 +11828,14 @@ public final class CinemaPlayerViewController: UIViewController,
                 }
             }
 
-            if UIDevice.current.userInterfaceIdiom == .phone && !context.demoPreviewMode {
-                // 1. Immediately hide HUD, ambient glow, and scrim layers with zero fade lag and keep
-                //    solid black background so no double-color scrim can ever flash during return.
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                portraitAmbientGlowView.isHidden = true
-                portraitAmbientGlowView.alpha = 0
-                hudContainerView.isHidden = true
-                hudContainerView.alpha = 0
-                lockToggleButton.isHidden = true
-                lockToggleButton.alpha = 0
-                aiFloatingButton.isHidden = true
-                aiFloatingButton.alpha = 0
-                topScrimLayer.isHidden = true
-                bottomScrimLayer.isHidden = true
-                subtitleBackdropView.alpha = 0
-                portraitSubtitleDanmakuDeck.alpha = 0
-                portraitToLandscapeButton.alpha = 0
-                toastPill.alpha = 0
-                gestureHudSurface.alpha = 0
-                skipBannerSurface.alpha = 0
-                alwaysClockSurface.alpha = 0
-                bufferingContainer.alpha = 0
-                view.backgroundColor = .black
-                CATransaction.commit()
+            if isPhoneIdiom && !isDemoPreview {
+                // 1. Immediately hide HUD, adjust panels, ambient glow, and scrim layers with zero fade lag
+                //    and keep solid black background so no double-color scrim can ever flash during return.
+                hideAllChromeImmediatelyForPortraitReturn()
 
                 // 2. If currently landscape, rotate to portrait FIRST while docking stageContainer to the
                 //    exact top 16:9 mini-player frame, then dismiss & hand off on portrait completion.
                 if view.bounds.width > view.bounds.height {
-                    isReturningToMiniPortrait = true
                     preferredOrientationMask = .portrait
                     pendingPortraitReturnCompletion = performSeamlessMiniReturn
                     requestDeviceOrientation(.portrait)
@@ -11559,7 +11844,7 @@ public final class CinemaPlayerViewController: UIViewController,
                         self?.completePendingPortraitMiniReturnIfNeeded()
                     }
                     pendingPortraitReturnFallbackWorkItem = fallbackWork
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: fallbackWork)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.60, execute: fallbackWork)
                     return
                 }
 
@@ -11569,9 +11854,9 @@ public final class CinemaPlayerViewController: UIViewController,
                 return
             }
 
-            if UIDevice.current.userInterfaceIdiom == .phone {
+            if isPhoneIdiom {
                 preferredOrientationMask = restoreMask
-                if !context.demoPreviewMode || restoreMask != .portrait {
+                if !isDemoPreview || restoreMask != .portrait {
                     requestDeviceOrientation(restoreMask)
                 }
             }
@@ -11580,15 +11865,43 @@ public final class CinemaPlayerViewController: UIViewController,
         }
 
         // Non-mini-return dismissal (Live TV without mini return / demo preview without mini return)
-        if UIDevice.current.userInterfaceIdiom == .phone {
+        shouldPreserveSharedSessionOnDismiss = false
+        let finishDirectDismissal: () -> Void = { [weak self] in
+            guard let self = self else { return }
+            self.pendingPortraitReturnFallbackWorkItem?.cancel()
+            self.pendingPortraitReturnFallbackWorkItem = nil
+            self.pendingPortraitReturnCompletion = nil
+            self.teardownAllResources()
+            self.dismissPlayerSafely(animated: false) {
+                restoreRootOrientationIfNeeded()
+            }
+        }
+
+        if isPhoneIdiom && !isDemoPreview && view.bounds.width > view.bounds.height && restoreMask.contains(.portrait) {
+            // Rotate to portrait FIRST before dismissing Live TV fullscreen so UIWindowScene geometry
+            // transition never collides with modal dismissal (prevents 90-degree rotated half-black view).
+            hideAllChromeImmediatelyForPortraitReturn()
+            preferredOrientationMask = .portrait
+            pendingPortraitReturnCompletion = finishDirectDismissal
+            requestDeviceOrientation(.portrait)
+            let fallbackWork = DispatchWorkItem { [weak self] in
+                self?.completePendingPortraitMiniReturnIfNeeded()
+            }
+            pendingPortraitReturnFallbackWorkItem = fallbackWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.60, execute: fallbackWork)
+            return
+        }
+
+        if isPhoneIdiom {
             preferredOrientationMask = restoreMask
-            if !context.demoPreviewMode || restoreMask != .portrait {
+            if !isDemoPreview || restoreMask != .portrait {
                 requestDeviceOrientation(restoreMask)
             }
         }
-        shouldPreserveSharedSessionOnDismiss = false
         teardownAllResources()
-        dismiss(animated: !context.demoPreviewMode)
+        dismissPlayerSafely(animated: !isDemoPreview) {
+            restoreRootOrientationIfNeeded()
+        }
     }
 
     private func currentFavoriteSiteKey() -> String {
@@ -12465,9 +12778,10 @@ public final class CinemaPlayerViewController: UIViewController,
     private func applyHudVisibilityStateForCurrentPosture(
         hideFullyTransparentViews: Bool = true
     ) -> Bool {
-        if isReturningToMiniPortrait {
+        if isReturningToMiniPortrait || isDismissing {
             hudContainerView.isHidden = true
             hudContainerView.alpha = 0.0
+            hudContainerView.isUserInteractionEnabled = false
             lockToggleButton.isHidden = true
             lockToggleButton.alpha = 0.0
             aiFloatingButton.isHidden = true
@@ -12671,6 +12985,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func setHudVisible(_ visible: Bool, animated: Bool) {
+        guard !isDismissing, !isReturningToMiniPortrait else { return }
         let wasHudVisible = isHudVisible
         isHudVisible = visible
         hudVisibilityAnimationGeneration += 1
@@ -13919,6 +14234,17 @@ private final class CinemaHudPassthroughView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
         return hit === self ? nil : hit
+    }
+}
+
+/// Horizontal HUD action scroll view that keeps immediate tap response (`delaysContentTouches = false`)
+/// while allowing horizontal drags initiated on `UIButton` pills to cancel the button touch and scroll smoothly.
+private final class CinemaHudActionScrollView: UIScrollView {
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        if view is UIButton {
+            return true
+        }
+        return super.touchesShouldCancel(in: view)
     }
 }
 

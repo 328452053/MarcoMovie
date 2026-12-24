@@ -10738,14 +10738,14 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     }
 
     private var currentVersionString: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.9.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.9.1"
     }
 
     private var currentBuildNumber: Int {
         if let raw = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, let n = Int(raw) {
             return n
         }
-        return 128
+        return 129
     }
 
     private var isBusy: Bool {

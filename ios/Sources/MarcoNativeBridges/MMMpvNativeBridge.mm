@@ -9,7 +9,9 @@
 #import <OpenGLES/ES3/gl.h>
 #import <OpenGLES/ES3/glext.h>
 #import <CoreVideo/CoreVideo.h>
+#import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -29,9 +31,10 @@
 #define GL_HALF_FLOAT 0x140B
 #endif
 
-// Triple-buffered IOSurface ring matching CAMetalLayer.maximumDrawableCount = 3
-// to prevent OpenGL ES / Metal surface contention during HUD animations and subtitles.
-static const int kMpvRingSlots = 3;
+// Quad-buffered IOSurface ring (1 OpenGL ES write slot + 1 latest DisplayLink-pending slot +
+// up to 2 in-flight Metal GPU slots) with per-slot in-use tracking so high-FPS speed-up playback
+// (e.g. 60FPS @ 1.5x-3.0x) never overwrites a CVPixelBuffer while Metal is sampling it.
+static const int kMpvRingSlots = 4;
 static int kMpvRenderQueueKey = 0;
 
 static void *MMMpvGetGLProcAddress(void *ctx, const char *name) {
@@ -84,6 +87,56 @@ static MMDrawableSize MMClampDrawableSize(CGSize size, int fallbackW, int fallba
     return { clampedW, clampedH };
 }
 
+static bool MMShouldSkipIntermediateRenderFrame(
+    double nowSeconds,
+    double lastRenderedSeconds,
+    double nextVsyncTargetSeconds,
+    double displayRefreshHz,
+    double effectiveVideoFps,
+    int consecutiveSkippedCount
+) {
+    if (!std::isfinite(nowSeconds)
+        || !std::isfinite(displayRefreshHz) || displayRefreshHz < 30.0
+        || !std::isfinite(effectiveVideoFps) || effectiveVideoFps <= (displayRefreshHz * 1.08)
+        || lastRenderedSeconds <= 0.0
+        || consecutiveSkippedCount >= 4)
+    {
+        return false;
+    }
+
+    const double vsyncInterval = 1.0 / displayRefreshHz;
+    const double frameInterval = 1.0 / std::fmax(1.0, effectiveVideoFps);
+    // Project candidate frame target time forward by (consecutiveSkippedCount + 1) * frameInterval
+    // because skipped frames use BLOCK_FOR_TARGET_TIME = 0 and return immediately while
+    // video-timing-offset delivers future frames early.
+    const double estimatedTargetTime = std::fmax(
+        nowSeconds,
+        lastRenderedSeconds + static_cast<double>(consecutiveSkippedCount + 1) * frameInterval
+    );
+    if ((estimatedTargetTime - lastRenderedSeconds) >= (vsyncInterval * 1.05)) {
+        return false;
+    }
+
+    if (std::isfinite(nextVsyncTargetSeconds)
+        && nextVsyncTargetSeconds > (nowSeconds - vsyncInterval)
+        && (nextVsyncTargetSeconds - nowSeconds) <= (vsyncInterval * 2.0))
+    {
+        const double leadSafetyMargin = std::fmin(0.002, vsyncInterval * 0.14);
+        double targetVsync = nextVsyncTargetSeconds;
+        int rolls = 0;
+        while (targetVsync < (estimatedTargetTime + leadSafetyMargin) && rolls < 3) {
+            targetVsync += vsyncInterval;
+            rolls += 1;
+        }
+        return (estimatedTargetTime + frameInterval + leadSafetyMargin) <= targetVsync;
+    }
+
+    if (effectiveVideoFps >= (displayRefreshHz * 1.6)) {
+        return (estimatedTargetTime - lastRenderedSeconds) < std::fmax(0.002, vsyncInterval - frameInterval * 0.5);
+    }
+    return false;
+}
+
 @interface MMMpvNativeBridge () {
     mpv_handle *_mpv;
     mpv_render_context *_renderContext;
@@ -92,18 +145,25 @@ static MMDrawableSize MMClampDrawableSize(CGSize size, int fallbackW, int fallba
     CVPixelBufferRef _pixelBuffers[kMpvRingSlots];
     CVOpenGLESTextureRef _cvTextures[kMpvRingSlots];
     GLuint _fbos[kMpvRingSlots];
+    int _slotInUse[kMpvRingSlots];
     int _bufferIndex;
     int _width;
     int _height;
     int _desiredWidth;
     int _desiredHeight;
+    double _lastRenderedMediaTime;
+    int _consecutiveSkippedFrames;
     std::atomic<bool> _destroyed;
     std::atomic<bool> _renderingPaused;
     std::atomic<bool> _renderPending;
     std::atomic<bool> _halfFloatFboActive;
     std::atomic<uint64_t> _committedColorEpoch;
+    std::atomic<double> _displayRefreshHz;
+    std::atomic<double> _effectiveVideoFps;
+    std::atomic<double> _nextVsyncTargetSeconds;
     std::recursive_mutex _mpvMutex;
     std::mutex _callbackMutex;
+    std::mutex _ringSlotMutex;
     dispatch_queue_t _renderQueue;
     dispatch_semaphore_t _eventThreadExited;
     NSThread *_eventThread;
@@ -204,6 +264,11 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         _renderPending.store(false);
         _halfFloatFboActive.store(false);
         _committedColorEpoch.store(0);
+        _displayRefreshHz.store(60.0);
+        _effectiveVideoFps.store(30.0);
+        _nextVsyncTargetSeconds.store(0.0);
+        _lastRenderedMediaTime = 0.0;
+        _consecutiveSkippedFrames = 0;
         _bufferIndex = 0;
         MMDrawableSize initial = MMClampDrawableSize(size, 1280, 720);
         _desiredWidth = initial.width;
@@ -214,6 +279,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
             _pixelBuffers[i] = NULL;
             _cvTextures[i] = NULL;
             _fbos[i] = 0;
+            _slotInUse[i] = 0;
         }
         dispatch_queue_attr_t renderAttr = dispatch_queue_attr_make_with_qos_class(
             DISPATCH_QUEUE_SERIAL,
@@ -286,7 +352,10 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     mpv_set_option_string(_mpv, "osd-level", "0");
     mpv_set_option_string(_mpv, "ytdl", "no");
     mpv_set_option_string(_mpv, "audio-client-name", "Marco Movie");
-    mpv_set_option_string(_mpv, "video-timing-offset", "0");
+    // Use 25ms pre-render lead time so 60FPS speed-up frames (5.5-13.3ms duration at 1.25x-3.0x)
+    // finish GL FBO rendering cleanly before PTS without triggering vo framedrop bursts, while
+    // keeping resign-active render-queue sync latency bounded to <=25ms.
+    mpv_set_option_string(_mpv, "video-timing-offset", "0.025");
 
     // Text subtitles (SRT/ASS/SSA/VTT) are rendered natively via CoreText/UIKit using mpv's
     // `sub-text` property (which emits regardless of `sub-visibility`). Do NOT point `sub-fonts-dir`
@@ -387,6 +456,15 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 }
 
 - (void)releaseFramebuffersOnRenderQueue {
+    CVPixelBufferRef toRelease[kMpvRingSlots] = { NULL };
+    {
+        std::lock_guard<std::mutex> guard(_ringSlotMutex);
+        for (int i = 0; i < kMpvRingSlots; i++) {
+            toRelease[i] = _pixelBuffers[i];
+            _pixelBuffers[i] = NULL;
+            _slotInUse[i] = 0;
+        }
+    }
     for (int i = 0; i < kMpvRingSlots; i++) {
         if (_fbos[i] != 0) {
             glDeleteFramebuffers(1, &_fbos[i]);
@@ -396,9 +474,8 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
             CFRelease(_cvTextures[i]);
             _cvTextures[i] = NULL;
         }
-        if (_pixelBuffers[i]) {
-            CVPixelBufferRelease(_pixelBuffers[i]);
-            _pixelBuffers[i] = NULL;
+        if (toRelease[i]) {
+            CVPixelBufferRelease(toRelease[i]);
         }
     }
     if (_textureCache) {
@@ -423,23 +500,32 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     const GLenum glType = useHalfFloat ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE;
 
     for (int i = 0; i < kMpvRingSlots; i++) {
+        CVPixelBufferRef pb = NULL;
         CVReturn status = CVPixelBufferCreate(
             kCFAllocatorDefault,
             (size_t)width,
             (size_t)height,
             pixelFormat,
             (__bridge CFDictionaryRef)pbAttrs,
-            &_pixelBuffers[i]
+            &pb
         );
-        if (status != kCVReturnSuccess || !_pixelBuffers[i]) {
+        if (status != kCVReturnSuccess || !pb) {
+            if (pb) {
+                CVPixelBufferRelease(pb);
+            }
             [self releaseFramebuffersOnRenderQueue];
             return NO;
+        }
+        {
+            std::lock_guard<std::mutex> guard(_ringSlotMutex);
+            _pixelBuffers[i] = pb;
+            _slotInUse[i] = 0;
         }
 
         status = CVOpenGLESTextureCacheCreateTextureFromImage(
             kCFAllocatorDefault,
             _textureCache,
-            _pixelBuffers[i],
+            pb,
             NULL,
             GL_TEXTURE_2D,
             glInternalFormat,
@@ -542,6 +628,19 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     });
 }
 
+- (void)skipCurrentMpvFrameOnRenderQueue {
+    int skipRender = 1;
+    int blockForTarget = 0;
+    mpv_render_param skipParams[] = {
+        { MPV_RENDER_PARAM_SKIP_RENDERING, &skipRender },
+        { MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockForTarget },
+        { MPV_RENDER_PARAM_INVALID, NULL },
+    };
+    (void)mpv_render_context_render(_renderContext, skipParams);
+    mpv_render_context_report_swap(_renderContext);
+    _consecutiveSkippedFrames += 1;
+}
+
 - (void)renderOnRenderQueueForce:(BOOL)force {
     if (_destroyed.load() || _renderingPaused.load(std::memory_order_acquire) || !_renderContext || !_eaglContext) {
         return;
@@ -555,21 +654,67 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         return;
     }
 
-    int slot = _bufferIndex;
+    if (!force) {
+        const double nowSec = CACurrentMediaTime();
+        const double displayHz = _displayRefreshHz.load(std::memory_order_relaxed);
+        const double effectiveFps = _effectiveVideoFps.load(std::memory_order_relaxed);
+        const double nextVsyncSec = _nextVsyncTargetSeconds.load(std::memory_order_relaxed);
+        if (MMShouldSkipIntermediateRenderFrame(
+                nowSec,
+                _lastRenderedMediaTime,
+                nextVsyncSec,
+                displayHz,
+                effectiveFps,
+                _consecutiveSkippedFrames))
+        {
+            [self skipCurrentMpvFrameOnRenderQueue];
+            return;
+        }
+    }
+
     BOOL sizeMismatch = (_desiredWidth >= 2 && _desiredHeight >= 2
         && (_width != _desiredWidth || _height != _desiredHeight));
-    if (_fbos[slot] == 0 || !_pixelBuffers[slot] || sizeMismatch) {
+    BOOL needsInitOrHeal = (_fbos[0] == 0 || !_pixelBuffers[0] || sizeMismatch);
+    if (needsInitOrHeal) {
         int healW = (_desiredWidth >= 2) ? _desiredWidth : _width;
         int healH = (_desiredHeight >= 2) ? _desiredHeight : _height;
         if (healW >= 2 && healH >= 2) {
             if (![self rebuildFramebuffersOnRenderQueueWidth:healW height:healH]) {
                 return;
             }
-            slot = _bufferIndex;
         }
-        if (_fbos[slot] == 0 || !_pixelBuffers[slot] || _width < 2 || _height < 2) {
+        if (_fbos[0] == 0 || !_pixelBuffers[0] || _width < 2 || _height < 2) {
             return;
         }
+    }
+
+    int slot = -1;
+    CVPixelBufferRef targetPb = NULL;
+    {
+        std::lock_guard<std::mutex> guard(_ringSlotMutex);
+        for (int offset = 0; offset < kMpvRingSlots; offset++) {
+            int candidate = (_bufferIndex + offset) % kMpvRingSlots;
+            if (_fbos[candidate] != 0 && _pixelBuffers[candidate] != NULL && _slotInUse[candidate] == 0) {
+                slot = candidate;
+                targetPb = CVPixelBufferRetain(_pixelBuffers[candidate]);
+                break;
+            }
+        }
+        if (slot < 0 && force) {
+            int fallback = _bufferIndex % kMpvRingSlots;
+            if (_fbos[fallback] != 0 && _pixelBuffers[fallback] != NULL) {
+                slot = fallback;
+                targetPb = CVPixelBufferRetain(_pixelBuffers[fallback]);
+            }
+        }
+    }
+
+    if (slot < 0 || !targetPb) {
+        // Every ring slot is actively leased by Metal; skip this frame instead of corrupting an in-flight surface.
+        if (!force) {
+            [self skipCurrentMpvFrameOnRenderQueue];
+        }
+        return;
     }
 
     mpv_opengl_fbo fbo = {
@@ -586,10 +731,32 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     };
 
     int err = mpv_render_context_render(_renderContext, params);
-    glFlush();
+    // Synchronize OpenGL ES tile writes to the shared IOSurface BEFORE Metal samples it on a
+    // separate MTLCommandQueue (glFlush alone is asynchronous and causes cross-API frame flicker
+    // during 60FPS speed-up playback).
+    if (_eaglContext.API >= kEAGLRenderingAPIOpenGLES3
+        && glFenceSync != NULL
+        && glClientWaitSync != NULL
+        && glDeleteSync != NULL)
+    {
+        GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (fence != NULL) {
+            GLenum waitStatus = glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 50000000ULL);
+            glDeleteSync(fence);
+            if (waitStatus == GL_WAIT_FAILED) {
+                glFinish();
+            }
+        } else {
+            glFinish();
+        }
+    } else {
+        glFinish();
+    }
     mpv_render_context_report_swap(_renderContext);
 
     if (err >= 0) {
+        _lastRenderedMediaTime = CACurrentMediaTime();
+        _consecutiveSkippedFrames = 0;
         _bufferIndex = (slot + 1) % kMpvRingSlots;
         void (^handler)(CVPixelBufferRef) = nil;
         {
@@ -597,11 +764,10 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
             handler = _onFrameReady;
         }
         if (handler) {
-            CVPixelBufferRef pb = CVPixelBufferRetain(_pixelBuffers[slot]);
-            handler(pb);
-            CVPixelBufferRelease(pb);
+            handler(targetPb);
         }
     }
+    CVPixelBufferRelease(targetPb);
 }
 
 - (void)emitEvent:(NSString *)eventName payload:(NSDictionary<NSString *, id> *)payload {
@@ -1023,6 +1189,8 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
             [strongSelf rebuildFramebuffersOnRenderQueueWidth:strongSelf->_desiredWidth
                                                        height:strongSelf->_desiredHeight];
         }
+        strongSelf->_lastRenderedMediaTime = 0.0;
+        strongSelf->_consecutiveSkippedFrames = 0;
         [strongSelf renderOnRenderQueueForce:YES];
     });
 }
@@ -1047,6 +1215,36 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         if (strongSelf->_renderingPaused.load(std::memory_order_acquire)) return;
         [strongSelf renderOnRenderQueueForce:YES];
     });
+}
+
+- (void)updateFramePacingDisplayHz:(double)displayRefreshHz
+                 effectiveVideoFps:(double)effectiveVideoFps
+               nextVsyncTargetTime:(double)nextVsyncTargetSeconds {
+    if (_destroyed.load()) return;
+    if (std::isfinite(displayRefreshHz) && displayRefreshHz >= 30.0 && displayRefreshHz <= 240.0) {
+        _displayRefreshHz.store(displayRefreshHz, std::memory_order_relaxed);
+    }
+    if (std::isfinite(effectiveVideoFps) && effectiveVideoFps > 0.0 && effectiveVideoFps <= 1200.0) {
+        _effectiveVideoFps.store(effectiveVideoFps, std::memory_order_relaxed);
+    }
+    if (std::isfinite(nextVsyncTargetSeconds) && nextVsyncTargetSeconds >= 0.0) {
+        _nextVsyncTargetSeconds.store(nextVsyncTargetSeconds, std::memory_order_relaxed);
+    }
+}
+
+- (void)setPixelBuffer:(CVPixelBufferRef)pixelBuffer metalInUse:(BOOL)inUse {
+    if (!pixelBuffer) return;
+    std::lock_guard<std::mutex> guard(_ringSlotMutex);
+    for (int i = 0; i < kMpvRingSlots; i++) {
+        if (_pixelBuffers[i] == pixelBuffer) {
+            if (inUse) {
+                _slotInUse[i] += 1;
+            } else {
+                _slotInUse[i] = std::max(0, _slotInUse[i] - 1);
+            }
+            break;
+        }
+    }
 }
 
 - (void)destroy {
@@ -1228,6 +1426,19 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 
 - (void)commitColorEpochAndRender:(uint64_t)epoch {
     (void)epoch;
+}
+
+- (void)updateFramePacingDisplayHz:(double)displayRefreshHz
+                 effectiveVideoFps:(double)effectiveVideoFps
+               nextVsyncTargetTime:(double)nextVsyncTargetSeconds {
+    (void)displayRefreshHz;
+    (void)effectiveVideoFps;
+    (void)nextVsyncTargetSeconds;
+}
+
+- (void)setPixelBuffer:(CVPixelBufferRef)pixelBuffer metalInUse:(BOOL)inUse {
+    (void)pixelBuffer;
+    (void)inUse;
 }
 
 - (void)destroy {

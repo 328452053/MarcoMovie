@@ -670,6 +670,10 @@ public final class MarcoAvPlayerEngine: NSObject,
             // Fast-start initial buffer (2.0s); promoted to steadyStateForwardBufferDuration on first frame.
             item.preferredForwardBufferDuration = 2.0
             item.canUseNetworkResourcesForLiveStreamingWhilePaused = !isLive
+            // Use .timeDomain pitch correction during variable-speed playback for low-latency
+            // audio-mastered 60FPS cadence, and .spectral at 1.0x for studio music fidelity.
+            let initialEffectiveRate = isLive ? 1.0 : self.requestedRate
+            item.audioTimePitchAlgorithm = abs(initialEffectiveRate - 1.0) > 0.01 ? .timeDomain : .spectral
             if let borderlessRule = AVTextStyleRule(textMarkupAttributes: [
                 kCMTextMarkupAttribute_BackgroundColorARGB as String: [0.0, 0.0, 0.0, 0.0],
                 kCMTextMarkupAttribute_CharacterBackgroundColorARGB as String: [0.0, 0.0, 0.0, 0.0],
@@ -696,6 +700,9 @@ public final class MarcoAvPlayerEngine: NSObject,
             let player = self.ensurePlayer()
             player.volume = self.effectivePlayerVolume()
             player.isMuted = self.requestedMuted
+            if #available(iOS 16.0, *) {
+                player.defaultRate = isLive ? 1.0 : self.requestedRate
+            }
             if let layer = self.visiblePlayerLayer {
                 if #available(iOS 17.0, *) {
                     layer.wantsExtendedDynamicRangeContent = true
@@ -722,9 +729,12 @@ public final class MarcoAvPlayerEngine: NSObject,
             player.replaceCurrentItem(with: item)
 
             if autoPlay {
-                player.play()
-                if self.requestedRate != 1.0 && !isLive {
+                if #available(iOS 16.0, *) {
+                    player.play()
+                } else if self.requestedRate != 1.0 && !isLive {
                     player.rate = self.requestedRate
+                } else {
+                    player.play()
                 }
                 self.armFirstFrameWatchdog(for: sessionId)
             } else {
@@ -751,6 +761,14 @@ public final class MarcoAvPlayerEngine: NSObject,
             }
             if let isLive = isLive {
                 self.isLiveStream = isLive
+                if let player = self.queuePlayer {
+                    let effectiveRate: Float = isLive ? 1.0 : self.requestedRate
+                    if #available(iOS 16.0, *) {
+                        player.defaultRate = effectiveRate
+                    }
+                    player.currentItem?.audioTimePitchAlgorithm =
+                        abs(effectiveRate - 1.0) > 0.01 ? .timeDomain : .spectral
+                }
             }
             self.pushNowPlayingInfo(force: true)
         }
@@ -761,9 +779,13 @@ public final class MarcoAvPlayerEngine: NSObject,
             guard let self = self else { return }
             self.configureAudioSession()
             let player = self.ensurePlayer()
-            player.play()
-            if self.requestedRate != 1.0 && !self.isLiveStream {
+            if #available(iOS 16.0, *) {
+                player.defaultRate = self.isLiveStream ? 1.0 : self.requestedRate
+                player.play()
+            } else if self.requestedRate != 1.0 && !self.isLiveStream {
                 player.rate = self.requestedRate
+            } else {
+                player.play()
             }
             self.pushNowPlayingInfo(force: true)
         }
@@ -827,10 +849,17 @@ public final class MarcoAvPlayerEngine: NSObject,
             let clamped = max(0.25, min(rate, 5.0))
             self.requestedRate = clamped
             self.state.rate = clamped
-            if let player = self.queuePlayer, !self.isLiveStream,
-               player.timeControlStatus == .playing || player.rate > 0
-            {
-                player.rate = clamped
+            if let player = self.queuePlayer, !self.isLiveStream {
+                let desiredAlgo: AVAudioTimePitchAlgorithm = abs(clamped - 1.0) > 0.01 ? .timeDomain : .spectral
+                if let item = player.currentItem, item.audioTimePitchAlgorithm != desiredAlgo {
+                    item.audioTimePitchAlgorithm = desiredAlgo
+                }
+                if #available(iOS 16.0, *) {
+                    player.defaultRate = clamped
+                }
+                if player.timeControlStatus != .paused || player.rate > 0 {
+                    player.rate = clamped
+                }
             }
             self.pushNowPlayingInfo(force: true)
             self.emitPlaybackState()
@@ -1714,9 +1743,13 @@ public final class MarcoAvPlayerEngine: NSObject,
                        player.currentItem != nil
                     {
                         self.configureAudioSession(forceActivate: true)
-                        player.play()
-                        if self.requestedRate != 1.0 && !self.isLiveStream {
+                        if #available(iOS 16.0, *) {
+                            player.defaultRate = self.isLiveStream ? 1.0 : self.requestedRate
+                            player.play()
+                        } else if self.requestedRate != 1.0 && !self.isLiveStream {
                             player.rate = self.requestedRate
+                        } else {
+                            player.play()
                         }
                     }
                 }
@@ -1746,6 +1779,14 @@ public final class MarcoAvPlayerEngine: NSObject,
                         let seekTarget = CMTime(value: CMTimeValue(self.pendingStartPositionMs), timescale: 1000)
                         self.pendingStartPositionMs = 0
                         self.queuePlayer?.seek(to: seekTarget, toleranceBefore: .zero, toleranceAfter: .zero)
+                    }
+                    if let player = self.queuePlayer,
+                       !self.isLiveStream,
+                       self.requestedRate != 1.0,
+                       player.timeControlStatus != .paused,
+                       abs(player.rate - self.requestedRate) > 0.01
+                    {
+                        player.rate = self.requestedRate
                     }
 
                     let asset = observedItem.asset

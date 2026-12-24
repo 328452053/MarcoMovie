@@ -200,6 +200,153 @@ public enum IosMpvProfile {
         }
         return props
     }
+
+    /// Adaptive ProMotion display-link refresh range & vsync frame-pacing plan for `MarcoMpvMetalView`
+    /// and `MMMpvNativeBridge` so 60FPS (and high-FPS) videos played at >1.0x speed lock smoothly to
+    /// 120Hz ProMotion where supported and maintain uniform vsync cadence on 60Hz displays.
+    public struct FramePacingPlan: Equatable, Sendable {
+        public let sourceFps: Double
+        public let playbackRate: Double
+        public let effectiveVideoFps: Double
+        public let minimumDisplayHz: Float
+        public let maximumDisplayHz: Float
+        public let preferredDisplayHz: Float
+        public let effectiveDisplayCapHz: Double
+        public let shouldThrottleExcessRenders: Bool
+
+        public init(
+            sourceFps: Double,
+            playbackRate: Double,
+            effectiveVideoFps: Double,
+            minimumDisplayHz: Float,
+            maximumDisplayHz: Float,
+            preferredDisplayHz: Float,
+            effectiveDisplayCapHz: Double,
+            shouldThrottleExcessRenders: Bool
+        ) {
+            self.sourceFps = sourceFps
+            self.playbackRate = playbackRate
+            self.effectiveVideoFps = effectiveVideoFps
+            self.minimumDisplayHz = minimumDisplayHz
+            self.maximumDisplayHz = maximumDisplayHz
+            self.preferredDisplayHz = preferredDisplayHz
+            self.effectiveDisplayCapHz = effectiveDisplayCapHz
+            self.shouldThrottleExcessRenders = shouldThrottleExcessRenders
+        }
+    }
+
+    public static func resolveFramePacingPlan(
+        sourceFps: Double,
+        playbackRate: Double,
+        displayMaxRefreshHz: Double
+    ) -> FramePacingPlan {
+        let safeSourceFps = (sourceFps.isFinite && sourceFps > 1.0)
+            ? min(sourceFps, 240.0)
+            : 30.0
+        let safeRate = playbackRate.isFinite ? min(max(playbackRate, 0.25), 5.0) : 1.0
+        let safeDisplayMaxHz = (displayMaxRefreshHz.isFinite && displayMaxRefreshHz >= 30.0)
+            ? min(displayMaxRefreshHz, 240.0)
+            : 60.0
+        let effectiveFps = safeSourceFps * safeRate
+
+        let supportsProMotion120 = safeDisplayMaxHz >= 100.0
+        let minHz: Float
+        let maxHz: Float
+        let preferredHz: Float
+        let capHz: Double
+
+        if supportsProMotion120 {
+            if effectiveFps > 62.0 {
+                // Ramp ProMotion display up to 120Hz so 60fps @ 1.25x-2.0x (75-120fps) presents
+                // natively with 8.33ms vsync granularity instead of stuttering on a 60Hz floor.
+                minHz = 80.0
+                maxHz = Float(min(safeDisplayMaxHz, 120.0))
+                preferredHz = Float(min(safeDisplayMaxHz, 120.0))
+                capHz = min(safeDisplayMaxHz, 120.0)
+            } else if effectiveFps > 32.0 {
+                minHz = 60.0
+                maxHz = Float(min(safeDisplayMaxHz, 120.0))
+                preferredHz = 60.0
+                capHz = 60.0
+            } else {
+                minHz = 30.0
+                maxHz = 60.0
+                preferredHz = 60.0
+                capHz = 60.0
+            }
+        } else {
+            let cappedMax = Float(min(safeDisplayMaxHz, 60.0))
+            minHz = effectiveFps > 32.0 ? min(48.0, cappedMax) : min(30.0, cappedMax)
+            maxHz = cappedMax
+            preferredHz = cappedMax
+            capHz = Double(cappedMax)
+        }
+
+        return FramePacingPlan(
+            sourceFps: safeSourceFps,
+            playbackRate: safeRate,
+            effectiveVideoFps: effectiveFps,
+            minimumDisplayHz: minHz,
+            maximumDisplayHz: maxHz,
+            preferredDisplayHz: preferredHz,
+            effectiveDisplayCapHz: capHz,
+            shouldThrottleExcessRenders: effectiveFps > (capHz * 1.08)
+        )
+    }
+
+    /// Mirrors `MMMpvNativeBridge.mm`'s vsync-aware `MPV_RENDER_PARAM_SKIP_RENDERING` decision.
+    /// Returns `true` only when `effectiveVideoFps` exceeds `displayRefreshHz` AND another newer
+    /// frame is guaranteed to arrive before the next display vsync with sufficient GPU headroom.
+    public static func shouldSkipIntermediateRenderFrame(
+        nowSeconds: Double,
+        lastRenderedSeconds: Double,
+        nextVsyncTargetSeconds: Double,
+        displayRefreshHz: Double,
+        effectiveVideoFps: Double,
+        consecutiveSkippedCount: Int
+    ) -> Bool {
+        guard nowSeconds.isFinite,
+              displayRefreshHz.isFinite, displayRefreshHz >= 30.0,
+              effectiveVideoFps.isFinite, effectiveVideoFps > (displayRefreshHz * 1.08),
+              lastRenderedSeconds > 0.0,
+              consecutiveSkippedCount < 4
+        else {
+            return false
+        }
+
+        let vsyncInterval = 1.0 / displayRefreshHz
+        let frameInterval = 1.0 / max(1.0, effectiveVideoFps)
+        // Because skipped frames use BLOCK_FOR_TARGET_TIME = 0 and return within <0.2ms while
+        // video-timing-offset delivers future frames early, project the candidate frame's target time
+        // forward by `(consecutiveSkippedCount + 1) * frameInterval` so consecutive skips cannot
+        // observe the same wall-clock `nowSeconds` and burst-skip 4 frames in a row.
+        let estimatedTargetTime = max(
+            nowSeconds,
+            lastRenderedSeconds + Double(consecutiveSkippedCount + 1) * frameInterval
+        )
+        if (estimatedTargetTime - lastRenderedSeconds) >= (vsyncInterval * 1.05) {
+            return false
+        }
+
+        if nextVsyncTargetSeconds.isFinite
+            && nextVsyncTargetSeconds > (nowSeconds - vsyncInterval)
+            && (nextVsyncTargetSeconds - nowSeconds) <= (vsyncInterval * 2.0)
+        {
+            let leadSafetyMargin = min(0.002, vsyncInterval * 0.14)
+            var targetVsync = nextVsyncTargetSeconds
+            var rolls = 0
+            while targetVsync < (estimatedTargetTime + leadSafetyMargin) && rolls < 3 {
+                targetVsync += vsyncInterval
+                rolls += 1
+            }
+            return (estimatedTargetTime + frameInterval + leadSafetyMargin) <= targetVsync
+        }
+
+        if effectiveVideoFps >= (displayRefreshHz * 1.6) {
+            return (estimatedTargetTime - lastRenderedSeconds) < max(0.002, vsyncInterval - frameInterval * 0.5)
+        }
+        return false
+    }
 }
 
 /// Manages SHA-256 integrity verification and thermal throttling guard for bundled

@@ -34,6 +34,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)setRenderingPaused:(BOOL)paused;
 - (void)renderIfNeeded;
 - (void)commitColorEpochAndRender:(uint64_t)epoch;
+- (void)updateFramePacingDisplayHz:(double)displayRefreshHz
+                 effectiveVideoFps:(double)effectiveVideoFps
+               nextVsyncTargetTime:(double)nextVsyncTargetSeconds
+    NS_SWIFT_NAME(updateFramePacing(displayHz:effectiveVideoFps:nextVsyncTargetTime:));
+- (void)setPixelBuffer:(CVPixelBufferRef)pixelBuffer
+            metalInUse:(BOOL)inUse
+    NS_SWIFT_NAME(setPixelBuffer(_:metalInUse:));
 - (void)destroy;
 
 @end
