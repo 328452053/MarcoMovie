@@ -118,7 +118,8 @@ public final class LiteMediaProxy {
     public static String wrapIfNeeded(
             String address, Map<String, String> headers, int mode, boolean isIjk) {
         if (address == null || address.length() == 0) return address;
-        String unwrapped = LiteCspEngine.unwrapDeadLoopbackUrl(address.trim());
+        String unwrapped = LiteLocalProxy.authorizeMediaAddress(
+                LiteCspEngine.unwrapDeadLoopbackUrl(address.trim()));
         if (LiteSourceEngine.isNonHttpMediaScheme(unwrapped)) {
             return unwrapped;
         }
@@ -126,6 +127,11 @@ public final class LiteMediaProxy {
             String normalized = LiteCatalog.http(unwrapped);
             URL u = new URL(normalized);
             if (isSelfProxyUrl(u)) return normalized;
+            // CSP media is already proxied. Keep its capability out of the player-facing URL
+            // and let the existing playlist rewriter handle legacy same-proxy child routes.
+            if (LiteLocalProxy.isOwnMediaAddress(normalized)) {
+                return get().buildProxyUrl(normalized, callbackHeaders(headers));
+            }
             String host = u.getHost().toLowerCase(Locale.US);
             boolean isLocal =
                     "127.0.0.1".equals(host) || "localhost".equals(host) || "10.0.2.2".equals(host);
@@ -179,7 +185,8 @@ public final class LiteMediaProxy {
                             Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
         }
 
-        if (encodedUrl.length() + encodedHeaders.length() > LONG_URL_THRESHOLD) {
+        if (LiteLocalProxy.isProtectedLoopbackAddress(targetUrl)
+                || encodedUrl.length() + encodedHeaders.length() > LONG_URL_THRESHOLD) {
             String key = Long.toString(routeSeq.getAndIncrement(), 36);
             routeTable.put(key, new RouteEntry(targetUrl, headers));
             return "http://127.0.0.1:" + port() + "/" + token + suffix + "?id=" + key;
@@ -399,6 +406,7 @@ public final class LiteMediaProxy {
                     String loc = c.getHeaderField("Location");
                     if (loc == null) throw new IOException("Redirect missing Location");
                     String next = LiteCatalog.http(new URL(new URL(current), loc).toString());
+                    next = authorizeOwnChild(current, next);
                     URL before = new URL(current), after = new URL(next);
                     // MediaRequestHeaders.forTarget strictly strips Authorization/Cookie/tokens on cross-origin or https->http downgrade
                     Map<String, String> nextHeaders =
@@ -711,7 +719,27 @@ public final class LiteMediaProxy {
             throws Exception {
         // MediaRequestHeaders.forTarget strips Authorization/Cookie/X-Api-Key/tokens whenever
         // origin differs (including cross-host, cross-port, or https->http CDN segment fallback).
-        return buildProxyUrl(child, MediaRequestHeaders.forTarget(headers, parent, child));
+        String resolved = authorizeOwnChild(parent, child);
+        return buildProxyUrl(resolved, MediaRequestHeaders.forTarget(headers, parent, resolved));
+    }
+
+    static String authorizeOwnChild(String parent, String child) {
+        // Do not grant credentials to local routes from remote-origin playlists/redirects.
+        return LiteLocalProxy.isOwnMediaAddress(parent) && LiteLocalProxy.isOwnMediaAddress(child)
+                ? LiteLocalProxy.authorizeMediaAddress(child) : child;
+    }
+
+    private static Map<String, String> callbackHeaders(Map<String, String> headers) {
+        Map<String, String> safe = new LinkedHashMap<String, String>();
+        if (headers == null) return safe;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || "host".equalsIgnoreCase(key) || "origin".equalsIgnoreCase(key)
+                    || "sec-fetch-site".equalsIgnoreCase(key) || "referer".equalsIgnoreCase(key))
+                continue;
+            safe.put(key, entry.getValue());
+        }
+        return safe;
     }
 
     private static void sendSimpleError(Socket client, int code, String message)

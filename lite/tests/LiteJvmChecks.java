@@ -95,6 +95,8 @@ public final class LiteJvmChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        verifyProtectedCspMediaRoutes();
+
         testResolveWebdavFileUrlMatrix();
         testWebdavErrorDiagnostics();
         testConfigDecodingAndSites();
@@ -5680,6 +5682,27 @@ public final class LiteJvmChecks {
             }
         } finally {
             srv.stop(0);
+        }
+    }
+
+    private static void verifyProtectedCspMediaRoutes() throws Exception {
+        LiteLocalProxy proxy = LiteLocalProxy.ensureStarted(null);
+        if (proxy == null) throw new AssertionError("CSP session failed to start");
+        try {
+            String base = LiteLocalProxy.authorizedBase();
+            String legacy = "http://127.0.0.1:" + proxy.getPort() + "/proxy?do=fixture";
+            String protectedUrl = base + "/proxy?do=fixture";
+            String playerUrl = LiteMediaProxy.wrapIfNeeded(legacy, null, LiteMediaProxy.MODE_AUTO, false);
+            if (!playerUrl.contains("?id=") || playerUrl.contains(base)
+                    || !LiteMediaProxy.authorizeOwnChild(protectedUrl, legacy).equals(protectedUrl)
+                    || !LiteMediaProxy.authorizeOwnChild("https://example.invalid/master.m3u8", legacy).equals(legacy)
+                    || !LiteMediaProxy.authorizeOwnChild(protectedUrl, "https://example.invalid/seg.ts").equals("https://example.invalid/seg.ts")) {
+                throw new AssertionError("CSP media route isolation");
+            }
+            System.out.println("PASS 4 protected CSP media route checks");
+        } finally {
+            proxy.close();
+            LiteMediaProxy.get().close();
         }
     }
 
