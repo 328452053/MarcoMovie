@@ -4,6 +4,14 @@ package com.pilipala.marcomovie.lite;
 import android.util.Base64;
 import com.pilipala.source.MediaRequestHeaders;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.FileInputStream;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import javax.crypto.Cipher;
+import javax.crypto.Mac;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -77,8 +85,59 @@ public final class LiteMediaProxy {
                         }
                     });
     private volatile boolean closed;
+    private final byte[] routeEncryptionKey;
+    private final byte[] routeMacKey;
+
+    private static byte[] kernelRandom(int count) throws IOException {
+        byte[] bytes = new byte[count];
+        DataInputStream input = new DataInputStream(new FileInputStream("/dev/urandom"));
+        try { input.readFully(bytes); } finally { input.close(); }
+        return bytes;
+    }
+
+    private byte[] routeMac(byte[] bytes) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(routeMacKey, "HmacSHA256"));
+        return mac.doFinal(bytes);
+    }
+
+    // Authenticated opaque per-process capsule: no stable cache entry per playlist segment.
+    // AES-CBC + encrypt-then-MAC uses algorithms available on API 14.
+    private String sealRoute(String u, String h) throws Exception {
+        byte[] iv = kernelRandom(16);
+        Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(routeEncryptionKey, "AES"), new IvParameterSpec(iv));
+        byte[] ciphertext = cipher.doFinal((u + ":" + h).getBytes("UTF-8"));
+        byte[] payload = new byte[iv.length + ciphertext.length];
+        System.arraycopy(iv, 0, payload, 0, iv.length);
+        System.arraycopy(ciphertext, 0, payload, iv.length, ciphertext.length);
+        byte[] tag = routeMac(payload);
+        byte[] packet = new byte[payload.length + tag.length];
+        System.arraycopy(payload, 0, packet, 0, payload.length);
+        System.arraycopy(tag, 0, packet, payload.length, tag.length);
+        return Base64.encodeToString(packet, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+    }
+
+    private String[] openRoute(String encoded) throws Exception {
+        byte[] packet = Base64.decode(encoded, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+        if (packet.length < 64 || (packet.length - 48) % 16 != 0)
+            throw new IOException("Invalid protected route");
+        byte[] payload = Arrays.copyOfRange(packet, 0, packet.length - 32);
+        byte[] tag = Arrays.copyOfRange(packet, packet.length - 32, packet.length);
+        if (!MessageDigest.isEqual(tag, routeMac(payload)))
+            throw new IOException("Invalid protected route");
+        Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+        cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(routeEncryptionKey, "AES"),
+                new IvParameterSpec(payload, 0, 16));
+        String plain = new String(cipher.doFinal(payload, 16, payload.length - 16), "UTF-8");
+        int sep = plain.indexOf(':');
+        if (sep < 0) throw new IOException("Invalid protected route");
+        return new String[] {plain.substring(0, sep), plain.substring(sep + 1)};
+    }
 
     private LiteMediaProxy() throws IOException {
+        routeEncryptionKey = kernelRandom(16);
+        routeMacKey = kernelRandom(32);
         server = new ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"));
         acceptThread =
                 new Thread(
@@ -185,8 +244,13 @@ public final class LiteMediaProxy {
                             Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
         }
 
-        if (LiteLocalProxy.isProtectedLoopbackAddress(targetUrl)
-                || encodedUrl.length() + encodedHeaders.length() > LONG_URL_THRESHOLD) {
+        boolean protectedRoute = LiteLocalProxy.isProtectedLoopbackAddress(targetUrl);
+        if (protectedRoute) {
+            String capsule = sealRoute(encodedUrl, encodedHeaders);
+            String url = "http://127.0.0.1:" + port() + "/" + token + suffix + "?p=" + capsule;
+            if (url.length() + 32 < MAX_LINE_BYTES) return url;
+        }
+        if (protectedRoute || encodedUrl.length() + encodedHeaders.length() > LONG_URL_THRESHOLD) {
             String key = Long.toString(routeSeq.getAndIncrement(), 36);
             routeTable.put(key, new RouteEntry(targetUrl, headers));
             return "http://127.0.0.1:" + port() + "/" + token + suffix + "?id=" + key;
@@ -278,7 +342,7 @@ public final class LiteMediaProxy {
                 return;
             }
             String query = pathAndQuery.substring(qIdx + 1);
-            String uParam = null, hParam = null, idParam = null;
+            String uParam = null, hParam = null, idParam = null, capsuleParam = null;
             for (String kv : query.split("&")) {
                 int eq = kv.indexOf('=');
                 if (eq > 0) {
@@ -287,9 +351,24 @@ public final class LiteMediaProxy {
                     if ("u".equals(k)) uParam = v;
                     else if ("h".equals(k)) hParam = v;
                     else if ("id".equals(k)) idParam = v;
+                    else if ("p".equals(k)) capsuleParam = v;
                 }
             }
 
+            if (capsuleParam != null) {
+                if (uParam != null || hParam != null || idParam != null) {
+                    sendSimpleError(client, 400, "Invalid Route");
+                    return;
+                }
+                try {
+                    String[] decoded = openRoute(capsuleParam);
+                    uParam = decoded[0];
+                    hParam = decoded[1];
+                } catch (Exception invalid) {
+                    sendSimpleError(client, 403, "Invalid Route");
+                    return;
+                }
+            }
             String targetUrl;
             Map<String, String> headers = new LinkedHashMap<String, String>();
             if (idParam != null && idParam.length() > 0) {

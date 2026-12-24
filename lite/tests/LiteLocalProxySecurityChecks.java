@@ -55,13 +55,57 @@ public final class LiteLocalProxySecurityChecks {
             check(request(port, "GET", route, host + host).startsWith("HTTP/1.1 400"), "duplicate host rejected");
             check(request(port, "POST", route, host).startsWith("HTTP/1.1 405"), "unsupported method");
             check(request(port, "GET", route, host + "Content-Length: 1\r\n").startsWith("HTTP/1.1 400"), "unexpected body rejected");
+
+            check(request(port, "GET", route, "").startsWith("HTTP/1.1 403"), "missing host");
+            check(request(port, "GET", route, host + "Origin: null\r\n").startsWith("HTTP/1.1 403"), "opaque origin");
+            check(request(port, "GET", route, host + "Origin: http://127.0.0.1:" + port + "\r\nOrigin: null\r\n").startsWith("HTTP/1.1 400"), "duplicate origin");
+            check(request(port, "GET", route, host + "Sec-Fetch-Site: same-site\r\n").startsWith("HTTP/1.1 403"), "same-site not same-origin");
+            check(request(port, "GET", route, host + "Transfer-Encoding: chunked\r\n").startsWith("HTTP/1.1 400"), "transfer coding");
+            check(request(port, "GET", route, host + "Content-Length: 0\r\nContent-Length: 0\r\n").startsWith("HTTP/1.1 400"), "duplicate length");
+            check(request(port, "GET", route, host + " Broken: header\r\n").startsWith("HTTP/1.1 400"), "folded header");
+            check(request(port, "GET", route, host + "Origin=http://localhost\r\n").startsWith("HTTP/1.1 400"), "malformed header");
+            check(request(port, "GET", base + "/proxy?do=fixture", host).startsWith("HTTP/1.1 403"), "absolute-form refused");
+            check(request(port, "GET", new URL(base).getPath() + "/unknown", host).startsWith("HTTP/1.1 404"), "unknown protected route");
             check(LiteCspEngine.proxyCalls == 2, "rejected requests never invoked callbacks");
             String action = new URL(base).getPath() + "/action?do=refresh&path=fixture";
             check(request(port, "GET", action, host).startsWith("HTTP/1.1 200"), "authorized callback");
             check(request(port, "HEAD", action, host).startsWith("HTTP/1.1 405"), "HEAD has no side effect");
             check(request(port, "GET", "/action?do=refresh&path=fixture", host).startsWith("HTTP/1.1 403"), "unauthorized callback");
             check(LiteCspEngine.actionCalls == 1, "only authorized action reached stub");
+
+            Socket pending = new Socket("127.0.0.1", port);
+            pending.setSoTimeout(3000);
+            pending.getOutputStream().write(("GET " + action + " HTTP/1.1\r\n" + host).getBytes("ISO-8859-1"));
+            pending.getOutputStream().flush();
+            ArrayList<Socket> burst = new ArrayList<Socket>();
+            for (int n = 0; n < 18; n++) {
+                Socket s = new Socket("127.0.0.1", port);
+                s.setSoTimeout(3000);
+                s.getOutputStream().write(("GET " + action + " HTTP/1.1\r\n" + host).getBytes("ISO-8859-1"));
+                s.getOutputStream().flush();
+                burst.add(s);
+            }
+            Thread.sleep(300);
             p.close();
+            for (Socket s : burst) {
+                try {
+                    check(s.getInputStream().read() == -1, "queued or active socket closed");
+                } catch (SocketTimeoutException hungSocket) {
+                    throw new AssertionError("socket hung after close", hungSocket);
+                } catch (IOException closedSocket) {
+                    check(true, "queued or active socket reset");
+                } finally { s.close(); }
+            }
+            try {
+                pending.getOutputStream().write("\r\n".getBytes("ISO-8859-1"));
+                pending.getOutputStream().flush();
+                check(pending.getInputStream().read() == -1, "closed socket no response");
+            } catch (SocketTimeoutException hungSocket) {
+                throw new AssertionError("closed socket timed out", hungSocket);
+            } catch (IOException closedSocket) {
+                check(true, "closed socket reset");
+            } finally { pending.close(); }
+            check(LiteCspEngine.actionCalls == 1, "closed session cannot dispatch accepted partial request");
             p = LiteLocalProxy.ensureStarted(null);
             check(p != null && !base.equals(LiteLocalProxy.authorizedBase()), "session rotation");
             check(request(p.getPort(), "GET", route, "Host: 127.0.0.1:" + p.getPort() + "\r\n").startsWith("HTTP/1.1 403"), "stale session rejected");

@@ -15,6 +15,8 @@ import java.net.URL;
 import java.io.DataInputStream;
 import java.io.FileInputStream;
 import java.util.LinkedHashMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -39,6 +41,8 @@ public final class LiteLocalProxy implements Closeable {
     private final String capability;
     private final ExecutorService workers;
     private volatile boolean closed;
+    private final Object lifecycle = new Object();
+    private final Set<Socket> openSockets = new HashSet<Socket>();
 
     private LiteLocalProxy(Context context) throws IOException {
         this.appContext = context != null ? context.getApplicationContext() : null;
@@ -227,9 +231,12 @@ public final class LiteLocalProxy implements Closeable {
         while (!closed) {
             try {
                 final Socket socket = server.accept();
-                if (closed) {
-                    closeQuiet(socket);
-                    break;
+                synchronized (lifecycle) {
+                    if (closed) {
+                        closeQuiet(socket);
+                        break;
+                    }
+                    openSockets.add(socket);
                 }
                 try {
                     socket.setSoTimeout(30000);
@@ -245,7 +252,7 @@ public final class LiteLocalProxy implements Closeable {
                                 }
                             });
                 } catch (RejectedExecutionException busy) {
-                    closeQuiet(socket);
+                    forgetSocket(socket);
                 }
             } catch (Throwable err) {
                 if (closed) break;
@@ -280,7 +287,12 @@ public final class LiteLocalProxy implements Closeable {
                     writeSimple(out, 400, "text/plain", new byte[0]);
                     return;
                 }
-                String k = line.substring(0, colon).trim().toLowerCase(Locale.ROOT);
+                String name = line.substring(0, colon);
+                if (!name.matches("[A-Za-z0-9!#$%&'*+.^_`|~-]+")) {
+                    writeSimple(out, 400, "text/plain", new byte[0]);
+                    return;
+                }
+                String k = name.toLowerCase(Locale.ROOT);
                 String v = line.substring(colon + 1).trim();
                 if (isSensitiveHeader(k) && reqHeaders.containsKey(k)) {
                     writeSimple(out, 400, "text/plain", new byte[0]);
@@ -331,6 +343,7 @@ public final class LiteLocalProxy implements Closeable {
                 if ("refresh".equalsIgnoreCase(doParam)) {
                     String dmPath = params.get("path");
                     if (dmPath != null && dmPath.length() > 0) {
+                        if (!admitCallback()) return;
                         LiteCspEngine.onPluginDanmaku(dmPath);
                     }
                 }
@@ -339,6 +352,7 @@ public final class LiteLocalProxy implements Closeable {
             }
 
             if ("/proxy".equals(path) || path.startsWith("/proxy/")) {
+                if (!admitCallback()) return;
                 Object[] res = LiteCspEngine.invokeProxy(appContext, params);
                 if (res == null || res.length < 3) {
                     writeSimple(out, 404, "text/plain; charset=utf-8", "Not Found".getBytes("UTF-8"));
@@ -356,8 +370,22 @@ public final class LiteLocalProxy implements Closeable {
             writeSimple(out, 404, "text/plain; charset=utf-8", new byte[0]);
         } catch (Throwable ignored) {
         } finally {
-            closeQuiet(socket);
+            forgetSocket(socket);
         }
+    }
+
+    private boolean admitCallback() {
+        // Serialize admission with shutdown, never hold the monitor while executing a plugin.
+        synchronized (lifecycle) {
+            return !closed;
+        }
+    }
+
+    private void forgetSocket(Socket socket) {
+        synchronized (lifecycle) {
+            openSockets.remove(socket);
+        }
+        closeQuiet(socket);
     }
 
     private static void writeProxyResponse(
@@ -514,10 +542,19 @@ public final class LiteLocalProxy implements Closeable {
 
     @Override
     public void close() {
-        closed = true;
+        Socket[] toClose;
+        synchronized (lifecycle) {
+            if (closed) return;
+            closed = true;
+            toClose = openSockets.toArray(new Socket[openSockets.size()]);
+            openSockets.clear();
+        }
         try {
             server.close();
         } catch (Throwable ignored) {
+        }
+        for (Socket socket : toClose) {
+            closeQuiet(socket);
         }
         workers.shutdownNow();
     }
