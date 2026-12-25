@@ -438,8 +438,9 @@ public final class RealtimeAiSubtitleTranslator: @unchecked Sendable {
 
     private func spawnLiveWorkerTask(forGeneration gen: UInt64) {
         let workerId = UUID()
-        let task = Task.detached(priority: .userInitiated) { [weak self] in
-            await self?.runLiveWorkerLoop(workerId: workerId, expectedGeneration: gen)
+        let task: Task<Void, Never> = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self = self else { return }
+            await self.runLiveWorkerLoop(workerId: workerId, expectedGeneration: gen)
         }
         lock.lock()
         if episodeSessionGeneration == gen {
