@@ -1937,7 +1937,7 @@ public final class DanmuService: @unchecked Sendable {
             var primaryError: Error?
             var dohError: Error?
 
-            while let outcome = await group.next() {
+            while let outcome = try await group.next() {
                 switch outcome {
                 case .primary(.success(let res)):
                     group.cancelAll()
