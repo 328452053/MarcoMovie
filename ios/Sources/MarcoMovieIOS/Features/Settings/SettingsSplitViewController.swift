@@ -630,7 +630,7 @@ public final class SettingsSplitViewController: UIViewController,
                 switch selectedCategory {
                 case .sources, .live, .netdisk, .mediaLibrary, .playback, .danmu, .appearance, .ratings, .privacy:
                     return true
-                case .cloudSync, .aiLab, .about:
+                case .cloudSync, .aiLab, .about, .modules:
                     return false
                 }
             }()
