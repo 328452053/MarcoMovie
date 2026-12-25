@@ -10293,7 +10293,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         await settle(seconds: 0.35)
         window.layoutIfNeeded()
 
-        if isPad, let padFavBtn = findByAccessibilityIdentifier("marco.home.pad_hero.favorite_cta", in: homeVC.view) as? UIButton {
+        if isPad, let padFavBtn = findView(accessibilityIdentifier: "marco.home.pad_hero.favorite_cta", in: homeVC.view) as? UIButton {
             XCTAssertEqual(
                 padFavBtn.overrideUserInterfaceStyle,
                 .dark,

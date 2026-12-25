@@ -7229,7 +7229,7 @@ public final class VideoDetailViewController: UIViewController,
         let yearSnap = video.year
         let areaSnap = video.area
         let actorSnap = video.actor
-        let typeSnap = video.typeName.isEmpty ? video.remarks : video.typeName
+        let typeSnap = video.tag.isEmpty ? video.remarks : video.tag
         let descSnap = video.description
 
         presentInlineAiInsightCard(

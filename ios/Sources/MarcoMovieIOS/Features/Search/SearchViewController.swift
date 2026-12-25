@@ -2882,8 +2882,8 @@ public final class SearchViewController: UIViewController,
         })
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
         if let pop = sheet.popoverPresentationController {
-            pop.sourceView = aiFindButton
-            pop.sourceRect = aiFindButton.bounds
+            pop.sourceView = aiPillButton
+            pop.sourceRect = aiPillButton.bounds
         }
         present(sheet, animated: true)
     }

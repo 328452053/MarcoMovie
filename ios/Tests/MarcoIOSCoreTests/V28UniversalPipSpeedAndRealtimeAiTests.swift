@@ -164,8 +164,8 @@ final class V28UniversalPipSpeedAndRealtimeAiTests: XCTestCase {
 
         let hiProfile = DeviceHardwareProfile(
             physicalMemoryBytes: 8 * 1024 * 1024 * 1024,
-            processorCount: 6,
-            isLowPowerModeEnabled: false
+            isLowPowerModeEnabled: false,
+            processorCount: 6
         )
         let queueProps = IosMpvProfile.asyncDecodeQueueProperties(
             physicalMemoryBytes: hiProfile.physicalMemoryBytes,
