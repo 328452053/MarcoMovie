@@ -3011,8 +3011,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         await settle(seconds: 0.55)
         let vodPlayer = try XCTUnwrap(findDescendant(ofType: CinemaPlayerViewController.self, in: window.rootViewController ?? coordinator))
         XCTAssertTrue(
-            vodPlayer.subtitleMenuTitlesForTesting.contains("AI 精译字幕"),
-            "VOD player subtitle menu must expose 'AI 精译字幕' submenu"
+            vodPlayer.subtitleMenuTitlesForTesting.contains(where: { $0.contains("精译字幕") }),
+            "VOD player subtitle menu must expose 'AI 实时精译字幕' / 'AI 精译字幕' submenu"
         )
         let sampleSrt = "1\n00:00:01,000 --> 00:00:10,000\nHold the line!"
         vodPlayer.applyAiRefinedSubtitlesForTesting(
@@ -10491,6 +10491,118 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         moduleVC.reloadCatalogAndHeader()
         window.layoutIfNeeded()
         XCTAssertEqual(MarcoModuleManager.shared.enabledExpansionCount, 1)
+
+        // 5. Software Update Full Changelog Subpage (Pushes Subpage Instead of Alert Popup + Light/Dark WCAG Contrast)
+        let sampleReleaseMarkdown = """
+        # Marco Movie iOS / iPadOS 0.9.3（构建号 131）
+
+        发布日期：2026-12-25。
+
+        ## 主要修复与优化
+
+        - **全内核通用画中画（`4-Tier PiP`）与后台秒恢复**：
+          - 新增 `MarcoSampleBufferPiPEngine` 纯 CPU 帧缩放与双语精译烧录，杜绝后台 GPU `0xdeadfa11` 强杀。
+          - 无画中画切后台回前台 `<0.25s` 原流极速快重连。
+        - **按需「模块管理」中心**：支持 MPV / Python / JS 等 12 项扩展模块一键安装与热生效。
+
+        ## 包信息与下载
+
+        - iOS 15.0 及以上选择 `MarcoMovie-0.9.3-ios-iphone-ipad-unsigned.ipa`。
+
+        ## 验证范围
+
+        <!-- publish-after: 2026-12-28T08:00:00Z -->
+
+        - CI 构建记录：[Run #51793765403](https://github.com/Pilipala9919/MarcoMovie/actions)
+
+        ## 文件校验（SHA-256）
+
+        | 文件 | 大小 / 说明 | SHA-256 |
+        |---|---|---|
+        | `MarcoMovie-0.9.3-ios-iphone-ipad-unsigned.ipa` | 67591933（iOS 15.0+ 主包，推荐） | `0f775c56525a4b7bf2552b83cf0a4f31e75822f8e39435421ad4534ead315219` |
+        """
+
+        let sampleRelease = AppUpdateRelease(
+            version: "0.9.3",
+            buildNumber: 131,
+            releaseNotes: sampleReleaseMarkdown,
+            downloadUrl: "https://github.com/Pilipala9919/MarcoMovie/releases/download/ios-v0.9.3/MarcoMovie-0.9.3-ios-unsigned.ipa",
+            sha256: "0f775c56525a4b7bf2552b83cf0a4f31e75822f8e39435421ad4534ead315219",
+            publishedAt: "2026-12-25T16:00:00Z"
+        )
+
+        func relativeLuminance(_ color: UIColor) -> CGFloat {
+            var r: CGFloat = 0
+            var g: CGFloat = 0
+            var b: CGFloat = 0
+            var a: CGFloat = 0
+            color.getRed(&r, green: &g, blue: &b, alpha: &a)
+            func lin(_ c: CGFloat) -> CGFloat {
+                c <= 0.03928 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        }
+        func contrastRatio(_ fg: UIColor, _ bg: UIColor) -> CGFloat {
+            let l1 = relativeLuminance(fg)
+            let l2 = relativeLuminance(bg)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        }
+
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let updateVC = AboutAndUpdateSettingsViewController(store: store)
+            let updateNav = UINavigationController(rootViewController: updateVC)
+            updateNav.overrideUserInterfaceStyle = style
+            _ = await mountInWindow(updateNav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+            updateVC.injectFetchedReleaseForTesting(sampleRelease, relation: .updateAvailable)
+            window.layoutIfNeeded()
+
+            XCTAssertNotNil(
+                findView(accessibilityIdentifier: "marco.settings.software_update.view_full_notes", in: updateVC.view),
+                "Update summary card must display '完整日志 ▸' subpage button"
+            )
+            updateVC.triggerViewFullChangelogForTesting(animated: false)
+            window.layoutIfNeeded()
+
+            XCTAssertNil(
+                updateNav.presentedViewController,
+                "Tapping '完整日志 ▸' must NOT present an alert popup"
+            )
+            let changelogVC = try XCTUnwrap(
+                updateNav.topViewController as? ReleaseChangelogViewController,
+                "Tapping '完整日志 ▸' must push ReleaseChangelogViewController onto navigation stack"
+            )
+            changelogVC.loadViewIfNeeded()
+            changelogVC.view.layoutIfNeeded()
+
+            XCTAssertEqual(
+                changelogVC.renderedSectionTitlesForTesting,
+                ["主要修复与优化", "包信息与下载", "验证范围", "文件校验（SHA-256）"]
+            )
+            let allVisible = changelogVC.allRenderedVisibleTextsForTesting.joined(separator: "\n")
+            XCTAssertFalse(allVisible.contains("publish-after"), "HTML comments must never leak into rendered changelog")
+            XCTAssertFalse(allVisible.contains("|---|"), "Raw Markdown pipe separators must never appear in changelog UI")
+            XCTAssertFalse(allVisible.contains("**"), "Raw Markdown bold delimiters must never leak into changelog UI")
+            XCTAssertTrue(allVisible.contains("64.5 MB"), "Byte counts in checksum table must render humanized MB size")
+
+            let bodyContrast = contrastRatio(
+                changelogVC.primaryBodyInkResolvedForTesting,
+                changelogVC.cardSurfaceResolvedForTesting
+            )
+            let headingContrast = contrastRatio(
+                changelogVC.primaryHeadingInkResolvedForTesting,
+                changelogVC.cardSurfaceResolvedForTesting
+            )
+            XCTAssertGreaterThanOrEqual(
+                bodyContrast,
+                10.0,
+                "Changelog body text must maintain >= 10:1 WCAG AAA contrast in \(style == .light ? "Light" : "Dark") mode (got \(bodyContrast))"
+            )
+            XCTAssertGreaterThanOrEqual(
+                headingContrast,
+                14.0,
+                "Changelog heading text must maintain >= 14:1 WCAG AAA contrast in \(style == .light ? "Light" : "Dark") mode (got \(headingContrast))"
+            )
+        }
     }
 }
 #endif

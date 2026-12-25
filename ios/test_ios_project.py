@@ -7782,6 +7782,34 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(token, module_vc_src, f"ModuleManagerViewController.swift missing {token}")
 
+        # 6. Software Update Full Changelog Subpage (zero raw UIAlertController popup)
+        app_update_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AppUpdateService.swift"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("import UIKit", app_update_src, "AppUpdateService.swift must never import UIKit")
+        self.assertIn("public struct ReleaseChangelogDocument", app_update_src)
+        self.assertIn("public static func parseChangelogDocument(", app_update_src)
+
+        changelog_vc_path = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "ReleaseChangelogViewController.swift"
+        )
+        self.assertTrue(changelog_vc_path.is_file(), "ReleaseChangelogViewController.swift must exist")
+        changelog_vc_src = changelog_vc_path.read_text(encoding="utf-8")
+        for token in (
+            "public final class ReleaseChangelogViewController",
+            "marco.settings.changelog.page",
+            "marco.settings.changelog.copy_all",
+            "makeHangingBulletRow(",
+            "makeTableAssetCard(",
+        ):
+            self.assertIn(token, changelog_vc_src, f"ReleaseChangelogViewController.swift missing {token}")
+
+        settings_detail_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("openFullChangelogSubpage(for: release)", settings_detail_src)
+        self.assertIn("marco.settings.software_update.view_full_notes", settings_detail_src)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -711,4 +711,132 @@ final class V28UniversalPipSpeedAndRealtimeAiTests: XCTestCase {
         try manager.uninstallModule(id: "user.custom.deband-tweak")
         XCTAssertNil(manager.extraMpvProperties(isLive: false)["deband"])
     }
+
+    // MARK: - 9. Structured Release Changelog Document Parser (Subpage Model)
+
+    func testReleaseChangelogDocumentParsesMarkdownTablesNestedBulletsInlineCodeAndStripsHtmlComments() {
+        let markdown = """
+        # Marco Movie iOS / iPadOS 0.9.3（构建号 131）
+
+        发布日期：2026-12-25。
+
+        ## 主要修复与优化
+
+        - **60FPS 原速（`1.0x`）与高倍速（`>1.0x`）画面平滑度彻底重构**：
+          - 移除 `MMMpvNativeBridge.mm` 中阻塞时钟线程的 `glClientWaitSync` 等待。
+          - 在 `>= 48fps` 资源下解锁 **120Hz** 高刷区间。
+        - **按需「模块管理」中心**：支持 MPV、Python 与 JS 扩展包一键安装。
+
+        ## 包信息与下载
+
+        - iOS 15.0 及以上选择 `MarcoMovie-0.9.3-ios-iphone-ipad-unsigned.ipa`。
+        - iOS 14 选择 `MarcoMovie-0.9.3-ios14-unsigned.ipa`。
+
+        ## 验证范围
+
+        <!-- publish-after: 2026-12-28T03:25:00Z -->
+
+        - CI 构建提交：[`4d0ceddb`](https://github.com/Pilipala9919/MarcoMovie/commit/4d0ceddb67af35bfe4b1a3d4500296688b20aa10)
+        - CI 验证记录：[Run #51793765403](https://github.com/Pilipala9919/MarcoMovie/actions/runs/51793765403)
+
+        ## 文件校验（SHA-256）
+
+        | 文件 | 大小 / 说明 | SHA-256 |
+        |---|---|---|
+        | `MarcoMovie-0.9.3-ios-iphone-ipad-unsigned.ipa` | 67591933（iOS 15.0+ 主包，推荐） | `0f775c56525a4b7bf2552b83cf0a4f31e75822f8e39435421ad4534ead315219` |
+        | `MarcoMovie-ios-v0.9.3-source.zip` | 见 Release 页 | 对应主线提交完整源码包 |
+        """
+
+        let doc = AppUpdateService.parseChangelogDocument(markdown)
+        XCTAssertEqual(doc.headline, "Marco Movie iOS / iPadOS 0.9.3（构建号 131）")
+        XCTAssertEqual(doc.publishedDateText, "2026-12-25")
+        XCTAssertEqual(doc.sections.count, 4)
+        XCTAssertEqual(doc.sections[0].kind, .highlights)
+        XCTAssertEqual(doc.sections[1].kind, .packages)
+        XCTAssertEqual(doc.sections[2].kind, .verification)
+        XCTAssertEqual(doc.sections[3].kind, .checksums)
+        XCTAssertFalse(doc.plainTextForCopy.contains("publish-after"))
+        XCTAssertFalse(doc.plainTextForCopy.contains("|---|"))
+        XCTAssertTrue(doc.plainTextForCopy.contains("64.5 MB"))
+
+        // Verify FeatureItem preserves inline code spans inside bold titles and nested sub-bullets
+        if case let .featureList(features) = doc.sections[0].blocks.first {
+            XCTAssertEqual(features.count, 2)
+            XCTAssertEqual(features[0].details.count, 2)
+            XCTAssertTrue(
+                features[0].titleRuns.contains(.code("1.0x", isBold: true)),
+                "Inline code span inside leading **bold** title must preserve code + bold styling"
+            )
+            XCTAssertTrue(
+                features[0].details[1].contains(.text("120Hz", isBold: true)),
+                "Inline **120Hz** inside sub-bullet must parse as bold run without raw ** delimiters"
+            )
+        } else {
+            XCTFail("Expected .featureList in highlights section")
+        }
+
+        // Verify Markdown links with code label [`4d0ceddb`](url) collapse clean label without raw URL
+        if case let .bulletList(items) = doc.sections[2].blocks.first {
+            XCTAssertEqual(items.count, 2)
+            XCTAssertTrue(
+                items[0].contains {
+                    if case let .link(label, _, isCode, _) = $0 {
+                        return label == "4d0ceddb" && isCode
+                    }
+                    return false
+                }
+            )
+        } else {
+            XCTFail("Expected .bulletList in verification section")
+        }
+
+        // Verify table parsing & SHA-256 extraction
+        if case let .table(headers, rows) = doc.sections[3].blocks.first {
+            XCTAssertEqual(headers, ["文件", "大小 / 说明", "SHA-256"])
+            XCTAssertEqual(rows.count, 2)
+            XCTAssertEqual(rows[0].cells[0], "MarcoMovie-0.9.3-ios-iphone-ipad-unsigned.ipa")
+            XCTAssertEqual(
+                AppUpdateService.humanizedTableSizeDetail(rows[0].cells[1]),
+                "64.5 MB（iOS 15.0+ 主包，推荐）"
+            )
+            XCTAssertEqual(
+                AppUpdateService.extractSha256HexDigest(rows[0].cells[2]),
+                "0f775c56525a4b7bf2552b83cf0a4f31e75822f8e39435421ad4534ead315219"
+            )
+            XCTAssertNil(AppUpdateService.extractSha256HexDigest(rows[1].cells[2]))
+        } else {
+            XCTFail("Expected .table in checksums section")
+        }
+
+        // Verify Python dunder identifiers inside bold titles & fenced code blocks
+        let edgeMarkdown = """
+        ## 引擎细节
+        - **修复 Python __init__ 与 foo__bar__ 解析**：兼容 **CPython** 运行时。
+        ```ini
+        # mpv option sample
+        hr-seek=default
+        ```
+        """
+        let edgeDoc = AppUpdateService.parseChangelogDocument(edgeMarkdown)
+        XCTAssertEqual(edgeDoc.sections.count, 1)
+        if case let .featureList(edgeFeatures)? = edgeDoc.sections[0].blocks.first {
+            let joinedTitle = edgeFeatures[0].titleRuns.map(\.plainText).joined()
+            XCTAssertEqual(joinedTitle, "修复 Python __init__ 与 foo__bar__ 解析")
+            XCTAssertTrue(edgeFeatures[0].titleRuns.allSatisfy {
+                if case let .text(_, isBold) = $0 { return isBold }
+                return true
+            })
+        } else {
+            XCTFail("Expected .featureList in edgeDoc")
+        }
+        XCTAssertTrue(
+            edgeDoc.sections[0].blocks.contains(.codeBlock("# mpv option sample\nhr-seek=default")),
+            "Fenced code block must preserve # comment lines without misparsing them as headings"
+        )
+
+        // Empty fallback must remain clean and non-empty
+        let emptyDoc = AppUpdateService.parseChangelogDocument("   \n  ", fallbackTitle: "Marco Movie v0.9.3")
+        XCTAssertEqual(emptyDoc.headline, "Marco Movie v0.9.3")
+        XCTAssertEqual(emptyDoc.sections.count, 1)
+    }
 }
