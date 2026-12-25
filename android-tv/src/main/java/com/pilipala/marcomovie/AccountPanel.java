@@ -372,18 +372,21 @@ final class AccountPanel {
 
     private static final class ConfigCentersCacheSnapshot {
         final java.lang.ref.WeakReference<Cms.Config> configRef;
-        final String selectedKey;
+        final String activeGroup;
         final String preferredCenter;
+        final int siteCount;
         final java.util.List<Cms.Site> sites;
 
         ConfigCentersCacheSnapshot(
                 Cms.Config cfg,
-                String selectedKey,
+                String activeGroup,
                 String preferredCenter,
+                int siteCount,
                 java.util.List<Cms.Site> sites) {
             this.configRef = new java.lang.ref.WeakReference<>(cfg);
-            this.selectedKey = selectedKey;
+            this.activeGroup = activeGroup;
             this.preferredCenter = preferredCenter;
+            this.siteCount = siteCount;
             this.sites = sites;
         }
     }
@@ -391,18 +394,13 @@ final class AccountPanel {
     private static volatile ConfigCentersCacheSnapshot configCentersCache;
 
     static java.util.List<Cms.Site> findAllConfigCenterSites(MainActivity a) {
-        if (a == null || a.config == null) return java.util.Collections.emptyList();
+        if (a == null || a.config == null || a.config.sites == null)
+            return java.util.Collections.emptyList();
         Cms.Config cfg = a.config;
+        int siteCount = cfg.sites.size();
         String selectedKey = a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
         String preferredCenter =
                 a.prefs != null ? a.prefs.getString(Prefs.ACCOUNT_CONFIG_CENTER_KEY, "") : "";
-        ConfigCentersCacheSnapshot snap = configCentersCache;
-        if (snap != null
-                && snap.configRef.get() == cfg
-                && selectedKey.equals(snap.selectedKey)
-                && preferredCenter.equals(snap.preferredCenter)) {
-            return snap.sites;
-        }
         String activeGroup = "";
         if (!selectedKey.isEmpty()) {
             for (Cms.Site s : cfg.sites) {
@@ -412,11 +410,20 @@ final class AccountPanel {
                 }
             }
         }
+        ConfigCentersCacheSnapshot snap = configCentersCache;
+        if (snap != null
+                && snap.configRef.get() == cfg
+                && snap.siteCount == siteCount
+                && activeGroup.equals(snap.activeGroup)
+                && preferredCenter.equals(snap.preferredCenter)) {
+            return snap.sites;
+        }
         java.util.List<Cms.Site> resolved =
                 java.util.Collections.unmodifiableList(
                         collectConfigCenterSites(cfg.sites, activeGroup, preferredCenter));
         configCentersCache =
-                new ConfigCentersCacheSnapshot(cfg, selectedKey, preferredCenter, resolved);
+                new ConfigCentersCacheSnapshot(
+                        cfg, activeGroup, preferredCenter, siteCount, resolved);
         return resolved;
     }
 
@@ -2910,10 +2917,7 @@ final class AccountPanel {
         row.addView(iconCircle, icLp);
 
         TextView orderTv =
-                a.text(
-                        "盘序优先：" + TvNetdiskOrderStore.driveSummary(a, 4),
-                        13.5f,
-                        Color.WHITE);
+                a.text("盘序优先：" + TvNetdiskOrderStore.driveSummary(a, 4), 13.5f, Color.WHITE);
         orderTv.setTypeface(null, Typeface.BOLD);
         orderTv.setSingleLine(true);
         orderTv.setEllipsize(TextUtils.TruncateAt.END);

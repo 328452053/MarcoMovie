@@ -282,6 +282,17 @@ final class NetdiskQrBubble {
         return (SystemClock.uptimeMillis() - s.armedAtMs) <= ARM_TTL_MS;
     }
 
+    static boolean isActiveForSiteKey(String siteKey) {
+        if (siteKey == null || siteKey.isEmpty()) return false;
+        ActiveSession s = active;
+        if (s == null || s.closing || s.completed) return false;
+        if (!isSessionWindowShowing(s) && (SystemClock.uptimeMillis() - s.armedAtMs) > ARM_TTL_MS) {
+            return false;
+        }
+        return (s.source != null && siteKey.equals(s.source.key))
+                || (s.panelCenter != null && siteKey.equals(s.panelCenter.key));
+    }
+
     static boolean isBubblePopupShowing() {
         ActiveSession s = active;
         return s != null && !s.closing && !s.completed && isSessionWindowShowing(s);

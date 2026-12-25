@@ -2051,11 +2051,31 @@ final class ImageLoader {
             }
             String accountId = fragment.substring(8).trim();
             if (accountId.isEmpty()) return java.util.Collections.emptyMap();
+            String accountKey = "emby://account/" + accountId;
             com.pilipala.emby.EmbyLibrary library =
-                    com.pilipala.emby.EmbyAccounts.open(context, "emby://account/" + accountId);
+                    com.pilipala.emby.EmbyAccounts.open(context, accountKey);
             String probeUrl = toEmbyPrimaryProbeUrl(urlStr);
             Map<String, String> headers = library.imageHeaders(probeUrl);
-            return headers != null ? headers : java.util.Collections.emptyMap();
+            if (headers == null || headers.isEmpty()) {
+                return java.util.Collections.emptyMap();
+            }
+            Map<String, String> out = new java.util.LinkedHashMap<>(headers);
+            try {
+                String rawSess =
+                        context.getApplicationContext()
+                                .getSharedPreferences("emby.accounts", 0)
+                                .getString(accountKey, "");
+                if (rawSess != null && !rawSess.isEmpty()) {
+                    org.json.JSONObject sess = new org.json.JSONObject(rawSess);
+                    String customUa =
+                            EmbyEngine.sanitizeEmbyUserAgent(sess.optString("userAgent", ""));
+                    if (!customUa.isEmpty()) {
+                        out.put("User-Agent", customUa);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            return out;
         } catch (Throwable ignored) {
             return java.util.Collections.emptyMap();
         }
@@ -2207,7 +2227,12 @@ final class ImageLoader {
                             connection.setRequestProperty(
                                     "Referer", u.getProtocol() + "://" + u.getHost() + "/");
                         }
-                        String ua = retryAfter403 && !hasCustomUa ? Cms.USER_AGENT : primaryUa;
+                        String ua =
+                                !embyHeaders.isEmpty() && embyHeaders.containsKey("User-Agent")
+                                        ? embyHeaders.get("User-Agent")
+                                        : (retryAfter403 && !hasCustomUa
+                                                ? Cms.USER_AGENT
+                                                : primaryUa);
                         if (!hasCustomUa && ua != null) {
                             connection.setRequestProperty("User-Agent", ua);
                         }

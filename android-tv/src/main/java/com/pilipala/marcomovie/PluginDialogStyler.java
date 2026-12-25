@@ -518,7 +518,8 @@ final class PluginDialogStyler {
                         if (anyPlugin) {
                             // Keep styling nested ConfigCenter dialogs for as long as a plugin
                             // dialog remains open (never expire mid-configuration after 65s).
-                            continuousMonitorDeadlineMs = Math.max(continuousMonitorDeadlineMs, now + 15000L);
+                            continuousMonitorDeadlineMs =
+                                    Math.max(continuousMonitorDeadlineMs, now + 15000L);
                         }
                         if (now > continuousMonitorDeadlineMs) {
                             continuousMonitorScheduled = false;
@@ -623,10 +624,7 @@ final class PluginDialogStyler {
             }
             boolean suppressForSearch =
                     shouldSuppressUnsolicitedSearchPluginDialog(
-                            a.searchScreen != null,
-                            accountShowing,
-                            qrBubbleActive,
-                            qrInputActive);
+                            a.searchScreen != null, accountShowing, qrBubbleActive, qrInputActive);
 
             long now = SystemClock.uptimeMillis();
             for (int i = 0; i < pluginDecors.size(); i++) {
@@ -791,22 +789,28 @@ final class PluginDialogStyler {
         return hasQrHint;
     }
 
-    static boolean mayCompactQr(boolean explicitScanHint, boolean armed, boolean imageSized,
-            boolean formControls) {
+    static boolean mayCompactQr(
+            boolean explicitScanHint, boolean armed, boolean imageSized, boolean formControls) {
         return !formControls && (explicitScanHint || (armed && imageSized));
     }
 
     private static boolean isStandaloneQrCandidate(MainActivity a, View content) {
         if (findFirstContentImageView(content, 0) == null) return false;
-        return mayCompactQr(looksLikeQrDialog(content), NetdiskQrBubble.isArmedOrShowing(),
-                containsQrImageView(a, content), containsQrCompetingControls(content, 0));
+        return mayCompactQr(
+                looksLikeQrDialog(content),
+                NetdiskQrBubble.isArmedOrShowing(),
+                containsQrImageView(a, content),
+                containsQrCompetingControls(content, 0));
     }
 
     private static boolean containsQrCompetingControls(View v, int depth) {
         if (v == null || v.getVisibility() != View.VISIBLE) return false;
         if (depth > 18) return true; // Unknown content is never safe to prune.
-        if (v instanceof EditText || v instanceof ListView || v instanceof Spinner
-                || v instanceof CompoundButton || v instanceof SeekBar) return true;
+        if (v instanceof EditText
+                || v instanceof ListView
+                || v instanceof Spinner
+                || v instanceof CompoundButton
+                || v instanceof SeekBar) return true;
         // Named dismissal controls may be replaced by the QR panel's Back behavior.
         if (v instanceof TextView && (v instanceof Button || v.isClickable())) {
             String label = textOf((TextView) v);
@@ -824,7 +828,8 @@ final class PluginDialogStyler {
     }
 
     static boolean preserveSourcePopup(String decorClass, int width, int height) {
-        return decorClass != null && decorClass.contains("PopupWindow$")
+        return decorClass != null
+                && decorClass.contains("PopupWindow$")
                 && width != ViewGroup.LayoutParams.MATCH_PARENT
                 && height != ViewGroup.LayoutParams.MATCH_PARENT;
     }
@@ -857,8 +862,14 @@ final class PluginDialogStyler {
         int[] btnCount = new int[1];
         inspectPopupFormControls(content, flags, btnCount, 0);
         DisplayMetrics dm = a != null ? a.getResources().getDisplayMetrics() : null;
-        int sw = a != null && a.windowWidth() > 0 ? a.windowWidth() : (dm != null ? dm.widthPixels : 0);
-        int sh = a != null && a.windowHeight() > 0 ? a.windowHeight() : (dm != null ? dm.heightPixels : 0);
+        int sw =
+                a != null && a.windowWidth() > 0
+                        ? a.windowWidth()
+                        : (dm != null ? dm.widthPixels : 0);
+        int sh =
+                a != null && a.windowHeight() > 0
+                        ? a.windowHeight()
+                        : (dm != null ? dm.heightPixels : 0);
         int pw = Math.max(lp.width, decor.getMeasuredWidth());
         int ph = Math.max(lp.height, decor.getMeasuredHeight());
         return !isConfigCenterPopupContent(flags[0], flags[1], btnCount[0], pw, ph, sw, sh);
@@ -1441,7 +1452,8 @@ final class PluginDialogStyler {
                                                             && curH > maxDialogHeight - a.dp(16))
                                                     || (first instanceof ViewGroup
                                                             && !SCROLL_WRAPPED_CARDS.contains(first)
-                                                            && !BOUNDS_ENFORCED_CARDS.contains(first)
+                                                            && !BOUNDS_ENFORCED_CARDS.contains(
+                                                                    first)
                                                             && !hasVisibleListOrRecycler(
                                                                     (ViewGroup) first)
                                                             && hasClippedVerticalOverflow(
@@ -1712,8 +1724,8 @@ final class PluginDialogStyler {
 
     private static void compactStandaloneQrDialogToSquare(
             final MainActivity a, final ViewGroup decor, final ViewGroup content) {
-        if (a == null || decor == null || content == null
-                || !isStandaloneQrCandidate(a, content)) return;
+        if (a == null || decor == null || content == null || !isStandaloneQrCandidate(a, content))
+            return;
         ImageView qrIv = findFirstContentImageView(content, 0);
         if (qrIv == null) return;
         COMPACTED_QR_DECORS.add(decor);
@@ -1916,8 +1928,7 @@ final class PluginDialogStyler {
         if (v == null) return false;
         if (v instanceof ListView || v instanceof android.widget.GridView) return true;
         String cls = v.getClass().getName();
-        return cls != null
-                && (cls.contains("RecyclerView") || cls.contains("ExpandableListView"));
+        return cls != null && (cls.contains("RecyclerView") || cls.contains("ExpandableListView"));
     }
 
     private static boolean hasVisibleListOrRecycler(View v) {
@@ -2246,7 +2257,11 @@ final class PluginDialogStyler {
                 return;
             }
             clampOversizedBounds(
-                    a, v, maxInnerW, winH, inHorizontalRow || inRelativeRow || inGridCell || inTableRow);
+                    a,
+                    v,
+                    maxInnerW,
+                    winH,
+                    inHorizontalRow || inRelativeRow || inGridCell || inTableRow);
         }
 
         // Detect Pan.java LoginShow row: Horizontal LinearLayout containing account + status toggle
@@ -2511,7 +2526,8 @@ final class PluginDialogStyler {
         grid.setClipChildren(true);
         grid.setClipToPadding(true);
         int cols = resolveGridColumnCount(grid);
-        int availW = Math.max(a.dp(160), maxInnerW - grid.getPaddingLeft() - grid.getPaddingRight());
+        int availW =
+                Math.max(a.dp(160), maxInnerW - grid.getPaddingLeft() - grid.getPaddingRight());
         int gap = a.dp(8);
         int cellW = Math.max(a.dp(64), (availW - gap * Math.max(0, cols - 1)) / Math.max(1, cols));
         for (int i = 0; i < grid.getChildCount(); i++) {
@@ -2531,7 +2547,11 @@ final class PluginDialogStyler {
                     int rm = Math.max(0, Math.min(mlp.rightMargin, a.dp(4)));
                     if (lm != mlp.leftMargin || rm != mlp.rightMargin) {
                         applyHorizontalMargins(
-                                mlp, lm, Math.max(0, mlp.topMargin), rm, Math.max(0, mlp.bottomMargin));
+                                mlp,
+                                lm,
+                                Math.max(0, mlp.topMargin),
+                                rm,
+                                Math.max(0, mlp.bottomMargin));
                         dirty = true;
                     }
                 }
@@ -2992,7 +3012,8 @@ final class PluginDialogStyler {
                 estFixedSum += a.dp(48);
             }
         }
-        int usableRowW = Math.max(a.dp(120), maxInnerW - row.getPaddingLeft() - row.getPaddingRight());
+        int usableRowW =
+                Math.max(a.dp(120), maxInnerW - row.getPaddingLeft() - row.getPaddingRight());
         boolean fixedChildrenOverflow = estFixedSum > usableRowW;
         for (int i = 0; i < visible.size(); i++) {
             View c = visible.get(i);
@@ -3222,12 +3243,16 @@ final class PluginDialogStyler {
         int gap = a.dp(a.isTvDevice() ? 10 : 8);
         int estTotalW = Math.max(0, buttons.size() - 1) * gap;
         for (TextView b : buttons) {
-            estTotalW += Math.max(a.dp(72), (int) Math.ceil(b.getPaint().measureText(textOf(b))) + a.dp(24));
+            estTotalW +=
+                    Math.max(
+                            a.dp(72),
+                            (int) Math.ceil(b.getPaint().measureText(textOf(b))) + a.dp(24));
         }
         boolean tooWideForSingleRow =
                 !nestedInConstrainedParent
                         && buttons.size() > 1
-                        && (buttons.size() > 4 || (buttons.size() >= 3 && estTotalW > maxInnerW + a.dp(24)));
+                        && (buttons.size() > 4
+                                || (buttons.size() >= 3 && estTotalW > maxInnerW + a.dp(24)));
 
         if (buttons.size() == 1) {
             TextView only = buttons.get(0);
@@ -4130,11 +4155,7 @@ final class PluginDialogStyler {
     }
 
     private static void styleGenericPluginButton(
-            MainActivity a,
-            Button btn,
-            boolean inHScroll,
-            boolean inHorizontalRow,
-            int maxInnerW) {
+            MainActivity a, Button btn, boolean inHScroll, boolean inHorizontalRow, int maxInnerW) {
         if (isPluginToggleWidget(btn)) {
             styleCompoundToggle(a, btn);
             return;
@@ -4235,15 +4256,21 @@ final class PluginDialogStyler {
             for (Button button : visibleBtns) {
                 button.setTextSize(13f);
                 button.setTypeface(null, Typeface.BOLD);
-                measured = Math.max(measured,
-                        (int) Math.ceil(button.getPaint().measureText(textOf(button))) + a.dp(26));
+                measured =
+                        Math.max(
+                                measured,
+                                (int) Math.ceil(button.getPaint().measureText(textOf(button)))
+                                        + a.dp(26));
             }
             // Do not let one long translated label make every button span the panel.
-            slotWidth = compactAlertActionWidth(
-                    innerWidth, visibleBtns.size(), gap, Math.min(measured, a.dp(180)));
+            slotWidth =
+                    compactAlertActionWidth(
+                            innerWidth, visibleBtns.size(), gap, Math.min(measured, a.dp(180)));
             LinearLayout linear = (LinearLayout) bar;
-            linear.setOrientation(slotWidth > 0 && measured <= a.dp(180) ?
-                    LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+            linear.setOrientation(
+                    slotWidth > 0 && measured <= a.dp(180)
+                            ? LinearLayout.HORIZONTAL
+                            : LinearLayout.VERTICAL);
             linear.setGravity(Gravity.CENTER);
         }
         boolean verticalBar =
@@ -4287,14 +4314,17 @@ final class PluginDialogStyler {
             if (lp instanceof LinearLayout.LayoutParams) {
                 LinearLayout.LayoutParams blp = (LinearLayout.LayoutParams) lp;
                 if (tvLinearBar) {
-                    blp.width = verticalBar
-                            ? Math.max(1, Math.min(innerWidth, a.dp(256)))
-                            : slotWidth;
+                    blp.width =
+                            verticalBar ? Math.max(1, Math.min(innerWidth, a.dp(256))) : slotWidth;
                     blp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
                     blp.weight = 0f;
                     blp.gravity = Gravity.CENTER;
-                    applyHorizontalMargins(blp, !verticalBar && i > 0 ? gap : 0,
-                            verticalBar && i > 0 ? gap : a.dp(2), 0, 0);
+                    applyHorizontalMargins(
+                            blp,
+                            !verticalBar && i > 0 ? gap : 0,
+                            verticalBar && i > 0 ? gap : a.dp(2),
+                            0,
+                            0);
                 } else if (verticalBar) {
                     blp.width = ViewGroup.LayoutParams.MATCH_PARENT;
                     blp.weight = 0f;
@@ -4340,11 +4370,14 @@ final class PluginDialogStyler {
             tv.setPadding(a.dp(2), a.dp(2), a.dp(2), a.dp(10));
             return;
         }
+        if (!(tv instanceof Button)
+                && !tv.hasOnClickListeners()
+                && !tv.isClickable()
+                && isLightOpaqueBackground(tv.getBackground())) {
+            tv.setBackgroundColor(Color.TRANSPARENT);
+        }
         int curColor = tv.getCurrentTextColor();
-        if (Color.alpha(curColor) > 80
-                && Color.red(curColor) < 95
-                && Color.green(curColor) < 95
-                && Color.blue(curColor) < 95) {
+        if (isDarkOrLowContrastTextOnDarkGlass(curColor)) {
             tv.setTextColor(0xe6f5f5f7);
         } else if (tv.getId() == android.R.id.message) {
             tv.setTextColor(0xd9ebebf5);
@@ -4483,6 +4516,12 @@ final class PluginDialogStyler {
                         || child.getParent() instanceof RelativeLayout;
         suppressDecorativeOvalIfNeeded(a, child);
         if (child.getVisibility() == View.GONE) return;
+        if (!(child instanceof EditText)
+                && !(child instanceof Button)
+                && !isPluginToggleWidget(child)
+                && isLightOpaqueBackground(child.getBackground())) {
+            child.setBackgroundColor(Color.TRANSPARENT);
+        }
         clampOversizedBounds(a, child, maxInnerW, a.windowHeight(), inHorizontalRow);
         if (child instanceof LinearLayout && isSpiderDriveRow((LinearLayout) child)) {
             styleSpiderDriveRow(a, (LinearLayout) child);
@@ -4510,8 +4549,16 @@ final class PluginDialogStyler {
             return;
         }
         if (child instanceof TextView) {
-            if (!STYLED_LIST_ITEMS.add(child)) return;
             TextView tv = (TextView) child;
+            if (isLightOpaqueBackground(tv.getBackground())) {
+                tv.setBackgroundColor(Color.TRANSPARENT);
+            }
+            if (!STYLED_LIST_ITEMS.add(child)) {
+                if (isDarkOrLowContrastTextOnDarkGlass(tv.getCurrentTextColor())) {
+                    tv.setTextColor(0xfff5f5f7);
+                }
+                return;
+            }
             tv.setTextColor(0xfff5f5f7);
             tv.setTextSize(14.5f);
             tv.setMinHeight(a.dp(46));
@@ -4523,6 +4570,73 @@ final class PluginDialogStyler {
                 styleListItem(a, vg.getChildAt(i), maxInnerW);
             }
         }
+    }
+
+    static boolean isDarkOrLowContrastTextOnDarkGlass(int color) {
+        int alpha = Color.alpha(color);
+        if (alpha <= 80) return false;
+        double luma =
+                0.299d * Color.red(color)
+                        + 0.587d * Color.green(color)
+                        + 0.114d * Color.blue(color);
+        return luma < 142.0d;
+    }
+
+    static boolean isLightOpaqueBackground(Drawable bg) {
+        if (bg == null || bg instanceof StyledSpiderStateBg) return false;
+        if (bg instanceof ColorDrawable) {
+            return isLightOpaqueColor(((ColorDrawable) bg).getColor());
+        }
+        if (bg instanceof GradientDrawable) {
+            Integer extracted = extractGradientSolidColor((GradientDrawable) bg);
+            if (extracted != null) {
+                return isLightOpaqueColor(extracted.intValue());
+            }
+        }
+        return false;
+    }
+
+    private static boolean isLightOpaqueColor(int argb) {
+        int alpha = Color.alpha(argb);
+        if (alpha < 140) return false;
+        double luma =
+                0.299d * Color.red(argb) + 0.587d * Color.green(argb) + 0.114d * Color.blue(argb);
+        return luma >= 165.0d;
+    }
+
+    private static Integer extractGradientSolidColor(GradientDrawable gd) {
+        try {
+            java.lang.reflect.Method getColors = GradientDrawable.class.getMethod("getColors");
+            Object arr = getColors.invoke(gd);
+            if (arr instanceof int[] && ((int[]) arr).length > 0) {
+                int[] colors = (int[]) arr;
+                for (int c : colors) {
+                    if (!isLightOpaqueColor(c)) {
+                        return null;
+                    }
+                }
+                return Integer.valueOf(colors[0]);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            java.lang.reflect.Method getColor = GradientDrawable.class.getMethod("getColor");
+            Object csl = getColor.invoke(gd);
+            if (csl != null) {
+                java.lang.reflect.Method defColor = csl.getClass().getMethod("getDefaultColor");
+                Object c = defColor.invoke(csl);
+                if (c instanceof Integer) return (Integer) c;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            java.lang.reflect.Field f = GradientDrawable.class.getDeclaredField("color");
+            f.setAccessible(true);
+            Object v = f.get(gd);
+            if (v instanceof Integer) return (Integer) v;
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private static String textOf(TextView tv) {

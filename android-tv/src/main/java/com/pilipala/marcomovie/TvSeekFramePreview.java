@@ -73,10 +73,17 @@ final class TvSeekFramePreview {
     // Persistent warm MediaMetadataRetriever kept across seeks for the active episode (worker
     // thread only).
     private volatile TvPreviewRangeFile.Budget warmBudget;
-    private volatile boolean preferSoftwareDecoder;
+    // Default to explicit software single-I-frame decoding during active TV playback so
+    // MediaMetadataRetriever never preempts or steals a TV SoC's sole hardware 4K/HEVC VPU slot
+    // from the active main player (which causes main-screen blackouts during rapid FF/RW).
+    private volatile boolean preferSoftwareDecoder = shouldPreferSoftwareDecoderDuringPlayback();
     private MediaMetadataRetriever warmRetriever;
     private MediaDataSource warmSource;
     private TvPreviewRangeFile warmFile;
+
+    static boolean shouldPreferSoftwareDecoderDuringPlayback() {
+        return true;
+    }
 
     static final class PreviewVariant {
         final String url;
@@ -430,9 +437,13 @@ final class TvSeekFramePreview {
             if (nearby != null) show(closest, nearby);
             else showPendingPlaceholder();
         }
-        if (!busy && !missing.get(wanted) && SystemClock.uptimeMillis() >= retryAfter) {
+        if (!commit.active()
+                && !busy
+                && !missing.get(wanted)
+                && SystemClock.uptimeMillis() >= retryAfter) {
             // Keep a single pending dispatch. Repeated key pulses replace the target, never queue
-            // work.
+            // work. Once the user releases the seek key (commit.active()), never spawn a brand-new
+            // uncached preview extraction that competes with the main player's post-seek buffer.
             ui.removeCallbacks(dispatch);
             long time = SystemClock.uptimeMillis();
             if (nextRead == 0) nextRead = time + (network ? 175 : 32);

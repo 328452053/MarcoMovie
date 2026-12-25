@@ -1,5 +1,8 @@
 package com.pilipala.marcomovie;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -19,14 +22,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 /**
  * Pure-JVM HTTP client for fnOS built-in media service ({@code trim.media} / 飞牛影视).
@@ -357,6 +359,72 @@ final class FnosClient {
         return true;
     }
 
+    /**
+     * Extracts a bare lowercase FN ID from inputs such as {@code myfnid}, {@code 5ddd.com/myfnid},
+     * or {@code myfnid.fnos.net}. Returns {@code ""} if the input is a LAN IP or custom domain
+     * rather than an FN ID relay address.
+     */
+    static String extractFnId(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty()) return "";
+        if (isFnId(s)) return s.toLowerCase(Locale.ROOT);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7F) return "";
+        }
+        String candidate = s;
+        String lower = candidate.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            if (candidate.contains("://")) return "";
+            candidate = "https://" + candidate;
+        }
+        try {
+            URI u = URI.create(candidate);
+            if (u.getRawUserInfo() != null) return "";
+            String rawAuth = u.getRawAuthority();
+            if (rawAuth != null && rawAuth.indexOf('@') >= 0) return "";
+            String host = u.getHost();
+            int port = u.getPort();
+            String path = u.getPath();
+            if (host == null) {
+                URL fallback = new URL(candidate);
+                if (fallback.getUserInfo() != null) return "";
+                host = fallback.getHost();
+                port = fallback.getPort();
+                path = fallback.getPath();
+            }
+            if (host == null || host.isEmpty()) return "";
+            String hLow = host.toLowerCase(Locale.ROOT);
+            if ("5ddd.com".equals(hLow) || hLow.endsWith(".5ddd.com")) {
+                if (path != null && !path.contains("..")) {
+                    String seg = path.replace('/', ' ').trim();
+                    int sp = seg.indexOf(' ');
+                    if (sp > 0) seg = seg.substring(0, sp).trim();
+                    if (isFnId(seg)) return seg.toLowerCase(Locale.ROOT);
+                }
+                return "";
+            }
+            if (hLow.endsWith(".fnos.net") && port < 0) {
+                String sub = host.substring(0, host.length() - ".fnos.net".length());
+                if (isFnId(sub)) return sub.toLowerCase(Locale.ROOT);
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    static String fnIdRelayBaseUrl(String fnId) {
+        if (!isFnId(fnId)) return "";
+        return "https://" + fnId.trim().toLowerCase(Locale.ROOT) + ".fnos.net";
+    }
+
+    static boolean isFnosRelayHost(String host) {
+        if (host == null) return false;
+        String h = host.trim().toLowerCase(Locale.ROOT);
+        return "fnos.net".equals(h) || h.endsWith(".fnos.net");
+    }
+
     /** Strips CR/LF/NUL control characters to prevent HTTP header injection. */
     static String sanitizeHeaderValue(String raw) {
         if (raw == null || raw.isEmpty()) return "";
@@ -392,7 +460,8 @@ final class FnosClient {
 
     /**
      * Normalizes a user-provided fnOS server address into {@code scheme://host[:port]} without
-     * trailing {@code /} or {@code /v}. Bare LAN host/IP inputs default to {@code http://<host>:5666}.
+     * trailing {@code /} or {@code /v}. Bare LAN host/IP inputs default to {@code
+     * http://<host>:5666}.
      */
     static String normalizeBaseUrl(String raw) {
         if (raw == null) return "";
@@ -413,7 +482,26 @@ final class FnosClient {
                     || lower.startsWith("intent:")) {
                 return "";
             }
-            s = "http://" + s;
+            if (isFnId(s)) {
+                return fnIdRelayBaseUrl(s);
+            }
+            String extractedFnId = extractFnId(s);
+            if (!extractedFnId.isEmpty()
+                    && (lower.startsWith("5ddd.com/") || lower.contains(".5ddd.com/"))) {
+                return fnIdRelayBaseUrl(extractedFnId);
+            }
+            String hostProbe = s;
+            int slash = hostProbe.indexOf('/');
+            if (slash > 0) hostProbe = hostProbe.substring(0, slash);
+            boolean relayDomain = !hostProbe.contains(":") && isFnosRelayHost(hostProbe);
+            s = (relayDomain ? "https://" : "http://") + s;
+            if (relayDomain) hadScheme = true;
+        } else {
+            String extractedFnId = extractFnId(s);
+            if (!extractedFnId.isEmpty()
+                    && (lower.contains("://5ddd.com/") || lower.contains(".5ddd.com/"))) {
+                return fnIdRelayBaseUrl(extractedFnId);
+            }
         }
         while (s.endsWith("/")) {
             s = s.substring(0, s.length() - 1);
@@ -426,12 +514,20 @@ final class FnosClient {
         try {
             URI uri = URI.create(s);
             if (uri.getRawUserInfo() != null) return "";
+            String rawAuth = uri.getRawAuthority();
+            if (rawAuth != null && rawAuth.indexOf('@') >= 0) return "";
             String scheme =
                     uri.getScheme() == null ? "http" : uri.getScheme().toLowerCase(Locale.ROOT);
             if (!"http".equals(scheme) && !"https".equals(scheme)) return "";
             String host = uri.getHost();
-            if (host == null || host.trim().isEmpty()) return "";
             int port = uri.getPort();
+            if (host == null || host.trim().isEmpty()) {
+                URL fallback = new URL(s);
+                if (fallback.getUserInfo() != null) return "";
+                host = fallback.getHost();
+                port = fallback.getPort();
+            }
+            if (host == null || host.trim().isEmpty()) return "";
             if (port > 65535) return "";
             if (port < 0 && !hadScheme) {
                 port = DEFAULT_PORT;
@@ -500,19 +596,47 @@ final class FnosClient {
         return cleanBase + "/v/api/v1/subtitle/dl/" + subtitleGuid.trim();
     }
 
+    static final class LoginSession {
+        final String baseUrl;
+        final String token;
+
+        LoginSession(String baseUrl, String token) {
+            this.baseUrl = baseUrl == null ? "" : baseUrl;
+            this.token = token == null ? "" : token;
+        }
+    }
+
     static String login(String baseUrl, String username, String password) throws IOException {
+        return loginSession(baseUrl, username, password).token;
+    }
+
+    static LoginSession loginSession(String baseUrl, String username, String password)
+            throws IOException {
         try {
+            String cleanBase = normalizeBaseUrl(baseUrl);
+            if (cleanBase.isEmpty()) throw new IOException("飞牛影视服务器地址无效");
             JSONObject body = new JSONObject();
             body.put("app_name", "trimemedia-web");
             body.put("username", username == null ? "" : username.trim());
             body.put("password", password == null ? "" : password);
             body.put("nonce", generateNonce());
+            String[] resolvedBaseOut = new String[] {cleanBase};
             Object data =
-                    requestData(
-                            "POST", baseUrl, "/v/api/v1/login", null, body.toString(), null, null);
+                    requestDataWithBaseOut(
+                            "POST",
+                            cleanBase,
+                            "/v/api/v1/login",
+                            null,
+                            body.toString(),
+                            null,
+                            null,
+                            resolvedBaseOut);
             if (data instanceof JSONObject) {
                 String token = ((JSONObject) data).optString("token", "").trim();
-                if (!token.isEmpty()) return token;
+                if (!token.isEmpty()) {
+                    String finalBase = normalizeBaseUrl(resolvedBaseOut[0]);
+                    return new LoginSession(finalBase.isEmpty() ? cleanBase : finalBase, token);
+                }
             }
             throw new IOException("飞牛影视登录未返回有效 Token");
         } catch (IOException io) {
@@ -520,6 +644,21 @@ final class FnosClient {
         } catch (Exception e) {
             throw new IOException("飞牛影视登录失败：" + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Direct API login for fnOS FN IDs without requiring Android WebView or JS form autofill.
+     * Connects directly to the {@code <fnid>.fnos.net} relay endpoint with {@code Cookie:
+     * mode=relay} and {@code Authx} request signing.
+     */
+    static LoginSession loginFnId(String fnId, String username, String password)
+            throws IOException {
+        String cleanFnId = extractFnId(fnId);
+        if (cleanFnId.isEmpty()) {
+            throw new IOException("FN ID 格式无效");
+        }
+        String primaryBase = fnIdRelayBaseUrl(cleanFnId);
+        return loginSession(primaryBase, username, password);
     }
 
     static String authWithCode(String baseUrl, String code) throws IOException {
@@ -1022,6 +1161,15 @@ final class FnosClient {
         }
     }
 
+    static final class ServiceBusinessException extends IOException {
+        final int errorCode;
+
+        ServiceBusinessException(int errorCode, String message) {
+            super(message);
+            this.errorCode = errorCode;
+        }
+    }
+
     static Object requestData(
             String method,
             String baseUrl,
@@ -1031,19 +1179,38 @@ final class FnosClient {
             String token,
             String referer)
             throws IOException {
+        return requestDataWithBaseOut(
+                method, baseUrl, urlPath, rawQuery, jsonBody, token, referer, null);
+    }
+
+    private static Object requestDataWithBaseOut(
+            String method,
+            String baseUrl,
+            String urlPath,
+            String rawQuery,
+            String jsonBody,
+            String token,
+            String referer,
+            String[] resolvedBaseOut)
+            throws IOException {
         String cleanBase = normalizeBaseUrl(baseUrl);
         if (cleanBase.isEmpty()) throw new IOException("飞牛影视服务器地址无效");
         String path = urlPath.startsWith("/") ? urlPath : ("/" + urlPath);
-        String fullUrl =
-                cleanBase
-                        + path
-                        + (rawQuery != null && !rawQuery.isEmpty() ? ("?" + rawQuery) : "");
         String signData = jsonBody != null ? jsonBody : (rawQuery != null ? rawQuery : "");
 
         IOException lastErr = null;
         for (int attempt = 0; attempt < 2; attempt++) {
-            Map<String, String> headers = buildSignedHeaders(token, path, signData, referer);
-            String rawResp = executeHttp(method, fullUrl, headers, jsonBody);
+            String rawResp =
+                    executeSignedHttpWithRedirects(
+                            method,
+                            cleanBase,
+                            path,
+                            rawQuery,
+                            jsonBody,
+                            signData,
+                            token,
+                            referer,
+                            resolvedBaseOut);
             if (rawResp == null || rawResp.trim().isEmpty()) {
                 return null;
             }
@@ -1055,7 +1222,8 @@ final class FnosClient {
                 }
                 if (code != 0) {
                     String msg = safeStr(env, "msg");
-                    throw new IOException(msg.isEmpty() ? ("飞牛影视服务返回错误（code=" + code + "）") : msg);
+                    throw new ServiceBusinessException(
+                            code, msg.isEmpty() ? ("飞牛影视服务返回错误（code=" + code + "）") : msg);
                 }
                 return env.opt("data");
             } catch (IOException io) {
@@ -1068,52 +1236,146 @@ final class FnosClient {
         throw lastErr != null ? lastErr : new IOException("飞牛影视请求失败");
     }
 
-    private static String executeHttp(
-            String method, String urlStr, Map<String, String> headers, String jsonBody)
+    private static String executeSignedHttpWithRedirects(
+            String method,
+            String initialBaseUrl,
+            String initialPath,
+            String initialRawQuery,
+            String jsonBody,
+            String initialSignData,
+            String token,
+            String referer,
+            String[] resolvedBaseOut)
             throws IOException {
-        URL url = new URL(urlStr);
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        if (conn instanceof HttpsURLConnection
-                && BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost(url.getHost())) {
-            applyLanTrust((HttpsURLConnection) conn);
-        }
-        conn.setConnectTimeout(10_000);
-        conn.setReadTimeout(15_000);
-        conn.setInstanceFollowRedirects(false);
-        conn.setRequestMethod(method);
-        for (Map.Entry<String, String> e : headers.entrySet()) {
-            String k = sanitizeHeaderValue(e.getKey());
-            String v = sanitizeHeaderValue(e.getValue());
-            if (!k.isEmpty() && !v.isEmpty()) {
-                conn.setRequestProperty(k, v);
+        String curMethod = method;
+        String curBase = initialBaseUrl;
+        String curPath = initialPath;
+        String curQuery = initialRawQuery;
+        String curBody = jsonBody;
+        String curSignData = initialSignData;
+
+        for (int hop = 0; hop <= 5; hop++) {
+            String fullUrl =
+                    curBase
+                            + curPath
+                            + (curQuery != null && !curQuery.isEmpty() ? ("?" + curQuery) : "");
+            Map<String, String> headers = buildSignedHeaders(token, curPath, curSignData, referer);
+            URL url = new URL(fullUrl);
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            if (conn instanceof HttpsURLConnection
+                    && BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost(url.getHost())) {
+                applyLanTrust((HttpsURLConnection) conn);
             }
-        }
-        RequestScope.attach(conn);
-        try {
-            if (jsonBody != null
-                    && ("POST".equals(method) || "PUT".equals(method) || "DELETE".equals(method))) {
-                conn.setDoOutput(true);
-                byte[] payload = jsonBody.getBytes(StandardCharsets.UTF_8);
-                conn.setFixedLengthStreamingMode(payload.length);
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(payload);
+            conn.setConnectTimeout(10_000);
+            conn.setReadTimeout(15_000);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestMethod(curMethod);
+            for (Map.Entry<String, String> e : headers.entrySet()) {
+                String k = sanitizeHeaderValue(e.getKey());
+                String v = sanitizeHeaderValue(e.getValue());
+                if (!k.isEmpty() && !v.isEmpty()) {
+                    conn.setRequestProperty(k, v);
                 }
             }
-            int status = conn.getResponseCode();
-            if (status == 401 || status == 403) {
-                throw new AuthExpiredException("飞牛影视登录已过期或无权限（HTTP " + status + "）");
+            RequestScope.attach(conn);
+            try {
+                if (curBody != null
+                        && ("POST".equals(curMethod)
+                                || "PUT".equals(curMethod)
+                                || "DELETE".equals(curMethod))) {
+                    conn.setDoOutput(true);
+                    byte[] payload = curBody.getBytes(StandardCharsets.UTF_8);
+                    conn.setFixedLengthStreamingMode(payload.length);
+                    try (OutputStream os = conn.getOutputStream()) {
+                        os.write(payload);
+                    }
+                }
+                int status = conn.getResponseCode();
+                if (status == 301
+                        || status == 302
+                        || status == 303
+                        || status == 307
+                        || status == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    if (loc == null || loc.trim().isEmpty() || hop == 5) {
+                        throw new IOException("飞牛影视重定向无效（HTTP " + status + "）");
+                    }
+                    URL target = new URL(url, loc.trim());
+                    String proto =
+                            target.getProtocol() == null
+                                    ? ""
+                                    : target.getProtocol().toLowerCase(Locale.ROOT);
+                    if ((!"http".equals(proto) && !"https".equals(proto))
+                            || target.getUserInfo() != null) {
+                        throw new IOException("飞牛影视重定向地址不受信任");
+                    }
+                    if ("https".equalsIgnoreCase(url.getProtocol()) && !"https".equals(proto)) {
+                        throw new IOException("飞牛影视重定向禁止从 HTTPS 降级至 HTTP");
+                    }
+                    String targetHost = target.getHost();
+                    String targetHostLower =
+                            targetHost == null ? "" : targetHost.toLowerCase(Locale.ROOT);
+                    String sourceFnId = extractFnId(curBase);
+                    boolean sameHost =
+                            targetHost != null && targetHost.equalsIgnoreCase(url.getHost());
+                    boolean trustedFnosRedirect =
+                            sameHost
+                                    || ("https".equals(proto)
+                                            && !sourceFnId.isEmpty()
+                                            && isFnosRelayHost(url.getHost())
+                                            && isFnosRelayHost(targetHostLower)
+                                            && (targetHostLower.equals(sourceFnId + ".fnos.net")
+                                                    || targetHostLower.startsWith(
+                                                            sourceFnId + ".")));
+                    if (!trustedFnosRedirect && token != null && !token.isEmpty()) {
+                        throw new IOException("飞牛影视跨域名重定向已拦截（" + targetHost + "）");
+                    }
+                    int tp = target.getPort();
+                    curBase = proto + "://" + targetHost + (tp > 0 ? (":" + tp) : "");
+                    String tpPath = target.getPath();
+                    if (tpPath == null
+                            || tpPath.isEmpty()
+                            || "/".equals(tpPath)
+                            || "/v".equals(tpPath)
+                            || "/v/".equals(tpPath)) {
+                        // Entry relay redirected root/gateway to the target fnOS origin; keep API
+                        // path & method
+                    } else {
+                        curPath = tpPath;
+                        curQuery = target.getQuery();
+                        if (status == 303) {
+                            curMethod = "GET";
+                            curBody = null;
+                        }
+                        curSignData =
+                                curBody != null ? curBody : (curQuery != null ? curQuery : "");
+                    }
+                    if (resolvedBaseOut != null && resolvedBaseOut.length > 0) {
+                        resolvedBaseOut[0] = curBase;
+                    }
+                    continue;
+                }
+                if (status == 401 || status == 403) {
+                    throw new AuthExpiredException("飞牛影视登录已过期或无权限（HTTP " + status + "）");
+                }
+                InputStream stream =
+                        status >= 200 && status < 300
+                                ? conn.getInputStream()
+                                : conn.getErrorStream();
+                String text = readStreamUtf8(stream, MAX_JSON_BYTES);
+                if (status < 200 || status >= 300) {
+                    throw new IOException("飞牛影视请求失败（HTTP " + status + "）");
+                }
+                if (resolvedBaseOut != null && resolvedBaseOut.length > 0) {
+                    resolvedBaseOut[0] = curBase;
+                }
+                return text;
+            } finally {
+                RequestScope.detach(conn);
+                conn.disconnect();
             }
-            InputStream stream =
-                    status >= 200 && status < 300 ? conn.getInputStream() : conn.getErrorStream();
-            String text = readStreamUtf8(stream, MAX_JSON_BYTES);
-            if (status < 200 || status >= 300) {
-                throw new IOException("飞牛影视请求失败（HTTP " + status + "）");
-            }
-            return text;
-        } finally {
-            RequestScope.detach(conn);
-            conn.disconnect();
         }
+        throw new IOException("飞牛影视重定向次数过多");
     }
 
     static final class AuthExpiredException extends IOException {

@@ -1,20 +1,22 @@
 package com.pilipala.marcomovie;
 
-import java.io.IOException;
-import java.text.Normalizer;
-import java.util.Locale;
-import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import okhttp3.Call;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
+
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
+
+import java.io.IOException;
+import java.text.Normalizer;
+import java.util.Locale;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Read the language and region attached to each title logo in TMDB's public gallery. */
 final class TvPublicLogoGallery {
@@ -22,10 +24,25 @@ final class TvPublicLogoGallery {
     private static final String CDN = "https://image.tmdb.org/t/p/";
     private static final Pattern ORIGINAL =
             Pattern.compile(Pattern.quote(CDN + "original/") + "([A-Za-z0-9_-]{1,100}\\.png)");
+    private static final Pattern ORIGINAL_RASTER =
+            Pattern.compile(
+                    Pattern.quote(CDN + "original/")
+                            + "([A-Za-z0-9_-]{1,100}\\.(?:jpg|jpeg|png|webp))");
+    private static final Pattern SIZE_DIMS =
+            Pattern.compile("([1-9][0-9]{2,4})\\s*[x×X]\\s*([1-9][0-9]{2,4})");
     private static final Pattern TITLE_PATH =
             Pattern.compile("/(movie|tv)/([1-9][0-9]{0,9})(?:-[^/?#]+)?(?:\\?[^#]*)?");
     private static final Pattern YEAR = Pattern.compile("(?<![0-9])(?:18|19|20)[0-9]{2}(?![0-9])");
     private static final int MAX_HTML = 768 * 1024;
+    private static final java.util.Map<String, String[]> TEXTLESS_ART_CACHE =
+            java.util.Collections.synchronizedMap(
+                    new java.util.LinkedHashMap<String, String[]>(128, 0.75f, true) {
+                        @Override
+                        protected boolean removeEldestEntry(
+                                java.util.Map.Entry<String, String[]> eldest) {
+                            return size() > 128;
+                        }
+                    });
 
     private TvPublicLogoGallery() {}
 
@@ -100,6 +117,144 @@ final class TvPublicLogoGallery {
         } catch (IOException unavailable) {
             return null;
         }
+    }
+
+    static String findTextlessPoster(String rawTitle, String rawYear, boolean tv) {
+        String[] pair =
+                findTextlessPosterAndBackdrop(
+                        rawTitle, rawYear, tv, TvTmdbArtworkClient.getTmdbOkHttpClient());
+        return pair == null ? "" : pair[0];
+    }
+
+    static String findTextlessBackdrop(String rawTitle, String rawYear, boolean tv) {
+        String[] pair =
+                findTextlessPosterAndBackdrop(
+                        rawTitle, rawYear, tv, TvTmdbArtworkClient.getTmdbOkHttpClient());
+        return pair == null ? "" : pair[1];
+    }
+
+    /**
+     * Resolves high-resolution textless ({@code image_language=xx}, "无语言/高清无字") poster ({@code
+     * w780}) and backdrop ({@code w1280}) from TMDB's public gallery even when no TMDB API key is
+     * configured. Returns {@code [posterUrl, backdropUrl]} or {@code null} on transient failure.
+     */
+    static String[] findTextlessPosterAndBackdrop(
+            String rawTitle, String rawYear, boolean tv, OkHttpClient client) {
+        String title = TvTitleNormalizer.normalizeTitleForBackdrop(rawTitle);
+        String year = TvTitleNormalizer.extractYearFallback(rawYear, rawTitle);
+        String target = titleKey(title);
+        if (target.isEmpty() || target.length() > 200) return new String[] {"", ""};
+        String type = tv ? "tv" : "movie";
+        String cacheKey = type + "#" + target + "#" + year;
+        String[] cached = TEXTLESS_ART_CACHE.get(cacheKey);
+        if (cached != null) return cached;
+        try {
+            Session web = new Session(client);
+            Document search =
+                    web.get(
+                            page("search/" + type, "zh-CN")
+                                    .addQueryParameter("query", title)
+                                    .build());
+            Match work = matchSearch(search, type, target, year);
+            if (work == null && !year.isEmpty()) {
+                work = matchSearch(search, type, target, "");
+            }
+            if (work == null) {
+                int firstSpace = title.indexOf(' ');
+                if (firstSpace >= 2) {
+                    String head = title.substring(0, firstSpace).trim();
+                    if (head.length() >= 2 && TvTmdbArtworkClient.containsCjk(head)) {
+                        Document headSearch =
+                                web.get(
+                                        page("search/" + type, "zh-CN")
+                                                .addQueryParameter("query", head)
+                                                .build());
+                        work = matchSearch(headSearch, type, titleKey(head), year);
+                    }
+                }
+            }
+            if (work == null) {
+                String[] empty = new String[] {"", ""};
+                TEXTLESS_ART_CACHE.put(cacheKey, empty);
+                return empty;
+            }
+            String posterUrl = "";
+            try {
+                Document posterDoc =
+                        web.get(
+                                page(type + "/" + work.id + "/images/posters", "zh-CN")
+                                        .addQueryParameter("image_language", "xx")
+                                        .build());
+                String posterFile = selectBestGalleryRasterFile(posterDoc, "posters", false);
+                if (!posterFile.isEmpty()) {
+                    posterUrl = CDN + "w780/" + posterFile;
+                }
+            } catch (IOException ignored) {
+            }
+            String backdropUrl = "";
+            try {
+                Document backdropDoc =
+                        web.get(
+                                page(type + "/" + work.id + "/images/backdrops", "zh-CN")
+                                        .addQueryParameter("image_language", "xx")
+                                        .build());
+                String backdropFile = selectBestGalleryRasterFile(backdropDoc, "backdrops", true);
+                if (!backdropFile.isEmpty()) {
+                    backdropUrl = CDN + "w1280/" + backdropFile;
+                }
+            } catch (IOException ignored) {
+            }
+            String[] resolved = new String[] {posterUrl, backdropUrl};
+            TEXTLESS_ART_CACHE.put(cacheKey, resolved);
+            return resolved;
+        } catch (IOException unavailable) {
+            return null;
+        }
+    }
+
+    static String selectBestGalleryRasterFile(Document doc, String listClass, boolean landscape) {
+        if (doc == null) return "";
+        Element panel = doc.selectFirst("section.user_images .results");
+        Element root = panel != null ? panel : doc;
+        String bestFile = "";
+        int bestScore = Integer.MIN_VALUE;
+        for (Element card : root.select("ul.images." + listClass + " > li")) {
+            Element source = card.selectFirst(".image_content > a.image[href]");
+            if (source == null) source = card.selectFirst("a[href*=/t/p/original/]");
+            if (source == null) continue;
+            Matcher path = ORIGINAL_RASTER.matcher(source.attr("href"));
+            if (!path.matches()) continue;
+            int w = 0;
+            int h = 0;
+            Matcher dm = SIZE_DIMS.matcher(card.text());
+            if (dm.find()) {
+                try {
+                    w = Integer.parseInt(dm.group(1));
+                    h = Integer.parseInt(dm.group(2));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            if (w > 0 && w < (landscape ? 960 : 500)) continue;
+            if (w > 0 && h > 0) {
+                if (landscape && w <= h) continue;
+                if (!landscape && w >= h) continue;
+            }
+            int score = 100;
+            if (landscape) {
+                if (w >= 1920) score += 80;
+                else if (w >= 1280) score += 50;
+            } else {
+                if (w >= 1400) score += 80;
+                else if (w >= 1000) score += 60;
+                else if (w >= 680) score += 30;
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                bestFile = path.group(1);
+                if (score >= 180) break;
+            }
+        }
+        return bestFile;
     }
 
     private static Candidate chinese(Session web, String type, String id) throws IOException {

@@ -3529,9 +3529,7 @@ final class PlaybackControls {
             if (supportsAbr) {
                 rows.add(
                         PlayerBubble.Row.item(
-                                nextActionIdx++,
-                                "视频轨 · 自适应网速 (流畅优先)",
-                                !manualOverride && abrMode));
+                                nextActionIdx++, "视频轨 · 自适应网速 (流畅优先)", !manualOverride && abrMode));
             }
             for (String vt : videoTracks) {
                 boolean checked = manualOverride && vt != null && vt.startsWith("✓");
@@ -6277,6 +6275,15 @@ final class PlaybackControls {
     }
 
     private void applyDirectSkipCurrentTime(boolean intro) {
+        if (site != null && video != null) {
+            int existingSec = intro ? getVideoIntro(a, site, video) : getVideoOutro(a, site, video);
+            if (existingSec > 0) {
+                // Prevent accidental single-click overwrite when an intro/outro skip is already set
+                // for this series; open the adjuster/clear sheet directly instead (#364).
+                openSkipEditDialog(intro);
+                return;
+            }
+        }
         if (site == null || video == null || a.player == null || !a.prepared) {
             a.toast("播放尚未就绪，双击" + (intro ? "片头" : "片尾") + "可手动编辑");
             return;

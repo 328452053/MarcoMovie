@@ -744,6 +744,10 @@ final class PlaybackController {
         return "";
     }
 
+    static boolean isExpiredStreamHttpStatus(int httpStatus) {
+        return httpStatus == 401 || httpStatus == 403 || httpStatus == 410 || httpStatus == 412;
+    }
+
     static boolean shouldFreshReResolveOriginalLine(
             Cms.Site s,
             Cms.Line line,
@@ -751,15 +755,29 @@ final class PlaybackController {
             boolean prepared,
             int currentPos,
             WatchHistory.Entry historyFallback) {
+        return shouldFreshReResolveOriginalLine(
+                s, line, ep, prepared, currentPos, historyFallback, 0);
+    }
+
+    static boolean shouldFreshReResolveOriginalLine(
+            Cms.Site s,
+            Cms.Line line,
+            Cms.Episode ep,
+            boolean prepared,
+            int currentPos,
+            WatchHistory.Entry historyFallback,
+            int lastHttpStatus) {
         if (s == null || "live".equals(s.key) || line == null || ep == null) return false;
         if (ep.media != null && ep.media.optBoolean("_freshReResolve", false)) return false;
         String u = ep.url == null ? "" : ep.url.trim();
         boolean startupFailure = !prepared || currentPos <= 0;
-        if (!startupFailure) return false;
+        boolean expiredStreamLink = isExpiredStreamHttpStatus(lastHttpStatus);
+        if (!startupFailure && !expiredStreamLink) return false;
         return !s.supported()
                 || historyFallback != null
                 || looksLikeNetdiskLine(s, line, u)
                 || ProxyAddress.isSourceProxy(u)
+                || ProxyAddress.isInProcessMediaProxy(u)
                 || u.contains("/proxy/");
     }
 
@@ -1116,6 +1134,20 @@ final class PlaybackController {
             final Cms.Episode origEp,
             final String failedResolvedUrl,
             final int resumePos) {
+        triggerFreshOriginalLineReResolve(
+                a, ticket, s, v, origLine, origEp, failedResolvedUrl, resumePos, 0);
+    }
+
+    private static void triggerFreshOriginalLineReResolve(
+            final MainActivity a,
+            final int ticket,
+            final Cms.Site s,
+            final Cms.Video v,
+            final Cms.Line origLine,
+            final Cms.Episode origEp,
+            final String failedResolvedUrl,
+            final int resumePos,
+            final int failedHttpStatus) {
         final int serial = a.playbackResolveSerial;
         final String origLineName = origLine != null && origLine.name != null ? origLine.name : "";
         final String origEpName = origEp != null && origEp.name != null ? origEp.name : "";
@@ -1127,6 +1159,14 @@ final class PlaybackController {
         if (a.playStatus != null) {
             a.playStatus.setText(FRESH_RE_RESOLVE_STATUS_TEXT);
         }
+        final boolean rotateQuarkCookieFirst =
+                isExpiredStreamHttpStatus(failedHttpStatus)
+                        && ("quark".equals(extractCloudDriveFamily(origLineName))
+                                || "quark".equals(extractCloudDriveFamily(s != null ? s.name : ""))
+                                || (failedResolvedUrl != null
+                                        && failedResolvedUrl
+                                                .toLowerCase(Locale.ROOT)
+                                                .contains("quark.cn")));
         final boolean tryFastPlayer =
                 (origEp == null
                                 || origEp.media == null
@@ -1138,6 +1178,9 @@ final class PlaybackController {
                 RequestScope.submit(
                         PLAYER_RESOLVE,
                         () -> {
+                            if (rotateQuarkCookieFirst) {
+                                TvCloudShareResolver.rotateVaultQuarkCookieBestEffort(a);
+                            }
                             // Fast path: for plugin/netdisk/proxy sources whose vod_id is still
                             // valid and only the short-lived stream URL expired or had a first-hit
                             // hiccup, re-call engine.player() directly (<1s) before clearing detail
@@ -4519,6 +4562,8 @@ final class PlaybackController {
                                                                         return true;
                                                                     }
                                                                 }
+                                                                int failedHttpStatus =
+                                                                        mp.getLastHttpStatus();
                                                                 if (a.activeLine != null
                                                                         && a.activeEpisode != null
                                                                         && !mp
@@ -4541,7 +4586,8 @@ final class PlaybackController {
                                                                                 ep,
                                                                                 a.prepared,
                                                                                 currentPos,
-                                                                                a.historyFallbackBookmark)
+                                                                                a.historyFallbackBookmark,
+                                                                                failedHttpStatus)
                                                                         && (a.activeEpisode.media
                                                                                         == null
                                                                                 || !a.activeEpisode
@@ -4572,7 +4618,8 @@ final class PlaybackController {
                                                                             ep != null
                                                                                     ? ep.url
                                                                                     : "",
-                                                                            preservedResumePos);
+                                                                            preservedResumePos,
+                                                                            failedHttpStatus);
                                                                     return true;
                                                                 }
                                                                 boolean stuckTimeout =

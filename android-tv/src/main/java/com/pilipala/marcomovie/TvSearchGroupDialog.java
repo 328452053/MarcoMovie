@@ -42,6 +42,7 @@ final class TvSearchGroupDialog {
     }
 
     private static void notifyChanged(MainActivity a, Runnable onChanged) {
+        TvDetailHost.onSearchGroupsChanged(a);
         GlobalSearchScreen.onSearchGroupsChanged(a);
         SourcePicker.invalidatePickerCache();
         if (onChanged != null) onChanged.run();
@@ -63,11 +64,7 @@ final class TvSearchGroupDialog {
                         || (!TvSearchGroupStore.isCustomGroupScope(state.activeScope)
                                 && !GlobalSearchScreen.SEARCH_SCOPE_ALL_DEPOTS.equals(
                                         state.activeScope));
-        labels.add(
-                (isAllActive ? "● " : "○ ")
-                        + "默认搜索全部站点（当前共 "
-                        + allSites.size()
-                        + " 条可搜索线路）");
+        labels.add((isAllActive ? "● " : "○ ") + "默认搜索全部站点（当前共 " + allSites.size() + " 条可搜索线路）");
         actions.add(
                 () -> {
                     TvSearchGroupStore.setActiveScope(a, "");
@@ -176,10 +173,7 @@ final class TvSearchGroupDialog {
                 () ->
                         new AppDialog.Builder(a)
                                 .setTitle("删除搜索分组")
-                                .setMessage(
-                                        "确定删除分组「"
-                                                + group.name
-                                                + "」？（仅删除分组配置，不会删除已添加的片源）")
+                                .setMessage("确定删除分组「" + group.name + "」？（仅删除分组配置，不会删除已添加的片源）")
                                 .setPositiveButton(
                                         "删除",
                                         (d2, w2) -> {
@@ -188,7 +182,8 @@ final class TvSearchGroupDialog {
                                             notifyChanged(a, onChanged);
                                             show(a, onChanged);
                                         })
-                                .setNegativeButton("取消", (d2, w2) -> showGroupActions(a, group.id, onChanged))
+                                .setNegativeButton(
+                                        "取消", (d2, w2) -> showGroupActions(a, group.id, onChanged))
                                 .show());
 
         new AppDialog.Builder(a)
@@ -229,10 +224,14 @@ final class TvSearchGroupDialog {
         LinearLayout.LayoutParams prp = new LinearLayout.LayoutParams(-1, -2);
         prp.topMargin = a.dp(10);
         for (final String preset : QUICK_PRESET_NAMES) {
-            Button btn = a.button(preset, "group-preset-" + preset, () -> {
-                input.setText(preset);
-                input.setSelection(preset.length());
-            });
+            Button btn =
+                    a.button(
+                            preset,
+                            "group-preset-" + preset,
+                            () -> {
+                                input.setText(preset);
+                                input.setSelection(preset.length());
+                            });
             btn.setTextSize(12f);
             LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, -2, 1f);
             bp.rightMargin = a.dp(6);
@@ -248,7 +247,9 @@ final class TvSearchGroupDialog {
                         (d, w) -> {
                             String name =
                                     TvSearchGroupStore.sanitizeName(
-                                            input.getText() == null ? "" : input.getText().toString());
+                                            input.getText() == null
+                                                    ? ""
+                                                    : input.getText().toString());
                             if (name.isEmpty()) {
                                 a.toast("分组名称不能为空");
                                 promptCreateGroup(a, onChanged);
@@ -290,7 +291,9 @@ final class TvSearchGroupDialog {
                         (d, w) -> {
                             String next =
                                     TvSearchGroupStore.sanitizeName(
-                                            input.getText() == null ? "" : input.getText().toString());
+                                            input.getText() == null
+                                                    ? ""
+                                                    : input.getText().toString());
                             if (next.isEmpty()) {
                                 a.toast("分组名称不能为空");
                                 return;
@@ -457,9 +460,7 @@ final class TvSearchGroupDialog {
                         final String key = s.key == null ? "" : s.key.trim();
                         final CheckBox cb = new CheckBox(a);
                         String title =
-                                (s.name != null && !s.name.trim().isEmpty()
-                                                ? s.name.trim()
-                                                : key)
+                                (s.name != null && !s.name.trim().isEmpty() ? s.name.trim() : key)
                                         + "  ["
                                         + sg
                                         + "]";
@@ -509,12 +510,7 @@ final class TvSearchGroupDialog {
                             for (Cms.Site s : allSites) {
                                 if (selectedKeys.contains(s.key.trim())) cnt++;
                             }
-                            a.toast(
-                                    "已保存分组「"
-                                            + group.name
-                                            + "」（"
-                                            + cnt
-                                            + " 条线路），搜索将优先使用本分组");
+                            a.toast("已保存分组「" + group.name + "」（" + cnt + " 条线路），搜索将优先使用本分组");
                             notifyChanged(a, onChanged);
                         })
                 .setNeutralButton(

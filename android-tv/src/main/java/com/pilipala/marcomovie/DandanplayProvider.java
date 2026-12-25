@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.pilipala.marcomovie;
 
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -16,28 +20,21 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
-import org.json.JSONArray;
-import org.json.JSONException;
-import org.json.JSONObject;
 
 /**
  * Clean-room Dandanplay Open API v2 compatible segmented/full-episode {@link DanmuProvider}.
@@ -276,9 +273,12 @@ public final class DandanplayProvider implements DanmuProvider {
         if (raw == null) return null;
         String trimmed = raw.trim();
         if (trimmed.isEmpty()) return null;
-        while (trimmed.endsWith("/")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        while (trimmed.endsWith("/")
+                || (trimmed.endsWith("?") && trimmed.indexOf('?') == trimmed.length() - 1)
+                || (trimmed.endsWith("#") && trimmed.indexOf('#') == trimmed.length() - 1)) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1).trim();
         }
+        if (trimmed.isEmpty()) return null;
         try {
             URI uri = URI.create(trimmed);
             String scheme = uri.getScheme();
@@ -304,8 +304,7 @@ public final class DandanplayProvider implements DanmuProvider {
             while (searchFrom < lowerPath.length()) {
                 int apiV2Idx = lowerPath.indexOf("/api/v2", searchFrom);
                 if (apiV2Idx < 0) break;
-                if (apiV2Idx + 7 == lowerPath.length()
-                        || lowerPath.charAt(apiV2Idx + 7) == '/') {
+                if (apiV2Idx + 7 == lowerPath.length() || lowerPath.charAt(apiV2Idx + 7) == '/') {
                     path = path.substring(0, apiV2Idx);
                     while (path.endsWith("/")) {
                         path = path.substring(0, path.length() - 1);
@@ -643,18 +642,58 @@ public final class DandanplayProvider implements DanmuProvider {
             } catch (IOException ignored) {
             }
         }
+        boolean anyEndpointResponded = false;
+        HttpStatusException deferredNotFound = null;
         List<Candidate> matched;
         try {
             matched = tryMatchEndpoint(origin, query, token);
+            anyEndpointResponded = true;
         } catch (HttpStatusException e) {
-            if (e.statusCode == 404 || e.statusCode == 405) {
+            if (e.statusCode == 404
+                    || e.statusCode == 405
+                    || e.statusCode == 400
+                    || e.statusCode == 501) {
+                deferredNotFound = e;
                 matched = Collections.emptyList();
             } else {
                 throw e;
             }
         }
         if (!matched.isEmpty()) return matched;
-        return trySearchEpisodesEndpoint(origin, query, token);
+
+        List<Candidate> searched;
+        try {
+            searched = trySearchEpisodesEndpoint(origin, query, token);
+            anyEndpointResponded = true;
+        } catch (HttpStatusException e) {
+            if (e.statusCode == 404
+                    || e.statusCode == 405
+                    || e.statusCode == 400
+                    || e.statusCode == 501) {
+                if (deferredNotFound == null) deferredNotFound = e;
+                searched = Collections.emptyList();
+            } else {
+                throw e;
+            }
+        }
+        if (!searched.isEmpty()) return searched;
+
+        try {
+            List<Candidate> bangumiMatched = trySearchAnimeThenBangumi(origin, query, token);
+            anyEndpointResponded = true;
+            return bangumiMatched;
+        } catch (HttpStatusException e) {
+            if (e.statusCode == 404
+                    || e.statusCode == 405
+                    || e.statusCode == 400
+                    || e.statusCode == 501) {
+                if (!anyEndpointResponded) {
+                    throw deferredNotFound != null ? deferredNotFound : e;
+                }
+                return Collections.emptyList();
+            }
+            throw e;
+        }
     }
 
     static Candidate pickBoundAnimeEpisode(List<Candidate> episodes, MatchQuery query) {
@@ -813,6 +852,200 @@ public final class DandanplayProvider implements DanmuProvider {
         }
     }
 
+    /**
+     * Stage-3 two-step fallback ({@code GET /api/v2/search/anime?keyword=...} followed by {@code
+     * GET /api/v2/bangumi/{animeId}}) for custom danmaku servers such as {@code huangxd-/danmu_api}
+     * that do not implement {@code /api/v2/match} or {@code /api/v2/search/episodes}.
+     */
+    private List<Candidate> trySearchAnimeThenBangumi(
+            String origin, MatchQuery query, CancellationToken token) throws IOException {
+        if (query == null) return Collections.emptyList();
+        String primary = cleanTitle(query.title);
+        if (primary.isEmpty() && query.episodeTitle != null) {
+            primary = cleanTitle(query.episodeTitle);
+        }
+        if (primary.isEmpty()) return Collections.emptyList();
+
+        LinkedHashSet<String> keywords = new LinkedHashSet<>();
+        keywords.add(primary);
+        String strippedSeason =
+                SEASON_TAG_PAT.matcher(primary).replaceAll(" ").replaceAll("\\s+", " ").trim();
+        if (strippedSeason.length() >= 2 && !strippedSeason.equals(primary)) {
+            keywords.add(strippedSeason);
+        }
+        int firstSpace = primary.indexOf(' ');
+        if (firstSpace >= 2) {
+            String head = primary.substring(0, firstSpace).trim();
+            if (head.length() >= 2) {
+                keywords.add(head);
+            }
+        }
+
+        final int reqSeason = effectiveRequestedSeason(query);
+        final int reqEp = effectiveRequestedEpisode(query);
+        boolean sawValidJson = false;
+        HttpStatusException lastNotFound = null;
+
+        for (String kw : keywords) {
+            if (token != null) token.throwIfCancelled();
+            String animeUrl = origin + "/api/v2/search/anime?keyword=" + percentEncode(kw);
+            String response;
+            try {
+                response = executeHttp(origin, animeUrl, "GET", null, token);
+            } catch (HttpStatusException e) {
+                if (e.statusCode == 404
+                        || e.statusCode == 405
+                        || e.statusCode == 400
+                        || e.statusCode == 501) {
+                    lastNotFound = e;
+                    continue;
+                }
+                throw e;
+            }
+            JSONArray animes;
+            try {
+                JSONObject root = new JSONObject(response);
+                sawValidJson = true;
+                animes = root.optJSONArray("animes");
+                if (animes == null) animes = root.optJSONArray("data");
+            } catch (JSONException ignored) {
+                continue;
+            }
+            if (animes == null || animes.length() == 0) continue;
+
+            final class ScoredAnime {
+                final String animeId;
+                final String animeTitle;
+                final double score;
+
+                ScoredAnime(String animeId, String animeTitle, double score) {
+                    this.animeId = animeId;
+                    this.animeTitle = animeTitle;
+                    this.score = score;
+                }
+            }
+            List<ScoredAnime> rankedAnimes = new ArrayList<>();
+            String kwCompact = normalizeCompact(kw);
+            String primaryBaseCompact = stripSeasonCompact(primary);
+            for (int i = 0; i < animes.length(); i++) {
+                JSONObject aObj = animes.optJSONObject(i);
+                if (aObj == null) continue;
+                String aid = stringifyId(aObj.opt("animeId"));
+                String atitle = aObj.optString("animeTitle", "").trim();
+                if (aid.isEmpty() || atitle.isEmpty()) continue;
+                if (!query.boundAnimeId.isEmpty() && !query.boundAnimeId.equals(aid)) continue;
+                if (!query.title.isEmpty() && isMotionComic(query.title) != isMotionComic(atitle)) {
+                    continue;
+                }
+                int candSeason = extractSeasonNum(atitle);
+                if (!query.isMovie && reqSeason > 0) {
+                    if (candSeason > 0 && candSeason != reqSeason) continue;
+                    if (reqSeason >= 2 && candSeason <= 0) {
+                        String cBase = stripSeasonCompact(atitle);
+                        if (!primaryBaseCompact.isEmpty() && primaryBaseCompact.equals(cBase)) {
+                            continue;
+                        }
+                    }
+                }
+                String candClean = stripPlatformFromSuffix(atitle);
+                String candCompact = normalizeCompact(candClean);
+                double sc = scoreSearchCandidate(primary, reqSeason, 0, atitle, "");
+                boolean related =
+                        sc >= 0.56
+                                || (!kwCompact.isEmpty()
+                                        && !candCompact.isEmpty()
+                                        && (candCompact.contains(kwCompact)
+                                                || kwCompact.contains(candCompact)));
+                if (!related) continue;
+                rankedAnimes.add(new ScoredAnime(aid, atitle, sc));
+            }
+            Collections.sort(
+                    rankedAnimes,
+                    new Comparator<ScoredAnime>() {
+                        @Override
+                        public int compare(ScoredAnime a, ScoredAnime b) {
+                            return Double.compare(b.score, a.score);
+                        }
+                    });
+
+            List<Candidate> out = new ArrayList<>();
+            int limit = Math.min(4, rankedAnimes.size());
+            for (int i = 0; i < limit; i++) {
+                if (token != null) token.throwIfCancelled();
+                ScoredAnime hit = rankedAnimes.get(i);
+                String bangumiUrl = origin + "/api/v2/bangumi/" + percentEncode(hit.animeId.trim());
+                String bangumiBody;
+                try {
+                    bangumiBody = executeHttp(origin, bangumiUrl, "GET", null, token);
+                } catch (CancelledException ce) {
+                    throw ce;
+                } catch (HttpStatusException hse) {
+                    if (hse.statusCode == 401 || hse.statusCode == 403 || hse.statusCode == 429) {
+                        throw hse;
+                    }
+                    continue;
+                } catch (IOException ignored) {
+                    continue;
+                }
+                try {
+                    JSONObject bRoot = new JSONObject(bangumiBody);
+                    JSONObject bangumi = bRoot.optJSONObject("bangumi");
+                    String bTitle =
+                            bangumi != null
+                                    ? bangumi.optString("animeTitle", hit.animeTitle)
+                                    : bRoot.optString("animeTitle", hit.animeTitle);
+                    if (bTitle.isEmpty()) bTitle = hit.animeTitle;
+                    JSONArray episodes =
+                            bangumi != null
+                                    ? bangumi.optJSONArray("episodes")
+                                    : bRoot.optJSONArray("episodes");
+                    if (episodes == null) continue;
+                    for (int j = 0; j < episodes.length(); j++) {
+                        JSONObject ep = episodes.optJSONObject(j);
+                        if (ep == null) continue;
+                        String epId = stringifyId(ep.opt("episodeId"));
+                        if (epId.isEmpty()) continue;
+                        String epTitle = ep.optString("episodeTitle", "");
+                        String rawEpNum = stringifyId(ep.opt("episodeNumber"));
+                        if (rawEpNum.isEmpty()) rawEpNum = stringifyId(ep.opt("episodeIndex"));
+                        if (rawEpNum.isEmpty()) rawEpNum = stringifyId(ep.opt("sort"));
+                        if (!isCandidateCompatible(
+                                query, hit.animeId, bTitle, epTitle, rawEpNum, false)) {
+                            continue;
+                        }
+                        String labeledEp = enrichServerEpisodeTitle(epTitle, rawEpNum);
+                        double conf =
+                                scoreSearchCandidate(primary, reqSeason, reqEp, bTitle, labeledEp);
+                        out.add(
+                                new Candidate(
+                                        origin,
+                                        hit.animeId,
+                                        bTitle,
+                                        encodeBoundEpisodeId(origin, epId),
+                                        labeledEp,
+                                        conf));
+                    }
+                } catch (JSONException ignored) {
+                }
+            }
+            if (!out.isEmpty()) {
+                Collections.sort(
+                        out,
+                        new Comparator<Candidate>() {
+                            @Override
+                            public int compare(Candidate a, Candidate b) {
+                                return Double.compare(b.confidence, a.confidence);
+                            }
+                        });
+                return out;
+            }
+        }
+        if (!sawValidJson && lastNotFound != null) {
+            throw lastNotFound;
+        }
+        return Collections.emptyList();
+    }
+
     @Override
     public List<AnimeHit> searchAnimes(String keyword, CancellationToken token) throws IOException {
         if (token != null) token.throwIfCancelled();
@@ -923,9 +1156,7 @@ public final class DandanplayProvider implements DanmuProvider {
                     String detail =
                             !apiErrMsg.isEmpty()
                                     ? apiErrMsg
-                                    : ("服务返回错误码 "
-                                            + apiErrCode
-                                            + "（danmu_api 请确认 /{TOKEN} 或凭据）");
+                                    : ("服务返回错误码 " + apiErrCode + "（danmu_api 请确认 /{TOKEN} 或凭据）");
                     return new ProbeResult(false, normOrigin, 200, latencyMs, 0, detail);
                 }
                 JSONArray animes = root.optJSONArray("animes");
@@ -937,15 +1168,13 @@ public final class DandanplayProvider implements DanmuProvider {
                             200,
                             latencyMs,
                             hits,
-                            "连接成功 · " + latencyMs + "ms" + (hits > 0 ? " · 命中 " + hits + " 条" : ""));
+                            "连接成功 · "
+                                    + latencyMs
+                                    + "ms"
+                                    + (hits > 0 ? " · 命中 " + hits + " 条" : ""));
                 }
                 return new ProbeResult(
-                        false,
-                        normOrigin,
-                        200,
-                        latencyMs,
-                        0,
-                        "响应不符合弹弹play v2 / danmu_api 规范");
+                        false, normOrigin, 200, latencyMs, 0, "响应不符合弹弹play v2 / danmu_api 规范");
             } catch (HttpStatusException hse) {
                 lastHttpErr = hse;
                 if (hse.statusCode == 404 || hse.statusCode == 405) {
@@ -969,7 +1198,10 @@ public final class DandanplayProvider implements DanmuProvider {
                             : "HTTP " + code;
             return new ProbeResult(false, normOrigin, code, latencyMs, 0, hint);
         }
-        String msg = lastIoErr != null && lastIoErr.getMessage() != null ? lastIoErr.getMessage() : "网络不可达";
+        String msg =
+                lastIoErr != null && lastIoErr.getMessage() != null
+                        ? lastIoErr.getMessage()
+                        : "网络不可达";
         return new ProbeResult(false, normOrigin, 0, latencyMs, 0, msg);
     }
 
@@ -1053,8 +1285,7 @@ public final class DandanplayProvider implements DanmuProvider {
         if (trimmed.startsWith("{")) {
             // Stream-probe top-level "segments" WITHOUT building a giant JSONObject DOM over
             // 20k..100k "comments" (which would OOM 32-bit Android TV heaps).
-            List<SegmentDescriptor> segments =
-                    extractSegmentsStreaming(trimmed, bound.origin);
+            List<SegmentDescriptor> segments = extractSegmentsStreaming(trimmed, bound.origin);
             if (!segments.isEmpty()) {
                 return new EpisodeSession(
                         boundEpisodeId, true, segments, Collections.<DanmuItem>emptyList());
@@ -1454,8 +1685,7 @@ public final class DandanplayProvider implements DanmuProvider {
             if (token != null) token.throwIfCancelled();
             total += n;
             if (total > maxBytes) {
-                throw new IOException(
-                        "弹幕响应体积超过 " + (maxBytes / (1024 * 1024)) + " MB 上限");
+                throw new IOException("弹幕响应体积超过 " + (maxBytes / (1024 * 1024)) + " MB 上限");
             }
             out.write(buf, 0, n);
         }
@@ -1469,8 +1699,7 @@ public final class DandanplayProvider implements DanmuProvider {
     public static List<DanmuItem> parseDanmuPayload(String body, int maxItems) throws IOException {
         if (body == null) return Collections.emptyList();
         if (body.length() > MAX_PAYLOAD_BYTES) {
-            throw new IOException(
-                    "弹幕内容超过 " + (MAX_PAYLOAD_BYTES / (1024 * 1024)) + " MB 上限");
+            throw new IOException("弹幕内容超过 " + (MAX_PAYLOAD_BYTES / (1024 * 1024)) + " MB 上限");
         }
         final int effectiveCap = Math.max(1, maxItems);
         final List<DanmuItem> parsed = new ArrayList<>();
@@ -1493,8 +1722,7 @@ public final class DandanplayProvider implements DanmuProvider {
             throws IOException {
         if (body == null || sink == null) return 0;
         if (body.length() > MAX_PAYLOAD_BYTES) {
-            throw new IOException(
-                    "弹幕内容超过 " + (MAX_PAYLOAD_BYTES / (1024 * 1024)) + " MB 上限");
+            throw new IOException("弹幕内容超过 " + (MAX_PAYLOAD_BYTES / (1024 * 1024)) + " MB 上限");
         }
         int start = skipBomAndWhitespace(body, 0);
         int end = trimTrailingWhitespace(body, start);
@@ -1701,8 +1929,8 @@ public final class DandanplayProvider implements DanmuProvider {
 
     /**
      * Parses Dandanplay 4-part {@code time,mode,color,[platform]} AND Bilibili 5..8-part {@code
-     * time,mode,fontSize,color,ts,pool,uid,cid} {@code p} attributes cleanly without failing on
-     * hex colors or non-numeric platform tags.
+     * time,mode,fontSize,color,ts,pool,uid,cid} {@code p} attributes cleanly without failing on hex
+     * colors or non-numeric platform tags.
      */
     private static boolean emitFromPAttr(
             String explicitId, String pAttr, String rawText, RawCommentSink sink) {
@@ -1940,10 +2168,7 @@ public final class DandanplayProvider implements DanmuProvider {
     }
 
     private static int readJsonCommentArray(
-            StreamingJsonReader r,
-            int maxRawItems,
-            boolean dplayerArrayFormat,
-            RawCommentSink sink)
+            StreamingJsonReader r, int maxRawItems, boolean dplayerArrayFormat, RawCommentSink sink)
             throws IOException {
         r.expect('[');
         r.skipWs();
@@ -2561,18 +2786,25 @@ public final class DandanplayProvider implements DanmuProvider {
         return -1;
     }
 
+    private static final Pattern MOVIE_RELEASE_YEAR_SPEC_PAT =
+            Pattern.compile(
+                    "(?i)^.+[._\\s\\-](?:19\\d{2}|20\\d{2})[._\\s\\-]"
+                            + "(?:2160p|1080p|720p|4k|8k|bluray|bdrip|remux|web-?dl|webrip|hdtv)\\b.*");
+
     static int extractEpisodeNum(String raw) {
         if (raw == null || raw.trim().isEmpty()) return -1;
         String trimmed = raw.trim();
-        if (isSpecialEpisodeTitle(trimmed)) return -1;
         Matcher se = SEASON_EP_PAT.matcher(trimmed);
         if (se.find()) {
             try {
+                int s = Integer.parseInt(se.group(1));
+                if (s == 0) return -1;
                 int v = Integer.parseInt(se.group(2));
                 if (v > 0) return v;
             } catch (NumberFormatException ignored) {
             }
         }
+        if (isSpecialEpisodeTitle(trimmed)) return -1;
         Matcher cnA = CN_ARABIC_EP_PAT.matcher(trimmed);
         if (cnA.find()) {
             try {
@@ -2605,6 +2837,9 @@ public final class DandanplayProvider implements DanmuProvider {
                 if (v > 0 && v <= 2000) return v;
             } catch (NumberFormatException ignored) {
             }
+        }
+        if (MOVIE_RELEASE_YEAR_SPEC_PAT.matcher(trimmed).matches()) {
+            return -1;
         }
         Matcher loose = LOOSE_EP_PAT.matcher(cleaned);
         int found = -1;
@@ -2652,7 +2887,9 @@ public final class DandanplayProvider implements DanmuProvider {
     private static int effectiveRequestedEpisode(MatchQuery query) {
         if (query == null || query.isMovie) return 0;
         if (query.episodeIndex > 0) return query.episodeIndex;
-        return extractEpisodeNum(query.episodeTitle);
+        int fromEp = extractEpisodeNum(query.episodeTitle);
+        if (fromEp > 0) return fromEp;
+        return extractEpisodeNum(query.title);
     }
 
     private static int effectiveRequestedSeason(MatchQuery query) {
@@ -2675,9 +2912,21 @@ public final class DandanplayProvider implements DanmuProvider {
 
     private static String stripSeasonCompact(String raw) {
         if (raw == null) return "";
-        String stripped =
-                SEASON_TAG_PAT.matcher(cleanTitle(stripPlatformFromSuffix(raw))).replaceAll(" ");
-        return normalizeCompact(stripped);
+        String base = stripPlatformFromSuffix(raw);
+        base =
+                base.replaceAll(
+                                "(?i)(?:[\\s\\[【(（]*(?:bilibili|b站|腾讯视频|腾讯|爱奇艺|优酷|芒果tv|芒果|netflix|disney\\+?|prime\\s*video|prime|hbo|apple\\s*tv\\+?)[\\s\\]】)）]*)+$",
+                                "")
+                        .trim();
+        base = base.replaceAll("(?:(?:\\s+|[(\\[（【])(?:19|20)\\d{2}[)\\]）】]?\\s*)+$", "").trim();
+        String stripped = SEASON_TAG_PAT.matcher(cleanTitle(base)).replaceAll(" ");
+        base =
+                stripped.replaceAll(
+                                "(?i)(?:[\\s\\[【(（]*(?:bilibili|b站|腾讯视频|腾讯|爱奇艺|优酷|芒果tv|芒果|netflix|disney\\+?|prime\\s*video|prime|hbo|apple\\s*tv\\+?)[\\s\\]】)）]*)+$",
+                                "")
+                        .replaceAll("(?:(?:\\s+|[(\\[（【])(?:19|20)\\d{2}[)\\]）】]?\\s*)+$", "")
+                        .trim();
+        return normalizeCompact(base);
     }
 
     private static boolean isMotionComic(String title) {
@@ -2785,8 +3034,7 @@ public final class DandanplayProvider implements DanmuProvider {
                         ? ""
                         : candAnimeTitle
                                 .toLowerCase(Locale.ROOT)
-                                .replaceAll(
-                                        "\\s+from\\s+[a-z0-9_\\u4e00-\\u9fff-]+$", "")
+                                .replaceAll("\\s+from\\s+[a-z0-9_\\u4e00-\\u9fff-]+$", "")
                                 .trim();
         boolean qMotion = isMotionComic(qLower);
         boolean cMotion = isMotionComic(cLower);
@@ -2817,13 +3065,49 @@ public final class DandanplayProvider implements DanmuProvider {
         return Math.max(0.05, Math.min(0.95, score));
     }
 
-    private static String cleanTitle(String raw) {
+    private static final Pattern FILE_SIZE_BRACKET_PAT =
+            Pattern.compile("(?i)[\\[【(（]\\s*\\d+(?:\\.\\d+)?\\s*[kmgtp]i?b?\\s*[\\]】)）]");
+    private static final Pattern CONTAINER_EXT_TAIL_PAT =
+            Pattern.compile("(?i)\\.(?:mkv|mp4|avi|mov|ts|m2ts|flv|webm|rmvb|wmv|m4v|iso)\\s*$");
+    private static final Pattern INLINE_S01_EP_TAIL_PAT =
+            Pattern.compile("(?i)[._\\s\\-]+s0*1[._\\s\\-]*e(?:p)?\\.?\\s*\\d{1,4}\\b.*$");
+    private static final Pattern INLINE_S2PLUS_EP_TAIL_PAT =
+            Pattern.compile(
+                    "(?i)[._\\s\\-]+s(0*[2-9]|[1-9]\\d)[._\\s\\-]*e(?:p)?\\.?\\s*\\d{1,4}(?:\\b|_|\\.|-|$).*$");
+    private static final Pattern INLINE_BARE_EP_RELEASE_TAIL_PAT =
+            Pattern.compile(
+                    "(?i)[._\\s\\-]+(?:ep?\\.?\\s*\\d{1,4}|第\\s*[0-9一二三四五六七八九十百]+\\s*[集话話期])(?:[._\\s\\-]+(?:2160p|1080p|720p|4k|web-?dl|webrip|bluray|bdrip|remux|h\\.?26[45]|x26[45]|hevc|hdr|dovi|ddp|atmos|aac).*)?$");
+    private static final Pattern RELEASE_SPECS_TAIL_PAT =
+            Pattern.compile(
+                    "(?i)[._\\s\\-]+(?:2160p|1080p|720p|4k|8k|web-?dl|webrip|bluray|bdrip|hdtv|remux|h\\.?26[45]|x26[45]|hevc|avc|hdr\\d*|dovi|dv|ddp?\\d(?:\\.\\d)?|atmos|truehd|dts(?:-hd)?|aac\\d*(?:\\.\\d)?)(?:[._\\s\\-].*)?$");
+
+    static String cleanTitle(String raw) {
         if (raw == null) return "";
+        String working = raw.replaceAll("[\\p{Cntrl}]+", " ").trim();
+        if (working.isEmpty()) return "";
+        working = CONTAINER_EXT_TAIL_PAT.matcher(working).replaceAll("");
+        working = FILE_SIZE_BRACKET_PAT.matcher(working).replaceAll(" ");
+        working =
+                working.replaceAll(
+                        "(?i)(?:[\\[【(（][^\\]】)）]*(?:4k|8k|2k|1080p|2160p|720p|hdr|杜比|蓝光|国语|粤语|中字|中英|双语|特效|更新|全\\d+集|完结|连载|hd|bd|web-?dl|bluray|remux)[^\\]】)）]*[\\]】)）]|更新至?\\s*\\d+\\s*[集话期]?|全\\s*\\d+\\s*[集话期])",
+                        " ");
+        Matcher s2m = INLINE_S2PLUS_EP_TAIL_PAT.matcher(working);
+        if (s2m.find()) {
+            String prefix = working.substring(0, s2m.start()).trim();
+            if (!prefix.isEmpty()) {
+                working = prefix + " 第" + Integer.parseInt(s2m.group(1)) + "季";
+            }
+        } else {
+            String noS1 = INLINE_S01_EP_TAIL_PAT.matcher(working).replaceAll("").trim();
+            if (!noS1.isEmpty()) working = noS1;
+        }
+        String noEpTail = INLINE_BARE_EP_RELEASE_TAIL_PAT.matcher(working).replaceAll("").trim();
+        if (!noEpTail.isEmpty()) working = noEpTail;
+        String noSpecs = RELEASE_SPECS_TAIL_PAT.matcher(working).replaceAll("").trim();
+        if (!noSpecs.isEmpty()) working = noSpecs;
         String cleaned =
-                raw.replaceAll("[\\p{Cntrl}]+", " ")
-                        .replaceAll(
-                                "(?i)(?:[\\[【(（][^\\]】)）]*(?:4k|8k|2k|1080p|2160p|720p|hdr|杜比|蓝光|国语|粤语|中字|更新|全\\d+集|完结|连载|hd|bd)[^\\]】)）]*[\\]】)）]|更新至?\\s*\\d+\\s*[集话期]?|全\\s*\\d+\\s*[集话期])",
-                                " ")
+                working.replaceAll("^[._\\-\\s]+|[._\\-\\s]+$", "")
+                        .replace('.', ' ')
                         .replaceAll("\\s+", " ")
                         .trim();
         return cleaned.isEmpty()

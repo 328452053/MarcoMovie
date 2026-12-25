@@ -78,7 +78,12 @@ public final class MpvPlayer extends MoviePlayer {
                 || combined.contains("waiting for frame timed out")
                 || combined.contains("failed to create eglimage")
                 || combined.contains("eglcreateimagekhr")
-                || combined.contains("mediacodec_wrap");
+                || combined.contains("mediacodec_wrap")
+                || combined.contains("hardware decoding failed")
+                || combined.contains("failed to dequeue")
+                || combined.contains("mediacodec error")
+                || combined.contains("codec error")
+                || combined.contains("configure failed");
     }
 
     static final String VOD_STREAM_LAVF_OPTIONS =
@@ -726,7 +731,7 @@ public final class MpvPlayer extends MoviePlayer {
     static int mpvBufferBytes(long maxHeapBytes, boolean is64Bit) {
         int base = safeBufferBytes(maxHeapBytes);
         if (is64Bit) return base;
-        int cap = maxHeapBytes <= 256L * 1024L * 1024L ? 32 * 1024 * 1024 : 48 * 1024 * 1024;
+        int cap = maxHeapBytes <= 256L * 1024L * 1024L ? 32 * 1024 * 1024 : 64 * 1024 * 1024;
         return Math.min(base, cap);
     }
 
@@ -957,6 +962,10 @@ public final class MpvPlayer extends MoviePlayer {
     private volatile boolean pausedForCache;
     private volatile int cacheBufferingState = -1;
     private volatile long cacheSpeedBytesPerSec = -1L;
+    private volatile long observedVoFrameDrops;
+    private volatile long frameDropSampleStartMs;
+    private volatile long frameDropBaseline;
+    private volatile boolean directHwdecDropFallbackApplied;
     private volatile long prepareStarted;
     private volatile long fileLoadedMs = -1L;
     private volatile long firstFrameMs = -1L;
@@ -1009,6 +1018,33 @@ public final class MpvPlayer extends MoviePlayer {
                 }
             };
 
+    static int extractHttpErrorStatusFromLog(String msg) {
+        if (msg == null || msg.isEmpty()) return 0;
+        int idx = msg.indexOf("HTTP error ");
+        int offset = 11;
+        if (idx < 0) {
+            idx = msg.indexOf("Server returned ");
+            offset = 16;
+        }
+        if (idx < 0) return 0;
+        int pos = idx + offset;
+        if (pos + 3 > msg.length()) return 0;
+        char c0 = msg.charAt(pos);
+        char c1 = msg.charAt(pos + 1);
+        char c2 = msg.charAt(pos + 2);
+        if ((c0 == '4' || c0 == '5')
+                && c1 >= '0'
+                && c1 <= '9'
+                && c2 >= '0'
+                && c2 <= '9'
+                && (pos + 3 == msg.length() || !Character.isDigit(msg.charAt(pos + 3)))) {
+            return (c0 - '0') * 100 + (c1 - '0') * 10 + (c2 - '0');
+        }
+        return 0;
+    }
+
+    private volatile int mpvLastHttpStatus;
+
     private final MPVLib.LogObserver logObserver =
             (prefix, level, text) -> {
                 try {
@@ -1018,6 +1054,10 @@ public final class MpvPlayer extends MoviePlayer {
                         if (!msg.isEmpty()) {
                             AppLog.w(
                                     "MpvNative", "[" + (prefix == null ? "" : prefix) + "] " + msg);
+                            int httpCode = extractHttpErrorStatusFromLog(msg);
+                            if (httpCode >= 400) {
+                                mpvLastHttpStatus = httpCode;
+                            }
                         }
                         if (!playbackProgressConfirmed
                                 && !hwdecDirectFailureDetected
@@ -1067,6 +1107,43 @@ public final class MpvPlayer extends MoviePlayer {
                             }
                         } else if ("cache-speed".equals(property)) {
                             cacheSpeedBytesPerSec = Math.max(0L, value);
+                        } else if ("frame-drop-count".equals(property)) {
+                            observedVoFrameDrops = Math.max(0L, value);
+                            if (prepared
+                                    && !paused
+                                    && !pausedForCache
+                                    && !mpvSeeking
+                                    && !directHwdecDropFallbackApplied
+                                    && !forceDvToneMap
+                                    && "mediacodec".equalsIgnoreCase(hwdecCurrent)) {
+                                long now = SystemClock.elapsedRealtime();
+                                if (frameDropSampleStartMs <= 0L
+                                        || now - frameDropSampleStartMs > 4000L) {
+                                    frameDropSampleStartMs = now;
+                                    frameDropBaseline = observedVoFrameDrops;
+                                } else if (observedVoFrameDrops - frameDropBaseline >= 45L) {
+                                    directHwdecDropFallbackApplied = true;
+                                    AppLog.w(
+                                            "MpvPlayer",
+                                            "mkv/vo frame-drop surge ("
+                                                    + (observedVoFrameDrops - frameDropBaseline)
+                                                    + " drops) on direct mediacodec -> switching"
+                                                    + " to mediacodec-copy");
+                                    LIFECYCLE.enqueueCommand(
+                                            lifecycleGen,
+                                            MPV_DESTROY_POOL,
+                                            () -> {
+                                                if (released || !initialized) return;
+                                                try {
+                                                    MPVLib.setPropertyString(
+                                                            "hwdec", "mediacodec-copy");
+                                                    MPVLib.setPropertyString(
+                                                            "hwdec-extra-frames", "0");
+                                                } catch (Throwable ignored) {
+                                                }
+                                            });
+                                }
+                            }
                         } else if ("cache-buffering-state".equals(property)) {
                             cacheBufferingState = (int) Math.max(0L, Math.min(100L, value));
                             if (pausedForCache && prepared) {
@@ -1456,7 +1533,7 @@ public final class MpvPlayer extends MoviePlayer {
                         Math.max(15, Math.min(60, prefs.getInt(Prefs.BUFFER_SECONDS, 30)));
                 int maxBytes = mpvBufferBytes(readEffectiveHeapBudgetBytes(context), is64Bit);
                 configuredMaxCacheBytes = maxBytes;
-                int backBytes = Math.min(16 * 1024 * 1024, maxBytes / 4);
+                int backBytes = Math.min(4 * 1024 * 1024, maxBytes / 8);
                 int cpuCores = Runtime.getRuntime().availableProcessors();
 
                 // Start with vo=null until an Android Surface is attached; enabling gpu/gpu-next
@@ -1475,10 +1552,12 @@ public final class MpvPlayer extends MoviePlayer {
                 MPVLib.setOptionString(
                         "vd-lavc-threads", resolveTvLavcDecodeThreads(is64Bit, cpuCores));
                 MPVLib.setOptionString("vd-lavc-framedrop", "nonref");
+                MPVLib.setOptionString("vd-lavc-dr", "yes");
                 if ("no".equals(configuredHwdec)) {
                     MPVLib.setOptionString("vd-lavc-fast", "yes");
                     MPVLib.setOptionString("vd-lavc-skiploopfilter", "nonref");
                 }
+                MPVLib.setOptionString("stream-buffer-size", "1048576");
                 MPVLib.setOptionString("cache", "yes");
                 MPVLib.setOptionString("cache-pause", "yes");
                 MPVLib.setOptionString("cache-pause-initial", "no");
@@ -1487,6 +1566,8 @@ public final class MpvPlayer extends MoviePlayer {
                 MPVLib.setOptionString("demuxer-max-bytes", String.valueOf(maxBytes));
                 MPVLib.setOptionString("demuxer-max-back-bytes", String.valueOf(backBytes));
                 MPVLib.setOptionString("demuxer-readahead-secs", String.valueOf(bufferSeconds));
+                MPVLib.setOptionString("demuxer-mkv-subtitle-preroll", "no");
+                MPVLib.setOptionString("demuxer-mkv-probe-video-duration", "no");
                 MPVLib.setOptionString("network-timeout", MPV_NETWORK_TIMEOUT_SECONDS);
                 MPVLib.setOptionString("stream-lavf-o", VOD_STREAM_LAVF_OPTIONS);
                 MPVLib.setOptionString("hls-bitrate", "max");
@@ -1508,11 +1589,18 @@ public final class MpvPlayer extends MoviePlayer {
                 scaletempoActive = false;
                 if (!passthrough.isEmpty()) {
                     MPVLib.setOptionString("audio-spdif", passthrough);
+                    MPVLib.setOptionString("audio-channels", "auto-safe");
+                } else {
+                    // Downmix 5.1/7.1 MKV cinema tracks to stereo PCM in libmpv swresample so
+                    // TV AudioTrack never outputs silent multichannel tracks or stalls A/V sync.
+                    MPVLib.setOptionString("audio-channels", "stereo");
                 }
                 MPVLib.setOptionString("sub-auto", "no");
                 MPVLib.setOptionString("sub-ass", "yes");
                 MPVLib.setOptionString("sub-ass-override", "scale");
-                MPVLib.setOptionString("embeddedfonts", "yes");
+                // Avoid downloading/shaping tens of MBs of MKV embedded CJK font attachments on
+                // 32-bit armeabi-v7a TVs, which stalls demux_mkv opening and drops frames on cues.
+                MPVLib.setOptionString("embeddedfonts", is64Bit ? "yes" : "no");
                 MPVLib.setOptionString("sub-font-size", "44");
                 MPVLib.setOptionString("keep-open", "no");
                 MPVLib.setOptionString("idle", "yes");
@@ -1608,6 +1696,7 @@ public final class MpvPlayer extends MoviePlayer {
                 MPVLib.observeProperty("paused-for-cache", MPVLib.MPV_FORMAT_FLAG);
                 MPVLib.observeProperty("cache-buffering-state", MPVLib.MPV_FORMAT_INT64);
                 MPVLib.observeProperty("cache-speed", MPVLib.MPV_FORMAT_INT64);
+                MPVLib.observeProperty("frame-drop-count", MPVLib.MPV_FORMAT_INT64);
                 MPVLib.observeProperty("vo-configured", MPVLib.MPV_FORMAT_FLAG);
                 MPVLib.observeProperty("current-vo", MPVLib.MPV_FORMAT_STRING);
                 MPVLib.observeProperty("vid", MPVLib.MPV_FORMAT_STRING);
@@ -1867,10 +1956,17 @@ public final class MpvPlayer extends MoviePlayer {
     }
 
     @Override
+    public int getLastHttpStatus() {
+        int code = mpvLastHttpStatus;
+        return code > 0 ? code : super.getLastHttpStatus();
+    }
+
+    @Override
     public void setDataSource(Context unused, Uri uri, Map<String, String> requestHeaders) {
         onMain(
                 () -> {
                     checkState();
+                    mpvLastHttpStatus = 0;
                     mediaUri = uri;
                     headers = Collections.unmodifiableMap(new LinkedHashMap<>(requestHeaders));
                     return null;
@@ -2128,7 +2224,10 @@ public final class MpvPlayer extends MoviePlayer {
 
     @Override
     public long networkSpeedBytesPerSec() {
-        return cacheSpeedBytesPerSec;
+        long mpvRate = cacheSpeedBytesPerSec;
+        if (mpvRate > 0L) return mpvRate;
+        long baseRate = super.networkSpeedBytesPerSec();
+        return baseRate >= 0L ? baseRate : mpvRate;
     }
 
     @Override
@@ -2159,6 +2258,10 @@ public final class MpvPlayer extends MoviePlayer {
                     playbackProgressConfirmed = false;
                     hwdecDirectFailureDetected = false;
                     runtimeBlacklistApplied = false;
+                    directHwdecDropFallbackApplied = false;
+                    observedVoFrameDrops = 0L;
+                    frameDropSampleStartMs = 0L;
+                    frameDropBaseline = 0L;
                     stallRecoveryStage = 0;
                     stallStageSinceMs = 0L;
                     fileLoadedMs = -1L;
@@ -2290,9 +2393,9 @@ public final class MpvPlayer extends MoviePlayer {
 
     /**
      * Checks whether MPV opened the file (duration visible) yet failed to advance playback frames
-     * on the active Surface, and applies progressive in-place recovery (mediacodec-copy ->
-     * software + audio-safe -> Media3 fallback). Returns {@code true} only when in-place recovery
-     * exhausted and caller should fall back to Media3.
+     * on the active Surface, and applies progressive in-place recovery (mediacodec-copy -> software
+     * + audio-safe -> Media3 fallback). Returns {@code true} only when in-place recovery exhausted
+     * and caller should fall back to Media3.
      */
     boolean checkAndRecoverPlaybackStall(boolean foreground, Surface currentSurface, long nowMs) {
         if (released || !initialized || !prepared) return false;

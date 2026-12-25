@@ -214,7 +214,8 @@ public final class Cms {
                 try {
                     java.security.MessageDigest md =
                             java.security.MessageDigest.getInstance("SHA-256");
-                    byte[] dig = md.digest(trimmed.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    byte[] dig =
+                            md.digest(trimmed.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     StringBuilder sb = new StringBuilder(72);
                     sb.append("sha256:");
                     for (byte b : dig) {
@@ -281,7 +282,12 @@ public final class Cms {
                             || lowerName.contains("木偶")
                             || lowerName.contains("网盘")
                             || lowerName.contains("云盘")
-                            || lowerName.contains("夸克");
+                            || lowerName.contains("夸克")
+                            || lowerName.contains("夸父")
+                            || lowerName.contains("优汐")
+                            || lowerName.contains("阿狸")
+                            || lowerName.contains("嘟嘟")
+                            || lowerName.contains("光鸭");
             if (lowerName.contains("秒播")
                     || (lowerApi.startsWith("csp_wex") && !explicitNetdisk)
                     || lowerApi.contains("ikanbot")
@@ -317,8 +323,13 @@ public final class Cms {
                     || lowerName.contains("盘搜")
                     || lowerName.contains("搜盘")
                     || lowerName.contains("夸克")
+                    || lowerName.contains("夸父")
+                    || lowerName.contains("优汐")
                     || lowerName.contains("阿里")
+                    || lowerName.contains("阿狸")
                     || lowerName.contains("百度")
+                    || lowerName.contains("嘟嘟")
+                    || lowerName.contains("光鸭")
                     || lowerName.contains("迅雷")
                     || lowerName.contains("天翼")
                     || lowerName.contains("移动云")
@@ -469,8 +480,10 @@ public final class Cms {
 
     public static final class Line {
         public String name;
+
         /** Optional playback-engine override when a share line was expanded via {@code push_agent}. */
         public Cms.Site playbackSite;
+
         public final List<Episode> episodes = new ArrayList<>();
     }
 
@@ -2180,11 +2193,7 @@ public final class Cms {
             Class<?> cls = Class.forName("com.pilipala.marcomovie.TvDualStackHttp");
             java.lang.reflect.Method m =
                     cls.getDeclaredMethod(
-                            "openConnection",
-                            URL.class,
-                            List.class,
-                            boolean.class,
-                            boolean.class);
+                            "openConnection", URL.class, List.class, boolean.class, boolean.class);
             m.setAccessible(true);
             return m;
         } catch (Throwable ignored) {
@@ -2277,8 +2286,7 @@ public final class Cms {
 
     static String sanitizeEndpointForLog(URL url) {
         if (url == null) return "<unknown>";
-        String scheme =
-                url.getProtocol() == null ? "" : url.getProtocol().toLowerCase(Locale.ROOT);
+        String scheme = url.getProtocol() == null ? "" : url.getProtocol().toLowerCase(Locale.ROOT);
         String host = url.getHost() == null ? "" : url.getHost().toLowerCase(Locale.ROOT);
         if (scheme.isEmpty() || host.isEmpty()) return "<unknown>";
         int port = url.getPort();
@@ -2426,7 +2434,8 @@ public final class Cms {
                 java.security.cert.X509Certificate isrgCert =
                         (java.security.cert.X509Certificate)
                                 cf.generateCertificate(
-                                        new ByteArrayInputStream(ISRG_ROOT_X1_PEM.getBytes("UTF-8")));
+                                        new ByteArrayInputStream(
+                                                ISRG_ROOT_X1_PEM.getBytes("UTF-8")));
                 java.security.KeyStore ks =
                         java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
                 ks.load(null, null);
@@ -3302,9 +3311,7 @@ public final class Cms {
                             }));
         }
         long dohBudgetMs =
-                RequestScope.isSearchFastFail()
-                        ? RequestScope.boundedTimeoutMs(1800, 600)
-                        : 4000L;
+                RequestScope.isSearchFastFail() ? RequestScope.boundedTimeoutMs(1800, 600) : 4000L;
         long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(dohBudgetMs);
         IndexedDohQueryResult[] collected = new IndexedDohQueryResult[endpoints.length];
         boolean[] finished = new boolean[endpoints.length];
@@ -4079,7 +4086,9 @@ public final class Cms {
                 Object rawId = embyOrderArr.opt(i);
                 if (rawId instanceof String) {
                     String idVal = ((String) rawId).trim();
-                    if (!idVal.isEmpty() && !"null".equalsIgnoreCase(idVal) && seenOrder.add(idVal)) {
+                    if (!idVal.isEmpty()
+                            && !"null".equalsIgnoreCase(idVal)
+                            && seenOrder.add(idVal)) {
                         v.embyItemOrder.add(idVal);
                     }
                 }

@@ -161,7 +161,18 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                 || lower.startsWith("omx.realtek.audio.")
                 || lower.startsWith("c2.realtek.audio.")
                 || lower.startsWith("omx.hisi.audio.")
-                || lower.startsWith("omx.allwinner.audio.")) {
+                || lower.startsWith("c2.hisi.audio.")
+                || lower.startsWith("omx.allwinner.audio.")
+                || lower.startsWith("c2.allwinner.audio.")
+                || lower.startsWith("omx.mtk.audio.")
+                || lower.startsWith("c2.mtk.audio.")
+                || lower.startsWith("omx.ms.audio.")
+                || lower.startsWith("omx.mstar.audio.")
+                || lower.startsWith("c2.mstar.audio.")
+                || lower.startsWith("omx.sprd.audio.")
+                || lower.startsWith("c2.unisoc.audio.")
+                || lower.startsWith("omx.novatek.audio.")
+                || lower.startsWith("c2.novatek.audio.")) {
             return true;
         }
         if (isCinemaAudioMime(mime)
@@ -299,22 +310,34 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
     @Override
     protected AudioSink buildAudioSink(
             Context context, boolean enableFloatOutput, boolean enableAudioTrackPlaybackParams) {
-        AudioProcessor diag = diagnosticAudioProcessor;
-        if (audioEffectProcessor == null && diag == null) {
-            return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams);
+        boolean passthroughPref = false;
+        try {
+            android.content.SharedPreferences sp = context.getSharedPreferences(Prefs.FILE, 0);
+            passthroughPref =
+                    TvHardwareCapability.isEffectiveEnabled(
+                            appContext, sp, Prefs.TV_MPV_PASSTHROUGH, false);
+        } catch (Throwable ignored) {
         }
-        AudioProcessor[] processors;
-        if (audioEffectProcessor != null && diag != null) {
-            processors = new AudioProcessor[] {audioEffectProcessor, diag};
-        } else if (audioEffectProcessor != null) {
-            processors = new AudioProcessor[] {audioEffectProcessor};
-        } else {
-            processors = new AudioProcessor[] {diag};
+        boolean effectActive =
+                audioEffectProcessor != null
+                        && (audioEffectProcessor.getAudioEffect()
+                                        != TvAudioEffectProcessor.PRESET_ORIGINAL
+                                || audioEffectProcessor.getLoudnessBoostDb() > 0);
+        TvMultichannelDownmixProcessor downmix =
+                new TvMultichannelDownmixProcessor(!passthroughPref || effectActive);
+        List<AudioProcessor> chain = new ArrayList<>(3);
+        chain.add(downmix);
+        if (audioEffectProcessor != null) {
+            chain.add(audioEffectProcessor);
+        }
+        AudioProcessor diag = diagnosticAudioProcessor;
+        if (diag != null) {
+            chain.add(diag);
         }
         return new DefaultAudioSink.Builder(context)
-                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableFloatOutput(false)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                .setAudioProcessors(processors)
+                .setAudioProcessors(chain.toArray(new AudioProcessor[0]))
                 .build();
     }
 
@@ -358,16 +381,12 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                         audioSink) {
                     private boolean audioSinkSupportsPcmFor(Format format) {
                         if (format == null) return false;
+                        int ch = format.channelCount > 0 ? format.channelCount : 2;
+                        int sr = format.sampleRate > 0 ? format.sampleRate : 48000;
                         return audioSink.supportsFormat(
-                                        Util.getPcmFormat(
-                                                C.ENCODING_PCM_16BIT,
-                                                format.channelCount,
-                                                format.sampleRate))
+                                        Util.getPcmFormat(C.ENCODING_PCM_16BIT, ch, sr))
                                 || audioSink.supportsFormat(
-                                        Util.getPcmFormat(
-                                                C.ENCODING_PCM_FLOAT,
-                                                format.channelCount,
-                                                format.sampleRate));
+                                        Util.getPcmFormat(C.ENCODING_PCM_FLOAT, ch, sr));
                     }
 
                     private MediaCodecSelector wrapForFormat(
@@ -428,7 +447,8 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                                 && format != null
                                 && format.cryptoType == C.CRYPTO_TYPE_NONE
                                 && format.drmInitData == null
-                                && isCinemaAudioMime(format.sampleMimeType)) {
+                                && (isCinemaAudioMime(format.sampleMimeType)
+                                        || format.channelCount > 2)) {
                             boolean effectActive =
                                     audioEffectProcessor != null
                                             && (audioEffectProcessor.getAudioEffect()
@@ -444,14 +464,22 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                                         ffmpegAvail
                                                 && FfmpegLibrary.supportsFormat(
                                                         format.sampleMimeType);
-                                if (shouldRouteClearCinemaAudioToFfmpeg(
-                                        format,
-                                        ffmpegExtensionEnabled,
-                                        passthroughRequested,
-                                        effectActive,
-                                        ffmpegAvail,
-                                        ffmpegSupports,
-                                        sinkSupportsPcm)) {
+                                if (isCinemaAudioMime(format.sampleMimeType)) {
+                                    if (shouldRouteClearCinemaAudioToFfmpeg(
+                                            format,
+                                            ffmpegExtensionEnabled,
+                                            passthroughRequested,
+                                            effectActive,
+                                            ffmpegAvail,
+                                            ffmpegSupports,
+                                            sinkSupportsPcm)) {
+                                        return RendererCapabilities.create(
+                                                C.FORMAT_UNSUPPORTED_SUBTYPE);
+                                    }
+                                } else if (ffmpegAvail && ffmpegSupports && sinkSupportsPcm) {
+                                    // Route clear multichannel (>2ch) AAC/FLAC/Opus/Vorbis to
+                                    // FFmpeg + TvMultichannelDownmixProcessor so vendor stereo-only
+                                    // OMX decoders never drop Center dialogue channels.
                                     return RendererCapabilities.create(
                                             C.FORMAT_UNSUPPORTED_SUBTYPE);
                                 }
@@ -476,14 +504,13 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                 break;
             }
         }
-        int memClassMb = 0;
+        int memClassMb = MoviePlayer.effectiveMemoryClassMb(context);
         boolean lowRam = false;
         try {
             android.app.ActivityManager am =
                     (android.app.ActivityManager)
                             context.getSystemService(Context.ACTIVITY_SERVICE);
             if (am != null) {
-                memClassMb = am.getMemoryClass();
                 lowRam = Build.VERSION.SDK_INT >= 19 && am.isLowRamDevice();
             }
         } catch (Throwable ignored) {

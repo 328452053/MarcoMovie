@@ -28,6 +28,8 @@ final class TvHlsFramePreview {
         this.uri = uri;
         this.userAgent = userAgent;
         this.playbackMode = playbackMode;
+        // Never allocate hardware MediaMetadataRetriever while main TV video playback is active.
+        this.preferSoftwareDecoder = playbackMode;
     }
 
     static TvHlsFramePreview from(String url, Map<String, String> headers) {

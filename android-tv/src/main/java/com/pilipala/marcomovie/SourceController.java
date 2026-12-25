@@ -229,7 +229,11 @@ final class SourceController {
                             : a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
             if (key.equals(playingKey)) return true;
         }
-        if (a.accountDialog == null || !a.accountDialog.isShowing()) return false;
+        if (NetdiskQrBubble.isActiveForSiteKey(key)) return true;
+        boolean accountUiShowing =
+                (a.accountDialog != null && a.accountDialog.isShowing())
+                        || (a.body != null && a.body.findViewWithTag("account-panel") != null);
+        if (!accountUiShowing) return false;
         if (a.prefs != null && key.equals(a.prefs.getString(Prefs.ACCOUNT_CONFIG_CENTER_KEY, "")))
             return true;
         if (a.config != null && a.config.sites != null) {
@@ -468,34 +472,36 @@ final class SourceController {
 
     static boolean isDedicatedConfigSite(Cms.Site site) {
         if (site == null) return false;
-        if (PanSearchSupport.isPanSearchSite(site)) return false;
         String api = site.api == null ? "" : site.api.toLowerCase(java.util.Locale.ROOT);
         String key = site.key == null ? "" : site.key.toLowerCase(java.util.Locale.ROOT);
         String name = site.name == null ? "" : site.name;
         boolean apiIsHttpScript = api.startsWith("http://") || api.startsWith("https://");
-        return api.contains("mydrive")
-                || (!apiIsHttpScript && api.contains("config"))
-                || api.contains("panconfig")
-                || api.contains("wexconfig")
-                || api.contains("wexokconfig")
-                || api.contains("pconfig")
-                || api.contains("localconfig")
-                || api.contains("csp_token")
-                || key.contains("mydrive")
-                || key.contains("config")
-                || key.contains("panconfig")
-                || key.contains("wexconfig")
-                || key.contains("pconfig")
-                || name.contains("配置中心")
-                || name.contains("配置┃中心")
-                || name.contains("配置丨中心")
-                || name.contains("配置|中心")
-                || (name.contains("配置") && name.contains("中心"))
-                || name.contains("设置中心")
-                || name.contains("账号配置")
-                || name.contains("玩偶配置")
-                || (name.contains("云盘") && (name.contains("配置") || name.contains("设置")))
-                || (name.contains("网盘") && (name.contains("配置") || name.contains("设置")));
+        boolean matchesConfigPattern =
+                api.contains("mydrive")
+                        || (!apiIsHttpScript && api.contains("config"))
+                        || api.contains("panconfig")
+                        || api.contains("wexconfig")
+                        || api.contains("wexokconfig")
+                        || api.contains("pconfig")
+                        || api.contains("localconfig")
+                        || api.contains("csp_token")
+                        || key.contains("mydrive")
+                        || key.contains("config")
+                        || key.contains("panconfig")
+                        || key.contains("wexconfig")
+                        || key.contains("pconfig")
+                        || name.contains("配置中心")
+                        || name.contains("配置┃中心")
+                        || name.contains("配置丨中心")
+                        || name.contains("配置|中心")
+                        || (name.contains("配置") && name.contains("中心"))
+                        || name.contains("设置中心")
+                        || name.contains("账号配置")
+                        || name.contains("玩偶配置")
+                        || (name.contains("云盘") && (name.contains("配置") || name.contains("设置")))
+                        || (name.contains("网盘") && (name.contains("配置") || name.contains("设置")));
+        if (!matchesConfigPattern) return false;
+        return !PanSearchSupport.isPanSearchSite(site);
     }
 
     static boolean isConfigOrNetdiskSite(Cms.Site site) {
@@ -1253,6 +1259,7 @@ final class SourceController {
     }
 
     static void refreshCurrentConfigCategory(MainActivity a, Cms.Site targetSite) {
+        AccountPanel.notifyLiveRefreshIfShowing();
         if (a == null
                 || a.isFinishing()
                 || a.current == null
@@ -1337,6 +1344,9 @@ final class SourceController {
                                     if (resp == null || resp.trim().isEmpty()) return;
                                     try {
                                         org.json.JSONObject obj = new org.json.JSONObject(resp);
+                                        if (handleStructuredActionJson(a, site, obj)) {
+                                            return;
+                                        }
                                         String msg =
                                                 obj.optString("msg", obj.optString("message", ""));
                                         if (!msg.isEmpty() && !isInternalActionCode(msg, id)) {
@@ -1383,10 +1393,31 @@ final class SourceController {
                             }
                         }
                         CspEngine.syncAllPluginActivities(a);
-                        String actResp;
+                        String actResp = null;
                         boolean detailFallback = false;
                         if (eng.supportsCustomAction()) {
-                            actResp = eng.action(action);
+                            try {
+                                actResp = eng.action(action);
+                            } catch (Throwable actionErr) {
+                                if (preferDetail) {
+                                    actResp = eng.detailAction(action);
+                                    detailFallback = true;
+                                } else {
+                                    throw actionErr;
+                                }
+                            }
+                            if (preferDetail
+                                    && (actResp == null || actResp.trim().isEmpty())
+                                    && !NetdiskQrBubble.isArmedOrShowing()) {
+                                try {
+                                    String alt = eng.detailAction(action);
+                                    if (alt != null && !alt.trim().isEmpty()) {
+                                        actResp = alt;
+                                        detailFallback = true;
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                            }
                         } else {
                             actResp = eng.detailAction(action);
                             detailFallback = true;
@@ -1402,8 +1433,11 @@ final class SourceController {
                                                     return;
                                                 if (!a.hasWindowFocus()) {
                                                     pendingConfigRefreshOnFocus = true;
-                                                } else if (usedDetailFallback) {
-                                                    refreshCurrentConfigCategory(a, site);
+                                                } else {
+                                                    AccountPanel.notifyLiveRefreshIfShowing();
+                                                    if (usedDetailFallback) {
+                                                        refreshCurrentConfigCategory(a, site);
+                                                    }
                                                 }
                                             },
                                             550);
@@ -1416,53 +1450,79 @@ final class SourceController {
                                             if (usedDetailFallback) {
                                                 if (list.videos.size() == 1) {
                                                     Cms.Video v = list.videos.get(0);
+                                                    Cms.Line pickedLine = null;
                                                     for (Cms.Line line : v.lines) {
-                                                        if ("Config".equalsIgnoreCase(line.name)
+                                                        if (line != null
                                                                 && !line.episodes.isEmpty()) {
-                                                            if (line.episodes.size() == 1) {
-                                                                invokeConfigPlayerAction(
-                                                                        a,
-                                                                        site,
-                                                                        line.name,
-                                                                        line.episodes.get(0).url);
-                                                            } else {
-                                                                String[] epNames =
-                                                                        new String
-                                                                                [line.episodes
-                                                                                        .size()];
-                                                                for (int i = 0;
-                                                                        i < line.episodes.size();
-                                                                        i++) {
-                                                                    epNames[i] =
-                                                                            line.episodes.get(i)
-                                                                                    .name;
-                                                                }
-                                                                new AppDialog.Builder(a)
-                                                                        .setTitle(
-                                                                                v.title != null
-                                                                                                && !v
-                                                                                                        .title
-                                                                                                        .isEmpty()
-                                                                                        ? v.title
-                                                                                        : site.name)
-                                                                        .setItems(
-                                                                                epNames,
-                                                                                (d, idx) ->
-                                                                                        invokeConfigPlayerAction(
-                                                                                                a,
-                                                                                                site,
-                                                                                                line.name,
-                                                                                                line
-                                                                                                        .episodes
-                                                                                                        .get(
-                                                                                                                idx)
-                                                                                                        .url))
-                                                                        .setNegativeButton(
-                                                                                "关闭", null)
-                                                                        .show();
+                                                            if ("Config"
+                                                                    .equalsIgnoreCase(line.name)) {
+                                                                pickedLine = line;
+                                                                break;
                                                             }
-                                                            return;
+                                                            if (pickedLine == null) {
+                                                                pickedLine = line;
+                                                            }
                                                         }
+                                                    }
+                                                    if (pickedLine != null) {
+                                                        final Cms.Line activeLine = pickedLine;
+                                                        if (activeLine.episodes.size() == 1) {
+                                                            dispatchConfigEpisodeAction(
+                                                                    a,
+                                                                    site,
+                                                                    activeLine.name,
+                                                                    activeLine.episodes.get(0).url);
+                                                        } else {
+                                                            String[] epNames =
+                                                                    new String
+                                                                            [activeLine.episodes
+                                                                                    .size()];
+                                                            for (int i = 0;
+                                                                    i < activeLine.episodes.size();
+                                                                    i++) {
+                                                                epNames[i] =
+                                                                        activeLine.episodes.get(i)
+                                                                                .name;
+                                                            }
+                                                            new AppDialog.Builder(a)
+                                                                    .setTitle(
+                                                                            v.title != null
+                                                                                            && !v
+                                                                                                    .title
+                                                                                                    .isEmpty()
+                                                                                    ? v.title
+                                                                                    : site.name)
+                                                                    .setItems(
+                                                                            epNames,
+                                                                            (d, idx) ->
+                                                                                    dispatchConfigEpisodeAction(
+                                                                                            a,
+                                                                                            site,
+                                                                                            activeLine
+                                                                                                    .name,
+                                                                                            activeLine
+                                                                                                    .episodes
+                                                                                                    .get(
+                                                                                                            idx)
+                                                                                                    .url))
+                                                                    .setNegativeButton("关闭", null)
+                                                                    .show();
+                                                        }
+                                                        return;
+                                                    }
+                                                    if (v.remarks != null
+                                                            && !v.remarks.trim().isEmpty()
+                                                            && !isInternalActionCode(
+                                                                    v.remarks, action)) {
+                                                        a.notice(
+                                                                (v.title != null
+                                                                                        && !v.title
+                                                                                                .trim()
+                                                                                                .isEmpty()
+                                                                                ? v.title.trim()
+                                                                                        + "："
+                                                                                : "")
+                                                                        + v.remarks.trim());
                                                     }
                                                 }
                                                 return;
@@ -1518,11 +1578,74 @@ final class SourceController {
                 });
     }
 
+    private static void dispatchConfigEpisodeAction(
+            MainActivity a, Cms.Site site, String lineName, String rawEpUrl) {
+        if (rawEpUrl == null || rawEpUrl.trim().isEmpty()) return;
+        String ep = rawEpUrl.trim();
+        if (ep.startsWith("action://")) {
+            sourceAction(a, site, ep.substring("action://".length()), false);
+            return;
+        }
+        if (ep.startsWith("{") && ep.endsWith("}")) {
+            sourceAction(a, site, ep, false);
+            return;
+        }
+        if (Cms.isHttp(ep) && a.isTvDevice()) {
+            if (TvLanConfigBridge.isLocalProxyConfigUrl(ep)) {
+                a.showLanProxyConfigQr(ep, site != null ? site.name : "配置中心");
+                return;
+            }
+        }
+        invokeConfigPlayerAction(a, site, lineName, ep);
+    }
+
+    static void showExternalWebUrlQrDialog(MainActivity a, String rawUrl, String dialogTitle) {
+        if (a == null || a.isFinishing() || rawUrl == null || rawUrl.trim().isEmpty()) return;
+        String cleanUrl = rawUrl.trim();
+        if (TvLanConfigBridge.isLocalProxyConfigUrl(cleanUrl)) {
+            a.showLanProxyConfigQr(cleanUrl, dialogTitle != null ? dialogTitle : "局域网扫码配置");
+            return;
+        }
+        String title =
+                dialogTitle != null && !dialogTitle.trim().isEmpty()
+                        ? dialogTitle.trim()
+                        : "手机扫码打开网页";
+        android.widget.LinearLayout box = a.vertical();
+        box.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        android.widget.TextView tipTv = a.text("电视端无内置外部浏览器，请用手机扫码打开以下网页完成操作：", 13f, 0xffd0d6e2);
+        tipTv.setGravity(android.view.Gravity.CENTER);
+        tipTv.setPadding(0, 0, 0, a.dp(10));
+        box.addView(tipTv);
+        android.widget.ImageView iv = new android.widget.ImageView(a);
+        int sz = a.dp(a.isTvDevice() ? 176 : 196);
+        iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        android.graphics.drawable.GradientDrawable frame =
+                new android.graphics.drawable.GradientDrawable();
+        frame.setColor(0xffffffff);
+        frame.setCornerRadius(a.dp(14));
+        iv.setBackground(frame);
+        iv.setPadding(a.dp(8), a.dp(8), a.dp(8), a.dp(8));
+        box.addView(iv, new android.widget.LinearLayout.LayoutParams(sz, sz));
+        try {
+            android.graphics.Bitmap bmp = TvQrInputHelper.renderQrBitmap(cleanUrl, sz);
+            if (bmp != null) iv.setImageBitmap(bmp);
+        } catch (Throwable ignored) {
+        }
+        android.widget.TextView urlTv = a.text(cleanUrl, 11.5f, MainActivity.MUTED);
+        urlTv.setGravity(android.view.Gravity.CENTER);
+        urlTv.setMaxLines(2);
+        urlTv.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        urlTv.setPadding(0, a.dp(10), 0, 0);
+        box.addView(urlTv);
+        new AppDialog.Builder(a).setTitle(title).setView(box).setPositiveButton("关闭", null).show();
+    }
+
     /**
      * Renders TVBox / FongMi / OK structured JSON action responses ({@code actionId}, {@code type}:
      * {@code input}, {@code edit}, {@code multiInput}, {@code multiInputX}, {@code menu}, {@code
-     * msg}, {@code help}, {@code qrcode}) inside a strictly bounded native {@link AppDialog}
-     * instead of dumping raw JSON text.
+     * select}, {@code list}, {@code msg}, {@code help}, {@code confirm}, {@code button}, {@code
+     * qrcode}, {@code qr}, {@code url}, {@code webview}) inside a strictly bounded native {@link
+     * AppDialog} instead of dumping raw JSON text.
      */
     static boolean isStructuredActionJson(org.json.JSONObject result) {
         if (result == null) return false;
@@ -1532,9 +1655,14 @@ final class SourceController {
                 || "multiinput".equals(type)
                 || "multiinputx".equals(type)
                 || "menu".equals(type)
+                || "select".equals(type)
+                || "list".equals(type)
                 || "msg".equals(type)
                 || "help".equals(type)
+                || "confirm".equals(type)
+                || "button".equals(type)
                 || "qrcode".equals(type)
+                || "qr".equals(type)
                 || "webview".equals(type)
                 || "url".equals(type)) {
             return true;
@@ -1544,7 +1672,12 @@ final class SourceController {
             return true;
         }
         return result.has("actionId")
-                && (result.has("option") || result.has("initValue") || result.has("imageUrl"));
+                && (result.has("option")
+                        || result.has("initValue")
+                        || result.has("imageUrl")
+                        || result.has("qrcode")
+                        || result.has("button")
+                        || result.has("buttons"));
     }
 
     static boolean handleStructuredActionJson(
@@ -1558,18 +1691,94 @@ final class SourceController {
                         : (site != null ? site.name : "配置中心");
         final String msg = result.optString("msg", result.optString("tip", "")).trim();
 
-        if ("msg".equals(type) || "help".equals(type)) {
-            new AppDialog.Builder(a)
-                    .setTitle(title)
-                    .setMessage(msg.isEmpty() ? "操作已完成" : msg)
-                    .setPositiveButton("知道了", null)
-                    .show();
+        org.json.JSONArray btnArr = result.optJSONArray("button");
+        if (btnArr == null) btnArr = result.optJSONArray("buttons");
+
+        if ("msg".equals(type)
+                || "help".equals(type)
+                || "confirm".equals(type)
+                || "button".equals(type)) {
+            if (btnArr != null && btnArr.length() > 0) {
+                final String[] labels = new String[btnArr.length()];
+                final String[] actions = new String[btnArr.length()];
+                final String[] urls = new String[btnArr.length()];
+                for (int i = 0; i < btnArr.length(); i++) {
+                    org.json.JSONObject bo = btnArr.optJSONObject(i);
+                    if (bo != null) {
+                        labels[i] =
+                                bo.optString(
+                                        "name", bo.optString("title", bo.optString("text", "操作")));
+                        actions[i] =
+                                bo.optString(
+                                        "action", bo.optString("id", bo.optString("value", "")));
+                        urls[i] = bo.optString("url", "");
+                    } else {
+                        labels[i] = btnArr.optString(i, "确定");
+                        actions[i] = labels[i];
+                        urls[i] = "";
+                    }
+                }
+                new AppDialog.Builder(a)
+                        .setTitle(title)
+                        .setMessage(msg.isEmpty() ? null : msg)
+                        .setItems(
+                                labels,
+                                (d, idx) -> {
+                                    if (!urls[idx].trim().isEmpty()
+                                            && Cms.isHttp(urls[idx].trim())) {
+                                        showExternalWebUrlQrDialog(
+                                                a, urls[idx].trim(), labels[idx]);
+                                        return;
+                                    }
+                                    String picked = actions[idx];
+                                    if (picked != null && picked.trim().startsWith("{")) {
+                                        sourceAction(a, site, picked);
+                                    } else if (!actionId.isEmpty()
+                                            && picked != null
+                                            && !picked.isEmpty()) {
+                                        try {
+                                            org.json.JSONObject payload = new org.json.JSONObject();
+                                            payload.put("actionId", actionId);
+                                            payload.put("value", picked);
+                                            sourceAction(a, site, payload.toString());
+                                        } catch (Exception ignored) {
+                                        }
+                                    } else if (picked != null && !picked.isEmpty()) {
+                                        sourceAction(a, site, picked);
+                                    }
+                                })
+                        .setNegativeButton("关闭", null)
+                        .show();
+                return true;
+            }
+            AppDialog.Builder b =
+                    new AppDialog.Builder(a)
+                            .setTitle(title)
+                            .setMessage(msg.isEmpty() ? "操作已完成" : msg);
+            if ("confirm".equals(type) && !actionId.isEmpty()) {
+                b.setNegativeButton("取消", null)
+                        .setPositiveButton(
+                                "确定",
+                                (d, w) -> {
+                                    try {
+                                        org.json.JSONObject payload = new org.json.JSONObject();
+                                        payload.put("actionId", actionId);
+                                        payload.put("value", "ok");
+                                        sourceAction(a, site, payload.toString());
+                                    } catch (Exception ignored) {
+                                    }
+                                });
+            } else {
+                b.setPositiveButton("知道了", null);
+            }
+            b.show();
             return true;
         }
 
         if ("webview".equals(type)
                 || "url".equals(type)
                 || (!"qrcode".equals(type)
+                        && !"qr".equals(type)
                         && result.optString("imageUrl", "").trim().isEmpty()
                         && a.isTvDevice()
                         && TvLanConfigBridge.isLocalProxyConfigUrl(
@@ -1579,10 +1788,17 @@ final class SourceController {
                 a.showLanProxyConfigQr(targetUrl, title);
                 return true;
             }
+            if (!targetUrl.isEmpty() && Cms.isHttp(targetUrl)) {
+                showExternalWebUrlQrDialog(a, targetUrl, title);
+                return true;
+            }
             return false;
         }
 
-        if ("qrcode".equals(type) || !result.optString("imageUrl", "").trim().isEmpty()) {
+        if ("qrcode".equals(type)
+                || "qr".equals(type)
+                || !result.optString("imageUrl", "").trim().isEmpty()
+                || !result.optString("qrcode", "").trim().isEmpty()) {
             String qrImgUrl = result.optString("imageUrl", "").trim();
             String qrText = result.optString("url", result.optString("qrcode", "")).trim();
             if (a.isTvDevice()
@@ -1629,8 +1845,10 @@ final class SourceController {
             return true;
         }
 
-        if ("menu".equals(type)) {
+        if ("menu".equals(type) || "select".equals(type) || "list".equals(type)) {
             org.json.JSONArray opts = result.optJSONArray("option");
+            if (opts == null) opts = result.optJSONArray("options");
+            if (opts == null) opts = result.optJSONArray("list");
             if (opts == null || opts.length() == 0) return false;
             final String[] labels = new String[opts.length()];
             final String[] values = new String[opts.length()];
@@ -2767,16 +2985,29 @@ final class SourceController {
     }
 
     static void upsertCustomLiveSource(MainActivity a, String name, String url) {
+        upsertCustomLiveSource(a, name, url, "");
+    }
+
+    static void upsertCustomLiveSource(MainActivity a, String name, String url, String userAgent) {
         if (a == null || a.prefs == null || url == null || url.trim().isEmpty()) return;
         java.util.List<LiveQualityPolicy.CustomLiveSource> list =
                 LiveQualityPolicy.parseCustomSources(
                         a.prefs.getString(Prefs.LIVE_SOURCES_JSON, ""),
                         a.prefs.getString(Prefs.LIVE_URL, ""),
                         a.prefs.getString(Prefs.LIVE_NAME, ""));
-        String cleanUrl = url.trim();
+        String[] split = LiveQualityPolicy.splitLiveUrlAndInlineUa(url);
+        String cleanUrl = split[0];
+        String effUa =
+                LiveQualityPolicy.sanitizeCustomUserAgent(
+                        (userAgent == null || userAgent.trim().isEmpty()) ? split[1] : userAgent);
         String cleanName = name == null || name.trim().isEmpty() ? "自定义直播源" : name.trim();
         java.util.List<LiveQualityPolicy.CustomLiveSource> updated = new java.util.ArrayList<>();
-        updated.add(new LiveQualityPolicy.CustomLiveSource(cleanName, cleanUrl));
+        for (LiveQualityPolicy.CustomLiveSource item : list) {
+            if (item.url.equals(cleanUrl) && effUa.isEmpty() && !item.userAgent.isEmpty()) {
+                effUa = item.userAgent;
+            }
+        }
+        updated.add(new LiveQualityPolicy.CustomLiveSource(cleanName, cleanUrl, effUa));
         for (LiveQualityPolicy.CustomLiveSource item : list) {
             if (!item.url.equals(cleanUrl) && updated.size() < 16) {
                 updated.add(item);
@@ -2860,7 +3091,8 @@ final class SourceController {
         if (!a.isTvDevice()) panel.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(4));
         TextView tip =
                 a.text(
-                        "填写自定义节目单地址（支持 XMLTV .xml / .xml.gz / .zip 及 DIYP 接口 ?ch={name}&date={date}，留空自动读取订阅声明）：",
+                        "填写自定义节目单地址（支持 XMLTV .xml / .xml.gz / .zip 及 DIYP 接口"
+                                + " ?ch={name}&date={date}，留空自动读取订阅声明）：",
                         13,
                         MainActivity.MUTED);
         panel.addView(tip);
@@ -3208,14 +3440,16 @@ final class SourceController {
             throw new IllegalArgumentException("文件内容为空或无法识别编码");
         }
 
-        // 1. Single HTTP(S) live URL stored inside a .txt file
-        if (!trimmed.contains("\n") && Cms.isHttp(trimmed)) {
-            String norm = Cms.normalizeHttp(trimmed);
+        // 1. Single HTTP(S) live URL stored inside a .txt file (supports url|User-Agent=...)
+        String[] singleSplit = LiveQualityPolicy.splitLiveUrlAndInlineUa(trimmed);
+        if (!trimmed.contains("\n") && Cms.isHttp(singleSplit[0])) {
+            String norm = Cms.normalizeHttp(singleSplit[0]);
+            final String inlineUa = singleSplit[1];
             LiveCatalog.Source src = new LiveCatalog.Source();
             src.name = baseName;
             src.url = norm;
             src.origin = norm;
-            src.headers.put("User-Agent", Cms.USER_AGENT);
+            src.headers.put("User-Agent", inlineUa.isEmpty() ? Cms.USER_AGENT : inlineUa);
             LiveCatalog.Catalog cat = LiveCatalog.load(src);
             int count = cat.channelCount();
             if (count <= 0) {
@@ -3225,7 +3459,7 @@ final class SourceController {
             final String savedUrl = norm;
             a.ui.post(
                     () -> {
-                        upsertCustomLiveSource(a, savedName, savedUrl);
+                        upsertCustomLiveSource(a, savedName, savedUrl, inlineUa);
                         a.toast("已导入 " + safeName + "（共 " + count + " 个频道）");
                         if (!a.isTvDevice()) MobileShell.show(a);
                         else a.refresh();
@@ -3312,14 +3546,18 @@ final class SourceController {
                     try {
                         final String savedUrl;
                         final String savedName;
+                        final String savedUa;
                         final int count;
-                        if (Cms.isHttp(text)) {
-                            String norm = Cms.normalizeHttp(text);
+                        String[] splitInput = LiveQualityPolicy.splitLiveUrlAndInlineUa(text);
+                        if (!text.contains("\n") && Cms.isHttp(splitInput[0])) {
+                            String norm = Cms.normalizeHttp(splitInput[0]);
+                            savedUa = splitInput[1];
                             LiveCatalog.Source src = new LiveCatalog.Source();
                             src.name = "自定义直播源";
                             src.url = norm;
                             src.origin = norm;
-                            src.headers.put("User-Agent", Cms.USER_AGENT);
+                            src.headers.put(
+                                    "User-Agent", savedUa.isEmpty() ? Cms.USER_AGENT : savedUa);
                             LiveCatalog.Catalog cat = LiveCatalog.load(src);
                             count = cat.channelCount();
                             savedUrl = norm;
@@ -3336,6 +3574,7 @@ final class SourceController {
                                             + count
                                             + "台)";
                         } else {
+                            savedUa = "";
                             LiveCatalog.Catalog cat = LiveCatalog.parse(text, "", null);
                             count = cat.channelCount();
                             String suffix = LiveQualityPolicy.metricKey(text);
@@ -3352,7 +3591,7 @@ final class SourceController {
                         }
                         a.ui.post(
                                 () -> {
-                                    upsertCustomLiveSource(a, savedName, savedUrl);
+                                    upsertCustomLiveSource(a, savedName, savedUrl, savedUa);
                                     a.toast("直播源添加成功（共 " + count + " 个频道）");
                                     if (!a.isTvDevice()) MobileShell.show(a);
                                     else a.refresh();

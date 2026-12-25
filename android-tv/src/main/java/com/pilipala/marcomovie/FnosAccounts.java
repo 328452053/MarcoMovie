@@ -2,6 +2,11 @@ package com.pilipala.marcomovie;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.net.URI;
 import java.net.URL;
 import java.util.ArrayList;
@@ -10,9 +15,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import org.json.JSONArray;
-import org.json.JSONException;
-import org.json.JSONObject;
 
 /**
  * Persists connected fnOS ({@code trim.media} / 飞牛影视) servers in a dedicated {@link
@@ -219,8 +221,8 @@ final class FnosAccounts {
     }
 
     /**
-     * Resolves signed fnOS request headers for artwork URLs tagged with {@code #mm-fnos=<id>}.
-     * Only attaches credentials when the image URL matches the saved account's origin.
+     * Resolves signed fnOS request headers for artwork URLs tagged with {@code #mm-fnos=<id>}. Only
+     * attaches credentials when the image URL matches the saved account's origin.
      */
     static Map<String, String> resolveImageHeaders(Context ctx, String urlStr) {
         if (ctx == null || urlStr == null || urlStr.isEmpty()) {
@@ -252,7 +254,7 @@ final class FnosAccounts {
                 return Collections.emptyMap();
             }
             URL base = new URL(acct.baseUrl);
-            if (!sameOrigin(parsed, base)) {
+            if (!sameOriginOrTrustedFnRelay(acct, parsed, base)) {
                 return Collections.emptyMap();
             }
             String path = parsed.getPath();
@@ -261,6 +263,34 @@ final class FnosAccounts {
         } catch (Throwable ignored) {
             return Collections.emptyMap();
         }
+    }
+
+    static boolean sameOriginOrTrustedFnRelay(String baseUrl, String rawFnId, String targetUrl) {
+        if (baseUrl == null || targetUrl == null) return false;
+        try {
+            URL req = new URL(targetUrl);
+            if (req.getUserInfo() != null) return false;
+            URL base = new URL(baseUrl);
+            Account probe = new Account();
+            probe.baseUrl = baseUrl;
+            probe.fnId = rawFnId == null ? "" : rawFnId.trim();
+            return sameOriginOrTrustedFnRelay(probe, req, base);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static boolean sameOriginOrTrustedFnRelay(Account acct, URL req, URL base) {
+        if (sameOrigin(req, base)) return true;
+        if (acct == null || acct.fnId == null || acct.fnId.trim().isEmpty()) return false;
+        if (req == null || base == null) return false;
+        String reqProto =
+                req.getProtocol() == null ? "" : req.getProtocol().toLowerCase(Locale.ROOT);
+        if (!"https".equals(reqProto)) return false;
+        String reqHost = req.getHost() == null ? "" : req.getHost().toLowerCase(Locale.ROOT);
+        String fnId = acct.fnId.trim().toLowerCase(Locale.ROOT);
+        return FnosClient.isFnosRelayHost(reqHost)
+                && (reqHost.equals(fnId + ".fnos.net") || reqHost.startsWith(fnId + "."));
     }
 
     static boolean sameOrigin(URL a, URL b) {

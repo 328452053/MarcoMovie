@@ -123,6 +123,7 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
     } else if (deferStandardAospAudio
         && !FfmpegLibrary.isLoaded()
         && isStandardPlatformAudioMime(mimeType)
+        && format.channelCount > 0
         && format.channelCount <= 2) {
       return C.FORMAT_UNSUPPORTED_SUBTYPE;
     } else if (!FfmpegLibrary.isAvailable()
@@ -180,9 +181,15 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
    * Returns whether the renderer's {@link AudioSink} supports the PCM format that will be output
    * from the decoder for the given input format and requested output encoding.
    */
+  private static Format normalizedPcmProbeFormat(
+      Format inputFormat, @C.PcmEncoding int pcmEncoding) {
+    int channels = inputFormat.channelCount > 0 ? inputFormat.channelCount : 2;
+    int sampleRate = inputFormat.sampleRate > 0 ? inputFormat.sampleRate : 48000;
+    return Util.getPcmFormat(pcmEncoding, channels, sampleRate);
+  }
+
   private boolean sinkSupportsFormat(Format inputFormat, @C.PcmEncoding int pcmEncoding) {
-    return sinkSupportsFormat(
-        Util.getPcmFormat(pcmEncoding, inputFormat.channelCount, inputFormat.sampleRate));
+    return sinkSupportsFormat(normalizedPcmProbeFormat(inputFormat, pcmEncoding));
   }
 
   private boolean shouldOutputFloat(Format inputFormat) {
@@ -193,9 +200,7 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
 
     @SinkFormatSupport
     int formatSupport =
-        getSinkFormatSupport(
-            Util.getPcmFormat(
-                C.ENCODING_PCM_FLOAT, inputFormat.channelCount, inputFormat.sampleRate));
+        getSinkFormatSupport(normalizedPcmProbeFormat(inputFormat, C.ENCODING_PCM_FLOAT));
     switch (formatSupport) {
       case SINK_FORMAT_SUPPORTED_DIRECTLY:
         // AC-3 is always 16-bit, so there's no point using floating point. Assume that it's worth

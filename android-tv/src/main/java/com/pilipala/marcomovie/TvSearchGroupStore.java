@@ -8,7 +8,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -16,7 +15,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -163,12 +161,15 @@ final class TvSearchGroupStore {
     private TvSearchGroupStore() {}
 
     static boolean isCustomGroupScope(String scope) {
-        return scope != null && scope.startsWith(CUSTOM_GROUP_PREFIX)
+        return scope != null
+                && scope.startsWith(CUSTOM_GROUP_PREFIX)
                 && scope.length() > CUSTOM_GROUP_PREFIX.length();
     }
 
     static String extractCustomGroupId(String scope) {
-        return isCustomGroupScope(scope) ? scope.substring(CUSTOM_GROUP_PREFIX.length()).trim() : "";
+        return isCustomGroupScope(scope)
+                ? scope.substring(CUSTOM_GROUP_PREFIX.length()).trim()
+                : "";
     }
 
     static String scopeTokenForGroupId(String groupId) {
@@ -300,8 +301,7 @@ final class TvSearchGroupStore {
         }
     }
 
-    static SearchGroup createGroup(
-            MainActivity a, String name, Collection<String> siteKeys) {
+    static SearchGroup createGroup(MainActivity a, String name, Collection<String> siteKeys) {
         return createGroup(stateDirForActivity(a), name, siteKeys);
     }
 
@@ -364,13 +364,11 @@ final class TvSearchGroupStore {
         }
     }
 
-    static boolean setGroupMembers(
-            MainActivity a, String groupId, Collection<String> siteKeys) {
+    static boolean setGroupMembers(MainActivity a, String groupId, Collection<String> siteKeys) {
         return setGroupMembers(stateDirForActivity(a), groupId, siteKeys);
     }
 
-    static boolean setGroupMembers(
-            File configDir, String groupId, Collection<String> siteKeys) {
+    static boolean setGroupMembers(File configDir, String groupId, Collection<String> siteKeys) {
         if (groupId == null || groupId.trim().isEmpty()) return false;
         synchronized (LOCK) {
             State s = load(configDir);
@@ -449,9 +447,7 @@ final class TvSearchGroupStore {
             boolean hex = true;
             for (int i = sep + 2; i < t.length(); i++) {
                 char c = t.charAt(i);
-                if (!((c >= '0' && c <= '9')
-                        || (c >= 'a' && c <= 'f')
-                        || (c >= 'A' && c <= 'F'))) {
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
                     hex = false;
                     break;
                 }
@@ -478,7 +474,10 @@ final class TvSearchGroupStore {
      */
     static List<Cms.Site> filterSitesForCustomGroup(
             List<Cms.Site> availableSites, SearchGroup group) {
-        if (availableSites == null || availableSites.isEmpty() || group == null || group.siteKeys.isEmpty()) {
+        if (availableSites == null
+                || availableSites.isEmpty()
+                || group == null
+                || group.siteKeys.isEmpty()) {
             return Collections.emptyList();
         }
         Set<String> matchedKeys = new LinkedHashSet<>();
@@ -516,7 +515,7 @@ final class TvSearchGroupStore {
                 String sid = site.siteId() == null ? "" : site.siteId().trim();
                 String dedupe = key.isEmpty() ? sid : key;
                 if (matchedKeys.contains(dedupe)) continue;
-                String rawOfSite = !sid.isEmpty() ? sid : stripStableSuffix(key);
+                String rawOfSite = stripStableSuffix(!sid.isEmpty() ? sid : key);
                 if (!rawOfSite.isEmpty() && unmatchedRawPrefixes.contains(rawOfSite)) {
                     matchedKeys.add(dedupe);
                     out.add(site);
@@ -528,11 +527,13 @@ final class TvSearchGroupStore {
 
     /**
      * Unified scope filter supporting:
+     *
      * <ul>
-     *   <li>{@code ""} -> all available sites</li>
+     *   <li>{@code ""} -> all available sites
      *   <li>{@code "custom:<id>"} -> STRICT custom search group membership (never falls back to all
-     *       sites if 0 members are currently active)</li>
-     *   <li>plain group name -> existing {@link SourcePicker#siteGroup(Cms.Site)} match</li>
+     *       sites if 0 members are currently active)
+     *   <li>plain group name -> STRICT {@link SourcePicker#siteGroup(Cms.Site)} match (never falls
+     *       back to all sites if 0 members match)
      * </ul>
      */
     static List<Cms.Site> filterSitesByScope(
@@ -540,9 +541,12 @@ final class TvSearchGroupStore {
         if (availableSites == null || availableSites.isEmpty()) return Collections.emptyList();
         if (scope == null || scope.trim().isEmpty()) return new ArrayList<>(availableSites);
         String target = scope.trim();
+        if (GlobalSearchScreen.SEARCH_SCOPE_ALL_DEPOTS.equals(target)) {
+            return new ArrayList<>(availableSites);
+        }
         if (isCustomGroupScope(target)) {
             SearchGroup group = state == null ? null : state.findByScope(target);
-            if (group == null) return new ArrayList<>(availableSites);
+            if (group == null) return Collections.emptyList();
             return filterSitesForCustomGroup(availableSites, group);
         }
         List<Cms.Site> filtered = new ArrayList<>();
@@ -550,7 +554,39 @@ final class TvSearchGroupStore {
             if (site == null) continue;
             if (target.equals(SourcePicker.siteGroup(site))) filtered.add(site);
         }
-        return filtered.isEmpty() ? new ArrayList<>(availableSites) : filtered;
+        return filtered;
+    }
+
+    /**
+     * Authoritative app-wide search-group isolation filter applied across every multi-source search
+     * entry point (Home curated recommendation matching, Detail background aggregation, In-Player
+     * route/source switching, Watch History cross-source failover, and mobile/TV global search).
+     */
+    static List<Cms.Site> isolateSitesForActiveScope(
+            MainActivity a, List<Cms.Site> availableSites) {
+        if (availableSites == null || availableSites.isEmpty()) return Collections.emptyList();
+        if (a == null) return new ArrayList<>(availableSites);
+        State state = load(a);
+        String scope = state != null && state.activeScope != null ? state.activeScope.trim() : "";
+        if (scope.isEmpty() || GlobalSearchScreen.SEARCH_SCOPE_ALL_DEPOTS.equals(scope)) {
+            return new ArrayList<>(availableSites);
+        }
+        if (isCustomGroupScope(scope) && (state == null || state.findByScope(scope) == null)) {
+            // Deleted custom group: auto-heal persisted scope back to all sites.
+            setActiveScope(a, "");
+            return new ArrayList<>(availableSites);
+        }
+        return filterSitesByScope(state, availableSites, scope);
+    }
+
+    static String formatActiveScopeBadge(MainActivity a) {
+        if (a == null) return "";
+        State state = load(a);
+        String scope = state != null && state.activeScope != null ? state.activeScope.trim() : "";
+        if (scope.isEmpty() || GlobalSearchScreen.SEARCH_SCOPE_ALL_DEPOTS.equals(scope)) {
+            return "";
+        }
+        return formatScopeLabel(state, scope);
     }
 
     static int countActiveMembers(List<Cms.Site> availableSites, SearchGroup group) {

@@ -151,8 +151,8 @@ final class TvCloudShareResolver {
     private static final long LEASE_TTL_MS = 6L * 3600L * 1000L;
     private static final long RESOLVED_URL_TTL_MS = 3L * 60L * 1000L;
     private static final int MAX_LEASES = 48;
-    static final int PARALLEL_LANES = 6;
-    static final int PARALLEL_SLICE_BYTES = 512 * 1024;
+    static final int PARALLEL_LANES = 10;
+    static final int PARALLEL_SLICE_BYTES = 1024 * 1024;
     static volatile long parallelMinFileBytes = 16L * 1024L * 1024L;
     static volatile long parallelMinSpanBytes = 2L * 1024L * 1024L;
 
@@ -170,11 +170,11 @@ final class TvCloudShareResolver {
     private static ThreadPoolExecutor createPrefetchPool() {
         ThreadPoolExecutor pool =
                 new ThreadPoolExecutor(
-                        12,
-                        12,
+                        20,
+                        20,
                         30L,
                         TimeUnit.SECONDS,
-                        new LinkedBlockingQueue<>(64),
+                        new LinkedBlockingQueue<>(128),
                         r -> {
                             Thread t = new Thread(r, "tv-cloud-range");
                             t.setDaemon(true);
@@ -328,6 +328,7 @@ final class TvCloudShareResolver {
                         }
                         this.resolvedUrl = null;
                         this.resolvedAtMs = 0L;
+                        this.serialModeAfter412 = false;
                         this.lastRefreshedAtMs = System.currentTimeMillis();
                         return true;
                     }
@@ -781,16 +782,29 @@ final class TvCloudShareResolver {
             return null;
         }
         final Context app = context.getApplicationContext();
-        final String granted = grantedCookie.trim();
+        final String initialGranted = grantedCookie.trim();
+        final java.util.concurrent.atomic.AtomicReference<String> expectedQuark =
+                new java.util.concurrent.atomic.AtomicReference<>(initialGranted);
         final AccessGuard guard =
-                () ->
-                        granted.equals(
-                                NetdiskCookieSync.approvedCredentials(app, config, site)
-                                        .get("quark"));
+                () -> {
+                    String cur =
+                            NetdiskCookieSync.approvedCredentials(app, config, site).get("quark");
+                    return cur != null
+                            && (cur.equals(expectedQuark.get()) || cur.equals(initialGranted));
+                };
         if (!guard.isCurrent()) return null;
 
-        Map<String, String> cookies = new LinkedHashMap<>(parseCookieMap(granted));
+        String activeCookie = refreshedQuarkCookie(app, initialGranted);
+        if (activeCookie.isEmpty()) activeCookie = initialGranted;
+        if (!activeCookie.equals(initialGranted)) {
+            expectedQuark.set(activeCookie);
+        }
+        Map<String, String> cookies = new LinkedHashMap<>(parseCookieMap(activeCookie));
         String tempDirFid = ensureQuarkTempFolder(cookies, guard);
+        if (tempDirFid.isEmpty() && !activeCookie.equals(initialGranted) && guard.isCurrent()) {
+            cookies = new LinkedHashMap<>(parseCookieMap(initialGranted));
+            tempDirFid = ensureQuarkTempFolder(cookies, guard);
+        }
         if (tempDirFid.isEmpty() || !guard.isCurrent()) return null;
         trimQuarkTempFolderBestEffort(tempDirFid, cookies, guard);
 
@@ -884,7 +898,59 @@ final class TvCloudShareResolver {
                     String address = normalizeHttpsUrl(row.optString("download_url", ""));
                     if (address != null) {
                         Map<String, String> mediaHeaders = buildQuarkMediaHeaders(address, cookies);
-                        originalProxyUrl = registerLease(address, mediaHeaders, ".quark.cn", guard);
+                        final String savedFid = ownedFid;
+                        final String dlEndpoint = dlUrl;
+                        LeaseRefresher origRefresher =
+                                () -> {
+                                    if (!guard.isCurrent()) return null;
+                                    String latest =
+                                            NetdiskCookieSync.approvedCredentials(app, config, site)
+                                                    .get("quark");
+                                    if (latest == null || latest.isEmpty()) {
+                                        latest = expectedQuark.get();
+                                    }
+                                    String rotated = refreshedQuarkCookie(app, latest);
+                                    if (!rotated.isEmpty()) {
+                                        expectedQuark.set(rotated);
+                                        latest = rotated;
+                                    }
+                                    Map<String, String> freshJar =
+                                            new LinkedHashMap<>(parseCookieMap(latest));
+                                    try {
+                                        String reqPayload =
+                                                new JSONObject()
+                                                        .put("fids", new JSONArray().put(savedFid))
+                                                        .toString();
+                                        HttpRes r =
+                                                httpRequest(
+                                                        "POST",
+                                                        dlEndpoint,
+                                                        quarkCookieHeaders(freshJar, true),
+                                                        reqPayload,
+                                                        freshJar);
+                                        JSONObject rj = parseJsonSafe(r.body);
+                                        JSONArray rRows =
+                                                rj != null ? rj.optJSONArray("data") : null;
+                                        JSONObject rRow =
+                                                rRows != null && rRows.length() > 0
+                                                        ? rRows.optJSONObject(0)
+                                                        : null;
+                                        String freshUrl =
+                                                rRow != null
+                                                        ? normalizeHttpsUrl(
+                                                                rRow.optString("download_url", ""))
+                                                        : null;
+                                        if (freshUrl == null) return null;
+                                        return new RefreshedLease(
+                                                freshUrl,
+                                                buildQuarkMediaHeaders(freshUrl, freshJar));
+                                    } catch (JSONException je) {
+                                        throw new IOException(je);
+                                    }
+                                };
+                        originalProxyUrl =
+                                registerLease(
+                                        address, mediaHeaders, ".quark.cn", guard, origRefresher);
                     }
                 }
             }
@@ -930,8 +996,74 @@ final class TvCloudShareResolver {
                     if (u == null) continue;
                     if (topTranscodedVariant == null) topTranscodedVariant = v;
                     String label = formatQuarkResLabel(v.optString("resolution", ""));
+                    final String targetRes = v.optString("resolution", "");
+                    final String savedFid = ownedFid;
+                    final String playEndpoint = playApi;
                     Map<String, String> playHeaders = buildQuarkMediaHeaders(u, cookies);
-                    String proxyUrl = registerLease(u, playHeaders, ".quark.cn", guard);
+                    LeaseRefresher transcodeRefresher =
+                            () -> {
+                                if (!guard.isCurrent()) return null;
+                                String latest =
+                                        NetdiskCookieSync.approvedCredentials(app, config, site)
+                                                .get("quark");
+                                if (latest == null || latest.isEmpty()) {
+                                    latest = expectedQuark.get();
+                                }
+                                String rotated = refreshedQuarkCookie(app, latest);
+                                if (!rotated.isEmpty()) {
+                                    expectedQuark.set(rotated);
+                                    latest = rotated;
+                                }
+                                Map<String, String> freshJar =
+                                        new LinkedHashMap<>(parseCookieMap(latest));
+                                try {
+                                    String reqPayload =
+                                            new JSONObject()
+                                                    .put("fid", savedFid)
+                                                    .put(
+                                                            "resolutions",
+                                                            "4k,2k,super,high,normal,low")
+                                                    .put("supports", "fmp4")
+                                                    .toString();
+                                    HttpRes pr =
+                                            httpRequest(
+                                                    "POST",
+                                                    playEndpoint,
+                                                    quarkCookieHeaders(freshJar, true),
+                                                    reqPayload,
+                                                    freshJar);
+                                    JSONObject pj = parseJsonSafe(pr.body);
+                                    JSONObject pd = pj != null ? pj.optJSONObject("data") : null;
+                                    JSONArray vl =
+                                            pd != null ? pd.optJSONArray("video_list") : null;
+                                    if (vl == null) return null;
+                                    String freshUrl = null;
+                                    for (int i = 0; i < vl.length(); i++) {
+                                        JSONObject cand = vl.optJSONObject(i);
+                                        if (cand == null) continue;
+                                        JSONObject cvi = cand.optJSONObject("video_info");
+                                        String cu =
+                                                normalizeHttpsUrl(
+                                                        cvi != null
+                                                                ? cvi.optString("url", "")
+                                                                : "");
+                                        if (cu == null) continue;
+                                        if (targetRes.equalsIgnoreCase(
+                                                cand.optString("resolution", ""))) {
+                                            freshUrl = cu;
+                                            break;
+                                        }
+                                        if (freshUrl == null) freshUrl = cu;
+                                    }
+                                    if (freshUrl == null) return null;
+                                    return new RefreshedLease(
+                                            freshUrl, buildQuarkMediaHeaders(freshUrl, freshJar));
+                                } catch (JSONException je) {
+                                    throw new IOException(je);
+                                }
+                            };
+                    String proxyUrl =
+                            registerLease(u, playHeaders, ".quark.cn", guard, transcodeRefresher);
                     transcodedPairs.add(label);
                     transcodedPairs.add(proxyUrl);
                 }
@@ -981,6 +1113,68 @@ final class TvCloudShareResolver {
                 "CloudPlayback",
                 "TV Quark share resolved directly (" + (qualityPairs.size() / 2) + " variants)");
         return result.toString();
+    }
+
+    /**
+     * Refreshes a Quark cookie header via official {@code drive-pc.quark.cn/1/clouddrive/config}
+     * (and {@code /member} fallback) so rotated short-lived {@code __puus} tokens never trigger
+     * HTTP 412 on subsequent playback sessions. Falls back to {@code grantedCookie} on transient
+     * network failures while propagating explicit auth expiry (HTTP 401 / code 31001..31003).
+     */
+    static String refreshedQuarkCookie(Context context, String grantedCookie) throws IOException {
+        if (grantedCookie == null || grantedCookie.trim().isEmpty()) return "";
+        String trimmed = grantedCookie.trim();
+        Map<String, String> parsed = parseCookieMap(trimmed);
+        boolean hasPus = !cookieValueIgnoreCase(parsed, "__pus").isEmpty();
+        boolean hadPuus = !cookieValueIgnoreCase(parsed, "__puus").isEmpty();
+        if (!hasPus) return trimmed;
+        Map<String, String> cookies = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : parsed.entrySet()) {
+            if ("__puus".equalsIgnoreCase(e.getKey())) continue;
+            cookies.put(e.getKey(), e.getValue());
+        }
+        try {
+            String url = QUARK_DRIVE_BASE + "/1/clouddrive/config?pr=ucpro&fr=pc";
+            HttpRes res =
+                    httpRequest("GET", url, quarkCookieHeaders(cookies, false), null, cookies);
+            checkQuarkAuthFailure(res);
+            if (cookieValueIgnoreCase(cookies, "__puus").isEmpty()) {
+                String memberUrl =
+                        QUARK_DRIVE_BASE
+                                + "/1/clouddrive/member?pr=ucpro&fr=pc&uc_param_str=&fetch_subscribe=true&_ch=home&fetch_identity=true";
+                HttpRes mRes =
+                        httpRequest(
+                                "GET",
+                                memberUrl,
+                                quarkCookieHeaders(cookies, false),
+                                null,
+                                cookies);
+                checkQuarkAuthFailure(mRes);
+            }
+        } catch (CloudAuthExpiredException authExpired) {
+            throw authExpired;
+        } catch (IOException transientErr) {
+            return trimmed;
+        }
+        if (cookieValueIgnoreCase(cookies, "__puus").isEmpty()) {
+            return hadPuus ? trimmed : formatCookieMap(cookies);
+        }
+        String refreshed = formatCookieMap(cookies);
+        if (context != null && !refreshed.isEmpty() && !refreshed.equals(trimmed)) {
+            NetdiskCookieSync.rotateExistingCredentialInPlace(context, "quark", trimmed, refreshed);
+        }
+        return refreshed;
+    }
+
+    static void rotateVaultQuarkCookieBestEffort(Context context) {
+        if (context == null) return;
+        try {
+            String quark = NetdiskCookieSync.readVaultMap(context).get("quark");
+            if (quark != null && !quark.isEmpty()) {
+                refreshedQuarkCookie(context, quark);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     /** Refreshes a UC cookie header via official {@code pc-api.uc.cn/1/clouddrive/config}. */
@@ -1044,15 +1238,20 @@ final class TvCloudShareResolver {
         final Context app = context.getApplicationContext();
         final String granted = grantedCookie.trim();
         final String grantedTv = grantedUcTvToken == null ? "" : grantedUcTvToken.trim();
+        final java.util.concurrent.atomic.AtomicReference<String> expectedUc =
+                new java.util.concurrent.atomic.AtomicReference<>(granted);
         final AccessGuard guard =
-                () ->
-                        granted.equals(
-                                NetdiskCookieSync.approvedCredentials(app, config, site).get("uc"));
+                () -> {
+                    String cur = NetdiskCookieSync.approvedCredentials(app, config, site).get("uc");
+                    return cur != null && (cur.equals(expectedUc.get()) || cur.equals(granted));
+                };
         final AccessGuard tvGuard =
                 () -> {
                     Map<String, String> approvedNow =
                             NetdiskCookieSync.approvedCredentials(app, config, site);
-                    return granted.equals(approvedNow.get("uc"))
+                    String curUc = approvedNow.get("uc");
+                    return curUc != null
+                            && (curUc.equals(expectedUc.get()) || curUc.equals(granted))
                             && grantedTv.equals(approvedNow.get("uc_tv"));
                 };
         if (!guard.isCurrent()) return null;
@@ -1115,6 +1314,12 @@ final class TvCloudShareResolver {
 
         String freshCookie = refreshedUcCookie(granted);
         if (freshCookie.isEmpty() || !guard.isCurrent()) return null;
+        if (!freshCookie.equals(granted)) {
+            if (NetdiskCookieSync.rotateExistingCredentialInPlace(
+                    app, "uc", granted, freshCookie)) {
+                expectedUc.set(freshCookie);
+            }
+        }
         Map<String, String> cookies = new LinkedHashMap<>(parseCookieMap(freshCookie));
 
         // 0. UC Dual-Mode TV OpenAPI acceleration (save with PC Cookie① + stream via UC TV Token②)

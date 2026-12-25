@@ -103,13 +103,15 @@ final class TvNasWorkspace {
             setActiveNasSiteKey(a, preferredSite.key);
         }
         setMode(a, MODE_NAS);
-        a.home();
+        if (a.back != null) a.back.clear();
+        a.open(new MainActivity.Screen(a::home), false);
     }
 
     static void enterMarcoMode(MainActivity a) {
         if (a == null || a.isFinishing()) return;
         setMode(a, MODE_MARCO);
-        a.home();
+        if (a.back != null) a.back.clear();
+        a.open(new MainActivity.Screen(a::home), false);
     }
 
     /**

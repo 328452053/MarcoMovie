@@ -1406,6 +1406,7 @@ public class TextView extends View {
     public void setAllCaps(boolean allCaps) {}
     public void setIncludeFontPadding(boolean include) {}
     public void setSingleLine(boolean singleLine) {}
+    public void setMinLines(int minLines) {}
     public void setMaxLines(int maxLines) {}
     public void setEllipsize(TextUtils.TruncateAt where) {}
     public void setMinWidth(int minWidth) { setMinimumWidth(minWidth); }

@@ -243,13 +243,20 @@ public final class HlsStreamProxy {
         double durationSec;
         boolean adUrlHint;
         String hostPathPrefix = "";
+        String keySignature = "NONE";
+        boolean entryRecorded;
+        String entryKeySignature = "NONE";
+        String entryKeyLine;
+        String exitKeySignature = "NONE";
+        String namePatternSignature = "";
     }
 
     /**
-     * Conservative VOD discontinuity ad-block filter. Only removes bounded short blocks (<= 60s,
-     * <= 20 segments) separated by {@code #EXT-X-DISCONTINUITY} whose host/directory prefix differs
-     * from the dominant feature-film blocks or whose segment URLs match explicit ad markers. Never
-     * removes more than 40% of total playlist duration.
+     * Conservative VOD discontinuity ad-block filter. Only removes bounded short blocks (<= 60s, <=
+     * 20 segments) separated by {@code #EXT-X-DISCONTINUITY} whose host/directory prefix, {@code
+     * #EXT-X-KEY} encryption signature, or segment filename pattern differs from the dominant
+     * feature-film blocks or whose segment URLs match explicit ad markers. Never removes more than
+     * 40% of total playlist duration.
      */
     static List<String> stripDiscontinuityAds(List<String> lines, String baseUrl) {
         boolean isVod = false;
@@ -270,6 +277,9 @@ public final class HlsStreamProxy {
         SegmentBlock current = null;
         boolean inFooter = false;
         double pendingDuration = 0.0;
+        String activeKeySignature = "NONE";
+        String activeKeyLine = null;
+        String pendingIntraKeyLine = null;
 
         for (String line : lines) {
             String t = line.trim();
@@ -283,22 +293,52 @@ public final class HlsStreamProxy {
                 continue;
             }
             if ("#EXT-X-DISCONTINUITY".equals(t)) {
+                pendingIntraKeyLine = null;
                 current = new SegmentBlock();
+                current.keySignature = activeKeySignature;
+                current.exitKeySignature = activeKeySignature;
                 blocks.add(current);
                 pendingDuration = 0.0;
+                continue;
+            }
+            if (t.startsWith("#EXT-X-KEY:")) {
+                activeKeySignature = parseExtXKeySignature(t, baseUrl);
+                activeKeyLine = "NONE".equals(activeKeySignature) ? null : line;
+                if (current != null && current.entryRecorded) {
+                    // Defer emitting an intra-block #EXT-X-KEY until a segment in the SAME block
+                    // actually consumes it; if #EXT-X-DISCONTINUITY follows immediately, this key
+                    // belongs to the upcoming block and must not taint the current block.
+                    pendingIntraKeyLine = line;
+                }
                 continue;
             }
             boolean isSegmentMeta =
                     t.startsWith("#EXTINF:")
                             || t.startsWith("#EXT-X-BYTERANGE:")
                             || t.startsWith("#EXT-X-PROGRAM-DATE-TIME:");
-            if (current == null && (isSegmentMeta || (!t.isEmpty() && !t.startsWith("#")))) {
+            boolean isSegmentUri = !t.isEmpty() && !t.startsWith("#");
+            if (current == null && (isSegmentMeta || isSegmentUri)) {
                 current = new SegmentBlock();
+                current.keySignature = activeKeySignature;
+                current.exitKeySignature = activeKeySignature;
                 blocks.add(current);
             }
             if (current == null) {
                 header.add(line);
                 continue;
+            }
+            if (isSegmentMeta || isSegmentUri) {
+                if (!current.entryRecorded) {
+                    current.entryRecorded = true;
+                    current.entryKeySignature = activeKeySignature;
+                    current.entryKeyLine = activeKeyLine;
+                    current.keySignature = activeKeySignature;
+                    current.exitKeySignature = activeKeySignature;
+                } else if (pendingIntraKeyLine != null) {
+                    current.lines.add(pendingIntraKeyLine);
+                    pendingIntraKeyLine = null;
+                    current.exitKeySignature = activeKeySignature;
+                }
             }
             current.lines.add(line);
             if (t.startsWith("#EXTINF:")) {
@@ -310,13 +350,17 @@ public final class HlsStreamProxy {
                         pendingDuration = 0.0;
                     }
                 }
-            } else if (!t.isEmpty() && !t.startsWith("#")) {
+            } else if (isSegmentUri) {
                 current.segmentCount++;
                 current.durationSec += pendingDuration;
                 pendingDuration = 0.0;
+                current.exitKeySignature = activeKeySignature;
                 String resolved = resolveUrl(baseUrl, t);
                 if (current.hostPathPrefix.isEmpty()) {
                     current.hostPathPrefix = urlPrefixSignature(resolved);
+                }
+                if (current.namePatternSignature.isEmpty()) {
+                    current.namePatternSignature = segmentFilenameSignature(resolved);
                 }
                 String lower = resolved.toLowerCase(Locale.ROOT);
                 if (lower.contains("/ad/")
@@ -332,12 +376,23 @@ public final class HlsStreamProxy {
         if (blocks.size() < 2) return lines;
 
         Map<String, Double> prefixDurations = new LinkedHashMap<>();
+        Map<String, Double> keyDurations = new LinkedHashMap<>();
+        Map<String, Double> nameDurations = new LinkedHashMap<>();
         double totalDuration = 0.0;
         for (SegmentBlock b : blocks) {
             totalDuration += b.durationSec;
             if (!b.hostPathPrefix.isEmpty()) {
                 Double prev = prefixDurations.get(b.hostPathPrefix);
                 prefixDurations.put(b.hostPathPrefix, (prev == null ? 0.0 : prev) + b.durationSec);
+            }
+            if (!b.keySignature.isEmpty()) {
+                Double prevK = keyDurations.get(b.keySignature);
+                keyDurations.put(b.keySignature, (prevK == null ? 0.0 : prevK) + b.durationSec);
+            }
+            if (!b.namePatternSignature.isEmpty()) {
+                Double prevN = nameDurations.get(b.namePatternSignature);
+                nameDurations.put(
+                        b.namePatternSignature, (prevN == null ? 0.0 : prevN) + b.durationSec);
             }
         }
         if (totalDuration <= 0.0) return lines;
@@ -348,6 +403,22 @@ public final class HlsStreamProxy {
             if (entry.getValue() > dominantDuration) {
                 dominantDuration = entry.getValue();
                 dominantPrefix = entry.getKey();
+            }
+        }
+        String dominantKey = "";
+        double dominantKeyDuration = -1.0;
+        for (Map.Entry<String, Double> entry : keyDurations.entrySet()) {
+            if (entry.getValue() > dominantKeyDuration) {
+                dominantKeyDuration = entry.getValue();
+                dominantKey = entry.getKey();
+            }
+        }
+        String dominantNamePat = "";
+        double dominantNameDuration = -1.0;
+        for (Map.Entry<String, Double> entry : nameDurations.entrySet()) {
+            if (entry.getValue() > dominantNameDuration) {
+                dominantNameDuration = entry.getValue();
+                dominantNamePat = entry.getKey();
             }
         }
 
@@ -361,7 +432,21 @@ public final class HlsStreamProxy {
                     !dominantPrefix.isEmpty()
                             && !b.hostPathPrefix.isEmpty()
                             && !dominantPrefix.equals(b.hostPathPrefix);
-            boolean likelyAd = shortBlock && (b.adUrlHint || (i > 0 && foreignPrefix));
+            boolean keyMismatch =
+                    dominantKeyDuration >= totalDuration * 0.60
+                            && !dominantKey.isEmpty()
+                            && !b.keySignature.isEmpty()
+                            && !dominantKey.equals(b.keySignature);
+            boolean namePatternMismatch =
+                    dominantNameDuration >= totalDuration * 0.60
+                            && !dominantNamePat.isEmpty()
+                            && !b.namePatternSignature.isEmpty()
+                            && !dominantNamePat.equals(b.namePatternSignature);
+            boolean likelyAd =
+                    shortBlock
+                            && (b.adUrlHint
+                                    || keyMismatch
+                                    || (i > 0 && (foreignPrefix || namePatternMismatch)));
             if (likelyAd) {
                 removedDuration += b.durationSec;
             } else {
@@ -373,12 +458,64 @@ public final class HlsStreamProxy {
         }
         List<String> rebuilt = new ArrayList<>(lines.size());
         rebuilt.addAll(header);
+        String emittedKeySig = "NONE";
         for (int i = 0; i < kept.size(); i++) {
+            SegmentBlock b = kept.get(i);
             if (i > 0) rebuilt.add("#EXT-X-DISCONTINUITY");
-            rebuilt.addAll(kept.get(i).lines);
+            if (b.entryRecorded && !b.entryKeySignature.equals(emittedKeySig)) {
+                if (b.entryKeyLine != null && !"NONE".equals(b.entryKeySignature)) {
+                    rebuilt.add(b.entryKeyLine);
+                } else {
+                    rebuilt.add("#EXT-X-KEY:METHOD=NONE");
+                }
+                emittedKeySig = b.entryKeySignature;
+            }
+            rebuilt.addAll(b.lines);
+            if (b.entryRecorded) {
+                emittedKeySig = b.exitKeySignature;
+            }
         }
         rebuilt.addAll(footer);
         return rebuilt;
+    }
+
+    private static String parseExtXKeySignature(String tagLine, String baseUrl) {
+        if (tagLine == null) return "NONE";
+        String upper = tagLine.toUpperCase(Locale.ROOT);
+        if (upper.contains("METHOD=NONE")) return "NONE";
+        Matcher um = URI_ATTR.matcher(tagLine);
+        if (um.find()) {
+            String rawUri = um.group(1);
+            String resolved = resolveUrl(baseUrl, rawUri);
+            int q = resolved.indexOf('?');
+            String clean = q >= 0 ? resolved.substring(0, q) : resolved;
+            return "KEY:" + clean;
+        }
+        return "KEY:INLINE";
+    }
+
+    private static String segmentFilenameSignature(String resolvedUrl) {
+        if (resolvedUrl == null || resolvedUrl.isEmpty()) return "";
+        try {
+            String clean = resolvedUrl.split("[?#]", 2)[0];
+            int slash = clean.lastIndexOf('/');
+            String file = slash >= 0 ? clean.substring(slash + 1) : clean;
+            if (file.isEmpty()) return "";
+            int dot = file.lastIndexOf('.');
+            String stem = dot > 0 ? file.substring(0, dot) : file;
+            String ext = dot > 0 ? file.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+            if (stem.matches("\\d+")) {
+                return "num:" + (stem.length() >= 8 ? "long" : "seq") + ":" + ext;
+            }
+            if (stem.matches("(?i)[0-9a-f]{16,64}")) {
+                return "hex:" + stem.length() + ":" + ext;
+            }
+            String prefix = stem.replaceAll("\\d+$", "");
+            if (prefix.length() > 8) prefix = prefix.substring(0, 8);
+            return "stem:" + prefix.toLowerCase(Locale.ROOT) + ":" + ext;
+        } catch (Exception ignored) {
+            return "";
+        }
     }
 
     private static String urlPrefixSignature(String url) {
@@ -570,6 +707,7 @@ public final class HlsStreamProxy {
                             && (n = bodyStream.read(buf, 0, (int) Math.min(buf.length, remaining)))
                                     != -1) {
                         if (n > 0) {
+                            if (skipProbe) MediaDiskCache.recordUpstreamBytes(n);
                             out.write(buf, 0, n);
                             remaining -= n;
                         }
@@ -577,6 +715,7 @@ public final class HlsStreamProxy {
                 } else {
                     while ((n = bodyStream.read(buf)) != -1) {
                         if (n == 0) continue;
+                        if (skipProbe) MediaDiskCache.recordUpstreamBytes(n);
                         out.write(
                                 (Integer.toHexString(n) + "\r\n")
                                         .getBytes(StandardCharsets.US_ASCII));
@@ -584,6 +723,12 @@ public final class HlsStreamProxy {
                         out.write(new byte[] {13, 10});
                     }
                     out.write("0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                }
+                if (!skipProbe && finalLength > 0) {
+                    // Record bytes read after the 64 KiB probe prefix
+                    long postProbe =
+                            Math.max(0L, finalLength - Math.max(0, PROBE_LIMIT - strippedOffset));
+                    if (postProbe > 0L) MediaDiskCache.recordUpstreamBytes(postProbe);
                 }
                 out.flush();
                 return false;
@@ -608,6 +753,7 @@ public final class HlsStreamProxy {
         while (total < maxBytes) {
             int n = in.read(dst, total, maxBytes - total);
             if (n < 0) break;
+            if (n > 0) MediaDiskCache.recordUpstreamBytes(n);
             total += n;
         }
         return total;
@@ -619,6 +765,7 @@ public final class HlsStreamProxy {
         int n;
         int total = 0;
         while ((n = in.read(buf)) != -1) {
+            if (n > 0) MediaDiskCache.recordUpstreamBytes(n);
             total += n;
             if (total > maxBytes) throw new IOException("HLS playlist too large");
             out.write(buf, 0, n);

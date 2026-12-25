@@ -176,23 +176,170 @@ public class MoviePlayer {
 
     private static volatile String sDefaultUserAgent = null;
     private static volatile OkHttpClient sharedMediaHttp;
+    private static final int MEDIA_SOCKET_RCVBUF_BYTES = 512 * 1024;
+
+    private static javax.net.SocketFactory buildHighThroughputSocketFactory() {
+        final javax.net.SocketFactory delegate = javax.net.SocketFactory.getDefault();
+        return new javax.net.SocketFactory() {
+            private java.net.Socket tune(java.net.Socket s) {
+                if (s != null) {
+                    try {
+                        s.setReceiveBufferSize(MEDIA_SOCKET_RCVBUF_BYTES);
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        s.setTcpNoDelay(true);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                return s;
+            }
+
+            @Override
+            public java.net.Socket createSocket() throws java.io.IOException {
+                return tune(delegate.createSocket());
+            }
+
+            @Override
+            public java.net.Socket createSocket(String host, int port) throws java.io.IOException {
+                return tune(delegate.createSocket(host, port));
+            }
+
+            @Override
+            public java.net.Socket createSocket(
+                    String host, int port, java.net.InetAddress localHost, int localPort)
+                    throws java.io.IOException {
+                return tune(delegate.createSocket(host, port, localHost, localPort));
+            }
+
+            @Override
+            public java.net.Socket createSocket(java.net.InetAddress host, int port)
+                    throws java.io.IOException {
+                return tune(delegate.createSocket(host, port));
+            }
+
+            @Override
+            public java.net.Socket createSocket(
+                    java.net.InetAddress address,
+                    int port,
+                    java.net.InetAddress localAddress,
+                    int localPort)
+                    throws java.io.IOException {
+                return tune(delegate.createSocket(address, port, localAddress, localPort));
+            }
+        };
+    }
 
     static OkHttpClient mediaHttpClient() {
         OkHttpClient existing = sharedMediaHttp;
         if (existing != null) return existing;
         synchronized (MoviePlayer.class) {
             if (sharedMediaHttp == null) {
-                sharedMediaHttp =
+                Cms.ensureApi23RootTrust();
+                java.util.concurrent.ThreadPoolExecutor exec =
+                        new java.util.concurrent.ThreadPoolExecutor(
+                                4,
+                                32,
+                                30L,
+                                TimeUnit.SECONDS,
+                                new java.util.concurrent.LinkedBlockingQueue<Runnable>(),
+                                r -> {
+                                    Thread t = new Thread(r, "marco-tv-media-http");
+                                    t.setDaemon(true);
+                                    return t;
+                                });
+                exec.allowCoreThreadTimeOut(true);
+                okhttp3.Dispatcher dispatcher = new okhttp3.Dispatcher(exec);
+                dispatcher.setMaxRequests(64);
+                dispatcher.setMaxRequestsPerHost(24);
+                OkHttpClient.Builder builder =
                         new OkHttpClient.Builder()
+                                .dispatcher(dispatcher)
+                                .dns(TvDualStackHttp.dualStackSystemDns())
+                                .proxySelector(TvDualStackHttp.dynamicProxySelector())
+                                .connectionSpecs(TvDualStackHttp.tlsConnectionSpecs())
+                                .socketFactory(buildHighThroughputSocketFactory())
                                 .connectTimeout(20, TimeUnit.SECONDS)
                                 .readTimeout(45, TimeUnit.SECONDS)
                                 .followRedirects(true)
                                 .followSslRedirects(true)
                                 .retryOnConnectionFailure(true)
-                                .connectionPool(new ConnectionPool(8, 5, TimeUnit.MINUTES))
-                                .build();
+                                .fastFallback(true)
+                                .connectionPool(new ConnectionPool(24, 5, TimeUnit.MINUTES));
+                TvDualStackHttp.applyApi23TrustIfNeeded(builder);
+                sharedMediaHttp = builder.build();
             }
             return sharedMediaHttp;
+        }
+    }
+
+    static int effectiveMemoryClassMb(Context context) {
+        if (context == null) return 128;
+        try {
+            android.app.ActivityManager am =
+                    (android.app.ActivityManager)
+                            context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return 128;
+            boolean lowRam = android.os.Build.VERSION.SDK_INT >= 19 && am.isLowRamDevice();
+            int base = am.getMemoryClass();
+            if (!lowRam
+                    && context.getApplicationInfo() != null
+                    && (context.getApplicationInfo().flags
+                                    & android.content.pm.ApplicationInfo.FLAG_LARGE_HEAP)
+                            != 0) {
+                int large = am.getLargeMemoryClass();
+                if (large > base) return large;
+            }
+            return base > 0 ? base : 128;
+        } catch (Throwable ignored) {
+            return 128;
+        }
+    }
+
+    static final class SafeExoTrackSelection
+            extends androidx.media3.exoplayer.trackselection.ForwardingTrackSelection {
+        SafeExoTrackSelection(androidx.media3.exoplayer.trackselection.ExoTrackSelection inner) {
+            super(inner);
+        }
+
+        @Override
+        public boolean excludeTrack(int index, long exclusionDurationMs) {
+            if (index < 0 || index >= length()) return false;
+            return super.excludeTrack(index, exclusionDurationMs);
+        }
+
+        @Override
+        public boolean isTrackExcluded(int index, long nowMs) {
+            if (index < 0 || index >= length()) return false;
+            return super.isTrackExcluded(index, nowMs);
+        }
+    }
+
+    static final class SafeExoTrackSelectionFactory
+            implements androidx.media3.exoplayer.trackselection.ExoTrackSelection.Factory {
+        private final androidx.media3.exoplayer.trackselection.ExoTrackSelection.Factory delegate;
+
+        SafeExoTrackSelectionFactory(
+                androidx.media3.exoplayer.trackselection.ExoTrackSelection.Factory delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public androidx.media3.exoplayer.trackselection.ExoTrackSelection[] createTrackSelections(
+                androidx.media3.exoplayer.trackselection.ExoTrackSelection.Definition[] definitions,
+                androidx.media3.exoplayer.upstream.BandwidthMeter bandwidthMeter,
+                androidx.media3.exoplayer.source.MediaSource.MediaPeriodId mediaPeriodId,
+                androidx.media3.common.Timeline timeline) {
+            androidx.media3.exoplayer.trackselection.ExoTrackSelection[] raw =
+                    delegate.createTrackSelections(
+                            definitions, bandwidthMeter, mediaPeriodId, timeline);
+            if (raw == null) return null;
+            for (int i = 0; i < raw.length; i++) {
+                if (raw[i] != null && !(raw[i] instanceof SafeExoTrackSelection)) {
+                    raw[i] = new SafeExoTrackSelection(raw[i]);
+                }
+            }
+            return raw;
         }
     }
 
@@ -249,6 +396,8 @@ public class MoviePlayer {
     private final java.util.concurrent.atomic.AtomicLong transferredBytesTotal =
             new java.util.concurrent.atomic.AtomicLong(0L);
     private volatile boolean transferCounterInstalled;
+    private volatile boolean trackUpstreamProxyBytes;
+    private volatile long upstreamProxyBaselineBytes;
     private long lastRateBytesSample;
     private long lastRateTimeMs;
     private volatile long lastMeasuredBytesPerSec = -1L;
@@ -557,11 +706,17 @@ public class MoviePlayer {
     }
 
     public long networkSpeedBytesPerSec() {
-        if (!transferCounterInstalled) {
+        if (!transferCounterInstalled && !trackUpstreamProxyBytes) {
             return -1L;
         }
         long now = android.os.SystemClock.elapsedRealtime();
-        long total = transferredBytesTotal.get();
+        long total =
+                trackUpstreamProxyBytes
+                        ? Math.max(
+                                0L,
+                                MediaDiskCache.totalUpstreamNetworkBytes()
+                                        - upstreamProxyBaselineBytes)
+                        : transferredBytesTotal.get();
         if (lastRateTimeMs <= 0L) {
             lastRateTimeMs = now;
             lastRateBytesSample = total;
@@ -569,7 +724,7 @@ public class MoviePlayer {
         }
         long dt = now - lastRateTimeMs;
         if (dt >= 250L) {
-            long delta = total - lastRateBytesSample;
+            long delta = Math.max(0L, total - lastRateBytesSample);
             long rate = NetworkSpeedMonitor.computeRateBytesPerSec(delta, dt);
             lastRateTimeMs = now;
             lastRateBytesSample = total;
@@ -651,14 +806,13 @@ public class MoviePlayer {
                     android.content.SharedPreferences initialPrefs =
                             this.context.getSharedPreferences(Prefs.FILE, 0);
                     int userDecoder = initialPrefs.getInt(Prefs.DECODER_MODE, 0);
-                    int memoryClassMb = 128;
+                    int memoryClassMb = effectiveMemoryClassMb(this.context);
                     boolean lowRamDevice = false;
                     try {
                         android.app.ActivityManager am =
                                 (android.app.ActivityManager)
                                         this.context.getSystemService(Context.ACTIVITY_SERVICE);
                         if (am != null) {
-                            memoryClassMb = am.getMemoryClass();
                             lowRamDevice =
                                     android.os.Build.VERSION.SDK_INT >= 19 && am.isLowRamDevice();
                         }
@@ -733,8 +887,15 @@ public class MoviePlayer {
                             resolveLoadControlProfile(
                                     memoryClassMb, lowRamDevice, userBufferSec, this.ijkMode);
                     loadControl = new TvExoLoadControl(loadProfile, memoryClassMb, lowRamDevice);
+                    androidx.media3.exoplayer.trackselection.DefaultTrackSelector trackSelector =
+                            new androidx.media3.exoplayer.trackselection.DefaultTrackSelector(
+                                    this.context,
+                                    new SafeExoTrackSelectionFactory(
+                                            new androidx.media3.exoplayer.trackselection
+                                                    .AdaptiveTrackSelection.Factory()));
                     exo =
                             new ExoPlayer.Builder(this.context, renderers)
+                                    .setTrackSelector(trackSelector)
                                     .setVideoChangeFrameRateStrategy(
                                             C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
                                     .setLoadControl(loadControl)
@@ -1544,7 +1705,9 @@ public class MoviePlayer {
         return out;
     }
 
-    /** Arm Media3 before buffering so audio focus and the playback clock are ready at STATE_READY. */
+    /**
+     * Arm Media3 before buffering so audio focus and the playback clock are ready at STATE_READY.
+     */
     void prepareForForegroundVod(boolean startWhenReady) {
         if (startWhenReady && exo != null) {
             exo.setPlayWhenReady(true);
@@ -1746,6 +1909,10 @@ public class MoviePlayer {
                         fnosSess != null
                                 ? FnosClient.normalizeBaseUrl(fnosSess.optString("baseUrl", ""))
                                 : "";
+                final String fnosFnId =
+                        fnosSess != null
+                                ? FnosClient.extractFnId(fnosSess.optString("fnId", ""))
+                                : "";
                 if (!fnosToken.isEmpty() && !fnosBase.isEmpty()) {
                     final okhttp3.HttpUrl fnosServer = okhttp3.HttpUrl.parse(fnosBase);
                     if (fnosServer != null
@@ -1766,6 +1933,19 @@ public class MoviePlayer {
                                                                             .equals(dest.host())
                                                                     && fnosServer.port()
                                                                             == dest.port();
+                                                    if (!same && "https".equals(dest.scheme())) {
+                                                        String effectiveFnId =
+                                                                !fnosFnId.isEmpty()
+                                                                        ? fnosFnId
+                                                                        : FnosClient.extractFnId(
+                                                                                fnosBase);
+                                                        same =
+                                                                FnosAccounts
+                                                                        .sameOriginOrTrustedFnRelay(
+                                                                                fnosBase,
+                                                                                effectiveFnId,
+                                                                                dest.toString());
+                                                    }
                                                     okhttp3.Request.Builder rb = req.newBuilder();
                                                     if (same) {
                                                         String path = dest.encodedPath();
@@ -1935,6 +2115,9 @@ public class MoviePlayer {
                 }
             } catch (Throwable ignored) {
             }
+            trackUpstreamProxyBytes = inProcessProxy;
+            upstreamProxyBaselineBytes =
+                    inProcessProxy ? MediaDiskCache.totalUpstreamNetworkBytes() : 0L;
             transferCounterInstalled =
                     !inProcessProxy && !NetworkSpeedMonitor.isLocalMediaUrl(addrStr);
             OkHttpDataSource.Factory http =
@@ -2401,12 +2584,37 @@ public class MoviePlayer {
                 });
     }
 
+    private long lastExoSeekAtMs;
+    private boolean rapidKeyframeSeekActive;
+    private final Runnable restoreExactSeekParameters =
+            () -> {
+                rapidKeyframeSeekActive = false;
+                if (!released && exo != null) {
+                    exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.DEFAULT);
+                }
+            };
+
     public void seekTo(int ms) {
         onMain(
                 () -> {
                     check();
                     int clamped = Math.max(0, ms);
                     int prePos = milliseconds(exo.getCurrentPosition());
+                    long now = android.os.SystemClock.elapsedRealtime();
+                    boolean rapidConsecutive =
+                            lastExoSeekAtMs > 0L && (now - lastExoSeekAtMs) < 650L;
+                    lastExoSeekAtMs = now;
+                    if (rapidConsecutive && !rapidKeyframeSeekActive) {
+                        // Switch rapid consecutive seeks to CLOSEST_SYNC so hardware MediaCodec
+                        // renders sync keyframes in 1 packet instead of thrashing mid-GOP preroll.
+                        rapidKeyframeSeekActive = true;
+                        exo.setSeekParameters(
+                                androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC);
+                    }
+                    if (rapidKeyframeSeekActive) {
+                        main.removeCallbacks(restoreExactSeekParameters);
+                        main.postDelayed(restoreExactSeekParameters, 850L);
+                    }
                     loadControl.finishInitialTransfer();
                     exoPendingSeekGen = beginSeek(clamped, prePos);
                     exoSeekDiscontinuitySeen = false;
@@ -2704,6 +2912,10 @@ public class MoviePlayer {
 
     public int getLastErrorTrack() {
         return onMain(() -> lastErrorTrack);
+    }
+
+    public int getLastHttpStatus() {
+        return onMain(() -> lastHttpStatus);
     }
 
     public boolean isUsingFfmpegAudio() {
@@ -3464,6 +3676,7 @@ public class MoviePlayer {
                     if (!released) {
                         released = true;
                         main.removeCallbacks(checkDecoderStartup);
+                        main.removeCallbacks(restoreExactSeekParameters);
                         preparation++;
                         RequestScope current = probeScope;
                         if (current != null) current.cancel();
@@ -3535,8 +3748,9 @@ public class MoviePlayer {
     /**
      * Resolves the effective Media3 decoder mode. In compat/IJK mode ({@code engine=2}) with Auto
      * decoder ({@code 0}), keeps hardware-first {@code 0} ({@code EXTENSION_RENDERER_MODE_ON}) on
-     * {@code <=192MB} / low-RAM TVs so opening playback does not force {@code EXTENSION_RENDERER_MODE_PREFER}
-     * and eagerly load FFmpeg/software decoders ahead of platform hardware codecs (Issue #356).
+     * {@code <=192MB} / low-RAM TVs so opening playback does not force {@code
+     * EXTENSION_RENDERER_MODE_PREFER} and eagerly load FFmpeg/software decoders ahead of platform
+     * hardware codecs (Issue #356).
      */
     static int resolveEffectiveDecoderMode(
             int requestedDecoder,

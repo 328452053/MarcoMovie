@@ -59,7 +59,8 @@ final class TvNetdiskDriveClient {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Safari/537.36";
 
-    private static final String ALI_AUTH_TOKEN_URL = "https://auth.aliyundrive.com/v2/account/token";
+    private static final String ALI_AUTH_TOKEN_URL =
+            "https://auth.aliyundrive.com/v2/account/token";
     private static final String ALI_API_BASE = "https://api.aliyundrive.com";
     private static final String ALI_REFERER = "https://www.alipan.com/";
 
@@ -640,7 +641,9 @@ final class TvNetdiskDriveClient {
                 String thumb = o.optString("big_thumbnail", "");
                 if (thumb.isEmpty()) thumb = o.optString("preview_url", "");
                 long updatedAt = o.optLong("updated_at", 0L);
-                items.add(new DriveItem("quark", fid, name, isDir, size, thumb, "", "", "", updatedAt));
+                items.add(
+                        new DriveItem(
+                                "quark", fid, name, isDir, size, thumb, "", "", "", updatedAt));
             }
         }
         JSONObject meta = root.optJSONObject("metadata");
@@ -676,7 +679,8 @@ final class TvNetdiskDriveClient {
                 String thumb = o.optString("big_thumbnail", "");
                 if (thumb.isEmpty()) thumb = o.optString("preview_url", "");
                 long updatedAt = o.optLong("updated_at", 0L);
-                items.add(new DriveItem("uc", fid, name, isDir, size, thumb, "", "", "", updatedAt));
+                items.add(
+                        new DriveItem("uc", fid, name, isDir, size, thumb, "", "", "", updatedAt));
             }
         }
         JSONObject meta = root.optJSONObject("metadata");
@@ -710,7 +714,8 @@ final class TvNetdiskDriveClient {
                 long size = o.optLong("size", 0L);
                 String thumb = o.optString("thumbnail", "");
                 String itemDrive = o.optString("drive_id", driveId == null ? "" : driveId);
-                items.add(new DriveItem("ali", fid, name, isDir, size, thumb, "", "", itemDrive, 0L));
+                items.add(
+                        new DriveItem("ali", fid, name, isDir, size, thumb, "", "", itemDrive, 0L));
             }
         }
         String nextMarker = root.optString("next_marker", "").trim();
@@ -936,7 +941,9 @@ final class TvNetdiskDriveClient {
         }
         HttpRes res =
                 httpPostJson(
-                        ALI_API_BASE + "/adrive/v3/file/list", aliHeaders(session.accessToken), req);
+                        ALI_API_BASE + "/adrive/v3/file/list",
+                        aliHeaders(session.accessToken),
+                        req);
         if (res.code == 401) {
             throw new AuthExpiredException("ali", "阿里云盘登录已失效，请重新扫码");
         }
@@ -1034,8 +1041,11 @@ final class TvNetdiskDriveClient {
 
     private static JSONObject resolveQuarkPlayback(Context ctx, String cookie, DriveItem item)
             throws IOException, JSONException {
+        final Context appCtx = ctx == null ? null : ctx.getApplicationContext();
+        String effectiveCookie = TvCloudShareResolver.refreshedQuarkCookie(appCtx, cookie);
+        if (effectiveCookie.isEmpty()) effectiveCookie = cookie;
         Map<String, String> cookieJar =
-                new LinkedHashMap<>(TvCloudShareResolver.parseCookieMap(cookie));
+                new LinkedHashMap<>(TvCloudShareResolver.parseCookieMap(effectiveCookie));
         List<String> urlPairs = new ArrayList<>();
         // 1. Original download URL (4K/original quality, proxied via lease with Set-Cookie __puus
         //    capture and automatic 412/403 re-sign refresh)
@@ -1043,9 +1053,8 @@ final class TvNetdiskDriveClient {
         Map<String, String> mediaHeaders =
                 quarkMediaHeaders(TvCloudShareResolver.formatCookieMap(cookieJar));
         if (!dlUrl.isEmpty()) {
-            final Context appCtx = ctx == null ? null : ctx.getApplicationContext();
             final String fid = item.id;
-            final String fallbackCookie = cookie;
+            final String fallbackCookie = effectiveCookie;
             TvCloudShareResolver.LeaseRefresher refresher =
                     () -> {
                         String latest =
@@ -1053,6 +1062,8 @@ final class TvNetdiskDriveClient {
                                         ? resolveDriveCredentialReadOnly(appCtx, "quark")
                                         : fallbackCookie;
                         if (latest.isEmpty()) latest = fallbackCookie;
+                        String rotated = TvCloudShareResolver.refreshedQuarkCookie(appCtx, latest);
+                        if (!rotated.isEmpty()) latest = rotated;
                         Map<String, String> freshJar =
                                 new LinkedHashMap<>(TvCloudShareResolver.parseCookieMap(latest));
                         try {
@@ -1108,12 +1119,84 @@ final class TvNetdiskDriveClient {
                     JSONObject vi = v.optJSONObject("video_info");
                     String u = vi != null ? normalizeCloudStreamUrl(vi.optString("url", "")) : "";
                     if (u.isEmpty()) continue;
-                    String label = resolutionLabel(v.optString("resolution", ""), vi.optInt("height", 0));
+                    String label =
+                            resolutionLabel(v.optString("resolution", ""), vi.optInt("height", 0));
+                    final String targetRes = v.optString("resolution", "");
+                    final String fidForPlay = item.id;
+                    final String fallbackForPlay = effectiveCookie;
+                    TvCloudShareResolver.LeaseRefresher playRefresher =
+                            () -> {
+                                String latest =
+                                        appCtx != null
+                                                ? resolveDriveCredentialReadOnly(appCtx, "quark")
+                                                : fallbackForPlay;
+                                if (latest.isEmpty()) latest = fallbackForPlay;
+                                String rotated =
+                                        TvCloudShareResolver.refreshedQuarkCookie(appCtx, latest);
+                                if (!rotated.isEmpty()) latest = rotated;
+                                Map<String, String> freshPlayJar =
+                                        new LinkedHashMap<>(
+                                                TvCloudShareResolver.parseCookieMap(latest));
+                                try {
+                                    JSONObject rReq =
+                                            new JSONObject()
+                                                    .put("fid", fidForPlay)
+                                                    .put(
+                                                            "resolutions",
+                                                            "normal,low,high,super,2k,4k")
+                                                    .put("supports", "fmp4,m3u8");
+                                    HttpRes rRes =
+                                            httpPostJson(
+                                                    QUARK_API_BASE
+                                                            + "/1/clouddrive/file/v2/play?pr=ucpro&fr=pc",
+                                                    quarkHeaders(
+                                                            TvCloudShareResolver.formatCookieMap(
+                                                                    freshPlayJar)),
+                                                    rReq,
+                                                    freshPlayJar);
+                                    JSONObject rRoot = parseJsonSafe(rRes.body);
+                                    JSONObject rData =
+                                            rRoot != null ? rRoot.optJSONObject("data") : null;
+                                    JSONArray rVlist =
+                                            rData != null ? rData.optJSONArray("video_list") : null;
+                                    if (rVlist == null) return null;
+                                    String freshU = "";
+                                    for (int idx = 0; idx < rVlist.length(); idx++) {
+                                        JSONObject cv = rVlist.optJSONObject(idx);
+                                        JSONObject cvi =
+                                                cv != null ? cv.optJSONObject("video_info") : null;
+                                        String cu =
+                                                cvi != null
+                                                        ? normalizeCloudStreamUrl(
+                                                                cvi.optString("url", ""))
+                                                        : "";
+                                        if (cu.isEmpty() || cu.contains(".m3u8")) continue;
+                                        if (targetRes.equalsIgnoreCase(
+                                                cv.optString("resolution", ""))) {
+                                            freshU = cu;
+                                            break;
+                                        }
+                                        if (freshU.isEmpty()) freshU = cu;
+                                    }
+                                    if (freshU.isEmpty()) return null;
+                                    return new TvCloudShareResolver.RefreshedLease(
+                                            freshU,
+                                            quarkMediaHeaders(
+                                                    TvCloudShareResolver.formatCookieMap(
+                                                            freshPlayJar)));
+                                } catch (JSONException je) {
+                                    throw new IOException(je);
+                                }
+                            };
                     String leased =
                             u.contains(".m3u8")
                                     ? u
                                     : TvCloudShareResolver.registerLease(
-                                            u, playMediaHeaders, ".quark.cn", () -> true);
+                                            u,
+                                            playMediaHeaders,
+                                            ".quark.cn",
+                                            () -> true,
+                                            playRefresher);
                     urlPairs.add(label);
                     urlPairs.add(leased);
                 }
@@ -1282,7 +1365,8 @@ final class TvNetdiskDriveClient {
                     JSONObject vi = v != null ? v.optJSONObject("video_info") : null;
                     String u = vi != null ? normalizeCloudStreamUrl(vi.optString("url", "")) : "";
                     if (u.isEmpty()) continue;
-                    urlPairs.add(resolutionLabel(v.optString("resolution", ""), vi.optInt("height", 0)));
+                    urlPairs.add(
+                            resolutionLabel(v.optString("resolution", ""), vi.optInt("height", 0)));
                     urlPairs.add(
                             u.contains(".m3u8")
                                     ? u
@@ -1459,8 +1543,7 @@ final class TvNetdiskDriveClient {
             urlPairs.add(leased);
         }
         // HLS streaming fallback
-        String m3u8 =
-                BAIDU_API_BASE + "/api/streaming?path=" + enc(path) + "&type=M3U8_AUTO_1080";
+        String m3u8 = BAIDU_API_BASE + "/api/streaming?path=" + enc(path) + "&type=M3U8_AUTO_1080";
         urlPairs.add("1080P 转码");
         urlPairs.add(m3u8);
         return buildPlayerJson(urlPairs, streamHeaders);
@@ -1469,8 +1552,7 @@ final class TvNetdiskDriveClient {
     private static String fetchBaiduDownloadUrl(Map<String, String> cookieJar, String path)
             throws IOException {
         String target = new JSONArray().put(path).toString();
-        String metaUrl =
-                BAIDU_API_BASE + "/api/filemetas?target=" + enc(target) + "&dlink=1&web=1";
+        String metaUrl = BAIDU_API_BASE + "/api/filemetas?target=" + enc(target) + "&dlink=1&web=1";
         HttpRes res =
                 httpGet(
                         metaUrl,
@@ -1498,8 +1580,7 @@ final class TvNetdiskDriveClient {
         if (pc.isEmpty()) throw new IOException("115 网盘文件缺少 pickcode");
         Map<String, String> cookieJar =
                 new LinkedHashMap<>(TvCloudShareResolver.parseCookieMap(cookie));
-        String url =
-                PAN115_API_BASE + "/files/video?pickcode=" + enc(pc) + "&share_id=0&local=1";
+        String url = PAN115_API_BASE + "/files/video?pickcode=" + enc(pc) + "&share_id=0&local=1";
         HttpRes res =
                 httpGet(
                         url,
@@ -1541,8 +1622,7 @@ final class TvNetdiskDriveClient {
                         if (freshUrl.isEmpty()) return null;
                         return new TvCloudShareResolver.RefreshedLease(
                                 freshUrl,
-                                pan115MediaHeaders(
-                                        TvCloudShareResolver.formatCookieMap(freshJar)));
+                                pan115MediaHeaders(TvCloudShareResolver.formatCookieMap(freshJar)));
                     };
             urlPairs.add("在线原画");
             urlPairs.add(
@@ -1717,7 +1797,8 @@ final class TvNetdiskDriveClient {
         if (!nextRt.equals(rt) && ctx instanceof MainActivity) {
             try {
                 if (NetdiskCookieSync.hasVaultCredential(ctx, "ali")) {
-                    NetdiskCookieSync.rotateDirectDriveCredential((MainActivity) ctx, "ali", nextRt);
+                    NetdiskCookieSync.rotateDirectDriveCredential(
+                            (MainActivity) ctx, "ali", nextRt);
                 }
             } catch (Throwable ignored) {
             }
@@ -1872,7 +1953,9 @@ final class TvNetdiskDriveClient {
                     conn.setRequestProperty(e.getKey(), e.getValue());
                 }
             }
-            byte[] payload = (jsonBody == null ? "{}" : jsonBody.toString()).getBytes(StandardCharsets.UTF_8);
+            byte[] payload =
+                    (jsonBody == null ? "{}" : jsonBody.toString())
+                            .getBytes(StandardCharsets.UTF_8);
             conn.setFixedLengthStreamingMode(payload.length);
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(payload);

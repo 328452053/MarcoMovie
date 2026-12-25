@@ -611,12 +611,11 @@ public final class JsEngine implements SourceEngine {
                 site.ext instanceof JSONObject && ((JSONObject) site.ext).has("_mm_entrySource");
         if (checkedScript)
             modules.put(site.api, Cms.optSafeString((JSONObject) site.ext, "_mm_entrySource", ""));
-        String spiderOptions =
-                new JSONObject()
-                        .put(
-                                "rawExtension",
-                                site.ext instanceof String ? site.ext : JSONObject.NULL)
-                        .toString();
+        Object rawExtCandidate =
+                !inlinePython && !checkedScript && approvedExt instanceof String
+                        ? approvedExt
+                        : (site.ext instanceof String ? site.ext : JSONObject.NULL);
+        String spiderOptions = new JSONObject().put("rawExtension", rawExtCandidate).toString();
         LocalSourcePackage.PythonPackage pythonPackage =
                 !inlinePython
                                 && site.api
@@ -1567,6 +1566,43 @@ public final class JsEngine implements SourceEngine {
 
     public String player(String flag, String id) throws Exception {
         return normalizePlayerResult(call("play", flag, id, new JSONArray()));
+    }
+
+    @Override
+    public boolean supportsCustomAction() {
+        try {
+            String res =
+                    execute(
+                            () ->
+                                    Boolean.TRUE.equals(
+                                                    context.evaluate(
+                                                            "typeof globalThis.__movieSpider==='object'"
+                                                                    + "&&globalThis.__movieSpider!==null"
+                                                                    + "&&typeof globalThis.__movieSpider.action==='function'",
+                                                            "has-action.js"))
+                                            ? "1"
+                                            : "0");
+            return "1".equals(res);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    @Override
+    public String action(String action) throws Exception {
+        return execute(
+                () -> {
+                    JSONArray a = new JSONArray().put(action == null ? "" : action);
+                    String invocation =
+                            "(()=>{const fn=__movieSpider['action'];"
+                                    + "if(typeof fn!=='function')throw new Error('Spider API is missing: action');"
+                                    + "return Promise.resolve(fn.apply(__movieSpider,"
+                                    + a.toString()
+                                    + ")).then(v=>v==null?'':(typeof v==='string'?v:JSON.stringify(v)));})()";
+                    Object result = evaluateSettled(context, invocation, "source-action.js");
+                    checkBudget();
+                    return result instanceof String ? (String) result : "";
+                });
     }
 
     /** DRPY may retain its sniff flag after lazy has already resolved a media URL. */

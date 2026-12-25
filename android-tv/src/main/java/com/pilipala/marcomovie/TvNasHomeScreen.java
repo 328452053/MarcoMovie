@@ -39,8 +39,10 @@ final class TvNasHomeScreen {
     private static final int BG_CARD = 0x1effffff;
 
     private final MainActivity a;
-    private final int ticket;
+    private int ticket;
     private final int artworkScope;
+    private final java.util.concurrent.atomic.AtomicInteger loadSerial =
+            new java.util.concurrent.atomic.AtomicInteger(0);
 
     private LinearLayout contentContainer;
     private TextView statusTv;
@@ -49,7 +51,6 @@ final class TvNasHomeScreen {
 
     TvNasHomeScreen(MainActivity activity) {
         this.a = activity;
-        this.ticket = activity.generation;
         this.artworkScope = ImageLoader.newScope();
     }
 
@@ -59,6 +60,7 @@ final class TvNasHomeScreen {
 
     void show() {
         a.renderPage("", "", false);
+        this.ticket = a.generation;
         if (a.current != null) {
             a.current.home = true;
             a.current.retainedHome = null;
@@ -159,9 +161,7 @@ final class TvNasHomeScreen {
             a.toast("请先连接飞牛影视或 Emby");
             return;
         }
-        a.open(
-                new MainActivity.Screen(() -> new GlobalSearchScreen(a, "", activeSite).show()),
-                true);
+        a.openSiteSearch(activeSite, "");
     }
 
     private void chooseNasServer() {
@@ -194,7 +194,7 @@ final class TvNasHomeScreen {
                                             if (saved != null) {
                                                 TvNasWorkspace.enterNasMode(a, saved.toSite());
                                             } else {
-                                                a.home();
+                                                TvNasWorkspace.enterNasMode(a, null);
                                             }
                                         }));
             }
@@ -234,6 +234,7 @@ final class TvNasHomeScreen {
 
     private void loadContent() {
         if (!alive()) return;
+        final int reqSerial = loadSerial.incrementAndGet();
         contentContainer.removeAllViews();
         if (activeSite == null) {
             renderEmptyConnectPrompt();
@@ -244,9 +245,9 @@ final class TvNasHomeScreen {
 
         final Cms.Site targetSite = activeSite;
         if (FnosAccounts.isFnosApi(targetSite.api)) {
-            loadFnosDashboard(targetSite);
+            loadFnosDashboard(targetSite, reqSerial);
         } else {
-            loadGenericNasDashboard(targetSite);
+            loadGenericNasDashboard(targetSite, reqSerial);
         }
     }
 
@@ -341,27 +342,50 @@ final class TvNasHomeScreen {
         }
     }
 
-    private void loadFnosDashboard(final Cms.Site site) {
+    private void loadFnosDashboard(final Cms.Site site, final int reqSerial) {
         a.worker.execute(
                 () -> {
                     try {
                         FnosAccounts.Account acct = FnosAccounts.getByApi(a, site.api);
                         if (acct == null) throw new java.io.IOException("飞牛影视配置不存在");
+                        if (acct.baseUrl.isEmpty() && !acct.fnId.isEmpty()) {
+                            acct.baseUrl = FnosClient.fnIdRelayBaseUrl(acct.fnId);
+                        }
                         if (acct.token.isEmpty()
                                 && !acct.username.isEmpty()
                                 && !acct.password.isEmpty()) {
-                            acct.token =
-                                    FnosClient.login(acct.baseUrl, acct.username, acct.password);
-                            FnosAccounts.updateToken(a, acct.id, acct.token);
+                            if (!acct.fnId.isEmpty()) {
+                                FnosClient.LoginSession sess =
+                                        FnosClient.loginFnId(
+                                                acct.fnId, acct.username, acct.password);
+                                acct.baseUrl = sess.baseUrl;
+                                acct.token = sess.token;
+                                FnosAccounts.save(a, acct);
+                            } else {
+                                acct.token =
+                                        FnosClient.login(
+                                                acct.baseUrl, acct.username, acct.password);
+                                FnosAccounts.updateToken(a, acct.id, acct.token);
+                            }
                         }
                         List<FnosClient.MediaDb> dbs;
                         try {
                             dbs = FnosClient.listMediaDbs(acct.baseUrl, acct.token);
                         } catch (FnosClient.AuthExpiredException expired) {
                             if (acct.username.isEmpty() || acct.password.isEmpty()) throw expired;
-                            acct.token =
-                                    FnosClient.login(acct.baseUrl, acct.username, acct.password);
-                            FnosAccounts.updateToken(a, acct.id, acct.token);
+                            if (!acct.fnId.isEmpty()) {
+                                FnosClient.LoginSession sess =
+                                        FnosClient.loginFnId(
+                                                acct.fnId, acct.username, acct.password);
+                                acct.baseUrl = sess.baseUrl;
+                                acct.token = sess.token;
+                                FnosAccounts.save(a, acct);
+                            } else {
+                                acct.token =
+                                        FnosClient.login(
+                                                acct.baseUrl, acct.username, acct.password);
+                                FnosAccounts.updateToken(a, acct.id, acct.token);
+                            }
                             dbs = FnosClient.listMediaDbs(acct.baseUrl, acct.token);
                         }
                         List<FnosClient.MediaItem> cw = Collections.emptyList();
@@ -398,9 +422,19 @@ final class TvNasHomeScreen {
                         }
                         final FnosDashboardData data =
                                 new FnosDashboardData(acct, cw, favs, dbs, previews);
-                        a.ui.post(() -> renderFnosDashboard(site, data));
+                        a.ui.post(
+                                () -> {
+                                    if (reqSerial == loadSerial.get()) {
+                                        renderFnosDashboard(site, data);
+                                    }
+                                });
                     } catch (final Exception err) {
-                        a.ui.post(() -> renderLoadError(site, err));
+                        a.ui.post(
+                                () -> {
+                                    if (reqSerial == loadSerial.get()) {
+                                        renderLoadError(site, err);
+                                    }
+                                });
                     }
                 });
     }
@@ -782,7 +816,7 @@ final class TvNasHomeScreen {
         a.openListing(site, v);
     }
 
-    private void loadGenericNasDashboard(final Cms.Site site) {
+    private void loadGenericNasDashboard(final Cms.Site site, final int reqSerial) {
         a.worker.execute(
                 () -> {
                     try {
@@ -792,11 +826,19 @@ final class TvNasHomeScreen {
                         Cms.Listing homeList = Cms.listing(rawHome);
                         Cms.Listing recent = Cms.listing(eng.homeVideos());
                         a.ui.post(
-                                () ->
+                                () -> {
+                                    if (reqSerial == loadSerial.get()) {
                                         renderGenericNasDashboard(
-                                                site, categories, homeList, recent));
+                                                site, categories, homeList, recent);
+                                    }
+                                });
                     } catch (final Exception err) {
-                        a.ui.post(() -> renderLoadError(site, err));
+                        a.ui.post(
+                                () -> {
+                                    if (reqSerial == loadSerial.get()) {
+                                        renderLoadError(site, err);
+                                    }
+                                });
                     }
                 });
     }
@@ -917,9 +959,18 @@ final class TvNasHomeScreen {
                         () -> {
                             if (FnosAccounts.isFnosApi(site.api)) {
                                 TvFnosConnectDialog.show(
-                                        a, FnosAccounts.getByApi(a, site.api), saved -> a.home());
+                                        a,
+                                        FnosAccounts.getByApi(a, site.api),
+                                        saved ->
+                                                TvNasWorkspace.enterNasMode(
+                                                        a, saved != null ? saved.toSite() : site));
                             } else {
-                                TvEmbyConnectDialog.show(a, site, saved -> a.home());
+                                TvEmbyConnectDialog.show(
+                                        a,
+                                        site,
+                                        saved ->
+                                                TvNasWorkspace.enterNasMode(
+                                                        a, saved != null ? saved : site));
                             }
                         });
         row.addView(edit, new LinearLayout.LayoutParams(-2, a.dp(38)));

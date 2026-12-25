@@ -88,6 +88,11 @@ final class CatPawEngine implements SourceEngine {
         return query("ac", "detail", "ids", id);
     }
 
+    @Override
+    public String action(String value) throws Exception {
+        return query("ac", "action", "action", value == null ? "" : value);
+    }
+
     public String search(String word, int page) throws Exception {
         return query("wd", word, "pg", "" + page);
     }
@@ -121,16 +126,21 @@ final class CatPawEngine implements SourceEngine {
     private String tryDirectNetdiskFallback(String flag, String id) {
         if (appContext == null || config == null || site == null) return null;
         String drive = TvCloudShareResolver.detectDriveFromLineName(flag);
+        TvCloudShareResolver.QuarkShareSpec quarkSpec =
+                ("quark".equals(drive) || drive.isEmpty())
+                        ? TvCloudShareResolver.parseQuarkShareSpec(id)
+                        : null;
+        if (drive.isEmpty() && quarkSpec != null) {
+            drive = "quark";
+        }
         if (!"quark".equals(drive) && !"uc".equals(drive)) return null;
         Map<String, String> approved =
                 NetdiskCookieSync.approvedCredentials(appContext, config, site);
         try {
             if ("quark".equals(drive) && approved.containsKey("quark")) {
-                TvCloudShareResolver.QuarkShareSpec spec =
-                        TvCloudShareResolver.parseQuarkShareSpec(id);
-                if (spec != null) {
+                if (quarkSpec != null) {
                     return TvCloudShareResolver.resolveQuarkSharePlayerJson(
-                            appContext, config, site, spec, approved.get("quark"), flag);
+                            appContext, config, site, quarkSpec, approved.get("quark"), flag);
                 }
             } else if ("uc".equals(drive) && approved.containsKey("uc")) {
                 return TvCloudShareResolver.resolveUcSharePlayerJson(

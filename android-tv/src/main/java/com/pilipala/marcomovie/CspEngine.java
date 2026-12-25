@@ -253,7 +253,21 @@ public final class CspEngine implements SourceEngine {
         @Override
         public void startActivity(android.content.Intent intent, android.os.Bundle options) {
             if (intent == null) return;
+            android.net.Uri dataUri = intent.getData();
+            String httpUrl =
+                    dataUri != null && Cms.isHttp(dataUri.toString())
+                            ? dataUri.toString().trim()
+                            : "";
             android.app.Activity current = MainActivity.activeActivity;
+            boolean tvNoBrowser =
+                    !httpUrl.isEmpty()
+                            && current != null
+                            && isTvOrMissingBrowserForHttpView(base, intent);
+            if (tvNoBrowser) {
+                if (showExternalHttpQrReflectively(current, httpUrl)) {
+                    return;
+                }
+            }
             if (current != null && !current.isFinishing() && !current.isDestroyed()) {
                 try {
                     current.startActivity(intent, options);
@@ -273,11 +287,16 @@ public final class CspEngine implements SourceEngine {
                 fallback.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
                 try {
                     if (fallback.getData() != null
-                            && fallback.resolveActivity(base.getPackageManager()) != null) {
+                            && fallback.resolveActivity(base.getPackageManager()) != null
+                            && (httpUrl.isEmpty()
+                                    || !isTvOrMissingBrowserForHttpView(base, fallback))) {
                         base.startActivity(fallback, options);
                         return;
                     }
                 } catch (Throwable ignored) {
+                }
+                if (!httpUrl.isEmpty() && showExternalHttpQrReflectively(current, httpUrl)) {
+                    return;
                 }
                 new Handler(Looper.getMainLooper())
                         .post(
@@ -292,6 +311,73 @@ public final class CspEngine implements SourceEngine {
                                     }
                                 });
             }
+        }
+    }
+
+    private static boolean isTvOrMissingBrowserForHttpView(
+            Application app, android.content.Intent intent) {
+        if (app == null || intent == null) return false;
+        try {
+            android.content.pm.PackageManager pm = app.getPackageManager();
+            if (pm == null) return false;
+            android.content.pm.ResolveInfo ri = pm.resolveActivity(intent, 0);
+            if (ri == null || ri.activityInfo == null) return true;
+            String pkg =
+                    ri.activityInfo.packageName == null
+                            ? ""
+                            : ri.activityInfo.packageName.toLowerCase(Locale.ROOT);
+            String cls =
+                    ri.activityInfo.name == null
+                            ? ""
+                            : ri.activityInfo.name.toLowerCase(Locale.ROOT);
+            if (pkg.contains("frameworkpackagestubs")
+                    || cls.contains("stub")
+                    || cls.contains("fallback")) {
+                return true;
+            }
+            android.app.UiModeManager um =
+                    (android.app.UiModeManager) app.getSystemService("uimode");
+            boolean isTv =
+                    um != null
+                            && um.getCurrentModeType()
+                                    == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION;
+            if (isTv && "android".equals(pkg) && cls.contains("resolveractivity")) {
+                java.util.List<android.content.pm.ResolveInfo> all =
+                        pm.queryIntentActivities(intent, 0);
+                return all == null || all.isEmpty();
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static boolean showExternalHttpQrReflectively(
+            final android.app.Activity activity, final String url) {
+        if (activity == null || activity.isFinishing() || url == null || url.isEmpty()) {
+            return false;
+        }
+        try {
+            final java.lang.reflect.Method m =
+                    Class.forName("com.pilipala.marcomovie.SourceController")
+                            .getDeclaredMethod(
+                                    "showExternalWebUrlQrDialog",
+                                    MainActivity.class,
+                                    String.class,
+                                    String.class);
+            new Handler(Looper.getMainLooper())
+                    .post(
+                            () -> {
+                                try {
+                                    if (!activity.isFinishing()
+                                            && activity instanceof MainActivity) {
+                                        m.invoke(null, activity, url, "手机扫码打开网页");
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                            });
+            return activity instanceof MainActivity;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -393,6 +479,7 @@ public final class CspEngine implements SourceEngine {
     private volatile boolean homeWarmed = false;
     private volatile String warmedUcGrant = "";
     private volatile long warmedUcAt = 0L;
+    private volatile String lastDetailVodId = "";
 
     public CspEngine(Application application, Cms.Config config, Cms.Site selected)
             throws Exception {
@@ -445,12 +532,15 @@ public final class CspEngine implements SourceEngine {
             try {
                 Class<?> spiderType = loadSpiderClass(loader, site.api);
                 className = spiderType.getName();
-                // FTY Guard spiders read files/mybd_cookie during construction, before init().
-                if (usingRequestedJar
-                        && isBaseSpiderGuardClass(spiderType)
-                        && approvedCreds.containsKey("baidu")) {
-                    restoreFtyBaiduSession(
-                            unwrapApplication(app), loader, approvedCreds.get("baidu"));
+                // FTY/PG/DexNative spiders read files/mybd_cookie and spUtils during construction,
+                // before init(). Attempt restore for any approved spider whose loader defines
+                // DexNative (no-op when DexNative is absent).
+                if (usingRequestedJar && !approvedCreds.isEmpty()) {
+                    if (approvedCreds.containsKey("baidu")) {
+                        restoreFtyBaiduSession(
+                                unwrapApplication(app), loader, approvedCreds.get("baidu"));
+                    }
+                    restoreDexNativeSpUtilsSession(unwrapApplication(app), loader, approvedCreds);
                 }
                 Object candidate = spiderType.getDeclaredConstructor().newInstance();
                 if (!(candidate instanceof Spider)) throw new IOException("插件父接口与当前宿主不兼容");
@@ -530,7 +620,17 @@ public final class CspEngine implements SourceEngine {
             }
             activeJarDeclaration = primaryJar;
             activeProxyLoader = loader;
-            collectPluginLoaders(loader, spider);
+            Set<ClassLoader> discoveredLoaders = collectPluginLoaders(loader, spider);
+            if (usingRequestedJar && !approvedCreds.isEmpty()) {
+                Context baseCtx = unwrapApplication(app);
+                for (ClassLoader cl : discoveredLoaders) {
+                    if (cl == null || cl == loader) continue;
+                    if (approvedCreds.containsKey("baidu")) {
+                        restoreFtyBaiduSession(baseCtx, cl, approvedCreds.get("baidu"));
+                    }
+                    restoreDexNativeSpUtilsSession(baseCtx, cl, approvedCreds);
+                }
+            }
             syncPluginProxyPort(loader, ProxyAddress.port);
             syncPluginActivity(loader, MainActivity.activeActivity);
             diagnostic("loaded", className, null);
@@ -552,6 +652,90 @@ public final class CspEngine implements SourceEngine {
             if ("com.github.catvod.spider.BaseSpiderGuard".equals(c.getName())) return true;
         }
         return false;
+    }
+
+    private static void restoreDexNativeSpUtilsSession(
+            Context context, ClassLoader loader, Map<String, String> approvedCreds) {
+        if (context == null || loader == null || approvedCreds == null || approvedCreds.isEmpty()) {
+            return;
+        }
+        try {
+            Class<?> codec = Class.forName("com.github.catvod.spider.DexNative", false, loader);
+            if (codec.getClassLoader() != loader) return;
+            Method enc = codec.getMethod("encrypt", String.class);
+            Method dec = null;
+            try {
+                dec = codec.getMethod("decrypt", String.class);
+            } catch (NoSuchMethodException ignored) {
+            }
+            if (!Modifier.isStatic(enc.getModifiers()) || enc.getReturnType() != String.class) {
+                return;
+            }
+            SharedPreferences sp = context.getSharedPreferences("spUtils", Context.MODE_PRIVATE);
+            if (sp == null) return;
+            Map<String, ?> all = sp.getAll();
+            SharedPreferences.Editor ed = sp.edit();
+            if (ed == null) return;
+            boolean dirty = false;
+            if (all != null && !all.isEmpty()) {
+                for (Map.Entry<String, ?> entry : all.entrySet()) {
+                    if (!(entry.getValue() instanceof String)) continue;
+                    String key = entry.getKey();
+                    String drive = NetdiskCookieSync.driveForJsonOrPrefKey(key);
+                    if (drive == null || !NetdiskCookieSync.isCredentialLikeKey(key)) continue;
+                    String cred = approvedCreds.get(drive);
+                    if (cred == null || cred.trim().isEmpty()) continue;
+                    String existing = ((String) entry.getValue()).trim();
+                    if (cred.equals(existing)) continue;
+                    if (dec != null && !existing.isEmpty() && existing.indexOf('=') <= 0) {
+                        try {
+                            Object plain = dec.invoke(null, existing);
+                            if (cred.equals(plain)) continue;
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    Object cipherObj = enc.invoke(null, cred);
+                    if (cipherObj instanceof String) {
+                        String cipher = ((String) cipherObj).trim();
+                        if (!cipher.isEmpty() && !cipher.equals(existing)) {
+                            ed.putString(key, cipher);
+                            dirty = true;
+                        }
+                    }
+                }
+            }
+            String[][] canonicalSpKeys = {
+                {"quark", "quark_ck"},
+                {"uc", "uc_ck"},
+                {"ali", "ali_token"},
+                {"baidu", "baidu_ck"},
+                {"baidu", "bd_cookie"}
+            };
+            boolean spFileExists = false;
+            if (context.getFilesDir() != null && context.getFilesDir().getParentFile() != null) {
+                spFileExists =
+                        new File(
+                                        new File(
+                                                context.getFilesDir().getParentFile(),
+                                                "shared_prefs"),
+                                        "spUtils.xml")
+                                .isFile();
+            }
+            if (spFileExists || (all != null && !all.isEmpty())) {
+                for (String[] pair : canonicalSpKeys) {
+                    if (all != null && all.containsKey(pair[1])) continue;
+                    String cred = approvedCreds.get(pair[0]);
+                    if (cred == null || cred.trim().isEmpty()) continue;
+                    Object cipherObj = enc.invoke(null, cred);
+                    if (cipherObj instanceof String && !((String) cipherObj).trim().isEmpty()) {
+                        ed.putString(pair[1], ((String) cipherObj).trim());
+                        dirty = true;
+                    }
+                }
+            }
+            if (dirty) ed.apply();
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void restoreFtyBaiduSession(Context context, ClassLoader loader, String cookie) {
@@ -1812,8 +1996,7 @@ public final class CspEngine implements SourceEngine {
         return current;
     }
 
-    static Class<?> loadSpiderClass(ClassLoader loader, String api)
-            throws ClassNotFoundException {
+    static Class<?> loadSpiderClass(ClassLoader loader, String api) throws ClassNotFoundException {
         List<String> candidates = PanSearchSupport.resolveSpiderClassNameCandidates(api);
         ClassNotFoundException firstErr = null;
         for (String name : candidates) {
@@ -1868,11 +2051,28 @@ public final class CspEngine implements SourceEngine {
                 });
     }
 
+    private static boolean isGenericPlaceholderVodId(String rawId) {
+        if (rawId == null) return true;
+        String s = rawId.trim().toLowerCase(Locale.ROOT);
+        return s.isEmpty()
+                || "0".equals(s)
+                || "1".equals(s)
+                || "vod".equals(s)
+                || "detail".equals(s)
+                || "play".equals(s)
+                || "null".equals(s)
+                || "undefined".equals(s);
+    }
+
     private String requestSpiderDetail(String id) throws Exception {
         // Some JARs consume or rewrite this list while resolving folders and detail actions.
         ArrayList<String> ids = new ArrayList<>(1);
         ids.add(id);
-        return spider.detailContent(ids);
+        String detailJson = spider.detailContent(ids);
+        if (id != null && !id.trim().isEmpty()) {
+            lastDetailVodId = id.trim();
+        }
+        return detailJson;
     }
 
     public String detail(String id) throws Exception {
@@ -1982,7 +2182,8 @@ public final class CspEngine implements SourceEngine {
                                     && !isSearchAbortError(lastError)
                                     && (!fastSearch
                                             || (c1Ms < 6000L
-                                                    && RequestScope.remainingBudgetMs() >= 1500L))) {
+                                                    && RequestScope.remainingBudgetMs()
+                                                            >= 1500L))) {
                                 try {
                                     String alt = spider.searchContent(keyword, !quick, "1");
                                     if (!isBlankOrEmptySearchPayload(alt)) {
@@ -2023,7 +2224,8 @@ public final class CspEngine implements SourceEngine {
                                     && !isSearchAbortError(lastError)
                                     && (!fastSearch
                                             || (c1Ms < 6000L
-                                                    && RequestScope.remainingBudgetMs() >= 1500L))) {
+                                                    && RequestScope.remainingBudgetMs()
+                                                            >= 1500L))) {
                                 long c2Start = System.nanoTime();
                                 try {
                                     String alt = spider.searchContent(keyword, !quick);
@@ -2038,12 +2240,14 @@ public final class CspEngine implements SourceEngine {
                                         java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
                                                 System.nanoTime() - c2Start);
                             }
-                            if ((signatureUnsupported || (hasThreeArg && isBlankOrEmptySearchPayload(raw)))
+                            if ((signatureUnsupported
+                                            || (hasThreeArg && isBlankOrEmptySearchPayload(raw)))
                                     && !isSearchAbortError(lastError)
                                     && (!fastSearch
                                             || (c1Ms < 4000L
                                                     && c2Ms < 4000L
-                                                    && RequestScope.remainingBudgetMs() >= 1500L))) {
+                                                    && RequestScope.remainingBudgetMs()
+                                                            >= 1500L))) {
                                 try {
                                     String paged = spider.searchContent(keyword, quick, "1");
                                     if (!isBlankOrEmptySearchPayload(paged)) {
@@ -2099,14 +2303,37 @@ public final class CspEngine implements SourceEngine {
         long now = android.os.SystemClock.elapsedRealtime();
         if (digest.equals(warmedUcGrant) && now - warmedUcAt < 300_000L) return;
         try {
+            Class<?> drive = null;
             Class<?> pan = TvFtyQuarkSession.findPanClass(spider);
-            if (pan == null) return;
-            Class<?> drive =
-                    Class.forName("com.github.catvod.spider.Cloud_uc", false, pan.getClassLoader());
-            if (drive.getClassLoader() != pan.getClassLoader()
-                    || !Spider.class.isAssignableFrom(drive)) {
-                return;
+            if (pan != null && pan.getClassLoader() != null) {
+                try {
+                    Class<?> c =
+                            Class.forName(
+                                    "com.github.catvod.spider.Cloud_uc",
+                                    false,
+                                    pan.getClassLoader());
+                    if (c.getClassLoader() == pan.getClassLoader()
+                            && Spider.class.isAssignableFrom(c)) {
+                        drive = c;
+                    }
+                } catch (Throwable ignored) {
+                }
             }
+            if (drive == null) {
+                for (ClassLoader cl :
+                        collectPluginLoaders(spider.getClass().getClassLoader(), spider)) {
+                    if (cl == null) continue;
+                    try {
+                        Class<?> c = Class.forName("com.github.catvod.spider.Cloud_uc", false, cl);
+                        if (c.getClassLoader() == cl && Spider.class.isAssignableFrom(c)) {
+                            drive = c;
+                            break;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (drive == null) return;
             String refreshed = TvCloudShareResolver.refreshedUcCookie(grantedUc);
             if (refreshed.isEmpty()) return;
             if (!grantedUc.equals(
@@ -2347,6 +2574,20 @@ public final class CspEngine implements SourceEngine {
                     DanmuOwnership.RequestContext ownerCtx = DanmuOwnership.GLOBAL.activeContext();
                     DanmuOwnership.GLOBAL.beginActiveResolveCall(ownerCtx);
                     try {
+                        // Prime spider's current show context when detail was served from cache
+                        // so plugins pushing danmaku by internal currentTitle never leak Show B's
+                        // danmaku onto Show A (Issue #378).
+                        if (ownerCtx != null
+                                && !isGenericPlaceholderVodId(ownerCtx.videoId)
+                                && !ownerCtx.videoId.trim().equals(lastDetailVodId)
+                                && (site == null
+                                        || site.api == null
+                                        || !site.api.toLowerCase(Locale.ROOT).contains("config"))) {
+                            try {
+                                requestSpiderDetail(ownerCtx.videoId.trim());
+                            } catch (Throwable ignored) {
+                            }
+                        }
                         boolean isGuardSite =
                                 site != null
                                         && site.api != null
@@ -2361,7 +2602,7 @@ public final class CspEngine implements SourceEngine {
                                         || (lineDrive.isEmpty() && quarkSpec != null);
                         boolean isUcLine = "uc".equals(lineDrive);
                         Map<String, String> approved =
-                                (isGuardSite || !lineDrive.isEmpty())
+                                (isGuardSite || isQuarkLine || isUcLine || !lineDrive.isEmpty())
                                         ? NetdiskCookieSync.approvedCredentials(
                                                 unwrapApplication(app), config, site)
                                         : Collections.<String, String>emptyMap();
@@ -2416,12 +2657,11 @@ public final class CspEngine implements SourceEngine {
                                     vaultHasQuark,
                                     pluginIndependentLive)) {
                                 return cloudErrorPlayerJson(
-                                        403,
-                                        "当前来源尚未获得本机夸克账号授权，如需复用请在「网盘登录」中手动确认同步");
+                                        403, "当前来源尚未获得本机夸克账号授权，如需复用请在「网盘登录」中手动确认同步");
                             }
                         }
 
-                        if (isGuardSite && isQuarkLine && approved.containsKey("quark")) {
+                        if (isQuarkLine && approved.containsKey("quark")) {
                             String quarkCookie = approved.get("quark");
                             quarkRestore =
                                     TvFtyQuarkSession.restoreWithDetail(
@@ -2437,7 +2677,8 @@ public final class CspEngine implements SourceEngine {
                                 restoredQuarkTicket = quarkRestore.effectiveMobileTicket;
                             }
                             // When no FTY mobile ticket exists for this synced Quark web cookie,
-                            // resolve the share directly before Cloud_quark can pop up a QR dialog.
+                            // resolve the share directly before Cloud_quark or standalone spiders
+                            // can reject with "还未登录夸克账号" or pop up an unsolicited QR dialog.
                             if (quarkRestoreOutcome
                                             != TvFtyQuarkSession.RestoreOutcome.RESTORED_FULL
                                     && quarkSpec != null) {
@@ -2460,8 +2701,7 @@ public final class CspEngine implements SourceEngine {
                                 } catch (TvCloudShareResolver.CloudShareInvalidException shareErr) {
                                     return cloudErrorPlayerJson(404, shareErr.getMessage());
                                 } catch (IOException netErr) {
-                                    return cloudErrorPlayerJson(
-                                            503, "连接夸克网盘超时或网络异常，请检查网络后重试");
+                                    return cloudErrorPlayerJson(503, "连接夸克网盘超时或网络异常，请检查网络后重试");
                                 }
                                 if (shouldBlockPluginFallthroughAfterWebOnlyDirectNull(
                                         isGuardSite,
@@ -2521,8 +2761,7 @@ public final class CspEngine implements SourceEngine {
                                                 && PlaybackFailure.requiresNetdiskLogin(
                                                         resolved)))) {
                             return cloudErrorPlayerJson(
-                                    403,
-                                    "当前来源尚未获得本机夸克账号授权，如需复用请在「网盘登录」中手动确认同步");
+                                    403, "当前来源尚未获得本机夸克账号授权，如需复用请在「网盘登录」中手动确认同步");
                         }
                         if (isQuarkLine && approved.containsKey("quark")) {
                             String before = resolved;
@@ -2564,8 +2803,7 @@ public final class CspEngine implements SourceEngine {
                                             approved.get("uc_tv"),
                                             pluginTriedQr,
                                             "");
-                        } else if (isGuardSite
-                                && "baidu".equals(lineDrive)
+                        } else if ("baidu".equals(lineDrive)
                                 && resolved != null
                                 && resolved.trim().startsWith("{")) {
                             resolved = TvFtyBaiduStream.route(this, flag, resolved);
@@ -2989,138 +3227,160 @@ public final class CspEngine implements SourceEngine {
             }
             File temp = File.createTempFile("incoming-", ".tmp", folder);
             try {
-                URL next = new URL(Cms.normalizeHttp(address));
-                String authorization = null;
-                if (next.getUserInfo() != null) {
-                    authorization =
-                            Cms.basicAuthorization(
-                                    URLDecoder.decode(
-                                            next.getUserInfo().replace("+", "%2B"), "UTF-8"));
-                    next =
-                            new URL(
-                                    next.getProtocol(),
-                                    next.getHost(),
-                                    next.getPort(),
-                                    next.getFile());
-                }
-                boolean done = false;
-                boolean forceDirect = false;
-                InetAddress dohOverrideIp = null;
-                String dohOverrideHost = "";
-                String[] userAgents = {Cms.USER_AGENT, Cms.MOBILE_USER_AGENT, Cms.TVBOX_USER_AGENT};
-                int uaIdx = 0;
-                for (int redirect = 0; redirect < 10 && !done; redirect++) {
-                    checkRequest();
-                    InetAddress activeDohIp =
-                            dohOverrideIp != null
-                                            && next.getHost() != null
-                                            && next.getHost().equalsIgnoreCase(dohOverrideHost)
-                                    ? dohOverrideIp
-                                    : null;
-                    boolean canFallbackDirect =
-                            !forceDirect
-                                    && activeDohIp == null
-                                    && ProxyAddress.hasActiveHttpProxy(next);
-                    HttpURLConnection c =
-                            activeDohIp != null
-                                    ? Cms.openConnectionWithOverride(next, activeDohIp, true)
-                                    : ProxyAddress.openHttpConnection(next, forceDirect);
-                    boolean fastFail = RequestScope.isSearchFastFail();
-                    c.setConnectTimeout(
-                            RequestScope.boundedTimeoutMs(fastFail ? 5000 : 12000, 1200));
-                    c.setReadTimeout(RequestScope.boundedTimeoutMs(fastFail ? 8000 : 25000, 1500));
-                    c.setInstanceFollowRedirects(false);
-                    c.setRequestProperty("User-Agent", userAgents[uaIdx]);
-                    c.setRequestProperty("Accept", "*/*");
-                    if (authorization != null) c.setRequestProperty("Authorization", authorization);
-                    RequestScope.attach(c);
-                    try {
-                        int code;
+                String actualMd5 = "";
+                for (int md5Attempt = 0; md5Attempt < 2; md5Attempt++) {
+                    String fetchAddress = Cms.normalizeHttp(address);
+                    if (md5Attempt > 0 && !fetchAddress.contains("?")) {
+                        fetchAddress = fetchAddress + "?_mm_cb=" + System.currentTimeMillis();
+                    }
+                    URL next = new URL(fetchAddress);
+                    String authorization = null;
+                    if (next.getUserInfo() != null) {
+                        authorization =
+                                Cms.basicAuthorization(
+                                        URLDecoder.decode(
+                                                next.getUserInfo().replace("+", "%2B"), "UTF-8"));
+                        next =
+                                new URL(
+                                        next.getProtocol(),
+                                        next.getHost(),
+                                        next.getPort(),
+                                        next.getFile());
+                    }
+                    boolean done = false;
+                    boolean forceDirect = false;
+                    InetAddress dohOverrideIp = null;
+                    String dohOverrideHost = "";
+                    String[] userAgents = {
+                        Cms.USER_AGENT, Cms.MOBILE_USER_AGENT, Cms.TVBOX_USER_AGENT
+                    };
+                    int uaIdx = 0;
+                    for (int redirect = 0; redirect < 10 && !done; redirect++) {
+                        checkRequest();
+                        InetAddress activeDohIp =
+                                dohOverrideIp != null
+                                                && next.getHost() != null
+                                                && next.getHost().equalsIgnoreCase(dohOverrideHost)
+                                        ? dohOverrideIp
+                                        : null;
+                        boolean canFallbackDirect =
+                                !forceDirect
+                                        && activeDohIp == null
+                                        && ProxyAddress.hasActiveHttpProxy(next);
+                        HttpURLConnection c =
+                                activeDohIp != null
+                                        ? Cms.openConnectionWithOverride(next, activeDohIp, true)
+                                        : ProxyAddress.openHttpConnection(next, forceDirect);
+                        boolean fastFail = RequestScope.isSearchFastFail();
+                        c.setConnectTimeout(
+                                RequestScope.boundedTimeoutMs(fastFail ? 5000 : 12000, 1200));
+                        c.setReadTimeout(
+                                RequestScope.boundedTimeoutMs(fastFail ? 8000 : 25000, 1500));
+                        c.setInstanceFollowRedirects(false);
+                        c.setRequestProperty("User-Agent", userAgents[uaIdx]);
+                        c.setRequestProperty("Accept", "*/*");
+                        if (md5Attempt > 0) {
+                            c.setUseCaches(false);
+                            c.setRequestProperty("Cache-Control", "no-cache, no-store, max-age=0");
+                            c.setRequestProperty("Pragma", "no-cache");
+                        }
+                        if (authorization != null)
+                            c.setRequestProperty("Authorization", authorization);
+                        RequestScope.attach(c);
                         try {
-                            code = c.getResponseCode();
-                        } catch (ConnectException
-                                | SocketTimeoutException
-                                | javax.net.ssl.SSLException
-                                | EOFException
-                                | UnknownHostException proxyIo) {
-                            if (canFallbackDirect) {
-                                forceDirect = true;
-                                redirect--;
-                                continue;
-                            }
-                            if (activeDohIp == null) {
-                                List<InetAddress> dohAddrs = Cms.resolveViaDoh(next.getHost());
-                                if (!dohAddrs.isEmpty()) {
-                                    dohOverrideHost = next.getHost();
-                                    dohOverrideIp = dohAddrs.get(0);
+                            int code;
+                            try {
+                                code = c.getResponseCode();
+                            } catch (ConnectException
+                                    | SocketTimeoutException
+                                    | javax.net.ssl.SSLException
+                                    | EOFException
+                                    | UnknownHostException proxyIo) {
+                                if (canFallbackDirect) {
                                     forceDirect = true;
                                     redirect--;
                                     continue;
                                 }
+                                if (activeDohIp == null) {
+                                    List<InetAddress> dohAddrs = Cms.resolveViaDoh(next.getHost());
+                                    if (!dohAddrs.isEmpty()) {
+                                        dohOverrideHost = next.getHost();
+                                        dohOverrideIp = dohAddrs.get(0);
+                                        forceDirect = true;
+                                        redirect--;
+                                        continue;
+                                    }
+                                }
+                                throw proxyIo;
                             }
-                            throw proxyIo;
-                        }
-                        if (canFallbackDirect && ProxyAddress.shouldRetryDirectAfterStatus(code)) {
-                            forceDirect = true;
-                            redirect--;
-                            continue;
-                        }
-                        if (code == 403 && uaIdx + 1 < userAgents.length) {
-                            uaIdx++;
-                            redirect--;
-                            continue;
-                        }
-                        if (code == 301
-                                || code == 302
-                                || code == 303
-                                || code == 307
-                                || code == 308) {
-                            String loc = c.getHeaderField("Location");
-                            if (loc == null) throw new IOException("插件重定向无地址");
-                            URL target = new URL(next, loc);
-                            if (!Cms.isHttp(target.toString()))
-                                throw new IOException("插件重定向协议不受支持");
-                            if (onlyHttps && target.getProtocol().equalsIgnoreCase("http")) {
-                                throw new IOException("安全策略已阻止插件重定向至明文 HTTP 地址: " + target);
+                            if (canFallbackDirect
+                                    && ProxyAddress.shouldRetryDirectAfterStatus(code)) {
+                                forceDirect = true;
+                                redirect--;
+                                continue;
                             }
-                            if (target.getUserInfo() != null)
-                                throw new IOException("插件重定向不能注入登录凭据");
-                            if (!Cms.sameOrigin(next.toString(), target.toString()))
-                                authorization = null;
-                            next = target;
-                            continue;
-                        }
-                        if (code < 200 || code >= 300) throw new IOException("插件下载失败 HTTP " + code);
-                        try (InputStream in = c.getInputStream();
-                                OutputStream out = new FileOutputStream(temp)) {
-                            byte[] b = new byte[8192];
-                            int n, total = 0;
-                            while ((n = in.read(b)) != -1) {
-                                checkRequest();
-                                total += n;
-                                if (total > MAX_PLUGIN_BYTES)
-                                    throw new IOException("插件超过 64 MB 限制");
-                                out.write(b, 0, n);
+                            if (code == 403 && uaIdx + 1 < userAgents.length) {
+                                uaIdx++;
+                                redirect--;
+                                continue;
                             }
+                            if (code == 301
+                                    || code == 302
+                                    || code == 303
+                                    || code == 307
+                                    || code == 308) {
+                                String loc = c.getHeaderField("Location");
+                                if (loc == null) throw new IOException("插件重定向无地址");
+                                URL target = new URL(next, loc);
+                                if (!Cms.isHttp(target.toString()))
+                                    throw new IOException("插件重定向协议不受支持");
+                                if (onlyHttps && target.getProtocol().equalsIgnoreCase("http")) {
+                                    throw new IOException("安全策略已阻止插件重定向至明文 HTTP 地址: " + target);
+                                }
+                                if (target.getUserInfo() != null)
+                                    throw new IOException("插件重定向不能注入登录凭据");
+                                if (!Cms.sameOrigin(next.toString(), target.toString()))
+                                    authorization = null;
+                                next = target;
+                                continue;
+                            }
+                            if (code < 200 || code >= 300)
+                                throw new IOException("插件下载失败 HTTP " + code);
+                            try (InputStream in = c.getInputStream();
+                                    OutputStream out = new FileOutputStream(temp)) {
+                                byte[] b = new byte[8192];
+                                int n, total = 0;
+                                while ((n = in.read(b)) != -1) {
+                                    checkRequest();
+                                    total += n;
+                                    if (total > MAX_PLUGIN_BYTES)
+                                        throw new IOException("插件超过 64 MB 限制");
+                                    out.write(b, 0, n);
+                                }
+                            }
+                            if (looksLikeHtmlInsteadOfJar(temp) && uaIdx + 1 < userAgents.length) {
+                                uaIdx++;
+                                redirect--;
+                                continue;
+                            }
+                            done = true;
+                        } finally {
+                            RequestScope.detach(c);
+                            c.disconnect();
                         }
-                        if (looksLikeHtmlInsteadOfJar(temp) && uaIdx + 1 < userAgents.length) {
-                            uaIdx++;
-                            redirect--;
-                            continue;
-                        }
-                        done = true;
-                    } finally {
-                        RequestScope.detach(c);
-                        c.disconnect();
+                    }
+                    if (!done) throw new IOException("插件重定向次数过多");
+                    if (looksLikeHtmlInsteadOfJar(temp)) {
+                        throw new IOException("插件地址返回了网页内容而非 JAR/DEX 压缩包");
+                    }
+                    actualMd5 = expected.isEmpty() ? "" : digest(temp, "MD5");
+                    if (expected.isEmpty() || expected.equals(actualMd5)) {
+                        break;
+                    }
+                    if (md5Attempt == 1) {
+                        throw new IOException("插件 MD5 与配置不一致，已拒绝加载");
                     }
                 }
-                if (!done) throw new IOException("插件重定向次数过多");
-                if (looksLikeHtmlInsteadOfJar(temp)) {
-                    throw new IOException("插件地址返回了网页内容而非 JAR/DEX 压缩包");
-                }
-                String actualMd5 = expected.isEmpty() ? "" : digest(temp, "MD5");
-                if (!expected.isEmpty() && !expected.equals(actualMd5))
-                    throw new IOException("插件 MD5 与配置不一致，已拒绝加载");
                 try (ZipFile zip = new ZipFile(temp)) {
                     if (zip.getEntry("classes.dex") == null)
                         throw new IOException("插件不含 classes.dex");

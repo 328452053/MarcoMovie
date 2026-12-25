@@ -25,11 +25,11 @@ public final class LocalProxy implements Closeable {
     private static ThreadPoolExecutor createRequestExecutor() {
         ThreadPoolExecutor pool =
                 new ThreadPoolExecutor(
-                        4,
-                        20,
+                        24,
+                        32,
                         20,
                         TimeUnit.SECONDS,
-                        new LinkedBlockingQueue<Runnable>(64),
+                        new LinkedBlockingQueue<Runnable>(128),
                         new ThreadFactory() {
                             @Override
                             public Thread newThread(Runnable r) {
@@ -994,7 +994,8 @@ public final class LocalProxy implements Closeable {
         params.put("request-headers", new JSONObject(headers).toString());
         if (isJs) {
             // Python/JS dictionaries are case-sensitive even though HTTP names are not.
-            Map<String, String> scriptParams = new LinkedHashMap<>(params);
+            Map<String, String> scriptParams = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+            scriptParams.putAll(params);
             for (Map.Entry<String, String> header : headers.entrySet()) {
                 String key = header.getKey().toLowerCase(Locale.ROOT);
                 if (!Arrays.asList("do", "site", "sitekey", "_mm_token").contains(key))

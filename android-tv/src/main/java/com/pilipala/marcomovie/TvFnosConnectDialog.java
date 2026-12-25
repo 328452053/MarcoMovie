@@ -73,19 +73,20 @@ final class TvFnosConnectDialog {
                         existing != null
                                 ? (!existing.fnId.isEmpty() ? existing.fnId : existing.baseUrl)
                                 : "",
-                        false);
+                        false,
+                        true);
         addLabeledField(a, root, "NAS 地址 / FN ID", addrEdit);
 
         final EditText userEdit =
-                makeInput(a, "飞牛 NAS 用户名", existing != null ? existing.username : "", false);
+                makeInput(a, "飞牛 NAS 用户名", existing != null ? existing.username : "", false, false);
         addLabeledField(a, root, "账号", userEdit);
 
         final EditText passEdit =
-                makeInput(a, "飞牛 NAS 密码", existing != null ? existing.password : "", true);
+                makeInput(a, "飞牛 NAS 密码", existing != null ? existing.password : "", true, false);
         addLabeledField(a, root, "密码", passEdit);
 
         final EditText nameEdit =
-                makeInput(a, "可选，例如：客厅飞牛 NAS", existing != null ? existing.name : "", false);
+                makeInput(a, "可选，例如：客厅飞牛 NAS", existing != null ? existing.name : "", false, false);
         addLabeledField(a, root, "显示名称（可选）", nameEdit);
 
         final TextView statusTv = a.text("", 12.5f, 0xff93c5fd);
@@ -148,42 +149,57 @@ final class TvFnosConnectDialog {
                         return;
                     }
 
-                    if (FnosClient.isFnId(rawAddr)) {
+                    final String detectedFnId = FnosClient.extractFnId(rawAddr);
+                    if (!detectedFnId.isEmpty()) {
                         busy[0] = true;
                         submitBtn.setEnabled(false);
-                        showStatus(statusTv, "正在通过 FN ID (" + rawAddr + ") 连接飞牛影视…", false);
-                        startFnIdOAuthLogin(
-                                a,
-                                rawAddr,
-                                user,
-                                pass,
-                                new FnIdCallback() {
-                                    @Override
-                                    public void onSuccess(String resolvedBase, String token) {
-                                        if (!alive[0] || a.isFinishing()) return;
-                                        verifyAndPersist(
-                                                a,
-                                                existing,
-                                                resolvedBase,
-                                                rawAddr,
-                                                user,
-                                                pass,
-                                                token,
-                                                displayName,
-                                                busy,
-                                                alive,
-                                                submitBtn,
-                                                statusTv,
-                                                dialogRef,
-                                                onConnected);
-                                    }
-
-                                    @Override
-                                    public void onError(String message) {
-                                        if (!alive[0] || a.isFinishing()) return;
-                                        busy[0] = false;
-                                        submitBtn.setEnabled(true);
-                                        showStatus(statusTv, message, true);
+                        showStatus(
+                                statusTv, "正在通过 FN ID (" + detectedFnId + ") 直连飞牛中继服务验证账号…", false);
+                        a.worker.execute(
+                                () -> {
+                                    try {
+                                        FnosClient.LoginSession sess =
+                                                FnosClient.loginFnId(detectedFnId, user, pass);
+                                        List<FnosClient.MediaDb> dbs =
+                                                FnosClient.listMediaDbs(sess.baseUrl, sess.token);
+                                        a.ui.post(
+                                                () -> {
+                                                    if (!alive[0] || a.isFinishing()) return;
+                                                    FnosAccounts.Account saved =
+                                                            saveAccount(
+                                                                    a,
+                                                                    existing,
+                                                                    sess.baseUrl,
+                                                                    detectedFnId,
+                                                                    user,
+                                                                    pass,
+                                                                    sess.token,
+                                                                    displayName);
+                                                    busy[0] = false;
+                                                    a.closeEngines();
+                                                    a.toast(
+                                                            "飞牛影视 FN ID 连接成功（"
+                                                                    + dbs.size()
+                                                                    + " 个媒体库）");
+                                                    if (dialogRef[0] != null)
+                                                        dialogRef[0].dismiss();
+                                                    notifyDone(onConnected, saved);
+                                                });
+                                    } catch (final Exception err) {
+                                        a.ui.post(
+                                                () -> {
+                                                    if (!alive[0] || a.isFinishing()) return;
+                                                    busy[0] = false;
+                                                    submitBtn.setEnabled(true);
+                                                    String msg =
+                                                            err.getMessage() == null
+                                                                            || err.getMessage()
+                                                                                    .trim()
+                                                                                    .isEmpty()
+                                                                    ? err.getClass().getSimpleName()
+                                                                    : err.getMessage();
+                                                    showStatus(statusTv, "FN ID 登录失败：" + msg, true);
+                                                });
                                     }
                                 });
                         return;
@@ -201,9 +217,10 @@ final class TvFnosConnectDialog {
                     a.worker.execute(
                             () -> {
                                 try {
-                                    String token = FnosClient.login(normalized, user, pass);
+                                    FnosClient.LoginSession sess =
+                                            FnosClient.loginSession(normalized, user, pass);
                                     List<FnosClient.MediaDb> dbs =
-                                            FnosClient.listMediaDbs(normalized, token);
+                                            FnosClient.listMediaDbs(sess.baseUrl, sess.token);
                                     a.ui.post(
                                             () -> {
                                                 if (!alive[0] || a.isFinishing()) return;
@@ -211,11 +228,11 @@ final class TvFnosConnectDialog {
                                                         saveAccount(
                                                                 a,
                                                                 existing,
-                                                                normalized,
+                                                                sess.baseUrl,
                                                                 "",
                                                                 user,
                                                                 pass,
-                                                                token,
+                                                                sess.token,
                                                                 displayName);
                                                 busy[0] = false;
                                                 a.closeEngines();
@@ -345,10 +362,11 @@ final class TvFnosConnectDialog {
         lp.topMargin = a.dp(10);
         lp.bottomMargin = a.dp(4);
         parent.addView(lbl, lp);
-        parent.addView(edit, new LinearLayout.LayoutParams(-1, a.dp(42)));
+        parent.addView(TvQrInputHelper.wrap(a, edit, label), new LinearLayout.LayoutParams(-1, -2));
     }
 
-    private static EditText makeInput(MainActivity a, String hint, String value, boolean password) {
+    private static EditText makeInput(
+            MainActivity a, String hint, String value, boolean password, boolean uriInput) {
         EditText et = new EditText(a);
         et.setHint(hint);
         et.setText(value == null ? "" : value);
@@ -356,11 +374,14 @@ final class TvFnosConnectDialog {
         et.setHintTextColor(0x88aeb8c7);
         et.setTextSize(14f);
         et.setSingleLine(true);
+        et.setMinimumHeight(a.dp(42));
         et.setPadding(a.dp(12), a.dp(6), a.dp(12), a.dp(6));
         et.setInputType(
                 password
                         ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD)
-                        : (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI));
+                        : uriInput
+                                ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI)
+                                : InputType.TYPE_CLASS_TEXT);
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(a.dp(10));
         bg.setColor(0x22ffffff);

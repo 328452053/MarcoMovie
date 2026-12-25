@@ -107,6 +107,7 @@ final class TvDetailHost {
     }
 
     private static final Object SESSION_CACHE_LOCK = new Object();
+    private static volatile String activeSessionGroupScope = "";
     private static final LinkedHashMap<String, List<SourceCandidate>> SESSION_SOURCE_CACHE =
             new LinkedHashMap<String, List<SourceCandidate>>(16, 0.75f, true) {
                 @Override
@@ -122,13 +123,40 @@ final class TvDetailHost {
     private static final Pattern TRAILING_SEQUEL_NUMERAL_PATTERN =
             Pattern.compile("^(.*?[^\\d\\s])\\s*([1-9]\\d?)$");
 
+    static void clearSessionSourceCache() {
+        synchronized (SESSION_CACHE_LOCK) {
+            SESSION_SOURCE_CACHE.clear();
+        }
+    }
+
+    static void onSearchGroupsChanged(MainActivity a) {
+        String nextScope = a != null ? TvSearchGroupStore.activeScope(a) : "";
+        activeSessionGroupScope = nextScope == null ? "" : nextScope.trim();
+        clearSessionSourceCache();
+    }
+
+    private static void syncActiveSessionGroupScope(MainActivity a) {
+        if (a == null) return;
+        String currentScope = TvSearchGroupStore.activeScope(a);
+        String norm = currentScope == null ? "" : currentScope.trim();
+        if (!norm.equals(activeSessionGroupScope)) {
+            activeSessionGroupScope = norm;
+            clearSessionSourceCache();
+        }
+    }
+
     static String buildSessionSourceKey(MainActivity a, String title) {
+        syncActiveSessionGroupScope(a);
         return buildSessionSourceKey(a != null ? a.engineEpoch : 0, title);
     }
 
     static String buildSessionSourceKey(int engineEpoch, String title) {
         WorkTitle work = new WorkTitle(title);
-        return engineEpoch + "|" + work.core + "|S" + work.season;
+        String scope = activeSessionGroupScope;
+        if (scope == null || scope.isEmpty()) {
+            return engineEpoch + "|" + work.core + "|S" + work.season;
+        }
+        return engineEpoch + "|" + scope + "|" + work.core + "|S" + work.season;
     }
 
     private static final class WorkTitle {
@@ -1573,9 +1601,7 @@ final class TvDetailHost {
             ui.setPreSearchStatus(cur.isEmpty() ? "当前仓库暂无可搜索片源" : ("已聚合 " + cur.size() + " 个可播片源"));
             if (bindFirstPlayable && !detailBoundFlag[0] && cur.isEmpty()) {
                 ui.setSourceFailure(
-                        allSources.isEmpty()
-                                ? "尚未配置可用片源，可点击下方「换仓」或前往设置导入"
-                                : "当前仓库暂无可搜索片源，可切换其他仓库");
+                        allSources.isEmpty() ? "尚未配置可用片源，可点击下方「换仓」或前往设置导入" : "当前仓库暂无可搜索片源，可切换其他仓库");
             }
             return;
         }
@@ -3076,7 +3102,7 @@ final class TvDetailHost {
         return out;
     }
 
-    static List<Cms.Site> collectUserSearchableSites(MainActivity a) {
+    static List<Cms.Site> collectAllEligibleUserSearchableSites(MainActivity a) {
         List<Cms.Site> sources = new ArrayList<>();
         if (a == null || a.config == null || a.config.sites == null) return sources;
         for (Cms.Site site : SourcePreferences.prioritized(a, a.config.sites)) {
@@ -3102,10 +3128,18 @@ final class TvDetailHost {
         return sources;
     }
 
+    static List<Cms.Site> collectUserSearchableSites(MainActivity a) {
+        syncActiveSessionGroupScope(a);
+        List<Cms.Site> all = collectAllEligibleUserSearchableSites(a);
+        return TvSearchGroupStore.isolateSitesForActiveScope(a, all);
+    }
+
     static List<Cms.Site> cardSearchSites(
             MainActivity a, List<Cms.Site> sites, String preferredKey) {
+        syncActiveSessionGroupScope(a);
+        List<Cms.Site> scopedSites = TvSearchGroupStore.isolateSitesForActiveScope(a, sites);
         List<Cms.Site> eligible = new ArrayList<>();
-        for (Cms.Site site : sites) {
+        for (Cms.Site site : scopedSites) {
             if (TvSourceCheck.eligible(a, site)) eligible.add(site);
         }
         if (!a.isTvDevice()) return eligible;
@@ -3188,6 +3222,8 @@ final class TvDetailHost {
             }
         }
 
+        String scopeBadge = TvSearchGroupStore.formatActiveScopeBadge(a);
+        String matchingHint = scopeBadge.isEmpty() ? "正在匹配片源…" : ("正在从「" + scopeBadge + "」匹配片源…");
         TvV17DetailScreen ui =
                 new TvV17DetailScreen(
                         a,
@@ -3197,7 +3233,7 @@ final class TvDetailHost {
                         resolvedLogo,
                         false,
                         false,
-                        "正在匹配片源…",
+                        matchingHint,
                         "☰ 选集",
                         "",
                         "",

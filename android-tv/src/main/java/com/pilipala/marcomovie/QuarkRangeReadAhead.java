@@ -43,7 +43,7 @@ final class QuarkRangeReadAhead implements AutoCloseable {
     }
 
     static boolean suitableSlice(long total, long size) {
-        return total >= 256L * 1024 * 1024 && size >= 64 * 1024 && size <= 1024 * 1024;
+        return total >= 256L * 1024 * 1024 && size >= 64 * 1024 && size <= 4 * 1024 * 1024;
     }
 
     static boolean isPrefetchableProxyDoKey(String doKey) {

@@ -682,6 +682,7 @@ final class TvSeriesScrapeDialog {
                                 TvTmdbArtworkClient.resolveArtwork(
                                         a, cand.title, year, !"movie".equals(cand.kind));
                         if (tmdb != null) {
+                            if (tmdb.hasPoster()) record.posterUrl = tmdb.posterUrl;
                             if (tmdb.hasBackdrop()) backdropUrl = tmdb.backdropUrl;
                             if (tmdb.hasLogo()) logoUrl = tmdb.logoUrl;
                         }

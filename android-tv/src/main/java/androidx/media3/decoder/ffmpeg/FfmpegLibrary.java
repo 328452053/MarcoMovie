@@ -126,7 +126,11 @@ public final class FfmpegLibrary {
   /* package */ static String getCodecName(String mimeType) {
     switch (mimeType) {
       case MimeTypes.AUDIO_AAC:
+      case "audio/aacp":
+      case "audio/x-aac":
         return "aac";
+      case "audio/mp4a-latm-raw":
+        return "aac_latm";
       case MimeTypes.AUDIO_MPEG:
       case MimeTypes.AUDIO_MPEG_L1:
       case MimeTypes.AUDIO_MPEG_L2:
@@ -138,6 +142,8 @@ public final class FfmpegLibrary {
         return "eac3";
       case MimeTypes.AUDIO_TRUEHD:
         return "truehd";
+      case "audio/mlp":
+        return "mlp";
       case MimeTypes.AUDIO_DTS:
       case MimeTypes.AUDIO_DTS_HD:
       case MimeTypes.AUDIO_DTS_EXPRESS:

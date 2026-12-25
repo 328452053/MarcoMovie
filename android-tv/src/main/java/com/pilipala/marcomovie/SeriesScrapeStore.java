@@ -233,10 +233,25 @@ final class SeriesScrapeStore {
 
     private SeriesScrapeStore() {}
 
+    static boolean isGenericPlaceholderVideoId(String rawId) {
+        if (rawId == null) return true;
+        String v = rawId.trim().toLowerCase(java.util.Locale.ROOT);
+        return v.isEmpty()
+                || "0".equals(v)
+                || "1".equals(v)
+                || "vod".equals(v)
+                || "detail".equals(v)
+                || "play".equals(v)
+                || "video".equals(v)
+                || "default".equals(v)
+                || "null".equals(v)
+                || "undefined".equals(v);
+    }
+
     static String primaryKey(String siteKey, String videoId) {
         String s = siteKey == null ? "" : siteKey.trim();
         String v = videoId == null ? "" : videoId.trim();
-        if (s.isEmpty() || v.isEmpty()) return "";
+        if (s.isEmpty() || isGenericPlaceholderVideoId(v)) return "";
         return "item:" + s + "::" + v;
     }
 
@@ -263,7 +278,7 @@ final class SeriesScrapeStore {
             }
             String cleanSite = siteKey == null ? "" : siteKey.trim();
             String cleanVid = videoId == null ? "" : videoId.trim();
-            if (cleanSite.isEmpty() && !cleanVid.isEmpty()) {
+            if (cleanSite.isEmpty() && !isGenericPlaceholderVideoId(cleanVid)) {
                 String suffix = "::" + cleanVid;
                 OverrideRecord byId = null;
                 boolean ambiguous = false;
@@ -518,7 +533,7 @@ final class SeriesScrapeStore {
             if (!mtk.isEmpty() && cache.remove(mtk) != null) changed = true;
             String cleanSite = siteKey == null ? "" : siteKey.trim();
             String cleanVid = videoId == null ? "" : videoId.trim();
-            if (cleanSite.isEmpty() && !cleanVid.isEmpty()) {
+            if (cleanSite.isEmpty() && !isGenericPlaceholderVideoId(cleanVid)) {
                 String suffix = "::" + cleanVid;
                 Iterator<Map.Entry<String, OverrideRecord>> it = cache.entrySet().iterator();
                 while (it.hasNext()) {

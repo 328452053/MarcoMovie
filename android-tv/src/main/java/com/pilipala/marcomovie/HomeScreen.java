@@ -3307,8 +3307,7 @@ final class HomeScreen {
             return;
         }
         List<Cms.Video> nextHero = selectCurrentSubscriptionHero();
-        String nextSig =
-                buildSubscriptionHeroSignature(site, nextHero, snapshot != null, busy);
+        String nextSig = buildSubscriptionHeroSignature(site, nextHero, snapshot != null, busy);
         if (Objects.equals(nextSig, lastSubscriptionHeroSig)) return;
         View curF = a.getCurrentFocus();
         String restoreTag =
@@ -3378,9 +3377,7 @@ final class HomeScreen {
                         ? a.prefs.getInt(TvHomeRecommendationPolicy.CATEGORY_KEY, 0)
                         : TvHomeRecommendationPolicy.ALL;
         final boolean subPosterMode =
-                a.isTvDevice()
-                        && !a.privateMode
-                        && TvHomeSections.isSubscriptionPosterSource(a);
+                a.isTvDevice() && !a.privateMode && TvHomeSections.isSubscriptionPosterSource(a);
         final List<Cms.Video> hero;
         if (subPosterMode) {
             activeHeroFromSubscription = true;
@@ -3422,8 +3419,7 @@ final class HomeScreen {
                 a.gap(curatedHost, tvHeroHiddenTopPadDp);
             }
             if (showHero && subPosterMode) {
-                boolean waiting =
-                        snapshot == null || busy || snapshot.recommendationsPending;
+                boolean waiting = snapshot == null || busy || snapshot.recommendationsPending;
                 String hintText =
                         waiting
                                 ? "正在从当前订阅源拉取首页海报…"
@@ -3504,9 +3500,7 @@ final class HomeScreen {
                             false);
                 }
                 a.gap(curatedHost, 22);
-            } else if (TvHomeSections.ID_HOT_ANIME.equals(secId)
-                    && showAnime
-                    && !anime.isEmpty()) {
+            } else if (TvHomeSections.ID_HOT_ANIME.equals(secId) && showAnime && !anime.isEmpty()) {
                 buildCuratedShelf(
                         curatedHost, "热门动漫", "home-curated-anime", anime, curatedAnimeCards, false);
                 a.gap(curatedHost, 22);
@@ -7167,7 +7161,8 @@ final class HomeScreen {
                                                         drawGrid(!first && !changedWindow);
                                                         if (activeHeroFromSubscription
                                                                 && (activeHeroList == null
-                                                                        || activeHeroList.isEmpty())) {
+                                                                        || activeHeroList
+                                                                                .isEmpty())) {
                                                             refreshSubscriptionHeroIfNeeded();
                                                         }
                                                         if (changedWindow) {
@@ -7399,9 +7394,7 @@ final class HomeScreen {
                 !hasFilters
                         && state.videos.isEmpty()
                         && PanSearchSupport.isSearchOnlyEmptyState(
-                                site,
-                                snapshot != null ? snapshot.categories : null,
-                                state.videos);
+                                site, snapshot != null ? snapshot.categories : null, state.videos);
         if (showPanWorkbench && panSearchWorkbench != null) {
             status.setVisibility(View.GONE);
             renderPanSearchWorkbench();
@@ -7453,11 +7446,7 @@ final class HomeScreen {
         heading.setTypeface(null, Typeface.BOLD);
         card.addView(heading);
 
-        TextView desc =
-                a.text(
-                        "该片源不展示固定首页片单，按确认键直接在此片源内搜索片名即可解析播放。",
-                        13.5f,
-                        TvV17Theme.MUTED);
+        TextView desc = a.text("该片源不展示固定首页片单，按确认键直接在此片源内搜索片名即可解析播放。", 13.5f, TvV17Theme.MUTED);
         desc.setPadding(0, a.dp(6), 0, a.dp(16));
         card.addView(desc);
 
@@ -7511,8 +7500,7 @@ final class HomeScreen {
         List<View> chipViews = new ArrayList<>(suggestions.size());
         for (int i = 0; i < suggestions.size(); i++) {
             final String term = suggestions.get(i);
-            TextView chip =
-                    pill(term, "pan-search-chip:" + i, () -> a.openSiteSearch(site, term));
+            TextView chip = pill(term, "pan-search-chip:" + i, () -> a.openSiteSearch(site, term));
             chip.setId(View.generateViewId());
             chip.setPadding(a.dp(14), a.dp(8), a.dp(14), a.dp(8));
             LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(-2, -2);
@@ -9955,6 +9943,7 @@ final class HomeScreen {
 
         Cms.Video curatedItem;
         private int requestedGeneration = Integer.MIN_VALUE;
+        private int tmdbUpgradeGeneration = Integer.MIN_VALUE;
         private long requestedAt;
         private boolean portraitFallbackDeferred;
         private final Rect visibleRect = new Rect();
@@ -9991,8 +9980,26 @@ final class HomeScreen {
             requestedGeneration = generation;
             requestedAt = android.os.SystemClock.uptimeMillis();
             String src = curatedItem.poster == null ? "" : curatedItem.poster.trim();
-            if (!src.isEmpty()) a.poster(src, this);
+            if (!src.isEmpty()) {
+                a.poster(src, this);
+                if (!ImmersivePoster.isAlreadyTmdbPosterUrl(a, src)) {
+                    postDelayed(() -> requestVisibleTmdbUpgrade(generation), 900);
+                }
+            }
             postDelayed(() -> requestVisibleFallback(generation), src.isEmpty() ? 0 : 1600);
+        }
+
+        private void requestVisibleTmdbUpgrade(int generation) {
+            if (generation != a.generation
+                    || curatedItem == null
+                    || tmdbUpgradeGeneration == generation) {
+                return;
+            }
+            if (navigationBusy || !isShown() || !getGlobalVisibleRect(visibleRect)) {
+                return;
+            }
+            tmdbUpgradeGeneration = generation;
+            ImmersivePoster.upgradeToPreferredTmdbPortrait(a, curatedItem, this, generation);
         }
 
         private void requestVisibleFallback(int generation) {

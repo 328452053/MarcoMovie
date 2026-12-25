@@ -113,7 +113,8 @@ final class TvNetdiskCenterScreen {
         headRow.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
 
         Button backBtn =
-                makeHeaderPill("返回", "account-close", 0x1effffff, MainActivity.WHITE, a::onBackPressed);
+                makeHeaderPill(
+                        "返回", "account-close", 0x1effffff, MainActivity.WHITE, a::onBackPressed);
         TvUiIcon.attach(a, backBtn, TvUiIcon.Kind.CHEVRON_LEFT, 12, 5);
         headRow.addView(backBtn, new LinearLayout.LayoutParams(-2, a.dp(38)));
 
@@ -162,7 +163,8 @@ final class TvNetdiskCenterScreen {
             headRow.addView(wechatQrBtn, wxLp);
         }
 
-        // Storage permission badge pill (fast non-blocking check on UI thread; probe FUSE asynchronously)
+        // Storage permission badge pill (fast non-blocking check on UI thread; probe FUSE
+        // asynchronously)
         final boolean fastPermOk =
                 a.hasFullStoragePermission()
                         || (Build.VERSION.SDK_INT < 30
@@ -199,8 +201,7 @@ final class TvNetdiskCenterScreen {
                                         permBtn.setText("存储权限已就绪");
                                         AccountPanel.styleTvCompatPill(
                                                 a, permBtn, 0x2e30d158, 0xff4ade80);
-                                        TvUiIcon.attach(
-                                                a, permBtn, TvUiIcon.Kind.CHECK, 12, 5);
+                                        TvUiIcon.attach(a, permBtn, TvUiIcon.Kind.CHECK, 12, 5);
                                     });
                         }
                     });
@@ -209,14 +210,14 @@ final class TvNetdiskCenterScreen {
         a.gap(a.body, 14);
 
         final Map<String, Button> driveButtons = new LinkedHashMap<>();
+        final Button[] syncAllBtnRef = new Button[1];
         final Runnable[] refreshDriveStatesRef = new Runnable[1];
         final Runnable[] reloadEmbeddedConfigRef = new Runnable[1];
         final List<Cms.Video> currentEmbedVideos = new ArrayList<>();
 
         // 2. Section 1: Core Netdisk Accounts Grid
         a.body.addView(
-                buildSectionHeader(
-                        "核心网盘账号区", "点击已登录网盘可直接浏览播放或管理 · 未登录直接扫码 · 菜单键/长按更多选项"),
+                buildSectionHeader("核心网盘账号区", "点击已登录网盘可直接浏览播放或管理 · 未登录直接扫码 · 菜单键/长按更多选项"),
                 new LinearLayout.LayoutParams(-1, -2));
 
         final LinearLayout multiSubMergeSlot = a.vertical();
@@ -293,11 +294,10 @@ final class TvNetdiskCenterScreen {
                     refreshQueued[0] = false;
                     if (a.isFinishing() || a.generation != screenTicket) return;
                     Cms.Site cs = activeSiteRef[0];
-                    int browseableCount = TvNetdiskFileBrowserScreen.collectAvailableDrives(a).size();
+                    int browseableCount =
+                            TvNetdiskFileBrowserScreen.collectAvailableDrives(a).size();
                     fileBrowserBtn.setText(
-                            browseableCount > 0
-                                    ? ("网盘文件管理 (" + browseableCount + ")")
-                                    : "网盘文件管理");
+                            browseableCount > 0 ? ("网盘文件管理 (" + browseableCount + ")") : "网盘文件管理");
                     note.setText(
                             cs != null
                                     ? ("同步全部源需先确认 · 配置中心 ["
@@ -306,6 +306,12 @@ final class TvNetdiskCenterScreen {
                                             + cs.name
                                             + " · 按菜单键/长按可填 Cookie、浏览文件或启停网盘")
                                     : "点击网盘扫码登录，登录后可进入「网盘文件管理」浏览并播放资源");
+
+                    boolean needsSync =
+                            NetdiskCookieSync.hasSitesNeedingSyncConfirmation(a, a.config);
+                    if (syncAllBtnRef[0] != null) {
+                        syncAllBtnRef[0].setText(needsSync ? "同步到全部源 · 待同步" : "同步到全部源");
+                    }
 
                     boolean ucWebLogged = AccountPanel.isDriveLoggedIn(a, "uc");
                     boolean ucTvLogged = AccountPanel.isDriveLoggedIn(a, "uc_tv");
@@ -323,9 +329,7 @@ final class TvNetdiskCenterScreen {
                         if ("uc".equals(drive.key)) {
                             if (inVault) {
                                 stateBadge =
-                                        ucTvLogged
-                                                ? "已入库 · 双端加速 · 可浏览播放"
-                                                : "已入库 · 可浏览播放 / 扫②加速";
+                                        ucTvLogged ? "已入库 · 双端加速 · 可浏览播放" : "已入库 · 可浏览播放 / 扫②加速";
                             } else if (loggedIn) {
                                 stateBadge = "当前源已登录 · 可浏览播放";
                             } else {
@@ -379,8 +383,7 @@ final class TvNetdiskCenterScreen {
         // 3. Section 2: Global Tools + Source Netdisk Enable Compatibility
         a.gap(a.body, 8);
         a.body.addView(
-                buildSectionHeader(
-                        "全局工具与源内网盘启用区", "多源凭据同步、源内网盘开关与线路优先级排序"),
+                buildSectionHeader("全局工具与源内网盘启用区", "多源凭据同步、源内网盘开关与线路优先级排序"),
                 new LinearLayout.LayoutParams(-1, -2));
 
         List<String> toolLabels = new ArrayList<>();
@@ -406,9 +409,12 @@ final class TvNetdiskCenterScreen {
         actRow.setWeightSum(toolLabels.size());
         for (int c = 0; c < toolLabels.size(); c++) {
             final String action = toolActions.get(c);
-            final boolean highlightTool = "enableNetdiskToggle".equals(action);
-            final Button item =
-                    a.button(toolLabels.get(c), "account-action:" + action, () -> {});
+            final boolean highlightTool =
+                    "enableNetdiskToggle".equals(action) || "syncAllSources".equals(action);
+            final Button item = a.button(toolLabels.get(c), "account-action:" + action, () -> {});
+            if ("syncAllSources".equals(action)) {
+                syncAllBtnRef[0] = item;
+            }
             item.setOnClickListener(
                     v -> {
                         savedFocusRef = new WeakReference<>(item);
@@ -474,8 +480,7 @@ final class TvNetdiskCenterScreen {
         // 4. Section 3: Embedded Auto-Compatible Subscription Source Config Center + AList + CatPaw
         a.gap(a.body, 6);
         a.body.addView(
-                buildSectionHeader(
-                        "订阅源配置扩展区", "完整兼容源内网盘启用开关、扩展菜单、AList 挂载与本机配置"),
+                buildSectionHeader("订阅源配置扩展区", "完整兼容源内网盘启用开关、扩展菜单、AList 挂载与本机配置"),
                 new LinearLayout.LayoutParams(-1, -2));
 
         final LinearLayout configEmbedBox = a.vertical();
@@ -582,8 +587,7 @@ final class TvNetdiskCenterScreen {
                                             }
                                             currentEmbedVideos.clear();
                                             for (Cms.Video item : vids) {
-                                                if (!AccountPanel.isRedundantEmbeddedNetdiskCard(
-                                                        item)) {
+                                                if (item != null) {
                                                     currentEmbedVideos.add(item);
                                                 }
                                             }
@@ -990,19 +994,37 @@ final class TvNetdiskCenterScreen {
         if (CatPawSettings.available(a)) {
             final Button catItem =
                     a.button(
-                            "CatPaw 本机配置",
-                            "account-action:catpaw",
-                            () -> CatPawSettings.choose(a));
+                            "CatPaw 本机配置", "account-action:catpaw", () -> CatPawSettings.choose(a));
             AccountPanel.styleTvCompatPill(a, catItem, 0x1effffff, MainActivity.WHITE);
             extRow.addView(catItem, new LinearLayout.LayoutParams(0, a.dp(44), 1f));
         }
         a.body.addView(extRow, new LinearLayout.LayoutParams(-1, -2));
 
+        backBtn.setOnClickListener(
+                v -> {
+                    if (!folderStack.isEmpty()) {
+                        folderStack.remove(folderStack.size() - 1);
+                        if (reloadEmbeddedConfigRef[0] != null) {
+                            reloadEmbeddedConfigRef[0].run();
+                        }
+                        return;
+                    }
+                    a.onBackPressed();
+                });
+
         // Register live-refresh callback so QR logins & plugin dialogs refresh states live
+        final long[] lastEmbedAutoRefreshAt = {0L};
         liveRefreshHook =
                 () -> {
                     if (a.isFinishing() || a.generation != screenTicket) return;
                     if (refreshDriveStatesRef[0] != null) refreshDriveStatesRef[0].run();
+                    long now = android.os.SystemClock.uptimeMillis();
+                    if (reloadEmbeddedConfigRef[0] != null
+                            && activeSiteRef[0] != null
+                            && now - lastEmbedAutoRefreshAt[0] >= 900L) {
+                        lastEmbedAutoRefreshAt[0] = now;
+                        reloadEmbeddedConfigRef[0].run();
+                    }
                 };
         AccountPanel.setActivePageRefresh(liveRefreshHook);
         a.body.addOnAttachStateChangeListener(
@@ -1017,9 +1039,9 @@ final class TvNetdiskCenterScreen {
                     }
                 });
 
-        // Initial focus: immediately focus first drive card on Frame 1 so remote D-pad responds at 0ms
-        String initFocusTag =
-                fastPermOk ? "account-drive:quark" : "account-storage-permission";
+        // Initial focus: immediately focus first drive card on Frame 1 so remote D-pad responds at
+        // 0ms
+        String initFocusTag = fastPermOk ? "account-drive:quark" : "account-storage-permission";
         View initialFocus = a.body.findViewWithTag(initFocusTag);
         if (initialFocus == null) {
             initialFocus = a.body.findViewWithTag("account-drive:quark");
@@ -1034,7 +1056,8 @@ final class TvNetdiskCenterScreen {
         }
 
         if (activeSiteRef[0] != null) {
-            // Defer heavy Config Center spider cold-load until after Frame 1 & initial D-pad readiness
+            // Defer heavy Config Center spider cold-load until after Frame 1 & initial D-pad
+            // readiness
             a.ui.postDelayed(
                     () -> {
                         if (!a.isFinishing() && a.generation == screenTicket) {
@@ -1116,11 +1139,7 @@ final class TvNetdiskCenterScreen {
             return;
         }
         launchDriveQrLogin(
-                driveCard,
-                drive,
-                activeSite,
-                refreshDriveStatesRef[0],
-                reloadEmbeddedConfigRef[0]);
+                driveCard, drive, activeSite, refreshDriveStatesRef[0], reloadEmbeddedConfigRef[0]);
     }
 
     private void launchDriveQrLogin(
@@ -1135,6 +1154,7 @@ final class TvNetdiskCenterScreen {
                             () -> {
                                 if (refreshDriveStates != null) refreshDriveStates.run();
                                 if (reloadEmbeddedConfig != null) reloadEmbeddedConfig.run();
+                                promptSyncAfterInteractiveLoginIfNeeded();
                             };
                     if ("uc_tv".equals(drive.key)) {
                         if (!NetdiskQrBubble.showNativeUcTvQrBubble(a, driveCard, afterChange)) {
@@ -1180,6 +1200,7 @@ final class TvNetdiskCenterScreen {
                 () -> {
                     if (refreshDriveStates != null) refreshDriveStates.run();
                     if (reloadEmbeddedConfig != null) reloadEmbeddedConfig.run();
+                    promptSyncAfterInteractiveLoginIfNeeded();
                 };
 
         if (canBrowse) {
@@ -1219,8 +1240,7 @@ final class TvNetdiskCenterScreen {
         }
         if (activeSite != null) {
             opts.add("源内启用 / 停用该网盘（兼容片源开关）");
-            actions.add(
-                    () -> AccountPanel.dispatchDriveLoginAction(a, activeSite, drive, true));
+            actions.add(() -> AccountPanel.dispatchDriveLoginAction(a, activeSite, drive, true));
             opts.add("通过配置中心扫码（当前片源插件）");
             actions.add(
                     () ->
@@ -1420,6 +1440,18 @@ final class TvNetdiskCenterScreen {
                         })
                 .setNegativeButton("返回", null)
                 .show();
+    }
+
+    private void promptSyncAfterInteractiveLoginIfNeeded() {
+        if (a == null || a.isFinishing()) return;
+        a.ui.postDelayed(
+                () -> {
+                    if (a.isFinishing() || a.generation != screenTicket) return;
+                    if (NetdiskCookieSync.hasSitesNeedingSyncConfirmation(a, a.config)) {
+                        AccountPanel.requestSyncAllSources(a);
+                    }
+                },
+                450L);
     }
 
     private Button makeHeaderPill(
