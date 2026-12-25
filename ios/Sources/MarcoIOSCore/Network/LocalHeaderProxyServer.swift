@@ -2376,7 +2376,10 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         var removeBlock = [Bool](repeating: false, count: blocks.count)
         var removedSegments = 0
         var removedDuration = 0.0
+        let moduleAdExtras = MarcoModuleManager.shared.extraHlsAdHostsAndPatterns()
+        let effectiveAdHosts = moduleAdExtras.hosts.isEmpty ? adHosts : (adHosts + moduleAdExtras.hosts)
         let adPathTokens = ["/ad/", "/ads/", "/advert/", "/promo/", "/guanggao/", "ad_", "_ad.", "adjump"]
+            + moduleAdExtras.pathKeywords
 
         for i in 0..<blocks.count {
             let block = blocks[i]
@@ -2388,7 +2391,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             let hitsAd = block.segments.contains { seg in
                 let h = (seg.resolvedUrl.host ?? "").lowercased()
                 let path = seg.resolvedUrl.path.lowercased()
-                if !adHosts.isEmpty && adHosts.contains(where: { pat in
+                if !effectiveAdHosts.isEmpty && effectiveAdHosts.contains(where: { pat in
                     let p = pat.lowercased()
                     return h == p || h.hasSuffix(".\(p)") || path.contains(p)
                 }) {

@@ -718,6 +718,9 @@ public final class DrpySourceHost: @unchecked Sendable {
     }
 
     private func loadDrpyRuntime() throws {
+        guard MarcoModuleManager.shared.isCoreEngineEnabled(MarcoModuleManager.coreJsEngineId) else {
+            throw MarcoError.unsupported("已在「模块管理」中停用 JavaScript 脚本引擎，请开启后再使用 DRPY 源")
+        }
         guard let deps = CatPawAssetLoader.loadAsset(named: "drpy-dependencies.js") else {
             throw MarcoError.scriptExecutionFailed("缺少 DRPY 运行依赖（drpy-dependencies.js）")
         }
@@ -746,6 +749,11 @@ public final class DrpySourceHost: @unchecked Sendable {
         """#
         _ = try bridge.evaluate(drpyLocalShim, filename: "drpy-local-shim.js", timeoutSeconds: 4.0)
         _ = try bridge.evaluate(deps, filename: "drpy-dependencies.js", timeoutSeconds: 10.0)
+        let moduleJsPreamble = MarcoModuleManager.shared.injectedJavaScriptPreamble()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !moduleJsPreamble.isEmpty {
+            _ = try? bridge.evaluate(moduleJsPreamble, filename: "marco-module-drpy-polyfill.js", timeoutSeconds: 4.0)
+        }
 
         let selectorsJs = #"""
         function selectHtml(html, parts) {

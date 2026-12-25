@@ -3018,10 +3018,8 @@ public enum SubtitleDocumentCodec {
     }
 
     private static func stripLeadingBom(_ text: String) -> String {
-        if text.hasPrefix("\u{FEFF}") {
-            return String(text.dropFirst())
-        }
-        return text
+        let stripped = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+        return MarcoModuleManager.shared.applySubtitleCjkAndTimelineEnhancement(stripped)
     }
 
     private static func scoreDecodedSubtitleCandidate(_ text: String, kind: CandidateCharsetKind) -> Int {

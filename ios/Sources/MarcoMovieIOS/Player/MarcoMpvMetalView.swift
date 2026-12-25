@@ -336,6 +336,7 @@ public final class MarcoMpvMetalView: UIView {
     private var lastEdrHeadroomRefreshTime: CFTimeInterval = 0
     private var lastAppliedSpeedTuning: IosMpvProfile.HighFpsSpeedTuning?
     private var activeDirectStreamTuning: IosMpvProfile.DirectStreamTuning?
+    private var appliedCustomMpvModuleKeys: Set<String> = []
     private var activeAnime4kShaderPath: String = ""
     private var rawPausedForCache: Bool = false
     private var bufferingDebounceWorkItem: DispatchWorkItem?
@@ -1026,6 +1027,15 @@ public final class MarcoMpvMetalView: UIView {
                 queue: .main
             ) { [weak self] _ in
                 self?.refreshLiveEdrHeadroomIfNeeded()
+            }
+        )
+        lifecycleObservers.append(
+            center.addObserver(
+                forName: MarcoModuleManager.didChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.refreshInstalledMpvModulesOnBridge()
             }
         )
     }
@@ -2128,7 +2138,87 @@ public final class MarcoMpvMetalView: UIView {
         applyAspectModeToBridge(aspectMode)
         applyHdrToneMappingToBridge(hdrToneMapping)
         applyVocalLoudnessToBridge(vocalLoudness)
+        applyModuleProtocolPropertiesToBridge()
+        syncActiveGlslShaderChainToBridge()
         updateDolbyVisionColorPipelineState()
+    }
+
+    private func applyModuleProtocolPropertiesToBridge() {
+        guard let target = bridge else { return }
+        target.setPropertyString("demuxer-lavf-o", value: Self.defaultDemuxerLavfOptions)
+        let baselineStreamLavf = activeDirectStreamTuning?.streamLavfOptions ?? Self.defaultStreamLavfOptions
+        if !target.setPropertyStringChecked("stream-lavf-o", value: baselineStreamLavf),
+           !baselineStreamLavf.isEmpty
+        {
+            target.setPropertyString("stream-lavf-o", value: IosMpvProfile.fallbackStreamLavfOptions)
+        }
+        if let dt = activeDirectStreamTuning {
+            target.setPropertyString("demuxer-readahead-secs", value: dt.readaheadSeconds)
+            target.setPropertyString("demuxer-lavf-probesize", value: dt.probesizeBytes)
+            target.setPropertyString("demuxer-lavf-analyzeduration", value: dt.analyzeDurationSeconds)
+        }
+        target.setPropertyString("network-timeout", value: isLiveStream ? "10" : "12")
+
+        let moduleExtras = MarcoModuleManager.shared.extraMpvProperties(isLive: isLiveStream)
+        let removedKeys = appliedCustomMpvModuleKeys.subtracting(moduleExtras.keys)
+        var needsScaleResync = false
+        for removed in removedKeys {
+            switch removed {
+            case "deband":
+                target.setPropertyString("deband", value: "no")
+            case "sub-codepage":
+                target.setPropertyString("sub-codepage", value: "utf8:gb18030")
+            case "rtsp-transport":
+                target.setPropertyString("rtsp-transport", value: "lavf")
+            case "hls-bitrate":
+                target.setPropertyString("hls-bitrate", value: "max")
+            case "scale", "cscale", "dscale":
+                needsScaleResync = true
+            case "tone-mapping", "gamut-mapping-mode":
+                applyHdrToneMappingToBridge(hdrToneMapping)
+            default:
+                break
+            }
+        }
+        for (k, v) in moduleExtras {
+            if k == "stream-lavf-o" {
+                if !target.setPropertyStringChecked("stream-lavf-o", value: v) {
+                    target.setPropertyString("stream-lavf-o", value: IosMpvProfile.fallbackStreamLavfOptions)
+                }
+            } else {
+                target.setPropertyString(k, value: v)
+            }
+        }
+        appliedCustomMpvModuleKeys = Set(moduleExtras.keys)
+        if needsScaleResync {
+            syncHighFpsSpeedTuning(force: true)
+        }
+    }
+
+    private func resolvedEffectiveGlslShaderChain() -> String {
+        if lastAppliedSpeedTuning?.bypassGlslShaders == true {
+            return ""
+        }
+        var chainParts: [String] = []
+        if anime4kEnabled {
+            let base = activeAnime4kShaderPath.isEmpty
+                ? Self.resolveBundledAnime4kShaderChain()
+                : activeAnime4kShaderPath
+            if !base.isEmpty {
+                chainParts.append(base)
+            }
+        }
+        for customPath in MarcoModuleManager.shared.activeCustomGlslShaderPaths() where !customPath.isEmpty {
+            if !chainParts.contains(customPath) {
+                chainParts.append(customPath)
+            }
+        }
+        return chainParts.joined(separator: ":")
+    }
+
+    private func syncActiveGlslShaderChainToBridge() {
+        guard let target = bridge else { return }
+        target.setPropertyString("glsl-shaders", value: resolvedEffectiveGlslShaderChain())
     }
 
     private func applyAspectModeToBridge(_ mode: MarcoVideoAspectMode) {
@@ -2161,22 +2251,51 @@ public final class MarcoMpvMetalView: UIView {
             target.setPropertyString("hdr-compute-peak", value: "no")
             return
         }
+        let hdrCal = MarcoModuleManager.shared.hdrCalibrationOverrides()
         let effectiveMapping: String
         if mode == .auto {
-            effectiveMapping = isThermallyConstrained() ? "hable" : "bt.2390"
+            if let calibrated = hdrCal.toneMapping, !isThermallyConstrained() {
+                effectiveMapping = calibrated
+            } else {
+                effectiveMapping = isThermallyConstrained() ? "hable" : "bt.2390"
+            }
         } else {
             effectiveMapping = mode.mpvToneMapping
         }
         target.setPropertyString("tone-mapping", value: effectiveMapping)
+        if mode == .auto {
+            target.setPropertyString("gamut-mapping-mode", value: hdrCal.gamutMode ?? "perceptual")
+        }
         target.setPropertyString("hdr-compute-peak", value: "no")
     }
 
     private func applyVocalLoudnessToBridge(_ preset: VocalLoudnessPreset) {
         guard let target = bridge else { return }
         target.setPropertyString("volume-max", value: "\(preset.volumeMax)")
-        target.setPropertyString("af", value: preset.audioFilter)
+        let baseAf = preset.audioFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+        let moduleAf = (MarcoModuleManager.shared.extraMpvAudioFilterExpression() ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let mergedAf: String
+        if baseAf.isEmpty {
+            mergedAf = moduleAf
+        } else if moduleAf.isEmpty {
+            mergedAf = baseAf
+        } else {
+            mergedAf = "\(baseAf),\(moduleAf)"
+        }
+        target.setPropertyString("af", value: mergedAf)
     }
     #endif
+
+    private func refreshInstalledMpvModulesOnBridge() {
+        #if canImport(MarcoNativeBridges)
+        applyHdrToneMappingToBridge(hdrToneMapping)
+        applyVocalLoudnessToBridge(vocalLoudness)
+        applyModuleProtocolPropertiesToBridge()
+        syncActiveGlslShaderChainToBridge()
+        bridge?.renderIfNeeded()
+        #endif
+    }
 
     private func isThermallyConstrained() -> Bool {
         let info = ProcessInfo.processInfo
@@ -2207,14 +2326,11 @@ public final class MarcoMpvMetalView: UIView {
             if !didOverrideMpvColorForDv5 {
                 target.setPropertyString("hdr-compute-peak", value: "no")
             }
-            if anime4kEnabled {
+            if anime4kEnabled || !MarcoModuleManager.shared.activeCustomGlslShaderPaths().isEmpty {
                 if tuning.bypassGlslShaders {
                     target.setPropertyString("glsl-shaders", value: "")
                 } else if force || prevBypass == true {
-                    let chain = activeAnime4kShaderPath.isEmpty
-                        ? Self.resolveBundledAnime4kShaderChain()
-                        : activeAnime4kShaderPath
-                    target.setPropertyString("glsl-shaders", value: chain)
+                    syncActiveGlslShaderChainToBridge()
                 }
             }
         }
@@ -2548,6 +2664,7 @@ public final class MarcoMpvMetalView: UIView {
         }
 
         #if canImport(MarcoNativeBridges)
+        isLiveStream = isLive
         configureAudioSessionForMpv()
         guard let target = ensureBridgeReady() else {
             DispatchQueue.main.async { [weak self] in
@@ -2557,7 +2674,6 @@ public final class MarcoMpvMetalView: UIView {
             return
         }
 
-        isLiveStream = isLive
         currentPositionMs = max(0, startPositionMs)
         currentDurationMs = 0
         currentBufferedMs = 0
@@ -2609,23 +2725,16 @@ public final class MarcoMpvMetalView: UIView {
             target.setPropertyString("hwdec", value: IosMpvProfile.effectiveBridgeHwdec(for: activeDecoderTier.mpvHwdecValue))
             target.setPropertyString("vd-lavc-threads", value: activeDecoderTier.mpvLavcThreadsValue)
         }
-        // Apply container-aware fast-start demuxer & cache policy after adaptive plan application.
-        target.setPropertyString("demuxer-lavf-o", value: Self.defaultDemuxerLavfOptions)
-        if !target.setPropertyStringChecked("stream-lavf-o", value: directTuning.streamLavfOptions),
-           !directTuning.streamLavfOptions.isEmpty
-        {
-            target.setPropertyString("stream-lavf-o", value: IosMpvProfile.fallbackStreamLavfOptions)
-        }
+        // Apply container-aware fast-start demuxer & cache policy after adaptive plan application,
+        // then overlay any active on-demand MPV protocol / live IPTV adaptation modules.
         target.setPropertyString("cache-pause", value: directTuning.cachePause)
         target.setPropertyString("cache-pause-initial", value: "no")
         target.setPropertyString("cache-pause-wait", value: isLive ? "0.2" : "0.25")
-        target.setPropertyString("demuxer-readahead-secs", value: directTuning.readaheadSeconds)
-        target.setPropertyString("demuxer-lavf-probesize", value: directTuning.probesizeBytes)
-        target.setPropertyString("demuxer-lavf-analyzeduration", value: directTuning.analyzeDurationSeconds)
         target.setPropertyString("hr-seek", value: "default")
         target.setPropertyString("hr-seek-framedrop", value: "yes")
-        target.setPropertyString("network-timeout", value: isLive ? "10" : "12")
         target.setPropertyString("tls-verify", value: "no")
+        applyModuleProtocolPropertiesToBridge()
+        syncActiveGlslShaderChainToBridge()
         if startPositionMs > 0 && !isLive {
             let startSec = String(format: "%.3f", Double(startPositionMs) / 1000.0)
             target.setPropertyString("start", value: startSec)
@@ -2910,15 +3019,7 @@ public final class MarcoMpvMetalView: UIView {
             activeAnime4kShaderPath = ""
         }
         #if canImport(MarcoNativeBridges)
-        guard let target = bridge else { return }
-        if !enabled || (lastAppliedSpeedTuning?.bypassGlslShaders == true) {
-            target.setPropertyString("glsl-shaders", value: "")
-            return
-        }
-        let resolvedChain = activeAnime4kShaderPath.isEmpty
-            ? Self.resolveBundledAnime4kShaderChain()
-            : activeAnime4kShaderPath
-        target.setPropertyString("glsl-shaders", value: resolvedChain)
+        syncActiveGlslShaderChainToBridge()
         #endif
     }
 
@@ -3697,6 +3798,8 @@ public final class MarcoMpvMetalView: UIView {
                     true,
                     shaderPath: activeAnime4kShaderPath.isEmpty ? nil : activeAnime4kShaderPath
                 )
+            } else if !MarcoModuleManager.shared.activeCustomGlslShaderPaths().isEmpty {
+                syncActiveGlslShaderChainToBridge()
             }
             _ = updateDrawableSizeIfNeeded()
             if !didChangeMpvColor {

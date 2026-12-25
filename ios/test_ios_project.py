@@ -7748,8 +7748,39 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "floatingAiWindowView",
             "fastReopenCurrentResolvedStream(",
             "MarcoMpvPiPCoordinatorDelegate",
+            "marco.player.error_open_modules_button",
         ):
             self.assertIn(token, cinema_src, f"CinemaPlayerViewController.swift missing {token}")
+
+        # 5. Pure-Foundation MarcoModuleManager (zero UIKit) + ModuleManagerViewController & live hooks
+        module_mgr_path = IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "MarcoModuleManager.swift"
+        self.assertTrue(module_mgr_path.is_file(), "MarcoModuleManager.swift must exist in MarcoIOSCore")
+        module_mgr_src = module_mgr_path.read_text(encoding="utf-8")
+        self.assertNotIn("import UIKit", module_mgr_src, "MarcoModuleManager.swift in MarcoIOSCore must NEVER import UIKit")
+        for token in (
+            "public final class MarcoModuleManager",
+            "mpv.protocol.universal-sources",
+            "mpv.shader.cinema-upscale-pack",
+            "mpv.audio.cinema-dsp-pack",
+            "py.spider.compat-stdlib-pack",
+            "js.spider.drpy-catvod-polyfill",
+            "spider.adapter.csp-bridge-pack",
+            "stream.hls.adblock-discontinuity-plus",
+            "sub.cjk.opencc-ass-pack",
+            "installRecommendedBundle()",
+        ):
+            self.assertIn(token, module_mgr_src, f"MarcoModuleManager.swift missing {token}")
+
+        module_vc_path = IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "ModuleManagerViewController.swift"
+        self.assertTrue(module_vc_path.is_file(), "ModuleManagerViewController.swift must exist in MarcoMovieIOS")
+        module_vc_src = module_vc_path.read_text(encoding="utf-8")
+        for token in (
+            "public final class ModuleManagerViewController",
+            "marco.settings.modules.root",
+            "marco.modules.install_recommended_button",
+            "presentModalSheet(",
+        ):
+            self.assertIn(token, module_vc_src, f"ModuleManagerViewController.swift missing {token}")
 
 
 if __name__ == "__main__":

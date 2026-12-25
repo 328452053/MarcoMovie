@@ -19,6 +19,7 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
     case about = 9
     case ratings = 10
     case live = 11
+    case modules = 12
 
     public var title: String {
         switch self {
@@ -27,6 +28,7 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
         case .netdisk: return "网盘管理"
         case .mediaLibrary: return "媒体库"
         case .playback: return "播放设置"
+        case .modules: return "模块管理"
         case .danmu: return "弹幕与字幕"
         case .aiLab: return "AI 观影助手"
         case .appearance: return "外观与首页"
@@ -44,6 +46,7 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
         case .netdisk: return "登录网盘、管理账号与配置中心"
         case .mediaLibrary: return "管理媒体服务器与局域网共享"
         case .playback: return "播放器、解码、手势与工具栏"
+        case .modules: return "按需下载 MPV、Python、JS 等多源适配与画质模块"
         case .danmu: return "弹幕轨道、屏蔽词与在线字幕"
         case .aiLab: return "选择模型、配置接口与测试连接"
         case .appearance: return "主题、海报布局与首页板块"
@@ -67,6 +70,7 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
         case .netdisk: return "icloud.fill"
         case .mediaLibrary: return "folder.fill"
         case .playback: return "play.circle.fill"
+        case .modules: return "puzzlepiece.extension.fill"
         case .danmu: return "text.bubble.fill"
         case .cloudSync: return "arrow.triangle.2.circlepath"
         case .aiLab: return "sparkles"
@@ -84,6 +88,7 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
         case .netdisk: return UIColor(red: 0.30, green: 0.30, blue: 0.81, alpha: 1)
         case .mediaLibrary: return UIColor(red: 0.22, green: 0.35, blue: 0.53, alpha: 1)
         case .playback: return UIColor(red: 0.84, green: 0.28, blue: 0.36, alpha: 1.0)
+        case .modules: return UIColor(red: 0.14, green: 0.60, blue: 0.52, alpha: 1.0)
         case .danmu: return UIColor(red: 0.90, green: 0.52, blue: 0.14, alpha: 1.0)
         case .cloudSync: return UIColor(red: 0.15, green: 0.64, blue: 0.46, alpha: 1.0)
         case .aiLab: return UIColor(red: 0.54, green: 0.34, blue: 0.86, alpha: 1.0)
@@ -96,7 +101,7 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
 
     public static let groupedSections: [(title: String, items: [SettingsCategory])] = [
         ("内容与资源", [.sources, .mediaLibrary]),
-        ("观看体验", [.playback, .danmu, .aiLab]),
+        ("观看体验", [.playback, .modules, .danmu, .aiLab]),
         ("界面定制", [.appearance, .ratings]),
         ("通用", [.cloudSync, .privacy, .about]),
     ]
@@ -205,6 +210,7 @@ private struct SettingsSearchEntry {
         SettingsSearchEntry(title: "全屏播放双击手势自定义", subtitle: "自定义左区、中区、右区双击快捷操作", category: .playback, keywords: ["双击手势", "左区双击", "中区双击", "右区双击", "快进", "快退", "双击", "手势", "doubletap"], action: .categoryOnly),
         SettingsSearchEntry(title: "自定义播放器工具栏", subtitle: "14 项播放器底栏按钮拖拽排序与增减", category: .playback, keywords: ["工具栏", "按钮", "播放器", "自定义", "toolbar"], action: .openPlayerToolbar),
         overview(.playback, keywords: ["播放", "解码", "内核", "avplayer", "mpv", "libmpv"]),
+        overview(.modules, keywords: ["模块", "模块管理", "扩展", "插件", "mpv", "py", "python", "js", "drpy", "csp", "着色器", "shader", "cas", "去色带", "防盗链", "去广告", "嗅探", "繁简", "opencc", "module"]),
         SettingsSearchEntry(title: "HDR 色调映射 / Anime4K / 人声增强", subtitle: "画质映射、超分着色器与夜间对白增强", category: .playback, keywords: ["hdr", "anime4k", "超分", "人声", "音效", "大缓冲", "256"], action: .categoryOnly),
         SettingsSearchEntry(title: "跳过片头片尾 / 倍速 / 自动连播 / 缓存", subtitle: "片头片尾秒数、常驻时钟、Range Proxy 与去广告", category: .playback, keywords: ["片头", "片尾", "跳过", "倍速", "连播", "时钟", "去广告", "hls", "缓存", "proxy"], action: .categoryOnly),
 
@@ -578,6 +584,7 @@ public final class SettingsSplitViewController: UIViewController,
         nc.addObserver(self, selector: #selector(handlePrivacyDidChange), name: .marcoPrivacyDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleLiveStatusChanged), name: .marcoThemeDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleLiveStatusChanged), name: MarcoThemeManager.didChangeThemeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleLiveStatusChanged), name: MarcoModuleManager.didChangeNotification, object: nil)
         postureObserver = nc.addObserver(
             forName: .marcoDevicePostureDidChange,
             object: nil,
@@ -1227,6 +1234,9 @@ public final class SettingsSplitViewController: UIViewController,
             return mediaCount == 0 ? "未添加" : "\(mediaCount) 个"
         case .playback:
             return store.storage.preferences().iosEngineMode == .mpv ? "libmpv" : "AVPlayer"
+        case .modules:
+            let enabledCount = MarcoModuleManager.shared.enabledExpansionCount
+            return enabledCount == 0 ? "3 核心就绪" : "已启用 \(enabledCount) 项"
         case .danmu:
             return store.storage.danmuSettings().enabled ? "弹幕已开" : "弹幕已关"
         case .cloudSync:
@@ -1311,6 +1321,7 @@ public final class SettingsSplitViewController: UIViewController,
         case .netdisk: return ConfigCenterViewController(store: store)
         case .mediaLibrary: return MediaLibrarySettingsViewController(store: store)
         case .playback: return PlaybackSettingsViewController(store: store)
+        case .modules: return ModuleManagerViewController(store: store)
         case .danmu: return DanmuSettingsViewController(store: store)
         case .cloudSync: return CloudSyncAndLanSettingsViewController(store: store)
         case .aiLab: return AiLabSettingsViewController(store: store)

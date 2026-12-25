@@ -248,6 +248,23 @@ public enum IosMpvProfile {
         for (k, v) in buildVocalLoudnessProperties(vocalLoudness) {
             props[k] = v
         }
+        let moduleExtras = MarcoModuleManager.shared.extraMpvProperties(isLive: isLive)
+        for (mk, mv) in moduleExtras {
+            props[mk] = mv
+        }
+        if hdrToneMapping == .auto {
+            let hdrCal = MarcoModuleManager.shared.hdrCalibrationOverrides()
+            if let tm = hdrCal.toneMapping {
+                props["tone-mapping"] = tm
+            }
+            if let gm = hdrCal.gamutMode {
+                props["gamut-mapping-mode"] = gm
+            }
+        }
+        if let dspAf = MarcoModuleManager.shared.extraMpvAudioFilterExpression(), !dspAf.isEmpty {
+            let existingAf = (props["af"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            props["af"] = existingAf.isEmpty ? dspAf : "\(existingAf),\(dspAf)"
+        }
         return props
     }
 
@@ -893,21 +910,28 @@ public enum IosPlaybackEngineSelector {
         isLive: Bool = false,
         mpvAvailable: Bool = MarcoBuildCapabilities.hasMpv
     ) -> IosPlaybackEngineDecision {
+        let mpvCoreEnabled = MarcoModuleManager.shared.isCoreEngineEnabled(MarcoModuleManager.coreMpvEngineId)
+        let effectiveMpvAvailable = mpvAvailable && mpvCoreEnabled
         let precheck = precheckAvPlayer(url: url, episodeName: episodeName, subtitleUrl: subtitleUrl)
 
-        if preferredMode == .mpv {
-            if mpvAvailable {
-                return IosPlaybackEngineDecision(engine: .mpv, reason: "用户首选用 libmpv 全能内核")
+        if preferredMode == .mpv || (MarcoModuleManager.shared.prefersGlobalMpvRouting && effectiveMpvAvailable) {
+            if effectiveMpvAvailable {
+                let reason = preferredMode == .mpv
+                    ? "用户首选用 libmpv 全能内核"
+                    : "模块管理已启用「全局优先 MPV 内核」"
+                return IosPlaybackEngineDecision(engine: .mpv, reason: reason)
             }
             return IosPlaybackEngineDecision(
                 engine: .avplayer,
-                reason: "当前轻量构建未链接 libmpv，回退至 Apple AVPlayer",
+                reason: !mpvCoreEnabled
+                    ? "已在模块管理中停用 MPV 引擎，切换至原生 AVPlayer"
+                    : "当前轻量构建未链接 libmpv，回退至 Apple AVPlayer",
                 fellBackFromPreferred: true
             )
         }
 
         if !precheck.supported {
-            if mpvAvailable {
+            if effectiveMpvAvailable {
                 return IosPlaybackEngineDecision(
                     engine: .mpv,
                     reason: precheck.reason ?? "AVPlayer 不支持当前格式，自动回退至 libmpv",
@@ -916,7 +940,9 @@ public enum IosPlaybackEngineSelector {
             }
             return IosPlaybackEngineDecision(
                 engine: .avplayer,
-                reason: "检测到 \(precheck.detectedExtension ?? "非原生容器") 但未链接 libmpv，继续尝试 AVPlayer"
+                reason: !mpvCoreEnabled
+                    ? "检测到 \(precheck.detectedExtension ?? "非原生容器") 但 MPV 模块已停用，继续尝试 AVPlayer"
+                    : "检测到 \(precheck.detectedExtension ?? "非原生容器") 但未链接 libmpv，继续尝试 AVPlayer"
             )
         }
 

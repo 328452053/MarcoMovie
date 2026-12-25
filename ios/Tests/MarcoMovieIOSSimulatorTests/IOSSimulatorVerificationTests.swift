@@ -10444,6 +10444,39 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         window.layoutIfNeeded()
         XCTAssertEqual(playerVC.floatingAiWindowModeForTesting, "collapsedPill")
         XCTAssertEqual(playerVC.floatingAiWindowCardFrameForTesting.height, 40.0, accuracy: 1.0)
+
+        // 4. On-Demand Module Management Center UI & Settings Integration (Light + Dark Mode)
+        defer {
+            MarcoModuleManager.shared.resetAllModulesToDefaults()
+        }
+        MarcoModuleManager.shared.resetAllModulesToDefaults()
+
+        let settingsSplit = SettingsSplitViewController(store: store)
+        let settingsNav = UINavigationController(rootViewController: settingsSplit)
+        _ = await mountInWindow(settingsNav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        window.layoutIfNeeded()
+        settingsSplit.openCategory(.modules)
+        await settle(seconds: 0.15)
+        window.layoutIfNeeded()
+
+        let moduleVC = ModuleManagerViewController(store: store)
+        moduleVC.overrideUserInterfaceStyle = .light
+        let moduleNav = UINavigationController(rootViewController: moduleVC)
+        _ = await mountInWindow(moduleNav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        window.layoutIfNeeded()
+
+        XCTAssertEqual(
+            moduleVC.displayedModuleIdsForTesting.count,
+            15,
+            "ModuleManagerViewController must render 3 core engines + 12 on-demand expansion modules"
+        )
+        XCTAssertNotNil(findView(accessibilityIdentifier: "marco.modules.summary_card", in: moduleVC.view))
+        XCTAssertNotNil(findView(accessibilityIdentifier: "marco.modules.install_recommended_button", in: moduleVC.view))
+
+        _ = try await MarcoModuleManager.shared.installModule(id: MarcoModuleManager.mpvCinemaShaderPackId)
+        moduleVC.reloadCatalogAndHeader()
+        window.layoutIfNeeded()
+        XCTAssertEqual(MarcoModuleManager.shared.enabledExpansionCount, 1)
     }
 }
 #endif

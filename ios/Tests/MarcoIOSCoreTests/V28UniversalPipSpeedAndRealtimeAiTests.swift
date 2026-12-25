@@ -523,4 +523,192 @@ final class V28UniversalPipSpeedAndRealtimeAiTests: XCTestCase {
         XCTAssertEqual(insight.timestampLabel, "01:15")
         XCTAssertTrue(insight.sceneSummaryZh.contains("审讯室"))
     }
+
+    // MARK: - 5. On-Demand Module Management System (MPV / Python / JS / CSP / Shaders / HLS / OpenCC / IPTV)
+
+    func testMarcoModuleManagerLifecycleHooksSecurityAndMultiSourceAdaptations() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("marco_v28_modules_\(UUID().uuidString)", isDirectory: true)
+        let suiteName = "marco.v28.modules.test.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer {
+            try? FileManager.default.removeItem(at: tempRoot)
+            defaults.removePersistentDomain(forName: suiteName)
+            MarcoModuleManager.shared.resetAllModulesToDefaults()
+        }
+
+        let manager = MarcoModuleManager(
+            rootDirectory: tempRoot,
+            userDefaults: defaults,
+            stateStorageKey: "test.state",
+            syncSpiderRegistry: false
+        )
+
+        // 1. Catalog completeness: 3 core engines + 12 on-demand expansion modules
+        let allItems = manager.allCatalogItems()
+        let coreItems = allItems.filter(\.descriptor.isCoreEngine)
+        let expansionItems = allItems.filter { !$0.descriptor.isCoreEngine }
+        XCTAssertEqual(coreItems.count, 3)
+        XCTAssertEqual(expansionItems.count, 12)
+        XCTAssertTrue(manager.isCoreEngineEnabled(MarcoModuleManager.coreMpvEngineId))
+        XCTAssertTrue(manager.isCoreEngineEnabled(MarcoModuleManager.corePythonEngineId))
+        XCTAssertTrue(manager.isCoreEngineEnabled(MarcoModuleManager.coreJsEngineId))
+
+        // 2. Security validation: path traversal & non-HTTPS URLs rejected
+        XCTAssertThrowsError(try MarcoModuleManager.validateRelativeModuleFilePath("../escape.py"))
+        XCTAssertThrowsError(try MarcoModuleManager.validateRelativeModuleFilePath("/etc/passwd"))
+        XCTAssertThrowsError(try MarcoModuleManager.validateRelativeModuleFilePath(".hidden/secret.js"))
+        XCTAssertThrowsError(try MarcoModuleManager.validateRemoteHttpsOrLoopbackURL("http://remote.example/mod.json"))
+        XCTAssertNoThrow(try MarcoModuleManager.validateRemoteHttpsOrLoopbackURL("https://repo.example/index.json"))
+
+        // 3. 1-tap Recommended Suite installation & real disk materialization + SHA-256 verification
+        let installedRecs = try await manager.installRecommendedBundle()
+        XCTAssertGreaterThanOrEqual(installedRecs.count, 9)
+        XCTAssertGreaterThan(manager.totalInstalledDiskBytes, 1_500)
+        for rec in installedRecs {
+            XCTAssertEqual(rec.sha256.count, 64, "Installed module \(rec.moduleId) must record full SHA-256 digest")
+            XCTAssertFalse(rec.files.isEmpty)
+        }
+
+        // 4. Shader pack preset switching materializes real .glsl files on disk
+        let defaultShaders = manager.activeCustomGlslShaderPaths()
+        XCTAssertEqual(defaultShaders.count, 1)
+        XCTAssertTrue(defaultShaders[0].hasSuffix("CAS_Sharpen.glsl"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: defaultShaders[0]))
+
+        try manager.setModuleActivePreset(id: MarcoModuleManager.mpvCinemaShaderPackId, presetId: "combo_cas_deband")
+        let comboShaders = manager.activeCustomGlslShaderPaths()
+        XCTAssertEqual(comboShaders.count, 2)
+        XCTAssertTrue(comboShaders[0].hasSuffix("Deband_Smooth.glsl"))
+        XCTAssertTrue(comboShaders[1].hasSuffix("CAS_Sharpen.glsl"))
+
+        // 5. Audio DSP (linear FFmpeg units, never dB suffix), MPV universal protocol, Python stdlib pack, JS polyfill & anti-hotlink headers
+        try manager.setModuleActivePreset(id: MarcoModuleManager.mpvCinemaAudioDspId, presetId: "night_compressor")
+        let audioAf = try XCTUnwrap(manager.extraMpvAudioFilterExpression())
+        XCTAssertTrue(audioAf.contains("acompressor=threshold=0.1"))
+        XCTAssertFalse(audioAf.contains("dB"), "FFmpeg acompressor threshold/makeup must use linear scalars, not dB suffix")
+        XCTAssertTrue(manager.extraMpvProperties(isLive: false)["demuxer-lavf-o"]?.contains("discardcorrupt") == true)
+
+        let pySupport = manager.injectedPythonSupportFiles()
+        XCTAssertNotNil(pySupport.files["marco_py_compat.py"])
+        XCTAssertNotNil(pySupport.files["pyquery_lite.py"])
+        XCTAssertTrue(pySupport.bootstrapImportLine.contains("marco_py_compat.install()"))
+
+        XCTAssertTrue(manager.injectedJavaScriptPreamble().contains("__marcoJsCompatPolyfillInstalled"))
+
+        let hotlinkHeaders = manager.extraAntiHotlinkHeaders(for: URL(string: "https://vod.example/stream/index.m3u8")!)
+        XCTAssertEqual(hotlinkHeaders["Referer"], "https://vod.example/")
+        XCTAssertNotNil(hotlinkHeaders["User-Agent"])
+        // Presigned S3/OSS and Netdisk URLs must NEVER receive forged Referer/UA headers
+        XCTAssertTrue(
+            manager.extraAntiHotlinkHeaders(for: URL(string: "https://cdn.example/video.mp4?X-Amz-Signature=abc123")!).isEmpty
+        )
+        XCTAssertTrue(
+            manager.extraAntiHotlinkHeaders(for: URL(string: "https://drive.quark.cn/file/stream.m3u8")!).isEmpty
+        )
+
+        // 6. Subtitle Traditional -> idiomatic Mainland Simplified conversion (while preserving Japanese Kana & ASS Font headers!)
+        let subInput = """
+        [V4+ Styles]
+        Style: Default,微軟正黑體,22
+        東京の電話は繋がらない
+        史蒂芬在太空船上用雷射修復硬碟與記憶體
+        """
+        let convertedSub = manager.applySubtitleCjkAndTimelineEnhancement(subInput)
+        XCTAssertTrue(convertedSub.contains("Style: Default,微軟正黑體,22"), "ASS Style font header must not be altered")
+        XCTAssertTrue(convertedSub.contains("東京の電話は繋がらない"), "Japanese Kana lines must preserve Kanji intact")
+        XCTAssertTrue(convertedSub.contains("斯蒂芬在宇宙飞船上用激光修复硬盘与内存"))
+
+        // 7. Live shared integration: HLS ad-block expansion + CSP SpiderPluginRegistry sync + IPTV channel alias merge
+        _ = try await MarcoModuleManager.shared.installModule(id: MarcoModuleManager.hlsAdblockPlusId)
+        _ = try await MarcoModuleManager.shared.installModule(id: MarcoModuleManager.cspAdapterBridgePackId)
+        _ = try await MarcoModuleManager.shared.installModule(id: MarcoModuleManager.liveIptvProtocolPackId)
+        let m3u8WithPreroll = """
+        #EXTM3U
+        #EXT-X-VERSION:3
+        #EXT-X-TARGETDURATION:6
+        #EXTINF:5.0,
+        https://vod.example/preroll/ad0.ts
+        #EXT-X-DISCONTINUITY
+        #EXTINF:6.0,
+        https://vod.example/main/ep01_001.ts
+        #EXTINF:6.0,
+        https://vod.example/main/ep01_002.ts
+        #EXTINF:6.0,
+        https://vod.example/main/ep01_003.ts
+        #EXT-X-ENDLIST
+        """
+        let stripped = LocalHeaderProxyServer.stripHlsAdsIfVod(
+            m3u8WithPreroll,
+            origin: URL(string: "https://vod.example/main/index.m3u8")!,
+            enabled: true,
+            isLive: false
+        )
+        XCTAssertEqual(stripped.removedSegments, 1, "Installed HLS adblock module must strip /preroll/ discontinuity block")
+        XCTAssertFalse(stripped.playlist.contains("/preroll/ad0.ts"))
+
+        let cspMacCmsSite = CmsSite(
+            key: "csp_demo_maccms",
+            name: "MacCMS JSON Demo",
+            type: 3,
+            api: "csp_MacCmsJson",
+            ext: "https://cms.example/api.php/provide/vod/"
+        )
+        let matchedRule = try XCTUnwrap(
+            SpiderPluginRegistry.shared.matchAdapterRule(for: cspMacCmsSite),
+            "Installing spider.adapter.csp-bridge-pack must auto-register local CSP MacCMS/JSON translation rules"
+        )
+        XCTAssertEqual(matchedRule.materializeSite(cspMacCmsSite).api, "csp_LocalScript.js")
+
+        let builtinAppV2Site = CmsSite(key: "native_appv2", name: "BuiltIn AppYsV2", type: 3, api: "csp_AppYsV2", ext: "https://cms.example/api.php/app/")
+        XCTAssertNil(
+            SpiderPluginRegistry.shared.matchAdapterRule(for: builtinAppV2Site),
+            "CSP adapter module must NEVER hijack natively built-in csp_AppYsV2 sites"
+        )
+
+        XCTAssertEqual(
+            LiveChannelOrganizer.canonicalChannelKey("凤凰中文 HD"),
+            LiveChannelOrganizer.canonicalChannelKey("鳳凰衛視中文台 [1080P]"),
+            "Installed IPTV module must merge 凤凰中文 and 鳳凰衛視中文台 to identical canonical key"
+        )
+
+        // 8. Custom JSON module import + custom repository sync (minimal fields) + clean uninstall
+        let customJson = """
+        {
+          "id": "user.custom.deband-tweak",
+          "title": "自定义去色带微调包",
+          "version": "1.0.1",
+          "category": "mpv_playback",
+          "summary": "用户自定义 MPV 去色带参数扩展",
+          "adaptedTargets": ["MPV"],
+          "licenseSpdx": "MIT",
+          "files": { "tweak.conf": "deband=yes" },
+          "mpvProperties": { "  DEBAND ": "yes" }
+        }
+        """
+        let customRec = try await manager.importModulePackage(fromJsonOrUrl: customJson)
+        XCTAssertEqual(customRec.moduleId, "user.custom.deband-tweak")
+        XCTAssertEqual(manager.extraMpvProperties(isLive: false)["deband"], "yes")
+
+        manager.setRemoteFetcherForTesting { _ in
+            let repoJson = """
+            {
+              "name": "测试扩展源仓库",
+              "modules": [
+                {
+                  "id": "community.js.extra-helper",
+                  "title": "社区 JS 辅助模块"
+                }
+              ]
+            }
+            """
+            return Data(repoJson.utf8)
+        }
+        let syncedCount = try await manager.syncCustomRepository(url: "https://repo.example/modules.json")
+        XCTAssertEqual(syncedCount, 1)
+        XCTAssertNotNil(manager.item(forModuleId: "community.js.extra-helper"))
+
+        try manager.uninstallModule(id: "user.custom.deband-tweak")
+        XCTAssertNil(manager.extraMpvProperties(isLive: false)["deband"])
+    }
 }

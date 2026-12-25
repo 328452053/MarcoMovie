@@ -82,8 +82,8 @@ internal final class SourcesRuntimeStatusSheetController: UIViewController {
             vc,
             from: presenter,
             options: MarcoModalOptions(
-                detents: [.medium],
-                preferredFormSheetSize: CGSize(width: 480, height: 390),
+                detents: [.medium, .large],
+                preferredFormSheetSize: CGSize(width: 480, height: 440),
                 prefersGrabberVisible: true,
                 wrapInNavigationController: true
             )
@@ -198,6 +198,20 @@ internal final class SourcesRuntimeStatusSheetController: UIViewController {
         containerStack.addArrangedSubview(row1)
         containerStack.addArrangedSubview(row2)
 
+        let moduleBtn = UIButton(type: .system)
+        moduleBtn.translatesAutoresizingMaskIntoConstraints = false
+        moduleBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        moduleBtn.setTitle("  进入模块管理中心（按需安装 MPV / Python / JS 扩展）", for: .normal)
+        moduleBtn.setImage(MarcoSymbols.image("puzzlepiece.extension.fill", pointSize: 14, weight: .semibold), for: .normal)
+        moduleBtn.tintColor = MarcoColors.primaryActionForeground
+        moduleBtn.setTitleColor(MarcoColors.primaryActionForeground, for: .normal)
+        moduleBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        moduleBtn.backgroundColor = MarcoColors.primaryActionFill
+        moduleBtn.applyContinuousCorners(12)
+        moduleBtn.accessibilityIdentifier = "marco.settings.sources.open_module_manager"
+        moduleBtn.addTarget(self, action: #selector(openModuleManagerTapped), for: .touchUpInside)
+        containerStack.addArrangedSubview(moduleBtn)
+
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             containerStack.topAnchor.constraint(equalTo: guide.topAnchor, constant: 16),
@@ -212,6 +226,16 @@ internal final class SourcesRuntimeStatusSheetController: UIViewController {
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
             for card in runtimeCardViews {
                 card.refreshBorderForTraitChange()
+            }
+        }
+    }
+
+    @objc private func openModuleManagerTapped() {
+        MarcoHaptics.selection()
+        let presenter = presentingViewController
+        dismiss(animated: true) {
+            if let host = presenter {
+                ModuleManagerViewController.presentModalSheet(from: host)
             }
         }
     }

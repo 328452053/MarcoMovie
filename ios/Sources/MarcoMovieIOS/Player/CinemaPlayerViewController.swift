@@ -724,6 +724,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private let errorRetryButton = MarcoPrimaryButton(title: "重试播放", symbolName: "arrow.clockwise", appearance: .heroWhite)
     private let errorSwitchLineButton = MarcoSecondaryGlassButton(title: "切换线路", symbolName: "square.3.stack.3d", tone: .onDarkBackdrop)
     private let errorAiDiagnoseButton = MarcoSecondaryGlassButton(title: "AI 排障修复", symbolName: "sparkles", tone: .onDarkBackdrop)
+    private let errorOpenModulesButton = MarcoSecondaryGlassButton(title: "模块适配中心", symbolName: "puzzlepiece.extension.fill", tone: .onDarkBackdrop)
     private var errorOverlayCenterXConstraint: NSLayoutConstraint?
     private var errorOverlayCenterYConstraint: NSLayoutConstraint?
     private var errorOverlayMaxWidthConstraint: NSLayoutConstraint?
@@ -4047,6 +4048,8 @@ public final class CinemaPlayerViewController: UIViewController,
         errorAiDiagnoseButton.accessibilityIdentifier = "marco.player.error_ai_diagnose_button"
         errorAiDiagnoseButton.isHidden = context.isPrivate || context.isLive
         errorAiDiagnoseButton.addTarget(self, action: #selector(handleErrorAiDiagnoseTapped), for: .touchUpInside)
+        errorOpenModulesButton.accessibilityIdentifier = "marco.player.error_open_modules_button"
+        errorOpenModulesButton.addTarget(self, action: #selector(handleErrorOpenModulesTapped), for: .touchUpInside)
 
         let retryMinW = errorRetryButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 126)
         retryMinW.priority = UILayoutPriority(999)
@@ -4058,12 +4061,17 @@ public final class CinemaPlayerViewController: UIViewController,
         errActions.spacing = 12
         errActions.distribution = .fillEqually
 
+        let errSecondaryActions = UIStackView(arrangedSubviews: [errorAiDiagnoseButton, errorOpenModulesButton])
+        errSecondaryActions.axis = .horizontal
+        errSecondaryActions.spacing = 10
+        errSecondaryActions.distribution = .fillEqually
+
         let errStack = UIStackView(arrangedSubviews: [
             errorTitleLabel,
             errorDetailLabel,
             errorAuthActionButton,
             errActions,
-            errorAiDiagnoseButton,
+            errSecondaryActions,
         ])
         errStack.translatesAutoresizingMaskIntoConstraints = false
         errStack.axis = .vertical
@@ -12062,6 +12070,11 @@ public final class CinemaPlayerViewController: UIViewController,
     @objc private func handleErrorAiDiagnoseTapped() {
         MarcoHaptics.selection()
         runAiGuardedAction(.openFloatingAiWindow(.diagnostics, true))
+    }
+
+    @objc private func handleErrorOpenModulesTapped() {
+        MarcoHaptics.selection()
+        ModuleManagerViewController.presentModalSheet(from: self)
     }
 
     private func makeFloatingAiWindowView() -> CinemaFloatingAiWindowView {
