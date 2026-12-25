@@ -911,7 +911,7 @@ final class PlayerHudSubtitlesAndSecondaryCategoryTests: XCTestCase {
 
         let prepared = DanmuService.prepareCommentsForPlayback(
             raw,
-            blockRules: ["剧透", #"regex:加微\s*\d+"#],
+            blockRules: ["剧透", #"re:加微\s?\d+"#],
             maxSameBucketDuplicates: 2
         )
 
@@ -974,6 +974,8 @@ final class PlayerHudSubtitlesAndSecondaryCategoryTests: XCTestCase {
             group: "备用分组",
             enabled: true
         )
+        let orderBeforeOverwrite = storage.subscriptions().map(\.id)
+        XCTAssertEqual(orderBeforeOverwrite, ["sub_slot_1", "sub_slot_0"])
 
         // Overwrite sub_slot_0 in-place with a single-repository inline JSON config (replaceDepotMetadata: true)
         let overwrittenJson = #"{"sites":[{"key":"s_new_a","name":"新覆盖甲","type":1,"api":"https://vod-a.example/api.php/provide/vod/"},{"key":"s_new_b","name":"新覆盖乙","type":1,"api":"https://vod-b.example/api.php/provide/vod/"}]}"#
@@ -993,7 +995,7 @@ final class PlayerHudSubtitlesAndSecondaryCategoryTests: XCTestCase {
         ).entry
 
         let allSubs = storage.subscriptions()
-        XCTAssertEqual(allSubs.map(\.id), ["sub_slot_0", "sub_slot_1"], "In-place overwrite must preserve original card order")
+        XCTAssertEqual(allSubs.map(\.id), orderBeforeOverwrite, "In-place overwrite must preserve original card order")
         XCTAssertEqual(overwritten.name, "已覆盖单仓订阅")
         XCTAssertEqual(overwritten.group, "4K分组")
         XCTAssertEqual(overwritten.enabled, false, "In-place overwrite must preserve existing enabled state")
