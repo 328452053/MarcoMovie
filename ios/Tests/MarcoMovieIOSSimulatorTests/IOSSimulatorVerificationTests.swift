@@ -10254,7 +10254,21 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         }
 
         // 1. Universal 4-Tier PiP SampleBuffer Engine & Shared Session Layer Mounting
+        let pipTestVideo = CmsVideo(
+            id: "v28_pip_demo",
+            title: "PiP Test",
+            poster: "",
+            lines: [CmsLine(name: "主线路", episodes: [CmsEpisode(name: "正片", url: "demo://cinema_4k_dv.m3u8")])]
+        )
+        let pipTestContext = CinemaPlayerLaunchContext(
+            video: pipTestVideo,
+            site: CmsSite(key: "demo_pip", name: "Demo", type: 1, api: "https://api.example/vod"),
+            lines: pipTestVideo.lines,
+            isLive: false,
+            demoPreviewMode: true
+        )
         let sharedSession = MarcoSharedPlaybackSession(
+            context: pipTestContext,
             headerProxy: store.headerProxy,
             rangeProxy: store.rangeProxy
         )
