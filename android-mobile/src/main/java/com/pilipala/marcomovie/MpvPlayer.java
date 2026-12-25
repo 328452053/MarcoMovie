@@ -2019,7 +2019,10 @@ public final class MpvPlayer extends MoviePlayer {
             MPVLib.setOptionString("vd-lavc-threads", resolveLavcDecodeThreads(is64Bit));
             MPVLib.setOptionString("cache", "yes");
             MPVLib.setOptionString("cache-pause", "yes");
-            MPVLib.setOptionString("cache-pause-wait", "1");
+            MPVLib.setOptionString("cache-pause-initial", "no");
+            MPVLib.setOptionString("cache-pause-wait", "0.35");
+            MPVLib.setOptionString("demuxer-lavf-probesize", "5242880");
+            MPVLib.setOptionString("demuxer-lavf-analyzeduration", "3.0");
             MPVLib.setOptionString("demuxer-max-bytes", String.valueOf(maxBytes));
             MPVLib.setOptionString("demuxer-max-back-bytes", String.valueOf(backBytes));
             MPVLib.setOptionString("demuxer-readahead-secs", String.valueOf(bufferSeconds));

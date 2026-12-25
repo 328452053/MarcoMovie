@@ -53,6 +53,12 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
         displaySupportsDolbyVision = hasDisplayDolbyVisionSupport(appContext);
         displayRefreshHz = resolveDisplayRefreshHz(appContext);
         setEnableDecoderFallback(true);
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                forceEnableMediaCodecAsynchronousQueueing();
+            } catch (Throwable ignored) {
+            }
+        }
         setExtensionRendererMode(
                 (mode == 2
                                 || mode == 3

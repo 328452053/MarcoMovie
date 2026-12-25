@@ -606,13 +606,46 @@ final class MobileHomePage {
      * any poster URL, enriches via {@link SourceEngine#homeVideos()} ({@code ?ac=detail&pg=1}) or
      * the first category before falling back to the posterless list.
      */
+    private static boolean isWoggFamilyCatalogSite(Cms.Site site) {
+        if (site == null || PanSearchSupport.isPanSearchSite(site)) return false;
+        String merged =
+                ((site.name == null ? "" : site.name) + " " + (site.api == null ? "" : site.api))
+                        .toLowerCase(Locale.ROOT);
+        return merged.contains("wogg")
+                || merged.contains("wobg")
+                || merged.contains("mogg")
+                || merged.contains("muou")
+                || merged.contains("wanou")
+                || merged.contains("玩偶")
+                || merged.contains("木偶")
+                || merged.contains("蜡笔")
+                || merged.contains("labi")
+                || merged.contains("欧歌")
+                || merged.contains("ouge")
+                || merged.contains("多多")
+                || merged.contains("duoduo")
+                || merged.contains("虎斑")
+                || merged.contains("huban")
+                || merged.contains("至臻")
+                || merged.contains("zhizhen")
+                || merged.contains("二小")
+                || merged.contains("erxiao")
+                || merged.contains("mihdr");
+    }
+
     static Cms.Listing resolveHomeListing(
             SourceEngine eng, String homeRaw, List<Cms.Category> parsedCats) throws Exception {
-        return resolveHomeListingWithOrigin(eng, homeRaw, parsedCats).listing;
+        return resolveHomeListingWithOrigin(eng, null, homeRaw, parsedCats).listing;
     }
 
     static ResolvedHomeListing resolveHomeListingWithOrigin(
             SourceEngine eng, String homeRaw, List<Cms.Category> parsedCats) throws Exception {
+        return resolveHomeListingWithOrigin(eng, null, homeRaw, parsedCats);
+    }
+
+    static ResolvedHomeListing resolveHomeListingWithOrigin(
+            SourceEngine eng, Cms.Site site, String homeRaw, List<Cms.Category> parsedCats)
+            throws Exception {
         Cms.Listing cand = HomeScreen.parseHomeListing(homeRaw);
         boolean hasPosters = hasAnyPoster(cand.videos);
         String effectiveCatId = "";
@@ -649,16 +682,51 @@ final class MobileHomePage {
                 categoryError = err;
             }
         }
+        if (cand.videos.isEmpty()
+                && (parsedCats == null || parsedCats.isEmpty())
+                && (site == null || !PanSearchSupport.isPanSearchSite(site))
+                && (site == null || !SourceController.isConfigOrNetdiskSite(site))) {
+            categoryAttempted = true;
+            try {
+                Cms.Listing byDefaultCat = Cms.listing(eng.category("1", 1));
+                categorySucceeded = true;
+                if (!byDefaultCat.videos.isEmpty()) {
+                    cand = byDefaultCat;
+                    effectiveCatId = "1";
+                    fromFirstCat = true;
+                    if (parsedCats != null && isWoggFamilyCatalogSite(site)) {
+                        String[][] defaultTabs = {
+                            {"1", "电影"},
+                            {"2", "剧集"},
+                            {"3", "动漫"},
+                            {"4", "综艺"}
+                        };
+                        for (String[] pair : defaultTabs) {
+                            Cms.Category c = new Cms.Category();
+                            c.id = pair[0];
+                            c.name = pair[1];
+                            parsedCats.add(c);
+                        }
+                    }
+                }
+            } catch (Throwable err) {
+                categoryError = err;
+            }
+        }
         if (cand.videos.isEmpty()) {
             boolean placeholderCatsOnly =
                     parsedCats != null
                             && !parsedCats.isEmpty()
                             && PanSearchSupport.areAllPlaceholderCategories(parsedCats);
+            boolean panSearchEmpty =
+                    site != null
+                            && PanSearchSupport.isPanSearchSite(site)
+                            && (parsedCats == null || parsedCats.isEmpty() || placeholderCatsOnly);
             Throwable primaryError =
                     categoryAttempted
                             ? (!categorySucceeded ? categoryError : null)
                             : homeVideosError;
-            if (primaryError != null && !placeholderCatsOnly) {
+            if (primaryError != null && !placeholderCatsOnly && !panSearchEmpty) {
                 if (primaryError instanceof Exception) {
                     throw (Exception) primaryError;
                 }
@@ -2677,7 +2745,7 @@ final class MobileHomePage {
                                         parsedCats = Cms.categories(homeRaw);
                                         ResolvedHomeListing resolved =
                                                 resolveHomeListingWithOrigin(
-                                                        eng, homeRaw, parsedCats);
+                                                        eng, site, homeRaw, parsedCats);
                                         listing = resolved.listing;
                                         resolvedPagingCatId = resolved.effectiveCategoryId;
                                         resolvedFromFirstCat = resolved.fromFirstCategoryFallback;
@@ -2743,7 +2811,10 @@ final class MobileHomePage {
                                                 failedNextPage[0] = false;
                                                 if (catId.isEmpty()
                                                         && pageToLoad == 1
-                                                        && freshSnap != null) {
+                                                        && freshSnap != null
+                                                        && (!displayList.isEmpty()
+                                                                || PanSearchSupport.isPanSearchSite(
+                                                                        site))) {
                                                     a.homeData.put(site.key, freshSnap);
                                                 }
                                                 if (pageToLoad == 1
@@ -2807,7 +2878,11 @@ final class MobileHomePage {
                                                             categories.addAll(parsedCats);
                                                         if (homeRaw != null)
                                                             filterSchemaHolder[0] = homeRaw;
-                                                        if (freshSnap == null) {
+                                                        if (freshSnap == null
+                                                                && (!displayFresh.isEmpty()
+                                                                        || PanSearchSupport
+                                                                                .isPanSearchSite(
+                                                                                        site))) {
                                                             HomeScreen.Snapshot snap =
                                                                     new HomeScreen.Snapshot(
                                                                             displayFresh,
@@ -2869,12 +2944,33 @@ final class MobileHomePage {
                                                                 emptyFirst
                                                                         ? View.VISIBLE
                                                                         : View.GONE);
-                                                        recoverSwitchBtn.setVisibility(View.GONE);
+                                                        recoverSwitchBtn.setVisibility(
+                                                                emptyFirst && !hasActiveFilters
+                                                                        ? View.VISIBLE
+                                                                        : View.GONE);
                                                         if (emptyFirst) {
                                                             statusView.setText(
                                                                     hasActiveFilters
                                                                             ? "当前筛选条件下暂无匹配影片"
-                                                                            : "当前分类暂无内容");
+                                                                            : "当前片源暂未返回首页片单 · 点击重试");
+                                                            if (!hasActiveFilters) {
+                                                                statusView.setOnClickListener(
+                                                                        v -> {
+                                                                            a.homeData.remove(
+                                                                                    site.key);
+                                                                            statusView
+                                                                                    .setOnClickListener(
+                                                                                            null);
+                                                                            statusView.setText(
+                                                                                    "正在重新加载片单…");
+                                                                            requestedPage[0] = 1;
+                                                                            fetchListing[0].run();
+                                                                        });
+                                                            } else {
+                                                                statusView.setOnClickListener(null);
+                                                            }
+                                                        } else {
+                                                            statusView.setOnClickListener(null);
                                                         }
                                                         clearFilterBtn.setVisibility(
                                                                 emptyFirst && hasActiveFilters
@@ -3411,6 +3507,82 @@ final class MobileHomePage {
         private VelocityTracker velocityTracker;
         private MotionSpring snapSpring;
         private MotionLoop.Step snapStep;
+        private boolean autoCarouselEnabled = true;
+        private long lastManualTouchUptimeMs = 0L;
+        private final Runnable autoAdvanceRunnable =
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        removeCallbacks(this);
+                        if (!UiCompat.isAttached(HeroPagerView.this)
+                                || slides.size() <= 1
+                                || !autoCarouselEnabled
+                                || a == null
+                                || a.isFinishing()) {
+                            return;
+                        }
+                        boolean prefOn = a.mobilePrefs().getBoolean(Prefs.HOME_CAROUSEL, true);
+                        boolean reduced =
+                                MobileMotion.isReduced(a)
+                                        || (a.windowTracker != null
+                                                && a.windowTracker.currentSnapshot().reducedMotion);
+                        boolean overlayOpen =
+                                a.mobileShell != null
+                                        && a.mobileShell.overlayPageHost != null
+                                        && a.mobileShell.overlayPageHost.getVisibility()
+                                                == View.VISIBLE;
+                        int scrollY = findEnclosingScrollY(HeroPagerView.this);
+                        if (shouldAutoAdvanceHero(
+                                slides.size(),
+                                prefOn && autoCarouselEnabled,
+                                reduced,
+                                UiCompat.isAttached(HeroPagerView.this),
+                                hasWindowFocus(),
+                                a.foreground && !a.isInPipModeSafe(),
+                                MobileRootShell.activeTab,
+                                a.current != null && a.current.home,
+                                overlayOpen,
+                                dragging,
+                                snapStep != null || MobilePosterTransition.isRunning(),
+                                android.os.SystemClock.uptimeMillis(),
+                                lastManualTouchUptimeMs,
+                                scrollY,
+                                a.dp(40))) {
+                            int next = (currentIndex + 1) % slides.size();
+                            animateToPage(next);
+                        }
+                        if (UiCompat.isAttached(HeroPagerView.this)
+                                && slides.size() > 1
+                                && prefOn
+                                && autoCarouselEnabled) {
+                            postDelayed(this, HERO_AUTO_ADVANCE_INTERVAL_MS);
+                        }
+                    }
+                };
+
+        void setAutoCarouselEnabled(boolean enabled) {
+            this.autoCarouselEnabled = enabled;
+            if (enabled) {
+                scheduleAutoAdvance();
+            } else {
+                stopAutoAdvance();
+            }
+        }
+
+        void scheduleAutoAdvance() {
+            removeCallbacks(autoAdvanceRunnable);
+            if (!autoCarouselEnabled || slides.size() <= 1 || !UiCompat.isAttached(this)) {
+                return;
+            }
+            if (a == null || a.isFinishing() || !a.mobilePrefs().getBoolean(Prefs.HOME_CAROUSEL, true)) {
+                return;
+            }
+            postDelayed(autoAdvanceRunnable, HERO_AUTO_ADVANCE_INTERVAL_MS);
+        }
+
+        void stopAutoAdvance() {
+            removeCallbacks(autoAdvanceRunnable);
+        }
 
         HeroPagerView(MainActivity a, int pageWidthPx, PageListener listener) {
             super(a);
@@ -3427,6 +3599,9 @@ final class MobileHomePage {
             slides.add(slide);
             slide.setTranslationX(idx * pageWidthPx - scrollOffsetPx);
             addView(slide, new FrameLayout.LayoutParams(pageWidthPx, heightPx));
+            if (slides.size() > 1 && UiCompat.isAttached(this)) {
+                scheduleAutoAdvance();
+            }
         }
 
         @Override
@@ -3625,8 +3800,53 @@ final class MobileHomePage {
         }
 
         @Override
+        public boolean dispatchTouchEvent(MotionEvent ev) {
+            if (ev != null) {
+                lastManualTouchUptimeMs = android.os.SystemClock.uptimeMillis();
+                int act = ev.getActionMasked();
+                if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_MOVE) {
+                    stopAutoAdvance();
+                } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                    scheduleAutoAdvance();
+                }
+            }
+            return super.dispatchTouchEvent(ev);
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            scheduleAutoAdvance();
+        }
+
+        @Override
+        protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            if (visibility == View.VISIBLE) {
+                scheduleAutoAdvance();
+            } else {
+                stopAutoAdvance();
+            }
+        }
+
+        @Override
+        public void onWindowFocusChanged(boolean hasWindowFocus) {
+            super.onWindowFocusChanged(hasWindowFocus);
+            if (hasWindowFocus) {
+                scheduleAutoAdvance();
+            } else {
+                stopAutoAdvance();
+            }
+        }
+
+        @Override
         protected void onDetachedFromWindow() {
+            stopAutoAdvance();
+            boolean wasMoving = snapStep != null;
             stopSnapSpring();
+            if (wasMoving && !slides.isEmpty() && pageWidthPx > 0) {
+                applyOffset(currentIndex * (float) pageWidthPx);
+            }
             recycleTracker();
             super.onDetachedFromWindow();
         }
@@ -3843,6 +4063,55 @@ final class MobileHomePage {
                 buildHomeLogoRequest(next, isPrivateSite, maxW, maxH);
         if (MobileClearLogoResolver.peekMemory(req) != null) return;
         MobileClearLogoResolver.resolveAsync(a, req, null);
+    }
+
+    static final long HERO_AUTO_ADVANCE_INTERVAL_MS = 6000L;
+    static final long HERO_MANUAL_COOLDOWN_MS = 4500L;
+
+    /**
+     * Pure-JVM auto-carousel eligibility policy aligned 1:1 with iOS {@code
+     * HomeViewController.scheduleHeroAutoAdvanceIfNeeded} (6.0s interval, 4.5s post-touch cooldown,
+     * paused when scrolled down, hidden under overlay tabs, backgrounded, or reduced-motion).
+     */
+    static boolean shouldAutoAdvanceHero(
+            int slideCount,
+            boolean autoCarouselEnabled,
+            boolean reducedMotion,
+            boolean attached,
+            boolean hasWindowFocus,
+            boolean activityForeground,
+            int activeRootTab,
+            boolean onHomeScreen,
+            boolean overlayCoveringHome,
+            boolean dragging,
+            boolean springMoving,
+            long nowUptimeMs,
+            long lastManualTouchUptimeMs,
+            int verticalScrollY,
+            int maxTopScrollYPx) {
+        if (slideCount <= 1 || !autoCarouselEnabled || reducedMotion) return false;
+        if (!attached || !hasWindowFocus || !activityForeground) return false;
+        if (activeRootTab != MobileRootShell.TAB_HOME || !onHomeScreen || overlayCoveringHome) {
+            return false;
+        }
+        if (dragging || springMoving) return false;
+        if (lastManualTouchUptimeMs > 0L
+                && (nowUptimeMs < lastManualTouchUptimeMs
+                        || (nowUptimeMs - lastManualTouchUptimeMs) < HERO_MANUAL_COOLDOWN_MS)) {
+            return false;
+        }
+        return verticalScrollY <= Math.max(16, maxTopScrollYPx);
+    }
+
+    private static int findEnclosingScrollY(View v) {
+        android.view.ViewParent cur = v == null ? null : v.getParent();
+        while (cur instanceof View) {
+            if (cur instanceof ScrollView) {
+                return ((ScrollView) cur).getScrollY();
+            }
+            cur = cur.getParent();
+        }
+        return 0;
     }
 
     private static boolean isSplitTwoColumnHeroMode(MobilePostureLayout.Spec spec) {
@@ -4784,6 +5053,9 @@ final class MobileHomePage {
         final boolean isFixtureSiteFinal =
                 (sQaFixtureSite != null && site == sQaFixtureSite)
                         || (site != null && "qa_fixture".equals(site.key));
+        if (isFixtureSiteFinal) {
+            pager.setAutoCarouselEnabled(false);
+        }
         prewarmNeighborLogo(
                 a,
                 featuredList,

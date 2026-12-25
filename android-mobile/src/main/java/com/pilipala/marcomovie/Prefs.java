@@ -218,6 +218,9 @@ final class Prefs {
     static final String MEDIA_BADGE_HIDE_PARTIAL = "media_badge_hide_partial";
     static final String MEDIA_BADGE_SHOW_IN_PLAYER = "media_badge_show_in_player";
     static final String MEDIA_BADGE_FOLLOW_PLAYER_CONTROLS = "media_badge_follow_player_controls";
+    static final String CLOUD_TRANSFER_PROMPTED = "cloud_transfer_prompted";
+    static final String CLOUD_TRANSFER_AUTO = "cloud_transfer_auto";
+    static final String CLOUD_TRANSFER_CLEANUP_DEFAULT = "cloud_transfer_cleanup_default";
     static final String MEDIA_BADGE_SHOW_IN_CARDS = "media_badge_show_in_cards";
     static final String MEDIA_BADGE_ACTIVE_PACK = "media_badge_active_pack";
     static final String MEDIA_BADGE_IMPORTED_PACKS = "media_badge_imported_packs";

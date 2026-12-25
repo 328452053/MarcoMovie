@@ -536,16 +536,6 @@ public final class LocalProxy implements Closeable {
                 roots.add(new File(app.getCacheDir(), "TV"));
                 roots.add(new File(app.getCacheDir(), "TVBox"));
             }
-            try {
-                File extRoot = android.os.Environment.getExternalStorageDirectory();
-                if (extRoot != null) {
-                    for (String sub : new String[] {"TV", "TVBox"}) {
-                        File extTv = new File(extRoot, sub);
-                        if (extTv.isDirectory() && extTv.canRead()) roots.add(extTv);
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
         }
         File target = resolveSandboxedTvFile(path, roots);
         if (target == null) {

@@ -1209,6 +1209,30 @@ final class MobileSettingsScreen {
                         Prefs.THEINTRODB_AUTO_SKIP,
                         true,
                         null));
+        startRows.add(
+                mobileToggleRow(
+                        a,
+                        "ms-cloud-transfer-auto",
+                        MobileIcons.IC_NETDISK,
+                        TINT_TEAL,
+                        "网盘分享免弹窗自动转存播放",
+                        Prefs.CLOUD_TRANSFER_AUTO,
+                        true,
+                        () ->
+                                a.mobilePrefs()
+                                        .edit()
+                                        .putBoolean(Prefs.CLOUD_TRANSFER_PROMPTED, true)
+                                        .apply()));
+        startRows.add(
+                mobileToggleRow(
+                        a,
+                        "ms-cloud-transfer-cleanup",
+                        MobileIcons.IC_TRASH,
+                        TINT_CORAL,
+                        "网盘转存播完后默认删除",
+                        Prefs.CLOUD_TRANSFER_CLEANUP_DEFAULT,
+                        true,
+                        null));
         addSection(
                 a,
                 body,

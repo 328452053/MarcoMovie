@@ -39,6 +39,60 @@ final class ImageLoader {
     private static final java.util.Map<String, InFlightEntry> IN_FLIGHT = new java.util.HashMap<>();
     private static final java.util.WeakHashMap<ImageView, Boolean> DETAIL_FLAGS =
             new java.util.WeakHashMap<>();
+    private static final java.util.WeakHashMap<ImageView, PendingTitleSpec> PENDING_TITLE_VIEWS =
+            new java.util.WeakHashMap<>();
+    private static final okhttp3.OkHttpClient TITLE_METADATA_HTTP = buildTitleMetadataHttp();
+
+    private static okhttp3.OkHttpClient buildTitleMetadataHttp() {
+        try {
+            Cms.ensureApi23RootTrust();
+        } catch (Throwable ignored) {
+        }
+        return new okhttp3.OkHttpClient.Builder()
+                .connectTimeout(3500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .readTimeout(4500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .callTimeout(6000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .connectionPool(
+                        new okhttp3.ConnectionPool(8, 2, java.util.concurrent.TimeUnit.MINUTES))
+                .dns(
+                        hostname -> {
+                            try {
+                                java.util.List<java.net.InetAddress> raw =
+                                        okhttp3.Dns.SYSTEM.lookup(hostname);
+                                java.util.List<java.net.InetAddress> clean =
+                                        new java.util.ArrayList<>(raw.size());
+                                for (java.net.InetAddress addr : raw) {
+                                    if (addr == null
+                                            || addr.isAnyLocalAddress()
+                                            || addr.isLoopbackAddress()
+                                            || addr.isMulticastAddress()) {
+                                        continue;
+                                    }
+                                    clean.add(addr);
+                                }
+                                if (!clean.isEmpty()) return clean;
+                            } catch (java.net.UnknownHostException ignored) {
+                            }
+                            java.util.List<java.net.InetAddress> doh = Cms.resolveViaDoh(hostname);
+                            if (!doh.isEmpty()) return doh;
+                            throw new java.net.UnknownHostException(hostname);
+                        })
+                .build();
+    }
+
+    private static final class PendingTitleSpec {
+        final Cms.Video video;
+        final boolean compact;
+        final int maxWidthPx;
+        final int maxHeightPx;
+
+        PendingTitleSpec(Cms.Video video, boolean compact, int maxWidthPx, int maxHeightPx) {
+            this.video = video;
+            this.compact = compact;
+            this.maxWidthPx = maxWidthPx;
+            this.maxHeightPx = maxHeightPx;
+        }
+    }
     private static final java.util.Map<String, String> HERO_HD_URL_CACHE =
             java.util.Collections.synchronizedMap(
                     new java.util.LinkedHashMap<String, String>(64, 0.75f, true) {
@@ -365,44 +419,47 @@ final class ImageLoader {
             }
         } catch (Throwable ignored) {
         }
-        HERO_HD_URL_CACHE.put(cacheKey, found);
+        if (Cms.isHttp(found)) {
+            HERO_HD_URL_CACHE.put(cacheKey, found);
+        }
         return found;
     }
 
     private static String fetchJsonText(String url, String referer, String cookie) {
-        HttpURLConnection conn = null;
         try {
-            conn = ProxyAddress.openHttpConnection(new URL(url));
-            conn.setConnectTimeout(3500);
-            conn.setReadTimeout(4500);
-            conn.setRequestProperty("User-Agent", BROWSER_IMAGE_UA);
-            conn.setRequestProperty("Accept", "application/json, text/plain, */*");
+            RequestScope.checkCurrent();
+            okhttp3.Request.Builder rb =
+                    new okhttp3.Request.Builder()
+                            .url(url)
+                            .header("User-Agent", BROWSER_IMAGE_UA)
+                            .header("Accept", "application/json, text/plain, */*");
             if (referer != null && !referer.isEmpty()) {
-                conn.setRequestProperty("Referer", referer);
+                rb.header("Referer", referer);
             }
             if (cookie != null && !cookie.isEmpty()) {
-                conn.setRequestProperty("Cookie", cookie);
+                rb.header("Cookie", cookie);
             }
-            RequestScope.attach(conn);
-            if (conn.getResponseCode() != 200) return "";
-            try (InputStream in = conn.getInputStream()) {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buf = new byte[4096];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    RequestScope.checkCurrent();
-                    if (out.size() + n > 512 * 1024) break;
-                    out.write(buf, 0, n);
+            final okhttp3.Call call = TITLE_METADATA_HTTP.newCall(rb.build());
+            final Runnable cancelCall = call::cancel;
+            RequestScope.onCancel(cancelCall);
+            try (okhttp3.Response resp = call.execute()) {
+                if (resp.code() != 200 || resp.body() == null) return "";
+                try (InputStream in = resp.body().byteStream()) {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        RequestScope.checkCurrent();
+                        if (out.size() + n > 512 * 1024) break;
+                        out.write(buf, 0, n);
+                    }
+                    return new String(out.toByteArray(), "UTF-8");
                 }
-                return new String(out.toByteArray(), "UTF-8");
+            } finally {
+                RequestScope.offCancel(cancelCall);
             }
         } catch (Throwable ignored) {
             return "";
-        } finally {
-            if (conn != null) {
-                RequestScope.detach(conn);
-                conn.disconnect();
-            }
         }
     }
 
@@ -446,17 +503,27 @@ final class ImageLoader {
         return "";
     }
 
-    private static String queryDoubanRexxarPosterUrl(String cleanTitle, String year) {
+    private static boolean posterTitleMatches(String candidateTitle, String queryTitle) {
+        if (candidateTitle == null || queryTitle == null) return false;
+        String c = candidateTitle.trim().toLowerCase(Locale.ROOT);
+        String q = queryTitle.trim().toLowerCase(Locale.ROOT);
+        if (c.isEmpty() || q.isEmpty()) return false;
+        if (c.equals(q) || c.contains(q) || q.contains(c)) return true;
+        String cNorm = c.replaceAll("[\\s·:：\\-—_（）()【】\\[\\]《》!！?？,，.。]+", "");
+        String qNorm = q.replaceAll("[\\s·:：\\-—_（）()【】\\[\\]《》!！?？,，.。]+", "");
+        return !cNorm.isEmpty()
+                && !qNorm.isEmpty()
+                && (cNorm.equals(qNorm) || cNorm.contains(qNorm) || qNorm.contains(cNorm));
+    }
+
+    private static String parseDoubanSearchItemsForPoster(
+            String body, String cleanTitle, String baseTitle, String year) {
+        if (body == null || !body.trim().startsWith("{")) return "";
         try {
-            String url =
-                    "https://m.douban.com/rexxar/api/v2/search?q="
-                            + java.net.URLEncoder.encode(cleanTitle, "UTF-8")
-                            + "&type=movie&start=0&count=5";
-            String body = fetchJsonText(url, "https://m.douban.com/search/", null);
-            if (body == null || !body.trim().startsWith("{")) return "";
             org.json.JSONObject obj = new org.json.JSONObject(body);
             org.json.JSONObject subjects = obj.optJSONObject("subjects");
-            org.json.JSONArray items = subjects == null ? null : subjects.optJSONArray("items");
+            org.json.JSONArray items =
+                    subjects == null ? obj.optJSONArray("items") : subjects.optJSONArray("items");
             if (items == null || items.length() == 0) return "";
             String bestFallback = "";
             String firstValid = "";
@@ -464,8 +531,24 @@ final class ImageLoader {
                 org.json.JSONObject entry = items.optJSONObject(i);
                 if (entry == null) continue;
                 org.json.JSONObject target = entry.optJSONObject("target");
-                if (target == null) continue;
+                if (target == null) target = entry;
+                String targetType =
+                        entry.optString("target_type", target.optString("type", "")).trim();
+                if ("celebrity".equalsIgnoreCase(targetType)
+                        || "person".equalsIgnoreCase(targetType)
+                        || "book".equalsIgnoreCase(targetType)
+                        || "music".equalsIgnoreCase(targetType)) {
+                    continue;
+                }
                 String cover = target.optString("cover_url", "").trim();
+                if (cover.isEmpty() && target.optJSONObject("pic") != null) {
+                    cover =
+                            target.optJSONObject("pic")
+                                    .optString(
+                                            "large",
+                                            target.optJSONObject("pic").optString("normal", ""))
+                                    .trim();
+                }
                 if (!Cms.isHttp(cover)
                         || cover.contains("/personage/")
                         || cover.contains("/celebrity/")
@@ -477,9 +560,8 @@ final class ImageLoader {
                 String title = target.optString("title", "").trim();
                 String itemYear = target.optString("year", "").trim();
                 boolean titleMatch =
-                        title.equalsIgnoreCase(cleanTitle)
-                                || title.contains(cleanTitle)
-                                || (!title.isEmpty() && cleanTitle.contains(title));
+                        posterTitleMatches(title, cleanTitle)
+                                || (!baseTitle.isEmpty() && posterTitleMatches(title, baseTitle));
                 if (!year.isEmpty() && year.equals(itemYear) && titleMatch) {
                     return resolvedCover;
                 }
@@ -488,6 +570,38 @@ final class ImageLoader {
                 }
             }
             return !bestFallback.isEmpty() ? bestFallback : firstValid;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String queryDoubanRexxarPosterUrl(String cleanTitle, String year) {
+        SeasonParser.SeasonMeta sm = SeasonParser.parseSeasonMeta(cleanTitle);
+        String baseTitle = EpisodeNameCleaner.cleanSearchTitle(sm.baseTitle);
+        baseTitle = baseTitle == null ? "" : baseTitle.trim();
+        try {
+            String encoded = java.net.URLEncoder.encode(cleanTitle, "UTF-8");
+            String wxUrl =
+                    "https://m.douban.com/rexxar/api/v2/search/weixin?q=" + encoded + "&count=8";
+            String wxBody = fetchJsonText(wxUrl, "https://m.douban.com/", "bid=" + DOUBAN_BID);
+            String found = parseDoubanSearchItemsForPoster(wxBody, cleanTitle, baseTitle, year);
+            if (!found.isEmpty()) return found;
+            if (!baseTitle.isEmpty() && !baseTitle.equals(cleanTitle)) {
+                String baseWxUrl =
+                        "https://m.douban.com/rexxar/api/v2/search/weixin?q="
+                                + java.net.URLEncoder.encode(baseTitle, "UTF-8")
+                                + "&count=8";
+                String baseWxBody =
+                        fetchJsonText(baseWxUrl, "https://m.douban.com/", "bid=" + DOUBAN_BID);
+                found = parseDoubanSearchItemsForPoster(baseWxBody, cleanTitle, baseTitle, year);
+                if (!found.isEmpty()) return found;
+            }
+            String legacyUrl =
+                    "https://m.douban.com/rexxar/api/v2/search?q="
+                            + encoded
+                            + "&type=movie&start=0&count=5";
+            String legacyBody = fetchJsonText(legacyUrl, "https://m.douban.com/search/", null);
+            return parseDoubanSearchItemsForPoster(legacyBody, cleanTitle, baseTitle, year);
         } catch (Throwable ignored) {
             return "";
         }
@@ -509,11 +623,22 @@ final class ImageLoader {
     }
 
     private static String queryDoubanHdPosterUrl(String cleanTitle, String year) {
+        SeasonParser.SeasonMeta sm = SeasonParser.parseSeasonMeta(cleanTitle);
+        String baseTitle = EpisodeNameCleaner.cleanSearchTitle(sm.baseTitle);
+        baseTitle = baseTitle == null ? "" : baseTitle.trim();
         try {
             String url =
                     "https://movie.douban.com/j/subject_suggest?q="
                             + java.net.URLEncoder.encode(cleanTitle, "UTF-8");
             String body = fetchJsonText(url, "https://movie.douban.com/", "bid=" + DOUBAN_BID);
+            if ((body == null || !body.trim().startsWith("[") || "[]".equals(body.trim()))
+                    && !baseTitle.isEmpty()
+                    && !baseTitle.equals(cleanTitle)) {
+                url =
+                        "https://movie.douban.com/j/subject_suggest?q="
+                                + java.net.URLEncoder.encode(baseTitle, "UTF-8");
+                body = fetchJsonText(url, "https://movie.douban.com/", "bid=" + DOUBAN_BID);
+            }
             if (body == null || !body.trim().startsWith("[")) return "";
             org.json.JSONArray arr = new org.json.JSONArray(body);
             String bestFallback = "";
@@ -532,13 +657,13 @@ final class ImageLoader {
                 String title = it.optString("title", "").trim();
                 String itemYear = it.optString("year", "").trim();
                 String upgraded = upgradePosterUrl(img, true);
-                if (!year.isEmpty() && year.equals(itemYear) && title.contains(cleanTitle)) {
+                boolean matched =
+                        posterTitleMatches(title, cleanTitle)
+                                || (!baseTitle.isEmpty() && posterTitleMatches(title, baseTitle));
+                if (!year.isEmpty() && year.equals(itemYear) && matched) {
                     return upgraded;
                 }
-                if (bestFallback.isEmpty()
-                        && (title.equalsIgnoreCase(cleanTitle)
-                                || title.contains(cleanTitle)
-                                || cleanTitle.contains(title))) {
+                if (bestFallback.isEmpty() && matched) {
                     bestFallback = upgraded;
                 }
             }
@@ -658,6 +783,20 @@ final class ImageLoader {
                         detail = Boolean.TRUE.equals(DETAIL_FLAGS.get(iv));
                     }
                     poster(a, url, iv, detail);
+                } else if (url.startsWith("pending-title:")) {
+                    PendingTitleSpec spec;
+                    synchronized (PENDING_TITLE_VIEWS) {
+                        spec = PENDING_TITLE_VIEWS.get(iv);
+                    }
+                    if (spec != null && spec.video != null) {
+                        posterWithTitleFallback(
+                                a,
+                                spec.video,
+                                iv,
+                                spec.compact,
+                                spec.maxWidthPx,
+                                spec.maxHeightPx);
+                    }
                 }
             }
             return;
@@ -735,6 +874,10 @@ final class ImageLoader {
             return;
         }
         final String pendingTag = "pending-title:" + cacheKey;
+        synchronized (PENDING_TITLE_VIEWS) {
+            PENDING_TITLE_VIEWS.put(
+                    image, new PendingTitleSpec(video, compact, maxWidthPx, maxHeightPx));
+        }
         image.setTag(pendingTag);
         image.setImageDrawable(null);
         if (a.privateMode) return;
@@ -755,6 +898,9 @@ final class ImageLoader {
         }
         if (!leader) return;
         final String rawTitleSnap = video.title;
+        SeasonParser.SeasonMeta sm = SeasonParser.parseSeasonMeta(cleanTitle);
+        String parsedBase = EpisodeNameCleaner.cleanSearchTitle(sm.baseTitle);
+        final String baseTitleSnap = parsedBase == null ? "" : parsedBase.trim();
         try {
             TITLE_POSTER_POOL.execute(
                     () -> {
@@ -765,6 +911,11 @@ final class ImageLoader {
                                 // Prefer TMDB first when configured (fast & unthrottled via Global DoH)
                                 if (leadAct != null && TmdbService.isAllowedForArtwork(leadAct)) {
                                     resolved = queryTmdbHdPosterUrl(leadAct, cleanTitle);
+                                    if ((resolved == null || resolved.isEmpty())
+                                            && !baseTitleSnap.isEmpty()
+                                            && !baseTitleSnap.equals(cleanTitle)) {
+                                        resolved = queryTmdbHdPosterUrl(leadAct, baseTitleSnap);
+                                    }
                                     if ((resolved == null || resolved.isEmpty())
                                             && rawTitleSnap != null
                                             && !cleanTitle.equals(rawTitleSnap.trim())) {
@@ -786,6 +937,19 @@ final class ImageLoader {
                                 }
                                 if (resolved == null || resolved.isEmpty()) {
                                     resolved = queryBangumiHdPosterUrl(cleanTitle);
+                                }
+                                if ((resolved == null || resolved.isEmpty())
+                                        && !baseTitleSnap.isEmpty()
+                                        && !baseTitleSnap.equals(cleanTitle)) {
+                                    resolved = queryBangumiHdPosterUrl(baseTitleSnap);
+                                }
+                                if (resolved == null || resolved.isEmpty()) {
+                                    resolved = queryBaikeHdPosterUrl(cleanTitle);
+                                }
+                                if ((resolved == null || resolved.isEmpty())
+                                        && !baseTitleSnap.isEmpty()
+                                        && !baseTitleSnap.equals(cleanTitle)) {
+                                    resolved = queryBaikeHdPosterUrl(baseTitleSnap);
                                 }
                                 if (resolved != null && Cms.isHttp(resolved)) {
                                     HERO_HD_URL_CACHE.put(cacheKey, resolved);

@@ -52,11 +52,14 @@ final class PanSearchSupport {
         "yiso",
         "upyun",
         "xiaozhitiao",
+        "zhitiao",
+        "csp_paper",
+        "gitcafe",
         "tgyunpan",
         "tgsou",
         "dapanso",
         "jiansou",
-        "jso",
+        "csp_jso",
         "tiu6",
         "wanpan.php",
         "aipanso",
@@ -96,6 +99,8 @@ final class PanSearchSupport {
         "简搜",
         "觅盘",
         "盘友圈",
+        "纸条",
+        "小纸条",
         "网盘搜索",
         "網盤搜索",
         "夸克搜索",
@@ -194,6 +199,9 @@ final class PanSearchSupport {
         for (String tok : PAN_SEARCH_API_TOKENS) {
             if (api.contains(tok) || key.contains(tok)) return true;
         }
+        if (key.equals("jso") || key.endsWith("_jso") || key.equals("paper") || key.endsWith("_paper")) {
+            return true;
+        }
         for (String tok : PAN_SEARCH_NAME_TOKENS) {
             if (name.contains(tok) || normName.contains(tok.replaceAll("[\\s┃|丨｜]+", ""))) {
                 return true;
@@ -235,8 +243,10 @@ final class PanSearchSupport {
         if (site == null || !site.searchable) return false;
         if (SourceController.isConfigOrNetdiskSite(site)) return false;
         if (videos != null && !videos.isEmpty()) return false;
-        if (areAllPlaceholderCategories(categories)) return true;
-        return isPanSearchSite(site);
+        if (isPanSearchSite(site)) return true;
+        return categories != null
+                && !categories.isEmpty()
+                && areAllPlaceholderCategories(categories);
     }
 
     /**

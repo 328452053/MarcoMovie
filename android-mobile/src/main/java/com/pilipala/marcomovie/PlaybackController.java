@@ -57,6 +57,7 @@ final class PlaybackController {
                     });
     static final ExecutorService STORAGE_EXECUTOR = WatchHistory.STORAGE_EXECUTOR;
     private static final long DISK_SAVE_INTERVAL_MS = 15000L;
+    private static final long PLAYBACK_RESOLVE_TIMEOUT_MS = 20000L;
     private static final Map<MainActivity, Boolean> SHORT_DRAMA_SESSIONS =
             Collections.synchronizedMap(new WeakHashMap<MainActivity, Boolean>());
     private static final Map<MainActivity, MoviePlayer> ISO_PROBE_IN_FLIGHT =
@@ -313,6 +314,13 @@ final class PlaybackController {
             failInPlaceSwitch(a, "解析页面地址不受支持。");
             return;
         }
+        // Disarm the spider/JSON resolve watchdog so WebResolver's own 30s sniffing timer governs
+        // web page resolution without premature 22s collisions.
+        if (a.playbackResolveWatchdog != null) {
+            a.ui.removeCallbacks(a.playbackResolveWatchdog);
+            a.playbackResolveWatchdog = null;
+        }
+        a.playbackResolveFuture = null;
         final int ticket = a.generation;
         final int serial = a.playbackResolveSerial;
         stopWeb(a);
@@ -355,7 +363,10 @@ final class PlaybackController {
                                 }
                             });
             if (a.webResolver.view() != null) {
-                ViewGroup host = a.playbackLoading != null ? a.playbackLoading : a.root;
+                ViewGroup host =
+                        (a.playbackLoading != null && UiCompat.isAttached(a.playbackLoading))
+                                ? a.playbackLoading
+                                : a.root;
                 if (host != null) {
                     host.addView(a.webResolver.view(), new FrameLayout.LayoutParams(1, 1));
                 }
@@ -628,7 +639,8 @@ final class PlaybackController {
                 : nativeHub ? NetdiskStore.getCredential(a, drive)
                 : NetdiskCookieSync.authorizedSiteAccounts(a, scope).get(drive);
         if (grant == null || grant.isEmpty()) return false;
-        int ticket = a.generation, serial = a.playbackResolveSerial;
+        int ticket = a.generation;
+        final int initialSerial = a.playbackResolveSerial;
         String selection = nativeHub ? result.optString("nativeTransferSelection", episode.url) : episode.url;
         Cms.Episode active = a.activeEpisode;
         String aliOwner = ali ? NetdiskStore.getAccountId(NetdiskStore.storeFor(a),drive) : "";
@@ -637,8 +649,8 @@ final class PlaybackController {
                         : grant.equals(extended ? NetdiskCookieSync.getDriveCredential(a,drive)
                                 : nativeHub ? NetdiskStore.getCredential(a, drive)
                                 : NetdiskCookieSync.authorizedSiteAccounts(a, scope).get(drive)));
-        CloudMediaProxy.AccessGuard current = () -> authorized.isCurrent() && !a.isFinishing()
-                && a.generation == ticket && a.playbackResolveSerial == serial && a.activeEpisode == active;
+        CloudMediaProxy.AccessGuard preOpenCurrent = () -> authorized.isCurrent() && !a.isFinishing()
+                && a.generation == ticket && a.playbackResolveSerial == initialSerial && a.activeEpisode == active;
         final boolean saved;
         try {
             PersonalNetdiskLibrary library = new PersonalNetdiskLibrary(a);
@@ -652,6 +664,12 @@ final class PlaybackController {
         } catch (Exception invalid) {
             return false;
         }
+        final boolean defaultCleanup =
+                a.mobilePrefs().getBoolean(Prefs.CLOUD_TRANSFER_CLEANUP_DEFAULT, true);
+        final boolean alreadyPrompted =
+                a.mobilePrefs().getBoolean(Prefs.CLOUD_TRANSFER_PROMPTED, false);
+        final boolean autoTransferRemembered =
+                alreadyPrompted && a.mobilePrefs().getBoolean(Prefs.CLOUD_TRANSFER_AUTO, true);
         android.widget.Switch cleanup = new android.widget.Switch(a);
         cleanup.setText("播完后删除本次转存的文件");
         cleanup.setTextColor(MobileTheme.of(a).textPrimary);
@@ -660,16 +678,43 @@ final class PlaybackController {
         cleanup.setPadding(a.dp(12), a.dp(4), a.dp(12), a.dp(4));
         cleanup.setSwitchPadding(a.dp(8));
         cleanup.setBackground(MobileTheme.subtleBg(a, 15));
-        cleanup.setChecked(!saved);
+        cleanup.setChecked(!saved && defaultCleanup);
         Runnable open = () -> {
-            final boolean removeAfterPlayback = !saved && cleanup.isChecked();
-            if (!current.isCurrent() || a.playbackLoading != null) return;
+            if (!saved && !autoTransferRemembered) {
+                android.content.SharedPreferences.Editor ed =
+                        a.mobilePrefs()
+                                .edit()
+                                .putBoolean(Prefs.CLOUD_TRANSFER_PROMPTED, true)
+                                .putBoolean(
+                                        Prefs.CLOUD_TRANSFER_CLEANUP_DEFAULT, cleanup.isChecked());
+                if (!alreadyPrompted) {
+                    ed.putBoolean(Prefs.CLOUD_TRANSFER_AUTO, true);
+                }
+                ed.apply();
+            }
+            final boolean removeAfterPlayback =
+                    !saved
+                            && (autoTransferRemembered
+                                    ? defaultCleanup
+                                    : cleanup.isChecked());
+            if (!preOpenCurrent.isCurrent()) return;
+            if (a.playbackLoading != null) {
+                cancelInFlightPlaybackResolve(a);
+            }
             showPlaybackLoading(a);
+            final int transferSerial = a.playbackResolveSerial;
+            final CloudMediaProxy.AccessGuard current =
+                    () ->
+                            authorized.isCurrent()
+                                    && !a.isFinishing()
+                                    && a.generation == ticket
+                                    && a.playbackResolveSerial == transferSerial
+                                    && a.activeEpisode == active;
             String progress = saved ? "正在读取已转存的文件…" : "正在核对并转存所选文件…";
             if (a.inlinePlayer != null && (a.current == null || !a.current.player))
                 a.inlinePlayer.showInlineLoading(progress);
             else a.toast(progress);
-            PLAYER_RESOLVE.execute(() -> {
+            Future<?> transferReq = RequestScope.submit(PLAYER_RESOLVE, () -> {
                 Cms.Episode ready = null;
                 String reason = "暂未能播放，请到" + label + "核对转存结果";
                 try {
@@ -707,7 +752,7 @@ final class PlaybackController {
                 final String failureMessage = reason;
                 a.ui.post(() -> {
                     boolean valid = current.isCurrent();
-                    if (serial == a.playbackResolveSerial) clearPlaybackLoading(a);
+                    if (transferSerial == a.playbackResolveSerial) clearPlaybackLoading(a);
                     if (!valid || resolved == null) {
                         CloudMediaProxy.releaseLeaseByIdIfRunning(extractEpisodeCloudLeaseId(resolved));
                         if (valid) failInPlaceSwitch(a, failureMessage);
@@ -723,14 +768,17 @@ final class PlaybackController {
                     }
                 });
             });
+            trackPlaybackResolveRequest(a, transferSerial, ticket, transferReq, 30_000L);
+            a.pageRequests.add(transferReq);
         };
-        if (saved) {
+        if (saved || autoTransferRemembered) {
             a.ui.post(open);
             return true;
         }
         String body = "分享未提供直接播放地址。可转存至" + label + "根目录下的新 MarcoMovie 文件夹。"
                 + "\n\n" + name.replace("&#39;", "'") + "\n" + PersonalNetdiskLibrary.formatFileSize(size)
-                + "\n\n转存会占用网盘空间。提前退出、播放失败或无法确认文件归属时会保留文件。";
+                + "\n\n转存会占用网盘空间。提前退出、播放失败或无法确认文件归属时会保留文件。"
+                + "\n首次确认后将自动记住此设置，后续可在「设置 → 播放与画质」中调整。";
         return MobileBottomSheet.showConfirm(a, "转存到" + label + "后播放？", body, "转存并播放", false, open, cleanup) != null;
     }
 
@@ -753,7 +801,9 @@ final class PlaybackController {
             }
             return;
         }
-        if (!s.supported() && a.playbackLoading != null) return;
+        if (a.playbackLoading != null) {
+            cancelInFlightPlaybackResolve(a);
+        }
         final int choice = ++a.biliAuthRequest;
         if (BiliPlayback.matches(s, line, ep)
                 && !(a.biliGuestGeneration == a.generation && a.biliGuestLine.get() == line)) {
@@ -906,7 +956,9 @@ final class PlaybackController {
                 return;
             }
         }
-        if (a.playbackLoading != null) return;
+        if (a.playbackLoading != null) {
+            cancelInFlightPlaybackResolve(a);
+        }
         showPlaybackLoading(a);
         if (SourceController.isConfigOrNetdiskSite(s)) {
             PluginDialogStyler.allowInteractivePluginUi();
@@ -1033,7 +1085,13 @@ final class PlaybackController {
                                                         line,
                                                         targetId,
                                                         explicitUserLineChoice))) {
+                                    int altAttempts = 0;
                                     for (Cms.Line altLine : v.lines) {
+                                        if (Thread.currentThread().isInterrupted()
+                                                || serial != a.playbackResolveSerial
+                                                || ticket != a.generation) {
+                                            return;
+                                        }
                                         if (altLine == null
                                                 || altLine == line
                                                 || altLine.episodes.isEmpty()) {
@@ -1049,6 +1107,7 @@ final class PlaybackController {
                                                 && !isConfiguredNetdiskAltLine(
                                                         a, s, altLine, altEp.url))
                                             continue;
+                                        if (++altAttempts > 2) break;
                                         try {
                                             Cms.Site altSite =
                                                     altLine.playbackSite != null
@@ -1391,6 +1450,7 @@ final class PlaybackController {
                                         });
                             }
                         });
+        trackPlaybackResolveRequest(a, serial, ticket, request);
         a.pageRequests.add(request);
     }
 
@@ -1654,7 +1714,9 @@ final class PlaybackController {
 
     static void resolveCmsWithParser(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep, String preferredPrefix) {
-        if (a.playbackLoading != null) return;
+        if (a.playbackLoading != null) {
+            cancelInFlightPlaybackResolve(a);
+        }
         showPlaybackLoading(a);
         if (SourceController.isConfigOrNetdiskSite(s)) {
             PluginDialogStyler.allowInteractivePluginUi();
@@ -1758,7 +1820,64 @@ final class PlaybackController {
                                         }
                                     });
                         });
+        trackPlaybackResolveRequest(a, serial, ticket, request);
         a.pageRequests.add(request);
+    }
+
+    static void cancelInFlightPlaybackResolve(MainActivity a) {
+        if (a == null) return;
+        stopWeb(a);
+        if (a.playbackResolveWatchdog != null) {
+            a.ui.removeCallbacks(a.playbackResolveWatchdog);
+            a.playbackResolveWatchdog = null;
+        }
+        Future<?> prev = a.playbackResolveFuture;
+        a.playbackResolveFuture = null;
+        if (prev != null && !prev.isDone()) {
+            prev.cancel(true);
+        }
+        clearPlaybackLoading(a);
+    }
+
+    private static void trackPlaybackResolveRequest(
+            final MainActivity a,
+            final int serial,
+            final int ticket,
+            final Future<?> request) {
+        trackPlaybackResolveRequest(a, serial, ticket, request, PLAYBACK_RESOLVE_TIMEOUT_MS);
+    }
+
+    private static void trackPlaybackResolveRequest(
+            final MainActivity a,
+            final int serial,
+            final int ticket,
+            final Future<?> request,
+            final long timeoutMs) {
+        if (a == null || request == null) return;
+        if (a.playbackResolveWatchdog != null) {
+            a.ui.removeCallbacks(a.playbackResolveWatchdog);
+        }
+        a.playbackResolveFuture = request;
+        Runnable watchdog =
+                () -> {
+                    if (a.isFinishing()
+                            || serial != a.playbackResolveSerial
+                            || ticket != a.generation
+                            || a.playbackLoading == null) {
+                        return;
+                    }
+                    if (a.appDialog != null && a.appDialog.isShowing()) {
+                        return;
+                    }
+                    if (a.playbackResolveFuture == request && !request.isDone()) {
+                        request.cancel(true);
+                    }
+                    a.changingMiniEpisode = false;
+                    clearPlaybackLoading(a);
+                    failInPlaceSwitch(a, "解析播放地址超时，请重试本集或点击 ⇄ 切换其他线路");
+                };
+        a.playbackResolveWatchdog = watchdog;
+        a.ui.postDelayed(watchdog, Math.max(5_000L, timeoutMs));
     }
 
     static void showPlaybackLoading(MainActivity a) {
@@ -1778,6 +1897,16 @@ final class PlaybackController {
 
     static void clearPlaybackLoading(MainActivity a) {
         a.playbackResolveSerial++;
+        stopWeb(a);
+        if (a.playbackResolveWatchdog != null) {
+            a.ui.removeCallbacks(a.playbackResolveWatchdog);
+            a.playbackResolveWatchdog = null;
+        }
+        Future<?> activeReq = a.playbackResolveFuture;
+        a.playbackResolveFuture = null;
+        if (activeReq != null && !activeReq.isDone()) {
+            activeReq.cancel(true);
+        }
         if (a.playbackLoading != null) {
             if (a.playbackLoading.getParent() instanceof ViewGroup)
                 ((ViewGroup) a.playbackLoading.getParent()).removeView(a.playbackLoading);

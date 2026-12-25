@@ -70,6 +70,8 @@ public final class MainActivity extends Activity {
     PlaybackLoading playbackLoading;
     View playbackLoadingFocus;
     int playbackResolveSerial;
+    Future<?> playbackResolveFuture;
+    Runnable playbackResolveWatchdog;
     GlobalSearchScreen searchScreen;
     Dialog sourceDialog, accountDialog;
     MagnetStream magnetStream;
@@ -3204,9 +3206,20 @@ public final class MainActivity extends Activity {
             }
         }
         if (current != null && current.home) {
-            if (!back.isEmpty()) {
+            if (!isTvDevice() && mobileShell != null && mobileShell.handleBack()) {
+                return;
+            }
+            while (!back.isEmpty()) {
+                Screen candidate = back.pop();
+                if (candidate == null) continue;
+                if (!isTvDevice()
+                        && candidate.mobileHome != null
+                        && (candidate.mobileHome.destroyed
+                                || candidate.mobileHome == mobileShell)) {
+                    continue;
+                }
                 capture();
-                current = back.pop();
+                current = candidate;
                 renderReturn(current);
                 restore(current);
                 return;
@@ -3219,6 +3232,19 @@ public final class MainActivity extends Activity {
             return;
         }
         if (!back.isEmpty()) {
+            if (!isTvDevice()) {
+                while (!back.isEmpty()) {
+                    Screen peeked = back.peek();
+                    if (peeked != null
+                            && peeked.mobileHome != null
+                            && peeked.mobileHome.destroyed
+                            && back.size() > 1) {
+                        back.pop();
+                    } else {
+                        break;
+                    }
+                }
+            }
             if (!isTvDevice() && MobilePosterTransition.tryAnimatedBack(this)) {
                 return;
             }
@@ -3586,12 +3612,13 @@ public final class MainActivity extends Activity {
         return request;
     }
 
-    void loadDetail(Cms.Site site, String id, Done<Cms.Video> done) {
-        SourceController.loadDetail(this, site, id, done);
+    Future<?> loadDetail(Cms.Site site, String id, Done<Cms.Video> done) {
+        return SourceController.loadDetail(this, site, id, done);
     }
 
-    void loadDetail(Cms.Site site, String id, Done<Cms.Video> done, Done<Throwable> onError) {
-        SourceController.loadDetail(this, site, id, done, onError);
+    Future<?> loadDetail(
+            Cms.Site site, String id, Done<Cms.Video> done, Done<Throwable> onError) {
+        return SourceController.loadDetail(this, site, id, done, onError);
     }
 
     <T> void load(String label, Work<T> task, Done<T> done) {
@@ -3712,12 +3739,19 @@ public final class MainActivity extends Activity {
             "本产品仅为播放工具，不内置、不提供、不托管任何影视资源或配置地址。请自行合法获取内容与配置，并确保拥有相应使用权。";
 
     void home() {
+        if (!isTvDevice()) {
+            back.clear();
+            MobilePosterTransition.clearSavedState(this);
+        }
         if (current != null) current.home = true;
         MobileShell.show(this);
     }
 
     void contentHome(Cms.Site site) {
         if (!isTvDevice()) {
+            back.clear();
+            MobilePosterTransition.clearSavedState(this);
+            if (current != null) current.home = true;
             MobileShell.show(this);
             return;
         }

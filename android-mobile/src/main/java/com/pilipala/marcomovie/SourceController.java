@@ -1097,6 +1097,49 @@ final class SourceController {
                         });
     }
 
+    private static final java.util.concurrent.ExecutorService PRIMARY_DETAIL_EXECUTOR =
+            createPrimaryDetailExecutor();
+
+    private static java.util.concurrent.ExecutorService createPrimaryDetailExecutor() {
+        java.util.concurrent.ThreadPoolExecutor exec =
+                new java.util.concurrent.ThreadPoolExecutor(
+                        6,
+                        6,
+                        30L,
+                        java.util.concurrent.TimeUnit.SECONDS,
+                        new java.util.concurrent.LinkedBlockingQueue<Runnable>(),
+                        r -> {
+                            Thread t = new Thread(r, "mm-primary-detail");
+                            t.setDaemon(true);
+                            return t;
+                        });
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
+
+    static void prewarmEngineAsync(final MainActivity a, final Cms.Site site) {
+        if (a == null
+                || a.isFinishing()
+                || site == null
+                || site.supported()
+                || MobileCuratedDiscovery.isCuratedSite(site)
+                || PersonalNetdiskLibrary.isPersonalCloudSiteKey(site.key)) {
+            return;
+        }
+        final TvSearchContext ctx = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
+        a.worker.execute(
+                () -> {
+                    if (a.isFinishing()
+                            || !ctx.matches(a.config, a.privateMode, a.engineEpoch)) {
+                        return;
+                    }
+                    try {
+                        engine(a, site, ctx);
+                    } catch (Throwable ignored) {
+                    }
+                });
+    }
+
     private static boolean hasPlayableDetailLines(Cms.Video video) {
         if (video == null || video.lines == null) return false;
         for (Cms.Line line : video.lines) {
@@ -1105,12 +1148,12 @@ final class SourceController {
         return false;
     }
 
-    static void loadDetail(
+    static Future<?> loadDetail(
             MainActivity a, Cms.Site site, String id, MainActivity.Done<Cms.Video> done) {
-        loadDetail(a, site, id, done, null);
+        return loadDetail(a, site, id, done, null);
     }
 
-    static void loadDetail(
+    static Future<?> loadDetail(
             MainActivity a,
             Cms.Site site,
             String id,
@@ -1123,7 +1166,7 @@ final class SourceController {
         final DetailRequest timing = new DetailRequest();
         Future<?> request =
                 RequestScope.submit(
-                        a.details,
+                        PRIMARY_DETAIL_EXECUTOR,
                         () -> {
                             try {
                                 timing.dispatched = SystemClock.elapsedRealtime();
@@ -1300,6 +1343,7 @@ final class SourceController {
             if (a.pageRequests.get(i).isDone()) a.pageRequests.remove(i);
         }
         a.pageRequests.add(request);
+        return request;
     }
 
     static <T> void load(

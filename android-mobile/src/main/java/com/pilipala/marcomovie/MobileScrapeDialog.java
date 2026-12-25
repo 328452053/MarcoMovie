@@ -33,6 +33,7 @@ final class MobileScrapeDialog {
     private final Cms.Video video;
     private final Runnable update;
     private final JSONObject previous;
+    private final boolean scrapeDisabled;
     private final android.view.View anchor;
 
     private MobileScrapeDialog(
@@ -49,7 +50,8 @@ final class MobileScrapeDialog {
         ticket = a.generation;
         engineEpoch = a.engineEpoch;
         key = MobileSeriesScrape.key(a, site, video);
-        previous = MobileSeriesScrape.load(a, site, video);
+        scrapeDisabled = MobileSeriesScrape.isScrapeDisabled(a, site, video);
+        previous = scrapeDisabled ? null : MobileSeriesScrape.load(a, site, video);
         request = ++latest;
     }
 
@@ -78,14 +80,67 @@ final class MobileScrapeDialog {
     }
 
     private void open() {
-        if (previous == null) {
-            prompt();
+        if (scrapeDisabled) {
+            String[] actions = new String[] {"恢复自动刮削", "手动选片绑定"};
+            MobileBottomSheet.showPicker(
+                    a,
+                    "已取消本片刮削",
+                    "当前使用片源原始片名、海报与原始分集名称（适合综艺/真人秀）",
+                    actions,
+                    -1,
+                    i -> {
+                        if (!valid()) return;
+                        if (i == 0) {
+                            MobileSeriesScrape.setScrapeDisabled(a, site, video, false);
+                            a.toast("已恢复自动刮削");
+                            if (update != null) update.run();
+                        } else if (i == 1) {
+                            prompt();
+                        }
+                    });
             return;
         }
+        if (previous == null) {
+            String[] actions =
+                    new String[] {
+                        "取消本片刮削（恢复原始分集）",
+                        "手动选片绑定",
+                        "自动匹配绑定"
+                    };
+            MobileBottomSheet.showPicker(
+                    a,
+                    "作品刮削与分集显示",
+                    "若综艺/特辑自动刮削后找不到期数或分集，可一键取消本片刮削恢复原始列表",
+                    actions,
+                    -1,
+                    i -> {
+                        if (!valid()) return;
+                        if (i == 0) {
+                            MobileSeriesScrape.setScrapeDisabled(a, site, video, true);
+                            a.toast("已取消本片刮削，已恢复原始分集列表");
+                            if (update != null) update.run();
+                        } else if (i == 1) {
+                            prompt();
+                        } else if (i == 2) {
+                            search(EpisodeNameCleaner.cleanSearchTitle(video.title), true);
+                        }
+                    });
+            return;
+        }
+        final boolean hasEpisodes = previous.has("episodes");
         String[] actions =
-                previous.has("episodes")
-                        ? new String[] {"重新选片", "校正分集偏移", "清除绑定，恢复原始资料"}
-                        : new String[] {"重新选片", "清除绑定，恢复原始资料"};
+                hasEpisodes
+                        ? new String[] {
+                            "重新选片",
+                            "校正分集偏移",
+                            "清除手动绑定（恢复默认刮削）",
+                            "取消本片刮削（完全禁用并恢复原始分集）"
+                        }
+                        : new String[] {
+                            "重新选片",
+                            "清除手动绑定（恢复默认刮削）",
+                            "取消本片刮削（完全禁用并恢复原始分集）"
+                        };
         MobileBottomSheet.showPicker(
                 a,
                 "已绑定 · " + label(previous),
@@ -94,14 +149,21 @@ final class MobileScrapeDialog {
                 -1,
                 i -> {
                     if (!valid()) return;
-                    if (i == 0) prompt();
-                    else if (i == actions.length - 1)
+                    if (i == 0) {
+                        prompt();
+                    } else if (hasEpisodes && i == 1) {
+                        offset();
+                    } else if (i == actions.length - 1) {
+                        MobileSeriesScrape.setScrapeDisabled(a, site, video, true);
+                        a.toast("已取消本片刮削，已恢复原始分集列表");
+                        if (update != null) update.run();
+                    } else {
                         new AppDialog.Builder(a)
                                 .setTitle("清除本片刮削资料？")
                                 .setPositiveButton("清除", (d, w) -> commit(null, true))
                                 .setNegativeButton("取消", null)
                                 .show();
-                    else offset();
+                    }
                 });
     }
 

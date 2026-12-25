@@ -3808,6 +3808,14 @@ final class MobileDetailScreen {
             if (!url.isEmpty()) {
                 cropView.setCustomStillBound(true);
                 a.poster(url, cropView, false);
+            } else if (cropView.hasCustomStill()) {
+                cropView.setTag(null);
+                cropView.setCustomStillBound(false);
+                View bdView = a.root != null ? a.root.findViewWithTag("detail-backdrop") : null;
+                Bitmap posterBmp = MainActivity.extractDetailPosterBitmap(bdView);
+                if (posterBmp != null && !posterBmp.isRecycled()) {
+                    cropView.setImageBitmap(posterBmp);
+                }
             }
             return;
         }
@@ -3915,6 +3923,7 @@ final class MobileDetailScreen {
 
         // Edge-to-edge transparent status bar with crisp white icons over the dark poster hero
         a.applyMobileSystemBars(false, true);
+        SourceController.prewarmEngineAsync(a, s);
 
         final MobileTheme.Palette p = MobileTheme.of(a);
         final MobilePostureLayout.Spec initSpec = computeDetailPostureSpec(a);
@@ -4115,6 +4124,19 @@ final class MobileDetailScreen {
         siteBadge.setBackground(MobileTheme.subtleBg(a, 999));
         ratingRow.addView(siteBadge);
 
+        final TextView cancelScrapeBadge = a.text("取消刮削", 11.5f, p.textSecondary);
+        cancelScrapeBadge.setTag("detail-scrape-cancel");
+        cancelScrapeBadge.setContentDescription("一键取消或恢复本片刮削");
+        cancelScrapeBadge.setTypeface(null, Typeface.BOLD);
+        cancelScrapeBadge.setGravity(Gravity.CENTER);
+        cancelScrapeBadge.setMinHeight(a.dp(28));
+        cancelScrapeBadge.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
+        cancelScrapeBadge.setBackground(MobileTheme.subtleBg(a, 999));
+        cancelScrapeBadge.setVisibility(View.GONE);
+        LinearLayout.LayoutParams cscbLp = new LinearLayout.LayoutParams(-2, -2);
+        cscbLp.rightMargin = a.dp(7);
+        ratingRow.addView(cancelScrapeBadge, 0, cscbLp);
+
         final TextView scrapeBadge = a.text("刮削", 11.5f, p.accent);
         scrapeBadge.setContentDescription("作品刮削与分集校正");
         scrapeBadge.setTypeface(null, Typeface.BOLD);
@@ -4218,7 +4240,10 @@ final class MobileDetailScreen {
                             (curV.poster != null && curV.poster.startsWith("fixture://"))
                                     || (activeSiteRef[0] != null
                                             && "qa_fixture".equals(activeSiteRef[0].key));
-                    final boolean effectivePrivateArt = a.privateMode || isQaFixture;
+                    final boolean curScrapeDisabled =
+                            MobileSeriesScrape.isScrapeDisabled(a, activeSiteRef[0], curV);
+                    final boolean effectivePrivateArt =
+                            a.privateMode || isQaFixture || curScrapeDisabled;
                     InlineDetailSheet activeInlineSheet =
                             (h != null && h.inlineSheetRef != null) ? h.inlineSheetRef[0] : null;
                     if (artisticTitleView != null || activeInlineSheet != null) {
@@ -4537,6 +4562,9 @@ final class MobileDetailScreen {
         final Runnable enrichVerified =
                 () -> {
                     final Cms.Video target = activeVideoRef[0];
+                    if (MobileSeriesScrape.isScrapeDisabled(a, activeSiteRef[0], target)) {
+                        return;
+                    }
                     final org.json.JSONObject activeBindingSnapshot = binding[0];
                     final Runnable triggerKeylessAutoEpisodes =
                             () -> {
@@ -4547,7 +4575,9 @@ final class MobileDetailScreen {
                                         || ticket != a.generation
                                         || a.current != screen
                                         || target != activeVideoRef[0]
-                                        || target == null) {
+                                        || target == null
+                                        || MobileSeriesScrape.isScrapeDisabled(
+                                                a, activeSiteRef[0], target)) {
                                     return;
                                 }
                                 if (binding[0] != null || !activeTmdbEpisodes.isEmpty()) return;
@@ -4597,7 +4627,9 @@ final class MobileDetailScreen {
                                                 || ticket != a.generation
                                                 || a.current != screen
                                                 || binding[0] != activeBindingSnapshot
-                                                || target != activeVideoRef[0]) {
+                                                || target != activeVideoRef[0]
+                                                || MobileSeriesScrape.isScrapeDisabled(
+                                                        a, activeSiteRef[0], target)) {
                                             return;
                                         }
                                         TmdbService.Callback<TmdbService.EnrichedMeta> onMeta =
@@ -4606,7 +4638,11 @@ final class MobileDetailScreen {
                                                             || ticket != a.generation
                                                             || a.current != screen
                                                             || binding[0] != activeBindingSnapshot
-                                                            || target != activeVideoRef[0]) {
+                                                            || target != activeVideoRef[0]
+                                                            || MobileSeriesScrape.isScrapeDisabled(
+                                                                    a,
+                                                                    activeSiteRef[0],
+                                                                    target)) {
                                                         return;
                                                     }
                                                     if (meta == null) {
@@ -5263,8 +5299,10 @@ final class MobileDetailScreen {
                                         }
                                     }
                                 }
+                                boolean curDisabled =
+                                        MobileSeriesScrape.isScrapeDisabled(a, curSite, v);
                                 String scrapedDisplay =
-                                        binding[0] == null
+                                        (curDisabled || binding[0] == null)
                                                 ? ""
                                                 : safeTrim(binding[0].optString("title", ""));
                                 String display =
@@ -5272,32 +5310,81 @@ final class MobileDetailScreen {
                                 titleView.setText(display);
                                 posterTitle.setText(display);
                                 syncInlineSheetTitle(inlineSheet[0], display);
-                                scrapeBadge.setText(binding[0] == null ? "刮削" : "已绑定");
+                                scrapeBadge.setText(
+                                        curDisabled
+                                                ? "已禁刮削"
+                                                : (binding[0] == null ? "刮削" : "已绑定"));
+                                cancelScrapeBadge.setText(curDisabled ? "恢复刮削" : "取消刮削");
+                                cancelScrapeBadge.setTextColor(
+                                        curDisabled ? p.accent : p.textSecondary);
                                 rebindArtworkAndLogo.run();
                                 String cover =
-                                        binding[0] == null
+                                        (curDisabled || binding[0] == null)
                                                 ? v.poster
                                                 : binding[0].optString("poster", v.poster);
                                 if (cover != null
                                         && !cover.isEmpty()
                                         && !cover.startsWith("fixture://")
-                                        && (binding[0] != null
+                                        && (curDisabled
+                                                || binding[0] != null
                                                 || !Objects.equals(cover, listing.poster)))
                                     a.poster(cover, posterHook, true);
-                                if (!activeTmdbEpisodes.isEmpty() || binding[0] != null) {
-                                    refreshEpisodeTmdbStills(
-                                            a, a.root, v.title, activeTmdbEpisodes, binding[0]);
+                                refreshEpisodeTmdbStills(
+                                        a, a.root, v.title, activeTmdbEpisodes, binding[0]);
+                                if (!curDisabled) {
+                                    enrichVerified.run();
                                 }
-                                enrichVerified.run();
+                            };
+                    final Runnable applyScrapeStateRefresh =
+                            () -> {
+                                if (a.current != screen || ticket != a.generation) return;
+                                if (a.inlinePlayer != null && !a.inlinePlayer.isClosed()) {
+                                    autoEpisodeScrapeKey[0] = "";
+                                    refreshBinding.run();
+                                    if (refreshSynopsisFromTmdb[0] != null) {
+                                        refreshSynopsisFromTmdb[0].run();
+                                    }
+                                    View bodyHost =
+                                            a.root == null
+                                                    ? null
+                                                    : a.root.findViewWithTag(
+                                                            "detail-episodes-body");
+                                    EpisodeSelectionState epState =
+                                            bodyHost == null
+                                                    ? null
+                                                    : SELECTION_STATES.get(bodyHost);
+                                    LinearLayout epPanel =
+                                            epState != null && epState.panelRef != null
+                                                    ? epState.panelRef.get()
+                                                    : null;
+                                    if (epState != null
+                                            && epPanel != null
+                                            && UiCompat.isAttached(epPanel)) {
+                                        renderMobileEpisodes(
+                                                a,
+                                                curSite,
+                                                v,
+                                                epState.lineIndex,
+                                                epState.page,
+                                                epPanel,
+                                                epState.remembered,
+                                                epState.discoveredSeasons,
+                                                epState.discoveredLabels);
+                                    }
+                                } else {
+                                    MobileDetailScreen.show(a, curSite, v, v);
+                                }
                             };
                     scrapeBadge.setVisibility(View.GONE);
                     scrapeBadge.setTag(null);
+                    cancelScrapeBadge.setVisibility(View.GONE);
                     if (!a.privateMode
                             && !isOfflineQaFixture
                             && curSite != null
                             && !MobileCuratedDiscovery.isCuratedSite(curSite)) {
                         scrapeBadge.setTag(MobileSeriesScrape.key(a, curSite, v));
                         scrapeBadge.setVisibility(View.VISIBLE);
+                        cancelScrapeBadge.setVisibility(View.VISIBLE);
                         scrapeBadge.setOnClickListener(
                                 anchor ->
                                         MobileScrapeDialog.show(
@@ -5305,27 +5392,27 @@ final class MobileDetailScreen {
                                                 curSite,
                                                 v,
                                                 anchor,
-                                                () -> {
-                                                    if (a.current != screen
-                                                            || ticket != a.generation) return;
-                                                    if (a.inlinePlayer != null
-                                                            && !a.inlinePlayer.isClosed()) {
-                                                        autoEpisodeScrapeKey[0] = "";
-                                                        refreshBinding.run();
-                                                        if (refreshSynopsisFromTmdb[0] != null) {
-                                                            refreshSynopsisFromTmdb[0].run();
-                                                        }
-                                                        a.toast("已实时刷新分集标题与简介（播放不中断）");
-                                                    } else {
-                                                        MobileDetailScreen.show(a, curSite, v, v);
-                                                    }
-                                                }));
+                                                applyScrapeStateRefresh));
+                        cancelScrapeBadge.setOnClickListener(
+                                anchor -> {
+                                    boolean nextDisabled =
+                                            !MobileSeriesScrape.isScrapeDisabled(a, curSite, v);
+                                    MobileSeriesScrape.setScrapeDisabled(
+                                            a, curSite, v, nextDisabled);
+                                    a.toast(
+                                            nextDisabled
+                                                    ? "已取消本片刮削，已恢复原始片名与分集列表"
+                                                    : "已恢复本片自动刮削");
+                                    applyScrapeStateRefresh.run();
+                                });
                     }
                     refreshBinding.run();
                     String pKey =
                             (v.title == null ? "" : v.title)
                                     + "|"
                                     + (v.poster == null ? "" : v.poster);
+                    final boolean scrapeDisabledForPoster =
+                            MobileSeriesScrape.isScrapeDisabled(a, curSite, v);
                     if (binding[0] == null
                             && (v.poster == null || !v.poster.startsWith("fixture://"))
                             && !pKey.equals(resolvedPosterKey[0])) {
@@ -5337,7 +5424,7 @@ final class MobileDetailScreen {
                                 v.actor,
                                 v.director,
                                 v.poster,
-                                !a.privateMode,
+                                !a.privateMode && !scrapeDisabledForPoster,
                                 hdBmp -> {
                                     posterHook.applyPosterBitmap(hdBmp, true);
                                     refreshEpisodeStillBitmaps(a.root, hdBmp);
@@ -6661,11 +6748,73 @@ final class MobileDetailScreen {
                         AppLog.w("MobileDetailScreen", "present cached detail failed", e);
                     }
                 } else {
-                    a.loadDetail(
-                            s,
-                            listing.id,
-                            present,
-                            err -> {
+                    final boolean[] detailSettled = {false};
+                    final java.util.concurrent.Future<?>[] detailReqRef = {null};
+                    Runnable detailTimeoutWatchdog =
+                            () -> {
+                                if (detailSettled[0]
+                                        || loadingDetached[0]
+                                        || bgMultiSourceStarted[0]
+                                        || a.isFinishing()
+                                        || a.current != screen
+                                        || ticket != a.generation) {
+                                    return;
+                                }
+                                detailSettled[0] = true;
+                                if (detailReqRef[0] != null && !detailReqRef[0].isDone()) {
+                                    detailReqRef[0].cancel(true);
+                                }
+                                loadingState.setVisibility(View.VISIBLE);
+                                loadingState.setText("当前片源加载剧集资源响应超时，请点击重试或切换其他片源");
+                                detailsBody.removeAllViews();
+                                detailsBody.addView(
+                                        loadingState, new LinearLayout.LayoutParams(-1, -2));
+                                LinearLayout ctaRow = a.row();
+                                ctaRow.setGravity(Gravity.CENTER);
+                                ctaRow.setPadding(0, a.dp(12), 0, 0);
+                                TextView retryBtn = a.text("重新加载", 13.5f, p.accentOnFill);
+                                retryBtn.setTypeface(null, Typeface.BOLD);
+                                retryBtn.setGravity(Gravity.CENTER);
+                                retryBtn.setPadding(a.dp(18), a.dp(10), a.dp(18), a.dp(10));
+                                retryBtn.setBackground(MobileTheme.accentPillBg(a, 999));
+                                MobileMotion.bindPress(retryBtn, 0.94f);
+                                retryBtn.setOnClickListener(
+                                        v -> MobileDetailScreen.show(a, s, listing, null));
+                                ctaRow.addView(retryBtn, new LinearLayout.LayoutParams(-2, -2));
+                                TextView switchBtn =
+                                        a.text("切换片源 / 线路", 13.5f, MobileTheme.ceramicControlInk(p));
+                                switchBtn.setTypeface(null, Typeface.BOLD);
+                                switchBtn.setGravity(Gravity.CENTER);
+                                switchBtn.setPadding(a.dp(18), a.dp(10), a.dp(18), a.dp(10));
+                                switchBtn.setBackground(MobileTheme.ceramicControlBg(a, 999f));
+                                MobileMotion.bindPress(switchBtn, 0.94f);
+                                switchBtn.setOnClickListener(
+                                        v -> {
+                                            if (openRoutePopoverRef[0] != null) {
+                                                openRoutePopoverRef[0].run();
+                                            }
+                                        });
+                                LinearLayout.LayoutParams slp =
+                                        new LinearLayout.LayoutParams(-2, -2);
+                                slp.leftMargin = a.dp(10);
+                                ctaRow.addView(switchBtn, slp);
+                                detailsBody.addView(ctaRow, new LinearLayout.LayoutParams(-1, -2));
+                            };
+                    a.ui.postDelayed(detailTimeoutWatchdog, 18_000L);
+                    detailReqRef[0] =
+                            a.loadDetail(
+                                    s,
+                                    listing.id,
+                                    loaded -> {
+                                        if (detailSettled[0] || activeSiteRef[0] != s) return;
+                                        detailSettled[0] = true;
+                                        a.ui.removeCallbacks(detailTimeoutWatchdog);
+                                        present.accept(loaded);
+                                    },
+                                    err -> {
+                                        if (detailSettled[0] || activeSiteRef[0] != s) return;
+                                        detailSettled[0] = true;
+                                        a.ui.removeCallbacks(detailTimeoutWatchdog);
                                 if (a.isFinishing()
                                         || a.current != screen
                                         || ticket != a.generation
@@ -7903,8 +8052,13 @@ final class MobileDetailScreen {
         // Ed25519
         // signature verifications across 50/200 episodes on the UI thread).
         final boolean renderAiUnlocked = !a.isTvDevice() && AiBetaGate.isUnlocked(a);
+        final boolean renderScrapeDisabled = MobileSeriesScrape.isScrapeDisabled(a, site, video);
         final int renderStoredCleanMode =
-                !a.isTvDevice() ? a.mobilePrefs().getInt(Prefs.EPISODE_CLEAN_MODE, 0) : 0;
+                !a.isTvDevice()
+                        ? (renderScrapeDisabled
+                                ? 1
+                                : a.mobilePrefs().getInt(Prefs.EPISODE_CLEAN_MODE, 0))
+                        : 0;
         final boolean rememberedFromCrossSource =
                 remembered != null && site != null && !Objects.equals(remembered.site, site.key);
         final boolean lineMatchesBookmark =
@@ -9196,8 +9350,13 @@ final class MobileDetailScreen {
         final Dialog[] dlgRef = {null};
 
         final boolean gridAiUnlocked = !a.isTvDevice() && AiBetaGate.isUnlocked(a);
+        final boolean gridScrapeDisabled = MobileSeriesScrape.isScrapeDisabled(a, site, video);
         final int gridStoredCleanMode =
-                !a.isTvDevice() ? a.mobilePrefs().getInt(Prefs.EPISODE_CLEAN_MODE, 0) : 0;
+                !a.isTvDevice()
+                        ? (gridScrapeDisabled
+                                ? 1
+                                : a.mobilePrefs().getInt(Prefs.EPISODE_CLEAN_MODE, 0))
+                        : 0;
         float detailScreenDp =
                 a.windowWidth() / Math.max(1f, a.getResources().getDisplayMetrics().density);
         int epCardWidthDp = detailScreenDp >= 720f ? 268 : (detailScreenDp >= 430f ? 248 : 232);

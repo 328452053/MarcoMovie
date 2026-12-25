@@ -137,6 +137,71 @@ public class MoviePlayer {
 
     private static volatile String sDefaultUserAgent = null;
     private static volatile OkHttpClient sharedMediaHttp;
+    private static final long MEDIA_DNS_TTL_NANOS = TimeUnit.MINUTES.toNanos(5);
+    private static final java.util.concurrent.ConcurrentHashMap<String, CachedDnsEntry>
+            MEDIA_DNS_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static final class CachedDnsEntry {
+        final java.util.List<java.net.InetAddress> addresses;
+        final long expiresAtNanos;
+
+        CachedDnsEntry(java.util.List<java.net.InetAddress> addresses, long expiresAtNanos) {
+            this.addresses = addresses;
+            this.expiresAtNanos = expiresAtNanos;
+        }
+    }
+
+    private static javax.net.SocketFactory createHighThroughputSocketFactory() {
+        final javax.net.SocketFactory base = javax.net.SocketFactory.getDefault();
+        return new javax.net.SocketFactory() {
+            private java.net.Socket tune(java.net.Socket s) {
+                if (s != null) {
+                    try {
+                        s.setReceiveBufferSize(512 * 1024);
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        s.setTcpNoDelay(true);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                return s;
+            }
+
+            @Override
+            public java.net.Socket createSocket() throws java.io.IOException {
+                return tune(base.createSocket());
+            }
+
+            @Override
+            public java.net.Socket createSocket(String host, int port) throws java.io.IOException {
+                return tune(base.createSocket(host, port));
+            }
+
+            @Override
+            public java.net.Socket createSocket(
+                    String host, int port, java.net.InetAddress localHost, int localPort)
+                    throws java.io.IOException {
+                return tune(base.createSocket(host, port, localHost, localPort));
+            }
+
+            @Override
+            public java.net.Socket createSocket(java.net.InetAddress host, int port)
+                    throws java.io.IOException {
+                return tune(base.createSocket(host, port));
+            }
+
+            @Override
+            public java.net.Socket createSocket(
+                    java.net.InetAddress address,
+                    int port,
+                    java.net.InetAddress localAddress,
+                    int localPort)
+                    throws java.io.IOException {
+                return tune(base.createSocket(address, port, localAddress, localPort));
+            }
+        };
+    }
 
     static OkHttpClient mediaHttpClient() {
         Cms.ensureApi23RootTrust();
@@ -144,18 +209,37 @@ public class MoviePlayer {
         if (existing != null) return existing;
         synchronized (MoviePlayer.class) {
             if (sharedMediaHttp == null) {
+                okhttp3.Dispatcher dispatcher = new okhttp3.Dispatcher();
+                dispatcher.setMaxRequests(64);
+                dispatcher.setMaxRequestsPerHost(16);
                 sharedMediaHttp =
                         new OkHttpClient.Builder()
-                                .connectTimeout(15, TimeUnit.SECONDS)
+                                .dispatcher(dispatcher)
+                                .socketFactory(createHighThroughputSocketFactory())
+                                .connectTimeout(12, TimeUnit.SECONDS)
                                 .readTimeout(30, TimeUnit.SECONDS)
                                 .followRedirects(true)
                                 .followSslRedirects(true)
                                 .retryOnConnectionFailure(true)
-                                .connectionPool(new ConnectionPool(8, 5, TimeUnit.MINUTES))
+                                .connectionPool(new ConnectionPool(32, 5, TimeUnit.MINUTES))
                                 .dns(
                                         hostname -> {
                                             if (ProxyAddress.isLoopbackHost(hostname)) {
                                                 return okhttp3.Dns.SYSTEM.lookup(hostname);
+                                            }
+                                            String hostKey =
+                                                    hostname == null
+                                                            ? ""
+                                                            : hostname.trim().toLowerCase(Locale.ROOT);
+                                            long nowNanos = System.nanoTime();
+                                            CachedDnsEntry cached =
+                                                    hostKey.isEmpty()
+                                                            ? null
+                                                            : MEDIA_DNS_CACHE.get(hostKey);
+                                            if (cached != null
+                                                    && nowNanos < cached.expiresAtNanos
+                                                    && !cached.addresses.isEmpty()) {
+                                                return cached.addresses;
                                             }
                                             java.net.UnknownHostException sysErr = null;
                                             try {
@@ -181,6 +265,19 @@ public class MoviePlayer {
                                                     clean.add(addr);
                                                 }
                                                 if (!clean.isEmpty()) {
+                                                    if (!hostKey.isEmpty()) {
+                                                        if (MEDIA_DNS_CACHE.size() > 512) {
+                                                            MEDIA_DNS_CACHE.clear();
+                                                        }
+                                                        MEDIA_DNS_CACHE.put(
+                                                                hostKey,
+                                                                new CachedDnsEntry(
+                                                                        java.util.Collections
+                                                                                .unmodifiableList(
+                                                                                        clean),
+                                                                        nowNanos
+                                                                                + MEDIA_DNS_TTL_NANOS));
+                                                    }
                                                     return clean;
                                                 }
                                             } catch (java.net.UnknownHostException e) {
@@ -189,6 +286,18 @@ public class MoviePlayer {
                                             java.util.List<java.net.InetAddress> doh =
                                                     Cms.resolveViaDoh(hostname);
                                             if (!doh.isEmpty()) {
+                                                if (!hostKey.isEmpty()) {
+                                                    if (MEDIA_DNS_CACHE.size() > 512) {
+                                                        MEDIA_DNS_CACHE.clear();
+                                                    }
+                                                    MEDIA_DNS_CACHE.put(
+                                                            hostKey,
+                                                            new CachedDnsEntry(
+                                                                    java.util.Collections
+                                                                            .unmodifiableList(doh),
+                                                                    nowNanos
+                                                                            + MEDIA_DNS_TTL_NANOS));
+                                                }
                                                 return doh;
                                             }
                                             if (sysErr != null) throw sysErr;
@@ -229,7 +338,10 @@ public class MoviePlayer {
     static int safeBufferBytes(long maxHeapBytes) {
         long minBytes = 48L * 1024L * 1024L;
         long maxBytes = 256L * 1024L * 1024L;
-        long scaled = (maxHeapBytes * 45L) / 100L;
+        if (maxHeapBytes <= 0L) return (int) minBytes;
+        long capInput = maxBytes * 3L;
+        long clampedHeap = Math.min(maxHeapBytes, capInput);
+        long scaled = (clampedHeap * 45L) / 100L;
         return (int) Math.max(minBytes, Math.min(maxBytes, scaled));
     }
 
@@ -550,6 +662,11 @@ public class MoviePlayer {
                                                             loadProfile.prioritizeTimeOverSize)
                                                     .setTargetBufferBytes(
                                                             loadProfile.targetBufferBytes)
+                                                    .setBackBuffer(
+                                                            lowRamDevice || memoryClassMb <= 128
+                                                                    ? 0
+                                                                    : 15_000,
+                                                            true)
                                                     .build())
                                     .setLooper(Looper.getMainLooper())
                                     .build();
@@ -1479,25 +1596,51 @@ public class MoviePlayer {
         return isCloudDriveOrLocalProxyHost(host, fullLower);
     }
 
-    private static boolean isCloudDriveOrLocalProxyHost(String host, String fullLower) {
-        if (fullLower == null || fullLower.isEmpty()) return false;
-        if (fullLower.contains("m3u8") || fullLower.contains(".mpd")) return false;
-        if (("127.0.0.1".equals(host) || "localhost".equals(host))
-                && fullLower.contains("/proxy")) {
+    private static final String[] CLOUD_DRIVE_CDN_DOMAINS = {
+        "quark.cn",
+        "uc.cn",
+        "aliyundrive.com",
+        "aliyundrive.net",
+        "alipan.com",
+        "baidupcs.com",
+        "pcs.baidu.com",
+        "115.com",
+        "115cdn.com",
+        "115cdn.net",
+        "123pan.com",
+        "123pan.cn",
+        "189.cn",
+        "ctyunxs.cn",
+        "139.com",
+        "xunlei.com",
+        "sandai.net"
+    };
+
+    private static boolean matchesDomainOrSubdomain(String hostLower, String domain) {
+        return hostLower.equals(domain) || hostLower.endsWith("." + domain);
+    }
+
+    static boolean isCloudDriveOrLocalProxyHost(String host, String fullLower) {
+        if (host == null || fullLower == null || fullLower.isEmpty()) return false;
+        String h = host.trim().toLowerCase(Locale.ROOT);
+        if (h.isEmpty()) return false;
+        String fl = fullLower.toLowerCase(Locale.ROOT);
+        if (fl.contains("m3u8") || fl.contains(".mpd") || fl.contains("/hls/")) {
+            return false;
+        }
+        if (("127.0.0.1".equals(h) || "localhost".equals(h))
+                && (fl.contains("/proxy")
+                        || fl.contains("/cloud/")
+                        || fl.contains("/bluray/")
+                        || fl.contains("/kcache/"))) {
             return true;
         }
-        return host.contains("quark.cn")
-                || host.contains("uc.cn")
-                || host.contains("aliyundrive")
-                || host.contains("alipan")
-                || host.contains("baidupcs")
-                || host.contains("pcs.baidu")
-                || host.contains("115.com")
-                || host.contains("115cdn")
-                || host.contains("123pan")
-                || host.contains("189.cn")
-                || host.contains("139.com")
-                || host.contains("xunlei");
+        for (String domain : CLOUD_DRIVE_CDN_DOMAINS) {
+            if (matchesDomainOrSubdomain(h, domain)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static androidx.media3.extractor.ExtractorsFactory wrapDisguisedMp3Extractors(
@@ -2926,9 +3069,9 @@ public class MoviePlayer {
      */
     static LoadControlProfile resolveLoadControlProfile(
             int memoryClassMb, boolean lowRamDevice, int userBufferSeconds, boolean ijkMode) {
-        int userBufferMs = Math.max(15, Math.min(50, userBufferSeconds)) * 1000;
-        int startBufferMs = ijkMode ? 400 : 500;
-        int rebufferMs = ijkMode ? 1000 : 1400;
+        int userBufferMs = Math.max(15, Math.min(60, userBufferSeconds)) * 1000;
+        int startBufferMs = ijkMode ? 180 : 200;
+        int rebufferMs = ijkMode ? 550 : 650;
         if (lowRamDevice || (memoryClassMb > 0 && memoryClassMb <= 128)) {
             int maxBuf = Math.max(10000, Math.min(userBufferMs, 16000));
             return new LoadControlProfile(
@@ -2943,6 +3086,12 @@ public class MoviePlayer {
                     rebufferMs,
                     32 * 1024 * 1024,
                     false);
+        }
+        if (memoryClassMb >= 384) {
+            int minBuf = Math.min(15000, userBufferMs);
+            int maxBuf = Math.max(30000, userBufferMs);
+            return new LoadControlProfile(
+                    minBuf, maxBuf, startBufferMs, rebufferMs, 128 * 1024 * 1024, false);
         }
         int minBuf = Math.min(12000, userBufferMs);
         int maxBuf = Math.max(20000, userBufferMs);

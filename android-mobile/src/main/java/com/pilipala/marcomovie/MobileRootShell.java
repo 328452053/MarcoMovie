@@ -133,6 +133,7 @@ final class MobileRootShell {
     }
 
     final MainActivity a;
+    boolean destroyed;
     FrameLayout shellRoot;
     MobileEditorialChrome.HorizontalTabSwipeContainer swipeHost;
     FrameLayout overlayPageHost;
@@ -1043,6 +1044,7 @@ final class MobileRootShell {
 
     static void show(MainActivity a) {
         if (a != null && a.mobileShell != null) {
+            a.mobileShell.destroyed = true;
             if (a.mobileShell.pendingCrossSwapCancel != null) {
                 Runnable cancelPrev = a.mobileShell.pendingCrossSwapCancel;
                 a.mobileShell.pendingCrossSwapCancel = null;
@@ -1050,6 +1052,14 @@ final class MobileRootShell {
             }
             a.mobileShell.stopDockSpring();
             a.mobileShell.dismissQuickMenu(false);
+        }
+        if (a != null && !a.isTvDevice()) {
+            a.back.clear();
+            MobilePosterTransition.clearSavedState(a);
+            if (a.current != null) {
+                a.current.mobileDetail = false;
+                a.current.player = false;
+            }
         }
         if (a != null && a.mobileShell != null && a.mobileShell.contentContainer != null) {
             if (activeTab == TAB_HOME) {
@@ -1086,11 +1096,32 @@ final class MobileRootShell {
             MobileLivePage.releasePendingReturnHandoff();
         }
         activeTab = tab;
+        MobileShell.syncFromRootTab(tab);
         if (tab == TAB_SETTINGS) settingsSubPage = 0;
-        if (a.current != null && a.current.home && a.mobileShell != null) {
+        if (a.current != null
+                && a.current.home
+                && a.mobileShell != null
+                && !a.mobileShell.destroyed) {
             a.mobileShell.switchTab(tab);
         } else {
-            a.open(new MainActivity.Screen(() -> show(a)), false);
+            a.back.clear();
+            MobilePosterTransition.clearSavedState(a);
+            final MobileRootShell warmShell =
+                    (a.mobileShell != null && !a.mobileShell.destroyed) ? a.mobileShell : null;
+            MainActivity.Screen rootScreen =
+                    new MainActivity.Screen(
+                            () -> {
+                                if (warmShell != null
+                                        && warmShell == a.mobileShell
+                                        && !warmShell.destroyed
+                                        && warmShell.resume()) {
+                                    return;
+                                }
+                                show(a);
+                            });
+            rootScreen.home = true;
+            rootScreen.mobileHome = warmShell;
+            a.open(rootScreen, false);
         }
     }
 
@@ -1102,8 +1133,12 @@ final class MobileRootShell {
     }
 
     boolean resume() {
-        if (shellRoot == null
+        if (destroyed
+                || this != a.mobileShell
+                || shellRoot == null
                 || contentContainer == null
+                || contentContainer.getChildCount() == 0
+                || (!classicChromeStyle && (swipeHost == null || swipeHost.getChildCount() == 0))
                 || a.isPortrait() != renderedPortrait
                 || MobileTheme.isDark(a) != renderedDark
                 || a.mobileAccentColor() != renderedAccent
@@ -1122,6 +1157,12 @@ final class MobileRootShell {
         a.updateScreen = null;
         a.applyMobileSystemBars(false);
         a.root = shellRoot;
+        if (a.current != null) {
+            a.current.home = true;
+            a.current.mobileDetail = false;
+            a.current.player = false;
+            a.current.mobileHome = this;
+        }
         MobileSettingsScreen.refreshUpdateBadges(a);
         ViewGroup content = a.findViewById(android.R.id.content);
         if (shellRoot.getParent() != content || content == null) {
@@ -1135,8 +1176,23 @@ final class MobileRootShell {
             ambientCanvas.resetWallpaper();
         }
         expandDock();
+        if (persistentTopBar != null) {
+            persistentTopBar.setActiveTab(activeTab, false);
+        }
         if (dynamicPill != null) {
+            dynamicPill.syncActiveTab(activeTab);
             dynamicPill.refreshState(true);
+        }
+        boolean hasPendingTabIntent =
+                (activeTab == TAB_SEARCH && !pendingSearchKeyword.isEmpty())
+                        || (activeTab == TAB_SETTINGS && !settingsHighlightKey.isEmpty());
+        if (lastRenderedTab != activeTab
+                || hasPendingTabIntent
+                || !hasVisibleRenderedContentForTab(activeTab)) {
+            switchTab(
+                    activeTab,
+                    lastRenderedTab == activeTab && !hasVisibleRenderedContentForTab(activeTab));
+            return true;
         }
         if (activeTab == TAB_HOME && renderedHomeSectionsRev != MobileHomeSections.revision()) {
             renderedHomeSectionsRev = MobileHomeSections.revision();
@@ -1163,6 +1219,17 @@ final class MobileRootShell {
         }
         int resumedPrimaryIdx = MobileEditorialChrome.indexOfPrimaryTab(activeTab);
         if (resumedPrimaryIdx >= 0) {
+            if (!classicChromeStyle) {
+                if (overlayPageHost != null && overlayPageHost.getVisibility() == View.VISIBLE) {
+                    ImageLoader.detachImageViews(overlayPageHost);
+                    overlayPageHost.removeAllViews();
+                    overlayPageHost.setVisibility(View.GONE);
+                }
+                if (swipeHost != null && swipeHost.getVisibility() != View.VISIBLE) {
+                    swipeHost.setVisibility(View.VISIBLE);
+                }
+                applyPrimaryTabChrome(resumedPrimaryIdx);
+            }
             a.updateMobileStatusBarIconPolarity(tabChrome[resumedPrimaryIdx].overDarkHero);
         }
         ImageLoader.resumeMissingPosters(a, shellRoot);
@@ -1572,6 +1639,8 @@ final class MobileRootShell {
         }
         if (a.current != null) {
             a.current.home = true;
+            a.current.mobileDetail = false;
+            a.current.player = false;
             a.current.mobileHome = this;
         }
         if (a.inlinePlayer != null) {
@@ -3276,8 +3345,32 @@ final class MobileRootShell {
         }
     }
 
+    private boolean hasVisibleRenderedContentForTab(int tab) {
+        if (destroyed || shellRoot == null || contentContainer == null) return false;
+        int primaryIdx = MobileEditorialChrome.indexOfPrimaryTab(tab);
+        if (!classicChromeStyle) {
+            if (primaryIdx >= 0) {
+                if (swipeHost == null || swipeHost.getVisibility() != View.VISIBLE) return false;
+                if (overlayPageHost != null && overlayPageHost.getVisibility() == View.VISIBLE) {
+                    return false;
+                }
+                if (!primaryPageRendered[primaryIdx]) return false;
+                FrameLayout page = swipeHost.getPageHost(primaryIdx);
+                return page != null && page.getChildCount() > 0;
+            }
+            return overlayPageHost != null
+                    && overlayPageHost.getVisibility() == View.VISIBLE
+                    && overlayPageHost.getChildCount() > 0;
+        }
+        View active = getActivePageContainer();
+        return active instanceof ViewGroup && ((ViewGroup) active).getChildCount() > 0;
+    }
+
     private void onDockTabTapped(int index) {
-        if (index == activeTab && lastRenderedTab == index && contentContainer != null) {
+        if (index == activeTab
+                && lastRenderedTab == index
+                && contentContainer != null
+                && hasVisibleRenderedContentForTab(index)) {
             if (index == TAB_SETTINGS && settingsSubPage != 0) {
                 a.pendingSettingsScrollY = -1;
                 settingsSubPage = 0;
@@ -3288,13 +3381,19 @@ final class MobileRootShell {
             expandDock();
             return;
         }
-        switchTab(index);
+        boolean forceRebuild = index == activeTab && !hasVisibleRenderedContentForTab(index);
+        switchTab(index, forceRebuild);
     }
 
     private boolean isPrimarySlotDirty(int primaryIdx) {
         if (primaryIdx < 0 || primaryIdx >= primaryPageRendered.length) return true;
         if (!primaryPageRendered[primaryIdx]) return true;
         int tab = MobileEditorialChrome.PRIMARY_SWIPE_TABS[primaryIdx];
+        FrameLayout activeSlot =
+                !classicChromeStyle && swipeHost != null
+                        ? swipeHost.getPageHost(primaryIdx)
+                        : (tab >= 0 && tab < classicTabSlots.length ? classicTabSlots[tab] : null);
+        if (activeSlot == null || activeSlot.getChildCount() == 0) return true;
         if (tab == TAB_HOME) {
             resolveActiveSite();
             String siteKey = activeSite != null ? activeSite.key : "";
