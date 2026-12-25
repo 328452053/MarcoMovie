@@ -55,7 +55,16 @@ public final class MarcoSharedPlaybackSession {
     public let avEngine = MarcoAvPlayerEngine()
     public let avLayerView = MarcoAvPlayerLayerView()
     public let mpvMetalView = MarcoMpvMetalView()
+    public let mpvPipCoordinator = MarcoMpvPiPCoordinator()
     public let stageContainerView = UIView()
+
+    public var isAnyPipActive: Bool {
+        avEngine.state.isPipActive || mpvPipCoordinator.isPipActive
+    }
+
+    public var isAnyPipActiveOrStarting: Bool {
+        avEngine.isPipActiveOrStarting || mpvPipCoordinator.isPipActiveOrStarting
+    }
 
     public let headerProxy: LocalHeaderProxyServer
     public let rangeProxy: NetdiskRangeProxyServer
@@ -186,10 +195,13 @@ public final class MarcoSharedPlaybackSession {
 
         avLayerView.translatesAutoresizingMaskIntoConstraints = false
         avLayerView.backgroundColor = .black
+        let pipDisplayView = mpvPipCoordinator.displayView
+        pipDisplayView.translatesAutoresizingMaskIntoConstraints = false
         mpvMetalView.translatesAutoresizingMaskIntoConstraints = false
         mpvMetalView.backgroundColor = .black
 
         stageContainerView.addSubview(avLayerView)
+        stageContainerView.addSubview(pipDisplayView)
         stageContainerView.addSubview(mpvMetalView)
 
         NSLayoutConstraint.activate([
@@ -198,15 +210,59 @@ public final class MarcoSharedPlaybackSession {
             avLayerView.trailingAnchor.constraint(equalTo: stageContainerView.trailingAnchor),
             avLayerView.bottomAnchor.constraint(equalTo: stageContainerView.bottomAnchor),
 
+            pipDisplayView.topAnchor.constraint(equalTo: stageContainerView.topAnchor),
+            pipDisplayView.leadingAnchor.constraint(equalTo: stageContainerView.leadingAnchor),
+            pipDisplayView.trailingAnchor.constraint(equalTo: stageContainerView.trailingAnchor),
+            pipDisplayView.bottomAnchor.constraint(equalTo: stageContainerView.bottomAnchor),
+
             mpvMetalView.topAnchor.constraint(equalTo: stageContainerView.topAnchor),
             mpvMetalView.leadingAnchor.constraint(equalTo: stageContainerView.leadingAnchor),
             mpvMetalView.trailingAnchor.constraint(equalTo: stageContainerView.trailingAnchor),
             mpvMetalView.bottomAnchor.constraint(equalTo: stageContainerView.bottomAnchor),
         ])
 
+        pipDisplayView.isHidden = true
         mpvMetalView.isHidden = true
         avLayerView.isHidden = false
         avEngine.attach(to: avLayerView)
+
+        mpvMetalView.onPiPFrameOutput = { [weak self] pixelBuffer, isSwPiP, isDv5, onReleaseSource in
+            guard let self = self else {
+                onReleaseSource()
+                return
+            }
+            self.mpvPipCoordinator.ingestMpvPixelBuffer(
+                pixelBuffer,
+                isSoftwarePiPFrame: isSwPiP,
+                isDolbyVisionProfile5: isDv5,
+                onReleaseSource: onReleaseSource
+            )
+        }
+        mpvPipCoordinator.onSessionStateTransition = { [weak self] isActive, phase in
+            guard let self = self, self.activeEngineMode == .mpv else { return }
+            if isActive || phase == "will_start" {
+                if UIApplication.shared.applicationState != .active {
+                    self.mpvMetalView.enterSoftwarePiPModeIfNeeded(
+                        allowGLContextAccess: UIApplication.shared.applicationState != .background
+                    )
+                }
+            } else if phase == "stopped" || phase == "failed" {
+                if UIApplication.shared.applicationState == .background {
+                    self.mpvMetalView.pauseForBackgroundPiPDismissal()
+                } else {
+                    self.mpvMetalView.setMetalOnlyPausedForPiP(false)
+                    self.mpvMetalView.requestRender()
+                }
+            }
+        }
+        mpvMetalView.shouldContinueInBackgroundForPiP = { [weak self] in
+            guard let self = self else { return false }
+            return self.activeEngineMode == .mpv && self.mpvPipCoordinator.isPipActiveOrStarting
+        }
+        mpvMetalView.canAutoEnterBackgroundPiP = { [weak self] in
+            guard let self = self else { return false }
+            return self.activeEngineMode == .mpv && self.mpvPipCoordinator.canAutoStartInlinePiP
+        }
     }
 
     // MARK: - Stream Identity Matching
@@ -355,6 +411,12 @@ public final class MarcoSharedPlaybackSession {
         activeEngineMode = mode
         avLayerView.isHidden = (mode != .avplayer)
         mpvMetalView.isHidden = (mode != .mpv)
+        mpvPipCoordinator.setActiveEngineMode(mode)
+    }
+
+    public func prewarmMpvEngineIfNeeded() {
+        guard !isTornDown else { return }
+        mpvMetalView.prewarmBridgeIfNeeded()
     }
 
     @discardableResult
@@ -409,6 +471,13 @@ public final class MarcoSharedPlaybackSession {
         stopEmbyReporter(positionMs: currentPositionMs)
         avEngine.delegate = nil
         mpvMetalView.delegate = nil
+        mpvPipCoordinator.delegate = nil
+        mpvPipCoordinator.onSessionStateTransition = nil
+        mpvPipCoordinator.stopPictureInPicture()
+        mpvPipCoordinator.resetForStop()
+        mpvMetalView.onPiPFrameOutput = nil
+        mpvMetalView.shouldContinueInBackgroundForPiP = nil
+        mpvMetalView.canAutoEnterBackgroundPiP = nil
         avEngine.stop()
         mpvMetalView.stop()
         mpvMetalView.destroy()

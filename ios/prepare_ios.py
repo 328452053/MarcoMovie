@@ -205,8 +205,8 @@ def parse_version_tuple(version_str: str) -> tuple[int, int, int]:
 
 
 def read_ios_edition_version(path: Path = EDITION_VERSIONS_PATH) -> tuple[str, str]:
-    version = "0.9.2"
-    build = "130"
+    version = "0.9.3"
+    build = "131"
     if path.is_file():
         data = json.loads(path.read_text(encoding="utf-8")).get("ios", {})
         version = str(data.get("versionName") or version)
@@ -7286,26 +7286,38 @@ def generate_xcodeproj(
         },
     )
 
-    app_extra_ldflags = ["$(inherited)", "-lc++", "-lz", "-lbz2", "-liconv"]
+    app_extra_ldflags = [
+        "$(inherited)",
+        "-lc++",
+        "-lz",
+        "-lbz2",
+        "-liconv",
+        "-framework",
+        "AVFoundation",
+        "-framework",
+        "AVKit",
+        "-framework",
+        "CoreMedia",
+        "-framework",
+        "CoreVideo",
+        "-framework",
+        "CoreText",
+        "-framework",
+        "VideoToolbox",
+        "-framework",
+        "Accelerate",
+    ]
     if "MARCO_HAS_MPV" in enabled_macros:
         app_extra_ldflags.extend(
             [
                 "-weak_framework",
                 "OpenGLES",
                 "-framework",
-                "CoreVideo",
-                "-framework",
                 "Metal",
                 "-framework",
                 "QuartzCore",
                 "-framework",
                 "AudioToolbox",
-                "-framework",
-                "VideoToolbox",
-                "-framework",
-                "AVFoundation",
-                "-framework",
-                "CoreMedia",
             ]
         )
 

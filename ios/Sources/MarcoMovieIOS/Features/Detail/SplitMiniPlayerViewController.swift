@@ -872,10 +872,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 guard let self = self,
                       !self.isSessionHandedOffToFullscreen,
-                      !self.sharedPlaybackSession.avEngine.state.isPipActive
+                      !self.sharedPlaybackSession.isAnyPipActiveOrStarting
                 else { return }
                 if self.preResignMiniPlayingSnapshot == nil {
                     self.preResignMiniPlayingSnapshot = self.isMiniPlaying
@@ -890,11 +890,17 @@ public final class SplitMiniPlayerViewController: UIViewController,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 guard let self = self,
                       !self.isSessionHandedOffToFullscreen,
-                      !self.sharedPlaybackSession.avEngine.state.isPipActive
+                      !self.sharedPlaybackSession.isAnyPipActiveOrStarting
                 else { return }
+                if self.sharedPlaybackSession.activeEngineMode == .mpv
+                    && self.sharedPlaybackSession.mpvPipCoordinator.canAutoStartInlinePiP
+                    && self.sharedPlaybackSession.mpvPipCoordinator.isPipPossible
+                {
+                    return
+                }
                 self.wasMiniPlayingBeforeBackground = (self.preResignMiniPlayingSnapshot ?? false)
                     || self.isMiniPlaying
                     || self.sharedPlaybackSession.isPlaying
@@ -922,6 +928,12 @@ public final class SplitMiniPlayerViewController: UIViewController,
             }
         }
 
+        if !store.isSimulatorDemoMode {
+            DispatchQueue.main.async { [weak self] in
+                self?.sharedPlaybackSession.prewarmMpvEngineIfNeeded()
+            }
+        }
+
         loadScrapeOverrides()
         applyInitialLineAndEpisodeSelection()
         renderAllSections()
@@ -936,19 +948,13 @@ public final class SplitMiniPlayerViewController: UIViewController,
         guard !isSessionHandedOffToFullscreen,
               isViewLoaded,
               view.window != nil,
-              !sharedPlaybackSession.avEngine.state.isPipActive
+              !sharedPlaybackSession.isAnyPipActiveOrStarting
         else {
             return
         }
-        let isLoopback = sharedPlaybackSession.currentResolvedURL
-            .map { LoopbackTcpListener.isLoopbackHostString($0.host) } ?? false
-        let usesLoopbackProxy = isLoopback
-            || sharedPlaybackSession.activeHeaderProxySessionId != nil
-            || sharedPlaybackSession.activeRangeProxyResourceId != nil
-            || sharedPlaybackSession.activeOfflineHlsLease != nil
         let offlineDead = (sharedPlaybackSession.activeOfflineHlsLease != nil)
             && !(sharedPlaybackSession.activeOfflineHlsLease?.verifyHealthy() ?? false)
-        let staleThreshold: TimeInterval = usesLoopbackProxy ? 3.0 : 8.0
+        let staleThreshold: TimeInterval = (sharedPlaybackSession.activeEngineMode == .mpv) ? 45.0 : 15.0
         let needsReload = anyProxyRebound
             || offlineDead
             || hasPlaybackErroredForCurrentLoad
@@ -957,9 +963,6 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
         if needsReload {
             hideMiniPlaybackErrorOverlay()
-            if sharedPlaybackSession.activeEngineMode == .mpv {
-                sharedPlaybackSession.mpvMetalView.resetEngineForRecovery()
-            }
             sharedPlaybackSession.currentPositionMs = max(
                 sharedPlaybackSession.currentPositionMs,
                 miniBackgroundPositionMs
@@ -4083,7 +4086,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
                     || NetdiskShareResolver.shouldInterceptForNativeNetdisk(rawUrl: episode.url, lineName: line.name)
                     || NetdiskShareResolver.shouldInterceptForNativeNetdisk(rawUrl: originalUrlStr, lineName: line.name)
 
-                // Skip bare HEAD probe on ALL netdisk, proxied, range-proxy, local file, or loopback streams (avoids 403/timeout stall)
+                let prefs = storage.preferences()
+                let effectiveHintPreProbe = resolved.containerHint.isEmpty ? episode.containerHint : resolved.containerHint
+                let prefersMpvPreProbe = (prefs.preferredDecoderTier?.engineMode == .mpv) || (prefs.iosEngineMode == .mpv)
+                // Skip bare HEAD probe on ALL netdisk, proxied, range-proxy, local file, loopback, or explicit known containers
                 let probeUrlCandidate = URL(string: originalUrlStr)
                 let probeHost = probeUrlCandidate?.host?.lowercased() ?? ""
                 let isLoopback = probeHost == "127.0.0.1" || probeHost == "localhost" || probeHost == "::1"
@@ -4093,6 +4099,11 @@ public final class SplitMiniPlayerViewController: UIViewController,
                    resolved.rangeProxyResourceId == nil,
                    !finalPlayableUrl.isFileURL,
                    !isLoopback,
+                   CinemaPlayerViewController.shouldRunPreFlightFirstPacketProbe(
+                       originalUrlString: originalUrlStr,
+                       containerHint: effectiveHintPreProbe,
+                       prefersMpvEngine: prefersMpvPreProbe
+                   ),
                    let probeUrl = probeUrlCandidate,
                    let scheme = probeUrl.scheme?.lowercased(),
                    (scheme == "http" || scheme == "https")
@@ -4108,7 +4119,6 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 }
                 try Task.checkCancellation()
 
-                let prefs = storage.preferences()
                 let hardware = DeviceHardwareProfile.current(
                     maxPotentialEdrHeadroom: MarcoAvPlayerEngine.potentialEdrHeadroom()
                 )
@@ -4130,7 +4140,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
                     subtitleUrls: mergedSubUrls,
                     isLive: liveMode,
                     allowInvalidCert: mergedAllowInvalidCert,
-                    containerHint: resolved.containerHint.isEmpty ? episode.containerHint : resolved.containerHint,
+                    containerHint: effectiveHintPreProbe,
                     audioCodecHint: resolved.audioCodecHint.isEmpty ? episode.audioCodecHint : resolved.audioCodecHint
                 )
                 let decision = StreamQualityAutoRouter.route(
@@ -4172,24 +4182,34 @@ public final class SplitMiniPlayerViewController: UIViewController,
                         headerProxySid = wrapped.sessionId
                         newlyOwnedHeaderSid = wrapped.sessionId
                         finalPlayableUrl = wrapped.proxyUrl
+                        let sidToPrewarm = wrapped.sessionId
+                        Task.detached(priority: .userInitiated) {
+                            await headerProxy.prewarmSession(sidToPrewarm)
+                        }
                     }
                 } else if (decision.effectiveExecutionTier == .mpvMetalHardware || decision.effectiveExecutionTier == .mpvMultiCoreSoftware),
                           resolved.rangeProxyResourceId == nil,
                           newlyOwnedOfflineLease == nil,
                           !(isNetdiskSource && headerProxySid != nil),
-                          !(headerProxySid != nil && CmsClient.shouldRetainHeaderProxyForDirectOrMpv(
+                          (CmsClient.canUnwrapDirectFileForMpv(
+                              originalUrlString: originalUrlStr,
+                              containerHint: streamProfile.containerHint,
+                              isNetdisk: isNetdiskSource,
+                              isOffline: false,
+                              hasUnknownFormat: false
+                          ) || !(headerProxySid != nil && CmsClient.shouldRetainHeaderProxyForDirectOrMpv(
                               originalUrlString: originalUrlStr,
                               containerHint: streamProfile.containerHint,
                               allowInvalidCert: mergedAllowInvalidCert,
                               headers: resolvedHeaders
-                          )),
+                          ))),
                           !originalUrlStr.isEmpty,
                           let directOrigUrl = URL(string: originalUrlStr),
                           let directScheme = directOrigUrl.scheme?.lowercased(),
                           (directScheme == "http" || directScheme == "https")
                 {
-                    // Direct libmpv start ONLY for explicit direct byte-range containers (.mp4/.mkv/.mov/etc.)
-                    // that do not require LocalHeaderProxyServer HLS disguised-segment washing or cert bypass.
+                    // Direct libmpv start for explicit direct byte-range containers (.mp4/.mkv/.mov/etc.)
+                    // that libmpv streams natively via http-header-fields + tls-verify=no + stream-lavf-o reconnect.
                     if let sid = headerProxySid {
                         if sid != previousHeaderSid {
                             headerProxy.revokeSession(sid)
@@ -4198,6 +4218,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
                         newlyOwnedHeaderSid = nil
                     }
                     finalPlayableUrl = directOrigUrl
+                } else if let sid = headerProxySid, !sid.isEmpty {
+                    Task.detached(priority: .userInitiated) {
+                        await headerProxy.prewarmSession(sid)
+                    }
                 }
                 try Task.checkCancellation()
 
@@ -5018,11 +5042,18 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 startPositionMs: initialStartPositionMs
             )
             if !isLiveRoomDetail {
-                if !hasEnrichedMetadata {
-                    triggerAsyncEpisodeMetadataEnrichment()
-                }
-                if aggregatedSources.count <= 1 {
-                    discoverAdditionalCrossSiteSourcesInBackground()
+                let needsMeta = !hasEnrichedMetadata
+                let needsCrossSite = aggregatedSources.count <= 1
+                if needsMeta || needsCrossSite {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak self] in
+                        guard let self = self, self.isViewLoaded else { return }
+                        if needsMeta {
+                            self.triggerAsyncEpisodeMetadataEnrichment()
+                        }
+                        if needsCrossSite && self.aggregatedSources.count <= 1 {
+                            self.discoverAdditionalCrossSiteSourcesInBackground()
+                        }
+                    }
                 }
             }
             return
@@ -5030,7 +5061,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
         fetchDetailForCurrentSite()
         if aggregatedSources.count <= 1 && !isLiveRoomDetail {
-            discoverAdditionalCrossSiteSourcesInBackground()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                guard let self = self, self.isViewLoaded, self.aggregatedSources.count <= 1 else { return }
+                self.discoverAdditionalCrossSiteSourcesInBackground()
+            }
         }
     }
 
@@ -5054,7 +5088,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
             renderAllSections()
             autoStartMiniPlayerIfReady()
             if !isLiveRoomDetail {
-                triggerAsyncEpisodeMetadataEnrichment()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                    self?.triggerAsyncEpisodeMetadataEnrichment()
+                }
             }
             return
         }

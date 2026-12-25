@@ -1363,7 +1363,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private let padHeroActionRow = UIStackView()
     private let padHeroPlayButton = UIButton(type: .system)
     private let padHeroFavoriteGlass = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
-    private let padHeroFavoriteButton = UIButton(type: .system)
+    private let padHeroFavoriteButton = UIButton(type: .custom)
     private var isPadSpatialHeroMounted: Bool = false
     private var currentIsFavorite: Bool = false
     private var lastAppliedTitleAlignment: NSTextAlignment = .center
@@ -1798,8 +1798,14 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
         padHeroFavoriteGlass.translatesAutoresizingMaskIntoConstraints = false
         padHeroFavoriteGlass.overrideUserInterfaceStyle = .dark
+        padHeroFavoriteGlass.layer.shadowColor = UIColor.black.cgColor
+        padHeroFavoriteGlass.layer.shadowOpacity = 0.28
+        padHeroFavoriteGlass.layer.shadowRadius = 10
+        padHeroFavoriteGlass.layer.shadowOffset = CGSize(width: 0, height: 3)
 
         padHeroFavoriteButton.translatesAutoresizingMaskIntoConstraints = false
+        padHeroFavoriteButton.overrideUserInterfaceStyle = .dark
+        padHeroFavoriteButton.backgroundColor = .clear
         padHeroFavoriteButton.accessibilityIdentifier = "marco.home.pad_hero.favorite_cta"
         padHeroFavoriteButton.addTarget(self, action: #selector(handlePadHeroFavoriteTap), for: .touchUpInside)
         padHeroFavoriteGlass.contentView.addSubview(padHeroFavoriteButton)
@@ -1821,26 +1827,51 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     func updatePadHeroFavoriteState(isFavorite: Bool) {
         currentIsFavorite = isFavorite
         let title = isFavorite ? "已收藏" : "收藏"
-        let symbolName = isFavorite ? "checkmark" : "plus"
-        let glyph = MarcoSymbols.image(symbolName, pointSize: 13.5, weight: .semibold)
-        let inkColor: UIColor = isFavorite ? MarcoColors.ratingGold : .white
+        let symbolName = isFavorite ? "heart.fill" : "heart"
+        let glyph = MarcoSymbols.image(symbolName, pointSize: 13.5, weight: .semibold)?
+            .withRenderingMode(.alwaysTemplate)
+        let inkColor: UIColor = .white
+        let capsuleFill: UIColor = isFavorite
+            ? UIColor(red: 0.86, green: 0.16, blue: 0.30, alpha: 0.92)
+            : UIColor(red: 0.07, green: 0.08, blue: 0.12, alpha: 0.80)
+        let borderColor: UIColor = isFavorite
+            ? UIColor.white.withAlphaComponent(0.32)
+            : UIColor.white.withAlphaComponent(0.24)
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+
+        padHeroFavoriteGlass.overrideUserInterfaceStyle = .dark
+        padHeroFavoriteGlass.contentView.backgroundColor = capsuleFill
+        padHeroFavoriteGlass.contentView.layer.borderWidth = 1.0 / max(scale, 1.0)
+        padHeroFavoriteGlass.contentView.layer.borderColor = borderColor.cgColor
+
+        padHeroFavoriteButton.isSelected = false
+        padHeroFavoriteButton.backgroundColor = .clear
+        padHeroFavoriteButton.tintColor = inkColor
         padHeroFavoriteButton.accessibilityLabel = title
+        padHeroFavoriteButton.accessibilityTraits = isFavorite ? [.button, .selected] : [.button]
         if #available(iOS 15.0, *) {
+            var attr = AttributedString(title)
+            attr.font = UIFont.systemFont(ofSize: 15.0, weight: .semibold)
+            attr.foregroundColor = inkColor
+            var clearBg = UIBackgroundConfiguration.clear()
+            clearBg.backgroundColor = .clear
+            clearBg.backgroundColorTransformer = UIConfigurationColorTransformer { _ in .clear }
             var cfg = UIButton.Configuration.plain()
-            cfg.title = title
+            cfg.automaticallyUpdateForSelection = false
+            cfg.background = clearBg
+            cfg.attributedTitle = attr
             cfg.image = glyph
             cfg.imagePadding = 6
             cfg.baseForegroundColor = inkColor
+            cfg.imageColorTransformer = UIConfigurationColorTransformer { _ in inkColor }
             cfg.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 18, bottom: 10, trailing: 20)
-            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-                var out = incoming
-                out.font = UIFont.systemFont(ofSize: 15.0, weight: .semibold)
-                return out
-            }
+            padHeroFavoriteButton.automaticallyUpdatesConfiguration = true
             padHeroFavoriteButton.configuration = cfg
+            padHeroFavoriteButton.updateConfiguration()
+            padHeroFavoriteButton.automaticallyUpdatesConfiguration = false
         } else {
             padHeroFavoriteButton.setTitle(title, for: .normal)
-            padHeroFavoriteButton.setImage(glyph?.withRenderingMode(.alwaysTemplate), for: .normal)
+            padHeroFavoriteButton.setImage(glyph, for: .normal)
             padHeroFavoriteButton.setTitleColor(inkColor, for: .normal)
             padHeroFavoriteButton.tintColor = inkColor
             padHeroFavoriteButton.titleLabel?.font = UIFont.systemFont(ofSize: 15.0, weight: .semibold)
@@ -4001,28 +4032,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     }
 
     func forceReloadArtworkAndLogo() {
-        guard let cfg = lastHeroConfig,
-              currentVideoId == cfg.video.id
-        else {
-            return
-        }
-        configure(
-            video: cfg.video,
-            override: cfg.override,
-            headers: cfg.headers,
-            tmdbApiKey: cfg.tmdbApiKey,
-            isPrivate: cfg.isPrivate,
-            preferPortrait: cfg.explicitPreferPortrait,
-            trailingDockInset: trailingDockClearanceOverride,
-            isFavorite: currentIsFavorite,
-            targetAspectRatio: cfg.targetAspectRatio,
-            forceReload: true,
-            doubanMeta: currentDoubanMeta,
-            tmdbMeta: currentTmdbMeta,
-            rtScoreOverride: currentRtScoreOverride,
-            displayOptions: currentDisplayOptions,
-            extraRatings: currentExtraRatings
-        )
+        reloadArtworkIfNeeded(forceRestartInFlight: false)
     }
 
     /// Re-fetches aspect-matched Hero artwork when a posture/rotation transition crosses aspect buckets
@@ -7340,39 +7350,13 @@ public final class HomeViewController: UIViewController,
     public func refreshHomeContent() {
         cancelAllHeroEnrichmentTasks(removeInFlightKeys: true)
         studioLogoPrewarmTask?.cancel()
+        // Keep warm enriched Hero metadata, textless key-art, and decoded ClearLogo caches intact
+        // (stale-while-revalidate) so refreshing Home never tears down displayed immersive posters
+        // or flashes plain text titles before re-showing ClearLogo wordmarks.
         enrichedHeroVideoKeys.removeAll()
-        enrichedHeroDoubanMetaById.removeAll()
-        enrichedHeroTmdbMetaById.removeAll()
-        enrichedHeroRtScoreById.removeAll()
-        enrichedHeroExtraRatingsById.removeAll()
-        enrichedHeroVideoById.removeAll()
         TmdbNetworkCoordinator.shared.resetCircuitBreakers()
         StylizedTitleLogoService.shared.resetTransientStateForSiteChangeOrRefresh()
         PosterImageLoader.shared.clearTransientFailureCachesForRefresh()
-        CinemaDepthTitleView.clearAllDecodedLogoCaches()
-
-        // Invalidate current Hero slides' cached ClearLogo & textless key-art entries so explicit
-        // user pull-to-refresh genuinely pulls fresh official posters and transparent title logos.
-        let aspectSpec = currentHeroArtworkAspectSpec()
-        for slide in heroSlides {
-            let slideIsCurated = heroSlidesAreCuratedFallback || slide.id.hasPrefix("curated:")
-            let isPrivateSlide = slideIsCurated ? false : (store.activeSite?.isEffectivelyPrivate ?? false)
-            guard !isPrivateSlide else { continue }
-            StylizedTitleLogoService.shared.invalidateCachedLogo(for: slide, override: nil, isPrivate: false)
-            let animeDecision = AnimeContextResolver.resolve(video: slide, override: nil)
-            let cleanTitle = CanonicalTitleCleaner.clean(slide.title)
-            let lookupTitle = cleanTitle.isEmpty ? slide.title : cleanTitle
-            let lookupYear = CanonicalTitleCleaner.extractYear(from: slide.title, fallbackYear: slide.year)
-            PosterImageLoader.shared.invalidateTextlessKeyArt(
-                title: lookupTitle,
-                year: lookupYear,
-                preferPortrait: aspectSpec.preferPortrait,
-                wantMotionComic: animeDecision.isMotionComic,
-                isAnime: animeDecision.isAnime,
-                targetAspectRatio: aspectSpec.targetAspectRatio
-            )
-        }
-        heroDataVersion &+= 1
         forceRefreshVisibleHeroCells()
 
         hydrateCuratedDiscovery(forceRefresh: true)
@@ -11243,8 +11227,13 @@ public final class HomeViewController: UIViewController,
             filtersByCategory = [:]
             if selectedCategoryId.isEmpty { selectedCategoryId = "all" }
             catalogVideos = SimulatorDemoFixtures.videos
-            siteHeroSlides = Array(SimulatorDemoFixtures.videos.prefix(6))
-            heroDataVersion &+= 1
+            let nextDemoHero = Array(SimulatorDemoFixtures.videos.prefix(6))
+            if nextDemoHero.map(\.id) != siteHeroSlides.map(\.id) {
+                siteHeroSlides = nextDemoHero
+                heroDataVersion &+= 1
+            } else {
+                siteHeroSlides = nextDemoHero
+            }
             store.activeSiteHomeVideos = SimulatorDemoFixtures.videos
             catalogLoadState = .loaded
             hydrateCuratedDiscovery(forceRefresh: false)

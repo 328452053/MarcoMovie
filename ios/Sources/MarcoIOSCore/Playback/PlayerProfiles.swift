@@ -2,6 +2,9 @@
 
 import CryptoKit
 import Foundation
+#if canImport(VideoToolbox)
+import VideoToolbox
+#endif
 
 /// Device thermal pressure state mapped from `ProcessInfo.ThermalState`.
 public enum IosThermalState: Int, Codable, CaseIterable, Hashable, Sendable {
@@ -83,9 +86,47 @@ public enum IosMpvProfile {
     public static let defaultDemuxerLavfOptions =
         "seg_max_retry=5,strict=experimental,allowed_extensions=ALL,protocol_whitelist=[udp,rtp,tcp,tls,data,file,http,https,crypto]"
 
-    /// FFmpeg/libavformat stream-level reconnect & TLS tolerance matching macOS native libmpv engine.
+    /// FFmpeg/libavformat stream-level reconnect, fast dead-socket timeout (4.5s), TCP_NODELAY & TLS tolerance.
     public static let defaultStreamLavfOptions =
-        "tls_verify=0,reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=3"
+        "tls_verify=0,reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2,rw_timeout=4500000,tcp_nodelay=1"
+
+    /// Bracket-Free guaranteed fallback stream-lavf-o string if list-valued HTTP status options are rejected by an FFmpeg slice.
+    public static let fallbackStreamLavfOptions = defaultStreamLavfOptions
+
+    /// Expands `"videotoolbox"` into `"videotoolbox,videotoolbox-copy,auto-safe"` at the native libmpv bridge boundary
+    /// so exotic 10-bit / level profiles seamlessly fall back in-session in 0ms without failing playback.
+    public static func effectiveBridgeHwdec(for requestedHwdec: String) -> String {
+        let trimmed = requestedHwdec.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.caseInsensitiveCompare("videotoolbox") == .orderedSame {
+            return "videotoolbox,videotoolbox-copy,auto-safe"
+        }
+        return trimmed.isEmpty ? "videotoolbox,videotoolbox-copy,auto-safe" : trimmed
+    }
+
+    /// Dedicated asynchronous libmpv video/audio decode lookahead thread queues decoupling demuxing
+    /// from decoding so 4K/60FPS HDR & multi-core software decode absorb bitrate spikes with zero frame drops.
+    public static func asyncDecodeQueueProperties(
+        physicalMemoryBytes: UInt64? = nil,
+        isLive: Bool = false,
+        lowPowerThermalMode: Bool = false
+    ) -> [String: String] {
+        let highRam = isHighRamDevice(physicalMemoryBytes) && !lowPowerThermalMode
+        let vdMaxSamples = isLive ? "12" : (lowPowerThermalMode ? "14" : "24")
+        let vdMaxBytes = isLive
+            ? "33554432" // 32 MiB
+            : (highRam ? "100663296" : "50331648") // 96 MiB (6GB+) / 48 MiB (<6GB)
+        let vdMaxSecs = isLive ? "0.8" : (lowPowerThermalMode ? "1.0" : "1.5")
+        return [
+            "vd-queue-enable": "yes",
+            "vd-queue-max-samples": vdMaxSamples,
+            "vd-queue-max-bytes": vdMaxBytes,
+            "vd-queue-max-secs": vdMaxSecs,
+            "ad-queue-enable": "yes",
+            "ad-queue-max-samples": "48",
+            "ad-queue-max-bytes": "8388608",
+            "ad-queue-max-secs": "2.0",
+        ]
+    }
 
     public static func isHighRamDevice(_ physicalMemoryBytes: UInt64?) -> Bool {
         guard let bytes = physicalMemoryBytes, bytes > 0 else { return false }
@@ -176,6 +217,7 @@ public enum IosMpvProfile {
             "demuxer-max-bytes": "\(tier.maxBytes)",
             "demuxer-max-back-bytes": "\(tier.maxBackBytes)",
             "demuxer-readahead-secs": "\(tier.readaheadSecs)",
+            "cache-secs": "\(tier.readaheadSecs)",
             "hr-seek": "default",
             "hr-seek-framedrop": "yes",
             "sub-ass-override": "strip",
@@ -187,11 +229,18 @@ public enum IosMpvProfile {
             "dither-depth": lowPowerThermalMode ? "no" : "auto",
             "target-colorspace-hint": "no",
         ]
+        for (qk, qv) in asyncDecodeQueueProperties(
+            physicalMemoryBytes: physicalMemoryBytes,
+            isLive: isLive,
+            lowPowerThermalMode: lowPowerThermalMode
+        ) {
+            props[qk] = qv
+        }
         props["demuxer-lavf-o"] = Self.defaultDemuxerLavfOptions
         props["stream-lavf-o"] = Self.defaultStreamLavfOptions
         props["cache-pause-initial"] = "no"
-        props["cache-pause-wait"] = "1"
-        props["network-timeout"] = "15"
+        props["cache-pause-wait"] = "0.25"
+        props["network-timeout"] = "12"
         props["tls-verify"] = "no"
         if lowPowerThermalMode {
             props["video-sync"] = "audio"
@@ -501,7 +550,7 @@ public enum IosMpvProfile {
 
     public static let remoteVodStreamLavfOptions =
         "tls_verify=0,reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,"
-        + "reconnect_on_http_error=429,500,502,503,504,reconnect_delay_max=3"
+        + "reconnect_on_http_error=[429,500,502,503,504],reconnect_delay_max=2,rw_timeout=4500000,tcp_nodelay=1"
 
     public static func resolveDirectStreamTuning(
         url: URL,
@@ -915,6 +964,7 @@ public struct DeviceHardwareProfile: Equatable, Sendable {
     public let isLowPowerModeEnabled: Bool
     public let processorCount: Int
     public let iosMajorVersion: Int
+    public let supportsHardwareAv1: Bool?
 
     public init(
         physicalMemoryBytes: UInt64,
@@ -922,7 +972,8 @@ public struct DeviceHardwareProfile: Equatable, Sendable {
         thermalState: IosThermalState = .nominal,
         isLowPowerModeEnabled: Bool = false,
         processorCount: Int = 6,
-        iosMajorVersion: Int = 17
+        iosMajorVersion: Int = 17,
+        supportsHardwareAv1: Bool? = nil
     ) {
         self.physicalMemoryBytes = physicalMemoryBytes
         self.maxPotentialEdrHeadroom = maxPotentialEdrHeadroom
@@ -930,6 +981,7 @@ public struct DeviceHardwareProfile: Equatable, Sendable {
         self.isLowPowerModeEnabled = isLowPowerModeEnabled
         self.processorCount = processorCount
         self.iosMajorVersion = iosMajorVersion
+        self.supportsHardwareAv1 = supportsHardwareAv1
     }
 
     public var ramClass: RamClass {
@@ -946,6 +998,22 @@ public struct DeviceHardwareProfile: Equatable, Sendable {
         maxPotentialEdrHeadroom >= 1.8
     }
 
+    public var effectiveSupportsHardwareAv1: Bool {
+        if let explicit = supportsHardwareAv1 {
+            return explicit
+        }
+        return iosMajorVersion >= 17 && ramClass == .pro8GbPlus
+    }
+
+    public static func probeNativeHardwareAv1DecodeSupport() -> Bool {
+        #if canImport(VideoToolbox)
+        // FourCC 'av01' = 0x6176_3031 (compatible with Xcode 16 --min-ios 14.0 & Xcode 26/27).
+        return VTIsHardwareDecodeSupported(CMVideoCodecType(0x6176_3031))
+        #else
+        return false
+        #endif
+    }
+
     public static func current(maxPotentialEdrHeadroom: Double = 1.0) -> DeviceHardwareProfile {
         let info = ProcessInfo.processInfo
         let sanitizedEdr = maxPotentialEdrHeadroom.isFinite ? max(1.0, maxPotentialEdrHeadroom) : 1.0
@@ -955,7 +1023,8 @@ public struct DeviceHardwareProfile: Equatable, Sendable {
             thermalState: IosThermalState.from(info.thermalState),
             isLowPowerModeEnabled: info.isLowPowerModeEnabled,
             processorCount: max(1, info.processorCount),
-            iosMajorVersion: info.operatingSystemVersion.majorVersion
+            iosMajorVersion: info.operatingSystemVersion.majorVersion,
+            supportsHardwareAv1: probeNativeHardwareAv1DecodeSupport()
         )
     }
 }
@@ -2337,14 +2406,13 @@ public enum StreamQualityAutoRouter {
             return "检测到 .AV1 原始流封装，直连 libmpv 多核软解"
         }
         if hasAv1Token {
-            let nonNativeContainer = !stream.isAppleNativeFriendly
-                || probe?.magicKind == .ebmlMkvWebm
-                || probe?.magicKind == .flv
-            let softwareFallbackHardware = hardware.iosMajorVersion < 17
-                || hardware.ramClass != .pro8GbPlus
-            if nonNativeContainer || softwareFallbackHardware {
-                return "检测到 AV1 编码流（非原生封装或设备需软解兼容），直连 libmpv 多核软解"
+            if !hardware.effectiveSupportsHardwareAv1 {
+                return "检测到 AV1 编码流且当前芯片无原生 AV1 硬解单元，直连 libmpv 多核 dav1d 软解"
             }
+            // When hardware AV1 IS supported (A17 Pro / A18 / M3 / M4+):
+            // - Apple-native containers (.mp4/.mov/.m3u8) stay in Tier 1/2 AVPlayer hardware AV1;
+            // - Non-native containers (.mkv/.webm/.flv) fall through to Tier 3 `mpvMetalHardware`
+            //   so VideoToolbox hardware-decodes AV1 inside libmpv!
         }
 
         return nil

@@ -989,20 +989,10 @@ public final class CinemaDepthTitleView: UIView {
             return
         }
 
-        // Immediate single-layer display title fallback (adapts ink in Light Mode when `adaptsToInterfaceStyle == true`)
-        logoImageView.layer.removeAllAnimations()
-        titleLabel.layer.removeAllAnimations()
-        isShowingClearLogo = false
-        originalLogoImage = nil
-        darkBackdropLogoImage = nil
-        currentLogoMetrics = nil
-        currentLogoTreatment = .standard
-        logoImageView.image = nil
-        logoImageView.isHidden = true
-        logoImageView.alpha = 0.0
-        titleLabel.isHidden = false
-        titleLabel.alpha = 1.0
-        updateFallbackTitleLayout(title: displayTitle, availableWidth: renderWidth)
+        let preservingSameTitleLogo = isShowingClearLogo
+            && logoImageView.image != nil
+            && keys.normalizedTitle == activeNormalizedTitleKey
+            && isPrivate == activeIsPrivate
 
         let displayScale = max(window?.screen.scale ?? UIScreen.main.scale, 1.0)
         let extractedYear = CanonicalTitleCleaner.extractYear(from: video.title, fallbackYear: video.year)
@@ -1021,6 +1011,29 @@ public final class CinemaDepthTitleView: UIView {
                 )
                 : nil)
         )
+
+        if !preservingSameTitleLogo {
+            logoImageView.layer.removeAllAnimations()
+            titleLabel.layer.removeAllAnimations()
+            isShowingClearLogo = false
+            originalLogoImage = nil
+            darkBackdropLogoImage = nil
+            currentLogoMetrics = nil
+            currentLogoTreatment = .standard
+            logoImageView.image = nil
+            logoImageView.isHidden = true
+            logoImageView.alpha = 0.0
+            updateFallbackTitleLayout(title: displayTitle, availableWidth: renderWidth)
+            // When raw ClearLogo bytes are ALREADY in local cache, suppress the 1-2 frame plain-title flash
+            // while off-main PNG decode finishes (< 2ms), revealing plain title only if decode fails.
+            if rawCached != nil {
+                titleLabel.isHidden = true
+                titleLabel.alpha = 0.0
+            } else {
+                titleLabel.isHidden = false
+                titleLabel.alpha = 1.0
+            }
+        }
 
         // Asynchronous resolution + off-main-thread PNG decode, color sampling & dark-field processing
         resolveTask = Task.detached(priority: .userInitiated) { [weak self] in
@@ -1045,6 +1058,10 @@ public final class CinemaDepthTitleView: UIView {
                 await MainActor.run { [weak self] in
                     guard let self = self, self.activeRequestToken == expectedToken else { return }
                     self.resolveTask = nil
+                    if !self.isShowingClearLogo {
+                        self.titleLabel.isHidden = false
+                        self.titleLabel.alpha = 1.0
+                    }
                 }
                 return
             }
@@ -1054,6 +1071,10 @@ public final class CinemaDepthTitleView: UIView {
                 await MainActor.run { [weak self] in
                     guard let self = self, self.activeRequestToken == expectedToken else { return }
                     self.resolveTask = nil
+                    if !self.isShowingClearLogo {
+                        self.titleLabel.isHidden = false
+                        self.titleLabel.alpha = 1.0
+                    }
                 }
                 return
             }
@@ -1070,7 +1091,7 @@ public final class CinemaDepthTitleView: UIView {
                 self.resolveTask = nil
                 self.applyClearLogoPayload(
                     decodedPayload,
-                    animated: !wasAlreadyInRawCache
+                    animated: !wasAlreadyInRawCache && !preservingSameTitleLogo
                 )
             }
         }

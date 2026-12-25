@@ -7416,6 +7416,7 @@ public final class CmsClient: @unchecked Sendable {
         }
         let unwrappableDirectContainers: Set<String> = [
             "mp4", "mkv", "mov", "avi", "flv", "webm", "m4v", "wmv", "mpg", "mpeg",
+            "ts", "m2ts", "mts", "rmvb", "vob", "ogv", "3gp", "divx", "asf",
             "mp3", "m4a", "aac", "flac", "iso",
         ]
         let parsed = URL(string: trimmed)
@@ -7432,6 +7433,47 @@ public final class CmsClient: @unchecked Sendable {
             return lk == "origin" || lk == "cookie" || (lk == "authorization" && val.lowercased().hasPrefix("basic "))
         }
         return hasStrictProxyHeader
+    }
+
+    /// Returns `true` when `libmpv` (Tier 3 / Tier 4) can stream a direct media container
+    /// natively via `http-header-fields` + `tls-verify=no` + `stream-lavf-o` Byte-Range reconnect,
+    /// eliminating double loopback socket copies for WebDAV, Emby/Jellyfin, self-hosted TLS, and CDN files
+    /// while keeping HLS manifests, opaque tokens, and netdisk multi-Range isolation proxied.
+    public static func canUnwrapDirectFileForMpv(
+        originalUrlString: String,
+        containerHint: String = "",
+        isNetdisk: Bool = false,
+        isOffline: Bool = false,
+        hasUnknownFormat: Bool = false
+    ) -> Bool {
+        if isNetdisk || isOffline || hasUnknownFormat {
+            return false
+        }
+        let lowerHint = containerHint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lowerHint == "m3u8" || lowerHint == "m3u" || lowerHint == "hls" {
+            return false
+        }
+        let normalized = CmsParser.normalizeUrl(originalUrlString)
+        if normalized.lowercased().hasPrefix("data:") {
+            return false
+        }
+        guard let url = URL(string: normalized),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !host.isEmpty,
+              host != "127.0.0.1", host != "localhost", host != "::1"
+        else {
+            return false
+        }
+        let directMpvContainers: Set<String> = [
+            "mp4", "mkv", "mov", "avi", "flv", "webm", "m4v", "wmv", "mpg", "mpeg",
+            "ts", "m2ts", "mts", "rmvb", "vob", "ogv", "3gp", "divx", "asf",
+            "mp3", "m4a", "aac", "flac", "iso",
+        ]
+        let ext = url.pathExtension.lowercased()
+        return directMpvContainers.contains(ext)
+            || (ext.isEmpty && directMpvContainers.contains(lowerHint))
     }
 
     /// Returns `true` when Tier 4 (`mpvMultiCoreSoftware`) may safely unwrap an active

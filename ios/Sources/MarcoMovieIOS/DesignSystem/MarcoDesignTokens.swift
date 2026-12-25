@@ -162,11 +162,11 @@ public extension UIView {
         clipsToBounds = true
     }
 
-    /// Subtle single-pixel hairline border aligned to display scale.
+    /// Subtle single-pixel hairline border aligned to display scale and resolved for current interface style.
     func applyHairlineBorder(color: UIColor = MarcoColors.hairlineBorder, width: CGFloat? = nil) {
         let scale = window?.screen.scale ?? UIScreen.main.scale
         layer.borderWidth = width ?? (1.0 / max(scale, 1.0))
-        layer.borderColor = color.cgColor
+        layer.borderColor = color.resolvedColor(with: traitCollection).cgColor
     }
 }
 
@@ -1003,6 +1003,7 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
                 cfg.contentInsets = isIconOnly
                     ? NSDirectionalEdgeInsets(top: 11, leading: 11, bottom: 11, trailing: 11)
                     : NSDirectionalEdgeInsets(top: 11, leading: 14, bottom: 11, trailing: 14)
+                self.backgroundColor = MarcoGlassSurfaceView.nativeGlassContentVeilColor
                 self.configuration = cfg
                 self.cornerConfiguration = pillCornerMode
                     ? .capsule()

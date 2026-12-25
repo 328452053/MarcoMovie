@@ -10233,7 +10233,220 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertEqual(splitVC.sharedPlaybackSessionIdentifierForTesting, originalSessionId)
         XCTAssertTrue(splitVC.isMiniPlayerStageAttachedForTesting)
     }
+
+    func testSim34_V28UniversalPipLightModeHomeRefreshAndFloatingAiCompanion() async throws {
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+        let originalRoot = window.rootViewController
+        let originalStyle = window.overrideUserInterfaceStyle
+        let store = AppStateStore.shared
+        let origDemo = store.isSimulatorDemoMode
+        store.isSimulatorDemoMode = true
+
+        defer {
+            window.overrideUserInterfaceStyle = originalStyle
+            store.isSimulatorDemoMode = origDemo
+            if let originalRoot = originalRoot {
+                window.rootViewController = originalRoot
+                window.makeKeyAndVisible()
+            }
+        }
+
+        // 1. Universal 4-Tier PiP SampleBuffer Engine & Shared Session Layer Mounting
+        let sharedSession = MarcoSharedPlaybackSession(
+            headerProxy: store.headerProxy,
+            rangeProxy: store.rangeProxy
+        )
+        defer { sharedSession.teardown() }
+        XCTAssertNotNil(
+            sharedSession.mpvPipCoordinator.displayView.sampleBufferLayer.controlTimebase,
+            "MarcoMpvPiPCoordinator displayView must configure CMTimebase on AVSampleBufferDisplayLayer"
+        )
+        var testPixelBuffer: CVPixelBuffer?
+        let cvStatus = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            320,
+            180,
+            kCVPixelFormatType_32BGRA,
+            [
+                kCVPixelBufferCGImageCompatibilityKey as String: true,
+                kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+            ] as CFDictionary,
+            &testPixelBuffer
+        )
+        XCTAssertEqual(cvStatus, kCVReturnSuccess)
+        if let pb = testPixelBuffer {
+            sharedSession.mpvPipCoordinator.setActiveEngineMode(.mpv)
+            sharedSession.mpvPipCoordinator.setSubtitleOverlayText("双语精译测试\nBilingual PiP Test")
+            sharedSession.mpvPipCoordinator.ingestMpvPixelBuffer(
+                pb,
+                isSoftwarePiPFrame: true,
+                isDolbyVisionProfile5: false
+            )
+        }
+
+        // 2. iPad Light Mode ("日间模式") Hero Favorite Button & Glass Action Capsule Contrast + Seamless Home Refresh
+        window.overrideUserInterfaceStyle = .light
+        let homeVC = HomeViewController(store: store)
+        _ = await mountInWindow(homeVC, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        await settle(seconds: 0.35)
+        window.layoutIfNeeded()
+
+        if isPad, let padFavBtn = findByAccessibilityIdentifier("marco.home.pad_hero.favorite_cta", in: homeVC.view) as? UIButton {
+            XCTAssertEqual(
+                padFavBtn.overrideUserInterfaceStyle,
+                .dark,
+                "iPad Hero favorite button must lock dark interface style in Light Mode so it never washes out to white"
+            )
+            if #available(iOS 15.0, *) {
+                XCTAssertFalse(
+                    padFavBtn.automaticallyUpdatesConfiguration,
+                    "iPad Hero favorite button must disable automaticallyUpdatesConfiguration so UIKit never paints white selected fill"
+                )
+            }
+            var cursor = padFavBtn.superview
+            var foundFavGlass: MarcoGlassSurfaceView?
+            while let v = cursor {
+                if let glass = v as? MarcoGlassSurfaceView {
+                    foundFavGlass = glass
+                    break
+                }
+                cursor = v.superview
+            }
+            XCTAssertNotNil(foundFavGlass, "iPad Hero favorite button must reside inside a MarcoGlassSurfaceView")
+            if let favGlass = foundFavGlass {
+                var r: CGFloat = 1, g: CGFloat = 1, b: CGFloat = 1, a: CGFloat = 0
+                if let bg = favGlass.contentView.backgroundColor, bg.getRed(&r, green: &g, blue: &b, alpha: &a) {
+                    XCTAssertLessThan(
+                        (r + g + b) / 3.0,
+                        0.45,
+                        "Unselected iPad Hero favorite glass capsule must maintain dark smoked contrast in Light Mode, got rgb=(\(r),\(g),\(b))"
+                    )
+                    XCTAssertGreaterThan(a, 0.55)
+                }
+            }
+        }
+
+        // Verify CinemaDepthTitleView preserves cached ClearLogo across pull-to-refresh without plain-title flash
+        let heroTestVideo = CmsVideo(
+            id: "v28_hero_logo_test",
+            title: "Marco Seamless Hero Test",
+            poster: "",
+            remarks: "4K",
+            year: "2026"
+        )
+        let depthTitle = CinemaDepthTitleView()
+        depthTitle.frame = CGRect(x: 0, y: 0, width: 320, height: 84)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 240, height: 70))
+        let syntheticLogoPng = renderer.pngData { ctx in
+            UIColor.clear.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 240, height: 70))
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.boldSystemFont(ofSize: 34),
+                .foregroundColor: UIColor.white,
+            ]
+            NSString(string: "MARCO").draw(at: CGPoint(x: 18, y: 14), withAttributes: attrs)
+        }
+        await CinemaDepthTitleView.prewarmDecodedLogo(
+            for: heroTestVideo,
+            override: nil,
+            resolved: StylizedLogoResolved(
+                imageData: syntheticLogoPng,
+                sourceUrl: "https://cdn.example/logo.png",
+                tier: 1,
+                pixelWidth: 240,
+                pixelHeight: 70
+            ),
+            isPrivate: false
+        )
+        depthTitle.configure(video: heroTestVideo)
+        XCTAssertNotNil(depthTitle.displayedLogoImageForTesting, "Initial configure must render prewarmed ClearLogo immediately")
+        // Simulate Home pull-to-refresh (`forceRetryWithEnrichedMetadata: true, ignoreMissCache: true` / `false`)
+        depthTitle.configure(
+            video: heroTestVideo,
+            forceRetryWithEnrichedMetadata: true,
+            ignoreMissCache: true
+        )
+        XCTAssertNotNil(
+            depthTitle.displayedLogoImageForTesting,
+            "Pull-to-refresh must keep already-displayed ClearLogo locked on screen without flashing plain text title"
+        )
+
+        // 3. Draggable, Expandable, Collapsible Non-Modal CinemaFloatingAiWindowView & Touch Passthrough
+        let demoVideo = CmsVideo(
+            id: "v28_floating_ai_demo",
+            title: "星际穿越",
+            poster: "",
+            remarks: "4K HDR",
+            year: "2014",
+            area: "美国",
+            actor: "Matthew McConaughey",
+            director: "Christopher Nolan",
+            description: "深空探索科幻史诗",
+            lines: [CmsLine(name: "主线路", episodes: [CmsEpisode(name: "正片", url: "demo://cinema_4k_dv.m3u8")])]
+        )
+        let playerCtx = CinemaPlayerLaunchContext(
+            video: demoVideo,
+            site: CmsSite(key: "demo_v28", name: "Demo", type: 1, api: "https://api.example/vod"),
+            lines: demoVideo.lines,
+            isLive: false,
+            demoPreviewMode: true
+        )
+        let playerVC = CinemaPlayerViewController(
+            context: playerCtx,
+            cmsClient: store.cmsClient,
+            storage: store.storage,
+            danmuService: store.danmuService,
+            castService: store.castService
+        )
+        _ = await mountInWindow(playerVC, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
+        window.layoutIfNeeded()
+
+        playerVC.openFloatingAiWindowForTesting(mode: "compactWindow", tabIndex: 0)
+        window.layoutIfNeeded()
+        XCTAssertTrue(playerVC.isFloatingAiWindowVisibleForTesting)
+        XCTAssertEqual(playerVC.floatingAiWindowModeForTesting, "compactWindow")
+        XCTAssertNil(
+            playerVC.presentedViewController,
+            "Floating AI companion MUST NOT present a modal view controller over fullscreen video playback"
+        )
+
+        let compactFrame = playerVC.floatingAiWindowCardFrameForTesting
+        let viewBounds = playerVC.view.bounds
+        XCTAssertLessThan(
+            (compactFrame.width * compactFrame.height) / max(1.0, viewBounds.width * viewBounds.height),
+            0.55,
+            "Compact floating AI window must not cover fullscreen video: card=\(compactFrame), screen=\(viewBounds)"
+        )
+
+        // Verify touch passthrough: inside card hits floating window; outside card passes straight through to video!
+        let insidePoint = CGPoint(x: compactFrame.midX, y: compactFrame.midY)
+        let outsidePoint = CGPoint(
+            x: compactFrame.minX > 40 ? 16 : max(16, viewBounds.width - 16),
+            y: compactFrame.minY > 40 ? 16 : max(16, viewBounds.height - 16)
+        )
+        XCTAssertTrue(playerVC.floatingAiWindowPointInsideForTesting(insidePoint))
+        if !compactFrame.insetBy(dx: -8, dy: -8).contains(outsidePoint) {
+            XCTAssertFalse(
+                playerVC.floatingAiWindowPointInsideForTesting(outsidePoint),
+                "Touches outside floating AI card must pass straight through to playback controls"
+            )
+        }
+
+        // Expand -> Collapse to Edge Pill
+        playerVC.expandFloatingAiWindowForTesting()
+        window.layoutIfNeeded()
+        XCTAssertEqual(playerVC.floatingAiWindowModeForTesting, "expandedWindow")
+        XCTAssertGreaterThanOrEqual(playerVC.floatingAiWindowCardFrameForTesting.height, compactFrame.height)
+
+        playerVC.collapseFloatingAiWindowForTesting()
+        window.layoutIfNeeded()
+        XCTAssertEqual(playerVC.floatingAiWindowModeForTesting, "collapsedPill")
+        XCTAssertEqual(playerVC.floatingAiWindowCardFrameForTesting.height, 40.0, accuracy: 1.0)
+    }
 }
 #endif
+
 
 

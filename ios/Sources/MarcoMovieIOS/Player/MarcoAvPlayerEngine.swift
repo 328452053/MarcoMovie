@@ -407,7 +407,7 @@ public final class MarcoAvPlayerEngine: NSObject,
     private var itemNotificationTokens: [NSObjectProtocol] = []
     private var globalNotificationTokens: [NSObjectProtocol] = []
 
-    private var isPipActiveOrStarting: Bool {
+    public var isPipActiveOrStarting: Bool {
         pipStarting || (pipController?.isPictureInPictureActive == true)
     }
 
@@ -634,8 +634,8 @@ public final class MarcoAvPlayerEngine: NSObject,
             self.pendingStartPositionMs = max(0, startPositionMs)
             self.fallbackEmittedForCurrentItem = false
             self.steadyStateForwardBufferDuration = isLive
-                ? min(max(2.0, preferredForwardBufferDuration), 4.0)
-                : min(max(16.0, preferredForwardBufferDuration), 24.0)
+                ? min(max(1.5, preferredForwardBufferDuration), 4.0)
+                : min(max(18.0, preferredForwardBufferDuration), 60.0)
             self.hasPromotedSteadyStateForwardBuffer = false
             self.hasRenderedFirstFrame = false
             self.startupBaselinePositionMs = isLive ? nil : max(0, startPositionMs)
@@ -667,9 +667,20 @@ public final class MarcoAvPlayerEngine: NSObject,
 
             let asset = AVURLAsset(url: url, options: assetOptions)
             let item = AVPlayerItem(asset: asset)
-            // Fast-start initial buffer (2.0s); promoted to steadyStateForwardBufferDuration on first frame.
-            item.preferredForwardBufferDuration = 2.0
+            // Ultra-fast 1.0s initial preroll for instant first frame; promoted to full RAM-tiered
+            // steadyStateForwardBufferDuration (30s/45s) immediately once frame 1 renders.
+            item.preferredForwardBufferDuration = 1.0
             item.canUseNetworkResourcesForLiveStreamingWhilePaused = !isLive
+            if startPositionMs > 0 && !isLive {
+                let preSeekTarget = CMTime(value: CMTimeValue(startPositionMs), timescale: 1000)
+                let preSeekTolerance = CMTime(value: 350, timescale: 1000)
+                item.seek(
+                    to: preSeekTarget,
+                    toleranceBefore: preSeekTolerance,
+                    toleranceAfter: preSeekTolerance,
+                    completionHandler: nil
+                )
+            }
             // Use .timeDomain pitch correction during variable-speed playback for low-latency
             // audio-mastered 60FPS cadence, and .spectral at 1.0x for studio music fidelity.
             let initialEffectiveRate = isLive ? 1.0 : self.requestedRate
@@ -1776,9 +1787,14 @@ public final class MarcoAvPlayerEngine: NSObject,
                     self.state.isReady = true
                     self.state.isBuffering = false
                     if self.pendingStartPositionMs > 0 && !self.isLiveStream {
-                        let seekTarget = CMTime(value: CMTimeValue(self.pendingStartPositionMs), timescale: 1000)
+                        let targetMs = self.pendingStartPositionMs
                         self.pendingStartPositionMs = 0
-                        self.queuePlayer?.seek(to: seekTarget, toleranceBefore: .zero, toleranceAfter: .zero)
+                        let curMs = self.currentPositionMs()
+                        if abs(curMs - targetMs) > 1200 {
+                            let seekTarget = CMTime(value: CMTimeValue(targetMs), timescale: 1000)
+                            let tolerance = CMTime(value: 350, timescale: 1000)
+                            self.queuePlayer?.seek(to: seekTarget, toleranceBefore: tolerance, toleranceAfter: tolerance)
+                        }
                     }
                     if let player = self.queuePlayer,
                        !self.isLiveStream,
