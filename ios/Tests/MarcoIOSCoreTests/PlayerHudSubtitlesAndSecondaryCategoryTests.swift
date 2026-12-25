@@ -940,7 +940,7 @@ final class PlayerHudSubtitlesAndSecondaryCategoryTests: XCTestCase {
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let storage = IOSStorageManager(baseDirectory: tempDir)
+        let storage = IOSStorageManager(storageDirectory: tempDir, keychain: InMemoryKeychainStore())
 
         // 1. Seed two subscriptions (first is multi-depot, second is regular) to verify slot order preservation
         let depotJson = #"{"sites":[{"key":"s_old","name":"旧子仓站点","type":1,"api":"https://vod1.example/api.php/provide/vod/"}]}"#
@@ -948,9 +948,9 @@ final class PlayerHudSubtitlesAndSecondaryCategoryTests: XCTestCase {
             id: "sub_slot_0",
             name: "原多仓订阅",
             url: "https://depot.example/sub1.json",
+            rawContent: depotJson,
             group: "主力分组",
             enabled: false,
-            rawContent: depotJson,
             warehouseUrl: "https://depot.example/index.json",
             activeDepotUrl: "https://depot.example/sub1.json",
             activeDepotName: "一号子仓",
@@ -970,9 +970,9 @@ final class PlayerHudSubtitlesAndSecondaryCategoryTests: XCTestCase {
             id: "sub_slot_1",
             name: "二号订阅",
             url: "https://vod2.example/config.json",
+            rawContent: secondJson,
             group: "备用分组",
-            enabled: true,
-            rawContent: secondJson
+            enabled: true
         )
 
         // Overwrite sub_slot_0 in-place with a single-repository inline JSON config (replaceDepotMetadata: true)
@@ -981,10 +981,10 @@ final class PlayerHudSubtitlesAndSecondaryCategoryTests: XCTestCase {
             id: firstSub.id,
             name: "已覆盖单仓订阅",
             url: "",
+            rawContent: overwrittenJson,
             group: "4K分组",
             isPrivate: firstSub.isPrivate,
             enabled: firstSub.enabled,
-            rawContent: overwrittenJson,
             warehouseUrl: "",
             activeDepotUrl: "",
             activeDepotName: "",
@@ -1020,7 +1020,7 @@ final class PlayerHudSubtitlesAndSecondaryCategoryTests: XCTestCase {
         XCTAssertNil(storage.tombstones()["sub:\(newSyncKey)"])
 
         // 2. BundledLiveOverride: override name, inline playlist, User-Agent & logoTemplate while keeping disable toggle stable
-        let initialLives = storage.mergedConfig(includePrivate: false).publicSupportedLives
+        let initialLives = storage.mergedConfig().publicSupportedLives
         let cctvLive = try XCTUnwrap(initialLives.first(where: { $0.name == "内置央视源" }))
         storage.setBundledLiveSourceEnabled(false, for: cctvLive, isPrivate: false)
         XCTAssertFalse(storage.isBundledLiveSourceEnabled(cctvLive, isPrivate: false))
@@ -1038,7 +1038,7 @@ final class PlayerHudSubtitlesAndSecondaryCategoryTests: XCTestCase {
             isPrivate: false
         )
 
-        let overriddenLives = storage.mergedConfig(includePrivate: false).publicSupportedLives
+        let overriddenLives = storage.mergedConfig().publicSupportedLives
         let mutatedLive = try XCTUnwrap(overriddenLives.first(where: { $0.name == "精修央视 4K 源" }))
         XCTAssertEqual(mutatedLive.url, "")
         XCTAssertEqual(mutatedLive.inlineContent, customM3u)
@@ -1052,9 +1052,9 @@ final class PlayerHudSubtitlesAndSecondaryCategoryTests: XCTestCase {
         XCTAssertNotNil(storage.bundledLiveOverride(for: mutatedLive, isPrivate: false))
 
         // Reload a fresh IOSStorageManager on the same directory to verify disk persistence
-        let reloadedStorage = IOSStorageManager(baseDirectory: tempDir)
+        let reloadedStorage = IOSStorageManager(storageDirectory: tempDir, keychain: InMemoryKeychainStore())
         let reloadedLive = try XCTUnwrap(
-            reloadedStorage.mergedConfig(includePrivate: false).publicSupportedLives.first(where: { $0.name == "精修央视 4K 源" })
+            reloadedStorage.mergedConfig().publicSupportedLives.first(where: { $0.name == "精修央视 4K 源" })
         )
         XCTAssertEqual(reloadedLive.inlineContent, customM3u)
         XCTAssertFalse(reloadedStorage.isBundledLiveSourceEnabled(reloadedLive, isPrivate: false))
@@ -1062,7 +1062,7 @@ final class PlayerHudSubtitlesAndSecondaryCategoryTests: XCTestCase {
         // Restore default bundled live config
         reloadedStorage.removeBundledLiveOverride(for: reloadedLive, isPrivate: false)
         let restoredLive = try XCTUnwrap(
-            reloadedStorage.mergedConfig(includePrivate: false).publicSupportedLives.first(where: { $0.name == "内置央视源" })
+            reloadedStorage.mergedConfig().publicSupportedLives.first(where: { $0.name == "内置央视源" })
         )
         XCTAssertEqual(restoredLive.url, "https://live.example/cctv.m3u")
         XCTAssertTrue(restoredLive.inlineContent.isEmpty)
