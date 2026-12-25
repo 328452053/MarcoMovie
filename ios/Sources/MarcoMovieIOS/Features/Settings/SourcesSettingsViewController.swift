@@ -549,3 +549,779 @@ public final class SpiderGatewaySettingsViewController: MarcoBaseSettingsTableCo
         }
     }
 }
+
+// MARK: - Unified Subscription & Live Source Card Overwrite-Save Sheet Editor
+
+internal final class SourceCardOverwriteEditorViewController: UIViewController {
+    enum Target {
+        case subscription(SubscriptionEntry)
+        case standaloneLive(StandaloneLiveSource?)
+        case bundledLive(LiveSource, ownerName: String)
+    }
+
+    static func presentSheet(
+        from presenter: UIViewController,
+        store: AppStateStore,
+        target: Target,
+        onImportLocalFileRequested: (() -> Void)? = nil,
+        onSaved: @escaping (String) -> Void
+    ) {
+        let vc = SourceCardOverwriteEditorViewController(
+            store: store,
+            target: target,
+            onImportLocalFileRequested: onImportLocalFileRequested,
+            onSaved: onSaved
+        )
+        MarcoModalPresenter.present(
+            vc,
+            from: presenter,
+            options: MarcoModalOptions(
+                detents: [.large],
+                preferredFormSheetSize: CGSize(width: 560, height: 640),
+                prefersGrabberVisible: true,
+                wrapInNavigationController: true
+            )
+        )
+    }
+
+    private let store: AppStateStore
+    private let target: Target
+    private let onImportLocalFileRequested: (() -> Void)?
+    private let onSaved: (String) -> Void
+
+    private let scrollView = UIScrollView()
+    private let contentStack = UIStackView()
+
+    private let nameField = UITextField()
+    private let groupField = UITextField()
+    private let modeSegment = UISegmentedControl()
+    private let urlField = UITextField()
+    private let contentTextView = UITextView()
+    private let logoTemplateField = UITextField()
+    private let userAgentField = UITextField()
+
+    private let urlSectionCard = UIView()
+    private let contentSectionCard = UIView()
+    private let statusBannerLabel = UILabel()
+
+    private var saveBarItem: UIBarButtonItem?
+    private var isSaving = false
+    private var keyboardObservers: [NSObjectProtocol] = []
+
+    init(
+        store: AppStateStore,
+        target: Target,
+        onImportLocalFileRequested: (() -> Void)? = nil,
+        onSaved: @escaping (String) -> Void
+    ) {
+        self.store = store
+        self.target = target
+        self.onImportLocalFileRequested = onImportLocalFileRequested
+        self.onSaved = onSaved
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        for obs in keyboardObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = MarcoColors.canvasBackground
+        configureNavigationBar()
+        setupScrollLayout()
+        buildEditorSections()
+        populateInitialValues()
+        registerKeyboardNotifications()
+    }
+
+    private var isCreatingNew: Bool {
+        if case .standaloneLive(let existing) = target {
+            return existing == nil
+        }
+        return false
+    }
+
+    private func configureNavigationBar() {
+        switch target {
+        case .subscription:
+            title = "编辑订阅源"
+        case .standaloneLive(let existing):
+            title = existing == nil ? "添加独立直播源" : "编辑独立直播源"
+        case .bundledLive:
+            title = "编辑订阅内置直播源"
+        }
+
+        navigationItem.leftBarButtonItem = UIBarButtonItem(
+            title: "取消",
+            style: .plain,
+            target: self,
+            action: #selector(cancelTapped)
+        )
+        let saveTitle = isCreatingNew ? "保存" : "覆盖保存"
+        let item = UIBarButtonItem(
+            title: saveTitle,
+            style: .done,
+            target: self,
+            action: #selector(saveTapped)
+        )
+        item.accessibilityIdentifier = "marco.source_editor.save_button"
+        navigationItem.rightBarButtonItem = item
+        saveBarItem = item
+    }
+
+    private func setupScrollLayout() {
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.alwaysBounceVertical = true
+        scrollView.keyboardDismissMode = .interactive
+        view.addSubview(scrollView)
+
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.axis = .vertical
+        contentStack.spacing = 14
+        contentStack.alignment = .fill
+        scrollView.addSubview(contentStack)
+
+        let guide = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: guide.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 14),
+            contentStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 16),
+            contentStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -16),
+            contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -28),
+            contentStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32),
+        ])
+    }
+
+    private func buildEditorSections() {
+        // Intro note
+        let introLabel = UILabel()
+        introLabel.font = MarcoTypography.caption
+        introLabel.textColor = MarcoColors.secondaryText
+        introLabel.numberOfLines = 0
+        switch target {
+        case .subscription(let sub):
+            let scopeNote = sub.isEffectivelyPrivate ? "（隐私空间订阅，仅保存在本机隐私空间）" : ""
+            introLabel.text = "修改后点击右上角「覆盖保存」将原位更新此订阅卡片\(scopeNote)，保留原有标星、启停状态与排序位置。"
+        case .standaloneLive(let existing):
+            if existing == nil {
+                introLabel.text = "支持填写远程 M3U / TXT 直播源地址，或直接粘贴频道列表文本保存。"
+            } else {
+                introLabel.text = "修改名称、直播地址、频道列表文本或台标模板后，点击「覆盖保存」原位更新此直播源卡片。"
+            }
+        case .bundledLive(_, let ownerName):
+            introLabel.text = "所属订阅：\(ownerName)。修改后点击「覆盖保存」将原位覆盖此内置直播源配置，不影响所属订阅中的其他影视站点。"
+        }
+        contentStack.addArrangedSubview(introLabel)
+
+        // Basic metadata card (Name + optional Group)
+        var metaViews: [UIView] = []
+        styleTextField(nameField, identifier: "marco.source_editor.name_field", isUrl: false)
+        switch target {
+        case .subscription:
+            nameField.placeholder = "订阅源名称 / 备注（例如：主力 4K 源）"
+            metaViews.append(makeFieldColumn(label: "订阅名称 / 备注", field: nameField))
+
+            styleTextField(groupField, identifier: "marco.source_editor.group_field", isUrl: false)
+            groupField.placeholder = "例如：默认分组、4K片源、网盘源"
+            let groupCol = makeFieldColumn(label: "所属分组", field: groupField)
+            metaViews.append(groupCol)
+
+            let suggested = Array(store.suggestedSubscriptionGroups().prefix(6))
+            if !suggested.isEmpty {
+                metaViews.append(makeQuickChipRow(titles: suggested) { [weak self] picked in
+                    self?.groupField.text = picked
+                })
+            }
+        case .standaloneLive, .bundledLive:
+            nameField.placeholder = "直播源名称（例如：客厅电视源）"
+            metaViews.append(makeFieldColumn(label: "直播源名称", field: nameField))
+        }
+        contentStack.addArrangedSubview(makeCardContainer(arrangedSubviews: metaViews))
+
+        // Mode switcher (Remote URL vs Inline Text)
+        switch target {
+        case .subscription:
+            modeSegment.insertSegment(withTitle: "远程订阅地址", at: 0, animated: false)
+            modeSegment.insertSegment(withTitle: "配置内容文本 (JSON/多仓)", at: 1, animated: false)
+        case .standaloneLive, .bundledLive:
+            modeSegment.insertSegment(withTitle: "远程直播地址", at: 0, animated: false)
+            modeSegment.insertSegment(withTitle: "频道列表文本 (M3U/TXT)", at: 1, animated: false)
+        }
+        modeSegment.accessibilityIdentifier = "marco.source_editor.mode_segment"
+        modeSegment.addTarget(self, action: #selector(modeSegmentChanged), for: .valueChanged)
+        contentStack.addArrangedSubview(modeSegment)
+
+        // Remote URL card
+        styleTextField(urlField, identifier: "marco.source_editor.url_field", isUrl: true)
+        switch target {
+        case .subscription:
+            urlField.placeholder = "https://source.example/config.json"
+        case .standaloneLive, .bundledLive:
+            urlField.placeholder = "https://iptv.example/playlist.m3u"
+        }
+        let urlActionsRow = makeUtilityButtonRow(buttons: [
+            (title: "粘贴地址", symbol: "doc.on.clipboard", handler: { [weak self] in
+                if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
+                    self?.urlField.text = clip
+                    MarcoHaptics.selection()
+                }
+            }),
+            (title: "清空", symbol: "xmark.circle", handler: { [weak self] in
+                self?.urlField.text = ""
+            }),
+        ])
+        let urlLabelTitle: String = {
+            if case .subscription = target { return "订阅源 URL（支持单仓 / 多仓 / Base64）" }
+            return "直播源 URL（支持 M3U / M3U8 / TXT）"
+        }()
+        populateCardContainer(urlSectionCard, arrangedSubviews: [
+            makeFieldColumn(label: urlLabelTitle, field: urlField),
+            urlActionsRow,
+        ])
+        contentStack.addArrangedSubview(urlSectionCard)
+
+        // Inline Content Editor card
+        contentTextView.accessibilityIdentifier = "marco.source_editor.content_textview"
+        contentTextView.font = UIFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+        contentTextView.textColor = MarcoColors.primaryText
+        contentTextView.backgroundColor = MarcoColors.subtleFill
+        contentTextView.applyContinuousCorners(12)
+        contentTextView.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        contentTextView.autocapitalizationType = .none
+        contentTextView.autocorrectionType = .no
+        contentTextView.smartQuotesType = .no
+        contentTextView.smartDashesType = .no
+        contentTextView.textContainerInset = UIEdgeInsets(top: 10, left: 8, bottom: 10, right: 8)
+        contentTextView.translatesAutoresizingMaskIntoConstraints = false
+        contentTextView.heightAnchor.constraint(equalToConstant: 210).isActive = true
+
+        var contentButtons: [(title: String, symbol: String, handler: () -> Void)] = [
+            (title: "粘贴覆盖", symbol: "doc.on.clipboard", handler: { [weak self] in
+                if let clip = UIPasteboard.general.string, !clip.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self?.contentTextView.text = clip
+                    MarcoHaptics.selection()
+                }
+            }),
+        ]
+        if case .subscription = target {
+            contentButtons.append((title: "格式化 JSON", symbol: "curlybraces", handler: { [weak self] in
+                self?.prettyPrintJsonIfPossible()
+            }))
+        }
+        contentButtons.append((title: "复制全文", symbol: "doc.on.doc", handler: { [weak self] in
+            let text = self?.contentTextView.text ?? ""
+            guard !text.isEmpty else { return }
+            UIPasteboard.general.string = text
+            MarcoHaptics.success()
+        }))
+
+        let contentTitle: String = {
+            if case .subscription = target { return "配置内容文本（可直接修改站点 / 规则后覆盖保存）" }
+            return "直播频道列表内容（支持 #EXTM3U 或 频道名,URL 格式）"
+        }()
+        let contentHeader = UILabel()
+        contentHeader.text = contentTitle
+        contentHeader.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        contentHeader.textColor = MarcoColors.secondaryText
+
+        populateCardContainer(contentSectionCard, arrangedSubviews: [
+            contentHeader,
+            contentTextView,
+            makeUtilityButtonRow(buttons: contentButtons),
+        ])
+        contentStack.addArrangedSubview(contentSectionCard)
+
+        // Live-specific optional fields (logoTemplate + userAgent + optional local file import / restore default)
+        switch target {
+        case .subscription:
+            break
+        case .standaloneLive(let existing):
+            styleTextField(logoTemplateField, identifier: "marco.source_editor.logo_field", isUrl: true)
+            logoTemplateField.placeholder = "https://logo.example/{name}.png（选填）"
+            styleTextField(userAgentField, identifier: "marco.source_editor.ua_field", isUrl: false)
+            userAgentField.placeholder = "自定义 User-Agent（选填）"
+            contentStack.addArrangedSubview(makeCardContainer(arrangedSubviews: [
+                makeFieldColumn(label: "自定义台标模板（选填）", field: logoTemplateField),
+                makeFieldColumn(label: "自定义请求 User-Agent（选填）", field: userAgentField),
+            ]))
+            if existing == nil, let onImport = onImportLocalFileRequested {
+                let importBtn = makeSecondaryFullButton(
+                    title: "从本地文件导入 (M3U / TXT)",
+                    symbol: "folder.badge.plus",
+                    destructive: false
+                ) { [weak self] in
+                    self?.dismiss(animated: true) {
+                        onImport()
+                    }
+                }
+                contentStack.addArrangedSubview(importBtn)
+            }
+        case .bundledLive(let live, _):
+            styleTextField(logoTemplateField, identifier: "marco.source_editor.logo_field", isUrl: true)
+            logoTemplateField.placeholder = "https://logo.example/{name}.png（选填）"
+            styleTextField(userAgentField, identifier: "marco.source_editor.ua_field", isUrl: false)
+            userAgentField.placeholder = "自定义 User-Agent（选填）"
+            contentStack.addArrangedSubview(makeCardContainer(arrangedSubviews: [
+                makeFieldColumn(label: "自定义台标模板（选填）", field: logoTemplateField),
+                makeFieldColumn(label: "自定义请求 User-Agent（选填）", field: userAgentField),
+            ]))
+            if store.storage.bundledLiveOverride(for: live) != nil {
+                let resetBtn = makeSecondaryFullButton(
+                    title: "恢复订阅源默认直播配置",
+                    symbol: "arrow.uturn.backward.circle",
+                    destructive: true
+                ) { [weak self] in
+                    self?.restoreBundledLiveDefault(live)
+                }
+                resetBtn.accessibilityIdentifier = "marco.source_editor.restore_bundled_default"
+                contentStack.addArrangedSubview(resetBtn)
+            }
+        }
+
+        statusBannerLabel.font = MarcoTypography.caption
+        statusBannerLabel.textColor = MarcoColors.destructive
+        statusBannerLabel.numberOfLines = 0
+        statusBannerLabel.isHidden = true
+        contentStack.addArrangedSubview(statusBannerLabel)
+    }
+
+    private func populateInitialValues() {
+        switch target {
+        case .subscription(let sub):
+            nameField.text = sub.name
+            groupField.text = sub.group
+            let effectiveUrl = !sub.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? sub.warehouseUrl
+                : sub.url
+            urlField.text = effectiveUrl
+            contentTextView.text = sub.rawContent
+            modeSegment.selectedSegmentIndex = effectiveUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 1 : 0
+
+        case .standaloneLive(let existing):
+            nameField.text = existing?.name ?? ""
+            let rawUrl = existing?.url ?? ""
+            let cleanUrl = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isDataUrl = cleanUrl.lowercased().hasPrefix("data:")
+            var decodedInline = existing?.inlineContent ?? ""
+            if decodedInline.isEmpty && isDataUrl,
+               let range = cleanUrl.range(of: "base64,", options: .caseInsensitive)
+            {
+                let b64 = String(cleanUrl[range.upperBound...])
+                if let data = Data(base64Encoded: b64) {
+                    decodedInline = ConfigDecoder.decodeText(data)
+                }
+            }
+            urlField.text = isDataUrl ? "" : rawUrl
+            contentTextView.text = decodedInline
+            logoTemplateField.text = existing?.logoTemplate ?? ""
+            userAgentField.text = existing?.userAgent ?? ""
+            let preferInline = (cleanUrl.isEmpty || isDataUrl) && !decodedInline.isEmpty
+            modeSegment.selectedSegmentIndex = preferInline ? 1 : 0
+
+        case .bundledLive(let live, _):
+            nameField.text = live.name
+            let cleanUrl = live.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isDataUrl = cleanUrl.lowercased().hasPrefix("data:")
+            var decodedInline = live.inlineContent
+            if decodedInline.isEmpty && isDataUrl,
+               let range = cleanUrl.range(of: "base64,", options: .caseInsensitive)
+            {
+                let b64 = String(cleanUrl[range.upperBound...])
+                if let data = Data(base64Encoded: b64) {
+                    decodedInline = ConfigDecoder.decodeText(data)
+                }
+            }
+            urlField.text = isDataUrl ? "" : live.url
+            contentTextView.text = decodedInline
+            logoTemplateField.text = live.logoTemplate
+            let existingUa = live.headers.first(where: { $0.key.caseInsensitiveCompare("User-Agent") == .orderedSame })?.value ?? ""
+            userAgentField.text = existingUa
+            let preferInline = (cleanUrl.isEmpty || isDataUrl) && !decodedInline.isEmpty
+            modeSegment.selectedSegmentIndex = preferInline ? 1 : 0
+        }
+        syncVisibleModeSections()
+    }
+
+    @objc private func modeSegmentChanged() {
+        MarcoHaptics.selection()
+        statusBannerLabel.isHidden = true
+        syncVisibleModeSections()
+    }
+
+    private func syncVisibleModeSections() {
+        let isInlineMode = modeSegment.selectedSegmentIndex == 1
+        urlSectionCard.isHidden = isInlineMode
+        contentSectionCard.isHidden = !isInlineMode
+    }
+
+    private func prettyPrintJsonIfPossible() {
+        let raw = contentTextView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
+              JSONSerialization.isValidJSONObject(obj),
+              let prettyData = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
+              let prettyText = String(data: prettyData, encoding: .utf8)
+        else {
+            showInlineError("当前文本不是标准 JSON（若为多仓加密或 Base64 文本可直接点击覆盖保存）。")
+            return
+        }
+        statusBannerLabel.isHidden = true
+        contentTextView.text = prettyText
+        MarcoHaptics.success()
+    }
+
+    private func showInlineError(_ message: String) {
+        statusBannerLabel.text = message
+        statusBannerLabel.isHidden = false
+        MarcoHaptics.error()
+    }
+
+    private func setSavingState(_ saving: Bool) {
+        isSaving = saving
+        isModalInPresentation = saving
+        navigationController?.isModalInPresentation = saving
+        saveBarItem?.isEnabled = !saving
+        modeSegment.isEnabled = !saving
+        if saving {
+            let spinner = UIActivityIndicatorView(style: .medium)
+            spinner.startAnimating()
+            navigationItem.rightBarButtonItem = UIBarButtonItem(customView: spinner)
+        } else if let item = saveBarItem {
+            navigationItem.rightBarButtonItem = item
+        }
+    }
+
+    @objc private func cancelTapped() {
+        guard !isSaving else { return }
+        dismiss(animated: true)
+    }
+
+    @objc private func saveTapped() {
+        guard !isSaving else { return }
+        view.endEditing(true)
+        statusBannerLabel.isHidden = true
+
+        let trimmedName = nameField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isInlineMode = modeSegment.selectedSegmentIndex == 1
+        let trimmedUrl = urlField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawContent = contentTextView.text ?? ""
+        let trimmedContent = rawContent.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        switch target {
+        case .subscription(let existingSub):
+            let trimmedGroup = groupField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if isInlineMode {
+                guard !trimmedContent.isEmpty else {
+                    showInlineError("配置内容不能为空，请粘贴或输入有效的订阅配置文本。")
+                    return
+                }
+            } else {
+                guard !trimmedUrl.isEmpty else {
+                    showInlineError("请输入有效的远程订阅 URL 地址。")
+                    return
+                }
+            }
+            setSavingState(true)
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                do {
+                    let saved = try await self.store.overwriteSubscription(
+                        existingSub,
+                        name: trimmedName,
+                        group: trimmedGroup,
+                        urlInput: isInlineMode ? nil : trimmedUrl,
+                        rawContentInput: isInlineMode ? rawContent : nil
+                    )
+                    self.setSavingState(false)
+                    MarcoHaptics.success()
+                    let receipt = "✓ 已覆盖保存订阅「\(saved.name)」（\(saved.siteCount) 站点 / \(saved.liveCount) 直播）"
+                    self.dismiss(animated: true) { [onSaved = self.onSaved] in
+                        onSaved(receipt)
+                    }
+                } catch {
+                    self.setSavingState(false)
+                    self.showInlineError("覆盖保存失败：\(error.localizedDescription)")
+                }
+            }
+
+        case .standaloneLive(let existingLive):
+            let logoTpl = logoTemplateField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let customUa = userAgentField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if isInlineMode {
+                guard !trimmedContent.isEmpty else {
+                    showInlineError("频道列表内容不能为空，请输入 M3U 或 TXT 频道列表。")
+                    return
+                }
+            } else {
+                guard !trimmedUrl.isEmpty else {
+                    showInlineError("请输入有效的直播源 URL 地址，或切换至「频道列表文本」直接粘贴内容。")
+                    return
+                }
+            }
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let finalName = trimmedName.isEmpty ? (existingLive?.name.isEmpty == false ? existingLive!.name : "自建直播源") : trimmedName
+            let savedLive: StandaloneLiveSource
+            if var updated = existingLive {
+                updated.name = finalName
+                if isInlineMode {
+                    updated.url = ""
+                    updated.inlineContent = rawContent
+                } else {
+                    updated.url = trimmedUrl
+                    updated.inlineContent = ""
+                }
+                updated.logoTemplate = logoTpl
+                updated.userAgent = customUa
+                updated.updatedAt = nowMs
+                self.store.storage.upsertStandaloneLiveSource(updated)
+                savedLive = updated
+            } else {
+                let created = StandaloneLiveSource(
+                    id: UUID().uuidString,
+                    name: finalName,
+                    url: isInlineMode ? "" : trimmedUrl,
+                    inlineContent: isInlineMode ? rawContent : "",
+                    userAgent: customUa,
+                    logoTemplate: logoTpl,
+                    enabled: true,
+                    updatedAt: nowMs,
+                    isPrivate: self.store.isPrivacySpaceUnlocked
+                )
+                self.store.storage.upsertStandaloneLiveSource(created)
+                savedLive = created
+            }
+            self.store.reloadConfig()
+            if !savedLive.isPrivate {
+                self.store.scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+            }
+            MarcoHaptics.success()
+            let receipt = existingLive == nil
+                ? "✓ 已添加独立直播源「\(savedLive.name)」"
+                : "✓ 已覆盖保存直播源「\(savedLive.name)」"
+            dismiss(animated: true) { [onSaved] in
+                onSaved(receipt)
+            }
+
+        case .bundledLive(let live, _):
+            let logoTpl = logoTemplateField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let customUa = userAgentField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if isInlineMode {
+                guard !trimmedContent.isEmpty else {
+                    showInlineError("频道列表内容不能为空。")
+                    return
+                }
+            } else {
+                guard !trimmedUrl.isEmpty else {
+                    showInlineError("请输入有效的直播源 URL 地址，或切换至「频道列表文本」。")
+                    return
+                }
+            }
+            let finalName = trimmedName.isEmpty ? (live.name.isEmpty ? "订阅直播源" : live.name) : trimmedName
+            let overrideVal = BundledLiveOverride(
+                name: finalName,
+                url: isInlineMode ? "" : trimmedUrl,
+                inlineContent: isInlineMode ? rawContent : "",
+                userAgent: customUa,
+                logoTemplate: logoTpl
+            )
+            store.storage.upsertBundledLiveOverride(overrideVal, for: live)
+            store.reloadConfig()
+            MarcoHaptics.success()
+            let receipt = "✓ 已覆盖保存直播源「\(finalName)」"
+            dismiss(animated: true) { [onSaved] in
+                onSaved(receipt)
+            }
+        }
+    }
+
+    private func restoreBundledLiveDefault(_ live: LiveSource) {
+        store.storage.removeBundledLiveOverride(for: live)
+        store.reloadConfig()
+        MarcoHaptics.success()
+        dismiss(animated: true) { [onSaved] in
+            onSaved("✓ 已恢复订阅内置直播源默认配置")
+        }
+    }
+
+    // MARK: - UI Helpers (iOS 14.0+ Compatible)
+
+    private func styleTextField(_ tf: UITextField, identifier: String, isUrl: Bool) {
+        tf.accessibilityIdentifier = identifier
+        tf.font = isUrl
+            ? UIFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
+            : UIFont.systemFont(ofSize: 14.5, weight: .regular)
+        tf.textColor = MarcoColors.primaryText
+        tf.backgroundColor = MarcoColors.subtleFill
+        tf.applyContinuousCorners(10)
+        tf.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        tf.clearButtonMode = .whileEditing
+        tf.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
+        tf.leftViewMode = .always
+        tf.translatesAutoresizingMaskIntoConstraints = false
+        tf.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        if isUrl {
+            tf.keyboardType = .URL
+            tf.autocapitalizationType = .none
+            tf.autocorrectionType = .no
+            tf.smartQuotesType = .no
+            tf.smartDashesType = .no
+        }
+    }
+
+    private func makeFieldColumn(label: String, field: UIView) -> UIView {
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 6
+        let lbl = UILabel()
+        lbl.text = label
+        lbl.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        lbl.textColor = MarcoColors.secondaryText
+        stack.addArrangedSubview(lbl)
+        stack.addArrangedSubview(field)
+        return stack
+    }
+
+    private func makeCardContainer(arrangedSubviews: [UIView]) -> UIView {
+        let card = UIView()
+        populateCardContainer(card, arrangedSubviews: arrangedSubviews)
+        return card
+    }
+
+    private func populateCardContainer(_ card: UIView, arrangedSubviews: [UIView]) {
+        card.backgroundColor = MarcoColors.cardSurface
+        card.applyContinuousCorners(16)
+        card.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        let stack = UIStackView(arrangedSubviews: arrangedSubviews)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.spacing = 12
+        card.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
+        ])
+    }
+
+    private func makeQuickChipRow(titles: [String], onPick: @escaping (String) -> Void) -> UIView {
+        let scroller = UIScrollView()
+        scroller.showsHorizontalScrollIndicator = false
+        scroller.translatesAutoresizingMaskIntoConstraints = false
+        scroller.heightAnchor.constraint(equalToConstant: 28).isActive = true
+
+        let row = UIStackView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.axis = .horizontal
+        row.spacing = 8
+        scroller.addSubview(row)
+
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: scroller.contentLayoutGuide.topAnchor),
+            row.leadingAnchor.constraint(equalTo: scroller.contentLayoutGuide.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: scroller.contentLayoutGuide.trailingAnchor),
+            row.bottomAnchor.constraint(equalTo: scroller.contentLayoutGuide.bottomAnchor),
+            row.heightAnchor.constraint(equalTo: scroller.frameLayoutGuide.heightAnchor),
+        ])
+
+        for item in titles {
+            let btn = UIButton(type: .system)
+            btn.setTitle("  \(item)  ", for: .normal)
+            btn.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .medium)
+            btn.setTitleColor(MarcoColors.accentTint, for: .normal)
+            btn.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
+            btn.applyContinuousCorners(14)
+            btn.addAction(UIAction { _ in
+                MarcoHaptics.selection()
+                onPick(item)
+            }, for: .touchUpInside)
+            row.addArrangedSubview(btn)
+        }
+        return scroller
+    }
+
+    private func makeUtilityButtonRow(buttons: [(title: String, symbol: String, handler: () -> Void)]) -> UIView {
+        let row = UIStackView()
+        row.axis = .horizontal
+        row.spacing = 8
+        row.alignment = .center
+        for spec in buttons {
+            let btn = UIButton(type: .system)
+            btn.setTitle(" \(spec.title)", for: .normal)
+            btn.setImage(UIImage(systemName: spec.symbol), for: .normal)
+            btn.tintColor = MarcoColors.accentTint
+            btn.setTitleColor(MarcoColors.accentTint, for: .normal)
+            btn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+            btn.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.11)
+            btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
+            btn.applyContinuousCorners(10)
+            btn.addAction(UIAction { _ in
+                spec.handler()
+            }, for: .touchUpInside)
+            row.addArrangedSubview(btn)
+        }
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        row.addArrangedSubview(spacer)
+        return row
+    }
+
+    private func makeSecondaryFullButton(
+        title: String,
+        symbol: String,
+        destructive: Bool,
+        handler: @escaping () -> Void
+    ) -> UIButton {
+        let btn = UIButton(type: .system)
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        btn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        btn.setTitle("  \(title)", for: .normal)
+        btn.setImage(UIImage(systemName: symbol), for: .normal)
+        let fg = destructive ? MarcoColors.destructive : MarcoColors.accentTint
+        btn.tintColor = fg
+        btn.setTitleColor(fg, for: .normal)
+        btn.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+        btn.backgroundColor = MarcoColors.cardSurface
+        btn.applyContinuousCorners(14)
+        btn.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        btn.addAction(UIAction { _ in
+            MarcoHaptics.selection()
+            handler()
+        }, for: .touchUpInside)
+        return btn
+    }
+
+    private func registerKeyboardNotifications() {
+        let nc = NotificationCenter.default
+        keyboardObservers.append(
+            nc.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] note in
+                guard let self = self,
+                      let frameVal = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue
+                else { return }
+                let kbInView = self.view.convert(frameVal.cgRectValue, from: nil)
+                let overlap = max(0, self.view.bounds.maxY - kbInView.minY)
+                self.scrollView.contentInset.bottom = overlap + 16
+                self.scrollView.verticalScrollIndicatorInsets.bottom = overlap
+            }
+        )
+        keyboardObservers.append(
+            nc.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.scrollView.contentInset.bottom = 0
+                self?.scrollView.verticalScrollIndicatorInsets.bottom = 0
+            }
+        )
+    }
+}

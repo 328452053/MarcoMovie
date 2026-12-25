@@ -1427,6 +1427,96 @@ public final class AppStateStore {
         return saved.entry
     }
 
+    /// Overwrite-saves an edited existing `SubscriptionEntry` in place (preserving its `id`,
+    /// `enabled` state, `isPrivate` scope, and physical card position) from either an edited
+    /// remote URL or edited local JSON/multi-depot/M3U text.
+    @discardableResult
+    public func overwriteSubscription(
+        _ existing: SubscriptionEntry,
+        name: String,
+        group: String,
+        urlInput: String?,
+        rawContentInput: String?
+    ) async throws -> SubscriptionEntry {
+        let effectivePrivate = existing.isEffectivelyPrivate
+        let trimmedGroup = group.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveGroup = trimmedGroup.isEmpty
+            ? (effectivePrivate ? "隐私分组" : "默认分组")
+            : trimmedGroup
+        let trimmedCustomName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackName = trimmedCustomName.isEmpty ? existing.name : trimmedCustomName
+
+        let resolved: ResolvedSubscriptionInput
+        if let rawUrl = urlInput?.trimmingCharacters(in: .whitespacesAndNewlines), !rawUrl.isEmpty {
+            resolved = try await cmsClient.resolveSubscriptionInput(
+                urlInput: rawUrl,
+                defaultGroup: effectiveGroup,
+                isPrivate: effectivePrivate,
+                defaultName: fallbackName,
+                perRequestTimeoutSeconds: 5.0,
+                concurrentUaRace: true
+            )
+        } else if let rawText = rawContentInput?.trimmingCharacters(in: .whitespacesAndNewlines), !rawText.isEmpty {
+            resolved = try await cmsClient.resolveSubscriptionInput(
+                rawTextInput: rawText,
+                defaultGroup: effectiveGroup,
+                isPrivate: effectivePrivate,
+                defaultName: fallbackName,
+                perRequestTimeoutSeconds: 5.0,
+                concurrentUaRace: true
+            )
+        } else {
+            throw MarcoError.invalidFormat("请输入有效的订阅源地址或配置内容")
+        }
+
+        let displayName: String = {
+            if !trimmedCustomName.isEmpty { return trimmedCustomName }
+            if !existing.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return existing.name
+            }
+            if !resolved.depots.isEmpty {
+                return resolved.activeDepotName.isEmpty ? "多仓订阅" : "\(resolved.activeDepotName) 多仓"
+            }
+            if let host = URL(string: resolved.origin)?.host, !host.isEmpty { return host }
+            return "订阅源"
+        }()
+
+        // Purge any cached depot-switch snapshots tied to this subscription ID before overwriting.
+        let prefix = "\(existing.id)|"
+        for k in Array(cachedDepotSwitchByKey.keys) where k.hasPrefix(prefix) {
+            cachedDepotSwitchByKey.removeValue(forKey: k)
+        }
+
+        let storageRef = storage
+        let targetId = existing.id
+        let keepEnabled = existing.enabled
+        let saved = try await Task.detached(priority: .userInitiated) {
+            let result = try storageRef.upsertSubscription(
+                id: targetId,
+                name: displayName,
+                url: resolved.origin,
+                rawContent: resolved.rawContent,
+                group: effectiveGroup,
+                isPrivate: effectivePrivate,
+                enabled: keepEnabled,
+                warehouseUrl: resolved.warehouseUrl,
+                activeDepotUrl: resolved.activeDepotUrl,
+                activeDepotName: resolved.activeDepotName,
+                depots: resolved.depots,
+                replaceDepotMetadata: true
+            )
+            _ = storageRef.mergedConfig()
+            return result
+        }.value
+
+        finalizeSubscriptionMutation(
+            savedEntry: saved.entry,
+            savedConfig: saved.config,
+            focusSubscriptionSites: false
+        )
+        return saved.entry
+    }
+
     @discardableResult
     public func switchDepot(_ depot: CmsDepot, for subscription: SubscriptionEntry) async throws -> SubscriptionEntry {
         let effectiveWarehouse = subscription.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

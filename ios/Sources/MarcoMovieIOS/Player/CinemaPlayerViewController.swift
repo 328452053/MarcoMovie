@@ -304,6 +304,17 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private var resolveTask: Task<Void, Never>?
     private var danmuTask: Task<Void, Never>?
+    private var danmuLoadGeneration: UInt64 = 0
+
+    @discardableResult
+    private func invalidateInFlightDanmuTasks() -> UInt64 {
+        danmuLoadGeneration &+= 1
+        danmuTask?.cancel()
+        danmuTask = nil
+        aiDanmuHuntTask?.cancel()
+        aiDanmuHuntTask = nil
+        return danmuLoadGeneration
+    }
     private var lastHistoryPersistTime: CFTimeInterval = 0
     private var isDismissing = false
     private var isReturningToMiniPortrait = false
@@ -4241,8 +4252,7 @@ public final class CinemaPlayerViewController: UIViewController,
                     fetchDanmakuForCurrentEpisode(userInitiated: true)
                 }
             } else if !nextEnabled {
-                danmuTask?.cancel()
-                danmuTask = nil
+                invalidateInFlightDanmuTasks()
             }
             showTemporaryGesturePill(
                 symbol: nextEnabled ? "captions.bubble.fill" : "captions.bubble",
@@ -4691,7 +4701,7 @@ public final class CinemaPlayerViewController: UIViewController,
         foregroundStallWatchdogWorkItem = nil
         needsFreshReopenOnNextPlay = false
         resolveTask?.cancel()
-        danmuTask?.cancel()
+        invalidateInFlightDanmuTasks()
         externalSubtitleFetchTask?.cancel()
         externalSubtitleFetchTask = nil
         aiSubtitleTask?.cancel()
@@ -6663,6 +6673,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private func applyPlaybackRate(_ rate: Float, persist: Bool) {
         let clamped = Float(PlayerSpeedGestureMath.clampAndQuantizeSpeed(Double(rate)))
         currentRate = clamped
+        danmakuView.setPlaybackRate(clamped)
         vodToolbarButtonsById["speed"]?.setContent(title: Self.formatRate(clamped), symbolName: "speedometer")
         if isSpeedAdjustPanelVisible {
             syncSpeedAdjustPanelControls()
@@ -6771,7 +6782,7 @@ public final class CinemaPlayerViewController: UIViewController,
             updateScrubberUI(force: false)
         }
         updateAlwaysClockPlaybackTime()
-        danmakuView.updatePlaybackTime(ms: currentPositionMs, isPlaying: isPlaying)
+        danmakuView.updatePlaybackTime(ms: currentPositionMs, isPlaying: isPlaying, playbackRate: currentRate)
         renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
         evaluateSkipIntroOutroIfNeeded()
         persistWatchHistoryIfAllowed(force: false)
@@ -7211,7 +7222,7 @@ public final class CinemaPlayerViewController: UIViewController,
             totalEpisodeCount: totalEpisodes
         )
 
-        danmuTask?.cancel()
+        let expectedDanmuGeneration = invalidateInFlightDanmuTasks()
         danmuTask = Task { [weak self] in
             guard let self = self else { return }
 
@@ -7227,7 +7238,11 @@ public final class CinemaPlayerViewController: UIViewController,
                         settings: settings
                     ), !list.isEmpty {
                         await MainActor.run { [weak self] in
-                            guard let self = self, !self.isDismissing else { return }
+                            guard let self = self,
+                                  !Task.isCancelled,
+                                  !self.isDismissing,
+                                  self.danmuLoadGeneration == expectedDanmuGeneration
+                            else { return }
                             self.cachedFongmiDanmuCandidates = list
                             self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
                         }
@@ -7250,17 +7265,27 @@ public final class CinemaPlayerViewController: UIViewController,
                     settings: settings
                 ) {
                     if Task.isCancelled { return }
+                    let prepared = await Self.prepareDanmuCommentsOffMain(
+                        loaded.comments,
+                        blockRules: settings.blockRules
+                    )
+                    if Task.isCancelled { return }
                     await MainActor.run { [weak self] in
                         guard let self = self,
                               !Task.isCancelled,
                               !self.isDismissing,
+                              self.danmuLoadGeneration == expectedDanmuGeneration,
                               self.danmuSettings.enabled,
                               self.danmakuView.isDanmakuEnabled
                         else { return }
                         self.danmakuView.applySettings(self.danmuSettings)
-                        self.danmakuView.load(comments: loaded.comments)
+                        self.danmakuView.loadPrepared(comments: prepared)
                         self.danmakuView.setPaused(!self.isPlaying)
-                        self.danmakuView.updatePlaybackTime(ms: self.currentPositionMs, isPlaying: self.isPlaying)
+                        self.danmakuView.updatePlaybackTime(
+                            ms: self.currentPositionMs,
+                            isPlaying: self.isPlaying,
+                            playbackRate: self.currentRate
+                        )
                         self.showToast("已加载源自带弹幕（\(loaded.comments.count) 条）")
                     }
                     return
@@ -7286,17 +7311,27 @@ public final class CinemaPlayerViewController: UIViewController,
                             videoUrl: officialUrl,
                             settings: effectiveSettings
                         ), !directComments.isEmpty {
+                            let prepared = await Self.prepareDanmuCommentsOffMain(
+                                directComments,
+                                blockRules: effectiveSettings.blockRules
+                            )
+                            if Task.isCancelled { return }
                             await MainActor.run { [weak self] in
                                 guard let self = self,
                                       !Task.isCancelled,
                                       !self.isDismissing,
+                                      self.danmuLoadGeneration == expectedDanmuGeneration,
                                       self.danmuSettings.enabled,
                                       self.danmakuView.isDanmakuEnabled
                                 else { return }
                                 self.danmakuView.applySettings(self.danmuSettings)
-                                self.danmakuView.load(comments: directComments)
+                                self.danmakuView.loadPrepared(comments: prepared)
                                 self.danmakuView.setPaused(!self.isPlaying)
-                                self.danmakuView.updatePlaybackTime(ms: self.currentPositionMs, isPlaying: self.isPlaying)
+                                self.danmakuView.updatePlaybackTime(
+                                    ms: self.currentPositionMs,
+                                    isPlaying: self.isPlaying,
+                                    playbackRate: self.currentRate
+                                )
                                 self.showToast("已通过聚合网关直解官方弹幕（\(directComments.count) 条）")
                             }
                             return
@@ -7320,17 +7355,27 @@ public final class CinemaPlayerViewController: UIViewController,
                    !matchedComments.isEmpty
                 {
                     if Task.isCancelled { return }
+                    let prepared = await Self.prepareDanmuCommentsOffMain(
+                        matchedComments,
+                        blockRules: effectiveSettings.blockRules
+                    )
+                    if Task.isCancelled { return }
                     await MainActor.run { [weak self] in
                         guard let self = self,
                               !Task.isCancelled,
                               !self.isDismissing,
+                              self.danmuLoadGeneration == expectedDanmuGeneration,
                               self.danmuSettings.enabled,
                               self.danmakuView.isDanmakuEnabled
                         else { return }
                         self.danmakuView.applySettings(self.danmuSettings)
-                        self.danmakuView.load(comments: matchedComments)
+                        self.danmakuView.loadPrepared(comments: prepared)
                         self.danmakuView.setPaused(!self.isPlaying)
-                        self.danmakuView.updatePlaybackTime(ms: self.currentPositionMs, isPlaying: self.isPlaying)
+                        self.danmakuView.updatePlaybackTime(
+                            ms: self.currentPositionMs,
+                            isPlaying: self.isPlaying,
+                            playbackRate: self.currentRate
+                        )
                         let label = bestMatch.animeTitle.isEmpty ? "" : " · \(bestMatch.animeTitle)"
                         self.showToast("已匹配加载 \(matchedComments.count) 条弹幕\(label)")
                     }
@@ -7352,17 +7397,27 @@ public final class CinemaPlayerViewController: UIViewController,
                         )
                         try Task.checkCancellation()
                         if !comments.isEmpty {
+                            let prepared = await Self.prepareDanmuCommentsOffMain(
+                                comments,
+                                blockRules: effectiveSettings.blockRules
+                            )
+                            try Task.checkCancellation()
                             await MainActor.run { [weak self] in
                                 guard let self = self,
                                       !Task.isCancelled,
                                       !self.isDismissing,
+                                      self.danmuLoadGeneration == expectedDanmuGeneration,
                                       self.danmuSettings.enabled,
                                       self.danmakuView.isDanmakuEnabled
                                 else { return }
                                 self.danmakuView.applySettings(self.danmuSettings)
-                                self.danmakuView.load(comments: comments)
+                                self.danmakuView.loadPrepared(comments: prepared)
                                 self.danmakuView.setPaused(!self.isPlaying)
-                                self.danmakuView.updatePlaybackTime(ms: self.currentPositionMs, isPlaying: self.isPlaying)
+                                self.danmakuView.updatePlaybackTime(
+                                    ms: self.currentPositionMs,
+                                    isPlaying: self.isPlaying,
+                                    playbackRate: self.currentRate
+                                )
                                 self.showToast("已加载 \(comments.count) 条弹幕")
                             }
                             return
@@ -7386,8 +7441,13 @@ public final class CinemaPlayerViewController: UIViewController,
                    !fongmiCandidates.isEmpty
                 {
                     await MainActor.run { [weak self] in
-                        self?.cachedFongmiDanmuCandidates = fongmiCandidates
-                        self?.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
+                        guard let self = self,
+                              !Task.isCancelled,
+                              !self.isDismissing,
+                              self.danmuLoadGeneration == expectedDanmuGeneration
+                        else { return }
+                        self.cachedFongmiDanmuCandidates = fongmiCandidates
+                        self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
                     }
                     for candidate in fongmiCandidates.prefix(3) {
                         if Task.isCancelled { return }
@@ -7395,18 +7455,28 @@ public final class CinemaPlayerViewController: UIViewController,
                             candidate,
                             settings: effectiveSettings
                         ), !comments.isEmpty {
+                            let prepared = await Self.prepareDanmuCommentsOffMain(
+                                comments,
+                                blockRules: effectiveSettings.blockRules
+                            )
+                            if Task.isCancelled { return }
                             await MainActor.run { [weak self] in
                                 guard let self = self,
                                       !Task.isCancelled,
                                       !self.isDismissing,
+                                      self.danmuLoadGeneration == expectedDanmuGeneration,
                                       self.danmuSettings.enabled,
                                       self.danmakuView.isDanmakuEnabled
                                 else { return }
                                 self.activeFongmiCandidateUrl = candidate.commentUrl
                                 self.danmakuView.applySettings(self.danmuSettings)
-                                self.danmakuView.load(comments: comments)
+                                self.danmakuView.loadPrepared(comments: prepared)
                                 self.danmakuView.setPaused(!self.isPlaying)
-                                self.danmakuView.updatePlaybackTime(ms: self.currentPositionMs, isPlaying: self.isPlaying)
+                                self.danmakuView.updatePlaybackTime(
+                                    ms: self.currentPositionMs,
+                                    isPlaying: self.isPlaying,
+                                    playbackRate: self.currentRate
+                                )
                                 self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
                                 self.showToast("已加载【\(candidate.platformTag)】弹幕（\(comments.count) 条）")
                             }
@@ -7421,6 +7491,7 @@ public final class CinemaPlayerViewController: UIViewController,
                     guard let self = self,
                           !Task.isCancelled,
                           !self.isDismissing,
+                          self.danmuLoadGeneration == expectedDanmuGeneration,
                           self.danmuSettings.enabled,
                           self.danmakuView.isDanmakuEnabled
                     else { return }
@@ -7433,6 +7504,16 @@ public final class CinemaPlayerViewController: UIViewController,
         }
     }
 
+    private nonisolated static func prepareDanmuCommentsOffMain(
+        _ rawComments: [DanmuComment],
+        blockRules: [String]
+    ) async -> [DanmuComment] {
+        guard !rawComments.isEmpty else { return [] }
+        return await Task.detached(priority: .userInitiated) {
+            DanmuService.prepareCommentsForPlayback(rawComments, blockRules: blockRules)
+        }.value
+    }
+
     private func selectFongmiDanmuCandidate(_ candidate: DanmuFongmiCandidate) {
         if !danmakuView.isDanmakuEnabled {
             danmakuView.isDanmakuEnabled = true
@@ -7441,7 +7522,7 @@ public final class CinemaPlayerViewController: UIViewController,
             refreshDanmakuButtonAppearance()
         }
         showToast("正在切换【\(candidate.platformTag)】弹幕源…")
-        danmuTask?.cancel()
+        let expectedDanmuGeneration = invalidateInFlightDanmuTasks()
         let snapshotSettings = danmuSettings
         danmuTask = Task { [weak self] in
             guard let self = self else { return }
@@ -7451,17 +7532,32 @@ public final class CinemaPlayerViewController: UIViewController,
                     settings: snapshotSettings
                 )
                 try Task.checkCancellation()
+                let prepared = await Self.prepareDanmuCommentsOffMain(
+                    comments,
+                    blockRules: snapshotSettings.blockRules
+                )
+                try Task.checkCancellation()
                 await MainActor.run { [weak self] in
-                    guard let self = self, !self.isDismissing else { return }
+                    guard let self = self,
+                          !Task.isCancelled,
+                          !self.isDismissing,
+                          self.danmuLoadGeneration == expectedDanmuGeneration,
+                          self.danmuSettings.enabled,
+                          self.danmakuView.isDanmakuEnabled
+                    else { return }
                     if comments.isEmpty {
                         self.showToast("【\(candidate.platformTag)】候选暂无弹幕数据")
                         return
                     }
                     self.activeFongmiCandidateUrl = candidate.commentUrl
                     self.danmakuView.applySettings(self.danmuSettings)
-                    self.danmakuView.load(comments: comments)
+                    self.danmakuView.loadPrepared(comments: prepared)
                     self.danmakuView.setPaused(!self.isPlaying)
-                    self.danmakuView.updatePlaybackTime(ms: self.currentPositionMs, isPlaying: self.isPlaying)
+                    self.danmakuView.updatePlaybackTime(
+                        ms: self.currentPositionMs,
+                        isPlaying: self.isPlaying,
+                        playbackRate: self.currentRate
+                    )
                     self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
                     self.showToast("已切换【\(candidate.platformTag)】弹幕（\(comments.count) 条）")
                 }
@@ -7469,7 +7565,12 @@ public final class CinemaPlayerViewController: UIViewController,
                 return
             } catch {
                 await MainActor.run { [weak self] in
-                    self?.showToast("切换弹幕源失败：\(error.localizedDescription)")
+                    guard let self = self,
+                          !Task.isCancelled,
+                          !self.isDismissing,
+                          self.danmuLoadGeneration == expectedDanmuGeneration
+                    else { return }
+                    self.showToast("切换弹幕源失败：\(error.localizedDescription)")
                 }
             }
         }
@@ -11174,8 +11275,7 @@ public final class CinemaPlayerViewController: UIViewController,
             return
         }
 
-        danmuTask?.cancel()
-        aiDanmuHuntTask?.cancel()
+        let expectedDanmuGeneration = invalidateInFlightDanmuTasks()
         showToast("AI 智能弹幕猎手正在搜索弹幕…")
 
         let epName = currentEpisode()?.name ?? ""
@@ -11203,8 +11303,17 @@ public final class CinemaPlayerViewController: UIViewController,
                     isPrivateSpace: isPrivate
                 )
                 guard !Task.isCancelled else { return }
+                let prepared = await Self.prepareDanmuCommentsOffMain(
+                    result.comments,
+                    blockRules: settings.blockRules
+                )
+                guard !Task.isCancelled else { return }
                 await MainActor.run { [weak self] in
-                    guard let self = self, !self.isDismissing else { return }
+                    guard let self = self,
+                          !Task.isCancelled,
+                          !self.isDismissing,
+                          self.danmuLoadGeneration == expectedDanmuGeneration
+                    else { return }
                     if !result.comments.isEmpty {
                         if !self.danmakuView.isDanmakuEnabled {
                             self.danmakuView.isDanmakuEnabled = true
@@ -11214,9 +11323,13 @@ public final class CinemaPlayerViewController: UIViewController,
                             self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
                         }
                         self.danmakuView.applySettings(self.danmuSettings)
-                        self.danmakuView.load(comments: result.comments)
+                        self.danmakuView.loadPrepared(comments: prepared)
                         self.danmakuView.setPaused(!self.isPlaying)
-                        self.danmakuView.updatePlaybackTime(ms: self.currentPositionMs, isPlaying: self.isPlaying)
+                        self.danmakuView.updatePlaybackTime(
+                            ms: self.currentPositionMs,
+                            isPlaying: self.isPlaying,
+                            playbackRate: self.currentRate
+                        )
                         MarcoHaptics.success()
                         self.showToast(result.sourceSummary)
                     } else {
@@ -11228,7 +11341,11 @@ public final class CinemaPlayerViewController: UIViewController,
             } catch {
                 guard !Task.isCancelled else { return }
                 await MainActor.run { [weak self] in
-                    guard let self = self, !self.isDismissing else { return }
+                    guard let self = self,
+                          !Task.isCancelled,
+                          !self.isDismissing,
+                          self.danmuLoadGeneration == expectedDanmuGeneration
+                    else { return }
                     MarcoHaptics.error()
                     self.showToast("AI 找弹幕失败：\(AiService.redactSecret(error.localizedDescription))")
                 }
@@ -12344,8 +12461,7 @@ public final class CinemaPlayerViewController: UIViewController,
             }
         } else {
             if !nextEnabled {
-                danmuTask?.cancel()
-                danmuTask = nil
+                invalidateInFlightDanmuTasks()
             }
             showToast(nextEnabled ? "弹幕已开启" : "弹幕已关闭")
         }
@@ -12363,8 +12479,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 self.danmakuView.applySettings(updated)
                 self.danmakuView.isDanmakuEnabled = updated.enabled
                 if !updated.enabled {
-                    self.danmuTask?.cancel()
-                    self.danmuTask = nil
+                    self.invalidateInFlightDanmuTasks()
                 }
             },
             onCommit: { [weak self] committed in
@@ -12379,8 +12494,7 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.refreshDanmakuButtonAppearance()
                     self.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle])
                     if !committed.enabled {
-                        self.danmuTask?.cancel()
-                        self.danmuTask = nil
+                        self.invalidateInFlightDanmuTasks()
                     } else if !self.context.demoPreviewMode {
                         if self.danmakuView.loadedCommentCount > 0 {
                             self.danmakuView.setPaused(!self.isPlaying)
@@ -13915,6 +14029,9 @@ public final class CinemaPlayerViewController: UIViewController,
     public func mpvMetalViewDidRenderFirstFrame(_ view: MarcoMpvMetalView) {
         guard activeEngineMode == .mpv else { return }
         playbackSession.isStreamLoaded = true
+        if !view.isBuffering && isBuffering {
+            setBufferingOverlay(visible: false, text: nil)
+        }
     }
 
     public func mpvMetalView(
@@ -14064,8 +14181,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private func cleanupLocalChromeWithoutStoppingSession() {
         resolveTask?.cancel()
         resolveTask = nil
-        danmuTask?.cancel()
-        danmuTask = nil
+        invalidateInFlightDanmuTasks()
         externalSubtitleFetchTask?.cancel()
         externalSubtitleFetchTask = nil
         liveEpgTask?.cancel()

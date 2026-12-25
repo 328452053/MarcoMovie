@@ -1600,11 +1600,12 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         moreManageNavButton.showsMenuAsPrimaryAction = true
     }
 
-    /// Build the individual source choices only if the user opens this submenu.
-    /// Reuse the existing detail card so edits follow the same path as a direct tap.
+    /// Build the individual source choices only if the user opens this submenu,
+    /// invoking the target action (such as opening the overwrite editor directly).
     private func sourcePickerMenu(
-        title: String, symbol: String,
-        choices: @escaping (ConfigCenterViewController) -> [(name: String, id: String)]
+        title: String,
+        symbol: String,
+        choices: @escaping (ConfigCenterViewController) -> [(name: String, handler: () -> Void)]
     ) -> UIMenu {
         let deferred = UIDeferredMenuElement { [weak self] completion in
             guard let self = self else {
@@ -1612,8 +1613,8 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
                 return
             }
             let actions = choices(self).enumerated().map { index, entry in
-                UIAction(title: entry.name.isEmpty ? "未命名源 \(index + 1)" : entry.name) { [weak self] _ in
-                    _ = self?.walletDeck.liftCard(withId: entry.id, animated: true)
+                UIAction(title: entry.name.isEmpty ? "未命名源 \(index + 1)" : entry.name) { _ in
+                    entry.handler()
                 }
             }
             completion(actions)
@@ -1756,28 +1757,40 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         switch activeTab {
         case .subscriptions:
             if !subscriptions.isEmpty {
-                sections.append(sourcePickerMenu(title: "编辑订阅源", symbol: "pencil") { controller in
-                    var counts: [String: Int] = [:]
-                    for s in controller.subscriptions {
-                        let clean = s.id.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !clean.isEmpty { counts[clean, default: 0] += 1 }
-                    }
-                    return controller.subscriptions.enumerated().map { idx, s in
+                sections.append(sourcePickerMenu(title: "编辑订阅源", symbol: "square.and.pencil") { controller in
+                    controller.subscriptions.map { s in
                         let title = s.name.isEmpty ? "未命名订阅" : s.name
-                        return (title, Self.subscriptionCardID(s, at: idx, idOccurrences: counts))
+                        return (title, { [weak controller] in
+                            controller?.presentSubscriptionOverwriteEditor(for: s)
+                        })
                     }
                 })
             }
         case .live:
             if !standaloneLives.isEmpty {
-                sections.append(sourcePickerMenu(title: "编辑独立直播源", symbol: "pencil") { controller in
-                    controller.standaloneLives.map { ($0.name, "live_standalone_\($0.id)") }
+                sections.append(sourcePickerMenu(title: "编辑独立直播源", symbol: "square.and.pencil") { controller in
+                    controller.standaloneLives.map { live in
+                        let title = live.name.isEmpty ? "独立直播源" : live.name
+                        return (title, { [weak controller] in
+                            controller?.promptStandaloneLiveEditor(existing: live)
+                        })
+                    }
                 })
             }
             if !bundledLives.isEmpty {
-                sections.append(sourcePickerMenu(title: "查看订阅内置直播源", symbol: "tv") { controller in
-                    controller.bundledLives.enumerated().map { index, source in
-                        (source.name, Self.bundledCardID(source, at: index))
+                sections.append(sourcePickerMenu(title: "编辑订阅内置直播源", symbol: "square.and.pencil") { controller in
+                    let ownersById = Dictionary(grouping: controller.subscriptions, by: \.id).compactMapValues { entries -> SubscriptionEntry? in
+                        guard entries.count == 1, let entry = entries.first,
+                              !entry.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                        return entry
+                    }
+                    return controller.bundledLives.map { source in
+                        let origin = source.origin.isEmpty || Self.isEmbeddedPlaylist(source.origin) ? "订阅内置" : source.origin
+                        let ownerName = ownersById[source.subscriptionId]?.name ?? origin
+                        let title = source.name.isEmpty ? "订阅直播源" : source.name
+                        return (title, { [weak controller] in
+                            controller?.presentBundledLiveOverwriteEditor(for: source, ownerName: ownerName)
+                        })
                     }
                 })
             }
@@ -2014,9 +2027,13 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
     // the entire URL, which can itself be a multi-megabyte base64 playlist.
     private static func bundledCardID(_ live: LiveSource, at index: Int) -> String {
         var identity = Hasher()
-        identity.combine(live.subscriptionId)
-        identity.combine(live.name)
-        identity.combine(live.url)
+        if !live.overrideIdentityKey.isEmpty {
+            identity.combine(live.overrideIdentityKey)
+        } else {
+            identity.combine(live.subscriptionId)
+            identity.combine(live.name)
+            identity.combine(live.url)
+        }
         return "live_bundled_\(index)_\(identity.finalize())"
     }
 
@@ -2373,6 +2390,18 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
                     }
                 )
             }
+            quickActions.append(
+                MarcoWalletQuickActionSpec(
+                    title: "编辑",
+                    symbolName: "square.and.pencil",
+                    tint: MarcoColors.accentTint,
+                    accessibilityIdentifier: "marco.settings.sources.sub_floating.edit"
+                ) { [weak self] in
+                    guard let self = self else { return }
+                    self.walletDeck.putBackLiftedCard(animated: false)
+                    self.presentSubscriptionOverwriteEditor(for: sub)
+                }
+            )
             if hasRemoteUrl {
                 quickActions.append(
                     MarcoWalletQuickActionSpec(
@@ -2384,26 +2413,6 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
                     }
                 )
             }
-            quickActions.append(
-                MarcoWalletQuickActionSpec(
-                    title: "改备注",
-                    symbolName: "pencil",
-                    tint: MarcoColors.primaryText,
-                    accessibilityIdentifier: "marco.settings.sources.sub_floating.edit_remark"
-                ) { [weak self] in
-                    self?.promptRenameSubscription(sub)
-                }
-            )
-            quickActions.append(
-                MarcoWalletQuickActionSpec(
-                    title: "改分组",
-                    symbolName: "folder.fill",
-                    tint: MarcoColors.primaryText,
-                    accessibilityIdentifier: "marco.settings.sources.sub_floating.edit_group"
-                ) { [weak self] in
-                    self?.promptEditSubscriptionGroup(sub)
-                }
-            )
             if let center = detectedCenter {
                 quickActions.append(
                     MarcoWalletQuickActionSpec(
@@ -2430,7 +2439,20 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
                         self?.openMultiDepotPicker(for: sub)
                     }
                 )
-            } else if hasRemoteUrl && quickActions.count < 4 {
+            }
+            if quickActions.count < 4 {
+                quickActions.append(
+                    MarcoWalletQuickActionSpec(
+                        title: "改分组",
+                        symbolName: "folder.fill",
+                        tint: MarcoColors.primaryText,
+                        accessibilityIdentifier: "marco.settings.sources.sub_floating.edit_group"
+                    ) { [weak self] in
+                        self?.promptEditSubscriptionGroup(sub)
+                    }
+                )
+            }
+            if hasRemoteUrl && quickActions.count < 4 {
                 quickActions.append(
                     MarcoWalletQuickActionSpec(
                         title: "复制",
@@ -2500,7 +2522,12 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
                     self.refreshAllUI(refreshSourceCenters: false, animatedDeck: false)
                     self.showSyncReceiptBanner("直播源「\(next.name)」已\(next.enabled ? "启用" : "停用")")
                 },
-                MarcoWalletQuickActionSpec(title: "编辑", symbolName: "pencil", tint: MarcoColors.accentTint) { [weak self] in
+                MarcoWalletQuickActionSpec(
+                    title: "编辑",
+                    symbolName: "square.and.pencil",
+                    tint: MarcoColors.accentTint,
+                    accessibilityIdentifier: "marco.settings.sources.live_floating.edit_standalone"
+                ) { [weak self] in
                     guard let self = self else { return }
                     self.walletDeck.putBackLiftedCard(animated: false)
                     self.promptStandaloneLiveEditor(existing: live)
@@ -2555,6 +2582,7 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         for (idx, live) in bundledLives.enumerated() {
             let pattern = patterns[specs.count % patterns.count]
             let isEnabled = store.storage.isBundledLiveSourceEnabled(live, isPrivate: isPrivate)
+            let hasOverride = store.storage.bundledLiveOverride(for: live, isPrivate: live.isEffectivelyPrivate) != nil
 
             let ownerSub = owners[live.subscriptionId]
             let origin = live.origin.isEmpty || Self.isEmbeddedPlaylist(live.origin) ? "订阅内置" : live.origin
@@ -2581,10 +2609,20 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
                     let displayTitle = live.name.isEmpty ? "订阅直播源" : live.name
                     self.showSyncReceiptBanner("直播源「\(displayTitle)」已\(nextEnabled ? "启用" : "停用")")
                 },
+                MarcoWalletQuickActionSpec(
+                    title: "编辑",
+                    symbolName: "square.and.pencil",
+                    tint: MarcoColors.accentTint,
+                    accessibilityIdentifier: "marco.settings.sources.live_floating.edit_bundled"
+                ) { [weak self] in
+                    guard let self = self else { return }
+                    self.walletDeck.putBackLiftedCard(animated: false)
+                    self.presentBundledLiveOverwriteEditor(for: live, ownerName: ownerName)
+                },
             ]
             if !live.url.isEmpty && !Self.isEmbeddedPlaylist(live.url) {
                 quickActions.append(
-                    MarcoWalletQuickActionSpec(title: "复制地址", symbolName: "doc.on.doc", tint: MarcoColors.accentTint) { [weak self] in
+                    MarcoWalletQuickActionSpec(title: "复制地址", symbolName: "doc.on.doc", tint: MarcoColors.primaryText) { [weak self] in
                         UIPasteboard.general.string = live.url
                         MarcoHaptics.success()
                         self?.showSyncReceiptBanner("已复制直播源地址")
@@ -2605,7 +2643,7 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
                 MarcoWalletCardSpec(
                     id: Self.bundledCardID(live, at: idx),
                     title: live.name.isEmpty ? "订阅直播源" : live.name,
-                    tag: "订阅内置",
+                    tag: hasOverride ? "订阅内置 · 已编辑" : "订阅内置",
                     subtitle: subtitle,
                     statusText: statusText,
                     monogramText: "IPTV",
@@ -2673,9 +2711,9 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
                     self?.syncAllNetdiskCredentialsTapped()
                 },
                 MarcoWalletQuickActionSpec(
-                    title: "改备注",
-                    symbolName: "pencil",
-                    tint: MarcoColors.primaryText,
+                    title: "编辑",
+                    symbolName: "square.and.pencil",
+                    tint: MarcoColors.accentTint,
                     accessibilityIdentifier: "marco.config_center.floating.edit_remark.\(status.site.key)"
                 ) { [weak self] in
                     self?.promptEditSourceCenterRemark(for: status)
@@ -3031,6 +3069,20 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
             root.addArrangedSubview(setActiveBtn)
         }
 
+        let editSubBtn = makeDetailActionButton(
+            title: "编辑订阅源（修改地址 / 内容并覆盖保存）",
+            symbol: "square.and.pencil",
+            primary: isActive && currentSub.depots.isEmpty && detectedCenter == nil
+        )
+        editSubBtn.accessibilityIdentifier = "marco.settings.sources.sub_detail.edit"
+        editSubBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            MarcoHaptics.selection()
+            self.walletDeck.putBackLiftedCard(animated: false)
+            self.presentSubscriptionOverwriteEditor(for: currentSub)
+        }, for: .touchUpInside)
+        root.addArrangedSubview(editSubBtn)
+
         // 2. Multi-depot switch button (when multi-depot)
         if !currentSub.depots.isEmpty {
             let depotBtn = makeDetailActionButton(
@@ -3119,7 +3171,30 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         if !currentLive.logoTemplate.isEmpty {
             rows.append(makeKeyValueRow(label: "台标模板", value: currentLive.logoTemplate, monospaced: true))
         }
+        if !currentLive.userAgent.isEmpty {
+            rows.append(makeKeyValueRow(label: "User-Agent", value: currentLive.userAgent, monospaced: true))
+        }
         root.addArrangedSubview(makeGroupedDetailCard(title: "直播源信息", arrangedSubviews: rows))
+
+        let editBtn = makeDetailActionButton(
+            title: "编辑此直播源（修改并覆盖保存）",
+            symbol: "square.and.pencil",
+            primary: true
+        )
+        editBtn.accessibilityIdentifier = "marco.settings.sources.standalone_live.edit"
+        editBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            MarcoHaptics.selection()
+            self.walletDeck.putBackLiftedCard(animated: false)
+            self.promptStandaloneLiveEditor(existing: currentLive)
+        }, for: .touchUpInside)
+        root.addArrangedSubview(editBtn)
+
+        let deleteBtn = makeDetailActionButton(title: "删除此直播源", symbol: "trash", destructive: true)
+        deleteBtn.addAction(UIAction { [weak self] _ in
+            self?.confirmDeleteStandaloneLive(currentLive)
+        }, for: .touchUpInside)
+        root.addArrangedSubview(deleteBtn)
 
         return root
     }
@@ -3134,6 +3209,7 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         root.spacing = 14
         root.alignment = .fill
         let isPrivate = store.isPrivacySpaceUnlocked
+        let hasOverride = store.storage.bundledLiveOverride(for: live, isPrivate: live.isEffectivelyPrivate) != nil
 
         let toggleRow = UIStackView()
         toggleRow.axis = .horizontal
@@ -3156,26 +3232,56 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         toggleRow.addArrangedSubview(toggleLbl)
         toggleRow.addArrangedSubview(sw)
 
-        let rows: [UIView] = [
+        let liveAddressSummary: String = {
+            if !live.inlineContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && live.url.isEmpty {
+                return "自定义内联频道列表（约 \(max(1, live.inlineContent.utf8.count / 1024)) KB）"
+            }
+            if live.url.isEmpty || Self.isEmbeddedPlaylist(live.url) {
+                return "订阅内嵌直播源"
+            }
+            return live.url
+        }()
+
+        var rows: [UIView] = [
             toggleRow,
             makeKeyValueRow(label: "所属订阅源", value: ownerName),
-            makeKeyValueRow(
-                label: "直播源地址",
-                value: live.url.isEmpty || Self.isEmbeddedPlaylist(live.url) ? "订阅内嵌直播源" : live.url,
-                monospaced: true
-            ),
-            makeKeyValueRow(
-                label: "独立启停说明",
-                value: "可在此单独开启或停用该订阅内置直播源，无需关闭整条影视订阅源。"
-            ),
+            makeKeyValueRow(label: "直播源地址", value: liveAddressSummary, monospaced: true),
         ]
+        if hasOverride {
+            rows.append(
+                makeKeyValueRow(
+                    label: "自定义覆盖状态",
+                    value: "已编辑覆盖保存（可在编辑器中随时恢复订阅源默认直播配置）"
+                )
+            )
+        }
+        rows.append(
+            makeKeyValueRow(
+                label: "独立启停与编辑",
+                value: "可单独启停或编辑覆盖此直播源的名称、地址、频道列表与台标，无需关闭整条影视订阅源。"
+            )
+        )
         root.addArrangedSubview(makeGroupedDetailCard(title: "订阅内置直播源", arrangedSubviews: rows))
+
+        let editBtn = makeDetailActionButton(
+            title: "编辑此直播源（修改并覆盖保存）",
+            symbol: "square.and.pencil",
+            primary: true
+        )
+        editBtn.accessibilityIdentifier = "marco.settings.sources.bundled_live.edit"
+        editBtn.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            MarcoHaptics.selection()
+            self.walletDeck.putBackLiftedCard(animated: false)
+            self.presentBundledLiveOverwriteEditor(for: live, ownerName: ownerName)
+        }, for: .touchUpInside)
+        root.addArrangedSubview(editBtn)
 
         if let sub = ownerSub {
             let jumpBtn = makeDetailActionButton(
                 title: "前往所属订阅「\(sub.name)」",
                 symbol: "rectangle.stack.fill",
-                primary: true
+                primary: false
             )
             jumpBtn.addAction(UIAction { [weak self] _ in
                 guard let self = self else { return }
@@ -3282,6 +3388,36 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
             SourceConfigCenterDetailViewController.presentOrPush(from: self, store: self.store, site: status.site)
         }, for: .touchUpInside)
         root.addArrangedSubview(openFullBtn)
+
+        let editRemarkBtn = makeDetailActionButton(
+            title: "编辑此配置中心备注名称",
+            symbol: "square.and.pencil",
+            primary: false
+        )
+        editRemarkBtn.accessibilityIdentifier = "marco.config_center.source_center_detail.edit_remark"
+        editRemarkBtn.addAction(UIAction { [weak self] _ in
+            self?.promptEditSourceCenterRemark(for: status)
+        }, for: .touchUpInside)
+        root.addArrangedSubview(editRemarkBtn)
+
+        let cleanSubId = status.site.subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanSubId.isEmpty,
+           let ownerSub = subscriptions.first(where: { $0.id == cleanSubId }) ?? store.storage.subscriptions().first(where: { $0.id == cleanSubId })
+        {
+            let editOwnerSubBtn = makeDetailActionButton(
+                title: "编辑所属订阅源「\(ownerSub.name)」并覆盖保存",
+                symbol: "rectangle.and.pencil.and.ellipsis",
+                primary: false
+            )
+            editOwnerSubBtn.accessibilityIdentifier = "marco.config_center.source_center_detail.edit_subscription"
+            editOwnerSubBtn.addAction(UIAction { [weak self] _ in
+                guard let self = self else { return }
+                MarcoHaptics.selection()
+                self.walletDeck.putBackLiftedCard(animated: false)
+                self.presentSubscriptionOverwriteEditor(for: ownerSub)
+            }, for: .touchUpInside)
+            root.addArrangedSubview(editOwnerSubBtn)
+        }
 
         return root
     }
@@ -3550,69 +3686,49 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         present(alert, animated: true)
     }
 
+    private func presentSubscriptionOverwriteEditor(for sub: SubscriptionEntry) {
+        let latestSub = store.storage.subscriptions().first(where: { $0.id == sub.id }) ?? sub
+        SourceCardOverwriteEditorViewController.presentSheet(
+            from: self,
+            store: store,
+            target: .subscription(latestSub)
+        ) { [weak self] receipt in
+            guard let self = self else { return }
+            self.refreshAllUI(refreshSourceCenters: true, animatedDeck: false)
+            self.showSyncReceiptBanner(receipt)
+        }
+    }
+
+    private func presentBundledLiveOverwriteEditor(for live: LiveSource, ownerName: String) {
+        SourceCardOverwriteEditorViewController.presentSheet(
+            from: self,
+            store: store,
+            target: .bundledLive(live, ownerName: ownerName)
+        ) { [weak self] receipt in
+            guard let self = self else { return }
+            self.selectTab(.live, animated: false)
+            self.refreshAllUI(refreshSourceCenters: false, animatedDeck: false)
+            self.showSyncReceiptBanner(receipt)
+        }
+    }
+
     private func promptStandaloneLiveEditor(existing: StandaloneLiveSource?) {
-        let baseMsg = "支持填写 M3U / M3U8 / TXT 直播频道列表地址。"
-        let alertMsg = store.isPrivacySpaceUnlocked
-            ? "当前处于隐私空间 · 直播源仅保存在隐私空间内。\n\n\(baseMsg)"
-            : baseMsg
-        let alert = UIAlertController(
-            title: existing == nil ? "添加独立直播源" : "编辑独立直播源",
-            message: alertMsg,
-            preferredStyle: .alert
-        )
-        alert.addTextField {
-            $0.placeholder = "直播源名称（例如：客厅电视源）"
-            $0.text = existing?.name
+        let latest = existing.flatMap { cur in
+            store.storage.standaloneLiveSources(isPrivate: cur.isPrivate).first(where: { $0.id == cur.id }) ?? cur
         }
-        alert.addTextField {
-            $0.placeholder = "https://iptv.example/playlist.m3u"
-            $0.text = existing?.url
-            $0.keyboardType = .URL
-            $0.autocapitalizationType = .none
-            $0.autocorrectionType = .no
-        }
-        alert.addTextField {
-            $0.placeholder = "自定义台标模板（选填，如 https://logo.example/{name}.png）"
-            $0.text = existing?.logoTemplate
-            $0.keyboardType = .URL
-            $0.autocapitalizationType = .none
-            $0.autocorrectionType = .no
-        }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
-            guard let self = self, let fields = alert?.textFields, fields.count >= 2 else { return }
-            let name = fields[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let url = fields[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let logoTpl = fields.count >= 3 ? (fields[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") : ""
-            guard !url.isEmpty || !(existing?.inlineContent.isEmpty ?? true) else { return }
-            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-            if var updated = existing {
-                updated.name = name.isEmpty ? "自建直播源" : name
-                updated.url = url
-                updated.logoTemplate = logoTpl
-                updated.updatedAt = nowMs
-                self.store.storage.upsertStandaloneLiveSource(updated)
-            } else {
-                let created = StandaloneLiveSource(
-                    id: UUID().uuidString,
-                    name: name.isEmpty ? "自建直播源" : name,
-                    url: url,
-                    logoTemplate: logoTpl,
-                    enabled: true,
-                    updatedAt: nowMs,
-                    isPrivate: self.store.isPrivacySpaceUnlocked
-                )
-                self.store.storage.upsertStandaloneLiveSource(created)
+        SourceCardOverwriteEditorViewController.presentSheet(
+            from: self,
+            store: store,
+            target: .standaloneLive(latest),
+            onImportLocalFileRequested: { [weak self] in
+                self?.presentLocalLiveFilePicker()
             }
-            self.store.reloadConfig()
-            if !self.store.isPrivacySpaceUnlocked {
-                self.store.scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
-            }
-            MarcoHaptics.success()
+        ) { [weak self] receipt in
+            guard let self = self else { return }
             self.selectTab(.live, animated: false)
             self.refreshAllUI(refreshSourceCenters: false, animatedDeck: true)
-        })
-        present(alert, animated: true)
+            self.showSyncReceiptBanner(receipt)
+        }
     }
 
     private func presentLocalLiveFilePicker() {

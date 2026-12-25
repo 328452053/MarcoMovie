@@ -137,6 +137,67 @@ static bool MMShouldSkipIntermediateRenderFrame(
     return false;
 }
 
+struct MMTargetPtsPacingDecision {
+    bool shouldSkip;
+    int64_t nextAllowedTargetTimeUs;
+    int64_t lastSeenTargetTimeUs;
+};
+
+static MMTargetPtsPacingDecision MMResolveTargetPtsPacing(
+    int64_t frameTargetTimeUs,
+    uint64_t frameFlags,
+    int64_t nextAllowedTargetTimeUs,
+    int64_t lastSeenTargetTimeUs,
+    double displayRefreshHz,
+    double effectiveVideoFps,
+    int consecutiveSkippedCount
+) {
+    const int64_t trackedLastSeen = (frameTargetTimeUs > 0) ? frameTargetTimeUs : lastSeenTargetTimeUs;
+    if ((frameFlags & MPV_RENDER_FRAME_INFO_REDRAW) != 0
+        || frameTargetTimeUs <= 0
+        || !std::isfinite(displayRefreshHz) || displayRefreshHz < 30.0
+        || !std::isfinite(effectiveVideoFps) || effectiveVideoFps <= (displayRefreshHz * 1.08))
+    {
+        return { false, 0, trackedLastSeen };
+    }
+
+    const int64_t vsyncIntervalUs = std::max<int64_t>(
+        1000LL,
+        static_cast<int64_t>(std::llround(1000000.0 / displayRefreshHz))
+    );
+    const int64_t frameIntervalUs = std::max<int64_t>(
+        500LL,
+        static_cast<int64_t>(std::llround(1000000.0 / std::fmax(1.0, effectiveVideoFps)))
+    );
+
+    if (lastSeenTargetTimeUs > 0
+        && (frameTargetTimeUs < lastSeenTargetTimeUs
+            || (frameTargetTimeUs - lastSeenTargetTimeUs) > 250000LL))
+    {
+        return { false, frameTargetTimeUs + vsyncIntervalUs, frameTargetTimeUs };
+    }
+
+    if (nextAllowedTargetTimeUs <= 0 || consecutiveSkippedCount >= 4) {
+        return { false, frameTargetTimeUs + vsyncIntervalUs, frameTargetTimeUs };
+    }
+
+    const int64_t earlyToleranceUs = std::min<int64_t>(
+        vsyncIntervalUs / 4,
+        (frameIntervalUs * 2) / 5
+    );
+    if (frameTargetTimeUs < (nextAllowedTargetTimeUs - earlyToleranceUs)) {
+        return { true, nextAllowedTargetTimeUs, frameTargetTimeUs };
+    }
+
+    int64_t advanced = nextAllowedTargetTimeUs + vsyncIntervalUs;
+    if (advanced <= (frameTargetTimeUs + (frameIntervalUs / 2))
+        || advanced > (frameTargetTimeUs + vsyncIntervalUs + earlyToleranceUs))
+    {
+        advanced = frameTargetTimeUs + vsyncIntervalUs;
+    }
+    return { false, advanced, frameTargetTimeUs };
+}
+
 @interface MMMpvNativeBridge () {
     mpv_handle *_mpv;
     mpv_render_context *_renderContext;
@@ -152,6 +213,8 @@ static bool MMShouldSkipIntermediateRenderFrame(
     int _desiredWidth;
     int _desiredHeight;
     double _lastRenderedMediaTime;
+    int64_t _nextAllowedTargetTimeUs;
+    int64_t _lastSeenTargetTimeUs;
     int _consecutiveSkippedFrames;
     std::atomic<bool> _destroyed;
     std::atomic<bool> _renderingPaused;
@@ -268,6 +331,8 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         _effectiveVideoFps.store(30.0);
         _nextVsyncTargetSeconds.store(0.0);
         _lastRenderedMediaTime = 0.0;
+        _nextAllowedTargetTimeUs = 0;
+        _lastSeenTargetTimeUs = 0;
         _consecutiveSkippedFrames = 0;
         _bufferIndex = 0;
         MMDrawableSize initial = MMClampDrawableSize(size, 1280, 720);
@@ -649,26 +714,73 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         return;
     }
 
+    // NOTE: mpv_render_context_update() in vo_libmpv.c is destructive/consuming (clears
+    // MPV_RENDER_UPDATE_FRAME). Call it strictly once here; scheduleRenderFromCallback already
+    // cleared _renderPending before invoking this method so any subsequent flip_page callback
+    // queues the next render pass cleanly.
     uint64_t updateFlags = mpv_render_context_update(_renderContext);
     if (!force && (updateFlags & MPV_RENDER_UPDATE_FRAME) == 0) {
         return;
     }
 
+    BOOL hasValidPtsDecision = NO;
+    MMTargetPtsPacingDecision ptsDecision = { false, _nextAllowedTargetTimeUs, _lastSeenTargetTimeUs };
     if (!force) {
-        const double nowSec = CACurrentMediaTime();
         const double displayHz = _displayRefreshHz.load(std::memory_order_relaxed);
         const double effectiveFps = _effectiveVideoFps.load(std::memory_order_relaxed);
-        const double nextVsyncSec = _nextVsyncTargetSeconds.load(std::memory_order_relaxed);
-        if (MMShouldSkipIntermediateRenderFrame(
-                nowSec,
-                _lastRenderedMediaTime,
-                nextVsyncSec,
-                displayHz,
-                effectiveFps,
-                _consecutiveSkippedFrames))
-        {
-            [self skipCurrentMpvFrameOnRenderQueue];
-            return;
+        mpv_render_frame_info frameInfo = { 0, 0 };
+        mpv_render_param infoParam = { MPV_RENDER_PARAM_NEXT_FRAME_INFO, &frameInfo };
+        if (mpv_render_context_get_info(_renderContext, infoParam) >= 0) {
+            const bool isRedraw = (frameInfo.flags & MPV_RENDER_FRAME_INFO_REDRAW) != 0;
+            if (isRedraw) {
+                // Static redraws (paused resize, cover art, paused seek) often report target_time == 0
+                // and must never fall through into wall-clock frame skipping.
+            } else if (frameInfo.target_time > 0) {
+                hasValidPtsDecision = YES;
+                ptsDecision = MMResolveTargetPtsPacing(
+                    frameInfo.target_time,
+                    frameInfo.flags,
+                    _nextAllowedTargetTimeUs,
+                    _lastSeenTargetTimeUs,
+                    displayHz,
+                    effectiveFps,
+                    _consecutiveSkippedFrames
+                );
+                if (ptsDecision.shouldSkip) {
+                    _lastSeenTargetTimeUs = ptsDecision.lastSeenTargetTimeUs;
+                    _nextAllowedTargetTimeUs = ptsDecision.nextAllowedTargetTimeUs;
+                    [self skipCurrentMpvFrameOnRenderQueue];
+                    return;
+                }
+            } else {
+                const double nowSec = CACurrentMediaTime();
+                const double nextVsyncSec = _nextVsyncTargetSeconds.load(std::memory_order_relaxed);
+                if (MMShouldSkipIntermediateRenderFrame(
+                        nowSec,
+                        _lastRenderedMediaTime,
+                        nextVsyncSec,
+                        displayHz,
+                        effectiveFps,
+                        _consecutiveSkippedFrames))
+                {
+                    [self skipCurrentMpvFrameOnRenderQueue];
+                    return;
+                }
+            }
+        } else {
+            const double nowSec = CACurrentMediaTime();
+            const double nextVsyncSec = _nextVsyncTargetSeconds.load(std::memory_order_relaxed);
+            if (MMShouldSkipIntermediateRenderFrame(
+                    nowSec,
+                    _lastRenderedMediaTime,
+                    nextVsyncSec,
+                    displayHz,
+                    effectiveFps,
+                    _consecutiveSkippedFrames))
+            {
+                [self skipCurrentMpvFrameOnRenderQueue];
+                return;
+            }
         }
     }
 
@@ -710,8 +822,12 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     }
 
     if (slot < 0 || !targetPb) {
-        // Every ring slot is actively leased by Metal; skip this frame instead of corrupting an in-flight surface.
+        // Every ring slot is actively leased by Metal; skip this frame without advancing
+        // _nextAllowedTargetTimeUs so the next incoming frame renders immediately once a slot frees.
         if (!force) {
+            if (hasValidPtsDecision) {
+                _lastSeenTargetTimeUs = ptsDecision.lastSeenTargetTimeUs;
+            }
             [self skipCurrentMpvFrameOnRenderQueue];
         }
         return;
@@ -731,31 +847,21 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     };
 
     int err = mpv_render_context_render(_renderContext, params);
-    // Synchronize OpenGL ES tile writes to the shared IOSurface BEFORE Metal samples it on a
-    // separate MTLCommandQueue (glFlush alone is asynchronous and causes cross-API frame flicker
-    // during 60FPS speed-up playback).
-    if (_eaglContext.API >= kEAGLRenderingAPIOpenGLES3
-        && glFenceSync != NULL
-        && glClientWaitSync != NULL
-        && glDeleteSync != NULL)
-    {
-        GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        if (fence != NULL) {
-            GLenum waitStatus = glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 50000000ULL);
-            glDeleteSync(fence);
-            if (waitStatus == GL_WAIT_FAILED) {
-                glFinish();
-            }
-        } else {
-            glFinish();
-        }
-    } else {
-        glFinish();
-    }
+    // Flush OpenGL ES commands into Apple's IOAccelerator kernel queue immediately before reporting
+    // swap or dispatching Metal. Do NOT block CPU with glClientWaitSync/glFinish here:
+    // mpv_render_context_render returns at PTS while vo.c:flip_page awaits report_swap, so blocking
+    // CPU past PTS triggers vo framedrops at 60FPS 1.0x; IOAccelerator serializes flushed IOSurface
+    // writes ahead of Metal reads in hardware while _slotInUse[slot] prevents surface reuse until
+    // MTLCommandBuffer completion.
+    glFlush();
     mpv_render_context_report_swap(_renderContext);
 
     if (err >= 0) {
         _lastRenderedMediaTime = CACurrentMediaTime();
+        if (hasValidPtsDecision) {
+            _nextAllowedTargetTimeUs = ptsDecision.nextAllowedTargetTimeUs;
+            _lastSeenTargetTimeUs = ptsDecision.lastSeenTargetTimeUs;
+        }
         _consecutiveSkippedFrames = 0;
         _bufferIndex = (slot + 1) % kMpvRingSlots;
         void (^handler)(CVPixelBufferRef) = nil;
@@ -1190,6 +1296,8 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
                                                        height:strongSelf->_desiredHeight];
         }
         strongSelf->_lastRenderedMediaTime = 0.0;
+        strongSelf->_nextAllowedTargetTimeUs = 0;
+        strongSelf->_lastSeenTargetTimeUs = 0;
         strongSelf->_consecutiveSkippedFrames = 0;
         [strongSelf renderOnRenderQueueForce:YES];
     });

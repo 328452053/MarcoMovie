@@ -326,6 +326,12 @@ public final class MarcoMpvMetalView: UIView {
     private var lastDemuxerCacheDurationSec: Double = 0
     private var lastPositionDispatchTime: CFTimeInterval = 0
     private var lastEdrHeadroomRefreshTime: CFTimeInterval = 0
+    private var lastAppliedSpeedTuning: IosMpvProfile.HighFpsSpeedTuning?
+    private var activeDirectStreamTuning: IosMpvProfile.DirectStreamTuning?
+    private var activeAnime4kShaderPath: String = ""
+    private var rawPausedForCache: Bool = false
+    private var bufferingDebounceWorkItem: DispatchWorkItem?
+    private var lastProgressPositionForBufferingClearMs: Int64 = -1
     private var lifecycleObservers: [NSObjectProtocol] = []
 
     #if canImport(MarcoNativeBridges)
@@ -1049,11 +1055,20 @@ public final class MarcoMpvMetalView: UIView {
                 }
                 self.smoothedLiveDisplayHz = plan.effectiveDisplayCapHz
                 var becameActive = false
+                var shouldFlushPending = false
                 self.stateLock.lock()
                 if !self.isDestroyed && !self.isMetalPaused && self.presentationDisplayLink === link {
-                    self.lockedDisplayLinkActive = true
+                    self.lockedDisplayLinkActive = plan.gatesMetalPresentationOnVsync
                     self.lockedMissedDisplayLinkTick = false
                     becameActive = true
+                    if !plan.gatesMetalPresentationOnVsync
+                        && !self.lockedHoldInitialFrameUntilFileSync
+                        && self.lockedPendingMetalPixelBuffer != nil
+                        && !self.lockedIsMetalDrainScheduled
+                    {
+                        self.lockedIsMetalDrainScheduled = true
+                        shouldFlushPending = true
+                    }
                 }
                 self.stateLock.unlock()
                 if !becameActive {
@@ -1068,6 +1083,11 @@ public final class MarcoMpvMetalView: UIView {
                     nextVsyncTargetTime: link.targetTimestamp > 0 ? link.targetTimestamp : 0
                 )
                 #endif
+                if shouldFlushPending {
+                    self.metalRenderQueue.async { [weak self] in
+                        self?.drainPendingMetalRenderOnMetalQueue()
+                    }
+                }
             } else {
                 existingLink?.isPaused = true
                 var shouldFlushPending = false
@@ -1774,6 +1794,27 @@ public final class MarcoMpvMetalView: UIView {
                     self.stateLock.unlock()
                     guard stillValid else { return }
                     self.hasRenderedFirstFrame = true
+                    if !self.rawPausedForCache {
+                        self.updateEffectiveBufferingState(pausedForCache: false, forceImmediateClear: true)
+                    }
+                    #if canImport(MarcoNativeBridges)
+                    if !self.isLiveStream,
+                       self.rawDolbyVisionProfile == 0,
+                       self.probedDolbyVisionResult == nil,
+                       let streamUrl = self.currentStreamUrl,
+                       DolbyVisionStreamProbe.hasDolbyVisionHint(
+                           title: self.currentStreamTitleHint,
+                           originalUrl: self.currentStreamOriginalUrlHint,
+                           remarks: self.currentStreamRemarksHint
+                       )
+                    {
+                        self.startBackgroundDolbyVisionProbe(
+                            url: streamUrl,
+                            probeHeaders: self.currentStreamProbeHeaders,
+                            loadToken: loadToken
+                        )
+                    }
+                    #endif
                     self.delegate?.mpvMetalViewDidRenderFirstFrame(self)
                 }
             }
@@ -1948,21 +1989,112 @@ public final class MarcoMpvMetalView: UIView {
             || info.thermalState == .critical
     }
 
-    private func applyThermalScalingPolicy() {
+    private func syncHighFpsSpeedTuning(force: Bool = false) {
         #if canImport(MarcoNativeBridges)
-        if let target = bridge {
-            let constrained = isThermallyConstrained()
-            target.setPropertyString("scale", value: constrained ? "bilinear" : "spline36")
-            target.setPropertyString("dscale", value: constrained ? "bilinear" : "mitchell")
+        guard let target = bridge else { return }
+        let constrained = isThermallyConstrained()
+        let effectiveRate = Double(isLiveStream ? 1.0 : currentRate)
+        let tuning = IosMpvProfile.resolveHighFpsSpeedTuning(
+            sourceFps: resolvedSourceFpsForPacing(),
+            playbackRate: effectiveRate,
+            hwdecCurrent: currentHwdec,
+            isThermallyConstrained: constrained
+        )
+        if force || lastAppliedSpeedTuning != tuning {
+            let prevBypass = lastAppliedSpeedTuning?.bypassGlslShaders
+            lastAppliedSpeedTuning = tuning
+            target.setPropertyString("framedrop", value: tuning.framedrop)
+            target.setPropertyString("vd-lavc-framedrop", value: tuning.vdLavcFramedrop)
+            target.setPropertyString("scale", value: tuning.scale)
+            target.setPropertyString("cscale", value: tuning.cscale)
+            target.setPropertyString("dscale", value: tuning.dscale)
             if !didOverrideMpvColorForDv5 {
                 target.setPropertyString("hdr-compute-peak", value: "no")
             }
-            if constrained && anime4kEnabled {
-                target.setPropertyString("glsl-shaders", value: "")
+            if anime4kEnabled {
+                if tuning.bypassGlslShaders {
+                    target.setPropertyString("glsl-shaders", value: "")
+                } else if force || prevBypass == true {
+                    let chain = activeAnime4kShaderPath.isEmpty
+                        ? Self.resolveBundledAnime4kShaderChain()
+                        : activeAnime4kShaderPath
+                    target.setPropertyString("glsl-shaders", value: chain)
+                }
             }
         }
         #endif
+    }
+
+    private func applyThermalScalingPolicy() {
+        syncHighFpsSpeedTuning(force: false)
         updateDolbyVisionColorPipelineState()
+    }
+
+    private func updateEffectiveBufferingState(pausedForCache: Bool, forceImmediateClear: Bool = false) {
+        if forceImmediateClear || !pausedForCache {
+            bufferingDebounceWorkItem?.cancel()
+            bufferingDebounceWorkItem = nil
+            if isBuffering {
+                isBuffering = false
+                delegate?.mpvMetalView(self, onBufferingChanged: false)
+                delegate?.mpvMetalView(
+                    self,
+                    onPlaybackStateChanged: isPlaying,
+                    isBuffering: false,
+                    rate: currentRate
+                )
+            }
+            return
+        }
+
+        // Never surface "正在缓冲..." while user-paused; play()/pause=no re-arms when rawPausedForCache is true.
+        guard isPlaying else { return }
+
+        let delay = IosMpvProfile.bufferingOverlayDebounceSeconds(
+            hasRenderedFirstFrame: hasRenderedFirstFrame
+        )
+        if delay <= 0.0 {
+            bufferingDebounceWorkItem?.cancel()
+            bufferingDebounceWorkItem = nil
+            if !isBuffering {
+                isBuffering = true
+                delegate?.mpvMetalView(self, onBufferingChanged: true)
+                delegate?.mpvMetalView(
+                    self,
+                    onPlaybackStateChanged: isPlaying,
+                    isBuffering: true,
+                    rate: currentRate
+                )
+            }
+            return
+        }
+
+        if isBuffering || bufferingDebounceWorkItem != nil {
+            return
+        }
+        stateLock.lock()
+        let expectedToken = currentLoadToken
+        stateLock.unlock()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.bufferingDebounceWorkItem = nil
+            self.stateLock.lock()
+            let stillValid = !self.isDestroyed && self.currentLoadToken == expectedToken
+            self.stateLock.unlock()
+            guard stillValid, self.rawPausedForCache, self.isPlaying, !self.isBuffering else {
+                return
+            }
+            self.isBuffering = true
+            self.delegate?.mpvMetalView(self, onBufferingChanged: true)
+            self.delegate?.mpvMetalView(
+                self,
+                onPlaybackStateChanged: self.isPlaying,
+                isBuffering: true,
+                rate: self.currentRate
+            )
+        }
+        bufferingDebounceWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func configureAudioSessionForMpv() {
@@ -2023,6 +2155,7 @@ public final class MarcoMpvMetalView: UIView {
         if tier == .mpvMetalHardware {
             target.setPropertyString("hwdec-image-format", value: "auto")
         }
+        syncHighFpsSpeedTuning(force: true)
         #endif
     }
 
@@ -2055,7 +2188,7 @@ public final class MarcoMpvMetalView: UIView {
             target.setPropertyString("hdr-compute-peak", value: "no")
         }
         for (key, value) in props.sorted(by: { $0.key < $1.key }) {
-            if key == "hwdec" || key == "vd-lavc-threads" { continue }
+            if key == "hwdec" || key == "vd-lavc-threads" || key == "glsl-shaders" { continue }
             if key == "target-prim" || key == "target-trc" { continue }
             if key == "hdr-compute-peak" {
                 if !didOverrideMpvColorForDv5 {
@@ -2072,9 +2205,13 @@ public final class MarcoMpvMetalView: UIView {
             }
             target.setPropertyString(key, value: value)
         }
-        if plan.thermalDowngradeActive && anime4kEnabled {
-            target.setPropertyString("glsl-shaders", value: "")
+        if let tuning = activeDirectStreamTuning {
+            target.setPropertyString("stream-lavf-o", value: tuning.streamLavfOptions)
+            target.setPropertyString("cache-pause", value: tuning.cachePause)
+            target.setPropertyString("cache-pause-wait", value: tuning.cachePauseWaitSeconds)
+            target.setPropertyString("demuxer-readahead-secs", value: tuning.readaheadSeconds)
         }
+        syncHighFpsSpeedTuning(force: true)
         updateDolbyVisionColorPipelineState()
     }
     #endif
@@ -2145,6 +2282,11 @@ public final class MarcoMpvMetalView: UIView {
         dvProbeTask = nil
         dvRpuEnrichmentTask?.cancel()
         dvRpuEnrichmentTask = nil
+        bufferingDebounceWorkItem?.cancel()
+        bufferingDebounceWorkItem = nil
+        rawPausedForCache = false
+        activeDirectStreamTuning = nil
+        lastProgressPositionForBufferingClearMs = -1
         hasEmittedFatalErrorForCurrentLoad = false
         hasEmittedCompletionForCurrentLoad = false
         hasLoadedCurrentFile = false
@@ -2228,33 +2370,45 @@ public final class MarcoMpvMetalView: UIView {
         currentStreamProbeHeaders = probeHeaders
         didAttemptDvRpuEnrichmentForCurrentLoad = false
 
+        let hasDvHint = DolbyVisionStreamProbe.hasDolbyVisionHint(
+            title: title,
+            originalUrl: currentStreamOriginalUrlHint,
+            remarks: videoRemarks
+        )
+        let directTuning = IosMpvProfile.resolveDirectStreamTuning(
+            url: url,
+            originalUrlHint: currentStreamOriginalUrlHint,
+            isLive: isLive,
+            isHighRamDevice: IosMpvProfile.isHighRamDevice(ProcessInfo.processInfo.physicalMemory),
+            hasDolbyVisionHint: hasDvHint
+        )
+        activeDirectStreamTuning = directTuning
+
         target.setPropertyString("user-agent", value: headerConfig.userAgent)
         target.setPropertyString("referrer", value: headerConfig.referrer)
         // Pass comma-safe header array directly via MPV_FORMAT_NODE_ARRAY so User-Agent, Accept,
         // Accept-Language, and Cookie values containing commas remain 100% intact.
         target.setHttpHeaderFields(headerConfig.httpHeaderFields)
-        target.setPropertyString("tls-verify", value: "no")
-        target.setPropertyString("network-timeout", value: "15")
         target.setPropertyString("cache", value: "yes")
-        target.setPropertyString("cache-pause-initial", value: "no")
-        target.setPropertyString("cache-pause-wait", value: "1")
-        target.setPropertyString("demuxer-readahead-secs", value: isLive ? "5" : "20")
-        target.setPropertyString("demuxer-lavf-o", value: Self.defaultDemuxerLavfOptions)
-        target.setPropertyString("stream-lavf-o", value: Self.defaultStreamLavfOptions)
-        target.setPropertyString("cache-secs", value: isLive ? "6" : "28")
         if let plan = adaptivePlan ?? activeAdaptivePlan {
             applyAdaptivePlanToBridge(plan, target: target)
         } else {
             target.setPropertyString("hwdec", value: activeDecoderTier.mpvHwdecValue)
             target.setPropertyString("vd-lavc-threads", value: activeDecoderTier.mpvLavcThreadsValue)
         }
-        // Re-assert fast-start & resilient demuxer options after adaptive plan application.
+        // Apply container-aware fast-start demuxer & cache policy after adaptive plan application
+        // without clobbering RAM-tiered readahead or setting conflicting `cache-secs`.
         target.setPropertyString("demuxer-lavf-o", value: Self.defaultDemuxerLavfOptions)
-        target.setPropertyString("stream-lavf-o", value: Self.defaultStreamLavfOptions)
+        target.setPropertyString("stream-lavf-o", value: directTuning.streamLavfOptions)
+        target.setPropertyString("cache-pause", value: directTuning.cachePause)
         target.setPropertyString("cache-pause-initial", value: "no")
-        target.setPropertyString("cache-pause-wait", value: "1")
-        target.setPropertyString("demuxer-readahead-secs", value: isLive ? "5" : "20")
-        target.setPropertyString("network-timeout", value: "15")
+        target.setPropertyString("cache-pause-wait", value: directTuning.cachePauseWaitSeconds)
+        target.setPropertyString("demuxer-readahead-secs", value: directTuning.readaheadSeconds)
+        target.setPropertyString("demuxer-lavf-probesize", value: directTuning.probesizeBytes)
+        target.setPropertyString("demuxer-lavf-analyzeduration", value: directTuning.analyzeDurationSeconds)
+        target.setPropertyString("hr-seek", value: "default")
+        target.setPropertyString("hr-seek-framedrop", value: "yes")
+        target.setPropertyString("network-timeout", value: isLive ? "12" : "20")
         target.setPropertyString("tls-verify", value: "no")
         if startPositionMs > 0 && !isLive {
             let startSec = String(format: "%.3f", Double(startPositionMs) / 1000.0)
@@ -2266,6 +2420,7 @@ public final class MarcoMpvMetalView: UIView {
         target.setPropertyString("pause", value: "no")
         isPlaying = true
         target.setPropertyString("speed", value: String(format: "%.2f", isLive ? 1.0 : currentRate))
+        syncHighFpsSpeedTuning(force: true)
         syncPresentationDisplayLink()
         let currentMode = aspectMode
         applyAspectModeToBridge(currentMode)
@@ -2279,7 +2434,7 @@ public final class MarcoMpvMetalView: UIView {
             target.command(["loadfile", url.absoluteString, "replace"])
             if !isLive {
                 // Bounded failsafe so initial file-sync frame hold can never stall first-frame display.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.60) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                     self?.releaseInitialFrameHoldIfNeeded(forLoadToken: activeLoadToken, preferFreshRender: false)
                 }
             }
@@ -2301,20 +2456,24 @@ public final class MarcoMpvMetalView: UIView {
             return
         }
 
-        let hasDvHint = DolbyVisionStreamProbe.hasDolbyVisionHint(
-            title: title,
-            originalUrl: currentStreamOriginalUrlHint,
-            remarks: videoRemarks
-        )
-        if hasDvHint {
-            // Bounded 450ms pre-load Range sniff for Dolby Vision hinted streams:
-            // locks exact DV5 vs DV7/8 color targets, RPU reshaping LUTs, and Metal EDR layer
-            // BEFORE frame 0 decodes so zero distorted green/magenta frames ever hit the screen.
+        if url.isFileURL {
+            startBackgroundDolbyVisionProbe(
+                url: url,
+                probeHeaders: probeHeaders,
+                loadToken: activeLoadToken
+            )
+            issueLoadFile()
+            return
+        }
+
+        if directTuning.shouldRunStartupNetworkDvProbe {
+            // Bounded 280ms pre-load Range sniff strictly for direct remote streams carrying an
+            // explicit Dolby Vision cue; never opens a second competing HTTP probe during startup.
             dvProbeTask = Task { [weak self] in
                 let quickResult = await DolbyVisionStreamProbe.shared.probe(
                     url: url,
                     headers: probeHeaders,
-                    timeoutSeconds: 0.45
+                    timeoutSeconds: 0.28
                 )
                 guard !Task.isCancelled else { return }
                 await MainActor.run { [weak self] in
@@ -2330,23 +2489,11 @@ public final class MarcoMpvMetalView: UIView {
                             probeHeaders: probeHeaders,
                             loadToken: activeLoadToken
                         )
-                        issueLoadFile()
-                    } else {
-                        issueLoadFile()
-                        self.startBackgroundDolbyVisionProbe(
-                            url: url,
-                            probeHeaders: probeHeaders,
-                            loadToken: activeLoadToken
-                        )
                     }
+                    issueLoadFile()
                 }
             }
         } else {
-            startBackgroundDolbyVisionProbe(
-                url: url,
-                probeHeaders: probeHeaders,
-                loadToken: activeLoadToken
-            )
             issueLoadFile()
         }
         #endif
@@ -2488,7 +2635,13 @@ public final class MarcoMpvMetalView: UIView {
         #if canImport(MarcoNativeBridges)
         configureAudioSessionForMpv()
         bridge?.setPropertyString("pause", value: "no")
+        if let target = bridge {
+            rawPausedForCache = target.getPropertyFlag("paused-for-cache", defaultValue: rawPausedForCache)
+        }
         #endif
+        if rawPausedForCache {
+            updateEffectiveBufferingState(pausedForCache: true)
+        }
         syncPresentationDisplayLink()
         delegate?.mpvMetalView(
             self,
@@ -2503,6 +2656,7 @@ public final class MarcoMpvMetalView: UIView {
         #if canImport(MarcoNativeBridges)
         bridge?.setPropertyString("pause", value: "yes")
         #endif
+        updateEffectiveBufferingState(pausedForCache: false, forceImmediateClear: true)
         syncPresentationDisplayLink()
         delegate?.mpvMetalView(
             self,
@@ -2515,10 +2669,11 @@ public final class MarcoMpvMetalView: UIView {
     public func seek(toMs positionMs: Int64) {
         let clampedMs = max(0, positionMs)
         currentPositionMs = clampedMs
+        lastProgressPositionForBufferingClearMs = -1
         hasEmittedCompletionForCurrentLoad = false
         #if canImport(MarcoNativeBridges)
         let sec = String(format: "%.3f", Double(clampedMs) / 1000.0)
-        bridge?.command(["seek", sec, "absolute", "exact"])
+        bridge?.command(["seek", sec, "absolute"])
         #endif
     }
 
@@ -2530,6 +2685,7 @@ public final class MarcoMpvMetalView: UIView {
             bridge?.setPropertyString("speed", value: String(format: "%.2f", clamped))
         }
         #endif
+        syncHighFpsSpeedTuning()
         syncPresentationDisplayLink()
     }
 
@@ -2562,18 +2718,20 @@ public final class MarcoMpvMetalView: UIView {
 
     public func setAnime4kEnabled(_ enabled: Bool, shaderPath: String? = nil) {
         anime4kEnabled = enabled
+        if let explicit = shaderPath?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            activeAnime4kShaderPath = explicit
+        } else if !enabled {
+            activeAnime4kShaderPath = ""
+        }
         #if canImport(MarcoNativeBridges)
         guard let target = bridge else { return }
-        if !enabled {
+        if !enabled || (lastAppliedSpeedTuning?.bypassGlslShaders == true) {
             target.setPropertyString("glsl-shaders", value: "")
             return
         }
-        let resolvedChain: String
-        if let explicit = shaderPath?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
-            resolvedChain = explicit
-        } else {
-            resolvedChain = Self.resolveBundledAnime4kShaderChain()
-        }
+        let resolvedChain = activeAnime4kShaderPath.isEmpty
+            ? Self.resolveBundledAnime4kShaderChain()
+            : activeAnime4kShaderPath
         target.setPropertyString("glsl-shaders", value: resolvedChain)
         #endif
     }
@@ -2730,6 +2888,11 @@ public final class MarcoMpvMetalView: UIView {
         dvProbeTask = nil
         dvRpuEnrichmentTask?.cancel()
         dvRpuEnrichmentTask = nil
+        bufferingDebounceWorkItem?.cancel()
+        bufferingDebounceWorkItem = nil
+        rawPausedForCache = false
+        activeDirectStreamTuning = nil
+        lastProgressPositionForBufferingClearMs = -1
         currentStreamUrl = nil
         currentStreamProbeHeaders = [:]
         didAttemptDvRpuEnrichmentForCurrentLoad = false
@@ -2791,6 +2954,7 @@ public final class MarcoMpvMetalView: UIView {
         lastAppliedExplicitMpvTargetPrim = ""
         lastAppliedExplicitMpvTargetTrc = ""
         lastAppliedHdrCompositeDecision = nil
+        lastAppliedSpeedTuning = nil
         flushTextureCache()
     }
 
@@ -2799,6 +2963,10 @@ public final class MarcoMpvMetalView: UIView {
         dvProbeTask = nil
         dvRpuEnrichmentTask?.cancel()
         dvRpuEnrichmentTask = nil
+        bufferingDebounceWorkItem?.cancel()
+        bufferingDebounceWorkItem = nil
+        rawPausedForCache = false
+        activeDirectStreamTuning = nil
         currentStreamUrl = nil
         currentStreamProbeHeaders = [:]
         didAttemptDvRpuEnrichmentForCurrentLoad = false
@@ -3289,8 +3457,12 @@ public final class MarcoMpvMetalView: UIView {
         switch name {
         case "file-loaded":
             hasLoadedCurrentFile = true
-            isBuffering = false
-            delegate?.mpvMetalView(self, onBufferingChanged: false)
+            if let target = bridge {
+                rawPausedForCache = target.getPropertyFlag("paused-for-cache", defaultValue: false)
+            }
+            if !rawPausedForCache {
+                updateEffectiveBufferingState(pausedForCache: false, forceImmediateClear: true)
+            }
             var didMountPendingSub = false
             if !pendingExternalSubtitles.isEmpty {
                 let queued = pendingExternalSubtitles
@@ -3335,7 +3507,10 @@ public final class MarcoMpvMetalView: UIView {
                 preferFreshRender: didChangeMpvColor
             )
             if anime4kEnabled {
-                setAnime4kEnabled(true)
+                setAnime4kEnabled(
+                    true,
+                    shaderPath: activeAnime4kShaderPath.isEmpty ? nil : activeAnime4kShaderPath
+                )
             }
             _ = updateDrawableSizeIfNeeded()
             if !didChangeMpvColor {
@@ -3353,17 +3528,24 @@ public final class MarcoMpvMetalView: UIView {
             syncTrackSpecPropertiesFromBridge()
 
         case "playback-restart":
-            isBuffering = false
             if let target = bridge {
                 let paused = target.getPropertyFlag("pause", defaultValue: !isPlaying)
                 isPlaying = !paused
+                rawPausedForCache = target.getPropertyFlag("paused-for-cache", defaultValue: false)
+            } else {
+                rawPausedForCache = false
+            }
+            if isPlaying && rawPausedForCache {
+                updateEffectiveBufferingState(pausedForCache: true)
+            } else {
+                updateEffectiveBufferingState(pausedForCache: false, forceImmediateClear: true)
             }
             syncPresentationDisplayLink()
-            delegate?.mpvMetalView(self, onBufferingChanged: false)
+            delegate?.mpvMetalView(self, onBufferingChanged: isBuffering)
             delegate?.mpvMetalView(
                 self,
                 onPlaybackStateChanged: isPlaying,
-                isBuffering: false,
+                isBuffering: isBuffering,
                 rate: currentRate
             )
 
@@ -3403,6 +3585,9 @@ public final class MarcoMpvMetalView: UIView {
     private func emitCompletionOnce() {
         guard !hasEmittedCompletionForCurrentLoad else { return }
         hasEmittedCompletionForCurrentLoad = true
+        bufferingDebounceWorkItem?.cancel()
+        bufferingDebounceWorkItem = nil
+        rawPausedForCache = false
         isPlaying = false
         isBuffering = false
         syncPresentationDisplayLink()
@@ -3419,6 +3604,9 @@ public final class MarcoMpvMetalView: UIView {
     private func emitFatalErrorOnce(_ message: String) {
         guard !hasEmittedFatalErrorForCurrentLoad else { return }
         hasEmittedFatalErrorForCurrentLoad = true
+        bufferingDebounceWorkItem?.cancel()
+        bufferingDebounceWorkItem = nil
+        rawPausedForCache = false
         isPlaying = false
         isBuffering = false
         syncPresentationDisplayLink()
@@ -3436,7 +3624,25 @@ public final class MarcoMpvMetalView: UIView {
         switch name {
         case "time-pos":
             if let sec = (value as? NSNumber)?.doubleValue, sec.isFinite && sec >= 0 {
-                currentPositionMs = Int64((sec * 1000.0).rounded())
+                let nextPosMs = Int64((sec * 1000.0).rounded())
+                if lastProgressPositionForBufferingClearMs < 0 {
+                    lastProgressPositionForBufferingClearMs = nextPosMs
+                } else if abs(nextPosMs - lastProgressPositionForBufferingClearMs) >= 80 {
+                    lastProgressPositionForBufferingClearMs = nextPosMs
+                    if isPlaying && (isBuffering || bufferingDebounceWorkItem != nil) {
+                        var stillCaching = rawPausedForCache
+                        #if canImport(MarcoNativeBridges)
+                        if let target = bridge {
+                            stillCaching = target.getPropertyFlag("paused-for-cache", defaultValue: false)
+                            rawPausedForCache = stillCaching
+                        }
+                        #endif
+                        if !stillCaching {
+                            updateEffectiveBufferingState(pausedForCache: false, forceImmediateClear: true)
+                        }
+                    }
+                }
+                currentPositionMs = nextPosMs
                 currentBufferedMs = currentPositionMs + Int64((max(0, lastDemuxerCacheDurationSec) * 1000.0).rounded())
                 let now = CACurrentMediaTime()
                 if now - lastPositionDispatchTime >= 0.08 {
@@ -3487,6 +3693,11 @@ public final class MarcoMpvMetalView: UIView {
         case "pause":
             if let paused = (value as? NSNumber)?.boolValue {
                 isPlaying = !paused
+                if paused {
+                    updateEffectiveBufferingState(pausedForCache: false, forceImmediateClear: true)
+                } else if rawPausedForCache {
+                    updateEffectiveBufferingState(pausedForCache: true)
+                }
                 syncPresentationDisplayLink()
                 delegate?.mpvMetalView(
                     self,
@@ -3498,19 +3709,14 @@ public final class MarcoMpvMetalView: UIView {
 
         case "paused-for-cache":
             if let caching = (value as? NSNumber)?.boolValue {
-                isBuffering = caching
-                delegate?.mpvMetalView(self, onBufferingChanged: caching)
-                delegate?.mpvMetalView(
-                    self,
-                    onPlaybackStateChanged: isPlaying,
-                    isBuffering: caching,
-                    rate: currentRate
-                )
+                rawPausedForCache = caching
+                updateEffectiveBufferingState(pausedForCache: caching)
             }
 
         case "speed":
             if let spd = (value as? NSNumber)?.floatValue, spd.isFinite && spd > 0 {
                 currentRate = spd
+                syncHighFpsSpeedTuning()
                 syncPresentationDisplayLink()
                 delegate?.mpvMetalView(
                     self,
@@ -3589,6 +3795,7 @@ public final class MarcoMpvMetalView: UIView {
         case "container-fps":
             if let fps = (value as? NSNumber)?.doubleValue, fps.isFinite && fps > 0 {
                 rawContainerFps = fps
+                syncHighFpsSpeedTuning()
                 syncPresentationDisplayLink()
                 rebuildAndEmitTrackSpec()
             }
@@ -3601,6 +3808,7 @@ public final class MarcoMpvMetalView: UIView {
                 // Only rebuild badges/layout if container-fps is absent AND whole-frame FPS changed,
                 // preventing 23.97/23.98 jitter from triggering per-frame HUD badge & stage relayout.
                 if rawContainerFps <= 1.0 && abs(nextRounded - prevRounded) >= 1.0 {
+                    syncHighFpsSpeedTuning()
                     syncPresentationDisplayLink()
                     rebuildAndEmitTrackSpec()
                 }
@@ -3622,6 +3830,7 @@ public final class MarcoMpvMetalView: UIView {
 
         case "hwdec-current":
             currentHwdec = (value as? String) ?? ""
+            syncHighFpsSpeedTuning()
 
         case "track-list":
             if let json = value as? String, !json.isEmpty {
@@ -3711,6 +3920,7 @@ public final class MarcoMpvMetalView: UIView {
         if let chDesc = target.getPropertyString("audio-params/channels"), !chDesc.isEmpty { rawAudioChannelsDesc = chDesc }
         if let hw = target.getPropertyString("hwdec-current"), !hw.isEmpty { currentHwdec = hw }
 
+        syncHighFpsSpeedTuning()
         let didChangeMpvColor = updateDolbyVisionColorPipelineState()
         rebuildAndEmitTrackSpec()
         return didChangeMpvColor

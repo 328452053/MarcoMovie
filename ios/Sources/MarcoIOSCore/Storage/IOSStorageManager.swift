@@ -1118,6 +1118,8 @@ public final class IOSStorageManager: @unchecked Sendable {
     private var standaloneLivesCache: [StandaloneLiveSource] = []
     private var disabledBundledLivesCache: Set<String> = []
     private var privateDisabledBundledLivesCache: Set<String> = []
+    private var bundledLiveOverridesCache: [String: BundledLiveOverride] = [:]
+    private var privateBundledLiveOverridesCache: [String: BundledLiveOverride] = [:]
     private var siteOverridesCache: [String: SiteOverride] = [:]
     private var privateSiteOverridesCache: [String: SiteOverride] = [:]
     private var pickerSiteOrderCache: [String] = []
@@ -1337,6 +1339,8 @@ public final class IOSStorageManager: @unchecked Sendable {
         standaloneLivesCache = readCodable(from: file("standalone_lives.json")) ?? []
         disabledBundledLivesCache = Set(readCodable(from: file("disabled_bundled_lives.json")) as [String]? ?? [])
         privateDisabledBundledLivesCache = Set(readCodable(from: file("private_disabled_bundled_lives.json")) as [String]? ?? [])
+        bundledLiveOverridesCache = readCodable(from: file("bundled_live_overrides.json")) ?? [:]
+        privateBundledLiveOverridesCache = readCodable(from: file("private_bundled_live_overrides.json")) ?? [:]
         siteOverridesCache = readCodable(from: file("site_overrides.json")) ?? [:]
         privateSiteOverridesCache = readCodable(from: file("private_site_overrides.json")) ?? [:]
         pickerSiteOrderCache = readCodable(from: file("picker_site_order.json")) ?? []
@@ -1450,6 +1454,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         activeDepotUrl: String = "",
         activeDepotName: String = "",
         depots: [CmsDepot]? = nil,
+        replaceDepotMetadata: Bool = false,
         nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
     ) throws -> (entry: SubscriptionEntry, config: CmsConfig) {
         let cleanUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1534,9 +1539,15 @@ public final class IOSStorageManager: @unchecked Sendable {
             || effectiveGroup.contains("隐私")
             || effectiveGroup.contains("私密")
         let effectiveEnabled = enabled ?? existingSnapshot?.enabled ?? true
-        let effectiveWarehouse = !cleanWarehouse.isEmpty ? cleanWarehouse : (existingSnapshot?.warehouseUrl ?? "")
-        let effectiveActiveDepotUrl = !cleanDepotUrl.isEmpty ? cleanDepotUrl : (existingSnapshot?.activeDepotUrl ?? "")
-        let effectiveActiveDepot = !cleanDepotName.isEmpty ? cleanDepotName : (existingSnapshot?.activeDepotName ?? "")
+        let effectiveWarehouse = replaceDepotMetadata
+            ? cleanWarehouse
+            : (!cleanWarehouse.isEmpty ? cleanWarehouse : (existingSnapshot?.warehouseUrl ?? ""))
+        let effectiveActiveDepotUrl = replaceDepotMetadata
+            ? cleanDepotUrl
+            : (!cleanDepotUrl.isEmpty ? cleanDepotUrl : (existingSnapshot?.activeDepotUrl ?? ""))
+        let effectiveActiveDepot = replaceDepotMetadata
+            ? cleanDepotName
+            : (!cleanDepotName.isEmpty ? cleanDepotName : (existingSnapshot?.activeDepotName ?? ""))
 
         let subId: String = {
             if let prevId = existingSnapshot?.id, !prevId.isEmpty { return prevId }
@@ -1618,6 +1629,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         let rawDepots: [CmsDepot] = {
             if let explicitDepots = depots, !explicitDepots.isEmpty { return explicitDepots }
             if !parsed.depots.isEmpty { return parsed.depots }
+            if replaceDepotMetadata { return [] }
             if let idx = existingIdx { return subscriptionsCache[idx].depots }
             return []
         }()
@@ -1632,7 +1644,7 @@ public final class IOSStorageManager: @unchecked Sendable {
 
         let effectiveFormat: String = {
             if !normalizedDepots.isEmpty || !effectiveWarehouse.isEmpty { return "多仓" }
-            if let idx = existingIdx, !subscriptionsCache[idx].format.isEmpty {
+            if !replaceDepotMetadata, let idx = existingIdx, !subscriptionsCache[idx].format.isEmpty {
                 return subscriptionsCache[idx].format
             }
             return "JSON"
@@ -1694,13 +1706,32 @@ public final class IOSStorageManager: @unchecked Sendable {
             writeCodableAtomically(privatePreferencesCache, to: file("private_preferences.json"))
         }
 
-        if !effectivePrivate {
-            let syncKey = WebDavSyncService.canonicalSubscriptionSyncKey(
-                url: entry.url,
-                rawContent: entry.rawContent,
-                warehouseUrl: entry.warehouseUrl
+        let newSyncKey = WebDavSyncService.canonicalSubscriptionSyncKey(
+            url: entry.url,
+            rawContent: entry.rawContent,
+            warehouseUrl: entry.warehouseUrl
+        )
+        var tombstonesDirty = false
+        if let prev = previousEntry,
+           (!prev.rawContent.isEmpty || !prev.url.isEmpty || !prev.warehouseUrl.isEmpty),
+           !prev.isEffectivelyPrivate
+        {
+            let oldSyncKey = WebDavSyncService.canonicalSubscriptionSyncKey(
+                url: prev.url,
+                rawContent: prev.rawContent,
+                warehouseUrl: prev.warehouseUrl
             )
-            tombstonesCache.removeValue(forKey: "sub:\(syncKey)")
+            if effectivePrivate || oldSyncKey != newSyncKey {
+                recordTombstoneLocked(key: "sub:\(oldSyncKey)", timestampMs: max(nowMs, prev.updatedAt + 1))
+                tombstonesDirty = true
+            }
+        }
+        if !effectivePrivate {
+            if tombstonesCache.removeValue(forKey: "sub:\(newSyncKey)") != nil {
+                tombstonesDirty = true
+            }
+        }
+        if tombstonesDirty {
             writeCodableAtomically(tombstonesCache, to: file("tombstones.json"))
         }
         writeCodableAtomically(subscriptionsCache, to: file("subscriptions.json"))
@@ -1728,6 +1759,30 @@ public final class IOSStorageManager: @unchecked Sendable {
             recordTombstoneLocked(key: "sub:\(syncKey)", timestampMs: max(nowMs, target.updatedAt + 1))
         }
         subscriptionsCache.removeAll { $0.id == id }
+        let cleanRemovedId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanRemovedId.isEmpty {
+            let liveKeyPrefix = "\(cleanRemovedId)|"
+            let oldPubOvCount = bundledLiveOverridesCache.count
+            bundledLiveOverridesCache = bundledLiveOverridesCache.filter { !$0.key.hasPrefix(liveKeyPrefix) }
+            if bundledLiveOverridesCache.count != oldPubOvCount {
+                writeCodableAtomically(bundledLiveOverridesCache, to: file("bundled_live_overrides.json"))
+            }
+            let oldPrivOvCount = privateBundledLiveOverridesCache.count
+            privateBundledLiveOverridesCache = privateBundledLiveOverridesCache.filter { !$0.key.hasPrefix(liveKeyPrefix) }
+            if privateBundledLiveOverridesCache.count != oldPrivOvCount {
+                writeCodableAtomically(privateBundledLiveOverridesCache, to: file("private_bundled_live_overrides.json"))
+            }
+            let oldPubDisCount = disabledBundledLivesCache.count
+            disabledBundledLivesCache = disabledBundledLivesCache.filter { !$0.hasPrefix(liveKeyPrefix) }
+            if disabledBundledLivesCache.count != oldPubDisCount {
+                writeCodableAtomically(Array(disabledBundledLivesCache).sorted(), to: file("disabled_bundled_lives.json"))
+            }
+            let oldPrivDisCount = privateDisabledBundledLivesCache.count
+            privateDisabledBundledLivesCache = privateDisabledBundledLivesCache.filter { !$0.hasPrefix(liveKeyPrefix) }
+            if privateDisabledBundledLivesCache.count != oldPrivDisCount {
+                writeCodableAtomically(Array(privateDisabledBundledLivesCache).sorted(), to: file("private_disabled_bundled_lives.json"))
+            }
+        }
         pruneParsedSubscriptionCacheLocked()
         syncMetadataTrackersLocked(additionalSubs: removedTarget.map { [$0] } ?? [])
         mutationVersionCounter &+= 1
@@ -2057,6 +2112,8 @@ public final class IOSStorageManager: @unchecked Sendable {
         let capturedVersion = configVersion
         let allSubsSnapshot = subscriptionsCache
         let livesSnap = standaloneLivesCache
+        let pubBundledLiveOverridesSnap = bundledLiveOverridesCache
+        let privBundledLiveOverridesSnap = privateBundledLiveOverridesCache
         let pubOverridesSnap = siteOverridesCache
         let pubRemovedSnap = pickerRemovedSitesCache
         let pubOrderSnap = pickerSiteOrderCache
@@ -2191,11 +2248,17 @@ public final class IOSStorageManager: @unchecked Sendable {
             appendVirtualSite(site, ownerLabel: isPrivateActive ? "隐私网盘" : "个人网盘")
         }
 
+        let (resolvedLives, didOverrideLives) = Self.applyBundledLiveOverrides(
+            to: rawConfig.lives,
+            publicOverrides: pubBundledLiveOverridesSnap,
+            privateOverrides: privBundledLiveOverridesSnap
+        )
+
         let combinedConfig: CmsConfig
-        if addedVirtualSite {
+        if addedVirtualSite || didOverrideLives {
             combinedConfig = CmsConfig(
                 sites: mergedSites,
-                lives: rawConfig.lives,
+                lives: resolvedLives,
                 depots: rawConfig.depots,
                 parses: rawConfig.parses,
                 rules: rawConfig.rules,
@@ -3511,6 +3574,9 @@ public final class IOSStorageManager: @unchecked Sendable {
     }
 
     public static func bundledLiveDisableKey(for live: LiveSource) -> String {
+        if !live.overrideIdentityKey.isEmpty {
+            return live.overrideIdentityKey
+        }
         let trimmedUrl = live.url.trimmingCharacters(in: .whitespacesAndNewlines)
         let urlToken: String
         if trimmedUrl.count > 256 || trimmedUrl.prefix(5).lowercased() == "data:" {
@@ -3559,6 +3625,109 @@ public final class IOSStorageManager: @unchecked Sendable {
             bumpConfigVersionLocked()
             writeCodableAtomically(Array(disabledBundledLivesCache).sorted(), to: file("disabled_bundled_lives.json"))
         }
+    }
+
+    public func bundledLiveOverride(for live: LiveSource, isPrivate: Bool? = nil) -> BundledLiveOverride? {
+        let key = Self.bundledLiveDisableKey(for: live)
+        let usePrivate = isPrivate ?? live.isEffectivelyPrivate
+        lock.lock()
+        defer { lock.unlock() }
+        return usePrivate ? privateBundledLiveOverridesCache[key] : bundledLiveOverridesCache[key]
+    }
+
+    public func upsertBundledLiveOverride(
+        _ overrideValue: BundledLiveOverride,
+        for live: LiveSource,
+        isPrivate: Bool? = nil
+    ) {
+        let key = Self.bundledLiveDisableKey(for: live)
+        let usePrivate = isPrivate ?? live.isEffectivelyPrivate
+        lock.lock()
+        defer { lock.unlock() }
+        if usePrivate {
+            if overrideValue.isEmpty {
+                privateBundledLiveOverridesCache.removeValue(forKey: key)
+            } else {
+                privateBundledLiveOverridesCache[key] = overrideValue
+            }
+            bumpConfigVersionLocked()
+            writeCodableAtomically(privateBundledLiveOverridesCache, to: file("private_bundled_live_overrides.json"))
+        } else {
+            if overrideValue.isEmpty {
+                bundledLiveOverridesCache.removeValue(forKey: key)
+            } else {
+                bundledLiveOverridesCache[key] = overrideValue
+            }
+            bumpConfigVersionLocked()
+            writeCodableAtomically(bundledLiveOverridesCache, to: file("bundled_live_overrides.json"))
+        }
+    }
+
+    public func removeBundledLiveOverride(for live: LiveSource, isPrivate: Bool? = nil) {
+        let key = Self.bundledLiveDisableKey(for: live)
+        let usePrivate = isPrivate ?? live.isEffectivelyPrivate
+        lock.lock()
+        defer { lock.unlock() }
+        if usePrivate {
+            guard privateBundledLiveOverridesCache.removeValue(forKey: key) != nil else { return }
+            bumpConfigVersionLocked()
+            writeCodableAtomically(privateBundledLiveOverridesCache, to: file("private_bundled_live_overrides.json"))
+        } else {
+            guard bundledLiveOverridesCache.removeValue(forKey: key) != nil else { return }
+            bumpConfigVersionLocked()
+            writeCodableAtomically(bundledLiveOverridesCache, to: file("bundled_live_overrides.json"))
+        }
+    }
+
+    private static func applyBundledLiveOverrides(
+        to lives: [LiveSource],
+        publicOverrides: [String: BundledLiveOverride],
+        privateOverrides: [String: BundledLiveOverride]
+    ) -> (lives: [LiveSource], changed: Bool) {
+        guard !publicOverrides.isEmpty || !privateOverrides.isEmpty else {
+            return (lives, false)
+        }
+        var changed = false
+        var out: [LiveSource] = []
+        out.reserveCapacity(lives.count)
+        for item in lives {
+            if item.subscriptionId.hasPrefix("standalone_live:") {
+                out.append(item)
+                continue
+            }
+            let baseKey = bundledLiveDisableKey(for: item)
+            let ov = item.isEffectivelyPrivate ? privateOverrides[baseKey] : publicOverrides[baseKey]
+            guard let ov = ov, !ov.isEmpty else {
+                out.append(item)
+                continue
+            }
+            var mutated = item
+            mutated.overrideIdentityKey = baseKey
+            if let customName = ov.name?.trimmingCharacters(in: .whitespacesAndNewlines), !customName.isEmpty {
+                mutated.name = customName
+            }
+            if let customInline = ov.inlineContent, !customInline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                mutated.inlineContent = customInline
+                mutated.url = ov.url?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            } else if let customUrl = ov.url?.trimmingCharacters(in: .whitespacesAndNewlines), !customUrl.isEmpty {
+                mutated.url = customUrl
+                mutated.inlineContent = ""
+            }
+            if let customUa = ov.userAgent?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                for existingKey in Array(mutated.headers.keys) where existingKey.caseInsensitiveCompare("User-Agent") == .orderedSame {
+                    mutated.headers.removeValue(forKey: existingKey)
+                }
+                if !customUa.isEmpty {
+                    mutated.headers["User-Agent"] = customUa
+                }
+            }
+            if let customLogo = ov.logoTemplate?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                mutated.logoTemplate = customLogo
+            }
+            out.append(mutated)
+            changed = true
+        }
+        return (out, changed)
     }
 
     public func publicSiteOverrides() -> [String: SiteOverride] {
@@ -6137,6 +6306,8 @@ public final class IOSStorageManager: @unchecked Sendable {
         standaloneLivesCache = []
         disabledBundledLivesCache = []
         privateDisabledBundledLivesCache = []
+        bundledLiveOverridesCache = [:]
+        privateBundledLiveOverridesCache = [:]
         siteOverridesCache = [:]
         privateSiteOverridesCache = [:]
         pickerSiteOrderCache = []

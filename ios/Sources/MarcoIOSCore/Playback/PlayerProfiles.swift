@@ -176,7 +176,8 @@ public enum IosMpvProfile {
             "demuxer-max-bytes": "\(tier.maxBytes)",
             "demuxer-max-back-bytes": "\(tier.maxBackBytes)",
             "demuxer-readahead-secs": "\(tier.readaheadSecs)",
-            "hr-seek": "yes",
+            "hr-seek": "default",
+            "hr-seek-framedrop": "yes",
             "sub-ass-override": "strip",
             "sub-font-provider": "none",
             "embeddedfonts": "no",
@@ -202,8 +203,9 @@ public enum IosMpvProfile {
     }
 
     /// Adaptive ProMotion display-link refresh range & vsync frame-pacing plan for `MarcoMpvMetalView`
-    /// and `MMMpvNativeBridge` so 60FPS (and high-FPS) videos played at >1.0x speed lock smoothly to
-    /// 120Hz ProMotion where supported and maintain uniform vsync cadence on 60Hz displays.
+    /// and `MMMpvNativeBridge` so 50/60FPS normal playback and >1.0x speed-ups lock smoothly to
+    /// 120Hz ProMotion where supported and maintain uniform PTS cadence on 60Hz displays without
+    /// parking frames behind a Main-Thread CADisplayLink gate.
     public struct FramePacingPlan: Equatable, Sendable {
         public let sourceFps: Double
         public let playbackRate: Double
@@ -213,6 +215,7 @@ public enum IosMpvProfile {
         public let preferredDisplayHz: Float
         public let effectiveDisplayCapHz: Double
         public let shouldThrottleExcessRenders: Bool
+        public let gatesMetalPresentationOnVsync: Bool
 
         public init(
             sourceFps: Double,
@@ -222,7 +225,8 @@ public enum IosMpvProfile {
             maximumDisplayHz: Float,
             preferredDisplayHz: Float,
             effectiveDisplayCapHz: Double,
-            shouldThrottleExcessRenders: Bool
+            shouldThrottleExcessRenders: Bool,
+            gatesMetalPresentationOnVsync: Bool = false
         ) {
             self.sourceFps = sourceFps
             self.playbackRate = playbackRate
@@ -232,6 +236,7 @@ public enum IosMpvProfile {
             self.preferredDisplayHz = preferredDisplayHz
             self.effectiveDisplayCapHz = effectiveDisplayCapHz
             self.shouldThrottleExcessRenders = shouldThrottleExcessRenders
+            self.gatesMetalPresentationOnVsync = gatesMetalPresentationOnVsync
         }
     }
 
@@ -256,18 +261,14 @@ public enum IosMpvProfile {
         let capHz: Double
 
         if supportsProMotion120 {
-            if effectiveFps > 62.0 {
-                // Ramp ProMotion display up to 120Hz so 60fps @ 1.25x-2.0x (75-120fps) presents
-                // natively with 8.33ms vsync granularity instead of stuttering on a 60Hz floor.
+            if effectiveFps >= 48.0 || safeSourceFps >= 48.0 {
+                // Unlock 120Hz ProMotion for BOTH 50/59.94/60fps @ 1.0x AND >1.0x speed-ups (75-180fps)
+                // so 59.94/60fps presents natively with 8.33ms vsync granularity (eliminating 59.94-on-60Hz
+                // beat drops) while 24/25/30fps @ 1.0x stays power-efficient at 60Hz.
                 minHz = 80.0
                 maxHz = Float(min(safeDisplayMaxHz, 120.0))
                 preferredHz = Float(min(safeDisplayMaxHz, 120.0))
                 capHz = min(safeDisplayMaxHz, 120.0)
-            } else if effectiveFps > 32.0 {
-                minHz = 60.0
-                maxHz = Float(min(safeDisplayMaxHz, 120.0))
-                preferredHz = 60.0
-                capHz = 60.0
             } else {
                 minHz = 30.0
                 maxHz = 60.0
@@ -282,6 +283,9 @@ public enum IosMpvProfile {
             capHz = Double(cappedMax)
         }
 
+        // Never gate CAMetalLayer drawable presentation behind a Main-Thread CADisplayLink poll:
+        // CAMetalLayer is already hardware-vsynced by iOS RenderServer, while MMMpvNativeBridge
+        // filters >displayHz frames directly on _renderQueue using exact media PTS.
         return FramePacingPlan(
             sourceFps: safeSourceFps,
             playbackRate: safeRate,
@@ -290,11 +294,292 @@ public enum IosMpvProfile {
             maximumDisplayHz: maxHz,
             preferredDisplayHz: preferredHz,
             effectiveDisplayCapHz: capHz,
-            shouldThrottleExcessRenders: effectiveFps > (capHz * 1.08)
+            shouldThrottleExcessRenders: effectiveFps > (capHz * 1.08),
+            gatesMetalPresentationOnVsync: false
         )
     }
 
-    /// Mirrors `MMMpvNativeBridge.mm`'s vsync-aware `MPV_RENDER_PARAM_SKIP_RENDERING` decision.
+    /// Exact media-PTS (`mpv_render_frame_info.target_time` in microseconds) Bresenham frame-skipper
+    /// mirroring `MMResolveTargetPtsPacing` in `MMMpvNativeBridge.mm`.
+    /// Coordinates automatically with decoder `vd-lavc-framedrop=nonref` so decoder B-frame drops
+    /// and VO skips never double-drop surviving reference frames.
+    public struct TargetPtsPacingDecision: Equatable, Sendable {
+        public let shouldSkip: Bool
+        public let nextAllowedTargetTimeUs: Int64
+        public let lastSeenTargetTimeUs: Int64
+
+        public init(
+            shouldSkip: Bool,
+            nextAllowedTargetTimeUs: Int64,
+            lastSeenTargetTimeUs: Int64
+        ) {
+            self.shouldSkip = shouldSkip
+            self.nextAllowedTargetTimeUs = nextAllowedTargetTimeUs
+            self.lastSeenTargetTimeUs = lastSeenTargetTimeUs
+        }
+    }
+
+    public static func resolveTargetPtsPacing(
+        frameTargetTimeUs: Int64,
+        frameFlags: UInt64 = 1,
+        nextAllowedTargetTimeUs: Int64,
+        lastSeenTargetTimeUs: Int64,
+        displayRefreshHz: Double,
+        effectiveVideoFps: Double,
+        consecutiveSkippedCount: Int
+    ) -> TargetPtsPacingDecision {
+        let redrawFlag: UInt64 = 1 << 1
+        let trackedLastSeen: Int64 = frameTargetTimeUs > 0 ? frameTargetTimeUs : lastSeenTargetTimeUs
+        if (frameFlags & redrawFlag) != 0
+            || frameTargetTimeUs <= 0
+            || !displayRefreshHz.isFinite || displayRefreshHz < 30.0
+            || !effectiveVideoFps.isFinite || effectiveVideoFps <= (displayRefreshHz * 1.08)
+        {
+            return TargetPtsPacingDecision(
+                shouldSkip: false,
+                nextAllowedTargetTimeUs: 0,
+                lastSeenTargetTimeUs: trackedLastSeen
+            )
+        }
+
+        let vsyncIntervalUs = max(1_000, Int64((1_000_000.0 / displayRefreshHz).rounded()))
+        let frameIntervalUs = max(500, Int64((1_000_000.0 / max(1.0, effectiveVideoFps)).rounded()))
+
+        if lastSeenTargetTimeUs > 0
+            && (frameTargetTimeUs < lastSeenTargetTimeUs
+                || (frameTargetTimeUs - lastSeenTargetTimeUs) > 250_000)
+        {
+            return TargetPtsPacingDecision(
+                shouldSkip: false,
+                nextAllowedTargetTimeUs: frameTargetTimeUs + vsyncIntervalUs,
+                lastSeenTargetTimeUs: frameTargetTimeUs
+            )
+        }
+
+        if nextAllowedTargetTimeUs <= 0 || consecutiveSkippedCount >= 4 {
+            return TargetPtsPacingDecision(
+                shouldSkip: false,
+                nextAllowedTargetTimeUs: frameTargetTimeUs + vsyncIntervalUs,
+                lastSeenTargetTimeUs: frameTargetTimeUs
+            )
+        }
+
+        let earlyToleranceUs = min(vsyncIntervalUs / 4, (frameIntervalUs * 2) / 5)
+        if frameTargetTimeUs < (nextAllowedTargetTimeUs - earlyToleranceUs) {
+            return TargetPtsPacingDecision(
+                shouldSkip: true,
+                nextAllowedTargetTimeUs: nextAllowedTargetTimeUs,
+                lastSeenTargetTimeUs: frameTargetTimeUs
+            )
+        }
+
+        var advanced = nextAllowedTargetTimeUs + vsyncIntervalUs
+        if advanced <= (frameTargetTimeUs + (frameIntervalUs / 2))
+            || advanced > (frameTargetTimeUs + vsyncIntervalUs + earlyToleranceUs)
+        {
+            advanced = frameTargetTimeUs + vsyncIntervalUs
+        }
+        return TargetPtsPacingDecision(
+            shouldSkip: false,
+            nextAllowedTargetTimeUs: advanced,
+            lastSeenTargetTimeUs: frameTargetTimeUs
+        )
+    }
+
+    /// Dynamic decoder & OpenGL ES scaler tuning for high-FPS accelerated playback (>1.0x):
+    /// switches from VO-only framedrop + 6-tap bicubic `spline36` to `decoder+vo`, non-reference
+    /// B-frame skipping (`nonref`), and single-pass hardware `bilinear` scaling when effective FPS
+    /// exceeds real-time mobile decode/shader bandwidth, restoring crisp `spline36` at 1.0x.
+    public struct HighFpsSpeedTuning: Equatable, Sendable {
+        public let framedrop: String
+        public let vdLavcFramedrop: String
+        public let scale: String
+        public let cscale: String
+        public let dscale: String
+        public let bypassGlslShaders: Bool
+
+        public init(
+            framedrop: String,
+            vdLavcFramedrop: String,
+            scale: String,
+            cscale: String,
+            dscale: String,
+            bypassGlslShaders: Bool
+        ) {
+            self.framedrop = framedrop
+            self.vdLavcFramedrop = vdLavcFramedrop
+            self.scale = scale
+            self.cscale = cscale
+            self.dscale = dscale
+            self.bypassGlslShaders = bypassGlslShaders
+        }
+    }
+
+    public static func resolveHighFpsSpeedTuning(
+        sourceFps: Double,
+        playbackRate: Double,
+        hwdecCurrent: String = "videotoolbox",
+        isThermallyConstrained: Bool = false
+    ) -> HighFpsSpeedTuning {
+        let baseScale = isThermallyConstrained ? "bilinear" : "spline36"
+        let baseDscale = isThermallyConstrained ? "bilinear" : "mitchell"
+        guard playbackRate.isFinite, playbackRate > 1.05 else {
+            return HighFpsSpeedTuning(
+                framedrop: "vo",
+                vdLavcFramedrop: "default",
+                scale: baseScale,
+                cscale: "bilinear",
+                dscale: baseDscale,
+                bypassGlslShaders: isThermallyConstrained
+            )
+        }
+        let safeSourceFps = (sourceFps.isFinite && sourceFps > 1.0) ? min(sourceFps, 240.0) : 30.0
+        let effectiveFps = safeSourceFps * min(playbackRate, 5.0)
+        let hwLower = hwdecCurrent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let softwareOrCopy = hwLower == "no" || hwLower.contains("copy")
+
+        if effectiveFps >= 88.0 || (softwareOrCopy && effectiveFps >= 64.0) || playbackRate >= 2.25 {
+            return HighFpsSpeedTuning(
+                framedrop: "decoder+vo",
+                vdLavcFramedrop: "nonref",
+                scale: "bilinear",
+                cscale: "bilinear",
+                dscale: "bilinear",
+                bypassGlslShaders: true
+            )
+        }
+        if effectiveFps >= 64.0 || (safeSourceFps >= 48.0 && playbackRate >= 1.2) || playbackRate >= 1.5 {
+            return HighFpsSpeedTuning(
+                framedrop: "decoder+vo",
+                vdLavcFramedrop: "default",
+                scale: "bilinear",
+                cscale: "bilinear",
+                dscale: "bilinear",
+                bypassGlslShaders: true
+            )
+        }
+        return HighFpsSpeedTuning(
+            framedrop: "vo",
+            vdLavcFramedrop: "default",
+            scale: baseScale,
+            cscale: "bilinear",
+            dscale: baseDscale,
+            bypassGlslShaders: isThermallyConstrained
+        )
+    }
+
+    /// Runtime stream-open tuning for `MarcoMpvMetalView.open(...)` eliminating competing startup
+    /// HTTP probes, long HLS/MKV `avformat_find_stream_info` delays, local/loopback `stream-lavf-o`
+    /// misconfiguration, and mid-playback `cache-pause-wait` stalls.
+    public struct DirectStreamTuning: Equatable, Sendable {
+        public let cachePause: String
+        public let cachePauseWaitSeconds: String
+        public let readaheadSeconds: String
+        public let probesizeBytes: String
+        public let analyzeDurationSeconds: String
+        public let streamLavfOptions: String
+        public let shouldRunStartupNetworkDvProbe: Bool
+
+        public init(
+            cachePause: String,
+            cachePauseWaitSeconds: String,
+            readaheadSeconds: String,
+            probesizeBytes: String,
+            analyzeDurationSeconds: String,
+            streamLavfOptions: String,
+            shouldRunStartupNetworkDvProbe: Bool
+        ) {
+            self.cachePause = cachePause
+            self.cachePauseWaitSeconds = cachePauseWaitSeconds
+            self.readaheadSeconds = readaheadSeconds
+            self.probesizeBytes = probesizeBytes
+            self.analyzeDurationSeconds = analyzeDurationSeconds
+            self.streamLavfOptions = streamLavfOptions
+            self.shouldRunStartupNetworkDvProbe = shouldRunStartupNetworkDvProbe
+        }
+    }
+
+    public static let remoteVodStreamLavfOptions =
+        "tls_verify=0,reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,"
+        + "reconnect_on_http_error=429,500,502,503,504,reconnect_delay_max=3"
+
+    public static func resolveDirectStreamTuning(
+        url: URL,
+        originalUrlHint: String = "",
+        isLive: Bool = false,
+        isHighRamDevice: Bool = true,
+        hasDolbyVisionHint: Bool = false
+    ) -> DirectStreamTuning {
+        let isLocalFile = url.isFileURL || (url.scheme?.lowercased() == "file")
+        let hostLower = (url.host ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isLoopback = hostLower == "127.0.0.1"
+            || hostLower == "localhost"
+            || hostLower == "::1"
+            || hostLower == "[::1]"
+
+        let combinedPath: String = {
+            let primary = url.path.lowercased()
+            let hintPath = URL(string: originalUrlHint)?.path.lowercased()
+                ?? (originalUrlHint.split(separator: "?").first.map(String.init)?.lowercased() ?? "")
+            return "\(primary) \(hintPath)"
+        }()
+        let isFastStreamingContainer = combinedPath.contains(".m3u8")
+            || combinedPath.contains(".m3u ")
+            || combinedPath.hasSuffix(".m3u")
+            || combinedPath.contains("/hls/")
+            || combinedPath.contains(".flv")
+            || combinedPath.contains(".ts")
+
+        let cachePause = isLocalFile ? "no" : "yes"
+        let cachePauseWait = isLive ? "0.4" : "0.5"
+        let readahead: String
+        if isLive {
+            readahead = "5"
+        } else if isLocalFile {
+            readahead = "15"
+        } else {
+            readahead = isHighRamDevice ? "35" : "25"
+        }
+
+        let probesize: String
+        let analyzeDuration: String
+        if isLive {
+            probesize = "1048576"
+            analyzeDuration = "1.0"
+        } else if isFastStreamingContainer {
+            probesize = "1572864"
+            analyzeDuration = "1.5"
+        } else {
+            probesize = "4194304"
+            analyzeDuration = "3.0"
+        }
+
+        let streamLavf = (isLocalFile || isLoopback) ? "" : remoteVodStreamLavfOptions
+        // Never open a competing 384 KiB HTTP Range connection during startup for non-DV streams
+        // or loopback netdisk/header proxy sessions (libmpv already reads dvcC/BlockAdditionMapping
+        // and holds frame 0 via lockedHoldInitialFrameUntilFileSync until file-loaded syncs DV5 color).
+        let runStartupNetworkDvProbe = !isLive && !isLocalFile && !isLoopback && hasDolbyVisionHint
+
+        return DirectStreamTuning(
+            cachePause: cachePause,
+            cachePauseWaitSeconds: cachePauseWait,
+            readaheadSeconds: readahead,
+            probesizeBytes: probesize,
+            analyzeDurationSeconds: analyzeDuration,
+            streamLavfOptions: streamLavf,
+            shouldRunStartupNetworkDvProbe: runStartupNetworkDvProbe
+        )
+    }
+
+    /// Debounce window before surfacing `"libmpv 正在缓冲..."` on screen:
+    /// `0.0s` before the first frame renders (immediate startup feedback), and `0.55s` once video
+    /// is actively playing on screen so transient HLS segment / netdisk chunk / speed-switch
+    /// micro-dips never spam the center buffering spinner.
+    public static func bufferingOverlayDebounceSeconds(hasRenderedFirstFrame: Bool) -> TimeInterval {
+        hasRenderedFirstFrame ? 0.55 : 0.0
+    }
+
+    /// Mirrors `MMMpvNativeBridge.mm`'s fallback wall-clock `MPV_RENDER_PARAM_SKIP_RENDERING` decision.
     /// Returns `true` only when `effectiveVideoFps` exceeds `displayRefreshHz` AND another newer
     /// frame is guaranteed to arrive before the next display vsync with sufficient GPU headroom.
     public static func shouldSkipIntermediateRenderFrame(
@@ -1309,7 +1594,8 @@ public enum AdaptivePlaybackAutoTuner {
             "vd-lavc-threads": "0",
             "vd-lavc-dr": "yes",
             "framedrop": "vo",
-            "hr-seek": "yes",
+            "hr-seek": "default",
+            "hr-seek-framedrop": "yes",
             "sub-ass-override": "strip",
             "sub-font-provider": "none",
             "embeddedfonts": "no",

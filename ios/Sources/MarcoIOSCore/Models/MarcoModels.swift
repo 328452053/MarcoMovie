@@ -2495,7 +2495,10 @@ public enum LiveStreamHealth: String, Codable, Hashable, Sendable {
 }
 
 public struct LiveSource: Codable, Hashable, Identifiable, Sendable {
-    public var id: String { "\(subscriptionId)|\(name)|\(url)" }
+    public var id: String {
+        if !overrideIdentityKey.isEmpty { return overrideIdentityKey }
+        return "\(subscriptionId)|\(name)|\(url)"
+    }
     public var name: String
     public var url: String
     public var headers: [String: String]
@@ -2505,6 +2508,13 @@ public struct LiveSource: Codable, Hashable, Identifiable, Sendable {
     public var origin: String
     public var inlineContent: String
     public var plugin: CmsSite?
+    public var logoTemplate: String
+    public var overrideIdentityKey: String
+
+    private enum CodingKeys: String, CodingKey {
+        case name, url, headers, group, isPrivate, subscriptionId, origin, inlineContent, plugin
+        case logoTemplate, overrideIdentityKey
+    }
 
     public init(
         name: String,
@@ -2515,7 +2525,9 @@ public struct LiveSource: Codable, Hashable, Identifiable, Sendable {
         subscriptionId: String = "",
         origin: String = "",
         inlineContent: String = "",
-        plugin: CmsSite? = nil
+        plugin: CmsSite? = nil,
+        logoTemplate: String = "",
+        overrideIdentityKey: String = ""
     ) {
         self.name = name
         self.url = url
@@ -2526,6 +2538,23 @@ public struct LiveSource: Codable, Hashable, Identifiable, Sendable {
         self.origin = origin
         self.inlineContent = inlineContent
         self.plugin = plugin
+        self.logoTemplate = logoTemplate
+        self.overrideIdentityKey = overrideIdentityKey
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        self.headers = try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
+        self.group = try c.decodeIfPresent(String.self, forKey: .group) ?? "默认分组"
+        self.isPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
+        self.subscriptionId = try c.decodeIfPresent(String.self, forKey: .subscriptionId) ?? ""
+        self.origin = try c.decodeIfPresent(String.self, forKey: .origin) ?? ""
+        self.inlineContent = try c.decodeIfPresent(String.self, forKey: .inlineContent) ?? ""
+        self.plugin = try c.decodeIfPresent(CmsSite.self, forKey: .plugin)
+        self.logoTemplate = try c.decodeIfPresent(String.self, forKey: .logoTemplate) ?? ""
+        self.overrideIdentityKey = try c.decodeIfPresent(String.self, forKey: .overrideIdentityKey) ?? ""
     }
 
     public var isEffectivelyPrivate: Bool {
@@ -2547,6 +2576,40 @@ public struct LiveSource: Codable, Hashable, Identifiable, Sendable {
             return false
         }
         return true
+    }
+}
+
+public struct BundledLiveOverride: Codable, Equatable, Hashable, Sendable {
+    public var name: String?
+    public var url: String?
+    public var inlineContent: String?
+    public var userAgent: String?
+    public var logoTemplate: String?
+    public var updatedAt: Int64
+
+    public init(
+        name: String? = nil,
+        url: String? = nil,
+        inlineContent: String? = nil,
+        userAgent: String? = nil,
+        logoTemplate: String? = nil,
+        updatedAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) {
+        self.name = name
+        self.url = url
+        self.inlineContent = inlineContent
+        self.userAgent = userAgent
+        self.logoTemplate = logoTemplate
+        self.updatedAt = updatedAt
+    }
+
+    public var isEmpty: Bool {
+        let n = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let u = url?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let i = inlineContent?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let ua = userAgent?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let logo = logoTemplate?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return n.isEmpty && u.isEmpty && i.isEmpty && ua.isEmpty && logo.isEmpty
     }
 }
 
@@ -2614,7 +2677,8 @@ public struct StandaloneLiveSource: Codable, Hashable, Identifiable, Sendable {
             isPrivate: isPrivate,
             subscriptionId: "standalone_live:\(id)",
             origin: url.trimmingCharacters(in: .whitespacesAndNewlines),
-            inlineContent: inlineContent
+            inlineContent: inlineContent,
+            logoTemplate: logoTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
         )
     }
 

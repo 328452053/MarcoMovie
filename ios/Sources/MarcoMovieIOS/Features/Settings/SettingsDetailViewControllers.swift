@@ -748,13 +748,22 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
             }
             let acc = embyAccounts[indexPath.row]
             let badge = Self.protocolBadgeStyle(for: .emby)
-            return makeIconSubtitleCell(
+            let cell = makeIconSubtitleCell(
                 title: acc.label.isEmpty ? "Emby" : acc.label,
-                subtitle: "\(acc.baseUrl) · 点击进入浏览（左滑编辑/测速/移除）",
+                subtitle: "\(acc.baseUrl) · 点击进入浏览（可点右侧「编辑」或左滑测速/移除）",
                 symbol: badge.symbol,
                 tint: badge.tint,
-                accessory: .disclosureIndicator
+                accessory: .none
             )
+            cell.accessoryView = makeInlineEditAccessoryButton(
+                identifier: "marco.settings.media.edit_emby.\(indexPath.row)"
+            ) { [weak self] in
+                guard let self = self else { return }
+                AddResourceLibraryViewController.presentEditSheet(from: self, store: self.store, emby: acc) { [weak self] in
+                    self?.reloadAccounts()
+                }
+            }
+            return cell
         }
         if otherAccounts.isEmpty {
             let c = makeValueCell(title: "未添加其他媒体库或 SMB 共享")
@@ -765,13 +774,52 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
         let acc = otherAccounts[indexPath.row]
         let addr = acc.baseUrl.isEmpty ? (acc.host.isEmpty ? acc.path : "\(acc.host)/\(acc.shareName)") : acc.baseUrl
         let badge = Self.protocolBadgeStyle(for: acc.kind)
-        return makeIconSubtitleCell(
+        let isEditable = (acc.kind != .local && acc.kind != .personalCloud)
+        let cell = makeIconSubtitleCell(
             title: "[\(acc.kind.displayName)] \(acc.label)",
-            subtitle: "\(addr) · 点击进入浏览（左滑编辑/测速/移除）",
+            subtitle: isEditable
+                ? "\(addr) · 点击进入浏览（可点右侧「编辑」或左滑测速/移除）"
+                : "\(addr) · 点击进入浏览（左滑测速/移除）",
             symbol: badge.symbol,
             tint: badge.tint,
-            accessory: .disclosureIndicator
+            accessory: isEditable ? .none : .disclosureIndicator
         )
+        if isEditable {
+            cell.accessoryView = makeInlineEditAccessoryButton(
+                identifier: "marco.settings.media.edit_account.\(indexPath.row)"
+            ) { [weak self] in
+                guard let self = self else { return }
+                AddResourceLibraryViewController.presentEditSheet(from: self, store: self.store, mediaAccount: acc) { [weak self] in
+                    self?.reloadAccounts()
+                }
+            }
+        }
+        return cell
+    }
+
+    private func makeInlineEditAccessoryButton(identifier: String, onTap: @escaping () -> Void) -> UIView {
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 74, height: 30))
+        let btn = UIButton(type: .system)
+        btn.frame = CGRect(x: 0, y: 1, width: 54, height: 28)
+        btn.setTitle("编辑", for: .normal)
+        btn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        btn.setTitleColor(MarcoColors.accentTint, for: .normal)
+        btn.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
+        btn.applyContinuousCorners(14)
+        btn.accessibilityIdentifier = identifier
+        btn.addAction(UIAction { _ in
+            MarcoHaptics.selection()
+            onTap()
+        }, for: .touchUpInside)
+
+        let chevron = UIImageView(image: UIImage(systemName: "chevron.right"))
+        chevron.tintColor = MarcoColors.tertiaryText
+        chevron.contentMode = .scaleAspectFit
+        chevron.frame = CGRect(x: 62, y: 8, width: 10, height: 14)
+
+        container.addSubview(btn)
+        container.addSubview(chevron)
+        return container
     }
 
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -10738,14 +10786,14 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     }
 
     private var currentVersionString: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.9.1"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.9.2"
     }
 
     private var currentBuildNumber: Int {
         if let raw = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, let n = Int(raw) {
             return n
         }
-        return 129
+        return 130
     }
 
     private var isBusy: Bool {

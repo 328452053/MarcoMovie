@@ -1648,21 +1648,155 @@ public final class DanmuService: @unchecked Sendable {
         options: []
     )
 
+    /// Verified Cloudflare Workers / Pages Anycast edge IPs accepting `*.workers.dev` and `*.pages.dev`
+    /// TLS SNI when carrier UDP DNS or regional edges in Mainland China are poisoned/blackholed.
+    public static let cloudflareWorkersAnycastFallbackIps: [String] = [
+        "172.64.151.45",
+        "162.159.152.4",
+        "162.159.153.4",
+        "104.18.2.161",
+    ]
+
+    private static let dnsPoisonProneServerlessSuffixes: [String] = [
+        "workers.dev",
+        "pages.dev",
+        "vercel.app",
+        "netlify.app",
+        "hf.space",
+        "huggingface.co",
+        "onrender.com",
+        "fly.dev",
+        "railway.app",
+        "deno.dev",
+    ]
+
+    private static let cloudflareServerlessSuffixes: [String] = [
+        "workers.dev",
+        "pages.dev",
+    ]
+
+    /// Returns `true` when `rawHost` belongs to a Serverless / edge deployment domain (e.g. `*.workers.dev`,
+    /// `*.pages.dev`, `*.vercel.app`, `*.netlify.app`, `*.hf.space`) commonly subject to carrier UDP DNS poisoning.
+    public static func isDnsPoisonProneServerlessHost(_ rawHost: String?) -> Bool {
+        let host = DohResolver.normalizeDnsName(rawHost ?? "")
+        guard !host.isEmpty else { return false }
+        return dnsPoisonProneServerlessSuffixes.contains { host == $0 || host.hasSuffix(".\($0)") }
+    }
+
+    public static func isCloudflareServerlessHost(_ rawHost: String?) -> Bool {
+        let host = DohResolver.normalizeDnsName(rawHost ?? "")
+        guard !host.isEmpty else { return false }
+        return cloudflareServerlessSuffixes.contains { host == $0 || host.hasSuffix(".\($0)") }
+    }
+
+    internal static func shouldUseDohFallback(for url: URL?) -> Bool {
+        guard let url = url,
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let rawHost = url.host,
+              !rawHost.isEmpty
+        else {
+            return false
+        }
+        if isLoopbackHost(rawHost) { return false }
+        let cleanHost = DohResolver.stripHostBrackets(rawHost.trimmingCharacters(in: .whitespacesAndNewlines))
+        if DohResolver.isIpLiteral(cleanHost) { return false }
+        if DohResolver.isPrivateOrLocalHost(cleanHost) { return false }
+        return true
+    }
+
+    private final class EarlyHedgeWakeGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var triggered = false
+        private var continuation: CheckedContinuation<Void, Never>?
+
+        func trigger() {
+            let cont: CheckedContinuation<Void, Never>?
+            lock.lock()
+            if triggered {
+                cont = nil
+            } else {
+                triggered = true
+                cont = continuation
+                continuation = nil
+            }
+            lock.unlock()
+            cont?.resume()
+        }
+
+        func wait(maxSeconds: TimeInterval) async {
+            guard maxSeconds.isFinite, maxSeconds > 0 else { return }
+            let clampedSeconds = min(60.0, max(0.01, maxSeconds))
+            lock.lock()
+            if triggered {
+                lock.unlock()
+                return
+            }
+            lock.unlock()
+
+            await withTaskCancellationHandler {
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask { [self] in
+                        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                            self.lock.lock()
+                            if self.triggered || Task.isCancelled {
+                                self.lock.unlock()
+                                cont.resume()
+                            } else {
+                                self.continuation = cont
+                                self.lock.unlock()
+                            }
+                        }
+                    }
+                    group.addTask {
+                        let ns = UInt64(clampedSeconds * 1_000_000_000)
+                        try? await Task.sleep(nanoseconds: ns)
+                        self.trigger()
+                    }
+                    _ = await group.next()
+                    self.trigger()
+                    group.cancelAll()
+                }
+            } onCancel: {
+                self.trigger()
+            }
+        }
+    }
+
     private let session: URLSession
     private let directSession: URLSession
     private let ownsSession: Bool
+    private let dohResolver: DohResolver?
+    private let serverlessHedgeDelaySeconds: TimeInterval
+    private let standardHedgeDelaySeconds: TimeInterval
 
-    public init(session: URLSession? = nil) {
+    public init(
+        session: URLSession? = nil,
+        dohResolver: DohResolver? = nil,
+        serverlessHedgeDelaySeconds: TimeInterval = 0.30,
+        standardHedgeDelaySeconds: TimeInterval = 2.0
+    ) {
+        self.serverlessHedgeDelaySeconds = serverlessHedgeDelaySeconds.isFinite
+            ? min(60.0, max(0.0, serverlessHedgeDelaySeconds))
+            : 0.30
+        self.standardHedgeDelaySeconds = standardHedgeDelaySeconds.isFinite
+            ? min(60.0, max(0.0, standardHedgeDelaySeconds))
+            : 2.0
         if let session = session {
             self.session = session
             self.directSession = session
             self.ownsSession = false
+            self.dohResolver = dohResolver
         } else {
             let cfg = URLSessionConfiguration.ephemeral
             cfg.timeoutIntervalForRequest = 12
             cfg.timeoutIntervalForResource = 25
             cfg.httpShouldSetCookies = false
-            self.session = URLSession(configuration: cfg)
+            self.session = URLSession(
+                configuration: cfg,
+                delegate: DanmuNoRedirectDelegate(),
+                delegateQueue: nil
+            )
 
             let directCfg = URLSessionConfiguration.ephemeral
             directCfg.timeoutIntervalForRequest = 15
@@ -1674,6 +1808,7 @@ public final class DanmuService: @unchecked Sendable {
                 delegateQueue: nil
             )
             self.ownsSession = true
+            self.dohResolver = dohResolver ?? DohResolver.shared
         }
     }
 
@@ -1681,6 +1816,218 @@ public final class DanmuService: @unchecked Sendable {
         if ownsSession {
             session.finishTasksAndInvalidate()
             directSession.finishTasksAndInvalidate()
+        }
+    }
+
+    private func resolveDirectCandidateIps(forHost host: String, resolver: DohResolver) async -> [String] {
+        let dohIps = await resolver.resolveViaDohOnly(host: host)
+        guard Self.isCloudflareServerlessHost(host) else {
+            return dohIps
+        }
+        var merged: [String] = []
+        var seen = Set<String>()
+        for ip in dohIps.prefix(3) where seen.insert(ip).inserted {
+            merged.append(ip)
+        }
+        for ip in Self.cloudflareWorkersAnycastFallbackIps where seen.insert(ip).inserted {
+            merged.append(ip)
+        }
+        for ip in dohIps.dropFirst(3) where seen.insert(ip).inserted {
+            merged.append(ip)
+        }
+        return merged
+    }
+
+    private static func normalizeDecodedDirectHttpResponse(_ http: HTTPURLResponse, url: URL) -> HTTPURLResponse {
+        guard var fields = http.allHeaderFields as? [String: String] else {
+            return http
+        }
+        var strippedFramingOrCompression = false
+        for (key, value) in Array(fields) {
+            let lowerKey = key.lowercased()
+            if lowerKey == "transfer-encoding" {
+                fields.removeValue(forKey: key)
+                strippedFramingOrCompression = true
+            } else if lowerKey == "content-encoding" {
+                let lowerVal = value.lowercased()
+                if lowerVal.contains("gzip") || lowerVal.contains("deflate") {
+                    fields.removeValue(forKey: key)
+                    strippedFramingOrCompression = true
+                }
+            }
+        }
+        if strippedFramingOrCompression {
+            for key in Array(fields.keys) where key.lowercased() == "content-length" {
+                fields.removeValue(forKey: key)
+            }
+        }
+        guard strippedFramingOrCompression,
+              let cleaned = HTTPURLResponse(
+                  url: http.url ?? url,
+                  statusCode: http.statusCode,
+                  httpVersion: "HTTP/1.1",
+                  headerFields: fields
+              )
+        else {
+            return http
+        }
+        return cleaned
+    }
+
+    private func executeSingleHopDanmuRequest(
+        _ request: URLRequest,
+        using urlSession: URLSession
+    ) async throws -> (Data, URLResponse) {
+        try Task.checkCancellation()
+        guard let resolver = self.dohResolver,
+              Self.shouldUseDohFallback(for: request.url),
+              let reqUrl = request.url,
+              let rawHost = reqUrl.host
+        else {
+            return try await urlSession.marcoData(for: request)
+        }
+
+        let host = DohResolver.stripHostBrackets(rawHost)
+        let isServerless = Self.isDnsPoisonProneServerlessHost(host)
+        let hedgeDelay = isServerless ? serverlessHedgeDelaySeconds : standardHedgeDelaySeconds
+        let requestTimeout = max(4.0, request.timeoutInterval > 0 ? request.timeoutInterval : 12.0)
+        let wakeGate = EarlyHedgeWakeGate()
+
+        enum AttemptOutcome: Sendable {
+            case primary(Result<(Data, URLResponse), Error>)
+            case dohDirect(Result<(Data, URLResponse), Error>)
+        }
+
+        return try await withThrowingTaskGroup(of: AttemptOutcome.self) { group in
+            group.addTask {
+                do {
+                    let res = try await urlSession.marcoData(for: request)
+                    return .primary(.success(res))
+                } catch {
+                    wakeGate.trigger()
+                    return .primary(.failure(error))
+                }
+            }
+
+            group.addTask { [self] in
+                await wakeGate.wait(maxSeconds: hedgeDelay)
+                if Task.isCancelled {
+                    return .dohDirect(.failure(CancellationError()))
+                }
+                do {
+                    let ips = await self.resolveDirectCandidateIps(forHost: host, resolver: resolver)
+                    try Task.checkCancellation()
+                    guard !ips.isEmpty else {
+                        throw MarcoError.networkFailure("DoH 未能解析 \(host)")
+                    }
+                    let (data, rawHttp) = try await resolver.fetchOverResolvedIp(
+                        request: request,
+                        ips: ips,
+                        timeoutSeconds: requestTimeout,
+                        perIpTimeoutCapSeconds: requestTimeout,
+                        maxCandidateIps: isServerless ? 6 : DohResolver.happyEyeballsMaxIps
+                    )
+                    let cleanedHttp = Self.normalizeDecodedDirectHttpResponse(rawHttp, url: reqUrl)
+                    return .dohDirect(.success((data, cleanedHttp)))
+                } catch {
+                    return .dohDirect(.failure(error))
+                }
+            }
+
+            var primaryError: Error?
+            var dohError: Error?
+
+            while let outcome = await group.next() {
+                switch outcome {
+                case .primary(.success(let res)):
+                    group.cancelAll()
+                    return res
+                case .dohDirect(.success(let res)):
+                    group.cancelAll()
+                    return res
+                case .primary(.failure(let err)):
+                    if Task.isCancelled, err is CancellationError {
+                        group.cancelAll()
+                        throw CancellationError()
+                    }
+                    primaryError = err
+                case .dohDirect(.failure(let err)):
+                    if Task.isCancelled, err is CancellationError {
+                        group.cancelAll()
+                        throw CancellationError()
+                    }
+                    dohError = err
+                }
+            }
+
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            throw primaryError ?? dohError ?? MarcoError.networkFailure("弹幕网关请求失败")
+        }
+    }
+
+    internal func performDanmuRequest(
+        _ initialRequest: URLRequest,
+        using urlSession: URLSession? = nil,
+        followRedirects: Bool = true
+    ) async throws -> (Data, URLResponse) {
+        let targetSession = urlSession ?? self.session
+        var currentRequest = initialRequest
+        let maxHops = followRedirects ? 4 : 1
+        var hop = 0
+
+        while true {
+            try Task.checkCancellation()
+            let (data, resp) = try await executeSingleHopDanmuRequest(currentRequest, using: targetSession)
+            guard followRedirects,
+                  hop + 1 < maxHops,
+                  let http = resp as? HTTPURLResponse,
+                  [301, 302, 303, 307, 308].contains(http.statusCode),
+                  let currentUrl = currentRequest.url,
+                  let rawLocation = http.value(forHTTPHeaderField: "Location")?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawLocation.isEmpty
+            else {
+                return (data, resp)
+            }
+
+            let resolvedLoc = CmsParser.resolveUrl(base: currentUrl.absoluteString, relative: rawLocation)
+            guard let nextUrl = URL(string: resolvedLoc),
+                  let nextScheme = nextUrl.scheme?.lowercased(),
+                  (nextScheme == "http" || nextScheme == "https"),
+                  nextUrl.user == nil,
+                  nextUrl.password == nil
+            else {
+                return (data, resp)
+            }
+            let nextCleanHost = DohResolver.stripHostBrackets((nextUrl.host ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+            if !Self.isLoopbackHost(currentUrl.host) && (
+                Self.isLoopbackHost(nextUrl.host)
+                    || (DohResolver.isIpLiteral(nextCleanHost) && DohResolver.isBogonOrPoisonedIp(nextCleanHost))
+                    || (!DohResolver.isIpLiteral(nextCleanHost) && DohResolver.isPrivateOrLocalHost(nextCleanHost))
+            ) {
+                throw MarcoError.networkFailure("弹幕重定向禁止跳转到内网或本地回环地址")
+            }
+
+            var redirected = currentRequest
+            redirected.url = nextUrl
+            let method = (redirected.httpMethod ?? "GET").uppercased()
+            if [301, 302, 303].contains(http.statusCode) && method != "GET" && method != "HEAD" {
+                redirected.httpMethod = "GET"
+                redirected.httpBody = nil
+                redirected.setValue(nil, forHTTPHeaderField: "Content-Type")
+                redirected.setValue(nil, forHTTPHeaderField: "Content-Length")
+            }
+            if !Self.areSameHttpOrigin(currentUrl.absoluteString, nextUrl.absoluteString) {
+                redirected.setValue(nil, forHTTPHeaderField: "X-AppId")
+                redirected.setValue(nil, forHTTPHeaderField: "X-Auth")
+                redirected.setValue(nil, forHTTPHeaderField: "X-Timestamp")
+                redirected.setValue(nil, forHTTPHeaderField: "Authorization")
+                redirected.setValue(nil, forHTTPHeaderField: "Cookie")
+                redirected.setValue(nil, forHTTPHeaderField: "Host")
+            }
+            currentRequest = redirected
+            hop += 1
         }
     }
 
@@ -1836,7 +2183,7 @@ public final class DanmuService: @unchecked Sendable {
             req.httpBody = payloadData
             applySignatureIfAuthorized(request: &req, origin: origin, apiPath: apiPath, settings: settings)
 
-            guard let (data, resp) = try? await session.marcoData(for: req),
+            guard let (data, resp) = try? await performDanmuRequest(req),
                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   let matches = obj["matches"] as? [[String: Any]]
@@ -1889,7 +2236,7 @@ public final class DanmuService: @unchecked Sendable {
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             applySignatureIfAuthorized(request: &req, origin: origin, apiPath: apiPath, settings: settings)
 
-            guard let (data, resp) = try? await session.marcoData(for: req),
+            guard let (data, resp) = try? await performDanmuRequest(req),
                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   let animes = obj["animes"] as? [[String: Any]]
@@ -1952,7 +2299,7 @@ public final class DanmuService: @unchecked Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         applySignatureIfAuthorized(request: &req, origin: normOrigin, apiPath: apiPath, settings: settings)
 
-        let (data, resp) = try await session.marcoData(for: req)
+        let (data, resp) = try await performDanmuRequest(req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw MarcoError.networkFailure("番剧分集接口返回 HTTP \(http.statusCode)")
         }
@@ -1990,7 +2337,7 @@ public final class DanmuService: @unchecked Sendable {
         req.setValue("application/json, application/xml, text/xml", forHTTPHeaderField: "Accept")
         applySignatureIfAuthorized(request: &req, origin: normOrigin, apiPath: apiPath, settings: settings)
 
-        let (data, resp) = try await session.marcoData(for: req)
+        let (data, resp) = try await performDanmuRequest(req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw MarcoError.networkFailure("弹幕接口返回 HTTP \(http.statusCode)")
         }
@@ -2012,7 +2359,7 @@ public final class DanmuService: @unchecked Sendable {
                     var segReq = URLRequest(url: segUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
                     segReq.httpMethod = "GET"
                     applySignatureIfAuthorized(request: &segReq, origin: normOrigin, apiPath: segUrl.path, settings: settings)
-                    if let (segData, segResp) = try? await session.marcoData(for: segReq),
+                    if let (segData, segResp) = try? await performDanmuRequest(segReq),
                        let segHttp = segResp as? HTTPURLResponse, (200...299).contains(segHttp.statusCode),
                        let segComments = try? Self.parseCommentsPayload(segData, settings: settings)
                     {
@@ -2035,7 +2382,7 @@ public final class DanmuService: @unchecked Sendable {
                     segReq.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
                     segReq.setValue("application/json", forHTTPHeaderField: "Accept")
                     segReq.httpBody = body
-                    if let (segData, segResp) = try? await session.marcoData(for: segReq),
+                    if let (segData, segResp) = try? await performDanmuRequest(segReq),
                        let segHttp = segResp as? HTTPURLResponse, (200...299).contains(segHttp.statusCode),
                        let segComments = try? Self.parseCommentsPayload(segData, settings: settings)
                     {
@@ -2073,7 +2420,7 @@ public final class DanmuService: @unchecked Sendable {
         req.setValue("application/json, application/xml, text/xml", forHTTPHeaderField: "Accept")
         applySignatureIfAuthorized(request: &req, origin: normOrigin, apiPath: apiPath, settings: settings)
 
-        let (data, resp) = try await session.marcoData(for: req)
+        let (data, resp) = try await performDanmuRequest(req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw MarcoError.networkFailure("按播放链接拉取弹幕返回 HTTP \(http.statusCode)")
         }
@@ -2111,7 +2458,7 @@ public final class DanmuService: @unchecked Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         applySignatureIfAuthorized(request: &req, origin: normOrigin, apiPath: "/danmaku", settings: settings)
 
-        let (data, resp) = try await session.marcoData(for: req)
+        let (data, resp) = try await performDanmuRequest(req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw MarcoError.networkFailure("FongMi 聚合弹幕检索返回 HTTP \(http.statusCode)")
         }
@@ -2174,7 +2521,7 @@ public final class DanmuService: @unchecked Sendable {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18)
         req.httpMethod = "GET"
         req.setValue("application/json, application/xml, text/xml", forHTTPHeaderField: "Accept")
-        let (data, resp) = try await session.marcoData(for: req)
+        let (data, resp) = try await performDanmuRequest(req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw MarcoError.networkFailure("拉取候选弹幕返回 HTTP \(http.statusCode)")
         }
@@ -2201,13 +2548,15 @@ public final class DanmuService: @unchecked Sendable {
             Int((DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000)
         }
 
+        var probe1Error: Error?
+
         // Probe 1: `GET {resolved}/api/config` (`danmu_api` native config & token inspection endpoint)
         if let configUrl = URL(string: "\(resolved)/api/config") {
             var req = URLRequest(url: configUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
             req.httpMethod = "GET"
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             do {
-                let (data, resp) = try await session.marcoData(for: req)
+                let (data, resp) = try await performDanmuRequest(req)
                 let latency = elapsedMs()
                 if let http = resp as? HTTPURLResponse {
                     if http.statusCode == 401 || http.statusCode == 403 {
@@ -2249,23 +2598,28 @@ public final class DanmuService: @unchecked Sendable {
                     }
                 }
             } catch {
-                return DanmuApiConnectivityReport(
-                    resolvedOrigin: resolved,
-                    isReachable: false,
-                    isAuthenticated: false,
-                    latencyMs: elapsedMs(),
-                    message: "连接失败：\(error.localizedDescription)"
-                )
+                let latency = elapsedMs()
+                if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .timedOut || latency >= 8_000 {
+                    return DanmuApiConnectivityReport(
+                        resolvedOrigin: resolved,
+                        isReachable: false,
+                        isAuthenticated: false,
+                        latencyMs: latency,
+                        message: "连接失败：\(error.localizedDescription)"
+                    )
+                }
+                probe1Error = error
             }
         }
 
         // Probe 2: Fallback for generic DandanPlay v2 servers without `/api/config`
         if let fallbackUrl = URL(string: "\(resolved)/api/v2/search/episodes?anime=test") {
-            var req = URLRequest(url: fallbackUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            let probe2Timeout: TimeInterval = (probe1Error != nil) ? 4.5 : 10.0
+            var req = URLRequest(url: fallbackUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: probe2Timeout)
             req.httpMethod = "GET"
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             applySignatureIfAuthorized(request: &req, origin: resolved, apiPath: "/api/v2/search/episodes", settings: probeSettings)
-            if let (data, resp) = try? await session.marcoData(for: req),
+            if let (data, resp) = try? await performDanmuRequest(req),
                let http = resp as? HTTPURLResponse
             {
                 let latency = elapsedMs()
@@ -2291,6 +2645,16 @@ public final class DanmuService: @unchecked Sendable {
                     )
                 }
             }
+        }
+
+        if let probe1Error = probe1Error {
+            return DanmuApiConnectivityReport(
+                resolvedOrigin: resolved,
+                isReachable: false,
+                isAuthenticated: false,
+                latencyMs: elapsedMs(),
+                message: "连接失败：\(probe1Error.localizedDescription)"
+            )
         }
 
         return DanmuApiConnectivityReport(
@@ -3090,7 +3454,7 @@ public final class DanmuService: @unchecked Sendable {
                 }
             }
 
-            let (data, resp) = try await directSession.marcoData(for: req)
+            let (data, resp) = try await performDanmuRequest(req, using: directSession, followRedirects: false)
             guard let http = resp as? HTTPURLResponse else {
                 guard data.count <= Self.maxPayloadBytes else {
                     throw MarcoError.invalidFormat("弹幕数据超过 8 MB 大小限制")
@@ -4133,5 +4497,69 @@ public final class DanmuService: @unchecked Sendable {
 
     private func stringVal(_ any: Any?) -> String {
         Self.stringValueStatic(any)
+    }
+
+    /// Off-main-thread preparation pipeline for self-hosted `danmu_api` / DandanPlay comment tracks
+    /// (which often merge 10,000–35,000+ multi-platform comments): trims whitespace, applies `DanmuBlockFilter`
+    /// keyword/regex rules, sorts chronologically (with O(N) pre-sorted fast path), and caps identical
+    /// `(250ms bucket, mode, text)` multi-platform duplicate bursts so lanes stay smooth and stutter-free.
+    public static func prepareCommentsForPlayback(
+        _ rawComments: [DanmuComment],
+        blockRules: [String],
+        maxSameBucketDuplicates: Int = 2
+    ) -> [DanmuComment] {
+        guard !rawComments.isEmpty else { return [] }
+        let filter = DanmuBlockFilter(rules: blockRules)
+        var filtered: [DanmuComment] = []
+        filtered.reserveCapacity(rawComments.count)
+
+        var alreadySorted = true
+        var lastTimeMs = Int.min
+        for item in rawComments {
+            let trimmed = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !filter.shouldBlock(trimmed) else { continue }
+            let clampedTimeMs = max(0, item.timeMs)
+            if clampedTimeMs < lastTimeMs {
+                alreadySorted = false
+            }
+            lastTimeMs = clampedTimeMs
+            if trimmed.utf8.count == item.text.utf8.count && clampedTimeMs == item.timeMs {
+                filtered.append(item)
+            } else {
+                filtered.append(
+                    DanmuComment(
+                        id: item.id,
+                        timeMs: clampedTimeMs,
+                        mode: item.mode,
+                        colorRgb: item.colorRgb,
+                        text: trimmed
+                    )
+                )
+            }
+        }
+        guard !filtered.isEmpty else { return [] }
+        if !alreadySorted {
+            filtered.sort { $0.timeMs < $1.timeMs }
+        }
+        let dupCap = max(1, maxSameBucketDuplicates)
+        var deduped: [DanmuComment] = []
+        deduped.reserveCapacity(filtered.count)
+        var activeBucket = Int.min
+        var bucketCounts: [String: Int] = [:]
+
+        for item in filtered {
+            let bucket = item.timeMs / 250
+            if bucket != activeBucket {
+                activeBucket = bucket
+                bucketCounts.removeAll(keepingCapacity: true)
+            }
+            let key = "\(item.mode.rawValue)|\(item.text)"
+            let seen = bucketCounts[key, default: 0]
+            if seen < dupCap {
+                bucketCounts[key] = seen + 1
+                deduped.append(item)
+            }
+        }
+        return deduped
     }
 }
