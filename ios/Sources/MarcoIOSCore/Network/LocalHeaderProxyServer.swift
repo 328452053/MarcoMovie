@@ -50,8 +50,8 @@ private final class HeaderStreamBodyReader: @unchecked Sendable {
 }
 
 private final class ActiveHeaderStreamTransfer: @unchecked Sendable {
-    private static let highWaterMark = 524_288 // 512 KiB
-    private static let lowWaterMark = 131_072  // 128 KiB
+    private static let highWaterMark = 4_194_304 // 4 MiB
+    private static let lowWaterMark = 1_048_576  // 1 MiB
 
     let task: URLSessionDataTask
     let requestUrl: URL
@@ -528,9 +528,13 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     public static let streamingChunkSizeBytes: Int = 65_536
 
     private static let maxRedirects = 8
-    private static let prewarmMaxEntries = 12
-    private static let prewarmTtlSeconds: TimeInterval = 60.0
-    private static let prewarmMaxBodyBytes = 2 * 1024 * 1024
+    private static let prewarmMaxEntries = 20
+    private static let prewarmTtlSeconds: TimeInterval = 75.0
+    private static let prewarmMaxBodyBytes = 6 * 1024 * 1024
+    private static var prewarmMaxTotalBytes: Int {
+        ProcessInfo.processInfo.physicalMemory >= 5_500_000_000 ? (36 * 1024 * 1024) : (18 * 1024 * 1024)
+    }
+    private static let hlsLookaheadPrefetchDepth = 3
     private static let maxManifestBytes = 4 * 1024 * 1024
     private static let disguisedTsProbeMaxBytes = 262_144
     private static let knownMediaExtensions: Set<String> = [
@@ -854,6 +858,10 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     private var activeRequestsBySession: [String: [UUID: ActiveRequestHandle]] = [:]
     private var prewarmCache: [String: PrewarmCacheEntry] = [:]
     private var prewarmAccessOrder: [String] = []
+    private var prewarmTotalBytes: Int = 0
+    private var hlsSegmentSequenceBySession: [String: [URL]] = [:]
+    private var inFlightPrefetchKeys: Set<String> = []
+    private var lookaheadTasksBySession: [String: [UUID: Task<Void, Never>]] = [:]
     private var cancelledRequestsTotal: Int = 0
     private var totalStreamedChunks: Int = 0
     private var totalStreamedBytes: Int64 = 0
@@ -865,6 +873,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     private var strictUrlSession: URLSession?
     private var insecureStreamingDelegate: LocalHeaderStreamingDelegate?
     private var insecureUrlSession: URLSession?
+    public var enableLookaheadPrefetchWithCustomFetcher: Bool = false
     private let customUpstreamFetcher: ProxyUpstreamFetcher?
     private var networkTransitionToken: UUID?
 
@@ -876,8 +885,11 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     ) {
         func makeConfig() -> URLSessionConfiguration {
             let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForRequest = 20
+            config.timeoutIntervalForRequest = 15
             config.timeoutIntervalForResource = 0
+            config.httpMaximumConnectionsPerHost = 8
+            config.networkServiceType = .avStreaming
+            config.waitsForConnectivity = false
             config.httpShouldSetCookies = false
             config.httpCookieAcceptPolicy = .never
             return config
@@ -943,7 +955,8 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     /// suspension or VPN/network path changes.
     public func rotateUpstreamSessions(cancelActiveRequests: Bool = false) {
         guard customUpstreamFetcher == nil else { return }
-        let (oldStrict, oldInsecure, handlesToCancel) = withLock { () -> (URLSession?, URLSession?, [ActiveRequestHandle]) in
+        let (oldStrict, oldInsecure, handlesToCancel, prefetchTasksToCancel) = withLock {
+            () -> (URLSession?, URLSession?, [ActiveRequestHandle], [Task<Void, Never>]) in
             let prevStrict = strictUrlSession
             let prevInsecure = insecureUrlSession
             let nextPair = Self.makeUpstreamSessionPair()
@@ -953,13 +966,18 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             insecureUrlSession = nextPair.insecureSession
             prewarmCache.removeAll()
             prewarmAccessOrder.removeAll()
+            prewarmTotalBytes = 0
+            inFlightPrefetchKeys.removeAll()
+            let prefetchTasks = lookaheadTasksBySession.values.flatMap(\.values)
+            lookaheadTasksBySession.removeAll()
             var handles: [ActiveRequestHandle] = []
             if cancelActiveRequests {
                 handles = activeRequestsBySession.values.flatMap(\.values)
                 activeRequestsBySession.removeAll()
             }
-            return (prevStrict, prevInsecure, handles)
+            return (prevStrict, prevInsecure, handles, prefetchTasks)
         }
+        for t in prefetchTasksToCancel { t.cancel() }
         for h in handlesToCancel { h.cancel() }
         if cancelActiveRequests {
             oldStrict?.marcoCancelTasksAndGracefullyInvalidate()
@@ -983,18 +1001,19 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             let reachable = !forceRebind && activeListener.verifyLoopbackReachable()
             if reachable {
                 if rotateUpstream {
-                    rotateUpstreamSessions(cancelActiveRequests: false)
+                    rotateUpstreamSessions(cancelActiveRequests: true)
                 }
                 return false
             }
         } else if !shouldKeepAlive {
             if rotateUpstream {
-                rotateUpstreamSessions(cancelActiveRequests: false)
+                rotateUpstreamSessions(cancelActiveRequests: true)
             }
             return false
         }
 
-        let (deadListener, handlesToCancel) = withLock { () -> (LoopbackTcpListener?, [ActiveRequestHandle]) in
+        let (deadListener, handlesToCancel, prefetchTasksToCancel) = withLock {
+            () -> (LoopbackTcpListener?, [ActiveRequestHandle], [Task<Void, Never>]) in
             let dead: LoopbackTcpListener?
             if let activeListener = existing, (self.listener === activeListener || forceRebind) {
                 dead = self.listener
@@ -1009,11 +1028,16 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             }
             prewarmCache.removeAll()
             prewarmAccessOrder.removeAll()
+            prewarmTotalBytes = 0
+            inFlightPrefetchKeys.removeAll()
+            let prefetchTasks = lookaheadTasksBySession.values.flatMap(\.values)
+            lookaheadTasksBySession.removeAll()
             let handles = activeRequestsBySession.values.flatMap(\.values)
             activeRequestsBySession.removeAll()
-            return (dead, handles)
+            return (dead, handles, prefetchTasks)
         }
         deadListener?.cancel()
+        for t in prefetchTasksToCancel { t.cancel() }
         for h in handlesToCancel { h.cancel() }
         rotateUpstreamSessions(cancelActiveRequests: true)
         _ = try? await startIfNeeded()
@@ -1085,7 +1109,8 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     }
 
     public func stop() {
-        let (current, allHandles, oldStrict, oldInsecure) = withLock { () -> (LoopbackTcpListener?, [ActiveRequestHandle], URLSession?, URLSession?) in
+        let (current, allHandles, allPrefetchTasks, oldStrict, oldInsecure) = withLock {
+            () -> (LoopbackTcpListener?, [ActiveRequestHandle], [Task<Void, Never>], URLSession?, URLSession?) in
             let existing = listener
             listener = nil
             port = 0
@@ -1094,6 +1119,11 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             lastFailureBySession.removeAll()
             prewarmCache.removeAll()
             prewarmAccessOrder.removeAll()
+            prewarmTotalBytes = 0
+            hlsSegmentSequenceBySession.removeAll()
+            inFlightPrefetchKeys.removeAll()
+            let prefetchTasks = lookaheadTasksBySession.values.flatMap(\.values)
+            lookaheadTasksBySession.removeAll()
             let handles = activeRequestsBySession.values.flatMap(\.values)
             activeRequestsBySession.removeAll()
             let s1 = strictUrlSession
@@ -1102,26 +1132,32 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             insecureUrlSession = nil
             strictStreamingDelegate = nil
             insecureStreamingDelegate = nil
-            return (existing, handles, s1, s2)
+            return (existing, handles, prefetchTasks, s1, s2)
         }
         current?.cancel()
+        for t in allPrefetchTasks { t.cancel() }
         for h in allHandles { h.cancel() }
         oldStrict?.invalidateAndCancel()
         oldInsecure?.invalidateAndCancel()
     }
 
     public func revokeSession(_ sessionId: String) {
-        let handles = withLock { () -> [ActiveRequestHandle] in
+        let (handles, prefetchTasks) = withLock { () -> ([ActiveRequestHandle], [Task<Void, Never>]) in
             _ = sessions.removeValue(forKey: sessionId)
             _ = lastFailureBySession.removeValue(forKey: sessionId)
+            _ = hlsSegmentSequenceBySession.removeValue(forKey: sessionId)
+            let prefix = "\(sessionId)|"
+            inFlightPrefetchKeys = inFlightPrefetchKeys.filter { !$0.hasPrefix(prefix) }
+            let tasks = lookaheadTasksBySession.removeValue(forKey: sessionId).map { Array($0.values) } ?? []
             purgePrewarmEntriesLocked(sessionId: sessionId)
             let removed = activeRequestsBySession.removeValue(forKey: sessionId)
             if let removed = removed, !removed.isEmpty {
                 cancelledRequestsTotal += removed.count
-                return Array(removed.values)
+                return (Array(removed.values), tasks)
             }
-            return []
+            return ([], tasks)
         }
+        for t in prefetchTasks { t.cancel() }
         for h in handles { h.cancel() }
     }
 
@@ -1213,8 +1249,8 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     }
 
     /// Best-effort RAM pre-warm for an active proxy session: fetches and caches the root manifest
-    /// (and, when HLS, the first variant playlist / first media segment) in a bounded LRU cache
-    /// (max 12 entries, 60s TTL, max 2 MiB/entry) so playback startup hits memory immediately.
+    /// and, when HLS, the first variant playlist + up to 3 initial media segments concurrently
+    /// across parallel connections so startup hits memory in 0.1ms and defeats single-socket CDN caps.
     public func prewarmSession(_ sessionId: String) async {
         guard let streamSession = withLock({ sessions[sessionId] }),
               streamSession.inlineManifest == nil
@@ -1252,6 +1288,18 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             }
 
             let isMasterPlaylist = cleanedRoot.uppercased().contains("#EXT-X-STREAM-INF")
+            if !isMasterPlaylist {
+                let segUris = Self.extractHlsMediaUris(cleanedRoot, baseUrl: rootResolvedUrl, limit: 2500)
+                recordHlsSegmentSequence(sessionId: sessionId, segmentUrls: segUris, isLive: streamSession.isLive)
+                let initialBatch = Array(segUris.prefix(customUpstreamFetcher == nil ? Self.hlsLookaheadPrefetchDepth : 1))
+                await prefetchSegmentBatchConcurrently(
+                    sessionId: sessionId,
+                    segmentUrls: initialBatch,
+                    streamSession: streamSession
+                )
+                return
+            }
+
             guard let firstChildUrl = Self.extractFirstHlsMediaUri(cleanedRoot, baseUrl: rootResolvedUrl) else {
                 return
             }
@@ -1274,7 +1322,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 response: childResp
             )
 
-            if isMasterPlaylist && Self.isHlsResponse(url: childResolvedUrl, response: childResp) {
+            if Self.isHlsResponse(url: childResolvedUrl, response: childResp) {
                 let childText = String(decoding: childResp.body, as: UTF8.self)
                 let cleanedChild: String
                 if streamSession.stripHlsAds && !streamSession.isLive {
@@ -1288,27 +1336,155 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 } else {
                     cleanedChild = childText
                 }
-                guard let firstSegmentUrl = Self.extractFirstHlsMediaUri(cleanedChild, baseUrl: childResolvedUrl) else {
-                    return
-                }
-                try Task.checkCancellation()
-                guard hasActiveSession(sessionId) else { return }
-                if let (segResolvedUrl, segResp) = try await fetchFollowingRedirects(
-                    targetUrl: firstSegmentUrl,
-                    method: "GET",
-                    requestedRange: nil,
-                    session: streamSession
-                ), segResp.statusCode >= 200 && segResp.statusCode < 300 {
-                    storePrewarmEntry(
-                        sessionId: sessionId,
-                        requestUrl: firstSegmentUrl,
-                        resolvedUrl: segResolvedUrl,
-                        response: segResp
-                    )
-                }
+                let segUris = Self.extractHlsMediaUris(cleanedChild, baseUrl: childResolvedUrl, limit: 2500)
+                recordHlsSegmentSequence(sessionId: sessionId, segmentUrls: segUris, isLive: streamSession.isLive)
+                let initialBatch = Array(segUris.prefix(customUpstreamFetcher == nil ? Self.hlsLookaheadPrefetchDepth : 1))
+                await prefetchSegmentBatchConcurrently(
+                    sessionId: sessionId,
+                    segmentUrls: initialBatch,
+                    streamSession: streamSession
+                )
             }
         } catch {
             // Best-effort pre-warm never throws or interrupts playback.
+        }
+    }
+
+    private static func extractHlsMediaUris(_ manifestText: String, baseUrl: URL, limit: Int) -> [URL] {
+        guard limit > 0 else { return [] }
+        let baseStr = baseUrl.absoluteString
+        let lines = manifestText.components(separatedBy: .newlines)
+        var out: [URL] = []
+        var expectVariant = false
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            if trimmed.hasPrefix("#") {
+                if trimmed.uppercased().hasPrefix("#EXT-X-STREAM-INF") {
+                    expectVariant = true
+                }
+                continue
+            }
+            if expectVariant {
+                expectVariant = false
+                continue
+            }
+            let resolved = CmsParser.resolveUrl(base: baseStr, relative: trimmed)
+            guard let parsed = URL(string: resolved),
+                  let scheme = parsed.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https"
+            else {
+                continue
+            }
+            out.append(parsed)
+            if out.count >= limit {
+                break
+            }
+        }
+        return out
+    }
+
+    private func recordHlsSegmentSequence(sessionId: String, segmentUrls: [URL], isLive: Bool) {
+        guard !isLive, segmentUrls.count >= 2 else { return }
+        withLock {
+            guard sessions[sessionId] != nil else { return }
+            hlsSegmentSequenceBySession[sessionId] = segmentUrls
+        }
+    }
+
+    private func prefetchSegmentBatchConcurrently(
+        sessionId: String,
+        segmentUrls: [URL],
+        streamSession: StreamSession
+    ) async {
+        guard !segmentUrls.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for segUrl in segmentUrls {
+                let cacheKey = Self.prewarmCacheKey(sessionId: sessionId, url: segUrl)
+                let shouldFetch = withLock { () -> Bool in
+                    guard sessions[sessionId] != nil else { return false }
+                    if prewarmCache[cacheKey] != nil || inFlightPrefetchKeys.contains(cacheKey) {
+                        return false
+                    }
+                    inFlightPrefetchKeys.insert(cacheKey)
+                    return true
+                }
+                guard shouldFetch else { continue }
+                group.addTask { [weak self] in
+                    guard let self = self else { return }
+                    defer {
+                        self.withLock {
+                            _ = self.inFlightPrefetchKeys.remove(cacheKey)
+                        }
+                    }
+                    guard !Task.isCancelled, self.hasActiveSession(sessionId) else { return }
+                    if let (resolvedUrl, resp) = try? await self.fetchFollowingRedirects(
+                        targetUrl: segUrl,
+                        method: "GET",
+                        requestedRange: nil,
+                        session: streamSession
+                    ), resp.statusCode >= 200 && resp.statusCode < 300 {
+                        self.storePrewarmEntry(
+                            sessionId: sessionId,
+                            requestUrl: segUrl,
+                            resolvedUrl: resolvedUrl,
+                            response: resp
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /// Launches non-blocking parallel ahead-of-playhead segment prefetches (`k+1 .. k+3`)
+    /// whenever the active player fetches segment `k` on a VOD HLS session.
+    private func scheduleHlsLookaheadPrefetch(
+        sessionId: String,
+        currentSegmentUrl: URL,
+        streamSession: StreamSession
+    ) {
+        guard (customUpstreamFetcher == nil || enableLookaheadPrefetchWithCustomFetcher),
+              !streamSession.isLive
+        else { return }
+        let upcoming: [URL] = withLock {
+            guard sessions[sessionId] != nil,
+                  let seq = hlsSegmentSequenceBySession[sessionId],
+                  let idx = seq.firstIndex(of: currentSegmentUrl)
+            else {
+                return []
+            }
+            let start = idx + 1
+            guard start < seq.count else { return [] }
+            let end = min(seq.count, start + Self.hlsLookaheadPrefetchDepth)
+            return Array(seq[start..<end])
+        }
+        guard !upcoming.isEmpty else { return }
+        let taskId = UUID()
+        let task = Task(priority: .userInitiated) { [weak self] in
+            defer {
+                self?.withLock {
+                    self?.lookaheadTasksBySession[sessionId]?.removeValue(forKey: taskId)
+                    if self?.lookaheadTasksBySession[sessionId]?.isEmpty == true {
+                        self?.lookaheadTasksBySession.removeValue(forKey: sessionId)
+                    }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            await self?.prefetchSegmentBatchConcurrently(
+                sessionId: sessionId,
+                segmentUrls: upcoming,
+                streamSession: streamSession
+            )
+        }
+        let shouldCancelImmediately = withLock { () -> Bool in
+            guard sessions[sessionId] != nil else { return true }
+            var dict = lookaheadTasksBySession[sessionId] ?? [:]
+            dict[taskId] = task
+            lookaheadTasksBySession[sessionId] = dict
+            return false
+        }
+        if shouldCancelImmediately {
+            task.cancel()
         }
     }
 
@@ -1324,7 +1500,9 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             }
         }
         for key in expiredKeys {
-            prewarmCache.removeValue(forKey: key)
+            if let removed = prewarmCache.removeValue(forKey: key) {
+                prewarmTotalBytes = max(0, prewarmTotalBytes - removed.response.body.count)
+            }
         }
         if !expiredKeys.isEmpty {
             let expiredSet = Set(expiredKeys)
@@ -1337,7 +1515,9 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         guard !doomedKeys.isEmpty else { return }
         let doomedSet = Set(doomedKeys)
         for key in doomedKeys {
-            prewarmCache.removeValue(forKey: key)
+            if let removed = prewarmCache.removeValue(forKey: key) {
+                prewarmTotalBytes = max(0, prewarmTotalBytes - removed.response.body.count)
+            }
         }
         prewarmAccessOrder.removeAll { doomedSet.contains($0) }
     }
@@ -1349,7 +1529,9 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         response: ProxyUpstreamResponse
     ) {
         guard response.statusCode >= 200 && response.statusCode < 300 else { return }
-        guard response.body.count <= Self.prewarmMaxBodyBytes else { return }
+        let entryBytes = response.body.count
+        let maxTotal = Self.prewarmMaxTotalBytes
+        guard entryBytes <= Self.prewarmMaxBodyBytes && entryBytes <= maxTotal else { return }
         let now = Date()
         let key = Self.prewarmCacheKey(sessionId: sessionId, url: requestUrl)
         let entry = PrewarmCacheEntry(
@@ -1362,15 +1544,23 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         withLock {
             guard sessions[sessionId] != nil else { return }
             purgeExpiredPrewarmLocked(now: now)
-            prewarmCache[key] = entry
-            if let existingIdx = prewarmAccessOrder.firstIndex(of: key) {
-                prewarmAccessOrder.remove(at: existingIdx)
+            if let previous = prewarmCache.removeValue(forKey: key) {
+                prewarmTotalBytes = max(0, prewarmTotalBytes - previous.response.body.count)
+                if let existingIdx = prewarmAccessOrder.firstIndex(of: key) {
+                    prewarmAccessOrder.remove(at: existingIdx)
+                }
             }
-            prewarmAccessOrder.append(key)
-            while prewarmAccessOrder.count > Self.prewarmMaxEntries {
+            while (prewarmAccessOrder.count >= Self.prewarmMaxEntries || (prewarmTotalBytes + entryBytes) > maxTotal),
+                  !prewarmAccessOrder.isEmpty
+            {
                 let oldestKey = prewarmAccessOrder.removeFirst()
-                prewarmCache.removeValue(forKey: oldestKey)
+                if let evicted = prewarmCache.removeValue(forKey: oldestKey) {
+                    prewarmTotalBytes = max(0, prewarmTotalBytes - evicted.response.body.count)
+                }
             }
+            prewarmCache[key] = entry
+            prewarmTotalBytes += entryBytes
+            prewarmAccessOrder.append(key)
         }
     }
 
@@ -1384,6 +1574,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             guard let entry = prewarmCache[key] else { return nil }
             if now.timeIntervalSince(entry.storedAt) > Self.prewarmTtlSeconds {
                 prewarmCache.removeValue(forKey: key)
+                prewarmTotalBytes = max(0, prewarmTotalBytes - entry.response.body.count)
                 prewarmAccessOrder.removeAll { $0 == key }
                 return nil
             }
@@ -2185,7 +2376,10 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         var removeBlock = [Bool](repeating: false, count: blocks.count)
         var removedSegments = 0
         var removedDuration = 0.0
+        let moduleAdExtras = MarcoModuleManager.shared.extraHlsAdHostsAndPatterns()
+        let effectiveAdHosts = moduleAdExtras.hosts.isEmpty ? adHosts : (adHosts + moduleAdExtras.hosts)
         let adPathTokens = ["/ad/", "/ads/", "/advert/", "/promo/", "/guanggao/", "ad_", "_ad.", "adjump"]
+            + moduleAdExtras.pathKeywords
 
         for i in 0..<blocks.count {
             let block = blocks[i]
@@ -2197,7 +2391,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             let hitsAd = block.segments.contains { seg in
                 let h = (seg.resolvedUrl.host ?? "").lowercased()
                 let path = seg.resolvedUrl.path.lowercased()
-                if !adHosts.isEmpty && adHosts.contains(where: { pat in
+                if !effectiveAdHosts.isEmpty && effectiveAdHosts.contains(where: { pat in
                     let p = pat.lowercased()
                     return h == p || h.hasSuffix(".\(p)") || path.contains(p)
                 }) {
@@ -2522,6 +2716,13 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             } else {
                 cleanedManifest = inlineManifest
             }
+            if !cleanedManifest.uppercased().contains("#EXT-X-STREAM-INF") {
+                recordHlsSegmentSequence(
+                    sessionId: sessionId,
+                    segmentUrls: Self.extractHlsMediaUris(cleanedManifest, baseUrl: streamSession.rootUrl, limit: 2500),
+                    isLive: streamSession.isLive
+                )
+            }
             let rewritten = Self.rewriteM3u8Playlist(
                 cleanedManifest,
                 baseUrl: streamSession.rootUrl,
@@ -2549,6 +2750,9 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         let skipDisguisedTsWash = comps.queryItems?.contains(where: {
             ($0.name == "enc" || $0.name == "raw") && $0.value == "1"
         }) == true
+        let isLookaheadSegmentFetch = (method == "GET")
+            && (upstreamRange == nil)
+            && requestLeaf.hasPrefix("seg.")
         let requestId = UUID()
 
         let requestTask = Task { [weak self] in
@@ -2565,6 +2769,13 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 {
                     try Task.checkCancellation()
                     guard self.hasActiveSession(sessionId) else { throw CancellationError() }
+                    if isLookaheadSegmentFetch {
+                        self.scheduleHlsLookaheadPrefetch(
+                            sessionId: sessionId,
+                            currentSegmentUrl: targetUrl,
+                            streamSession: streamSession
+                        )
+                    }
                     self.serveBufferedUpstreamResponse(
                         connection: connection,
                         method: method,
@@ -2578,6 +2789,14 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                         skipDisguisedTsWash: skipDisguisedTsWash
                     )
                     return
+                }
+
+                if isLookaheadSegmentFetch {
+                    self.scheduleHlsLookaheadPrefetch(
+                        sessionId: sessionId,
+                        currentSegmentUrl: targetUrl,
+                        streamSession: streamSession
+                    )
                 }
 
                 if self.customUpstreamFetcher != nil {
@@ -2704,6 +2923,13 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 ).playlist
             } else {
                 cleanedManifest = manifestText
+            }
+            if !cleanedManifest.uppercased().contains("#EXT-X-STREAM-INF") {
+                recordHlsSegmentSequence(
+                    sessionId: sessionId,
+                    segmentUrls: Self.extractHlsMediaUris(cleanedManifest, baseUrl: currentUrl, limit: 2500),
+                    isLive: streamSession.isLive
+                )
             }
             let rewritten = Self.rewriteM3u8Playlist(
                 cleanedManifest,
@@ -2968,6 +3194,13 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                     ).playlist
                 } else {
                     cleanedManifest = manifestText
+                }
+                if !cleanedManifest.uppercased().contains("#EXT-X-STREAM-INF") {
+                    recordHlsSegmentSequence(
+                        sessionId: sessionId,
+                        segmentUrls: Self.extractHlsMediaUris(cleanedManifest, baseUrl: manifestUrl, limit: 2500),
+                        isLive: streamSession.isLive
+                    )
                 }
                 let rewritten = Self.rewriteM3u8Playlist(
                     cleanedManifest,

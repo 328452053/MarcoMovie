@@ -162,11 +162,11 @@ public extension UIView {
         clipsToBounds = true
     }
 
-    /// Subtle single-pixel hairline border aligned to display scale.
+    /// Subtle single-pixel hairline border aligned to display scale and resolved for current interface style.
     func applyHairlineBorder(color: UIColor = MarcoColors.hairlineBorder, width: CGFloat? = nil) {
         let scale = window?.screen.scale ?? UIScreen.main.scale
         layer.borderWidth = width ?? (1.0 / max(scale, 1.0))
-        layer.borderColor = color.cgColor
+        layer.borderColor = color.resolvedColor(with: traitCollection).cgColor
     }
 }
 
@@ -284,6 +284,19 @@ public enum MarcoSymbols {
         "lock.badge.plus": "lock.shield.fill",
         "opticid": "eye.fill",
         "checklist": "list.bullet",
+        "puzzlepiece.extension.fill": "cube.fill",
+        "puzzlepiece.extension": "cube",
+        "network.badge.shield.half.filled": "network",
+        "waveform.badge.magnifyingglass": "waveform",
+        "sun.max.trianglebadge.exclamationmark.fill": "sun.max.fill",
+        "shield.lefthalf.filled.badge.checkmark": "checkmark.shield.fill",
+        "scissors.badge.ellipsis": "scissors",
+        "character.book.closed.fill.zh": "textformat",
+        "curlybraces.square.fill": "chevron.left.forwardslash.chevron.right",
+        "bolt.horizontal.circle.fill": "bolt.circle.fill",
+        "captions.bubble.fill": "text.bubble.fill",
+        "tv.and.mediabox": "tv.fill",
+        "arrow.triangle.branch": "arrow.branch",
     ]
 
     /// Creates an SF Symbol image with iOS 15+ hierarchical/palette rendering, iOS 14 fallback,
@@ -1003,6 +1016,7 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
                 cfg.contentInsets = isIconOnly
                     ? NSDirectionalEdgeInsets(top: 11, leading: 11, bottom: 11, trailing: 11)
                     : NSDirectionalEdgeInsets(top: 11, leading: 14, bottom: 11, trailing: 14)
+                self.backgroundColor = MarcoGlassSurfaceView.nativeGlassContentVeilColor
                 self.configuration = cfg
                 self.cornerConfiguration = pillCornerMode
                     ? .capsule()

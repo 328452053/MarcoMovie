@@ -14,12 +14,14 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, readonly) BOOL isHalfFloatFboActive;
 @property (nonatomic, readonly) BOOL isNativeGpuNextActive;
+@property (nonatomic, readonly) BOOL isBackgroundSoftwarePiPActive;
 @property (nonatomic, readonly) uint64_t committedColorEpoch;
 
 - (nullable instancetype)initWithRenderSize:(CGSize)size;
 
 - (void)setOptionString:(NSString *)name value:(NSString *)value;
 - (void)setPropertyString:(NSString *)name value:(NSString *)value;
+- (BOOL)setPropertyStringChecked:(NSString *)name value:(NSString *)value;
 - (void)setHttpHeaderFields:(NSArray<NSString *> *)fields;
 - (nullable NSString *)getPropertyString:(NSString *)name;
 - (int64_t)getPropertyInt64:(NSString *)name defaultValue:(int64_t)defaultValue;
@@ -32,6 +34,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)resizeDrawable:(CGSize)size;
 - (void)setRenderingPaused:(BOOL)paused;
+- (void)setBackgroundSoftwarePiPMode:(BOOL)enabled
+                allowGLContextAccess:(BOOL)allowGLContextAccess
+    NS_SWIFT_NAME(setBackgroundSoftwarePiPMode(_:allowGLContextAccess:));
 - (void)renderIfNeeded;
 - (void)commitColorEpochAndRender:(uint64_t)epoch;
 - (void)updateFramePacingDisplayHz:(double)displayRefreshHz

@@ -10066,7 +10066,7 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let progressView = UIProgressView(progressViewStyle: .default)
     private let statusLabel = UILabel()
-    private let notesContainer = UIView()
+    private let notesContainer = SoftwareUpdateNotesBoxControl()
     private let notesHeaderLabel = UILabel()
     private let notesExpandButton = UIButton(type: .system)
     private let notesBodyLabel = UILabel()
@@ -10189,20 +10189,24 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         statusLabel.numberOfLines = 0
         statusLabel.accessibilityIdentifier = "marco.settings.software_update.status"
 
-        // Condensed Release Notes Box with "完整日志" popup trigger
+        // Condensed Release Notes Box with "完整日志" subpage push trigger (single UIControl target)
         notesContainer.backgroundColor = Self.notesSurfaceColor
         notesContainer.applyContinuousCorners(12, clipsToBounds: true)
         notesContainer.isHidden = true
+        notesContainer.addTarget(self, action: #selector(handleViewFullNotes), for: .touchUpInside)
 
         notesHeaderLabel.text = "更新亮点"
         notesHeaderLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
         notesHeaderLabel.textColor = MarcoColors.primaryText
 
-        notesExpandButton.setTitle("完整日志 ▸", for: .normal)
+        notesExpandButton.accessibilityIdentifier = "marco.settings.software_update.view_full_notes"
+        notesExpandButton.setTitle("  完整日志 ▸  ", for: .normal)
         notesExpandButton.setTitleColor(MarcoColors.accentTint, for: .normal)
         notesExpandButton.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        notesExpandButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.11)
+        notesExpandButton.applyContinuousCorners(7)
         notesExpandButton.setContentHuggingPriority(.required, for: .horizontal)
-        notesExpandButton.addTarget(self, action: #selector(handleViewFullNotes), for: .touchUpInside)
+        notesExpandButton.isUserInteractionEnabled = false
 
         let notesHeaderRow = UIStackView(arrangedSubviews: [notesHeaderLabel, notesExpandButton])
         notesHeaderRow.axis = .horizontal
@@ -10218,6 +10222,7 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         notesStack.translatesAutoresizingMaskIntoConstraints = false
         notesStack.axis = .vertical
         notesStack.spacing = 6
+        notesStack.isUserInteractionEnabled = false
         notesContainer.addSubview(notesStack)
 
         // Primary Pill CTA (TrollStore)
@@ -10465,6 +10470,17 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         applyStatusTone(statusTone)
         statusLabel.text = statusText
         statusLabel.isHidden = false
+    }
+}
+
+private final class SoftwareUpdateNotesBoxControl: UIControl {
+    override var isHighlighted: Bool {
+        didSet {
+            UIView.animate(withDuration: 0.13) {
+                self.alpha = self.isHighlighted ? 0.80 : 1.0
+                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.985, y: 0.985) : .identity
+            }
+        }
     }
 }
 
@@ -10786,14 +10802,14 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     }
 
     private var currentVersionString: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.9.2"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.9.3"
     }
 
     private var currentBuildNumber: Int {
         if let raw = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, let n = Int(raw) {
             return n
         }
-        return 130
+        return 131
     }
 
     private var isBusy: Bool {
@@ -10893,11 +10909,8 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             }
             cell.onViewFullNotesTap = { [weak self] in
                 guard let self = self, let release = self.fetchedRelease else { return }
-                let fullNotes = release.releaseNotes.trimmingCharacters(in: .whitespacesAndNewlines)
-                self.showMessage(
-                    title: "Marco Movie \(self.formattedRemoteVersion(release)) 更新日志",
-                    message: fullNotes.isEmpty ? "暂无详细更新说明。" : fullNotes
-                )
+                MarcoHaptics.selection()
+                self.openFullChangelogSubpage(for: release)
             }
             return cell
         }
@@ -11268,6 +11281,35 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         present(activityVC, animated: true)
     }
 
+    private func openFullChangelogSubpage(for release: AppUpdateRelease, animated: Bool = true) {
+        if let nav = navigationController {
+            guard !(nav.topViewController is ReleaseChangelogViewController),
+                  !(nav.viewControllers.last is ReleaseChangelogViewController)
+            else {
+                return
+            }
+            let changelogVC = ReleaseChangelogViewController(
+                release: release,
+                currentVersion: currentVersionString,
+                currentBuild: currentBuildNumber,
+                relation: fetchedRelation
+            )
+            nav.pushViewController(changelogVC, animated: animated)
+        } else {
+            guard presentedViewController == nil else { return }
+            let changelogVC = ReleaseChangelogViewController(
+                release: release,
+                currentVersion: currentVersionString,
+                currentBuild: currentBuildNumber,
+                relation: fetchedRelation
+            )
+            changelogVC.installModalDismissButtonIfNeeded()
+            let nav = UINavigationController(rootViewController: changelogVC)
+            nav.modalPresentationStyle = .pageSheet
+            present(nav, animated: animated)
+        }
+    }
+
     private func openExternalUrlOrCopy(_ url: URL) {
         UIApplication.shared.open(url, options: [:]) { [weak self] opened in
             guard let self = self, !opened else { return }
@@ -11275,5 +11317,30 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             self.statusText = "已复制下载地址到剪贴板，请粘贴到 Safari 打开。"
             self.tableView.reloadRows(at: [IndexPath(row: 0, section: 0)], with: .none)
         }
+    }
+
+    // MARK: - Testing Hooks
+
+    public func injectFetchedReleaseForTesting(
+        _ release: AppUpdateRelease,
+        relation: UpdateVersionRelation = .updateAvailable
+    ) {
+        activeTask?.cancel()
+        activeTask = nil
+        hasAutoCheckedOnAppear = true
+        isChecking = false
+        isDownloading = false
+        fetchedRelease = release
+        fetchedRelation = relation
+        statusTone = .normal
+        statusText = "发现新版本 \(formattedRemoteVersion(release))，可一键用巨魔更新或导入轻松签。"
+        loadViewIfNeeded()
+        tableView.reloadData()
+        tableView.layoutIfNeeded()
+    }
+
+    public func triggerViewFullChangelogForTesting(animated: Bool = false) {
+        guard let release = fetchedRelease else { return }
+        openFullChangelogSubpage(for: release, animated: animated)
     }
 }

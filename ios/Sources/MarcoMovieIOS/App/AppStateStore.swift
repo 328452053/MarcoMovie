@@ -316,7 +316,7 @@ public final class AppStateStore {
             let bgDuration = max(0, Date().timeIntervalSince(enteredAt))
             foregroundRecoveryTask?.cancel()
             foregroundRecoveryTask = Task.detached(priority: .userInitiated) {
-                let shouldRotateUpstream = bgDuration >= 5.0
+                let shouldRotateUpstream = bgDuration >= 3.0
                 async let headerReboundTask = headerProxyRef.recoverAfterForegroundResume(
                     rotateUpstream: shouldRotateUpstream
                 )
@@ -324,26 +324,19 @@ public final class AppStateStore {
                     rotateUpstream: shouldRotateUpstream
                 )
                 async let smbReboundTask = SmbMediaStreamProxy.shared.recoverAfterForegroundResume()
-                async let catpawReboundTask = CatpawSourceHost.shared.onAppResumed()
-                async let pythonReboundTask = PythonSourceHost.shared.onAppResumed()
-                async let jsProxyReboundTask = cmsClientRef.recoverLocalProxiesAfterForegroundResume()
 
                 let headerRebound = await headerReboundTask
                 let rangeRebound = await rangeReboundTask
                 let smbRebound = await smbReboundTask
-                let catpawRebound = await catpawReboundTask
-                let pythonRebound = await pythonReboundTask
-                let jsProxyRebound = await jsProxyReboundTask
-                let anyProxyRebound = headerRebound || rangeRebound || smbRebound || catpawRebound || pythonRebound || jsProxyRebound
+                let mediaProxyRebound = headerRebound || rangeRebound || smbRebound
 
-                if bgDuration >= 8.0 || anyProxyRebound {
+                if bgDuration >= 8.0 || mediaProxyRebound {
                     cmsClientRef.resetNetworkConnectionsAndPools(drainScriptHosts: false)
                     PlaybackStreamPrewarmer.shared.invalidateAll()
                 }
-                if MarcoBuildCapabilities.hasCatpaw {
-                    _ = await CatpawSourceHost.shared.syncNetdiskConfig(from: storageRef)
-                }
 
+                // Notify active players immediately (<40ms) without waiting up to 6.0s on NodeMobile/Python
+                // script-host loopback restarts so foreground playback resumes instantaneously.
                 await MainActor.run {
                     NotificationCenter.default.post(
                         name: .marcoAppDidRecoverFromBackground,
@@ -353,12 +346,23 @@ public final class AppStateStore {
                             "headerProxyRebound": headerRebound,
                             "rangeProxyRebound": rangeRebound,
                             "smbProxyRebound": smbRebound,
-                            "catpawRebound": catpawRebound,
-                            "pythonRebound": pythonRebound,
-                            "jsProxyRebound": jsProxyRebound,
-                            "anyProxyRebound": anyProxyRebound,
+                            "catpawRebound": false,
+                            "pythonRebound": false,
+                            "jsProxyRebound": false,
+                            "anyProxyRebound": mediaProxyRebound,
                         ]
                     )
+                }
+
+                // Recover script hosts & netdisk config asynchronously off the playback resume critical path.
+                Task.detached(priority: .utility) {
+                    async let catpawTask = CatpawSourceHost.shared.onAppResumed()
+                    async let pythonTask = PythonSourceHost.shared.onAppResumed()
+                    async let jsTask = cmsClientRef.recoverLocalProxiesAfterForegroundResume()
+                    _ = await (catpawTask, pythonTask, jsTask)
+                    if MarcoBuildCapabilities.hasCatpaw {
+                        _ = await CatpawSourceHost.shared.syncNetdiskConfig(from: storageRef)
+                    }
                 }
             }
             return
@@ -373,28 +377,36 @@ public final class AppStateStore {
         }
     }
 
-    /// Verifies every loopback streaming proxy is healthy (and rebinds any XNU-reclaimed socket)
+    /// Verifies loopback streaming proxies are healthy (and rebinds any XNU-reclaimed socket)
     /// before retrying playback or switching lines/sources after an error or background stall.
-    public func ensurePlaybackProxiesHealthyForReload(rotatePools: Bool = false) async {
+    public func ensurePlaybackProxiesHealthyForReload(
+        rotatePools: Bool = false,
+        includeScriptHosts: Bool = false
+    ) async {
         let headerProxyRef = headerProxy
         let rangeProxyRef = rangeProxy
         let cmsClientRef = cmsClient
         async let headerReboundTask = headerProxyRef.recoverAfterForegroundResume(rotateUpstream: rotatePools)
         async let rangeReboundTask = rangeProxyRef.recoverAfterForegroundResume(rotateUpstream: rotatePools)
         async let smbReboundTask = SmbMediaStreamProxy.shared.recoverAfterForegroundResume()
-        async let catpawReboundTask = CatpawSourceHost.shared.onAppResumed()
-        async let pythonReboundTask = PythonSourceHost.shared.onAppResumed()
-        async let jsProxyReboundTask = cmsClientRef.recoverLocalProxiesAfterForegroundResume()
 
-        let (headerRebound, rangeRebound, smbRebound, catpawRebound, pythonRebound, jsProxyRebound) = await (
+        let (headerRebound, rangeRebound, smbRebound) = await (
             headerReboundTask,
             rangeReboundTask,
-            smbReboundTask,
-            catpawReboundTask,
-            pythonReboundTask,
-            jsProxyReboundTask
+            smbReboundTask
         )
-        let anyRebound = headerRebound || rangeRebound || smbRebound || catpawRebound || pythonRebound || jsProxyRebound
+        var anyRebound = headerRebound || rangeRebound || smbRebound
+        if includeScriptHosts {
+            async let catpawReboundTask = CatpawSourceHost.shared.onAppResumed()
+            async let pythonReboundTask = PythonSourceHost.shared.onAppResumed()
+            async let jsProxyReboundTask = cmsClientRef.recoverLocalProxiesAfterForegroundResume()
+            let (catpawRebound, pythonRebound, jsProxyRebound) = await (
+                catpawReboundTask,
+                pythonReboundTask,
+                jsProxyReboundTask
+            )
+            anyRebound = anyRebound || catpawRebound || pythonRebound || jsProxyRebound
+        }
         if rotatePools || anyRebound {
             cmsClientRef.resetNetworkConnectionsAndPools(drainScriptHosts: false)
             PlaybackStreamPrewarmer.shared.invalidateAll()

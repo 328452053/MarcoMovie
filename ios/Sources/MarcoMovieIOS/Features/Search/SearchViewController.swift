@@ -2834,27 +2834,72 @@ public final class SearchViewController: UIViewController,
             showInfoAlert(title: "隐私空间安全熔断", message: "隐私空间已自动禁用外部 AI 网络请求，退出隐私空间后可使用 AI 找片。")
             return
         }
-        let aiCfg = store.storage.aiConfig()
         guard store.isAiLabUnlocked else {
-            showInfoAlert(title: "AI 观影实验室未解锁", message: "请前往「设置 → AI 观影实验室」输入口令解锁后再使用 AI 语义找片。")
+            showInfoAlert(title: "AI 观影实验室未解锁", message: "请前往「设置 → AI 观影实验室」输入口令解锁后再使用 AI 找片与情绪策展。")
             return
         }
-        guard aiCfg.enabled && aiCfg.nlSearchEnabled else {
-            showInfoAlert(title: "AI 语义找片未开启", message: "请前往「设置 → AI 观影实验室」开启 AI 观影能力与「AI 自然语言语义找片」开关。")
+        guard store.hasUsableAiCredentials() else {
+            showInfoAlert(title: "尚未配置 AI 模型", message: "请前往「设置 → AI 观影实验室 → AI 模型与账号配置」填入 API Key 或完成 OAuth 授权。")
             return
         }
 
+        // Auto-enable AI Search & Mood Curation flags once valid credentials & Ed25519 unlock are verified
+        var aiCfg = store.storage.aiConfig()
+        if !aiCfg.enabled || !aiCfg.nlSearchEnabled || !aiCfg.moodCurationEnabled {
+            aiCfg.enabled = true
+            aiCfg.nlSearchEnabled = true
+            aiCfg.moodCurationEnabled = true
+            store.storage.saveAiConfig(aiCfg)
+        }
+
+        let currentText = (searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if currentText.count >= 5 {
+            // 1-Tap zero-popup semantic search when user already typed a natural-language description in the search bar!
+            searchBar.resignFirstResponder()
+            runAiSearchRecommendation(prompt: currentText)
+            return
+        }
+
+        let sheet = UIAlertController(
+            title: "✨ AI 情绪策展与语义找片",
+            message: "一键按今晚观影情绪生成私人片单并全站检索，或输入自定义剧情描述：",
+            preferredStyle: .actionSheet
+        )
+        let moodPresets: [(String, String?)] = [
+            ("✨ 结合我的观看与收藏智能策展", nil),
+            ("🧠 悬疑烧脑 · 高能反转佳作", "悬疑烧脑、逻辑严密、结尾高能反转的高口碑电影或剧集"),
+            ("🍚 轻松下饭 · 幽默解压喜剧", "轻松幽默、节奏明快、适合吃饭解压观看的高分喜剧或日常剧"),
+            ("🔥 高燃爽片 · 动作视觉大片", "动作凌厉、节奏紧凑高燃的商业爽片"),
+            ("🌙 深夜治愈 · 细腻情感口碑作", "情感细腻、温暖治愈、余韵悠长的深夜佳作"),
+        ]
+        for (label, moodPrompt) in moodPresets {
+            sheet.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in
+                self?.runAiMoodCuratorRecommendation(moodPrompt: moodPrompt ?? "")
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "✍️ 输入自定义剧情 / 印象找片…", style: .default) { [weak self] _ in
+            self?.presentCustomAiSearchPromptAlert(initialText: currentText)
+        })
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = aiPillButton
+            pop.sourceRect = aiPillButton.bounds
+        }
+        present(sheet, animated: true)
+    }
+
+    private func presentCustomAiSearchPromptAlert(initialText: String) {
         let alert = UIAlertController(
             title: "AI 语义找片",
-            message: "描述剧情、题材、年代或氛围，AI 将推荐候选片名并自动全站搜索。",
+            message: "描述剧情细节、题材、年代或某句印象深刻的设定，AI 将推断片名并自动全站搜索。",
             preferredStyle: .alert
         )
-        alert.addTextField { [weak self] tf in
-            tf.placeholder = "例如：高分太空硬科幻电影，类似星际穿越"
-            tf.text = self?.searchBar.text
+        alert.addTextField { tf in
+            tf.placeholder = "例如：主角困在时间循环里不断重过同一天的科幻片"
+            tf.text = initialText
         }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "开始推荐", style: .default) { [weak self] _ in
+        alert.addAction(UIAlertAction(title: "开始找片", style: .default) { [weak self] _ in
             guard let self = self,
                   let prompt = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !prompt.isEmpty
@@ -2862,6 +2907,58 @@ public final class SearchViewController: UIViewController,
             self.runAiSearchRecommendation(prompt: prompt)
         })
         present(alert, animated: true)
+    }
+
+    private func runAiMoodCuratorRecommendation(moodPrompt: String) {
+        searchBar.resignFirstResponder()
+        progressBarView.isHidden = false
+        progressSpinner.startAnimating()
+        progressLabel.text = "AI 私人策展师正在结合您的口味生成片单…"
+
+        let aiService = store.aiService
+        let historyTitles = Array(store.storage.watchHistory().prefix(15).map(\.title))
+        let favoriteTitles = Array(store.storage.favorites().prefix(15).map(\.title))
+        let catalogTitles = Array(store.activeSiteHomeVideos.prefix(50).map(\.title))
+
+        Task { [weak self] in
+            do {
+                let curated = try await aiService.curateMoodWatchlist(
+                    recentHistoryTitles: historyTitles,
+                    favoriteTitles: favoriteTitles,
+                    availableCatalogTitles: catalogTitles,
+                    moodPrompt: moodPrompt,
+                    isPrivateSpace: false
+                )
+                let mappedSuggestions: [AiSearchSuggestion] = curated.picks.map { pick in
+                    let tagPrefix = pick.moodTag.isEmpty ? "" : "[\(pick.moodTag)] "
+                    return AiSearchSuggestion(
+                        title: pick.title,
+                        year: pick.year,
+                        reason: "\(tagPrefix)\(pick.reason)",
+                        keywords: [pick.title]
+                    )
+                }
+                await MainActor.run { [weak self] in
+                    guard let self = self else { return }
+                    self.progressSpinner.stopAnimating()
+                    self.aiSuggestions = mappedSuggestions
+                    self.rebuildAiSuggestionsStrip()
+                    if let first = mappedSuggestions.first {
+                        self.progressLabel.text = "🎞️ \(curated.tastePortrait)"
+                        self.searchBar.text = first.title
+                        self.startStreamingSearch(query: first.title, preserveAiSuggestions: true)
+                    } else {
+                        self.progressLabel.text = "AI 暂未生成策展片单，可换个心情标签重试"
+                    }
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self = self else { return }
+                    self.progressSpinner.stopAnimating()
+                    self.progressLabel.text = "AI 情绪策展失败：\(AiService.redactSecret(error.localizedDescription))"
+                }
+            }
+        }
     }
 
     private func runAiSearchRecommendation(prompt: String) {
@@ -2892,7 +2989,7 @@ public final class SearchViewController: UIViewController,
                 await MainActor.run { [weak self] in
                     guard let self = self else { return }
                     self.progressSpinner.stopAnimating()
-                    self.progressLabel.text = "AI 找片失败：\(error.localizedDescription)"
+                    self.progressLabel.text = "AI 找片失败：\(AiService.redactSecret(error.localizedDescription))"
                 }
             }
         }

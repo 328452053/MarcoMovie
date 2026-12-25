@@ -848,14 +848,25 @@ internal final class DetailCompactActionButton: UIButton, UIPointerInteractionDe
     }
 
     private func rebuildStyle() {
-        let fg: UIColor = isActiveHighlight ? MarcoColors.destructive : MarcoColors.primaryText
-        let bg: UIColor = isActiveHighlight
-            ? MarcoColors.destructive.withAlphaComponent(0.12)
-            : MarcoColors.cardSurface
+        let activeFill = MarcoColors.dynamic(
+            light: UIColor(red: 0.86, green: 0.16, blue: 0.30, alpha: 1.0),
+            dark: UIColor(red: 0.90, green: 0.20, blue: 0.34, alpha: 0.92)
+        ).resolvedColor(with: traitCollection)
+        let normalFill = MarcoColors.dynamic(
+            light: UIColor(red: 0.08, green: 0.09, blue: 0.14, alpha: 0.09),
+            dark: UIColor(red: 0.13, green: 0.15, blue: 0.20, alpha: 1.0)
+        ).resolvedColor(with: traitCollection)
+        let fg: UIColor = isActiveHighlight
+            ? .white
+            : MarcoColors.primaryText.resolvedColor(with: traitCollection)
+        let bg: UIColor = isActiveHighlight ? activeFill : normalFill
         let border: UIColor = isActiveHighlight
-            ? MarcoColors.destructive.withAlphaComponent(0.35)
-            : MarcoColors.hairlineBorder
-        let icon = MarcoSymbols.image(symbolName, pointSize: 13, weight: .semibold, hierarchicalColor: fg)
+            ? UIColor(red: 0.86, green: 0.16, blue: 0.30, alpha: 0.40)
+            : MarcoColors.dynamic(
+                light: UIColor(red: 0.07, green: 0.08, blue: 0.12, alpha: 0.14),
+                dark: UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.14)
+            )
+        let icon = MarcoSymbols.image(symbolName, pointSize: 13, weight: .semibold)?.withRenderingMode(.alwaysTemplate)
 
         backgroundColor = bg
         applyHairlineBorder(color: border)
@@ -864,14 +875,24 @@ internal final class DetailCompactActionButton: UIButton, UIPointerInteractionDe
         if #available(iOS 15.0, *) {
             var attr = AttributedString(titleText)
             attr.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+            attr.foregroundColor = fg
+            var clearBg = UIBackgroundConfiguration.clear()
+            clearBg.backgroundColor = .clear
+            clearBg.backgroundColorTransformer = UIConfigurationColorTransformer { _ in .clear }
             var cfg = UIButton.Configuration.plain()
+            cfg.automaticallyUpdateForSelection = false
+            cfg.background = clearBg
             cfg.attributedTitle = attr
             cfg.titleLineBreakMode = .byClipping
             cfg.image = icon
             cfg.imagePadding = 4
             cfg.baseForegroundColor = fg
+            cfg.imageColorTransformer = UIConfigurationColorTransformer { _ in fg }
             cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10)
+            self.automaticallyUpdatesConfiguration = true
             self.configuration = cfg
+            self.updateConfiguration()
+            self.automaticallyUpdatesConfiguration = false
         } else {
             setTitle(titleText, for: .normal)
             setTitleColor(fg, for: .normal)
@@ -980,18 +1001,25 @@ private final class FloatingGlassActionCapsule: UIView, UIPointerInteractionDele
     func setOverDarkBackdrop(_ overDark: Bool) {
         guard isOverDarkBackdrop != overDark else { return }
         isOverDarkBackdrop = overDark
-        glassSurface.overrideUserInterfaceStyle = overDark ? .dark : .unspecified
         applyVisualStyle()
     }
 
     private func applyVisualStyle() {
-        let activeColor = UIColor(red: 1.0, green: 0.271, blue: 0.349, alpha: 1.0)
-        let normalColor: UIColor = isOverDarkBackdrop ? .white : MarcoColors.primaryText
-        let iconTint = isActiveHighlight ? activeColor : normalColor
+        glassSurface.overrideUserInterfaceStyle = .dark
+        if isActiveHighlight {
+            glassSurface.contentView.backgroundColor = UIColor(red: 0.86, green: 0.16, blue: 0.30, alpha: 0.88)
+        } else {
+            glassSurface.contentView.backgroundColor = UIColor(
+                red: 0.06,
+                green: 0.07,
+                blue: 0.11,
+                alpha: isOverDarkBackdrop ? 0.48 : 0.78
+            )
+        }
         iconView.image = MarcoSymbols.image(currentSymbolName, pointSize: 13.5, weight: .semibold)?
             .withRenderingMode(.alwaysTemplate)
-        iconView.tintColor = iconTint
-        titleLabel.textColor = isActiveHighlight && !isOverDarkBackdrop ? MarcoColors.destructive : normalColor
+        iconView.tintColor = .white
+        titleLabel.textColor = .white
     }
 
     @objc private func handleTapped() {
@@ -1266,6 +1294,13 @@ public final class VideoDetailViewController: UIViewController,
     private let episodesCountLabel = UILabel()
     private let sortOrderButton = DetailCapsulePillButton()
     private let scrapeTriggerButton = DetailCapsulePillButton()
+    private let aiDetailAssistantButton = DetailCapsulePillButton()
+    private let aiInlineInsightCard = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 14, isInteractive: true)
+    private let aiInlineInsightTitleLabel = UILabel()
+    private let aiInlineInsightBodyLabel = UILabel()
+    private let aiInlineInsightCloseButton = UIButton(type: .custom)
+    private var aiInlineInsightWrapper: UIView?
+    private var detailAiTask: Task<Void, Never>?
     private let paginationScroll = UIScrollView()
     private let paginationStack = UIStackView()
     private let expandingEpisodesPlaceholderCard = UIView()
@@ -1366,6 +1401,7 @@ public final class VideoDetailViewController: UIViewController,
 
     deinit {
         detailTask?.cancel()
+        detailAiTask?.cancel()
         firstPaintWatchdogTask?.cancel()
         aggregationTask?.cancel()
         metadataScrapeTask?.cancel()
@@ -4138,6 +4174,25 @@ public final class VideoDetailViewController: UIViewController,
         scrapeTriggerButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
         scrapeTriggerButton.addTarget(self, action: #selector(handleOpenScrapeSheet), for: .touchUpInside)
 
+        aiDetailAssistantButton.setTitle("AI 导览", for: .normal)
+        aiDetailAssistantButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+        aiDetailAssistantButton.setImage(
+            MarcoSymbols.image("wand.and.stars", pointSize: 11, weight: .semibold)?.withRenderingMode(.alwaysTemplate),
+            for: .normal
+        )
+        aiDetailAssistantButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.0, weight: .semibold)
+        aiDetailAssistantButton.tintColor = MarcoColors.accentTint
+        aiDetailAssistantButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.16)
+        aiDetailAssistantButton.applyHairlineBorder(color: MarcoColors.accentTint.withAlphaComponent(0.45))
+        aiDetailAssistantButton.clipsToBounds = true
+        aiDetailAssistantButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 11)
+        aiDetailAssistantButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
+        aiDetailAssistantButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
+        aiDetailAssistantButton.accessibilityIdentifier = "marco.detail.ai_assistant_button"
+        aiDetailAssistantButton.isHidden = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
+        aiDetailAssistantButton.showsMenuAsPrimaryAction = true
+        aiDetailAssistantButton.menu = makeDetailAiAssistantMenu()
+
         let titleGroup = UIStackView(arrangedSubviews: [episodesHeaderLabel, episodesCountLabel])
         titleGroup.axis = .horizontal
         titleGroup.spacing = 6
@@ -4147,10 +4202,56 @@ public final class VideoDetailViewController: UIViewController,
         controlsSpacer.translatesAutoresizingMaskIntoConstraints = false
         controlsSpacer.heightAnchor.constraint(equalToConstant: 1).isActive = true
 
-        let controlsRow = UIStackView(arrangedSubviews: [titleGroup, controlsSpacer, scrapeTriggerButton, sortOrderButton])
+        let controlsRow = UIStackView(arrangedSubviews: [
+            titleGroup,
+            controlsSpacer,
+            aiDetailAssistantButton,
+            scrapeTriggerButton,
+            sortOrderButton,
+        ])
         controlsRow.axis = .horizontal
         controlsRow.spacing = 8
         controlsRow.alignment = .center
+
+        // Inline Collapsible AI Watch Brief & Episode Curation Result Card (non-modal!)
+        aiInlineInsightTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        aiInlineInsightTitleLabel.font = UIFont.systemFont(ofSize: 13, weight: .bold)
+        aiInlineInsightTitleLabel.textColor = .white
+        aiInlineInsightTitleLabel.numberOfLines = 1
+
+        aiInlineInsightCloseButton.translatesAutoresizingMaskIntoConstraints = false
+        aiInlineInsightCloseButton.setImage(MarcoSymbols.image("xmark", pointSize: 11, weight: .bold), for: .normal)
+        aiInlineInsightCloseButton.tintColor = UIColor.white.withAlphaComponent(0.75)
+        aiInlineInsightCloseButton.backgroundColor = UIColor.white.withAlphaComponent(0.10)
+        aiInlineInsightCloseButton.layer.cornerRadius = 11
+        aiInlineInsightCloseButton.addTarget(self, action: #selector(handleCloseInlineAiInsightTapped), for: .touchUpInside)
+
+        aiInlineInsightBodyLabel.translatesAutoresizingMaskIntoConstraints = false
+        aiInlineInsightBodyLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .regular)
+        aiInlineInsightBodyLabel.textColor = UIColor.white.withAlphaComponent(0.88)
+        aiInlineInsightBodyLabel.numberOfLines = 0
+
+        aiInlineInsightCard.contentView.addSubview(aiInlineInsightTitleLabel)
+        aiInlineInsightCard.contentView.addSubview(aiInlineInsightCloseButton)
+        aiInlineInsightCard.contentView.addSubview(aiInlineInsightBodyLabel)
+        NSLayoutConstraint.activate([
+            aiInlineInsightCloseButton.topAnchor.constraint(equalTo: aiInlineInsightCard.contentView.topAnchor, constant: 10),
+            aiInlineInsightCloseButton.trailingAnchor.constraint(equalTo: aiInlineInsightCard.contentView.trailingAnchor, constant: -10),
+            aiInlineInsightCloseButton.widthAnchor.constraint(equalToConstant: 22),
+            aiInlineInsightCloseButton.heightAnchor.constraint(equalToConstant: 22),
+
+            aiInlineInsightTitleLabel.centerYAnchor.constraint(equalTo: aiInlineInsightCloseButton.centerYAnchor),
+            aiInlineInsightTitleLabel.leadingAnchor.constraint(equalTo: aiInlineInsightCard.contentView.leadingAnchor, constant: 12),
+            aiInlineInsightTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: aiInlineInsightCloseButton.leadingAnchor, constant: -8),
+
+            aiInlineInsightBodyLabel.topAnchor.constraint(equalTo: aiInlineInsightTitleLabel.bottomAnchor, constant: 6),
+            aiInlineInsightBodyLabel.leadingAnchor.constraint(equalTo: aiInlineInsightCard.contentView.leadingAnchor, constant: 12),
+            aiInlineInsightBodyLabel.trailingAnchor.constraint(equalTo: aiInlineInsightCard.contentView.trailingAnchor, constant: -12),
+            aiInlineInsightBodyLabel.bottomAnchor.constraint(equalTo: aiInlineInsightCard.contentView.bottomAnchor, constant: -11),
+        ])
+        let aiWrapper = wrapWithMargins(aiInlineInsightCard)
+        aiWrapper.isHidden = true
+        aiInlineInsightWrapper = aiWrapper
 
         // Multi-season pills row
         seasonSection.translatesAutoresizingMaskIntoConstraints = false
@@ -4258,6 +4359,7 @@ public final class VideoDetailViewController: UIViewController,
 
         let stack = UIStackView(arrangedSubviews: [
             wrapWithMargins(controlsRow),
+            aiWrapper,
             seasonSection,
             phWrapper,
             paginationScroll,
@@ -7058,6 +7160,203 @@ public final class VideoDetailViewController: UIViewController,
         }
     }
 
+    private func makeDetailAiAssistantMenu() -> UIMenu {
+        let briefAction = UIAction(
+            title: "✨ AI 零剧透看点导览（页内展开）",
+            image: MarcoSymbols.image("sparkles", pointSize: 14)
+        ) { [weak self] _ in
+            self?.runInlineAiWatchBrief()
+        }
+        let curateAction = UIAction(
+            title: "🗂️ AI 智能整理杂乱集序与标准剧名",
+            image: MarcoSymbols.image("list.number", pointSize: 14)
+        ) { [weak self] _ in
+            self?.runAiCurateMessyEpisodes()
+        }
+        return UIMenu(
+            title: "AI 详情页助手",
+            image: MarcoSymbols.image("wand.and.stars", pointSize: 14),
+            children: [briefAction, curateAction]
+        )
+    }
+
+    @objc private func handleCloseInlineAiInsightTapped() {
+        MarcoHaptics.selection()
+        detailAiTask?.cancel()
+        UIView.animate(withDuration: 0.2) {
+            self.aiInlineInsightWrapper?.isHidden = true
+            self.view.layoutIfNeeded()
+        }
+    }
+
+    private func checkDetailAiPrerequisite() -> Bool {
+        if activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked {
+            showAlert(title: "隐私空间安全熔断", message: "隐私空间已硬性禁用外部 AI 联网请求。")
+            return false
+        }
+        guard store.isAiLabUnlocked else {
+            showAlert(title: "AI 观影实验室未解锁", message: "请前往「设置 → AI 观影实验室」输入口令解锁后即可使用。")
+            return false
+        }
+        guard store.hasUsableAiCredentials() else {
+            showAlert(title: "尚未配置 AI 模型", message: "请前往「设置 → AI 观影实验室 → AI 模型与账号配置」填入 API Key 或完成 OAuth 授权。")
+            return false
+        }
+        var cfg = store.storage.aiConfig()
+        if !cfg.enabled {
+            cfg.enabled = true
+            store.storage.saveAiConfig(cfg)
+        }
+        return true
+    }
+
+    private func presentInlineAiInsightCard(title: String, body: String) {
+        aiInlineInsightTitleLabel.text = title
+        aiInlineInsightBodyLabel.text = body
+        if aiInlineInsightWrapper?.isHidden == true {
+            UIView.animate(withDuration: 0.22) {
+                self.aiInlineInsightWrapper?.isHidden = false
+                self.view.layoutIfNeeded()
+            }
+        }
+    }
+
+    private func runInlineAiWatchBrief() {
+        MarcoHaptics.selection()
+        guard checkDetailAiPrerequisite() else { return }
+        detailAiTask?.cancel()
+        let titleSnap = effectiveDisplayTitle
+        let yearSnap = video.year
+        let areaSnap = video.area
+        let actorSnap = video.actor
+        let typeSnap = video.tag.isEmpty ? video.remarks : video.tag
+        let descSnap = video.description
+
+        presentInlineAiInsightCard(
+            title: "✨ 正在生成《\(titleSnap)》零剧透导览…",
+            body: "AI 影评导览员正在提炼核心看点与背景设定（严格零剧透）…"
+        )
+        detailAiTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let brief = try await self.store.aiService.generateWatchBrief(
+                    title: titleSnap,
+                    year: yearSnap,
+                    area: areaSnap,
+                    actors: actorSnap,
+                    genreOrRemarks: typeSnap,
+                    overview: descSnap,
+                    isPrivateSpace: false
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    var lines: [String] = [brief.oneLineHook]
+                    if !brief.highlights.isEmpty {
+                        lines.append("")
+                        for h in brief.highlights.prefix(4) {
+                            lines.append("• \(h)")
+                        }
+                    }
+                    if !brief.backgroundContext.isEmpty {
+                        lines.append("")
+                        for b in brief.backgroundContext.prefix(2) {
+                            lines.append("📖 \(b)")
+                        }
+                    }
+                    if !brief.viewingNote.isEmpty {
+                        lines.append("\n💡 观赏建议：\(brief.viewingNote)")
+                    }
+                    self.presentInlineAiInsightCard(
+                        title: "✨ AI 零剧透看点导览",
+                        body: lines.joined(separator: "\n")
+                    )
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    self.presentInlineAiInsightCard(
+                        title: "✨ AI 零剧透看点导览",
+                        body: "生成失败：\(AiService.redactSecret(error.localizedDescription))"
+                    )
+                }
+            }
+        }
+    }
+
+    private func runAiCurateMessyEpisodes() {
+        MarcoHaptics.selection()
+        guard checkDetailAiPrerequisite() else { return }
+        guard let line = currentActiveLine, !line.episodes.isEmpty else {
+            showAlert(title: "暂无可整理分集", message: "当前线路还没有分集数据。")
+            return
+        }
+        detailAiTask?.cancel()
+        let rawTitle = video.title
+        let yearSnap = video.year
+        let epsSnap = line.episodes
+
+        presentInlineAiInsightCard(
+            title: "🗂️ AI 正在智能分析分集命名与集序…",
+            body: "正在识别正片、花絮与集号偏移，完成后自动校准刮削剧名与排序…"
+        )
+        detailAiTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let plan = try await self.store.aiService.curateMessyEpisodes(
+                    rawSeriesTitle: rawTitle,
+                    year: yearSnap,
+                    episodes: epsSnap,
+                    isPrivateSpace: false
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    let key = SeriesScrapeSheetViewController.seriesOverrideKey(site: self.activeSite, video: self.video)
+                    var map = self.store.storage.seriesScrapeOverrides()
+                    var existing = map[key] ?? SeriesScrapeOverride(
+                        matchedTitle: plan.canonicalTitle,
+                        matchedYear: yearSnap,
+                        isTv: epsSnap.count > 1
+                    )
+                    if !plan.canonicalTitle.isEmpty {
+                        existing.matchedTitle = plan.canonicalTitle
+                    }
+                    existing.episodeOffset = plan.episodeOffset
+                    existing.sortByScrapedEpisode = true
+                    existing.hideSpecials = !plan.specialIndices.isEmpty
+                    existing.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+                    map[key] = existing
+                    self.store.storage.saveSeriesScrapeOverrides(map)
+
+                    self.loadScrapeOverrides()
+                    self.episodeMetaByNumber.removeAll()
+                    self.rebuildEpisodeOrderingForCurrentLine()
+                    self.renderAllSections()
+                    self.triggerAsyncEpisodeMetadataEnrichment()
+
+                    let offsetNote = plan.episodeOffset == 0 ? "无偏移" : "集号偏移 \(plan.episodeOffset)"
+                    let specialNote = plan.specialIndices.isEmpty ? "" : " · 自动折叠 \(plan.specialIndices.count) 条花絮/特典"
+                    MarcoHaptics.success()
+                    self.presentInlineAiInsightCard(
+                        title: "🗂️ AI 分集校准已生效",
+                        body: "标准剧名：《\(plan.canonicalTitle)》（第 \(plan.seasonNumber) 季 · \(offsetNote)\(specialNote)）\n\(plan.summaryZh)"
+                    )
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    self.presentInlineAiInsightCard(
+                        title: "🗂️ AI 分集校准失败",
+                        body: AiService.redactSecret(error.localizedDescription)
+                    )
+                }
+            }
+        }
+    }
+
     @objc private func handleOpenDownloadPicker() {
         MarcoHaptics.selection()
         if activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked {
@@ -7447,7 +7746,22 @@ public final class VideoDetailViewController: UIViewController,
         ) { [weak self] _ in
             self?.handleVerticalDockRefreshDetail()
         }
-        return [routeAction, scrapeAction, refreshAction]
+        if activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked {
+            return [routeAction, scrapeAction, refreshAction]
+        }
+        let aiBriefAction = UIAction(
+            title: "AI 零剧透导览",
+            image: MarcoSymbols.image("wand.and.stars", pointSize: 15, weight: .medium)
+        ) { [weak self] _ in
+            self?.runInlineAiWatchBrief()
+        }
+        let aiCurateAction = UIAction(
+            title: "AI 智能整理集序",
+            image: MarcoSymbols.image("list.number", pointSize: 15, weight: .medium)
+        ) { [weak self] _ in
+            self?.runAiCurateMessyEpisodes()
+        }
+        return [routeAction, aiBriefAction, aiCurateAction, scrapeAction, refreshAction]
     }
 
     private func handleVerticalDockFocusRouteSelector() {

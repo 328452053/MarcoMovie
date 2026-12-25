@@ -360,6 +360,9 @@ public final class JsSourceHost: @unchecked Sendable {
     // MARK: - Initialization & BFS Module Resolution
 
     public func initialize() async throws {
+        guard MarcoModuleManager.shared.isCoreEngineEnabled(MarcoModuleManager.coreJsEngineId) else {
+            throw MarcoError.unsupported("已在「模块管理」中停用 JavaScript 脚本引擎，请开启后再使用 JS 源")
+        }
         stateLock.lock()
         let isReady = initialized
         let wasClosed = closed
@@ -1024,6 +1027,12 @@ public final class JsSourceHost: @unchecked Sendable {
         // 4. Load `module-interop.js` (bundled or embedded fallback)
         let interopSrc = Self.loadBundledAsset(named: "module-interop.js") ?? Self.fallbackModuleInteropScript
         _ = try bridge.evaluate(interopSrc, filename: "module-interop.js", timeoutSeconds: 4.0)
+
+        let moduleJsPreamble = MarcoModuleManager.shared.injectedJavaScriptPreamble()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !moduleJsPreamble.isEmpty {
+            _ = try? bridge.evaluate(moduleJsPreamble, filename: "marco-module-js-polyfill.js", timeoutSeconds: 4.0)
+        }
 
         // 5. Install frozen `globalThis.__movieCatvodBridge` for `catvod.mjs`
         let effectiveSiteKey = site.sourceKey.isEmpty

@@ -2683,6 +2683,12 @@ public actor CatpawSourceHost {
         timeoutSeconds: TimeInterval = 25.0,
         startupTimeoutSeconds: TimeInterval = 12.0
     ) async throws -> String {
+        guard MarcoModuleManager.shared.isCoreEngineEnabled(MarcoModuleManager.coreJsEngineId) else {
+            throw MarcoError.unsupported("已在「模块管理」中停用 JavaScript 脚本引擎，请开启后再使用 CatPaw 源")
+        }
+        if MarcoModuleManager.shared.prefersStrictQuickJsSandbox {
+            throw MarcoError.unsupported("模块管理当前处于「纯轻量沙盒模式」，如需使用 CatPaw Node 源请切换为「双栈自动加速」")
+        }
         let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
         let isPrivateRequest: Bool = {
             if let isPrivate, isPrivate { return true }

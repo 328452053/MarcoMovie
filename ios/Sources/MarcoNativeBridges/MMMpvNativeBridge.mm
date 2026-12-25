@@ -198,6 +198,24 @@ static MMTargetPtsPacingDecision MMResolveTargetPtsPacing(
     return { false, advanced, frameTargetTimeUs };
 }
 
+static const int kMpvSwPiPSlots = 3;
+
+static MMDrawableSize MMComputeSoftwarePiPSize(int videoW, int videoH) {
+    double srcW = (videoW >= 32) ? static_cast<double>(videoW) : 1280.0;
+    double srcH = (videoH >= 32) ? static_cast<double>(videoH) : 720.0;
+    const double maxW = 854.0;
+    const double maxH = 480.0;
+    double scale = std::fmin(maxW / srcW, maxH / srcH);
+    if (scale > 1.0) {
+        scale = 1.0;
+    }
+    int outW = static_cast<int>(std::lround(srcW * scale)) & ~1;
+    int outH = static_cast<int>(std::lround(srcH * scale)) & ~1;
+    if (outW < 160) outW = 160;
+    if (outH < 90) outH = 90;
+    return { outW, outH };
+}
+
 @interface MMMpvNativeBridge () {
     mpv_handle *_mpv;
     mpv_render_context *_renderContext;
@@ -212,12 +230,26 @@ static MMTargetPtsPacingDecision MMResolveTargetPtsPacing(
     int _height;
     int _desiredWidth;
     int _desiredHeight;
+    CVPixelBufferRef _swPixelBuffers[kMpvSwPiPSlots];
+    int _swSlotInUse[kMpvSwPiPSlots];
+    int _swBufferIndex;
+    int _swWidth;
+    int _swHeight;
+    int _swDesiredWidth;
+    int _swDesiredHeight;
+    BOOL _swPrefersBgraFormat;
+    NSString *_savedPrePiPHwdec;
+    NSString *_savedPrePiPToneMapping;
+    NSString *_savedPrePiPTargetTrc;
+    NSString *_savedPrePiPTargetPrim;
     double _lastRenderedMediaTime;
     int64_t _nextAllowedTargetTimeUs;
     int64_t _lastSeenTargetTimeUs;
     int _consecutiveSkippedFrames;
     std::atomic<bool> _destroyed;
     std::atomic<bool> _renderingPaused;
+    std::atomic<bool> _softwarePiPActive;
+    std::atomic<bool> _glContextAccessAllowed;
     std::atomic<bool> _renderPending;
     std::atomic<bool> _halfFloatFboActive;
     std::atomic<uint64_t> _committedColorEpoch;
@@ -235,6 +267,7 @@ static MMTargetPtsPacingDecision MMResolveTargetPtsPacing(
 }
 - (void)scheduleRenderFromCallback;
 - (void)renderOnRenderQueueForce:(BOOL)force;
+- (void)renderSoftwarePiPOnRenderQueueForce:(BOOL)force;
 @end
 
 static void MMMpvRenderUpdateCallback(void *cbCtx) {
@@ -283,6 +316,10 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     return _halfFloatFboActive.load() ? YES : NO;
 }
 
+- (BOOL)isBackgroundSoftwarePiPActive {
+    return _softwarePiPActive.load(std::memory_order_acquire) ? YES : NO;
+}
+
 - (uint64_t)committedColorEpoch {
     return _committedColorEpoch.load(std::memory_order_acquire);
 }
@@ -324,6 +361,8 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     if ((self = [super init])) {
         _destroyed.store(false);
         _renderingPaused.store(false);
+        _softwarePiPActive.store(false);
+        _glContextAccessAllowed.store(true);
         _renderPending.store(false);
         _halfFloatFboActive.store(false);
         _committedColorEpoch.store(0);
@@ -335,6 +374,12 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         _lastSeenTargetTimeUs = 0;
         _consecutiveSkippedFrames = 0;
         _bufferIndex = 0;
+        _swBufferIndex = 0;
+        _swWidth = 0;
+        _swHeight = 0;
+        _swDesiredWidth = 854;
+        _swDesiredHeight = 480;
+        _swPrefersBgraFormat = NO;
         MMDrawableSize initial = MMClampDrawableSize(size, 1280, 720);
         _desiredWidth = initial.width;
         _desiredHeight = initial.height;
@@ -345,6 +390,10 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
             _cvTextures[i] = NULL;
             _fbos[i] = 0;
             _slotInUse[i] = 0;
+        }
+        for (int i = 0; i < kMpvSwPiPSlots; i++) {
+            _swPixelBuffers[i] = NULL;
+            _swSlotInUse[i] = 0;
         }
         dispatch_queue_attr_t renderAttr = dispatch_queue_attr_make_with_qos_class(
             DISPATCH_QUEUE_SERIAL,
@@ -706,20 +755,181 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     _consecutiveSkippedFrames += 1;
 }
 
-- (void)renderOnRenderQueueForce:(BOOL)force {
-    if (_destroyed.load() || _renderingPaused.load(std::memory_order_acquire) || !_renderContext || !_eaglContext) {
+- (void)releaseSoftwarePiPBuffersOnRenderQueue {
+    CVPixelBufferRef toRelease[kMpvSwPiPSlots] = { NULL };
+    {
+        std::lock_guard<std::mutex> guard(_ringSlotMutex);
+        for (int i = 0; i < kMpvSwPiPSlots; i++) {
+            toRelease[i] = _swPixelBuffers[i];
+            _swPixelBuffers[i] = NULL;
+            _swSlotInUse[i] = 0;
+        }
+    }
+    for (int i = 0; i < kMpvSwPiPSlots; i++) {
+        if (toRelease[i]) {
+            CVPixelBufferRelease(toRelease[i]);
+        }
+    }
+    _swWidth = 0;
+    _swHeight = 0;
+    _swBufferIndex = 0;
+}
+
+- (BOOL)rebuildSoftwarePiPBuffersOnRenderQueueWidth:(int)width height:(int)height {
+    [self releaseSoftwarePiPBuffersOnRenderQueue];
+    int safeW = (width >= 160 ? width : 854) & ~1;
+    int safeH = (height >= 90 ? height : 480) & ~1;
+    NSDictionary *pbAttrs = @{
+        (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+        (id)kCVPixelBufferCGImageCompatibilityKey: @YES,
+        (id)kCVPixelBufferCGBitmapContextCompatibilityKey: @YES,
+    };
+    CVPixelBufferRef created[kMpvSwPiPSlots] = { NULL };
+    for (int i = 0; i < kMpvSwPiPSlots; i++) {
+        CVPixelBufferRef pb = NULL;
+        CVReturn status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            (size_t)safeW,
+            (size_t)safeH,
+            kCVPixelFormatType_32BGRA,
+            (__bridge CFDictionaryRef)pbAttrs,
+            &pb
+        );
+        if (status != kCVReturnSuccess || !pb) {
+            if (pb) {
+                CVPixelBufferRelease(pb);
+            }
+            for (int j = 0; j < i; j++) {
+                if (created[j]) {
+                    CVPixelBufferRelease(created[j]);
+                }
+            }
+            return NO;
+        }
+        created[i] = pb;
+    }
+    {
+        std::lock_guard<std::mutex> guard(_ringSlotMutex);
+        for (int i = 0; i < kMpvSwPiPSlots; i++) {
+            _swPixelBuffers[i] = created[i];
+            _swSlotInUse[i] = 0;
+        }
+    }
+    _swWidth = safeW;
+    _swHeight = safeH;
+    _swBufferIndex = 0;
+    return YES;
+}
+
+- (void)renderSoftwarePiPOnRenderQueueForce:(BOOL)force {
+    // Strictly pure-CPU path (zero EAGLContext / OpenGL ES calls) so iOS background Picture-in-Picture
+    // never triggers 0xdeadfa11 (gpus_ReturnNotPermittedKillClient).
+    if (_destroyed.load() || _renderingPaused.load(std::memory_order_acquire) || !_renderContext) {
         return;
     }
-    if (![EAGLContext setCurrentContext:_eaglContext]) {
+
+    const double nowSec = CACurrentMediaTime();
+    // Pace background PiP frames to ~30fps max so 60fps sources use half the swscale CPU in background.
+    if (!force && _lastRenderedMediaTime > 0.0 && (nowSec - _lastRenderedMediaTime) < 0.029 && _consecutiveSkippedFrames < 3) {
+        [self skipCurrentMpvFrameOnRenderQueue];
+        return;
+    }
+
+    int targetW = (_swDesiredWidth >= 160 ? _swDesiredWidth : 854) & ~1;
+    int targetH = (_swDesiredHeight >= 90 ? _swDesiredHeight : 480) & ~1;
+    if (!_swPixelBuffers[0] || _swWidth != targetW || _swHeight != targetH) {
+        if (![self rebuildSoftwarePiPBuffersOnRenderQueueWidth:targetW height:targetH]) {
+            return;
+        }
+    }
+
+    int slot = -1;
+    CVPixelBufferRef targetPb = NULL;
+    {
+        std::lock_guard<std::mutex> guard(_ringSlotMutex);
+        for (int offset = 0; offset < kMpvSwPiPSlots; offset++) {
+            int cand = (_swBufferIndex + offset) % kMpvSwPiPSlots;
+            if (_swSlotInUse[cand] == 0 && _swPixelBuffers[cand] != NULL) {
+                slot = cand;
+                break;
+            }
+        }
+        if (slot < 0 && force) {
+            slot = _swBufferIndex % kMpvSwPiPSlots;
+        }
+        if (slot >= 0 && _swPixelBuffers[slot]) {
+            targetPb = CVPixelBufferRetain(_swPixelBuffers[slot]);
+        }
+    }
+    if (!targetPb) {
+        if (!force) {
+            [self skipCurrentMpvFrameOnRenderQueue];
+        }
+        return;
+    }
+
+    int err = MPV_ERROR_GENERIC;
+    if (CVPixelBufferLockBaseAddress(targetPb, 0) == kCVReturnSuccess) {
+        void *baseAddr = CVPixelBufferGetBaseAddress(targetPb);
+        size_t stride = CVPixelBufferGetBytesPerRow(targetPb);
+        if (baseAddr && stride >= (size_t)(_swWidth * 4)) {
+            int swSize[2] = { _swWidth, _swHeight };
+            const char *swFmt = _swPrefersBgraFormat ? "bgra" : "bgr0";
+            mpv_render_param swParams[] = {
+                { MPV_RENDER_PARAM_SW_SIZE, swSize },
+                { MPV_RENDER_PARAM_SW_FORMAT, (void *)swFmt },
+                { MPV_RENDER_PARAM_SW_STRIDE, &stride },
+                { MPV_RENDER_PARAM_SW_POINTER, baseAddr },
+                { MPV_RENDER_PARAM_INVALID, NULL },
+            };
+            err = mpv_render_context_render(_renderContext, swParams);
+            if (err == MPV_ERROR_UNSUPPORTED && !_swPrefersBgraFormat) {
+                _swPrefersBgraFormat = YES;
+                swParams[1].data = (void *)"bgra";
+                err = mpv_render_context_render(_renderContext, swParams);
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(targetPb, 0);
+    }
+    mpv_render_context_report_swap(_renderContext);
+
+    if (err >= 0) {
+        _lastRenderedMediaTime = nowSec;
+        _consecutiveSkippedFrames = 0;
+        _swBufferIndex = (slot + 1) % kMpvSwPiPSlots;
+        void (^handler)(CVPixelBufferRef) = nil;
+        {
+            std::lock_guard<std::mutex> guard(_callbackMutex);
+            handler = _onFrameReady;
+        }
+        if (handler) {
+            handler(targetPb);
+        }
+    }
+    CVPixelBufferRelease(targetPb);
+}
+
+- (void)renderOnRenderQueueForce:(BOOL)force {
+    if (_destroyed.load() || _renderingPaused.load(std::memory_order_acquire) || !_renderContext) {
         return;
     }
 
     // NOTE: mpv_render_context_update() in vo_libmpv.c is destructive/consuming (clears
-    // MPV_RENDER_UPDATE_FRAME). Call it strictly once here; scheduleRenderFromCallback already
-    // cleared _renderPending before invoking this method so any subsequent flip_page callback
-    // queues the next render pass cleanly.
+    // MPV_RENDER_UPDATE_FRAME) and touches zero OpenGL state. Call it strictly once here before
+    // dispatching either to the pure-CPU background PiP renderer or the foreground OpenGL renderer.
     uint64_t updateFlags = mpv_render_context_update(_renderContext);
     if (!force && (updateFlags & MPV_RENDER_UPDATE_FRAME) == 0) {
+        return;
+    }
+
+    if (_softwarePiPActive.load(std::memory_order_acquire)) {
+        [self renderSoftwarePiPOnRenderQueueForce:force];
+        return;
+    }
+    if (!_eaglContext
+        || !_glContextAccessAllowed.load(std::memory_order_acquire)
+        || ![EAGLContext setCurrentContext:_eaglContext])
+    {
         return;
     }
 
@@ -945,9 +1155,22 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
                             hasLastSubText = false;
                             [self emitEvent:@"seek" payload:@{}];
                             break;
-                        case MPV_EVENT_VIDEO_RECONFIG:
+                        case MPV_EVENT_VIDEO_RECONFIG: {
+                            if (_softwarePiPActive.load(std::memory_order_acquire)) {
+                                int64_t vw = [self getPropertyInt64:@"video-params/w" defaultValue:1280];
+                                int64_t vh = [self getPropertyInt64:@"video-params/h" defaultValue:720];
+                                MMDrawableSize pipSz = MMComputeSoftwarePiPSize((int)vw, (int)vh);
+                                __weak typeof(self) weakSelf = self;
+                                dispatch_async(_renderQueue, ^{
+                                    MMMpvNativeBridge *strongSelf = weakSelf;
+                                    if (!strongSelf) return;
+                                    strongSelf->_swDesiredWidth = pipSz.width;
+                                    strongSelf->_swDesiredHeight = pipSz.height;
+                                });
+                            }
                             [self emitEvent:@"video-reconfig" payload:@{}];
                             break;
+                        }
                         case MPV_EVENT_AUDIO_RECONFIG:
                             [self emitEvent:@"audio-reconfig" payload:@{}];
                             break;
@@ -1096,13 +1319,23 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 - (void)setOptionString:(NSString *)name value:(NSString *)value {
     std::lock_guard<std::recursive_mutex> guard(_mpvMutex);
     if (_destroyed.load() || !_mpv || !name || !value) return;
-    mpv_set_option_string(_mpv, name.UTF8String, value.UTF8String);
+    NSString *effectiveVal = ([name isEqualToString:@"vd-lavc-threads"] && [[value lowercaseString] isEqualToString:@"auto"])
+        ? @"0"
+        : value;
+    mpv_set_option_string(_mpv, name.UTF8String, effectiveVal.UTF8String);
 }
 
 - (void)setPropertyString:(NSString *)name value:(NSString *)value {
+    (void)[self setPropertyStringChecked:name value:value];
+}
+
+- (BOOL)setPropertyStringChecked:(NSString *)name value:(NSString *)value {
     std::lock_guard<std::recursive_mutex> guard(_mpvMutex);
-    if (_destroyed.load() || !_mpv || !name || !value) return;
-    mpv_set_property_string(_mpv, name.UTF8String, value.UTF8String);
+    if (_destroyed.load() || !_mpv || !name || !value) return NO;
+    NSString *effectiveVal = ([name isEqualToString:@"vd-lavc-threads"] && [[value lowercaseString] isEqualToString:@"auto"])
+        ? @"0"
+        : value;
+    return mpv_set_property_string(_mpv, name.UTF8String, effectiveVal.UTF8String) >= 0;
 }
 
 - (void)setHttpHeaderFields:(NSArray<NSString *> *)fields {
@@ -1221,7 +1454,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     __weak typeof(self) weakSelf = self;
     dispatch_async(_renderQueue, ^{
         MMMpvNativeBridge *strongSelf = weakSelf;
-        if (!strongSelf || strongSelf->_destroyed.load() || !strongSelf->_eaglContext) return;
+        if (!strongSelf || strongSelf->_destroyed.load()) return;
         int fallbackW = (strongSelf->_width >= 2)
             ? strongSelf->_width
             : (strongSelf->_desiredWidth >= 2 ? strongSelf->_desiredWidth : 1280);
@@ -1231,7 +1464,11 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         MMDrawableSize target = MMClampDrawableSize(size, fallbackW, fallbackH);
         strongSelf->_desiredWidth = target.width;
         strongSelf->_desiredHeight = target.height;
-        if (strongSelf->_renderingPaused.load(std::memory_order_acquire)) {
+        if (strongSelf->_renderingPaused.load(std::memory_order_acquire)
+            || strongSelf->_softwarePiPActive.load(std::memory_order_acquire)
+            || !strongSelf->_glContextAccessAllowed.load(std::memory_order_acquire)
+            || !strongSelf->_eaglContext)
+        {
             return;
         }
         BOOL hasValidFbo = (strongSelf->_fbos[0] != 0 && strongSelf->_pixelBuffers[0] != NULL);
@@ -1252,10 +1489,14 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     if (!_renderQueue) return;
 
     if (paused) {
-        // Synchronously drain _renderQueue and call glFinish() before iOS suspends background
-        // GPU execution so EAGLContext / IOSurface FBOs never corrupt across background cycles.
+        // Synchronously drain _renderQueue and (only when GL context access is permitted and NOT in
+        // software PiP mode) call glFinish() before iOS suspends background GPU execution.
         dispatch_block_t glDrain = ^{
-            if (self->_destroyed.load() || !self->_eaglContext) {
+            if (self->_destroyed.load()
+                || self->_softwarePiPActive.load(std::memory_order_acquire)
+                || !self->_glContextAccessAllowed.load(std::memory_order_acquire)
+                || !self->_eaglContext)
+            {
                 return;
             }
             if ([EAGLContext setCurrentContext:self->_eaglContext]) {
@@ -1280,7 +1521,15 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         if (!strongSelf || strongSelf->_destroyed.load() || strongSelf->_renderingPaused.load(std::memory_order_acquire)) {
             return;
         }
-        if (!strongSelf->_eaglContext) return;
+        if (strongSelf->_softwarePiPActive.load(std::memory_order_acquire)) {
+            strongSelf->_lastRenderedMediaTime = 0.0;
+            strongSelf->_consecutiveSkippedFrames = 0;
+            [strongSelf renderSoftwarePiPOnRenderQueueForce:YES];
+            return;
+        }
+        if (!strongSelf->_eaglContext || !strongSelf->_glContextAccessAllowed.load(std::memory_order_acquire)) {
+            return;
+        }
         if (![EAGLContext setCurrentContext:strongSelf->_eaglContext]) {
             return;
         }
@@ -1301,6 +1550,239 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         strongSelf->_consecutiveSkippedFrames = 0;
         [strongSelf renderOnRenderQueueForce:YES];
     });
+}
+
+- (void)setBackgroundSoftwarePiPMode:(BOOL)enabled
+                allowGLContextAccess:(BOOL)allowGLContextAccess {
+    if (_destroyed.load() || !_renderQueue || !_mpv) return;
+    if (!allowGLContextAccess) {
+        _glContextAccessAllowed.store(false, std::memory_order_release);
+    }
+    const bool currentlySw = _softwarePiPActive.load(std::memory_order_acquire);
+    if ((enabled && currentlySw) || (!enabled && !currentlySw)) {
+        if (!enabled && allowGLContextAccess) {
+            _glContextAccessAllowed.store(true, std::memory_order_release);
+        }
+        if (enabled && currentlySw && _renderingPaused.load(std::memory_order_acquire)) {
+            _renderingPaused.store(false, std::memory_order_release);
+            [self renderIfNeeded];
+        }
+        return;
+    }
+
+    if (enabled) {
+        if (!allowGLContextAccess) {
+            // Already entered .background without switching during willResignActive: never touch EAGLContext
+            // (which would trigger 0xdeadfa11); freeze video rendering while audio continues safely.
+            _renderingPaused.store(true, std::memory_order_release);
+            return;
+        }
+
+        NSString *prevHwdec = [self getPropertyString:@"hwdec"] ?: @"videotoolbox";
+        NSString *prevTone = [self getPropertyString:@"tone-mapping"] ?: @"bt.2390";
+        NSString *prevTrc = [self getPropertyString:@"target-trc"] ?: @"srgb";
+        NSString *prevPrim = [self getPropertyString:@"target-prim"] ?: @"auto";
+        int64_t vw = [self getPropertyInt64:@"video-params/w" defaultValue:1280];
+        int64_t vh = [self getPropertyInt64:@"video-params/h" defaultValue:720];
+        MMDrawableSize pipSize = MMComputeSoftwarePiPSize((int)vw, (int)vh);
+
+        // Switch any non-software hwdec ("videotoolbox", "auto", "auto-safe") from opaque GL surfaces
+        // to CPU-readable `videotoolbox-copy` so mediaserverd hardware decoding stays active in background
+        // while MPV_RENDER_API_TYPE_SW reads planes.
+        NSString *lowerHw = [[prevHwdec lowercaseString]
+            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (lowerHw.length > 0
+            && ![lowerHw isEqualToString:@"no"]
+            && ![lowerHw isEqualToString:@"videotoolbox-copy"])
+        {
+            [self setPropertyString:@"hwdec" value:@"videotoolbox-copy"];
+        }
+        [self setPropertyString:@"tone-mapping" value:@"bt.2390"];
+        [self setPropertyString:@"target-trc" value:@"srgb"];
+        [self setPropertyString:@"target-prim" value:@"bt.709"];
+
+        __block BOOL switchedOk = NO;
+        dispatch_block_t switchToSw = ^{
+            if (self->_destroyed.load() || !self->_mpv) return;
+            self->_savedPrePiPHwdec = [prevHwdec copy];
+            self->_savedPrePiPToneMapping = [prevTone copy];
+            self->_savedPrePiPTargetTrc = [prevTrc copy];
+            self->_savedPrePiPTargetPrim = [prevPrim copy];
+            self->_swDesiredWidth = pipSize.width;
+            self->_swDesiredHeight = pipSize.height;
+
+            if (self->_eaglContext && [EAGLContext setCurrentContext:self->_eaglContext]) {
+                glFinish();
+                if (self->_renderContext) {
+                    mpv_render_context_set_update_callback(self->_renderContext, NULL, NULL);
+                    mpv_render_context_free(self->_renderContext);
+                    self->_renderContext = NULL;
+                }
+                // Release 4K RGBA16F GL FBOs & IOSurface textures now while GL context access is still valid,
+                // reclaiming 64-128 MB before .background and ensuring destroy() never needs GL calls in background.
+                [self releaseFramebuffersOnRenderQueue];
+                self->_width = 0;
+                self->_height = 0;
+                self->_halfFloatFboActive.store(false);
+                [EAGLContext setCurrentContext:nil];
+            } else if (self->_renderContext) {
+                mpv_render_context_set_update_callback(self->_renderContext, NULL, NULL);
+                mpv_render_context_free(self->_renderContext);
+                self->_renderContext = NULL;
+            }
+
+            mpv_render_param swInitParams[] = {
+                { MPV_RENDER_PARAM_API_TYPE, (void *)MPV_RENDER_API_TYPE_SW },
+                { MPV_RENDER_PARAM_INVALID, NULL },
+            };
+            mpv_render_context *swCtx = NULL;
+            int rc = mpv_render_context_create(&swCtx, self->_mpv, swInitParams);
+            if (rc >= 0 && swCtx) {
+                self->_renderContext = swCtx;
+                self->_glContextAccessAllowed.store(false, std::memory_order_release);
+                self->_softwarePiPActive.store(true, std::memory_order_release);
+                self->_renderingPaused.store(false, std::memory_order_release);
+                self->_lastRenderedMediaTime = 0.0;
+                self->_consecutiveSkippedFrames = 0;
+                mpv_render_context_set_update_callback(
+                    swCtx,
+                    MMMpvRenderUpdateCallback,
+                    (__bridge void *)self
+                );
+                [self rebuildSoftwarePiPBuffersOnRenderQueueWidth:pipSize.width height:pipSize.height];
+                switchedOk = YES;
+            } else {
+                // Fallback: restore GL context while still in .inactive if SW context creation ever failed.
+                if (self->_eaglContext && [EAGLContext setCurrentContext:self->_eaglContext]) {
+                    mpv_opengl_init_params glInit = {
+                        .get_proc_address = MMMpvGetGLProcAddress,
+                        .get_proc_address_ctx = NULL,
+                    };
+                    mpv_render_param glParams[] = {
+                        { MPV_RENDER_PARAM_API_TYPE, (void *)MPV_RENDER_API_TYPE_OPENGL },
+                        { MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit },
+                        { MPV_RENDER_PARAM_INVALID, NULL },
+                    };
+                    if (mpv_render_context_create(&self->_renderContext, self->_mpv, glParams) >= 0 && self->_renderContext) {
+                        mpv_render_context_set_update_callback(
+                            self->_renderContext,
+                            MMMpvRenderUpdateCallback,
+                            (__bridge void *)self
+                        );
+                    }
+                    if (self->_desiredWidth >= 2 && self->_desiredHeight >= 2) {
+                        [self rebuildFramebuffersOnRenderQueueWidth:self->_desiredWidth height:self->_desiredHeight];
+                    }
+                    [EAGLContext setCurrentContext:nil];
+                }
+                self->_softwarePiPActive.store(false, std::memory_order_release);
+                self->_renderingPaused.store(true, std::memory_order_release);
+            }
+        };
+
+        if (dispatch_get_specific(&kMpvRenderQueueKey) == &kMpvRenderQueueKey) {
+            switchToSw();
+        } else {
+            dispatch_sync(_renderQueue, switchToSw);
+        }
+
+        if (!switchedOk) {
+            [self setPropertyString:@"hwdec" value:prevHwdec];
+            [self setPropertyString:@"tone-mapping" value:prevTone];
+            [self setPropertyString:@"target-trc" value:prevTrc];
+            [self setPropertyString:@"target-prim" value:prevPrim];
+        } else {
+            [self renderIfNeeded];
+        }
+        return;
+    }
+
+    // Returning from background software PiP -> foreground zero-copy OpenGL ES + Metal pipeline:
+    if (!allowGLContextAccess) {
+        return;
+    }
+    _glContextAccessAllowed.store(true, std::memory_order_release);
+
+    __block NSString *restoreHwdec = nil;
+    __block NSString *restoreTone = nil;
+    __block NSString *restoreTrc = nil;
+    __block NSString *restorePrim = nil;
+
+    dispatch_block_t switchToGl = ^{
+        if (self->_destroyed.load() || !self->_mpv || !self->_eaglContext) return;
+        restoreHwdec = self->_savedPrePiPHwdec;
+        restoreTone = self->_savedPrePiPToneMapping;
+        restoreTrc = self->_savedPrePiPTargetTrc;
+        restorePrim = self->_savedPrePiPTargetPrim;
+        self->_savedPrePiPHwdec = nil;
+        self->_savedPrePiPToneMapping = nil;
+        self->_savedPrePiPTargetTrc = nil;
+        self->_savedPrePiPTargetPrim = nil;
+
+        if (self->_renderContext) {
+            mpv_render_context_set_update_callback(self->_renderContext, NULL, NULL);
+            mpv_render_context_free(self->_renderContext);
+            self->_renderContext = NULL;
+        }
+        [self releaseSoftwarePiPBuffersOnRenderQueue];
+        self->_softwarePiPActive.store(false, std::memory_order_release);
+
+        if ([EAGLContext setCurrentContext:self->_eaglContext]) {
+            mpv_opengl_init_params glInit = {
+                .get_proc_address = MMMpvGetGLProcAddress,
+                .get_proc_address_ctx = NULL,
+            };
+            mpv_render_param glParams[] = {
+                { MPV_RENDER_PARAM_API_TYPE, (void *)MPV_RENDER_API_TYPE_OPENGL },
+                { MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit },
+                { MPV_RENDER_PARAM_INVALID, NULL },
+            };
+            int rc = mpv_render_context_create(&self->_renderContext, self->_mpv, glParams);
+            if (rc >= 0 && self->_renderContext) {
+                mpv_render_context_set_update_callback(
+                    self->_renderContext,
+                    MMMpvRenderUpdateCallback,
+                    (__bridge void *)self
+                );
+            }
+            if (self->_textureCache) {
+                CVOpenGLESTextureCacheFlush(self->_textureCache, 0);
+            }
+            BOOL needsRebuild = (self->_fbos[0] == 0
+                || self->_pixelBuffers[0] == NULL
+                || (self->_desiredWidth >= 2 && self->_desiredHeight >= 2
+                    && (self->_width != self->_desiredWidth || self->_height != self->_desiredHeight)));
+            if (needsRebuild && self->_desiredWidth >= 2 && self->_desiredHeight >= 2) {
+                [self rebuildFramebuffersOnRenderQueueWidth:self->_desiredWidth height:self->_desiredHeight];
+            }
+            self->_lastRenderedMediaTime = 0.0;
+            self->_nextAllowedTargetTimeUs = 0;
+            self->_lastSeenTargetTimeUs = 0;
+            self->_consecutiveSkippedFrames = 0;
+            [EAGLContext setCurrentContext:nil];
+        }
+    };
+
+    if (dispatch_get_specific(&kMpvRenderQueueKey) == &kMpvRenderQueueKey) {
+        switchToGl();
+    } else {
+        dispatch_sync(_renderQueue, switchToGl);
+    }
+
+    if (restoreHwdec.length > 0) {
+        [self setPropertyString:@"hwdec" value:restoreHwdec];
+    }
+    if (restoreTone.length > 0) {
+        [self setPropertyString:@"tone-mapping" value:restoreTone];
+    }
+    if (restoreTrc.length > 0) {
+        [self setPropertyString:@"target-trc" value:restoreTrc];
+    }
+    if (restorePrim.length > 0) {
+        [self setPropertyString:@"target-prim" value:restorePrim];
+    }
+    _renderingPaused.store(false, std::memory_order_release);
+    [self renderIfNeeded];
 }
 
 - (void)renderIfNeeded {
@@ -1350,7 +1832,17 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
             } else {
                 _slotInUse[i] = std::max(0, _slotInUse[i] - 1);
             }
-            break;
+            return;
+        }
+    }
+    for (int i = 0; i < kMpvSwPiPSlots; i++) {
+        if (_swPixelBuffers[i] == pixelBuffer) {
+            if (inUse) {
+                _swSlotInUse[i] += 1;
+            } else {
+                _swSlotInUse[i] = std::max(0, _swSlotInUse[i] - 1);
+            }
+            return;
         }
     }
 }
@@ -1384,23 +1876,59 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 
     if (_renderQueue) {
         dispatch_block_t glCleanup = ^{
-            if (self->_eaglContext) {
-                [EAGLContext setCurrentContext:self->_eaglContext];
+            const bool isSwMode = self->_softwarePiPActive.load(std::memory_order_acquire);
+            const bool canTouchGL = !isSwMode
+                && self->_glContextAccessAllowed.load(std::memory_order_acquire)
+                && self->_eaglContext != nil;
+            BOOL boundGL = NO;
+            if (canTouchGL) {
+                boundGL = [EAGLContext setCurrentContext:self->_eaglContext];
             }
             if (self->_renderContext) {
                 mpv_render_context_set_update_callback(self->_renderContext, NULL, NULL);
-                mpv_render_context_free(self->_renderContext);
+                if (isSwMode || boundGL) {
+                    mpv_render_context_free(self->_renderContext);
+                }
                 self->_renderContext = NULL;
             }
-            [self releaseFramebuffersOnRenderQueue];
+            [self releaseSoftwarePiPBuffersOnRenderQueue];
+            if (boundGL) {
+                [self releaseFramebuffersOnRenderQueue];
+                if (self->_textureCache) {
+                    CFRelease(self->_textureCache);
+                    self->_textureCache = NULL;
+                }
+                [EAGLContext setCurrentContext:nil];
+            } else {
+                CVPixelBufferRef toRelease[kMpvRingSlots] = { NULL };
+                {
+                    std::lock_guard<std::mutex> guard(self->_ringSlotMutex);
+                    for (int i = 0; i < kMpvRingSlots; i++) {
+                        toRelease[i] = self->_pixelBuffers[i];
+                        self->_pixelBuffers[i] = NULL;
+                        self->_slotInUse[i] = 0;
+                    }
+                }
+                for (int i = 0; i < kMpvRingSlots; i++) {
+                    self->_fbos[i] = 0;
+                    if (self->_cvTextures[i]) {
+                        CFRelease(self->_cvTextures[i]);
+                        self->_cvTextures[i] = NULL;
+                    }
+                    if (toRelease[i]) {
+                        CVPixelBufferRelease(toRelease[i]);
+                    }
+                }
+                if (self->_textureCache) {
+                    CFRelease(self->_textureCache);
+                    self->_textureCache = NULL;
+                }
+            }
             self->_width = 0;
             self->_height = 0;
             self->_halfFloatFboActive.store(false);
-            if (self->_textureCache) {
-                CFRelease(self->_textureCache);
-                self->_textureCache = NULL;
-            }
-            [EAGLContext setCurrentContext:nil];
+            self->_softwarePiPActive.store(false, std::memory_order_release);
+            self->_glContextAccessAllowed.store(false, std::memory_order_release);
             self->_eaglContext = nil;
         };
         if (dispatch_get_specific(&kMpvRenderQueueKey) == &kMpvRenderQueueKey) {
@@ -1466,6 +1994,10 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     return NO;
 }
 
+- (BOOL)isBackgroundSoftwarePiPActive {
+    return NO;
+}
+
 - (uint64_t)committedColorEpoch {
     return 0;
 }
@@ -1483,6 +2015,12 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 - (void)setPropertyString:(NSString *)name value:(NSString *)value {
     (void)name;
     (void)value;
+}
+
+- (BOOL)setPropertyStringChecked:(NSString *)name value:(NSString *)value {
+    (void)name;
+    (void)value;
+    return NO;
 }
 
 - (void)setHttpHeaderFields:(NSArray<NSString *> *)fields {
@@ -1527,6 +2065,12 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 
 - (void)setRenderingPaused:(BOOL)paused {
     (void)paused;
+}
+
+- (void)setBackgroundSoftwarePiPMode:(BOOL)enabled
+                allowGLContextAccess:(BOOL)allowGLContextAccess {
+    (void)enabled;
+    (void)allowGLContextAccess;
 }
 
 - (void)renderIfNeeded {

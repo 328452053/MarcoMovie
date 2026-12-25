@@ -1004,8 +1004,8 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         XCTAssertTrue(directLavf.contains("allowed_extensions=ALL"))
         XCTAssertTrue(directLavf.contains("protocol_whitelist"))
         XCTAssertEqual(directMpvProps["cache-pause-initial"], "no")
-        XCTAssertEqual(directMpvProps["cache-pause-wait"], "1")
-        XCTAssertEqual(directMpvProps["network-timeout"], "15")
+        XCTAssertEqual(directMpvProps["cache-pause-wait"], "0.25")
+        XCTAssertEqual(directMpvProps["network-timeout"], "12")
         XCTAssertEqual(directMpvProps["tls-verify"], "no")
     }
 

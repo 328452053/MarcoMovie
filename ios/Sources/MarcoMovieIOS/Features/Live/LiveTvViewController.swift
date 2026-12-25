@@ -1248,6 +1248,12 @@ public final class LiveTvViewController: UIViewController,
             name: .marcoPrivacyDidChange,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleLiveAppDidRecoverFromBackground(_:)),
+            name: .marcoAppDidRecoverFromBackground,
+            object: nil
+        )
         postureObserver = NotificationCenter.default.addObserver(
             forName: .marcoDevicePostureDidChange,
             object: nil,
@@ -1265,6 +1271,27 @@ public final class LiveTvViewController: UIViewController,
             }
         }
         needsStateRefreshWhenVisible = true
+    }
+
+    @objc private func handleLiveAppDidRecoverFromBackground(_ note: Notification) {
+        guard !isLiveSessionHandedOff,
+              isViewLoaded,
+              view.window != nil,
+              isLiveMiniStageExpanded,
+              let ch = activePreviewChannel,
+              let session = liveSharedSession,
+              !session.isAnyPipActiveOrStarting
+        else {
+            return
+        }
+        let info = note.userInfo ?? [:]
+        let bgDuration = (info["backgroundDuration"] as? TimeInterval) ?? 0
+        let anyProxyRebound = (info["anyProxyRebound"] as? Bool) ?? false
+        if anyProxyRebound || bgDuration >= 8.0 || !session.isStreamLoaded {
+            startLiveMiniStagePlayback(for: ch, lineIndex: activeLineIndex)
+        } else if !session.isPlaying {
+            session.play()
+        }
     }
 
     public override func viewWillAppear(_ animated: Bool) {
@@ -1335,7 +1362,7 @@ public final class LiveTvViewController: UIViewController,
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if !isLiveSessionHandedOff, let session = liveSharedSession, !session.avEngine.state.isPipActive {
+        if !isLiveSessionHandedOff, let session = liveSharedSession, !session.isAnyPipActiveOrStarting {
             session.pause()
         }
     }

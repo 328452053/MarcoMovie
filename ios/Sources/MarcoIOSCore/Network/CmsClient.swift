@@ -6543,6 +6543,13 @@ public final class CmsClient: @unchecked Sendable {
                 }
             }
 
+            if !resolvedDirect
+                && !Self.isOfficialVideoPageOrHtmlWrapper(urlStr)
+                && MarcoModuleManager.shared.matchesExtraSnifferDirectMediaUrl(urlStr)
+            {
+                resolvedDirect = true
+            }
+
             // Stage 3: Wired headless web sniffer callback (flag-prioritized web parses)
             if !resolvedDirect, let sniffer = currentWebSniffer() {
                 var sniffTargets: [(url: String, headers: [String: String])] = []
@@ -6553,7 +6560,17 @@ public final class CmsClient: @unchecked Sendable {
                     guard (lower.hasPrefix("http://") || lower.hasPrefix("https://")),
                           seenTargets.insert(clean).inserted
                     else { return }
-                    sniffTargets.append((clean, targetHeaders))
+                    var effectiveSniffHeaders = targetHeaders
+                    if !site.isEffectivelyPrivate, let parsedTarget = URL(string: clean) {
+                        let antiScrape = MarcoModuleManager.shared.extraAntiHotlinkHeaders(
+                            for: parsedTarget,
+                            includeOriginReferer: true
+                        )
+                        if !antiScrape.isEmpty {
+                            effectiveSniffHeaders = LiveCatalogParser.mergeHeaders([antiScrape, effectiveSniffHeaders])
+                        }
+                    }
+                    sniffTargets.append((clean, effectiveSniffHeaders))
                 }
 
                 let prioritizedWebParses = Self.prioritizeWebParseCandidates(
@@ -6578,10 +6595,15 @@ public final class CmsClient: @unchecked Sendable {
                     appendSniffTarget(urlStr, mergedHeaders)
                 }
 
+                let snifferExtras = MarcoModuleManager.shared.extraSnifferRules()
+                let mergedRejects = activeAds + snifferExtras.rejectPatterns
                 for target in sniffTargets {
-                    if let sniffed = await sniffer(target.url, target.headers, activeRules, activeAds, 12_000) {
+                    if let sniffed = await sniffer(target.url, target.headers, activeRules, mergedRejects, 12_000) {
                         let cleanSniffed = sniffed.url.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !cleanSniffed.isEmpty {
+                        let lowerSniffed = cleanSniffed.lowercased()
+                        let isRejectedHoneypot = !snifferExtras.rejectPatterns.isEmpty
+                            && snifferExtras.rejectPatterns.contains(where: { lowerSniffed.contains($0.lowercased()) })
+                        if !cleanSniffed.isEmpty && !isRejectedHoneypot {
                             urlStr = cleanSniffed
                             mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, sniffed.headers])
                             didResolveViaWebSniffer = true
@@ -6635,6 +6657,21 @@ public final class CmsClient: @unchecked Sendable {
         }
         let finalContainerHint = !spiderContainerHint.isEmpty ? spiderContainerHint : episode.containerHint
         let finalFileNameHint = episode.originalFileName.isEmpty ? episode.name : episode.originalFileName
+
+        // Only backfill browser headers on non-private streams that came through web sniffing or already
+        // carry partial spider headers — never forge a self-Referer onto clean headerless direct CDNs,
+        // presigned cloud storage, netdisk shares, or LAN servers.
+        if !site.isEffectivelyPrivate && (didResolveViaWebSniffer || !mergedHeaders.isEmpty),
+           let targetPlayUrl = URL(string: urlStr)
+        {
+            let fallbackAntiHotlink = MarcoModuleManager.shared.extraAntiHotlinkHeaders(
+                for: targetPlayUrl,
+                includeOriginReferer: didResolveViaWebSniffer
+            )
+            if !fallbackAntiHotlink.isEmpty {
+                mergedHeaders = LiveCatalogParser.mergeHeaders([fallbackAntiHotlink, mergedHeaders])
+            }
+        }
 
         return try await finalizePlayableUrl(
             urlStr: urlStr,
@@ -7416,6 +7453,7 @@ public final class CmsClient: @unchecked Sendable {
         }
         let unwrappableDirectContainers: Set<String> = [
             "mp4", "mkv", "mov", "avi", "flv", "webm", "m4v", "wmv", "mpg", "mpeg",
+            "ts", "m2ts", "mts", "rmvb", "vob", "ogv", "3gp", "divx", "asf",
             "mp3", "m4a", "aac", "flac", "iso",
         ]
         let parsed = URL(string: trimmed)
@@ -7432,6 +7470,47 @@ public final class CmsClient: @unchecked Sendable {
             return lk == "origin" || lk == "cookie" || (lk == "authorization" && val.lowercased().hasPrefix("basic "))
         }
         return hasStrictProxyHeader
+    }
+
+    /// Returns `true` when `libmpv` (Tier 3 / Tier 4) can stream a direct media container
+    /// natively via `http-header-fields` + `tls-verify=no` + `stream-lavf-o` Byte-Range reconnect,
+    /// eliminating double loopback socket copies for WebDAV, Emby/Jellyfin, self-hosted TLS, and CDN files
+    /// while keeping HLS manifests, opaque tokens, and netdisk multi-Range isolation proxied.
+    public static func canUnwrapDirectFileForMpv(
+        originalUrlString: String,
+        containerHint: String = "",
+        isNetdisk: Bool = false,
+        isOffline: Bool = false,
+        hasUnknownFormat: Bool = false
+    ) -> Bool {
+        if isNetdisk || isOffline || hasUnknownFormat {
+            return false
+        }
+        let lowerHint = containerHint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lowerHint == "m3u8" || lowerHint == "m3u" || lowerHint == "hls" {
+            return false
+        }
+        let normalized = CmsParser.normalizeUrl(originalUrlString)
+        if normalized.lowercased().hasPrefix("data:") {
+            return false
+        }
+        guard let url = URL(string: normalized),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !host.isEmpty,
+              host != "127.0.0.1", host != "localhost", host != "::1"
+        else {
+            return false
+        }
+        let directMpvContainers: Set<String> = [
+            "mp4", "mkv", "mov", "avi", "flv", "webm", "m4v", "wmv", "mpg", "mpeg",
+            "ts", "m2ts", "mts", "rmvb", "vob", "ogv", "3gp", "divx", "asf",
+            "mp3", "m4a", "aac", "flac", "iso",
+        ]
+        let ext = url.pathExtension.lowercased()
+        return directMpvContainers.contains(ext)
+            || (ext.isEmpty && directMpvContainers.contains(lowerHint))
     }
 
     /// Returns `true` when Tier 4 (`mpvMultiCoreSoftware`) may safely unwrap an active

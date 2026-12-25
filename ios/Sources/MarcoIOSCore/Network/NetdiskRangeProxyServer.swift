@@ -1592,13 +1592,13 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
             let reachable = !forceRebind && activeListener.verifyLoopbackReachable()
             if reachable {
                 if rotateUpstream {
-                    rotateUpstreamSession(cancelInFlight: false)
+                    rotateUpstreamSession(cancelInFlight: true)
                 }
                 return false
             }
         } else if !shouldKeepAlive {
             if rotateUpstream {
-                rotateUpstreamSession(cancelInFlight: false)
+                rotateUpstreamSession(cancelInFlight: true)
             }
             return false
         }
