@@ -307,6 +307,8 @@ public final class MarcoSharedPlaybackSession {
     // Bidirectional route sync state (Stage 2 <-> Fullscreen Cinema Player)
     public var syncedSite: CmsSite?
     public var syncedVideo: CmsVideo?
+    // Set only by explicit title changes in fullscreen, never by a route switch.
+    var pendingCatalogueSelection: DetailWorkMetadata?
     public var syncedAggregatedSources: [WorkSourceRef] = []
     public var syncedActiveDepotIdentifier: String = ""
 
@@ -665,6 +667,7 @@ public final class MarcoSharedPlaybackSession {
         fallbackEscalator = nil
         syncedSite = nil
         syncedVideo = nil
+        pendingCatalogueSelection = nil
         syncedAggregatedSources = []
         syncedActiveDepotIdentifier = ""
 

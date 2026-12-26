@@ -152,7 +152,8 @@ public final class MediaBadgeRowView: UIView {
         video: CmsVideo,
         line: CmsLine? = nil,
         maxBadges: Int = 6,
-        compact: Bool = false
+        compact: Bool = false,
+        ratingOptions: HeroMetadataDisplayOptions = HeroMetadataDisplayOptions()
     ) {
         let extracted = MediaBadges.videoBadges(for: video, line: line, maxBadges: max(maxBadges, 0))
         let combinedMeta = "\(video.remarks) \(video.description)"
@@ -161,14 +162,14 @@ public final class MediaBadgeRowView: UIView {
         let rt = video.rtScore ?? MediaBadges.extractRtScore(from: combinedMeta)
 
         var merged = buildScoreBadges(
-            doubanScore: douban,
-            tmdbScore: tmdb,
-            rtScore: rt,
-            rtAudienceScore: video.rtAudienceScore,
-            imdbScore: video.imdbScore,
-            metacriticScore: video.metacriticScore,
-            traktScore: video.traktScore,
-            letterboxdScore: video.letterboxdScore
+            doubanScore: ratingOptions.showDoubanRating ? douban : nil,
+            tmdbScore: ratingOptions.showTmdbRating ? tmdb : nil,
+            rtScore: ratingOptions.showRottenTomatoesRating ? rt : nil,
+            rtAudienceScore: ratingOptions.showRtAudienceRating ? video.rtAudienceScore : nil,
+            imdbScore: ratingOptions.showImdbRating ? video.imdbScore : nil,
+            metacriticScore: ratingOptions.showMetacriticRating ? video.metacriticScore : nil,
+            traktScore: ratingOptions.showTraktRating ? video.traktScore : nil,
+            letterboxdScore: ratingOptions.showLetterboxdRating ? video.letterboxdScore : nil
         )
         var seenIds = Set(merged.map(\.id))
 

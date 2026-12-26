@@ -24,7 +24,12 @@ final class DetailWorkMetadata {
     }
 
     func displayVideo(for source: CmsVideo) -> CmsVideo {
-        var v = video.withPlaybackResources(from: source)
+        catalogueVideo.withPlaybackResources(from: source)
+    }
+
+    /// Artwork, credits and episode lookups must also use the catalogue ID.
+    var catalogueVideo: CmsVideo {
+        var v = video
         if let ov = seriesOverride {
             if !ov.matchedTitle.isEmpty { v.title = ov.matchedTitle }
             if !ov.matchedYear.isEmpty { v.year = ov.matchedYear }

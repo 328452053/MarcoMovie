@@ -10306,6 +10306,14 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             XCTAssertEqual(detail.synopsisLabelForTesting.text, card.description)
             XCTAssertEqual(mini.synopsisLabelForTesting.text, card.description)
         }
+        XCTAssertEqual(metadata.catalogueVideo.id, card.id)
+        XCTAssertTrue(metadata.catalogueVideo.lines.isEmpty)
+        let ratings = MediaBadgeRowView(layoutMode: .wrappingFlow)
+        let rated = CmsVideo(id: "rated", title: "测试", tmdbScore: 7.7)
+        ratings.configure(video: rated)
+        XCTAssertFalse(ratings.isHidden)
+        ratings.configure(video: rated, ratingOptions: HeroMetadataDisplayOptions(showTmdbRating: false))
+        XCTAssertTrue(ratings.isHidden)
         metadata.video.description = "异步补全的简介"
         metadata.onEnriched?()
         XCTAssertEqual(mini.synopsisLabelForTesting.text, metadata.video.description)

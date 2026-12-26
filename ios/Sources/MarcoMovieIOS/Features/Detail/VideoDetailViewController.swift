@@ -1929,7 +1929,7 @@ public final class VideoDetailViewController: UIViewController,
             guard !Task.isCancelled, let self = self, self.isViewLoaded, self.view.window != nil else {
                 return
             }
-            StylizedTitleLogoService.shared.clearMissCache(for: self.video, override: self.activeSeriesOverride)
+            StylizedTitleLogoService.shared.clearMissCache(for: self.workMetadata.catalogueVideo, override: self.activeSeriesOverride)
             let needsDetailRecovery = self.video.lines.isEmpty
                 || self.orderedEpisodeIndices.isEmpty
                 || self.curatedResolutionFailed
@@ -4447,7 +4447,7 @@ public final class VideoDetailViewController: UIViewController,
 
     private var isLiveRoomDetail: Bool {
         if activeSite.isLiveRoomSource { return true }
-        let displayVideo = effectiveVideoForDisplay
+        let displayVideo = workMetadata.catalogueVideo
         if displayVideo.remarks.contains("直播") { return true }
         let lines = video.lines
         guard !lines.isEmpty else { return false }
@@ -4556,6 +4556,7 @@ public final class VideoDetailViewController: UIViewController,
         startFirstPaintWatchdog()
 
         let targetWork = workMetadata
+        let generation = detailFetchGeneration
         let targetVideo = video
         let sitesPool = store.visibleAvailableSites().filter {
             $0.isEffectivelyPrivate == store.isPrivacySpaceUnlocked
@@ -4571,13 +4572,14 @@ public final class VideoDetailViewController: UIViewController,
                 storage: storage,
                 onFirstMatchedCard: { [weak self] matchedSite, matchedCard in
                     Task { @MainActor [weak self] in
-                        guard let self, self.workMetadata === targetWork, !self.hasReceivedFirstPlayableDetail else { return }
+                        guard let self, self.workMetadata === targetWork, self.detailFetchGeneration == generation,
+                              !self.hasReceivedFirstPlayableDetail else { return }
                         self.handleFirstMatchedCard(site: matchedSite, card: matchedCard)
                     }
                 },
                 onFirstPlayable: { [weak self] hitSite, hitDetail in
                     Task { @MainActor [weak self] in
-                        guard let self, self.workMetadata === targetWork else { return }
+                        guard let self, self.workMetadata === targetWork, self.detailFetchGeneration == generation else { return }
                         self.firstPaintWatchdogTask?.cancel()
                         self.hasReceivedFirstPlayableDetail = true
                         self.isResolvingCurated = false
@@ -4618,7 +4620,7 @@ public final class VideoDetailViewController: UIViewController,
             )
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
-                guard let self, self.workMetadata === targetWork else { return }
+                guard let self, self.workMetadata === targetWork, self.detailFetchGeneration == generation else { return }
                 self.firstPaintWatchdogTask?.cancel()
                 self.isResolvingCurated = false
                 if winner == nil && self.video.lines.isEmpty {
@@ -4646,7 +4648,6 @@ public final class VideoDetailViewController: UIViewController,
         removeGuidePlaceholderSources()
         _ = recordSourceIntoDepotPools(ref, insertAtFront: true)
 
-        // Hydrate any richer metadata from matchedCard without discarding curated poster/synopsis
         isExpandingPlaceholder = video.lines.isEmpty
         renderHeroContent()
         renderCastSection()
@@ -4981,7 +4982,7 @@ public final class VideoDetailViewController: UIViewController,
         let isPriv = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
         guard !isPriv else { return }
 
-        let displayVideo = effectiveVideoForDisplay
+        let displayVideo = workMetadata.catalogueVideo
         let parsed = CanonicalTitleCleaner.parse(displayVideo.title, year: displayVideo.year)
         let lookupTitle = parsed.cleanedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !lookupTitle.isEmpty else { return }
@@ -5247,9 +5248,9 @@ public final class VideoDetailViewController: UIViewController,
         guard !isPriv else { return }
         guard let line = currentActiveLine, !line.episodes.isEmpty else { return }
 
-        let displayVideo = effectiveVideoForDisplay
+        let displayVideo = workMetadata.catalogueVideo
         let lookupTitle = effectiveDisplayTitle
-        let lookupYear = activeSeriesOverride?.matchedYear.isEmpty == false ? activeSeriesOverride!.matchedYear : displayVideo.year
+        let lookupYear = displayVideo.year
         let lookupArea = displayVideo.area
         let lookupTag = displayVideo.tag
         let wantMotionComic = SeriesScraperService.isMotionComic(
@@ -5493,7 +5494,7 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private var resolvedSeriesBackdropFallbackUrl: String {
-        let displayVideo = effectiveVideoForDisplay
+        let displayVideo = workMetadata.catalogueVideo
         let candidates: [String?] = [
             displayVideo.backdropUrl,
             activeSeriesOverride?.backdropUrl,
@@ -5601,7 +5602,7 @@ public final class VideoDetailViewController: UIViewController,
         preserveExistingOnScreen: Bool = false,
         targetSize: CGSize? = nil
     ) {
-        let displayVideo = effectiveVideoForDisplay
+        let displayVideo = workMetadata.catalogueVideo
         let isPrivate = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
         let siteHeaders = workMetadata.artworkHeaders
         let snapshot = currentPostureSnapshot(targetSize: targetSize)
@@ -6087,7 +6088,7 @@ public final class VideoDetailViewController: UIViewController,
         snapshot: MarcoPostureSnapshot,
         targetSize: CGSize? = nil
     ) {
-        let displayVideo = effectiveVideoForDisplay
+        let displayVideo = workMetadata.catalogueVideo
         let isPriv = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
         let containerW = Double(effectiveHeroContainerWidth(targetSize: targetSize))
         let maxW: CGFloat
@@ -6151,7 +6152,7 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private func renderHeroContent() {
-        let displayVideo = effectiveVideoForDisplay
+        let displayVideo = workMetadata.catalogueVideo
         let snapshot = currentPostureSnapshot()
         let isLeftAligned = usesLeftAlignedHeroEditorial(for: snapshot)
         let availableW = effectiveHeroSafeContentWidth()
@@ -6169,14 +6170,15 @@ public final class VideoDetailViewController: UIViewController,
 
         mediaBadgeRow.alignment = isLeftAligned ? .left : .center
         mediaBadgeRow.onDarkBackdrop = isHeroOverCinemaBackdrop
+        let options = store.storage.preferences().heroMetadataDisplayOptions
         mediaBadgeRow.configure(
             video: displayVideo,
             line: currentActiveLine,
             maxBadges: 6,
-            compact: true
+            compact: true,
+            ratingOptions: options
         )
 
-        let options = store.storage.preferences().heroMetadataDisplayOptions
         let metaParts = [
             options.showMediaCategory ? displayVideo.mediaCategory : "",
             options.showCountryArea ? displayVideo.area : "",
@@ -6307,7 +6309,7 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private func renderCastSection() {
-        let displayVideo = effectiveVideoForDisplay
+        let displayVideo = workMetadata.catalogueVideo
         let isPrivate = store.isPrivacySpaceUnlocked || activeSite.isEffectivelyPrivate
         castSectionView.isSitePrivate = activeSite.isEffectivelyPrivate
         castSectionView.onSelectCastMember = { [weak self] member in
@@ -6980,6 +6982,8 @@ public final class VideoDetailViewController: UIViewController,
             return
         }
 
+        isResolvingCurated = false
+        curatedResolutionFailed = false
         activeSourceId = ref.id
         activeSite = ref.site
         video = nextVideo
@@ -7176,12 +7180,13 @@ public final class VideoDetailViewController: UIViewController,
         MarcoHaptics.selection()
         guard checkDetailAiPrerequisite() else { return }
         detailAiTask?.cancel()
+        let work = workMetadata.catalogueVideo
         let titleSnap = effectiveDisplayTitle
-        let yearSnap = video.year
-        let areaSnap = video.area
-        let actorSnap = video.actor
-        let typeSnap = video.tag.isEmpty ? video.remarks : video.tag
-        let descSnap = video.description
+        let yearSnap = work.year
+        let areaSnap = work.area
+        let actorSnap = work.actor
+        let typeSnap = work.tag.isEmpty ? work.remarks : work.tag
+        let descSnap = work.description
 
         presentInlineAiInsightCard(
             title: "✨ 正在生成《\(titleSnap)》零剧透导览…",
@@ -7244,8 +7249,8 @@ public final class VideoDetailViewController: UIViewController,
             return
         }
         detailAiTask?.cancel()
-        let rawTitle = video.title
-        let yearSnap = video.year
+        let rawTitle = effectiveDisplayTitle
+        let yearSnap = workMetadata.catalogueVideo.year
         let epsSnap = line.episodes
 
         presentInlineAiInsightCard(

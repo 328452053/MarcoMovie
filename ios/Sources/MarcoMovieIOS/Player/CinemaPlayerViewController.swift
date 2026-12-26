@@ -12266,8 +12266,9 @@ public final class CinemaPlayerViewController: UIViewController,
                 }
                 await MainActor.run { [weak self] in
                     guard let self = self, !self.isDismissing else { return }
+                    self.playbackSession.pendingCatalogueSelection = DetailWorkMetadata(video: candidate, site: targetSite)
                     self.context = CinemaPlayerLaunchContext(
-                        video: detail,
+                        video: candidate.withPlaybackResources(from: detail),
                         site: targetSite,
                         lines: detail.lines,
                         initialLineIndex: 0,

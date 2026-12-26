@@ -4984,7 +4984,14 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let siteChanged = returnedSite.map { $0.key != activeSite.key || $0.subscriptionId != activeSite.subscriptionId } ?? false
         let videoChanged = returnedVideo.id != video.id || returnedVideo.lines.count != video.lines.count
 
-        if let nextSite = returnedSite, siteChanged || videoChanged {
+        let selectedWork = returnedSession.pendingCatalogueSelection
+        returnedSession.pendingCatalogueSelection = nil
+        if let nextSite = returnedSite, siteChanged || videoChanged || selectedWork != nil {
+            if let selectedWork {
+                workMetadata = selectedWork
+                episodeMetaByNumber.removeAll()
+                metadataScrapeTask?.cancel()
+            }
             activeSite = nextSite
             video = returnedVideo
             let identity = WorkAggregationService.extractIdentity(from: returnedVideo)
@@ -5010,7 +5017,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         focusEpisodeIndex(returnedSession.currentEpisodeIndex)
 
         attachSharedSessionToMiniPlayer()
-        if siteChanged || videoChanged {
+        if siteChanged || videoChanged || selectedWork != nil {
             renderMiniStagePosterArtwork()
             renderCastSection()
             rebuildMultiSeasonBar()
@@ -5045,7 +5052,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     private var isLiveRoomDetail: Bool {
         if activeSite.isLiveRoomSource { return true }
-        let displayVideo = effectiveVideoForDisplay
+        let displayVideo = workMetadata.catalogueVideo
         if displayVideo.remarks.contains("直播") { return true }
         let lines = video.lines
         guard !lines.isEmpty else { return false }
@@ -5443,11 +5450,12 @@ public final class SplitMiniPlayerViewController: UIViewController,
         guard !isPriv else { return }
         guard let line = currentActiveLine, !line.episodes.isEmpty else { return }
 
+        let work = workMetadata.catalogueVideo
         let lookupTitle = effectiveDisplayTitle
-        let lookupYear = activeSeriesOverride?.matchedYear.isEmpty == false ? activeSeriesOverride!.matchedYear : video.year
-        let wantMotionComic = SeriesScraperService.isMotionComic(video: video, override: activeSeriesOverride)
-        let lookupArea = video.area
-        let lookupTag = video.tag
+        let lookupYear = work.year
+        let wantMotionComic = SeriesScraperService.isMotionComic(video: work, override: activeSeriesOverride)
+        let lookupArea = work.area
+        let lookupTag = work.tag
         let seasonNum = selectedInLineSeasonNumber ?? 1
         let epCount = min(line.episodes.count, 30)
         let tmdbApiKey = store.storage.tmdbApiKey()
@@ -5735,7 +5743,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private var resolvedSeriesBackdropFallbackUrl: String {
-        let displayVideo = effectiveVideoForDisplay
+        let displayVideo = workMetadata.catalogueVideo
         let candidates: [String?] = [
             displayVideo.backdropUrl,
             activeSeriesOverride?.backdropUrl,
@@ -5807,7 +5815,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private func renderMiniStagePosterArtwork() {
-        let displayVideo = effectiveVideoForDisplay
+        let displayVideo = workMetadata.catalogueVideo
         let isPrivate = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
         let siteHeaders = workMetadata.artworkHeaders
 
@@ -5959,7 +5967,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private func configureStage2DepthTitle(availableSafeWidth: CGFloat? = nil) {
-        let displayVideo = effectiveVideoForDisplay
+        let displayVideo = workMetadata.catalogueVideo
         let safeW: CGFloat = {
             if let explicit = availableSafeWidth, explicit > 1 { return explicit }
             if lowerDetailContainer.bounds.width > 1 { return lowerDetailContainer.bounds.width }
@@ -5986,7 +5994,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private func renderCompactHeader() {
-        let displayVideo = effectiveVideoForDisplay
+        let displayVideo = workMetadata.catalogueVideo
         configureStage2DepthTitle()
         matchedFileNameLabel.text = resolvedMatchedFileName()
 
@@ -6122,7 +6130,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private func renderCastSection() {
-        let displayVideo = effectiveVideoForDisplay
+        let displayVideo = workMetadata.catalogueVideo
         let isPrivate = store.isPrivacySpaceUnlocked || activeSite.isEffectivelyPrivate
         castSectionView.isSitePrivate = activeSite.isEffectivelyPrivate
         castSectionView.onSelectCastMember = { [weak self] member in
