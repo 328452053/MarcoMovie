@@ -3944,7 +3944,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
         startPositionMs: Int64,
         bypassPrewarmer: Bool = false,
         qualityPreferenceOverride: String? = nil,
-        isNativeNetdiskFallbackRetry: Bool = false
+        isNativeNetdiskFallbackRetry: Bool = false,
+        continuing: Bool = false
     ) {
         miniResolveTask?.cancel()
         isEscalatingSilently = false
@@ -3959,8 +3960,17 @@ public final class SplitMiniPlayerViewController: UIViewController,
         attemptedLineIndicesForCurrentEpisode.insert(lineIndex)
         hideNetdiskAuthOverlay()
         hideMiniPlaybackErrorOverlay()
-        sharedPlaybackSession.avEngine.stop()
-        sharedPlaybackSession.mpvMetalView.stop()
+        sharedPlaybackSession.beginEpisode(continuing: continuing)
+        if continuing {
+            if sharedPlaybackSession.activeEngineMode == .avplayer {
+                sharedPlaybackSession.avEngine.pause()
+            } else {
+                sharedPlaybackSession.mpvMetalView.pause()
+            }
+        } else {
+            sharedPlaybackSession.avEngine.stop()
+            sharedPlaybackSession.mpvMetalView.stop()
+        }
         sharedPlaybackSession.audioTracks = []
         sharedPlaybackSession.subtitleTracks = []
         sharedPlaybackSession.activeTrackSpec = MediaTrackSpec()
@@ -3969,8 +3979,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
         sharedPlaybackSession.isPlaying = false
         sharedPlaybackSession.isBuffering = true
         isMiniPlaying = false
-        miniStagePosterView.alpha = 1.0
-        miniLoadingSpinner.startAnimating()
+        if !continuing { miniStagePosterView.alpha = 1.0 }
+        showMiniBufferingIfNeeded()
 
         let isPlaceholderEp = isPlaceholderShareEpisode(episode)
         isWaitingForPlaceholderExpansion = isPlaceholderEp
@@ -4469,7 +4479,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         session.isPlaying = false
         session.isBuffering = true
         isMiniPlaying = false
-        miniLoadingSpinner.startAnimating()
+        showMiniBufferingIfNeeded()
         session.configureActiveEngineVisibility(tier.engineMode)
         session.attachStage(to: miniPlayerVideoHostView)
         session.avEngine.delegate = self
@@ -7216,7 +7226,80 @@ public final class SplitMiniPlayerViewController: UIViewController,
         prewarmFocusedEpisode()
     }
 
+    private func showMiniBufferingIfNeeded() {
+        let start = sharedPlaybackSession.transitionStartedAt
+        let delay = 0.35 - (CACurrentMediaTime() - start)
+        if sharedPlaybackSession.continuingEpisode, !sharedPlaybackSession.isStreamLoaded, delay > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, !self.isSessionHandedOffToFullscreen, self.sharedPlaybackSession.isBuffering,
+                      self.sharedPlaybackSession.transitionStartedAt == start else { return }
+                self.miniLoadingSpinner.startAnimating()
+            }
+        } else {
+            miniLoadingSpinner.startAnimating()
+        }
+    }
+
+    private func evaluateMiniContinuity() {
+        let session = sharedPlaybackSession
+        guard !store.isSimulatorDemoMode, !isLiveRoomDetail, !isScrubbingTabletopSlider,
+              isMiniPlaying, !session.isBuffering, session.isStreamLoaded, session.currentDurationMs > 0,
+              session.currentLineIndex == selectedLineIndex, let line = currentActiveLine else { return }
+        let timeline = session.updateEpisodeTimeline(
+            site: activeSite, videoId: session.currentContext.video.id, isPrivate: activeSite.isEffectivelyPrivate,
+            line: line, index: session.currentEpisodeIndex, rate: session.currentPlaybackRate,
+            storage: store.storage, cmsClient: store.cmsClient, parses: store.config.parses
+        )
+        if !session.introHandled, let target = timeline.plan.introTarget(at: session.currentPositionMs) {
+            session.introHandled = true
+            if session.activeEngineMode == .avplayer { session.avEngine.seek(toMs: target) }
+            else { session.mpvMetalView.seek(toMs: target) }
+        } else if !session.outroHandled, timeline.next != nil, let boundary = timeline.plan.outroStartMs,
+                  session.currentPositionMs >= boundary {
+            session.outroHandled = true
+            finishMiniEpisode()
+        }
+    }
+
+    private func finishMiniEpisode() {
+        let session = sharedPlaybackSession
+        guard session.claimEpisodeCompletion() else { return }
+        if !store.isSimulatorDemoMode, !isLiveRoomDetail,
+           session.currentLineIndex == selectedLineIndex, let line = currentActiveLine {
+            switch session.destination(for: line, index: session.currentEpisodeIndex, storage: store.storage) {
+            case .episode(let next):
+                session.stopEmbyReporter(positionMs: session.currentPositionMs)
+                attemptedLineIndicesForCurrentEpisode.removeAll()
+                focusEpisodeIndex(next)
+                startMiniPlaybackForEpisode(line: line, lineIndex: selectedLineIndex, episode: line.episodes[next],
+                                            episodeIndex: next, startPositionMs: 0, continuing: true)
+                renderEpisodesSection()
+                renderCompactHeader()
+                return
+            case .replay:
+                session.invalidateEpisodeTimeline()
+                if session.activeEngineMode == .avplayer {
+                    session.avEngine.seek(toMs: 0)
+                    session.avEngine.play()
+                } else {
+                    session.mpvMetalView.seek(toMs: 0)
+                    session.mpvMetalView.play()
+                }
+                return
+            case .stop:
+                session.sleepAtEpisodeEnd = false
+            }
+        }
+        isMiniPlaying = false
+        session.isPlaying = false
+        session.isBuffering = false
+        session.stopEmbyReporter(positionMs: session.currentPositionMs)
+        updateMiniStatusForActiveTier()
+        refreshMiniPlayerOverlayUI()
+    }
+
     private func markMiniStreamLoadedAndRevealVideo() {
+        guard sharedPlaybackSession.loadedStreamKey != nil else { return }
         hasPlaybackErroredForCurrentLoad = false
         sharedPlaybackSession.isStreamLoaded = true
         sharedPlaybackSession.isBuffering = sharedPlaybackSession.activeEngineMode == .mpv
@@ -7257,6 +7340,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     public func avPlayerEngineDidBecomeReady(_ engine: MarcoAvPlayerEngine) {
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .avplayer else { return }
+        sharedPlaybackSession.skipOpeningOnLoad(context: sharedPlaybackSession.currentContext, storage: store.storage)
         switch sharedPlaybackSession.subtitleChoice {
         case .external, .off: engine.selectSubtitleTrack(nil)
         case .automatic, .embedded: break
@@ -7276,11 +7360,13 @@ public final class SplitMiniPlayerViewController: UIViewController,
         bufferedMs: Int64
     ) {
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .avplayer else { return }
+        guard sharedPlaybackSession.loadedStreamKey != nil else { return }
         sharedPlaybackSession.currentPositionMs = positionMs
         if durationMs > 0 { sharedPlaybackSession.currentDurationMs = durationMs }
         sharedPlaybackSession.currentBufferedMs = bufferedMs
         updateMiniExternalSubtitle(at: positionMs)
         sharedPlaybackSession.reportEmbyProgress(positionMs: positionMs, isPaused: !isMiniPlaying)
+        evaluateMiniContinuity()
         if isDuoTabletopLayoutActive {
             refreshTabletopControlDeckUI()
         }
@@ -7290,7 +7376,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .avplayer else { return }
         sharedPlaybackSession.isBuffering = isBuffering
         if isBuffering {
-            miniLoadingSpinner.startAnimating()
+            showMiniBufferingIfNeeded()
         } else {
             miniLoadingSpinner.stopAnimating()
         }
@@ -7356,12 +7442,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     public func avPlayerEngineDidComplete(_ engine: MarcoAvPlayerEngine) {
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .avplayer else { return }
-        isMiniPlaying = false
-        sharedPlaybackSession.isPlaying = false
-        sharedPlaybackSession.isBuffering = false
-        sharedPlaybackSession.stopEmbyReporter(positionMs: sharedPlaybackSession.currentDurationMs > 0 ? sharedPlaybackSession.currentDurationMs : sharedPlaybackSession.currentPositionMs)
-        updateMiniStatusForActiveTier()
-        refreshMiniPlayerOverlayUI()
+        finishMiniEpisode()
     }
 
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onFallbackToMpv positionMs: Int64, reason: String) {
@@ -7373,6 +7454,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     public func mpvMetalViewDidLoadFile(_ view: MarcoMpvMetalView) {
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }
+        sharedPlaybackSession.skipOpeningOnLoad(context: sharedPlaybackSession.currentContext, storage: store.storage)
         switch sharedPlaybackSession.subtitleChoice {
         case .external, .off: view.selectSubtitleTrack(id: nil)
         case .automatic, .embedded: break
@@ -7399,11 +7481,13 @@ public final class SplitMiniPlayerViewController: UIViewController,
         bufferedMs: Int64
     ) {
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }
+        guard sharedPlaybackSession.loadedStreamKey != nil else { return }
         sharedPlaybackSession.currentPositionMs = positionMs
         if durationMs > 0 { sharedPlaybackSession.currentDurationMs = durationMs }
         sharedPlaybackSession.currentBufferedMs = bufferedMs
         updateMiniExternalSubtitle(at: positionMs)
         sharedPlaybackSession.reportEmbyProgress(positionMs: positionMs, isPaused: !isMiniPlaying)
+        evaluateMiniContinuity()
         if isDuoTabletopLayoutActive {
             refreshTabletopControlDeckUI()
         }
@@ -7413,7 +7497,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }
         sharedPlaybackSession.isBuffering = isBuffering
         if isBuffering {
-            miniLoadingSpinner.startAnimating()
+            showMiniBufferingIfNeeded()
         } else {
             miniLoadingSpinner.stopAnimating()
         }
@@ -7473,11 +7557,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     public func mpvMetalViewDidComplete(_ view: MarcoMpvMetalView) {
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }
-        isMiniPlaying = false
-        sharedPlaybackSession.isPlaying = false
-        sharedPlaybackSession.isBuffering = false
-        updateMiniStatusForActiveTier()
-        refreshMiniPlayerOverlayUI()
+        finishMiniEpisode()
     }
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onError message: String) {

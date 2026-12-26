@@ -303,6 +303,8 @@ public final class MarcoAvPlayerEngine: NSObject,
     }
 
     private var queuePlayer: AVQueuePlayer?
+    private var nextItem: (url: URL, headers: [String: String], item: AVPlayerItem)?
+    private(set) var episodeChapters: [EpisodeChapter] = []
     private weak var visiblePlayerLayer: AVPlayerLayer?
     private var pipSourceLayer: AVPlayerLayer?
     private var pipController: AVPictureInPictureController?
@@ -601,6 +603,71 @@ public final class MarcoAvPlayerEngine: NSObject,
 
     // MARK: - Public Playback Controls
 
+    private func makeItem(url: URL, headers: [String: String]) -> AVPlayerItem {
+        var assetOptions: [String: Any] = [
+            AVURLAssetAllowsCellularAccessKey: true,
+            AVURLAssetAllowsExpensiveNetworkAccessKey: true,
+            AVURLAssetAllowsConstrainedNetworkAccessKey: true,
+        ]
+        var sanitizedHeaders: [String: String] = [:]
+        for (k, v) in headers {
+            let ck = k.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cv = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !ck.isEmpty && !cv.isEmpty {
+                sanitizedHeaders[ck] = cv
+            }
+        }
+        if !sanitizedHeaders.isEmpty {
+            assetOptions["AVURLAssetHTTPHeaderFieldsKey"] = sanitizedHeaders
+        }
+
+        let asset = AVURLAsset(url: url, options: assetOptions)
+        return AVPlayerItem(asset: asset)
+    }
+
+    // Keep .pause at EOF. The owner must still confirm auto-next, sleep mode,
+    // the resolved URL and headers before the queue can change episodes.
+    func prepareNextEpisode(url: URL, headers: [String: String]) {
+        guard !isLiveStream, let player = queuePlayer, let current = player.currentItem,
+              current.status == .readyToPlay, !current.isPlaybackBufferEmpty,
+              ["https", "http", "file"].contains(url.scheme?.lowercased() ?? "") else { return }
+        if nextItem?.url == url, nextItem?.headers == headers { return }
+        discardNextEpisode()
+        let item = makeItem(url: url, headers: headers)
+        item.preferredForwardBufferDuration = 2
+        guard player.canInsert(item, after: current) else { return }
+        nextItem = (url, headers, item)
+        player.insert(item, after: current)
+    }
+
+    func discardNextEpisode() {
+        guard let pending = nextItem else { return }
+        nextItem = nil
+        if let player = queuePlayer, player.currentItem !== pending.item,
+           player.items().contains(where: { $0 === pending.item }) {
+            player.remove(pending.item)
+        }
+    }
+
+    private func loadChapters(for item: AVPlayerItem, sessionId: Int) {
+        let asset = item.asset
+        asset.loadValuesAsynchronously(forKeys: ["availableChapterLocales"]) { [weak self] in
+            guard asset.statusOfValue(forKey: "availableChapterLocales", error: nil) == .loaded,
+                  !asset.availableChapterLocales.isEmpty else { return }
+            let groups = asset.chapterMetadataGroups(bestMatchingPreferredLanguages: Locale.preferredLanguages)
+            guard groups.count <= 128 else { return }
+            let chapters = groups.compactMap { group -> EpisodeChapter? in
+                let title = group.items.first(where: { $0.commonKey == .commonKeyTitle })?.stringValue ?? ""
+                return EpisodeChapter(seconds: CMTimeGetSeconds(group.timeRange.start), title: title)
+            }
+            guard chapters.count == groups.count else { return }
+            DispatchQueue.main.async {
+                guard let self, self.currentSessionId == sessionId else { return }
+                self.episodeChapters = chapters
+            }
+        }
+    }
+
     public func open(
         url: URL,
         headers: [String: String] = [:],
@@ -648,25 +715,19 @@ public final class MarcoAvPlayerEngine: NSObject,
             self.cancelFirstFrameWatchdog()
             self.cleanupItemObservers()
 
-            var assetOptions: [String: Any] = [
-                AVURLAssetAllowsCellularAccessKey: true,
-                AVURLAssetAllowsExpensiveNetworkAccessKey: true,
-                AVURLAssetAllowsConstrainedNetworkAccessKey: true,
-            ]
-            var sanitizedHeaders: [String: String] = [:]
-            for (k, v) in headers {
-                let ck = k.trimmingCharacters(in: .whitespacesAndNewlines)
-                let cv = v.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !ck.isEmpty && !cv.isEmpty {
-                    sanitizedHeaders[ck] = cv
-                }
+            let item: AVPlayerItem
+            let useQueuedItem: Bool
+            if !isLive, let pending = self.nextItem, pending.url == url, pending.headers == headers,
+               pending.item.status != .failed, self.queuePlayer?.items().dropFirst().first === pending.item {
+                self.nextItem = nil
+                item = pending.item
+                useQueuedItem = true
+            } else {
+                self.discardNextEpisode()
+                item = self.makeItem(url: url, headers: headers)
+                useQueuedItem = false
             }
-            if !sanitizedHeaders.isEmpty {
-                assetOptions["AVURLAssetHTTPHeaderFieldsKey"] = sanitizedHeaders
-            }
-
-            let asset = AVURLAsset(url: url, options: assetOptions)
-            let item = AVPlayerItem(asset: asset)
+            self.episodeChapters = []
             // Ultra-fast 1.0s initial preroll for instant first frame; promoted to full RAM-tiered
             // steadyStateForwardBufferDuration (30s/45s) immediately once frame 1 renders.
             item.preferredForwardBufferDuration = 1.0
@@ -737,7 +798,12 @@ public final class MarcoAvPlayerEngine: NSObject,
             self.delegate?.avPlayerEngine(self, onBufferingChanged: true)
 
             self.observePlayerItem(item, sessionId: sessionId)
-            player.replaceCurrentItem(with: item)
+            if useQueuedItem {
+                player.advanceToNextItem()
+            } else {
+                player.replaceCurrentItem(with: item)
+            }
+            if !isLive { self.loadChapters(for: item, sessionId: sessionId) }
 
             if autoPlay {
                 if #available(iOS 16.0, *) {
@@ -1239,6 +1305,8 @@ public final class MarcoAvPlayerEngine: NSObject,
             }
             self.teardownPictureInPicture(detachSourceLayer: true)
             self.queuePlayer?.pause()
+            self.nextItem = nil
+            self.episodeChapters = []
             self.queuePlayer?.removeAllItems()
             self.detachHiddenVolumeView()
             self.unregisterRemoteCommands()
@@ -1779,7 +1847,7 @@ public final class MarcoAvPlayerEngine: NSObject,
     }
 
     private func observePlayerItem(_ item: AVPlayerItem, sessionId: Int) {
-        statusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
+        statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observedItem, _ in
             DispatchQueue.main.async {
                 guard let self = self, self.currentSessionId == sessionId else { return }
                 switch observedItem.status {

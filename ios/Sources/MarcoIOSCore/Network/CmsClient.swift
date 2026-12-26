@@ -7143,7 +7143,7 @@ public final class CmsClient: @unchecked Sendable {
             guard lk == "user-agent" || lk == "referer" else { continue }
             if let str = v as? String {
                 let cleanV = str.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !cleanV.isEmpty && !cleanV.contains("\r") && !cleanV.contains("\n") {
+                if !cleanV.isEmpty && LiveCatalogParser.isSingleHeaderLine(cleanV) {
                     out[cleanK] = cleanV
                 }
             }

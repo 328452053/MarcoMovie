@@ -30,8 +30,15 @@ iOS 本地能力和已安装模块可以处理一部分 CSP 规则。尚未适�
 | 参考实现 | 可核查的行为 | iOS 采用的做法 |
 | --- | --- | --- |
 | [TVBoxOSC 的 PlayActivity](https://github.com/smjqb168/takagen99-TVBoxOSC/blob/main/app/src/main/java/com/github/tvbox/osc/ui/activity/PlayActivity.java) | 处理 subt、parse、jx、playUrl 和单独的 user-agent，限制自动重试次数 | 统一接收字幕别名、JSON 字符串请求头、顶层字段和嵌套响应，保留既有有限回退顺序。 |
-| [影视仓的 ExoPlayerSession](https://github.com/LuckyWDGS/YingShiCang/blob/6b83edb9a3b9d723ebd687d666eeb7b1f0391c97/app/src/main/java/com/fongmi/android/tv/player/exo/ExoPlayerSession.java) | 预载请求带起播位置，缓冲上限为 64 MiB | iOS 复用解析结果，给前台等待设置实际期限。预热仅解析地址，续播位置交给当前播放器，未照搬 Android 缓冲大小。 |
+| [影视仓的 ExoPlayerSession](https://github.com/LuckyWDGS/YingShiCang/blob/6b83edb9a3b9d723ebd687d666eeb7b1f0391c97/app/src/main/java/com/fongmi/android/tv/player/exo/ExoPlayerSession.java) | 预载请求带起播位置，缓冲上限为 64 MiB | iOS 复用解析结果，给前台等待设置实际期限。按播放内核预解析或预排队，起播位置由本集的跳过设置与有效章节决定。 |
 | [CatTV 的 PlaybackFetch](https://github.com/cx342662/CatTV/blob/7b82eb8df176db5af333044b09b53c4d4f74b7df/app/src/main/java/com/github/avbox/osc/player/PlaybackFetch.kt) 和 [ExoPlayer](https://github.com/cx342662/CatTV/blob/7b82eb8df176db5af333044b09b53c4d4f74b7df/app/src/main/java/com/github/avbox/osc/player/ExoPlayer.kt) | 区分 subt 与 subs，缓冲结束后核对内核播放状态 | 解析多种字幕返回形式。用首帧和时钟确认 MPV 已起播，单独保留用户的播放意图。 |
+
+## 连续播放
+
+- 全屏、小窗共用当前集的跳过状态。开启自动连播后，按实际倍速在片尾或结尾前约 30 秒准备同一线路的下一集。单集循环、播完本集暂停、直播、最后一集无后继时不准备下一集。系统低电量模式、严重发热或网盘转存场景不做额外预取。
+- 仅复用相同站点、解析器、线路和剧集的解析结果。代理 HLS 可预取清单及开头分片。AVPlayer 对兼容地址只排队一集，设置 2 秒目标缓冲，交接时复核 URL、请求头与队列状态。MPV 复用内核和预解析结果，不同时启动两个 4K 解码器。实际缓冲量取决于播放器与服务器。
+- 有本片设置时以本片为准，否则使用全局秒数，未指定的部分按当前文件的具名章节识别。片头必须有明确结束位置，保留前情。只在最后一个章节是片尾时提前换集，保留片尾后有章节标出的彩蛋。无有效线索时播放到自然结尾。全屏菜单可关闭本片跳过或恢复自动识别。
+- 全屏倒计时跟随播放进度，暂停、卡顿时不会自行跳转。选中“播完本集”后，回小窗仍在本集结束时停播。重复 EOF 和解析期间的旧进度不能触发二次切集。
 
 ## 发布前真机复测
 
@@ -40,3 +47,5 @@ iOS 本地能力和已安装模块可以处理一部分 CSP 规则。尚未适�
 3. 让默认字幕慢于手选字幕返回，再切换内嵌、中英外挂、关闭、软硬解和全屏。确认字幕、菜单勾选和实际台词一致，切集后不显示旧字幕。
 4. 在两仓构造相同站点标识和剧集令牌，分别给不同的脚本、请求头和解析器。并发打开详情并切仓，核对保留任务的响应归属。分别测试禁用网关、已安装模块、需要网关和本地排除项。
 5. 在 macOS 生成轻量模拟器工程后运行 Swift 单测和模拟器测试。轻量工程不包含真实 MPV，需要完整设备构建验证 Metal、VideoToolbox、HDR 与音频输出。测试记录应去除签名地址、Cookie 和用户凭据。
+
+6. 连播实测使用同一组 HLS、MP4、带章节 MKV、按需转存源，覆盖 0.5×、1×、2×、横竖屏交接、片尾暂停和手动换线。分别测上一集最后一个有效音视频样本到下一集第一个有效样本的间隔及 P95，记录预热命中率、额外流量和峰值内存。无章节、冷开场、片尾彩蛋、单集循环、睡眠定时和中途取消分别验证。

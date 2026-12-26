@@ -47,6 +47,15 @@ final class PlaybackAdversarialTests: XCTestCase {
         XCTAssertEqual(LiveCatalogParser.headers(from: parsed), ["User-Agent": "inner", "X-Test": "1"])
     }
 
+    func testHeaderMergeRejectsControlBytesInKeysAndValuesBeforeOverride() {
+        for separator in ["\r\n", "\r", "\n", "\0", "\u{7F}"] {
+            let bad = "one" + separator + "two"
+            let merged = LiveCatalogParser.mergeHeaders([["Cookie": "original"], ["cookie": bad, bad: "value"]])
+            XCTAssertEqual(merged, ["Cookie": "original"])
+        }
+        XCTAssertEqual(LiveCatalogParser.mergeHeaders([["X-Name": "一\t二"]]), ["X-Name": "一\t二"])
+    }
+
     func testIncompleteQualityPairsNeverPlayTheirLabels() {
         let url = "https://media.test/a.mp4"
         let values: [[Any]] = [

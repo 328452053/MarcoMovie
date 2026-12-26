@@ -131,6 +131,135 @@ public final class MarcoSharedPlaybackSession {
         let episodeUrl: String
     }
     var loadedStreamKey: StreamKey?
+
+    // Both views drive the same timeline. Reattaching a view must not replay
+    // an intro, revive a cancelled countdown or enqueue a second item.
+    var privateSkipRecord: VideoSkipRecord?
+    var sleepAtEpisodeEnd = false
+    private var completionClaimed = false
+    var introHandled = false
+    var outroHandled = false
+    private(set) var continuingEpisode = false
+    private(set) var transitionStartedAt: TimeInterval = 0
+    private var cachedTimeline: EpisodeContinuity?
+    private var timelineCheckedAt: TimeInterval = 0
+    private var timelineChapterCount = 0
+    private var lastPreparationAt: TimeInterval?
+    private var lastQueueCheckAt: TimeInterval?
+
+    func beginEpisode(continuing: Bool) {
+        continuingEpisode = continuing
+        transitionStartedAt = CACurrentMediaTime()
+        isStreamLoaded = false
+        loadedStreamKey = nil
+        currentDurationMs = 0
+        currentBufferedMs = 0
+        completionClaimed = false
+        invalidateEpisodeTimeline()
+        if !continuing { avEngine.discardNextEpisode() }
+    }
+
+    func invalidateEpisodeTimeline() {
+        introHandled = false
+        outroHandled = false
+        cachedTimeline = nil
+        lastPreparationAt = nil
+        lastQueueCheckAt = nil
+    }
+
+    func destination(for line: CmsLine, index: Int, storage: IOSStorageManager) -> EpisodeContinuity.Destination {
+        let prefs = storage.preferences()
+        return EpisodeContinuity.destination(
+            index: index, count: line.episodes.count, autoNext: prefs.autoNext,
+            repeatMode: prefs.repeatMode, sleepAtEnd: sleepAtEpisodeEnd
+        )
+    }
+
+    // MPV may publish both eof-reached and end-file. Never apply the second
+    // signal after "sleep at end" has consumed the first.
+    func claimEpisodeCompletion() -> Bool {
+        guard isStreamLoaded, loadedStreamKey != nil, !completionClaimed else { return false }
+        completionClaimed = true
+        return true
+    }
+
+    private func makeTimeline(site: CmsSite?, videoId: String, isPrivate: Bool, storage: IOSStorageManager,
+                              duration: Int64, chapters: [EpisodeChapter]) -> EpisodeContinuity {
+        let record = isPrivate ? privateSkipRecord : storage.videoSkipRecord(for: "\(site?.key ?? "direct")\n\(videoId)")
+        let prefs = storage.preferences()
+        return EpisodeContinuity(durationMs: duration, chapters: chapters,
+                                 introSeconds: record?.intro ?? prefs.skipIntroSec,
+                                 outroSeconds: record?.outro ?? prefs.skipOutroSec,
+                                 useChapters: record == nil)
+    }
+
+    // Seek before regular progress callbacks if the engine already knows
+    // the new episode duration. Never apply the previous episode's markers.
+    func skipOpeningOnLoad(context: CinemaPlayerLaunchContext, storage: IOSStorageManager) {
+        guard continuingEpisode, !introHandled, loadedStreamKey != nil,
+              !context.isLive, !context.demoPreviewMode else { return }
+        let av = activeEngineMode == .avplayer
+        let duration = av ? avEngine.state.durationMs : mpvMetalView.currentDurationMs
+        let position = av ? avEngine.state.positionMs : mpvMetalView.currentPositionMs
+        guard duration > 0, position < 1_500 else { return }
+        let plan = makeTimeline(site: context.site, videoId: context.video.id, isPrivate: context.isPrivate,
+                                storage: storage, duration: duration,
+                                chapters: av ? avEngine.episodeChapters : mpvMetalView.episodeChapters)
+        guard let target = plan.introTarget(at: 0) else { return }
+        introHandled = true
+        if av { avEngine.seek(toMs: target) } else { mpvMetalView.seek(toMs: target) }
+    }
+
+    func updateEpisodeTimeline(
+        site: CmsSite?, videoId: String, isPrivate: Bool, line: CmsLine?, index: Int, rate: Float,
+        storage: IOSStorageManager, cmsClient: CmsClient, parses: [CmsParse]
+    ) -> (plan: EpisodeContinuity, next: Int?) {
+        if currentPositionMs < currentDurationMs - 1_000 { completionClaimed = false }
+        let now = CACurrentMediaTime()
+        let chapters = activeEngineMode == .avplayer ? avEngine.episodeChapters : mpvMetalView.episodeChapters
+        let plan: EpisodeContinuity
+        if let cachedTimeline, cachedTimeline.durationMs == currentDurationMs,
+           timelineChapterCount == chapters.count, now - timelineCheckedAt < 1 {
+            plan = cachedTimeline
+        } else {
+            plan = makeTimeline(site: site, videoId: videoId, isPrivate: isPrivate, storage: storage,
+                                duration: currentDurationMs, chapters: chapters)
+            cachedTimeline = plan
+            timelineCheckedAt = now
+            timelineChapterCount = chapters.count
+        }
+        guard let line, let site,
+              case let .episode(next) = destination(for: line, index: index, storage: storage) else {
+            avEngine.discardNextEpisode()
+            return (plan, nil)
+        }
+
+        let episode = line.episodes[next]
+        guard plan.shouldPrepare(positionMs: currentPositionMs, rate: Double(rate)),
+              !episode.name.contains("正在展开"), !episode.url.isEmpty,
+              !ProcessInfo.processInfo.isLowPowerModeEnabled,
+              ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
+        else { return (plan, next) }
+
+        // Coalesce progress ticks. Allow a second lookup after a long pause
+        // when the loopback cache or the remote signature might have expired.
+        if let lastQueueCheckAt, now - lastQueueCheckAt < 0.5 { return (plan, next) }
+        lastQueueCheckAt = now
+        let warmer = PlaybackStreamPrewarmer.shared
+        if lastPreparationAt.map({ now - $0 > 60 }) ?? true {
+            lastPreparationAt = now
+            warmer.prewarm(site: site, line: line, episode: episode, cmsClient: cmsClient,
+                           parses: parses, storage: storage, headerProxy: headerProxy, rangeProxy: rangeProxy)
+        }
+        if activeEngineMode == .avplayer,
+           let playback = warmer.cachedPlayback(site: site, line: line, episode: episode, parses: parses),
+           playback.rangeProxyResourceId == nil, !playback.allowInvalidCert,
+           ["m3u8", "mp4", "m4v", "mov"].contains(playback.playableUrl.pathExtension.lowercased()) {
+            avEngine.prepareNextEpisode(url: playback.playableUrl, headers: playback.headers)
+        }
+        return (plan, next)
+    }
+
     public var fallbackEscalator: SilentFallbackEscalator?
 
     public var audioTracks: [MarcoMediaTrack] = []

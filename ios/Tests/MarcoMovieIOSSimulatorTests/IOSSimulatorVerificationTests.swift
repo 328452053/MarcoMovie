@@ -10280,6 +10280,20 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let episodeKey = MarcoSharedPlaybackSession.makeStreamKey(
             site: pipTestContext.site, lineIndex: 0, episodeIndex: 0, episodeUrl: "opaque"
         )
+        sharedSession.loadedStreamKey = episodeKey
+        sharedSession.isStreamLoaded = true
+        sharedSession.currentDurationMs = 1_200_000
+        sharedSession.introHandled = true
+        sharedSession.outroHandled = true
+        XCTAssertTrue(sharedSession.claimEpisodeCompletion())
+        XCTAssertFalse(sharedSession.claimEpisodeCompletion(), "Duplicate EOF must not advance twice")
+        sharedSession.beginEpisode(continuing: true)
+        XCTAssertNil(sharedSession.loadedStreamKey)
+        XCTAssertFalse(sharedSession.claimEpisodeCompletion(), "Ignore delayed EOF during resolution")
+        XCTAssertEqual(sharedSession.currentDurationMs, 0)
+        XCTAssertFalse(sharedSession.introHandled)
+        XCTAssertFalse(sharedSession.outroHandled)
+        sharedSession.beginEpisode(continuing: false)
         sharedSession.prepareSubtitles(for: episodeKey)
         let originalTrack = MarcoMediaTrack(id: "1", title: "中文", language: "zh")
         sharedSession.subtitleChoice = .embedded(originalTrack, .mpv)

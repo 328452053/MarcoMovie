@@ -426,10 +426,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private var speedSliderLastNotch: Double?
 
     // Skip Intro / Outro State
-    private var privateMemorySkipRecord: VideoSkipRecord?
-    private var introHandledForEpisode = false
-    private var outroHandledForEpisode = false
-    private var skipCountdownTimer: Timer?
+    private var skipDeadlineMs: Int64 = 0
     private var skipCountdownRemainingSec = 0
     private var skipBannerKind: SkipBannerKind?
 
@@ -439,7 +436,9 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     // Sleep Timer State
-    private var sleepTimerMode: CinemaSleepTimerMode = .off
+    private var sleepTimerMode: CinemaSleepTimerMode = .off {
+        didSet { playbackSession.sleepAtEpisodeEnd = sleepTimerMode == .endOfEpisode }
+    }
     private var sleepTickTimer: Timer?
     private var clockUpdateTimer: Timer?
 
@@ -1038,6 +1037,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         if let existing = sharedSession {
             self.playbackSession = existing
+            if existing.sleepAtEpisodeEnd { self.sleepTimerMode = .endOfEpisode }
             self.receivedExternalSharedSession = true
         } else {
             self.playbackSession = MarcoSharedPlaybackSession(context: context)
@@ -1085,7 +1085,6 @@ public final class CinemaPlayerViewController: UIViewController,
         aiSubtitleHuntTask?.cancel()
         posterImageToken?.cancel()
         demoTimer?.invalidate()
-        skipCountdownTimer?.invalidate()
         sleepTickTimer?.invalidate()
         clockUpdateTimer?.invalidate()
         liveEpgTimer?.invalidate()
@@ -4835,6 +4834,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func openCurrentEpisode(
         startPositionMs: Int64,
+        continuing: Bool = false,
         bypassPrewarmer: Bool = false,
         ensureProxiesHealthy: Bool = false,
         qualityPreferenceOverride: String? = nil
@@ -4858,8 +4858,7 @@ public final class CinemaPlayerViewController: UIViewController,
         errorAuthActionButton.isHidden = true
         pendingNetdiskAuthIssue = nil
         pendingNetdiskAuthPriorCredential = ""
-        introHandledForEpisode = false
-        outroHandledForEpisode = false
+        playbackSession.beginEpisode(continuing: continuing)
         hasSniffedFallbackForCurrentLoad = false
         hasRetriedNetdiskTranscodeForCurrentLoad = (qualityPreferenceOverride?.lowercased() == "transcode")
         hasSeenUnknownFormatForCurrentLoad = false
@@ -7048,6 +7047,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func seekToPosition(ms targetMs: Int64) {
+        dismissSkipBanner()
         guard !context.isLive else { return }
         let clamped = currentDurationMs > 0 ? min(max(0, targetMs), currentDurationMs) : max(0, targetMs)
         currentPositionMs = clamped
@@ -7175,6 +7175,7 @@ public final class CinemaPlayerViewController: UIViewController,
     // MARK: - Unified Position, Skip Intro/Outro & Sleep Timer Evaluation
 
     private func handleUnifiedPositionUpdate(positionMs: Int64, durationMs: Int64, bufferedMs: Int64) {
+        if playbackSession.continuingEpisode && playbackSession.loadedStreamKey == nil { return }
         currentPositionMs = max(0, positionMs)
         if durationMs > 0 {
             currentDurationMs = durationMs
@@ -7197,9 +7198,9 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
         syncFloatingAiWindowTelemetry(force: false)
-        evaluateSkipIntroOutroIfNeeded()
         persistWatchHistoryIfAllowed(force: false)
         onPlaybackStateChanged?(currentLineIndex, currentEpisodeIndex, currentPositionMs, currentDurationMs)
+        evaluateSkipIntroOutroIfNeeded()
     }
 
     private func videoSkipStorageKey() -> String {
@@ -7208,7 +7209,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func effectiveSkipSeconds() -> (intro: Int, outro: Int) {
-        if context.isPrivate, let mem = privateMemorySkipRecord {
+        if context.isPrivate, let mem = playbackSession.privateSkipRecord {
             return (mem.intro, mem.outro)
         }
         if !context.isPrivate, let rec = storage.videoSkipRecord(for: videoSkipStorageKey()) {
@@ -7219,6 +7220,8 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func saveSkipRecord(intro: Int?, outro: Int?) {
+        dismissSkipBanner()
+        playbackSession.invalidateEpisodeTimeline()
         let existing = effectiveSkipSeconds()
         let next = VideoSkipRecord(
             intro: intro ?? existing.intro,
@@ -7226,61 +7229,77 @@ public final class CinemaPlayerViewController: UIViewController,
             updated: Int64(Date().timeIntervalSince1970 * 1000)
         )
         if context.isPrivate {
-            privateMemorySkipRecord = next
+            playbackSession.privateSkipRecord = next
         } else {
             storage.setVideoSkipRecord(next, for: videoSkipStorageKey())
         }
     }
 
     private func clearSkipRecord() {
+        dismissSkipBanner()
+        playbackSession.invalidateEpisodeTimeline()
         if context.isPrivate {
-            privateMemorySkipRecord = nil
+            playbackSession.privateSkipRecord = nil
         } else {
             storage.setVideoSkipRecord(nil, for: videoSkipStorageKey())
         }
     }
 
     private func evaluateSkipIntroOutroIfNeeded() {
-        guard !context.isLive, !context.demoPreviewMode, isPlaying, currentDurationMs > 30_000 else { return }
-        let skip = effectiveSkipSeconds()
-
-        if !introHandledForEpisode, skip.intro > 0 {
-            let introMs = Int64(skip.intro) * 1000
-            if currentPositionMs < introMs - 1_500 && currentDurationMs > introMs + 10_000 {
-                introHandledForEpisode = true
-                presentSkipBanner(kind: .intro(targetMs: introMs))
-                return
+        guard !context.isLive, !context.demoPreviewMode, isPlaying, !isBuffering, !isScrubbing,
+              playbackSession.isStreamLoaded, playbackSession.loadedStreamKey != nil, currentDurationMs > 0 else { return }
+        let timeline = playbackSession.updateEpisodeTimeline(
+            site: context.site, videoId: context.video.id, isPrivate: context.isPrivate,
+            line: context.directStreamURL?.isEmpty == false ? nil : currentLine(),
+            index: currentEpisodeIndex, rate: currentRate, storage: storage,
+            cmsClient: cmsClient, parses: AppStateStore.shared.config.parses
+        )
+        // Use the playhead, not a timer that keeps running through a pause or stall.
+        if let kind = skipBannerKind {
+            switch kind {
+            case .intro(let target) where currentPositionMs >= target:
+                dismissSkipBanner()
+            case .outro where timeline.next == nil || timeline.plan.outroStartMs != skipDeadlineMs:
+                dismissSkipBanner()
+            default:
+                if currentPositionMs >= skipDeadlineMs {
+                    executeActiveSkipBanner()
+                } else {
+                    skipCountdownRemainingSec = max(1, Int(ceil(Double(skipDeadlineMs - currentPositionMs) / 1000)))
+                    updateSkipBannerText()
+                }
             }
+            return
         }
-
-        if !outroHandledForEpisode, skip.outro > 0, hasNextEpisode() {
-            let outroMs = Int64(skip.outro) * 1000
-            let remainingMs = currentDurationMs - currentPositionMs
-            if remainingMs > 1_000 && remainingMs <= outroMs && currentPositionMs > 30_000 {
-                outroHandledForEpisode = true
-                presentSkipBanner(kind: .outro)
+        if !playbackSession.introHandled, let target = timeline.plan.introTarget(at: currentPositionMs) {
+            playbackSession.introHandled = true
+            if playbackSession.continuingEpisode {
+                seekToPosition(ms: target)
+            } else {
+                presentSkipBanner(kind: .intro(targetMs: target), deadline: min(currentPositionMs + 3_000, target - 500))
+            }
+            return
+        }
+        if !playbackSession.outroHandled, timeline.next != nil, let boundary = timeline.plan.outroStartMs,
+           currentPositionMs >= boundary - 3_000 {
+            playbackSession.outroHandled = true
+            if currentPositionMs >= boundary {
+                advanceToNextEpisode(autoTriggered: true)
+            } else {
+                presentSkipBanner(kind: .outro, deadline: boundary)
             }
         }
     }
 
-    private func presentSkipBanner(kind: SkipBannerKind) {
-        skipCountdownTimer?.invalidate()
+    private func presentSkipBanner(kind: SkipBannerKind, deadline: Int64) {
         skipBannerKind = kind
-        skipCountdownRemainingSec = 3
+        skipDeadlineMs = deadline
+        skipCountdownRemainingSec = max(1, Int(ceil(Double(deadline - currentPositionMs) / 1000)))
         updateSkipBannerText()
         skipBannerSurface.isHidden = false
         skipBannerSurface.alpha = 0
         UIView.animate(withDuration: 0.2) {
             self.skipBannerSurface.alpha = 1
-        }
-        skipCountdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            guard let self = self else { return }
-            self.skipCountdownRemainingSec -= 1
-            if self.skipCountdownRemainingSec <= 0 {
-                self.executeActiveSkipBanner()
-            } else {
-                self.updateSkipBannerText()
-            }
         }
     }
 
@@ -7307,8 +7326,6 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func dismissSkipBanner() {
-        skipCountdownTimer?.invalidate()
-        skipCountdownTimer = nil
         skipBannerKind = nil
         skipBannerSurface.isHidden = true
     }
@@ -7329,6 +7346,7 @@ public final class CinemaPlayerViewController: UIViewController,
         sleepTickTimer?.invalidate()
         sleepTickTimer = nil
         sleepTimerMode = mode
+        if mode == .endOfEpisode { dismissSkipBanner() }
         sleepBannerSurface.isHidden = true
 
         switch mode {
@@ -7403,12 +7421,35 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func advanceToNextEpisode(autoTriggered: Bool) {
+        dismissSkipBanner()
+        if autoTriggered {
+            guard !context.isLive, !context.demoPreviewMode, playbackSession.claimEpisodeCompletion() else { return }
+        }
         if autoTriggered, case .endOfEpisode = sleepTimerMode {
             sleepTimerMode = .off
             pausePlayback()
             showToast("本集已播完，睡眠定时已暂停播放")
             refreshHudButtonLabelsOnly()
             scheduleLegacyMenuUpdateIfNeeded([.sleep, .more])
+            return
+        }
+        if autoTriggered {
+            guard let line = currentLine(), context.directStreamURL?.isEmpty != false else {
+                showToast("本集播放完成")
+                return
+            }
+            switch playbackSession.destination(for: line, index: currentEpisodeIndex, storage: storage) {
+            case .stop:
+                showToast("本集播放完成")
+                setHudVisible(true, animated: true)
+            case .replay:
+                playbackSession.invalidateEpisodeTimeline()
+                seekToPosition(ms: 0)
+                playPlayback()
+            case .episode(let next):
+                if activeEngineMode == .avplayer { avEngine.pause() } else { mpvMetalView.pause() }
+                switchToEpisode(index: next, startPositionMs: 0, continuing: true)
+            }
             return
         }
         guard hasNextEpisode() else {
@@ -7423,21 +7464,14 @@ public final class CinemaPlayerViewController: UIViewController,
             }
             return
         }
-        let nextIdx = currentEpisodeIndex + 1
-        if autoTriggered,
-           let line = currentLine(),
-           line.episodes.indices.contains(nextIdx)
-        {
-            showToast("即将自动播放下一集：\(line.episodes[nextIdx].name)")
-        }
-        switchToEpisode(index: nextIdx, startPositionMs: 0)
+        switchToEpisode(index: currentEpisodeIndex + 1, startPositionMs: 0)
     }
 
-    private func switchToEpisode(index: Int, startPositionMs: Int64) {
+    private func switchToEpisode(index: Int, startPositionMs: Int64, continuing: Bool = false) {
         guard let line = currentLine(), line.episodes.indices.contains(index) else { return }
         persistWatchHistoryIfAllowed(force: true)
         currentEpisodeIndex = index
-        openCurrentEpisode(startPositionMs: startPositionMs)
+        openCurrentEpisode(startPositionMs: startPositionMs, continuing: continuing)
     }
 
     private func switchToLine(index: Int) {
@@ -8873,7 +8907,12 @@ public final class CinemaPlayerViewController: UIViewController,
                 self.refreshHudButtonLabelsOnly()
                 self.scheduleLegacyMenuUpdateIfNeeded([.skip, .more])
             },
-            UIAction(title: "清除本片跳过设置", attributes: .destructive) { [weak self] _ in
+            UIAction(title: "本片不跳过片头片尾") { [weak self] _ in
+                self?.saveSkipRecord(intro: 0, outro: 0)
+                self?.showToast("已关闭本片跳过")
+                self?.scheduleLegacyMenuUpdateIfNeeded([.skip, .more])
+            },
+            UIAction(title: "恢复自动识别与全局设置", attributes: .destructive) { [weak self] _ in
                 self?.clearSkipRecord()
                 self?.showToast("已清除本片跳过设置")
                 self?.refreshHudButtonLabelsOnly()
@@ -14065,6 +14104,17 @@ public final class CinemaPlayerViewController: UIViewController,
         if let text = text {
             bufferingLabel.text = text
         }
+        if visible, playbackSession.continuingEpisode, !playbackSession.isStreamLoaded {
+            let start = playbackSession.transitionStartedAt
+            let delay = 0.35 - (CACurrentMediaTime() - start)
+            if delay > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self, self.isBuffering, self.playbackSession.transitionStartedAt == start else { return }
+                    self.setBufferingOverlay(visible: true, text: nil)
+                }
+                return
+            }
+        }
         bufferingContainer.isHidden = !visible
         if visible {
             bufferingIndicator.startAnimating()
@@ -14636,6 +14686,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func avPlayerEngineDidBecomeReady(_ engine: MarcoAvPlayerEngine) {
         guard activeEngineMode == .avplayer else { return }
+        playbackSession.skipOpeningOnLoad(context: context, storage: storage)
         if !isSubtitleVisible || activeExternalSubtitleKey != nil { engine.selectSubtitleTrack(nil) }
     }
 
@@ -14826,12 +14877,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func avPlayerEngineDidComplete(_ engine: MarcoAvPlayerEngine) {
         guard activeEngineMode == .avplayer else { return }
-        if storage.preferences().autoNext {
-            advanceToNextEpisode(autoTriggered: true)
-        } else {
-            showToast("本集播放完成")
-            setHudVisible(true, animated: true)
-        }
+        advanceToNextEpisode(autoTriggered: true)
     }
 
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onFallbackToMpv positionMs: Int64, reason: String) {
@@ -14863,6 +14909,11 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     // MARK: - MarcoMpvMetalViewDelegate
+
+    public func mpvMetalViewDidLoadFile(_ view: MarcoMpvMetalView) {
+        guard activeEngineMode == .mpv else { return }
+        playbackSession.skipOpeningOnLoad(context: context, storage: storage)
+    }
 
     public func mpvMetalViewDidRenderFirstFrame(_ view: MarcoMpvMetalView) {
         guard activeEngineMode == .mpv else { return }
@@ -15026,12 +15077,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func mpvMetalViewDidComplete(_ view: MarcoMpvMetalView) {
         guard activeEngineMode == .mpv else { return }
-        if storage.preferences().autoNext {
-            advanceToNextEpisode(autoTriggered: true)
-        } else {
-            showToast("本集播放完成")
-            setHudVisible(true, animated: true)
-        }
+        advanceToNextEpisode(autoTriggered: true)
     }
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onError message: String) {
@@ -15162,8 +15208,6 @@ public final class CinemaPlayerViewController: UIViewController,
 
         demoTimer?.invalidate()
         demoTimer = nil
-        skipCountdownTimer?.invalidate()
-        skipCountdownTimer = nil
         sleepTickTimer?.invalidate()
         sleepTickTimer = nil
         clockUpdateTimer?.invalidate()

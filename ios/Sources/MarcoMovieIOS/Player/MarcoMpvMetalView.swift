@@ -2614,6 +2614,7 @@ public final class MarcoMpvMetalView: UIView {
     private var pendingExternalSubtitles: [ExternalSubtitleTrack] = []
     private var mountedExternalSubtitlePaths: Set<String> = []
     private var hasLoadedCurrentFile = false
+    private(set) var episodeChapters: [EpisodeChapter] = []
     private var hasEmittedCompletionForCurrentLoad = false
 
     private static func normalizedExternalSubtitlePath(_ raw: String) -> String {
@@ -2658,6 +2659,7 @@ public final class MarcoMpvMetalView: UIView {
         lastProgressPositionForBufferingClearMs = -1
         hasEmittedFatalErrorForCurrentLoad = false
         hasEmittedCompletionForCurrentLoad = false
+        episodeChapters = []
         hasLoadedCurrentFile = false
         hasRenderedFirstFrame = false
         lastPositionDispatchTime = 0
@@ -3259,6 +3261,7 @@ public final class MarcoMpvMetalView: UIView {
         currentStreamProbeHeaders = [:]
         didAttemptDvRpuEnrichmentForCurrentLoad = false
         hasEmittedCompletionForCurrentLoad = false
+        episodeChapters = []
         hasLoadedCurrentFile = false
         hasRenderedFirstFrame = false
         pendingExternalSubtitles.removeAll()
@@ -3817,6 +3820,18 @@ public final class MarcoMpvMetalView: UIView {
             stateLock.unlock()
             hasRenderedFirstFrame = false
             if let target = bridge {
+                let duration = target.getPropertyDouble("duration", defaultValue: 0)
+                if duration > 0, duration < 864_000 { currentDurationMs = Int64((duration * 1000).rounded()) }
+                let count = target.getPropertyInt64("chapters", defaultValue: 0)
+                if (1...128).contains(count) {
+                    let chapters = (0..<count).compactMap { index in
+                        EpisodeChapter(
+                            seconds: target.getPropertyDouble("chapter-list/\(index)/time", defaultValue: -1),
+                            title: target.getPropertyString("chapter-list/\(index)/title") ?? ""
+                        )
+                    }
+                    if chapters.count == Int(count) { episodeChapters = chapters }
+                }
                 audioOnly = target.getPropertyString("vid") == "no" && target.getPropertyInt64("aid", defaultValue: 0) > 0
                 rawPausedForCache = target.getPropertyFlag("paused-for-cache", defaultValue: false)
             }
