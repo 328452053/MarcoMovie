@@ -420,8 +420,7 @@ public final class MarcoSharedPlaybackSession {
                 if UIApplication.shared.applicationState == .background {
                     self.mpvMetalView.pauseForBackgroundPiPDismissal()
                 } else {
-                    self.mpvMetalView.setMetalOnlyPausedForPiP(false)
-                    self.mpvMetalView.requestRender()
+                    self.mpvMetalView.restoreInlinePresentation()
                 }
             }
         }
@@ -497,7 +496,7 @@ public final class MarcoSharedPlaybackSession {
         }
         hostView.layoutIfNeeded()
         if activeEngineMode == .mpv {
-            mpvMetalView.requestRender()
+            mpvMetalView.restoreInlinePresentation()
         }
     }
 

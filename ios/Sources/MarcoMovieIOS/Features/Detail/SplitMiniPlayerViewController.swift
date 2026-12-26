@@ -85,6 +85,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private let store: AppStateStore
     private var activeSite: CmsSite
     private var video: CmsVideo
+    private var workMetadata: DetailWorkMetadata
     private var aggregatedSources: [WorkSourceRef]
     private var activeSourceId: String
     private let onActorSearch: ((String) -> Void)?
@@ -116,7 +117,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private var fallbackStillUrls: [String]
     private var initialPosterImage: UIImage?
     private var currentPosterImage: UIImage?
-    private var activeSeriesOverride: SeriesScrapeOverride?
+    private var activeSeriesOverride: SeriesScrapeOverride? {
+        get { workMetadata.seriesOverride }
+        set { workMetadata.seriesOverride = newValue }
+    }
     private var activeEpisodeOverride: EpisodeScrapeOverride?
     private var isSynopsisExpanded: Bool = false
     private var lastHeaderLayoutWidth: CGFloat = 0
@@ -183,6 +187,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private var networkObserver: NSObjectProtocol?
     private var backgroundObserver: NSObjectProtocol?
     private var resignActiveObserver: NSObjectProtocol?
+    private var becomeActiveObserver: NSObjectProtocol?
     private var foregroundRecoveryObserver: NSObjectProtocol?
     private var preResignMiniPlayingSnapshot: Bool?
     private var wasMiniPlayingBeforeBackground: Bool = false
@@ -347,6 +352,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         self.store = store
         self.activeSite = site
         self.video = video
+        self.workMetadata = DetailWorkMetadata(video: video, site: site)
         let safeRequestedLine = max(0, selectedLineIndex)
         self.selectedLineIndex = safeRequestedLine
         self.initialRequestedLineIndex = safeRequestedLine
@@ -474,6 +480,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         if let observer = backgroundObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+        if let observer = becomeActiveObserver { NotificationCenter.default.removeObserver(observer) }
         if let observer = resignActiveObserver {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -485,6 +492,15 @@ public final class SplitMiniPlayerViewController: UIViewController,
             Task { @MainActor in
                 sessionToClose.teardown()
             }
+        }
+    }
+
+    func shareWorkMetadata(_ metadata: DetailWorkMetadata) {
+        workMetadata = metadata
+        metadata.onEnriched = { [weak self, weak metadata] in
+            guard let self, self.isViewLoaded, self.workMetadata === metadata else { return }
+            self.renderCompactHeader()
+            self.renderCastSection()
         }
     }
 
@@ -513,7 +529,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     public func injectSynopsisForTesting(_ text: String, expanded: Bool = false) {
         loadViewIfNeeded()
-        video.description = text
+        workMetadata.video.description = text
         if var ov = activeSeriesOverride {
             ov.synopsis = text
             activeSeriesOverride = ov
@@ -885,6 +901,14 @@ public final class SplitMiniPlayerViewController: UIViewController,
                         || self.sharedPlaybackSession.avEngine.state.isPlaying
                 }
             }
+        }
+
+        becomeActiveObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            // A transient overlay has no didEnterBackground or proxy recovery.
+            // Do not reuse its play intent on a later trip to the background.
+            MainActor.assumeIsolated { self?.preResignMiniPlayingSnapshot = nil }
         }
 
         backgroundObserver = NotificationCenter.default.addObserver(
@@ -4961,10 +4985,6 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let videoChanged = returnedVideo.id != video.id || returnedVideo.lines.count != video.lines.count
 
         if let nextSite = returnedSite, siteChanged || videoChanged {
-            if returnedVideo.poster != video.poster {
-                initialPosterImage = nil
-                currentPosterImage = nil
-            }
             activeSite = nextSite
             video = returnedVideo
             let identity = WorkAggregationService.extractIdentity(from: returnedVideo)
@@ -5496,12 +5516,13 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     // MARK: - Line Sorting & Episode Ordering
 
-    private func loadScrapeOverrides() {
-        activeSeriesOverride = SeriesScrapeSheetViewController.loadSeriesOverride(
-            storage: store.storage,
-            site: activeSite,
-            video: video
-        )
+    private func loadScrapeOverrides(reloadSeries: Bool = false) {
+        if !workMetadata.loadedSeriesOverride || reloadSeries {
+            activeSeriesOverride = SeriesScrapeSheetViewController.loadSeriesOverride(
+                storage: store.storage, site: activeSite, video: video
+            )
+            workMetadata.loadedSeriesOverride = true
+        }
         activeEpisodeOverride = SeriesScrapeSheetViewController.loadEpisodeOverride(
             storage: store.storage,
             site: activeSite,
@@ -5706,21 +5727,11 @@ public final class SplitMiniPlayerViewController: UIViewController,
         if let matched = activeSeriesOverride?.matchedTitle, !matched.isEmpty {
             return matched
         }
-        return video.title
+        return workMetadata.video.title
     }
 
-    private var effectiveVideoForDisplay: CmsVideo {
-        var v = video
-        if let ov = activeSeriesOverride {
-            if !ov.matchedTitle.isEmpty { v.title = ov.matchedTitle }
-            if !ov.matchedYear.isEmpty { v.year = ov.matchedYear }
-            if !ov.posterUrl.isEmpty { v.poster = ov.posterUrl }
-            if !ov.backdropUrl.isEmpty { v.backdropUrl = ov.backdropUrl }
-            if !ov.logoUrl.isEmpty { v.logoUrl = ov.logoUrl }
-            if !ov.synopsis.isEmpty { v.description = ov.synopsis }
-            if let ds = ov.doubanScore, ds > 0 { v.doubanScore = ds }
-        }
-        return v
+    var effectiveVideoForDisplay: CmsVideo {
+        workMetadata.displayVideo(for: video)
     }
 
     private var resolvedSeriesBackdropFallbackUrl: String {
@@ -5798,7 +5809,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private func renderMiniStagePosterArtwork() {
         let displayVideo = effectiveVideoForDisplay
         let isPrivate = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
-        let siteHeaders = activeSite.headers
+        let siteHeaders = workMetadata.artworkHeaders
 
         posterToken?.cancel()
         posterToken = nil
@@ -5964,7 +5975,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         depthTitleView.configure(
             video: displayVideo,
             override: activeSeriesOverride,
-            headers: activeSite.headers,
+            headers: workMetadata.artworkHeaders,
             tmdbApiKey: store.storage.tmdbApiKey(),
             isPrivate: activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked,
             maxWidth: max(180, availableLeftWidth),
@@ -6755,7 +6766,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         }
     }
 
-    private func switchToSource(_ ref: WorkSourceRef, silent: Bool = false) {
+    func switchToSource(_ ref: WorkSourceRef, silent: Bool = false) {
         if !silent {
             MarcoHaptics.selection()
         }
@@ -6777,10 +6788,6 @@ public final class SplitMiniPlayerViewController: UIViewController,
             return
         }
 
-        if nextVideo.poster != video.poster {
-            initialPosterImage = nil
-            currentPosterImage = nil
-        }
         activeSourceId = ref.id
         activeSite = ref.site
         video = nextVideo
@@ -6816,6 +6823,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         }
         activeSite = item.site
         video = item.video
+        workMetadata = DetailWorkMetadata(video: item.video, site: item.site)
         let ref = WorkSourceRef(site: item.site, video: item.video, identity: WorkAggregationService.extractIdentity(from: item.video))
         activeSourceId = ref.id
         _ = recordSourceIntoDepotPools(ref, insertAtFront: true)
@@ -6913,7 +6921,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
             episodes: activeLine?.episodes ?? []
         ) { [weak self] in
             guard let self = self else { return }
-            self.loadScrapeOverrides()
+            self.loadScrapeOverrides(reloadSeries: true)
             self.episodeMetaByNumber.removeAll()
             self.rebuildEpisodeOrderingForCurrentLine()
             self.renderAllSections()
@@ -7451,6 +7459,19 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     // MARK: - MarcoMpvMetalViewDelegate
+
+    public func mpvMetalViewNeedsVideoRecovery(_ view: MarcoMpvMetalView) {
+        let session = sharedPlaybackSession
+        guard !isSessionHandedOffToFullscreen, !isShowingPlaybackErrorOverlay,
+              session.activeEngineMode == .mpv, session.mpvMetalView === view, session.loadedStreamKey != nil,
+              let url = session.currentResolvedURL, let plan = session.activeAdaptivePlan else { return }
+        let position = isLiveRoomDetail ? 0 : view.currentPositionMs
+        view.resetEngineForRecovery()
+        startMiniEnginePlayback(tier: session.activeDecoderTier, plan: plan, url: url,
+                                headers: session.currentResolvedHeaders, startPositionMs: position,
+                                isLive: isLiveRoomDetail, title: effectiveDisplayTitle,
+                                subtitle: focusedEpisode()?.name ?? "")
+    }
 
     public func mpvMetalViewDidLoadFile(_ view: MarcoMpvMetalView) {
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }

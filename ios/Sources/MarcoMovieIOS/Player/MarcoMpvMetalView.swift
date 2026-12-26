@@ -41,6 +41,7 @@ public protocol MarcoMpvMetalViewDelegate: AnyObject {
     func mpvMetalView(_ view: MarcoMpvMetalView, onTrackSpecUpdated spec: MediaTrackSpec)
     func mpvMetalView(_ view: MarcoMpvMetalView, onSubtitleTextChanged text: String)
     func mpvMetalViewDidLoadFile(_ view: MarcoMpvMetalView)
+    func mpvMetalViewNeedsVideoRecovery(_ view: MarcoMpvMetalView)
     func mpvMetalViewDidRenderFirstFrame(_ view: MarcoMpvMetalView)
     func mpvMetalViewDidComplete(_ view: MarcoMpvMetalView)
     func mpvMetalView(_ view: MarcoMpvMetalView, onError message: String)
@@ -878,6 +879,12 @@ public final class MarcoMpvMetalView: UIView {
 
     private var backgroundPiPGraceWorkItem: DispatchWorkItem?
     private var lockedIsAppInBackground = false
+    private var surfaceRecovery = PlaybackSurfaceRecovery()
+    var isPresentationSuspended: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return isMetalPaused
+    }
 
     private func installLifecycleObservers() {
         let center = NotificationCenter.default
@@ -890,16 +897,16 @@ public final class MarcoMpvMetalView: UIView {
                 guard let self = self else { return }
                 self.backgroundPiPGraceWorkItem?.cancel()
                 self.backgroundPiPGraceWorkItem = nil
-                let wantsBgPiP = (self.shouldContinueInBackgroundForPiP?() == true)
-                    || (self.canAutoEnterBackgroundPiP?() == true && self.isPlaying)
-                if wantsBgPiP {
-                    self.setMetalOnlyPausedForPiP(true)
-                    #if canImport(MarcoNativeBridges)
-                    let allowGL = (UIApplication.shared.applicationState != .background)
-                    self.bridge?.setBackgroundSoftwarePiPMode(true, allowGLContextAccess: allowGL)
-                    #endif
+                // Control Center and Notification Center also resign active.
+                // Only an actual AVKit transition justifies freeing the GL context.
+                if self.shouldContinueInBackgroundForPiP?() == true {
+                    self.enterSoftwarePiPModeIfNeeded(
+                        allowGLContextAccess: UIApplication.shared.applicationState != .background
+                    )
                 } else {
-                    self.setMetalRenderingPaused(true)
+                    // Drain GPU work while still allowed. Keep the drawable, FBOs,
+                    // decoder, playback position and last frame intact.
+                    self.suspendPresentation()
                 }
             }
         )
@@ -916,17 +923,21 @@ public final class MarcoMpvMetalView: UIView {
                 self.backgroundPiPGraceWorkItem?.cancel()
                 self.backgroundPiPGraceWorkItem = nil
                 if self.shouldContinueInBackgroundForPiP?() == true {
-                    self.setMetalOnlyPausedForPiP(true)
+                    self.suspendPresentation(keepSoftwarePiP: true)
                     #if canImport(MarcoNativeBridges)
                     self.bridge?.setBackgroundSoftwarePiPMode(true, allowGLContextAccess: false)
                     #endif
                     return
                 }
+                #if canImport(MarcoNativeBridges)
+                // Block EAGL access even when resign-active was skipped.
+                self.bridge?.setBackgroundSoftwarePiPMode(false, allowGLContextAccess: false)
+                #endif
                 if self.canAutoEnterBackgroundPiP?() == true && self.isPlaying {
                     // Allow a brief 0.30s window for AVKit's automatic inline PiP controller to transition
                     // into `willStartPictureInPicture` right after `didEnterBackground`; if the user has
                     // system auto-PiP disabled, cleanly pause playback & CPU SW rendering.
-                    self.setMetalOnlyPausedForPiP(true)
+                    self.suspendPresentation(keepSoftwarePiP: true)
                     let work = DispatchWorkItem { [weak self] in
                         guard let self = self else { return }
                         self.backgroundPiPGraceWorkItem = nil
@@ -934,14 +945,14 @@ public final class MarcoMpvMetalView: UIView {
                         if self.shouldContinueInBackgroundForPiP?() == true {
                             return
                         }
-                        self.setMetalRenderingPaused(true)
+                        self.suspendPresentation()
                         self.pause()
                     }
                     self.backgroundPiPGraceWorkItem = work
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: work)
                     return
                 }
-                self.setMetalRenderingPaused(true)
+                self.suspendPresentation()
                 self.pause()
             }
         )
@@ -952,17 +963,10 @@ public final class MarcoMpvMetalView: UIView {
                 queue: .main
             ) { [weak self] _ in
                 guard let self = self else { return }
-                self.stateLock.lock()
-                self.lockedIsAppInBackground = false
-                self.stateLock.unlock()
                 self.backgroundPiPGraceWorkItem?.cancel()
                 self.backgroundPiPGraceWorkItem = nil
-                #if canImport(MarcoNativeBridges)
-                // iOS restores GPU command permission upon `willEnterForegroundNotification` even before
-                // `UIApplication.shared.applicationState` transitions out of `.background`.
-                self.bridge?.setBackgroundSoftwarePiPMode(false, allowGLContextAccess: true)
-                #endif
-                self.setMetalRenderingPaused(false)
+                // Keep the GPU gate closed until didBecomeActive. Some scene
+                // transitions still report .background at this point.
             }
         )
         lifecycleObservers.append(
@@ -971,16 +975,13 @@ public final class MarcoMpvMetalView: UIView {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                guard let self = self else { return }
+                guard let self else { return }
                 self.stateLock.lock()
                 self.lockedIsAppInBackground = false
                 self.stateLock.unlock()
                 self.backgroundPiPGraceWorkItem?.cancel()
                 self.backgroundPiPGraceWorkItem = nil
-                #if canImport(MarcoNativeBridges)
-                self.bridge?.setBackgroundSoftwarePiPMode(false, allowGLContextAccess: true)
-                #endif
-                self.setMetalRenderingPaused(false)
+                self.restoreInlinePresentation()
                 if self.wantsPlayback {
                     self.resetProgressWindow()
                     self.configureAudioSessionForMpv()
@@ -1289,7 +1290,7 @@ public final class MarcoMpvMetalView: UIView {
 
     /// Switches libmpv into pure-CPU `MPV_RENDER_API_TYPE_SW` mode and pauses `CAMetalLayer` / `CADisplayLink`.
     public func enterSoftwarePiPModeIfNeeded(allowGLContextAccess: Bool) {
-        setMetalOnlyPausedForPiP(true)
+        suspendPresentation(keepSoftwarePiP: true)
         #if canImport(MarcoNativeBridges)
         bridge?.setBackgroundSoftwarePiPMode(true, allowGLContextAccess: allowGLContextAccess)
         #endif
@@ -1298,167 +1299,62 @@ public final class MarcoMpvMetalView: UIView {
     /// Called when the user closes (`X`) the floating iOS PiP window while the app remains in `.background`:
     /// pauses libmpv audio/SW rendering and keeps `CAMetalLayer` paused with zero background GPU calls.
     public func pauseForBackgroundPiPDismissal() {
-        setMetalOnlyPausedForPiP(true)
+        suspendPresentation(keepSoftwarePiP: true)
         #if canImport(MarcoNativeBridges)
         bridge?.setRenderingPaused(true)
         #endif
         pause()
     }
 
-    /// Freezes ONLY `CAMetalLayer` / `MTLCommandQueue` / `CADisplayLink` when `paused == true` while leaving
-    /// `MMMpvNativeBridge`'s pure-CPU `MPV_RENDER_API_TYPE_SW` pipeline active for background PiP;
-    /// when `paused == false`, restores OpenGL ES + Metal rendering and `CADisplayLink` (strictly foreground-only).
-    public func setMetalOnlyPausedForPiP(_ paused: Bool) {
-        if !paused {
-            stateLock.lock()
-            let inBg = lockedIsAppInBackground
-            stateLock.unlock()
-            let uiInBg = Thread.isMainThread ? (UIApplication.shared.applicationState == .background) : inBg
-            if inBg || uiInBg {
-                return
-            }
-        }
-
-        var cachedBuffer: CVPixelBuffer?
-        var activeLinkToPause: CADisplayLink?
-        #if canImport(MarcoNativeBridges)
-        var droppedPending: CVPixelBuffer?
-        var droppedPendingBridge: MMMpvNativeBridge?
-        #endif
-        var stateChanged = false
+    /// Called from activation, PiP teardown and stage reattachment. Cached
+    /// redraws are useful immediately but cannot prove the decoder is alive.
+    func restoreInlinePresentation() {
+        guard UIApplication.shared.applicationState == .active else { return }
         stateLock.lock()
-        stateChanged = (isMetalPaused != paused)
-        isMetalPaused = paused
-        if paused {
-            lockedDisplayLinkActive = false
-            lockedMissedDisplayLinkTick = false
-            activeLinkToPause = presentationDisplayLink
-            #if canImport(MarcoNativeBridges)
-            droppedPending = lockedPendingMetalPixelBuffer
-            droppedPendingBridge = lockedPendingLeaseBridge
-            lockedPendingLeaseBridge = nil
-            #endif
-            lockedPendingMetalPixelBuffer = nil
-        } else {
-            cachedBuffer = latestPixelBuffer
+        guard !isDestroyed, !lockedIsAppInBackground else {
+            stateLock.unlock()
+            return
+        }
+        let wasPaused = isMetalPaused
+        isMetalPaused = false
+        if wasPaused && hasLoadedCurrentFile && hasRenderedFirstFrame && !audioOnly {
+            surfaceRecovery.arm()
         }
         stateLock.unlock()
-
         #if canImport(MarcoNativeBridges)
-        if let dropped = droppedPending {
-            droppedPendingBridge?.setPixelBuffer(dropped, metalInUse: false)
-        }
-        #endif
-
-        if paused {
-            if let link = activeLinkToPause {
-                if Thread.isMainThread {
-                    link.isPaused = true
-                } else {
-                    DispatchQueue.main.async {
-                        link.isPaused = true
-                    }
-                }
-            }
-            if stateChanged {
-                metalRenderQueue.sync {
-                    if let cache = self.textureCache {
-                        CVMetalTextureCacheFlush(cache, 0)
-                    }
-                }
-            } else {
-                flushTextureCache()
-            }
-        } else {
-            #if canImport(MarcoNativeBridges)
+        if wasPaused || bridge?.isBackgroundSoftwarePiPActive == true {
             bridge?.setBackgroundSoftwarePiPMode(false, allowGLContextAccess: true)
             bridge?.setRenderingPaused(false)
-            #endif
-            syncPresentationDisplayLink()
-            if let buffer = cachedBuffer {
-                #if canImport(MarcoNativeBridges)
-                enqueueRender(pixelBuffer: buffer, leaseBridge: bridge)
-                #else
-                enqueueRender(pixelBuffer: buffer)
-                #endif
-            }
-            #if canImport(MarcoNativeBridges)
-            bridge?.renderIfNeeded()
-            #endif
         }
+        #endif
+        syncPresentationDisplayLink()
+        requestRender()
     }
 
-    private func setMetalRenderingPaused(_ paused: Bool) {
-        var cachedBuffer: CVPixelBuffer?
-        var activeLinkToPause: CADisplayLink?
-        #if canImport(MarcoNativeBridges)
-        var droppedPending: CVPixelBuffer?
-        var droppedPendingBridge: MMMpvNativeBridge?
-        #endif
-        var stateChanged = false
+    private func suspendPresentation(keepSoftwarePiP: Bool = false) {
         stateLock.lock()
-        stateChanged = (isMetalPaused != paused)
-        isMetalPaused = paused
-        if paused {
-            lockedDisplayLinkActive = false
-            lockedMissedDisplayLinkTick = false
-            activeLinkToPause = presentationDisplayLink
-            #if canImport(MarcoNativeBridges)
-            droppedPending = lockedPendingMetalPixelBuffer
-            droppedPendingBridge = lockedPendingLeaseBridge
-            lockedPendingLeaseBridge = nil
-            #endif
-            lockedPendingMetalPixelBuffer = nil
-        } else {
-            cachedBuffer = latestPixelBuffer
-        }
-        stateLock.unlock()
-
+        let changed = !isMetalPaused
+        isMetalPaused = true
+        surfaceRecovery.cancel()
+        lockedDisplayLinkActive = false
+        lockedMissedDisplayLinkTick = false
+        let link = presentationDisplayLink
         #if canImport(MarcoNativeBridges)
-        if let dropped = droppedPending {
-            droppedPendingBridge?.setPixelBuffer(dropped, metalInUse: false)
-        }
+        let dropped = lockedPendingMetalPixelBuffer
+        let owner = lockedPendingLeaseBridge
+        lockedPendingLeaseBridge = nil
         #endif
-
-        if paused {
-            if let link = activeLinkToPause {
-                if Thread.isMainThread {
-                    link.isPaused = true
-                } else {
-                    DispatchQueue.main.async {
-                        link.isPaused = true
-                    }
-                }
+        lockedPendingMetalPixelBuffer = nil
+        stateLock.unlock()
+        link?.isPaused = true
+        #if canImport(MarcoNativeBridges)
+        if let dropped { owner?.setPixelBuffer(dropped, metalInUse: false) }
+        if !keepSoftwarePiP { bridge?.setRenderingPaused(true) }
+        #endif
+        if changed {
+            metalRenderQueue.sync {
+                if let cache = self.textureCache { CVMetalTextureCacheFlush(cache, 0) }
             }
-            // Always pause bridge rendering when `setMetalRenderingPaused(true)` is requested
-            // (even if `isMetalPaused` was already set by `setMetalOnlyPausedForPiP(true)`).
-            #if canImport(MarcoNativeBridges)
-            bridge?.setRenderingPaused(true)
-            #endif
-            if stateChanged {
-                metalRenderQueue.sync {
-                    if let cache = self.textureCache {
-                        CVMetalTextureCacheFlush(cache, 0)
-                    }
-                }
-            } else {
-                flushTextureCache()
-            }
-        } else {
-            syncPresentationDisplayLink()
-            #if canImport(MarcoNativeBridges)
-            bridge?.setRenderingPaused(false)
-            #endif
-            if let buffer = cachedBuffer {
-                #if canImport(MarcoNativeBridges)
-                enqueueRender(pixelBuffer: buffer, leaseBridge: bridge)
-                #else
-                enqueueRender(pixelBuffer: buffer)
-                #endif
-            }
-            #if canImport(MarcoNativeBridges)
-            bridge?.renderIfNeeded()
-            #endif
         }
     }
 
@@ -1834,6 +1730,10 @@ public final class MarcoMpvMetalView: UIView {
         stateLock.lock()
         let staleEpoch = frameColorEpoch.map { $0 < lockedMinAcceptedColorEpoch } ?? false
         let blocked = isMetalPaused || isDestroyed || staleEpoch || lockedHoldInitialFrameUntilFileSync
+            || loadToken != currentLoadToken
+        // Native frame callbacks carry the color epoch. requestRender() and
+        // layout re-blits of the cached buffer deliberately do not.
+        let surfaceTicket = frameColorEpoch != nil ? surfaceRecovery.ticket : nil
         let currentAspectMode = lockedAspectMode
         var colorUniforms = lockedColorUniforms
         let layerTransferMode = lockedLayerTransferMode
@@ -1955,6 +1855,17 @@ public final class MarcoMpvMetalView: UIView {
                 _ = pixelBuffer
             }
             #endif
+            if let surfaceTicket, bufWidth >= 64, bufHeight >= 64 {
+                commandBuffer.addCompletedHandler { [weak self] result in
+                    guard result.status == .completed else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.stateLock.lock()
+                        self.surfaceRecovery.didRender(ticket: surfaceTicket)
+                        self.stateLock.unlock()
+                    }
+                }
+            }
             commandBuffer.present(drawable)
             commandBuffer.commit()
             // Flush periodically rather than every single frame so CVMetalTextureCache reuses
@@ -2367,6 +2278,10 @@ public final class MarcoMpvMetalView: UIView {
     }
 
     private func resetProgressWindow() {
+        // A seek or long manual pause must not consume the redraw timeout.
+        stateLock.lock()
+        _ = surfaceRecovery.check(now: CACurrentMediaTime(), eligible: false)
+        stateLock.unlock()
         progress = PlaybackProgress(now: CACurrentMediaTime())
         publishBuffering(true)
         armProgressWatchdog()
@@ -2379,7 +2294,24 @@ public final class MarcoMpvMetalView: UIView {
             guard let self, self.currentLoadToken == token, self.wantsPlayback,
                   !self.isDestroyed, self.currentStreamUrl != nil else { return }
             let now = CACurrentMediaTime()
-            if UIApplication.shared.applicationState != .active || self.window == nil || self.isHidden {
+            let visible = UIApplication.shared.applicationState == .active && self.window != nil
+                && !self.isHidden && self.shouldContinueInBackgroundForPiP?() != true
+            self.stateLock.lock()
+            let action = self.surfaceRecovery.check(
+                now: now, eligible: visible && !self.isMetalPaused && !self.rawPausedForCache && !self.audioOnly
+            )
+            self.stateLock.unlock()
+            switch action {
+            case .redraw:
+                _ = self.updateDrawableSizeIfNeeded(forceRebuild: true)
+                self.requestRender()
+            case .reopen:
+                self.delegate?.mpvMetalViewNeedsVideoRecovery(self)
+                guard self.currentLoadToken == token else { return }
+            case .none:
+                break
+            }
+            if !visible {
                 // Do not count suspension, PiP or a detached stage as a decoder stall.
                 self.progress = PlaybackProgress(now: now)
             } else {
@@ -2669,6 +2601,7 @@ public final class MarcoMpvMetalView: UIView {
         var droppedPendingBridge: MMMpvNativeBridge?
         #endif
         stateLock.lock()
+        surfaceRecovery.cancel()
         currentLoadToken &+= 1
         let activeLoadToken = currentLoadToken
         lockedHasRenderedFirstFrame = false
@@ -3281,6 +3214,7 @@ public final class MarcoMpvMetalView: UIView {
         var droppedPendingBridge: MMMpvNativeBridge?
         #endif
         stateLock.lock()
+        surfaceRecovery.cancel()
         currentLoadToken &+= 1
         lockedHasRenderedFirstFrame = false
         lockedHoldInitialFrameUntilFileSync = false
@@ -3345,6 +3279,7 @@ public final class MarcoMpvMetalView: UIView {
         #endif
         stateLock.lock()
         let already = isDestroyed
+        surfaceRecovery.cancel()
         isDestroyed = true
         isMetalPaused = true
         lockedDisplayLinkActive = false

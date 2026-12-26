@@ -3273,16 +3273,15 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         }
     }
 
-    private func applyEditorialMetadata(video: CmsVideo) {
-        let snapshot = resolvedPostureSnapshot()
-        let textAlignment: NSTextAlignment = usesLeftAlignedEditorialHero(for: snapshot) ? .left : .center
-        metaLabel.textAlignment = textAlignment
-        castLabel.textAlignment = textAlignment
-        overviewLabel.textAlignment = textAlignment
-        heroRatingRow.alignment = textAlignment
-        heroTaxonomyRow.alignment = textAlignment
-
-        let options = currentDisplayOptions
+    // Home and the detail route must agree even when enrichment finishes
+    // between rendering the cell and tapping it.
+    static func editorialContent(
+        video: CmsVideo,
+        currentDoubanMeta: StylizedTitleLogoService.DoubanFastMetadataResult?,
+        currentTmdbMeta: TmdbNetworkCoordinator.TmdbFastMetadataResult?,
+        currentRtScoreOverride: Int?,
+        currentExtraRatings: HeroExtraRatings?
+    ) -> (meta: HeroEditorialMetadata, video: CmsVideo) {
         let cleanRemarks = video.sanitizedRemarks
         let curatedGenreFallback = Self.firstNonEmpty(
             CuratedDiscoveryService.genreFor(video),
@@ -3295,6 +3294,62 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             rtScoreOverride: currentRtScoreOverride,
             curatedGenreFallback: curatedGenreFallback,
             extraRatings: currentExtraRatings
+        )
+
+        let cardSubParsed = Self.parseDoubanCardSubtitleIfPresent(video.description)
+        let metaText = heroMeta.formattedSummaryLine.isEmpty ? "精选高清影院" : heroMeta.formattedSummaryLine
+        let rawActor = Self.firstNonEmpty(video.actor, currentDoubanMeta?.actors, cardSubParsed?.actor)
+        let rawDirector = Self.firstNonEmpty(video.director, currentDoubanMeta?.directors, cardSubParsed?.director)
+        let primarySynopsis = Self.extractCleanPlotSynopsis(
+            from: HeroEditorialMetadataResolver.meaningfulText(video.description),
+            isDoubanCardSubtitle: cardSubParsed != nil,
+            metaText: metaText,
+            actorRaw: rawActor,
+            directorRaw: rawDirector
+        )
+        let fallbackSynopsisSource = Self.firstNonEmpty(currentDoubanMeta?.intro, currentTmdbMeta?.overview)
+        let cleanSynopsis = !primarySynopsis.isEmpty
+            ? primarySynopsis
+            : Self.extractCleanPlotSynopsis(
+                from: fallbackSynopsisSource,
+                isDoubanCardSubtitle: false,
+                metaText: metaText,
+                actorRaw: rawActor,
+                directorRaw: rawDirector
+            )
+        var snapshot = video
+        snapshot.description = cleanSynopsis
+        snapshot.actor = rawActor
+        snapshot.director = rawDirector
+        snapshot.area = heroMeta.countryArea
+        snapshot.year = heroMeta.year
+        snapshot.tag = heroMeta.genres.joined(separator: " · ")
+        snapshot.mediaCategory = heroMeta.mediaCategory
+        snapshot.doubanScore = heroMeta.doubanScore
+        snapshot.tmdbScore = heroMeta.tmdbScore
+        snapshot.rtScore = heroMeta.rtScore
+        snapshot.rtAudienceScore = heroMeta.rtAudienceScore
+        snapshot.imdbScore = heroMeta.imdbScore
+        snapshot.metacriticScore = heroMeta.metacriticScore
+        snapshot.traktScore = heroMeta.traktScore
+        snapshot.letterboxdScore = heroMeta.letterboxdScore
+        return (heroMeta, snapshot)
+    }
+
+    private func applyEditorialMetadata(video: CmsVideo) {
+        let snapshot = resolvedPostureSnapshot()
+        let textAlignment: NSTextAlignment = usesLeftAlignedEditorialHero(for: snapshot) ? .left : .center
+        metaLabel.textAlignment = textAlignment
+        castLabel.textAlignment = textAlignment
+        overviewLabel.textAlignment = textAlignment
+        heroRatingRow.alignment = textAlignment
+        heroTaxonomyRow.alignment = textAlignment
+
+        let options = currentDisplayOptions
+        let cleanRemarks = video.sanitizedRemarks
+        let (heroMeta, snapshotVideo) = Self.editorialContent(
+            video: video, currentDoubanMeta: currentDoubanMeta, currentTmdbMeta: currentTmdbMeta,
+            currentRtScoreOverride: currentRtScoreOverride, currentExtraRatings: currentExtraRatings
         )
 
         // 1. Frameless Branded Rating Emblems (豆瓣 / TMDB / 烂番茄 / 爆米花 / IMDb / Metacritic / Trakt / Letterboxd)
@@ -3362,7 +3417,6 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         badgeRow.isHidden = remarksPill.isHidden && ratingPill.isHidden
 
         // 4. Keep `metaLabel` populated & mounted for Plane-1 parallax contract and empty-taxonomy fallback
-        let cardSubParsed = Self.parseDoubanCardSubtitleIfPresent(video.description)
         let metaText = heroMeta.formattedSummaryLine.isEmpty ? "精选高清影院" : heroMeta.formattedSummaryLine
         metaLabel.attributedText = Self.makeEditorialAttributedText(
             metaText,
@@ -3373,8 +3427,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         metaLabel.accessibilityLabel = metaText
         metaLabel.isHidden = heroTaxonomyRow.hasVisiblePills || !options.anyTaxonomyEnabled
 
-        let rawActor = Self.firstNonEmpty(video.actor, currentDoubanMeta?.actors, cardSubParsed?.actor)
-        let rawDirector = Self.firstNonEmpty(video.director, currentDoubanMeta?.directors, cardSubParsed?.director)
+        let rawActor = snapshotVideo.actor
+        let rawDirector = snapshotVideo.director
         let actors = Self.parsePersonNames(from: rawActor, limit: 4)
         let directors = Self.parsePersonNames(from: rawDirector, limit: 3)
 
@@ -3400,23 +3454,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             castLabel.isHidden = true
         }
 
-        let primarySynopsis = Self.extractCleanPlotSynopsis(
-            from: video.description,
-            isDoubanCardSubtitle: cardSubParsed != nil,
-            metaText: metaText,
-            actorRaw: rawActor,
-            directorRaw: rawDirector
-        )
-        let fallbackSynopsisSource = Self.firstNonEmpty(currentDoubanMeta?.intro, currentTmdbMeta?.overview)
-        let cleanSynopsis = !primarySynopsis.isEmpty
-            ? primarySynopsis
-            : Self.extractCleanPlotSynopsis(
-                from: fallbackSynopsisSource,
-                isDoubanCardSubtitle: false,
-                metaText: metaText,
-                actorRaw: rawActor,
-                directorRaw: rawDirector
-            )
+        let cleanSynopsis = snapshotVideo.description
         if !cleanSynopsis.isEmpty {
             overviewLabel.attributedText = Self.makeEditorialAttributedText(
                 cleanSynopsis,
@@ -4105,7 +4143,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
     private static func firstNonEmpty(_ values: String?...) -> String {
         for v in values {
-            if let s = v?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+            if let s = v.map(HeroEditorialMetadataResolver.meaningfulText), !s.isEmpty {
                 return s
             }
         }
@@ -4220,8 +4258,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         ).trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !text.isEmpty else { return "" }
-        let junkValues: Set<String> = ["暂无简介", "暂无剧情", "暂无", "暂无介绍", "无"]
-        if junkValues.contains(text) { return "" }
+        guard !HeroEditorialMetadataResolver.meaningfulText(text).isEmpty else { return "" }
 
         let normText = text.replacingOccurrences(of: " ", with: "")
         let normMeta = metaText.replacingOccurrences(of: " ", with: "")
@@ -12494,10 +12531,23 @@ public final class HomeViewController: UIViewController,
             navigationController?.pushViewController(browser, animated: true)
             return
         }
+        let cached = enrichedHeroVideoById[video.id]
+        // Never join a private or unrelated catalogue entry by bare source ID.
+        let useCache = !site.isEffectivelyPrivate && !store.isPrivacySpaceUnlocked
+            && cached?.title == video.title
+            && (video.year.isEmpty || cached?.year.isEmpty == true || cached?.year == video.year)
+        let base = useCache ? Self.mergeEnrichedHeroVideo(base: video, enriched: cached ?? video) : video
+        let snapshot = HomeHeroSlideCell.editorialContent(
+            video: base,
+            currentDoubanMeta: useCache ? enrichedHeroDoubanMetaById[video.id] : nil,
+            currentTmdbMeta: useCache ? enrichedHeroTmdbMetaById[video.id] : nil,
+            currentRtScoreOverride: useCache ? enrichedHeroRtScoreById[video.id] : nil,
+            currentExtraRatings: useCache ? enrichedHeroExtraRatingsById[video.id] : nil
+        ).video
         let detail = VideoDetailViewController(
             store: store,
             site: site,
-            video: video,
+            video: snapshot.withPlaybackResources(from: video),
             initialSources: [],
             autoResumeHistory: nil
         )

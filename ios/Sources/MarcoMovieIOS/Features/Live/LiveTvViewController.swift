@@ -3515,6 +3515,16 @@ public final class LiveTvViewController: UIViewController,
         _ = session.refreshNaturalVideoSize()
     }
 
+    public func mpvMetalViewNeedsVideoRecovery(_ view: MarcoMpvMetalView) {
+        guard !isLiveSessionHandedOff, let session = liveSharedSession, session.activeEngineMode == .mpv,
+              session.mpvMetalView === view, let url = session.currentResolvedURL,
+              let plan = session.activeAdaptivePlan, let channel = activePreviewChannel else { return }
+        view.resetEngineForRecovery()
+        startLiveEnginePlayback(session: session, tier: session.activeDecoderTier, plan: plan,
+                                url: url, headers: session.currentResolvedHeaders,
+                                title: channel.name, subtitle: session.currentContext.video.title)
+    }
+
     public func mpvMetalViewDidComplete(_ view: MarcoMpvMetalView) {
         guard !isLiveSessionHandedOff, let session = liveSharedSession, session.activeEngineMode == .mpv else { return }
         session.isPlaying = false

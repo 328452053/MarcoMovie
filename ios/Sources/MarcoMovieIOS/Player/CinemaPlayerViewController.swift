@@ -5976,13 +5976,9 @@ public final class CinemaPlayerViewController: UIViewController,
                 view.layoutIfNeeded()
             }
         }
-        if let wasPlaying = preResignPlayingSnapshot {
-            preResignPlayingSnapshot = nil
-            // Brief Control Center / Notification Center pull-down without entering background:
-            if wasPlaying && !isPlaying && !needsFreshReopenOnNextPlay && errorOverlaySurface.isHidden && !playbackSession.isAnyPipActiveOrStarting {
-                playPlayback()
-            }
-        }
+        // Engine lifecycle observers own transient video restoration. An
+        // in-flight GPU redraw is not a request to override a remote pause.
+        preResignPlayingSnapshot = nil
     }
 
     private func handleAppDidRecoverFromBackground(_ note: Notification) {
@@ -13238,8 +13234,10 @@ public final class CinemaPlayerViewController: UIViewController,
         let nextEpCount = safeLines.indices.contains(safeLineIdx) ? safeLines[safeLineIdx].episodes.count : 0
         let safeEpIdx = nextEpCount > 0 ? min(max(0, currentEpisodeIndex), nextEpCount - 1) : 0
 
+        var routedVideo = context.video.withPlaybackResources(from: selection.video)
+        routedVideo.lines = safeLines
         context = CinemaPlayerLaunchContext(
-            video: selection.video,
+            video: routedVideo,
             site: selection.site,
             lines: safeLines,
             initialLineIndex: safeLineIdx,
@@ -14910,6 +14908,15 @@ public final class CinemaPlayerViewController: UIViewController,
 
     // MARK: - MarcoMpvMetalViewDelegate
 
+    public func mpvMetalViewNeedsVideoRecovery(_ view: MarcoMpvMetalView) {
+        guard !isDismissing, !isReturningToMiniPortrait, activeEngineMode == .mpv,
+              view === mpvMetalView, playbackSession.loadedStreamKey != nil,
+              let url = currentResolvedURL, errorOverlaySurface.isHidden else { return }
+        let position = context.isLive ? 0 : view.currentPositionMs
+        view.resetEngineForRecovery()
+        startPlayback(on: .mpv, url: url, headers: currentResolvedHeaders, startPositionMs: position)
+    }
+
     public func mpvMetalViewDidLoadFile(_ view: MarcoMpvMetalView) {
         guard activeEngineMode == .mpv else { return }
         playbackSession.skipOpeningOnLoad(context: context, storage: storage)
@@ -15127,8 +15134,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 mpvMetalView.pauseForBackgroundPiPDismissal()
                 pausePlayback()
             } else {
-                mpvMetalView.setMetalOnlyPausedForPiP(false)
-                mpvMetalView.requestRender()
+                // Shared session already restored the inline renderer.
                 if isSubtitleVisible, let sub = lastRenderedSubtitleText, !sub.isEmpty {
                     ensureSubtitleOverlayVisible()
                 }
@@ -15166,8 +15172,7 @@ public final class CinemaPlayerViewController: UIViewController,
         _ coordinator: MarcoMpvPiPCoordinator,
         completion: @escaping (Bool) -> Void
     ) {
-        mpvMetalView.setMetalOnlyPausedForPiP(false)
-        mpvMetalView.requestRender()
+        mpvMetalView.restoreInlinePresentation()
         if isSubtitleVisible, let sub = lastRenderedSubtitleText, !sub.isEmpty {
             ensureSubtitleOverlayVisible()
         }

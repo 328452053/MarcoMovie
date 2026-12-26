@@ -10238,6 +10238,79 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertTrue(splitVC.isMiniPlayerStageAttachedForTesting)
     }
 
+    func testSim33b_OverlayDoesNotSwitchToPiPOrOverridePause() {
+        let site = CmsSite(key: "overlay", name: "Demo", type: 1, api: "https://demo.invalid")
+        let video = CmsVideo(id: "overlay", title: "控制中心")
+        let session = MarcoSharedPlaybackSession(context: CinemaPlayerLaunchContext(
+            video: video, site: site, lines: [], isLive: false, demoPreviewMode: true
+        ))
+        defer { session.teardown() }
+        session.configureActiveEngineVisibility(.mpv)
+        let view = session.mpvMetalView
+        let full = UIView(frame: UIScreen.main.bounds)
+        let mini = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+        var speculativePiPChecks = 0
+        view.canAutoEnterBackgroundPiP = { speculativePiPChecks += 1; return true }
+        view.shouldContinueInBackgroundForPiP = { false }
+        session.attachStage(to: full)
+        view.play()
+        for i in 0..<4 {
+            NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+            XCTAssertTrue(view.isPresentationSuspended)
+            if i == 2 { view.pause() }
+            NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+            XCTAssertFalse(view.isPresentationSuspended)
+            session.attachStage(to: i.isMultiple(of: 2) ? mini : full)
+            XCTAssertFalse(view.isPresentationSuspended)
+            XCTAssertEqual(view.wantsPlayback, i < 2)
+        }
+        XCTAssertEqual(speculativePiPChecks, 0)
+    }
+
+    func testSim33c_SourceSwitchPreservesDetailAndMiniPlayerMetadata() {
+        let store = AppStateStore.shared
+        let original = store.isSimulatorDemoMode
+        store.isSimulatorDemoMode = true
+        defer { store.isSimulatorDemoMode = original }
+        let site = CmsSite(key: "catalogue", name: "首页", type: 1, api: "https://demo.invalid")
+        let card = CmsVideo(
+            id: "work-33c", title: "首页影片测试", year: "2026", area: "美国",
+            description: "首页原始简介", tag: "剧情", tmdbScore: 7.7,
+            lines: [CmsLine(name: "原线路", episodes: [CmsEpisode(name: "正片", url: "demo://base")])]
+        )
+        let detail = VideoDetailViewController(store: store, site: site, video: card)
+        detail.loadViewIfNeeded()
+        let metadata = DetailWorkMetadata(video: card, site: site)
+        let mini = SplitMiniPlayerViewController(store: store, site: site, video: card)
+        mini.shareWorkMetadata(metadata)
+        mini.loadViewIfNeeded()
+        for i in 1...3 {
+            let mirror = CmsSite(key: "mirror-\(i)", name: "网盘", type: 1, api: "https://demo.invalid")
+            let dirty = CmsVideo(
+                id: "cloud-\(i)", title: "4K.HEVC.mkv", year: "1900", area: "未知",
+                description: "[发布者]Basedonthetruestory", tmdbScore: 1.0,
+                lines: [CmsLine(name: "线路\(i)", episodes: [CmsEpisode(name: "正片", url: "demo://mirror\(i)")])]
+            )
+            let ref = WorkSourceRef(site: mirror, video: dirty, identity: WorkAggregationService.extractIdentity(from: dirty))
+            detail.switchToSource(ref, silent: true)
+            mini.switchToSource(ref, silent: true)
+            for display in [detail.effectiveVideoForDisplay, mini.effectiveVideoForDisplay] {
+                XCTAssertEqual(display.id, dirty.id)
+                XCTAssertEqual(display.area, card.area)
+                XCTAssertEqual(display.title, card.title)
+                XCTAssertEqual(display.tmdbScore, card.tmdbScore)
+                XCTAssertEqual(display.year, card.year)
+            }
+            XCTAssertEqual(detail.selectedLineNameForTesting, "线路\(i)")
+            XCTAssertEqual(mini.selectedLineNameForTesting, "线路\(i)")
+            XCTAssertEqual(detail.synopsisLabelForTesting.text, card.description)
+            XCTAssertEqual(mini.synopsisLabelForTesting.text, card.description)
+        }
+        metadata.video.description = "异步补全的简介"
+        metadata.onEnriched?()
+        XCTAssertEqual(mini.synopsisLabelForTesting.text, metadata.video.description)
+    }
+
     func testSim34_V28UniversalPipLightModeHomeRefreshAndFloatingAiCompanion() async throws {
         let (_, isPad, wantLandscape) = simEnvironment()
         let scene = try activeWindowScene()

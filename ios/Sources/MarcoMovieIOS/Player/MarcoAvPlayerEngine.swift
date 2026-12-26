@@ -322,6 +322,9 @@ public final class MarcoAvPlayerEngine: NSObject,
     private var pipStarting = false
     private var cancelPendingPipStart = false
     private var isAppForegroundActive = true
+    private var resumeAfterOverlay = false
+    private var playbackRequested = false
+    private var audioInterrupted = false
 
     private var currentSessionId = 0
     private var currentUrlString = ""
@@ -687,6 +690,8 @@ public final class MarcoAvPlayerEngine: NSObject,
                 return
             }
 
+            self.resumeAfterOverlay = false
+            self.playbackRequested = autoPlay
             self.isLiveStream = isLive
             self.nowPlayingTitle = title
             self.nowPlayingSubtitle = subtitle
@@ -854,6 +859,7 @@ public final class MarcoAvPlayerEngine: NSObject,
     public func play() {
         performOnMain { [weak self] in
             guard let self = self else { return }
+            self.playbackRequested = true
             self.configureAudioSession()
             let player = self.ensurePlayer()
             if #available(iOS 16.0, *) {
@@ -871,6 +877,8 @@ public final class MarcoAvPlayerEngine: NSObject,
     public func pause() {
         performOnMain { [weak self] in
             guard let self = self else { return }
+            self.resumeAfterOverlay = false
+            self.playbackRequested = false
             self.cancelFirstFrameWatchdog()
             self.queuePlayer?.pause()
             self.pushNowPlayingInfo(force: true)
@@ -1272,6 +1280,8 @@ public final class MarcoAvPlayerEngine: NSObject,
     public func stop() {
         performOnMain { [weak self] in
             guard let self = self else { return }
+            self.resumeAfterOverlay = false
+            self.playbackRequested = false
             let wasStartingPip = self.pipStarting
             let wasActivePip = self.pipController?.isPictureInPictureActive == true
             self.pipStarting = false
@@ -1755,11 +1765,21 @@ public final class MarcoAvPlayerEngine: NSObject,
         )
         globalNotificationTokens.append(
             center.addObserver(
+                forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                guard let self, self.playbackRequested, !self.isPipActiveOrStarting else { return }
+                self.resumeAfterOverlay = self.resumeAfterOverlay || self.state.isPlaying
+                    || self.queuePlayer?.timeControlStatus == .playing
+            }
+        )
+        globalNotificationTokens.append(
+            center.addObserver(
                 forName: UIApplication.didEnterBackgroundNotification,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
                 guard let self = self else { return }
+                self.resumeAfterOverlay = false
                 self.isAppForegroundActive = false
                 if !self.isPipActiveOrStarting {
                     // iOS deactivates AVAudioSession after extended background suspension;
@@ -1776,6 +1796,9 @@ public final class MarcoAvPlayerEngine: NSObject,
             ) { [weak self] _ in
                 guard let self = self else { return }
                 self.isAppForegroundActive = true
+                let shouldResume = self.resumeAfterOverlay && self.playbackRequested
+                    && !self.isPipActiveOrStarting && !self.audioInterrupted
+                self.resumeAfterOverlay = false
                 if let player = self.queuePlayer {
                     if let layer = self.visiblePlayerLayer, layer.player !== player {
                         CATransaction.begin()
@@ -1783,6 +1806,8 @@ public final class MarcoAvPlayerEngine: NSObject,
                         layer.player = player
                         CATransaction.commit()
                     }
+                    if shouldResume, player.currentItem?.status == .readyToPlay,
+                       player.timeControlStatus == .paused { self.play() }
                     if player.currentItem != nil,
                        (self.state.isPlaying || player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
                     {
@@ -1813,11 +1838,14 @@ public final class MarcoAvPlayerEngine: NSObject,
                       let type = AVAudioSession.InterruptionType(rawValue: rawType)
                 else { return }
                 if type == .began {
+                    self.audioInterrupted = true
+                    self.resumeAfterOverlay = false
                     self.audioSessionActive = false
                 } else if type == .ended {
+                    self.audioInterrupted = false
                     let rawOpts = notif.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                     let options = AVAudioSession.InterruptionOptions(rawValue: rawOpts)
-                    if options.contains(.shouldResume),
+                    if self.playbackRequested, options.contains(.shouldResume),
                        let player = self.queuePlayer,
                        player.currentItem != nil
                     {
@@ -1985,6 +2013,8 @@ public final class MarcoAvPlayerEngine: NSObject,
                 queue: .main
             ) { [weak self] _ in
                 guard let self = self, self.currentSessionId == sessionId else { return }
+                self.resumeAfterOverlay = false
+                self.playbackRequested = false
                 self.state.isPlaying = false
                 self.state.positionMs = self.currentDurationMs()
                 self.emitPlaybackState()

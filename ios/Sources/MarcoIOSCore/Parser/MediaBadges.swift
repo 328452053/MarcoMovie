@@ -1543,6 +1543,18 @@ public struct HeroEditorialMetadata: Equatable, Hashable, Sendable {
     }
 }
 
+public extension CmsVideo {
+    /// The catalogue owns the presentation. Only the selected resource's
+    /// identity and playable data travel back to history, downloads and playback.
+    func withPlaybackResources(from source: CmsVideo) -> CmsVideo {
+        var result = self
+        result.id = source.id
+        result.lines = source.lines
+        result.sourceWarnings = source.sourceWarnings
+        return result
+    }
+}
+
 public enum HeroEditorialMetadataResolver {
     private static let categoryKeywords: [(pattern: String, canonical: String)] = [
         ("短剧", "短剧"),
@@ -1727,9 +1739,18 @@ public enum HeroEditorialMetadataResolver {
         return v
     }
 
+    public static func meaningfulText(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch trimmed.lowercased() {
+        case "未知", "未知地区", "暂无", "暂无简介", "暂无剧情简介", "暂无剧情", "暂无介绍",
+             "无", "null", "undefined", "unknown", "n/a", "-": return ""
+        default: return trimmed
+        }
+    }
+
     private static func firstNonEmpty(_ values: String...) -> String {
         for v in values {
-            let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            let t = meaningfulText(v)
             if !t.isEmpty { return t }
         }
         return ""
@@ -1830,7 +1851,7 @@ public enum HeroEditorialMetadataResolver {
         let lowerCat = mediaCategory.lowercased()
 
         for src in sources {
-            let trimmed = src.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = meaningfulText(src)
             guard !trimmed.isEmpty else { continue }
             for rawPiece in trimmed.components(separatedBy: seps) {
                 let token = rawPiece.trimmingCharacters(in: .whitespacesAndNewlines)
