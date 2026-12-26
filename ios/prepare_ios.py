@@ -7699,6 +7699,11 @@ def main(argv: list[str] | None = None) -> None:
         )
         return
 
+    if args.light_simulator and os.environ.get("GITHUB_ACTIONS") == "true":
+        # Report Swift compiler and XCTest failures on the check itself, including
+        # when the verbose build log exceeds GitHub's display limit.
+        print(f"::add-matcher::{Path(__file__).resolve().with_name('swift-diagnostics.json')}")
+
     summary = prepare_all(
         min_ios=args.min_ios,
         light_simulator=args.light_simulator,
