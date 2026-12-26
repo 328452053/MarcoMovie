@@ -196,6 +196,15 @@ class MacosHeadlessCoreBridge {
   final Map<String, _PlaybackLeaseBundle> _activeLeases = {};
   final Map<String, Completer<void>> _inFlightResolutions = {};
   final Map<String, EmbyPlaybackSession> _activeEmbySessions = {};
+  final Map<
+    String,
+    ({
+      String episodeUrl,
+      String episodeName,
+      int? episodeNumber,
+      int? seasonNumber,
+    })
+  > _activeSessionHistoryMeta = {};
   final Set<String> _releasedPlaybackSessions = <String>{};
   final Map<String, String> _latestPlaybackSessionByVideo = <String, String>{};
   final Map<String, StreamSubscription<(CmsSite, List<CmsVideo>)>>
@@ -957,11 +966,13 @@ class MacosHeadlessCoreBridge {
   }
 
   Future<Map<String, dynamic>> _rpcShutdown() async {
-    await _releaseAllResources();
+    await _releaseAllResources(flushPendingWebdavSync: true);
     return const <String, dynamic>{'success': true};
   }
 
-  Future<void> _releaseAllResources() async {
+  Future<void> _releaseAllResources({
+    bool flushPendingWebdavSync = false,
+  }) async {
     _downloadThrottleTimer?.cancel();
     _downloadThrottleTimer = null;
     _autoFavoriteUpdateTimer?.cancel();
@@ -1019,10 +1030,20 @@ class MacosHeadlessCoreBridge {
       await lan.close(force: true).catchError((_) {});
     }
 
-    storage.cancelPendingAutoSync();
     try {
       await storage.flushPendingHistory();
     } catch (_) {}
+
+    if (flushPendingWebdavSync) {
+      try {
+        await storage.flushPendingSync(
+          timeout: const Duration(milliseconds: 2600),
+          onlyIfPending: true,
+        );
+      } catch (_) {}
+    } else {
+      storage.cancelPendingAutoSync();
+    }
 
     try {
       await TmdbArtworkService.instance.flushCache();
@@ -3553,10 +3574,13 @@ class MacosHeadlessCoreBridge {
       '${cacheDir.path}${Platform.pathSeparator}$digest.img',
     );
     try {
-      if (await cachedFile.exists() && await cachedFile.length() > 128) {
+      if (await cachedFile.exists() && await cachedFile.length() > 256) {
         return <String, dynamic>{'filePath': cachedFile.path};
       }
     } catch (_) {}
+
+    bool hasUsableBytes(Uint8List? data) =>
+        PosterLoader.looksLikeValidPosterBytes(data);
 
     Uint8List? bytes;
     if (_posterBytesResolver != null) {
@@ -3581,7 +3605,7 @@ class MacosHeadlessCoreBridge {
             year: effectiveYear,
           );
         } catch (_) {}
-        if ((bytes == null || bytes.isEmpty) &&
+        if (!hasUsableBytes(bytes) &&
             TmdbArtworkService.currentConfig.isConfigured) {
           try {
             final preferTv = TmdbArtworkService.inferPreferTv(effectiveTitle);
@@ -3621,7 +3645,7 @@ class MacosHeadlessCoreBridge {
             }
           } catch (_) {}
         }
-        if (bytes == null || bytes.isEmpty) {
+        if (!hasUsableBytes(bytes)) {
           try {
             bytes = await PosterLoader.loadHdByTitle(
               effectiveTitle,
@@ -3640,7 +3664,7 @@ class MacosHeadlessCoreBridge {
             );
           } catch (_) {}
         }
-        if (bytes == null || bytes.isEmpty) {
+        if (!hasUsableBytes(bytes)) {
           try {
             bytes = await PosterLoader.load(
               effectiveUrl,
@@ -3649,16 +3673,15 @@ class MacosHeadlessCoreBridge {
             );
           } catch (_) {}
         }
-        if ((bytes == null || bytes.isEmpty) && effectiveTitle.isNotEmpty) {
+        if (!hasUsableBytes(bytes) && effectiveTitle.isNotEmpty) {
           try {
-            bytes = await PosterLoader.loadHdByTitle(
+            bytes = await PosterLoader.loadVerifiedByTitle(
               effectiveTitle,
-              rawUrl: effectiveUrl,
               year: effectiveYear,
             );
           } catch (_) {}
         }
-        if ((bytes == null || bytes.isEmpty) &&
+        if (!hasUsableBytes(bytes) &&
             effectiveTitle.isNotEmpty &&
             TmdbArtworkService.currentConfig.isConfigured) {
           try {
@@ -3699,13 +3722,24 @@ class MacosHeadlessCoreBridge {
             }
           } catch (_) {}
         }
+        if (!hasUsableBytes(bytes) && effectiveTitle.isNotEmpty) {
+          try {
+            // The source URL already failed or returned a placeholder pixel,
+            // so pass rawUrl: '' so loadHdByTitle allows full fallback.
+            bytes = await PosterLoader.loadHdByTitle(
+              effectiveTitle,
+              rawUrl: '',
+              year: effectiveYear,
+            );
+          } catch (_) {}
+        }
       }
     }
 
-    if (bytes == null || bytes.length <= 128) {
+    if (!hasUsableBytes(bytes)) {
       return const <String, dynamic>{'filePath': ''};
     }
-    final saved = await _writePosterCacheBytes(cachedFile, bytes);
+    final saved = await _writePosterCacheBytes(cachedFile, bytes!);
     return <String, dynamic>{'filePath': saved.path};
   }
 
@@ -3846,10 +3880,13 @@ class MacosHeadlessCoreBridge {
       '${cacheDir.path}${Platform.pathSeparator}hero_hd4_$digest.img',
     );
     try {
-      if (await cachedFile.exists() && await cachedFile.length() > 128) {
+      if (await cachedFile.exists() && await cachedFile.length() > 256) {
         return <String, dynamic>{'filePath': cachedFile.path};
       }
     } catch (_) {}
+
+    bool hasUsableBytes(Uint8List? data) =>
+        PosterLoader.looksLikeValidPosterBytes(data);
 
     Uint8List? bytes;
     if (_posterBytesResolver != null) {
@@ -3875,7 +3912,7 @@ class MacosHeadlessCoreBridge {
           );
         } catch (_) {}
       }
-      if ((bytes == null || bytes.isEmpty) && effectiveTitle.isNotEmpty) {
+      if (!hasUsableBytes(bytes) && effectiveTitle.isNotEmpty) {
         try {
           bytes = await PosterLoader.loadHdByTitle(
             effectiveTitle,
@@ -3885,7 +3922,7 @@ class MacosHeadlessCoreBridge {
           );
         } catch (_) {}
       }
-      if ((bytes == null || bytes.isEmpty) &&
+      if (!hasUsableBytes(bytes) &&
           (effectivePoster.isNotEmpty || effectiveTitle.isNotEmpty)) {
         try {
           bytes = await PosterLoader.load(
@@ -3897,10 +3934,10 @@ class MacosHeadlessCoreBridge {
       }
     }
 
-    if (bytes == null || bytes.length <= 128) {
+    if (!hasUsableBytes(bytes)) {
       return const <String, dynamic>{'filePath': ''};
     }
-    final saved = await _writePosterCacheBytes(cachedFile, bytes);
+    final saved = await _writePosterCacheBytes(cachedFile, bytes!);
     return <String, dynamic>{'filePath': saved.path};
   }
 
@@ -5238,6 +5275,12 @@ class MacosHeadlessCoreBridge {
           hasLocalGateway ? const <String, String>{} : headers;
 
       _activeLeases[sessionId] = bundle;
+      _activeSessionHistoryMeta[sessionId] = (
+        episodeUrl: episode.url,
+        episodeName: episode.name,
+        episodeNumber: episode.sourceEpisodeNumber,
+        seasonNumber: episode.sourceSeasonNumber,
+      );
       if (embySession != null) {
         _activeEmbySessions[sessionId] = embySession;
       }
@@ -5263,14 +5306,14 @@ class MacosHeadlessCoreBridge {
       if (!isLive && !ignoreResume && videoId.isNotEmpty) {
         for (final h in storage.getWatchHistory(forPrivate: isSitePrivate)) {
           if (h.site == resolvedSiteKey && h.id == videoId) {
-            final sameLine =
-                h.line.isEmpty || lineName.isEmpty || h.line == lineName;
-            final sameIndex = sameLine && h.index == episodeIndex;
-            final sameUniqueName = sameLine &&
-                h.episode.isNotEmpty &&
-                h.episode == episode.name &&
-                !_isGenericEpisodeLabel(h.episode);
-            if (sameIndex || sameUniqueName) {
+            if (h.matchesEpisode(
+              candidateLineName: lineName,
+              candidateEpisodeName: episode.name,
+              candidateEpisodeUrl: episode.url,
+              candidateIndex: episodeIndex,
+              candidateEpisodeNumber: episode.sourceEpisodeNumber,
+              candidateSeasonNumber: episode.sourceSeasonNumber,
+            )) {
               resumePositionMs = h.resumePosition;
             }
             break;
@@ -5443,6 +5486,7 @@ class MacosHeadlessCoreBridge {
     if (markReleased) {
       _recordReleasedSession(sessionId);
     }
+    _activeSessionHistoryMeta.remove(sessionId);
     final inFlight = _inFlightResolutions.remove(sessionId);
     if (inFlight != null && !inFlight.isCompleted) {
       inFlight.complete();
@@ -5480,12 +5524,32 @@ class MacosHeadlessCoreBridge {
     final title = _str(args, 'title').trim();
     final poster = _str(args, 'poster').trim();
     final lineName = _str(args, 'lineName').trim();
-    final episodeName = _str(args, 'episodeName').trim();
+    final episodeNameArg = _str(args, 'episodeName').trim();
+    final episodeUrlArg = _str(args, 'episodeUrl').trim();
     final episodeIndex = _int(args, 'episodeIndex', 0);
     final positionMs = _int(args, 'positionMs', 0);
     final durationMs = _int(args, 'durationMs', 0);
     final paused = _bool(args, 'paused', false);
     final finalReport = _bool(args, 'finalReport', false);
+    final sessionMeta = _activeSessionHistoryMeta[sessionId];
+    final effectiveEpisodeUrl = episodeUrlArg.isNotEmpty
+        ? episodeUrlArg
+        : (sessionMeta?.episodeUrl ?? '');
+    var episodeName = episodeNameArg;
+    if (WatchHistoryEntry.isGenericEpisodeLabel(episodeName)) {
+      final sessionRawName = sessionMeta?.episodeName.trim() ?? '';
+      if (sessionRawName.isNotEmpty &&
+          !WatchHistoryEntry.isGenericEpisodeLabel(sessionRawName)) {
+        episodeName = sessionRawName;
+      } else if (sessionMeta?.episodeNumber != null &&
+          sessionMeta!.episodeNumber! > 0) {
+        final s = sessionMeta.seasonNumber;
+        final e = sessionMeta.episodeNumber!;
+        episodeName = (s != null && s > 0)
+            ? 'S${s.toString().padLeft(2, '0')}E${e.toString().padLeft(2, '0')}'
+            : '第$e集';
+      }
+    }
 
     // Drop stale/racing progress reports from sessions that were already
     // superseded or released (unless explicitly sent as the final synchronous
@@ -5516,6 +5580,23 @@ class MacosHeadlessCoreBridge {
         videoId.isNotEmpty &&
         !isSyntheticSite &&
         (!isPrivateSite || _privateUnlocked)) {
+      final driveKey =
+          WatchHistoryEntry.detectDriveKeyFromUrl(effectiveEpisodeUrl).isNotEmpty
+              ? WatchHistoryEntry.detectDriveKeyFromUrl(effectiveEpisodeUrl)
+              : WatchHistoryEntry.detectDriveKeyFromLineName(lineName);
+      final episodeMediaId =
+          WatchHistoryEntry.mediaIdentityForUrl(effectiveEpisodeUrl);
+      final episodeKey =
+          WatchHistoryEntry.stableEpisodeKey(effectiveEpisodeUrl);
+      final shareUrl = WatchHistoryEntry.extractShareUrl(effectiveEpisodeUrl);
+      final ov = storage.getSeriesScrapeOverride(
+        siteKey,
+        videoId,
+        isPrivate: isPrivateSite,
+      );
+      final tmdbKey = (ov != null && ov.source == 'tmdb') ? ov.subjectId : '';
+      final doubanId = (ov != null && ov.source == 'douban') ? ov.subjectId : '';
+      final mediaYear = ov?.matchedYear ?? '';
       await storage.upsertWatchHistory(
         WatchHistoryEntry(
           site: siteKey,
@@ -5523,7 +5604,14 @@ class MacosHeadlessCoreBridge {
           title: title,
           poster: poster,
           line: lineName,
+          driveKey: driveKey,
           episode: episodeName,
+          episodeKey: episodeKey,
+          episodeMediaId: episodeMediaId,
+          shareUrl: shareUrl,
+          tmdbKey: tmdbKey,
+          doubanId: doubanId,
+          mediaYear: mediaYear,
           index: episodeIndex,
           position: positionMs,
           duration: durationMs,
@@ -6665,6 +6753,15 @@ class MacosHeadlessCoreBridge {
     final syncSubs = _bool(args, 'syncSubs', storage.webdavSyncSubs);
     final syncHistory = _bool(args, 'syncHistory', storage.webdavSyncHistory);
     final syncDanmu = _bool(args, 'syncDanmu', storage.webdavSyncDanmu);
+    final syncTmdbMirrors =
+        _bool(args, 'syncTmdbMirrors', storage.webdavSyncTmdbMirrors);
+    final syncSkipSettings =
+        _bool(args, 'syncSkipSettings', storage.webdavSyncSkipSettings);
+    final syncFavoriteCalibrations = _bool(
+      args,
+      'syncFavoriteCalibrations',
+      storage.webdavSyncFavoriteCalibrations,
+    );
 
     await storage.saveWebdavConfig(
       url: url,
@@ -6674,6 +6771,9 @@ class MacosHeadlessCoreBridge {
       syncSubs: syncSubs,
       syncHistory: syncHistory,
       syncDanmu: syncDanmu,
+      syncTmdbMirrors: syncTmdbMirrors,
+      syncSkipSettings: syncSkipSettings,
+      syncFavoriteCalibrations: syncFavoriteCalibrations,
     );
     return _serializeSyncConfig();
   }
@@ -8362,6 +8462,9 @@ class MacosHeadlessCoreBridge {
         'syncSubs': storage.webdavSyncSubs,
         'syncHistory': storage.webdavSyncHistory,
         'syncDanmu': storage.webdavSyncDanmu,
+        'syncTmdbMirrors': storage.webdavSyncTmdbMirrors,
+        'syncSkipSettings': storage.webdavSyncSkipSettings,
+        'syncFavoriteCalibrations': storage.webdavSyncFavoriteCalibrations,
         'lastStatus': storage.syncLastStatus,
         'lastTimeMs': storage.syncLastTime,
         'danmuPendingAuthOrigins': storage.danmuPendingAuthOrigins,

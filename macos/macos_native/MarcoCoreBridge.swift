@@ -3688,6 +3688,7 @@ private struct MarcoBridgeCacheClearRes: Decodable {
 
 private struct MarcoBridgeSyncRunRes: Decodable {
   let message: String
+  let changed: Bool?
   let snapshot: MarcoAppSnapshot?
 }
 
@@ -4214,6 +4215,9 @@ final class MarcoAppStore: ObservableObject {
   private var lastRemoteNoticeFetchAt: Date?
   private var hasStartedRemoteNoticeCheck = false
   private var isCheckingRemoteNotice = false
+  private var hasStartedStartupWebdavSync = false
+  var activePlayerTeardownHandler: (() -> Void)?
+  var pendingFinalProgressTask: Task<Void, Never>?
 
   // Global Poster-Adaptive Ambient Glow forwarded to decoupled MarcoAmbientBackdropStore
   // (never @Published here so hover updates never re-diff MarcoAppStore observers!)
@@ -5164,6 +5168,9 @@ final class MarcoAppStore: ObservableObject {
       Task { @MainActor [weak self] in
         await self?.loadTmdbConfig()
       }
+      Task { @MainActor [weak self] in
+        await self?.runStartupWebdavSyncIfEnabled()
+      }
       async let homeTask: Void = loadHome(forceRefresh: false)
       async let curatedTask: Void = loadCuratedModules(forceRefresh: false)
       _ = await (homeTask, curatedTask)
@@ -6031,7 +6038,18 @@ final class MarcoAppStore: ObservableObject {
   }
 
   func closePlayback() {
+    let teardown = activePlayerTeardownHandler
+    activePlayerTeardownHandler = nil
+    teardown?()
     activePlaybackRequest = nil
+  }
+
+  func awaitPendingFinalProgressFlush() async {
+    guard let task = pendingFinalProgressTask else { return }
+    await task.value
+    if pendingFinalProgressTask == task {
+      pendingFinalProgressTask = nil
+    }
   }
 
   func resolvePlayback(
@@ -6085,6 +6103,7 @@ final class MarcoAppStore: ObservableObject {
     poster: String,
     lineName: String,
     episodeName: String,
+    episodeUrl: String = "",
     episodeIndex: Int,
     positionMs: Int,
     durationMs: Int,
@@ -6101,6 +6120,7 @@ final class MarcoAppStore: ObservableObject {
         "poster": poster,
         "lineName": lineName,
         "episodeName": episodeName,
+        "episodeUrl": episodeUrl,
         "episodeIndex": episodeIndex,
         "positionMs": positionMs,
         "durationMs": durationMs,
@@ -6965,7 +6985,10 @@ final class MarcoAppStore: ObservableObject {
     autoSync: Bool,
     syncSubs: Bool,
     syncHistory: Bool,
-    syncDanmu: Bool
+    syncDanmu: Bool,
+    syncTmdbMirrors: Bool = false,
+    syncSkipSettings: Bool = false,
+    syncFavoriteCalibrations: Bool = false
   ) async {
     var params: [String: Any] = [
       "url": url,
@@ -6974,6 +6997,9 @@ final class MarcoAppStore: ObservableObject {
       "syncSubs": syncSubs,
       "syncHistory": syncHistory,
       "syncDanmu": syncDanmu,
+      "syncTmdbMirrors": syncTmdbMirrors,
+      "syncSkipSettings": syncSkipSettings,
+      "syncFavoriteCalibrations": syncFavoriteCalibrations,
     ]
     if let pw = password, !pw.isEmpty {
       params["password"] = pw
@@ -6984,6 +7010,31 @@ final class MarcoAppStore: ObservableObject {
       showToast("WebDAV 配置已保存")
     } catch {
       showToast("保存 WebDAV 失败：\(error.localizedDescription)", isError: true)
+    }
+  }
+
+  func runStartupWebdavSyncIfEnabled() async {
+    guard isBootstrapped,
+          !hasStartedStartupWebdavSync,
+          !syncConfig.webdavUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          syncConfig.autoSync else {
+      return
+    }
+    hasStartedStartupWebdavSync = true
+    do {
+      let res: MarcoBridgeSyncRunRes = try await bridge.call("syncRunWebdav")
+      if let snap = res.snapshot {
+        if res.changed == true {
+          applySnapshot(snap)
+          if syncConfig.syncTmdbMirrors {
+            await loadTmdbConfig()
+          }
+        } else {
+          syncConfig = snap.syncConfig
+        }
+      }
+    } catch {
+      // Best-effort silent background pull on startup.
     }
   }
 

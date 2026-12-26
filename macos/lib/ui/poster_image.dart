@@ -516,9 +516,8 @@ class PosterLoader {
   }
 
   /// Strict work-title matcher so external encyclopedias (360 Baike, Baidu Baike,
-  /// Bilibili PGC, Bangumi, Douban) never attach an unrelated drama/anime or mix
+  /// Bilibili PGC, Bangumi, Douban, TMDB) never attach an unrelated drama/anime or mix
   /// dynamic comics (`动态漫画`) with regular anime (`动漫` / `3D年番`).
-  @visibleForTesting
   static bool isSameWorkTitle(
     String candidateRaw,
     String targetRaw, {
@@ -4971,13 +4970,36 @@ class PosterLoader {
     }
   }
 
+  /// Validates that [bytes] is a real poster image rather than a tiny 1x1 GIF
+  /// or PNG placeholder (e.g. `gimg0.baidu.com` 52-byte HTTP 200 error GIFs).
+  static bool looksLikeValidPosterBytes(Uint8List? bytes) =>
+      bytes != null && _looksLikeImage(bytes);
+
   static bool _looksLikeImage(Uint8List b) {
-    if (b.length < 12) return false;
+    // Reject tiny placeholder pixels / error stubs (e.g. 52-byte 1x1 GIF from
+    // dead gimg0.baidu.com proxies or 67-byte 1x1 PNG trackers).
+    if (b.length < 256) return false;
     if (b[0] == 0xFF && b[1] == 0xD8) return true; // JPEG
     if (b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) {
+      // PNG: reject tiny IHDR dimensions (< 32x32) even if padded > 256 bytes.
+      if (b.length >= 24 &&
+          b[12] == 0x49 &&
+          b[13] == 0x48 &&
+          b[14] == 0x44 &&
+          b[15] == 0x52) {
+        final w = (b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19];
+        final h = (b[20] << 24) | (b[21] << 16) | (b[22] << 8) | b[23];
+        if (w < 32 || h < 32) return false;
+      }
       return true; // PNG
     }
-    if (b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46) return true; // GIF
+    if (b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46) {
+      // GIF87a / GIF89a: Logical Screen Width & Height are uint16 LE at [6..9].
+      final w = b[6] | (b[7] << 8);
+      final h = b[8] | (b[9] << 8);
+      if (w < 32 || h < 32) return false;
+      return true; // GIF
+    }
     if (b[0] == 0x52 &&
         b[1] == 0x49 &&
         b[2] == 0x46 &&

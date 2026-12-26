@@ -991,7 +991,11 @@ struct MarcoHistoryItem: Codable, Identifiable, Hashable {
   let title: String
   let poster: String
   let line: String
+  let lineId: String
+  let driveKey: String
   let episode: String
+  let episodeKey: String
+  let episodeMediaId: String
   let index: Int
   let positionMs: Int
   let durationMs: Int
@@ -1002,6 +1006,142 @@ struct MarcoHistoryItem: Codable, Identifiable, Hashable {
   var progressFraction: Double {
     guard durationMs > 0 else { return 0 }
     return min(1.0, max(0.0, Double(positionMs) / Double(durationMs)))
+  }
+
+  static func detectDriveKey(fromLineName raw: String) -> String {
+    let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if lower.isEmpty { return "" }
+    if lower.contains("夸克") || lower.contains("夸父") || lower.contains("kuake") ||
+       lower.contains("quark") || lower.contains("pan.quark.cn") ||
+       lower.contains("qkpan") || lower.contains("qk原画") || lower.contains("qk4k") ||
+       lower.contains("qk智") {
+      return "quark"
+    }
+    if lower.contains("优汐") || lower.contains("优视") || lower.contains("優視") ||
+       lower.contains("ucpan") || lower.contains("drive.uc.cn") || lower.contains("fast.uc.cn") ||
+       lower == "uc" || lower.hasPrefix("uc ") || lower.hasPrefix("uc网盘") {
+      return "uc"
+    }
+    if lower.contains("百度") || lower.contains("百盘") || lower.contains("bdpan") ||
+       lower.contains("摆渡") || lower.contains("嘟嘟") || lower.contains("baidu") ||
+       lower.contains("baidupan") || lower.contains("pan.baidu.com") || lower.contains("bdwp") {
+      return "baidu"
+    }
+    if lower.contains("阿里") || lower.contains("阿雲") || lower.contains("阿盤") ||
+       lower.contains("阿狸") || lower.contains("alipan") || lower.contains("aliyundrive") ||
+       lower.contains("aliyun") {
+      return "ali"
+    }
+    return ""
+  }
+
+  static func detectDriveKey(fromLine line: MarcoLine) -> String {
+    for ep in line.episodes.prefix(4) {
+      let lowerUrl = ep.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if lowerUrl.contains("pan.quark.cn") || lowerUrl.hasPrefix("quark://") { return "quark" }
+      if lowerUrl.contains("drive.uc.cn") || lowerUrl.contains("fast.uc.cn") || lowerUrl.hasPrefix("uc://") { return "uc" }
+      if lowerUrl.contains("pan.baidu.com") || lowerUrl.contains("yun.baidu.com") || lowerUrl.hasPrefix("baidu://") { return "baidu" }
+      if lowerUrl.contains("alipan.com") || lowerUrl.contains("aliyundrive.com") || lowerUrl.hasPrefix("ali://") { return "ali" }
+      let prov = ep.cloudProvider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if !prov.isEmpty {
+        let dk = detectDriveKey(fromLineName: prov)
+        if !dk.isEmpty { return dk }
+      }
+    }
+    return detectDriveKey(fromLineName: line.name)
+  }
+
+  var effectiveDriveKey: String {
+    let direct = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if !direct.isEmpty { return direct }
+    return Self.detectDriveKey(fromLineName: line)
+  }
+
+  func matchesLine(_ candLine: MarcoLine) -> Bool {
+    let candDrive = Self.detectDriveKey(fromLine: candLine)
+    let histDrive = effectiveDriveKey
+    if !histDrive.isEmpty && !candDrive.isEmpty {
+      return histDrive == candDrive
+    }
+    let hl = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let cl = candLine.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if hl.isEmpty || cl.isEmpty { return true }
+    return hl == cl
+  }
+
+  static func extractSeasonAndEpisode(from raw: String) -> (season: Int?, episode: Int?) {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return (nil, nil) }
+    let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+    if let re = try? NSRegularExpression(pattern: #"(?:s|season\s*)0*(\d{1,2})\s*[._\-\s]*e(?:p)?\.?\s*0*(\d{1,4})"#, options: [.caseInsensitive]),
+       let m = re.firstMatch(in: trimmed, range: range),
+       let sr = Range(m.range(at: 1), in: trimmed),
+       let er = Range(m.range(at: 2), in: trimmed) {
+      return (Int(trimmed[sr]), Int(trimmed[er]))
+    }
+    var season: Int? = nil
+    if let sre = try? NSRegularExpression(pattern: #"第\s*0*(\d{1,2})\s*季|season\s*0*(\d{1,2})"#, options: [.caseInsensitive]),
+       let sm = sre.firstMatch(in: trimmed, range: range) {
+      for g in 1...2 {
+        if let r = Range(sm.range(at: g), in: trimmed), let v = Int(trimmed[r]) {
+          season = v
+          break
+        }
+      }
+    }
+    if let ere = try? NSRegularExpression(pattern: #"第\s*0*(\d{1,4})\s*[集话話回期]|(?:^|[^a-z0-9])ep?\.?\s*0*(\d{1,4})(?:$|[^a-z0-9])"#, options: [.caseInsensitive]),
+       let em = ere.firstMatch(in: trimmed, range: range) {
+      for g in 1...2 {
+        if let r = Range(em.range(at: g), in: trimmed), let v = Int(trimmed[r]) {
+          return (season, v)
+        }
+      }
+    }
+    let stripped = trimmed
+      .replacingOccurrences(of: #"(?i)\b(?:2160|1080|720|480|360)p\b|\b(?:4k|8k|2k|10bit|8bit|hdr10|dv|h264|h265|x264|x265|hevc|avc|aac|ac3|eac3|dts|5\.1|7\.1)\b|\b(?:19|20)\d{2}\b"#, with: " ", options: .regularExpression)
+      .replacingOccurrences(of: #"(?i)\.(?:mkv|mp4|m4v|ts|flv|avi|mov|m3u8|webm)\b"#, with: " ", options: .regularExpression)
+    let sRange = NSRange(stripped.startIndex..<stripped.endIndex, in: stripped)
+    if let lre = try? NSRegularExpression(pattern: #"(?:^|[^0-9])0*(\d{1,4})(?:$|[^0-9])"#, options: []) {
+      var found: Int? = nil
+      for m in lre.matches(in: stripped, range: sRange) {
+        if let r = Range(m.range(at: 1), in: stripped), let v = Int(stripped[r]), v > 0, v <= 2000 {
+          found = v
+        }
+      }
+      return (season, found)
+    }
+    return (season, nil)
+  }
+
+  /// Resolves the best matching episode index within [line], bridging Android
+  /// (`第54集`) <-> macOS (`S01E54.4K.mp4`) and scraped episode numbers cleanly.
+  func bestMatchingEpisodeIndex(in line: MarcoLine) -> Int? {
+    guard !line.episodes.isEmpty else { return nil }
+    let trimmedEp = episode.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !Self.isGenericEpisodeName(trimmedEp),
+       let exact = line.episodes.firstIndex(where: { $0.name == trimmedEp }) {
+      return exact
+    }
+    let parsed = Self.extractSeasonAndEpisode(from: trimmedEp)
+    if let targetEp = parsed.episode, targetEp > 0 {
+      var fallbackIdx: Int? = nil
+      for (idx, ep) in line.episodes.enumerated() {
+        let epParsed = Self.extractSeasonAndEpisode(from: ep.name)
+        let candEp = ep.effectiveEpisodeNumber ?? epParsed.episode
+        let candSeason = ep.effectiveSeasonNumber ?? epParsed.season
+        if candEp == targetEp {
+          if let ts = parsed.season, let cs = candSeason, ts != cs {
+            continue
+          }
+          if parsed.season == nil || candSeason == parsed.season {
+            return idx
+          }
+          if fallbackIdx == nil { fallbackIdx = idx }
+        }
+      }
+      if let f = fallbackIdx { return f }
+    }
+    return nil
   }
 
   static func isGenericEpisodeName(_ raw: String) -> Bool {
@@ -1053,7 +1193,7 @@ struct MarcoHistoryItem: Codable, Identifiable, Hashable {
   enum CodingKeys: String, CodingKey {
     case site
     case videoId = "id"
-    case title, poster, line, episode, index
+    case title, poster, line, lineId, driveKey, episode, episodeKey, episodeMediaId, index
     case positionMs = "position"
     case durationMs = "duration"
     case updated
@@ -1065,7 +1205,11 @@ struct MarcoHistoryItem: Codable, Identifiable, Hashable {
     title: String = "",
     poster: String = "",
     line: String = "",
+    lineId: String = "",
+    driveKey: String = "",
     episode: String = "",
+    episodeKey: String = "",
+    episodeMediaId: String = "",
     index: Int = 0,
     positionMs: Int = 0,
     durationMs: Int = 0,
@@ -1076,7 +1220,11 @@ struct MarcoHistoryItem: Codable, Identifiable, Hashable {
     self.title = title
     self.poster = poster
     self.line = line
+    self.lineId = lineId
+    self.driveKey = driveKey
     self.episode = episode
+    self.episodeKey = episodeKey
+    self.episodeMediaId = episodeMediaId
     self.index = index
     self.positionMs = positionMs
     self.durationMs = durationMs
@@ -1090,7 +1238,11 @@ struct MarcoHistoryItem: Codable, Identifiable, Hashable {
     self.title = c.decodeString(.title)
     self.poster = c.decodeString(.poster)
     self.line = c.decodeString(.line)
+    self.lineId = c.decodeString(.lineId)
+    self.driveKey = c.decodeString(.driveKey)
     self.episode = c.decodeString(.episode)
+    self.episodeKey = c.decodeString(.episodeKey)
+    self.episodeMediaId = c.decodeString(.episodeMediaId)
     self.index = c.decodeInt(.index)
     self.positionMs = c.decodeInt(.positionMs)
     self.durationMs = c.decodeInt(.durationMs)
@@ -1873,6 +2025,9 @@ struct MarcoSyncConfig: Codable, Equatable {
   var syncSubs: Bool
   var syncHistory: Bool
   var syncDanmu: Bool
+  var syncTmdbMirrors: Bool
+  var syncSkipSettings: Bool
+  var syncFavoriteCalibrations: Bool
   var lastStatus: String
   var lastTimeMs: Int
   var danmuPendingAuthOrigins: [String]
@@ -1885,6 +2040,9 @@ struct MarcoSyncConfig: Codable, Equatable {
     syncSubs: Bool = true,
     syncHistory: Bool = true,
     syncDanmu: Bool = false,
+    syncTmdbMirrors: Bool = false,
+    syncSkipSettings: Bool = false,
+    syncFavoriteCalibrations: Bool = false,
     lastStatus: String = "",
     lastTimeMs: Int = 0,
     danmuPendingAuthOrigins: [String] = []
@@ -1896,6 +2054,9 @@ struct MarcoSyncConfig: Codable, Equatable {
     self.syncSubs = syncSubs
     self.syncHistory = syncHistory
     self.syncDanmu = syncDanmu
+    self.syncTmdbMirrors = syncTmdbMirrors
+    self.syncSkipSettings = syncSkipSettings
+    self.syncFavoriteCalibrations = syncFavoriteCalibrations
     self.lastStatus = lastStatus
     self.lastTimeMs = lastTimeMs
     self.danmuPendingAuthOrigins = danmuPendingAuthOrigins
@@ -1910,6 +2071,9 @@ struct MarcoSyncConfig: Codable, Equatable {
     self.syncSubs = c.decodeBool(.syncSubs, default: true)
     self.syncHistory = c.decodeBool(.syncHistory, default: true)
     self.syncDanmu = c.decodeBool(.syncDanmu)
+    self.syncTmdbMirrors = c.decodeBool(.syncTmdbMirrors)
+    self.syncSkipSettings = c.decodeBool(.syncSkipSettings)
+    self.syncFavoriteCalibrations = c.decodeBool(.syncFavoriteCalibrations)
     self.lastStatus = c.decodeString(.lastStatus)
     self.lastTimeMs = c.decodeInt(.lastTimeMs)
     self.danmuPendingAuthOrigins = (try? c.decodeIfPresent([String].self, forKey: .danmuPendingAuthOrigins)) ?? []

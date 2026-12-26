@@ -3430,6 +3430,7 @@ struct MarcoNativePlayerView: View {
   private func setupControllerAndMonitors() {
     episodesDescending = store.settings.episodesDescending
     danmakuEngine.updateSettings(store.danmuSettings)
+    store.activePlayerTeardownHandler = { performFinalTeardown() }
 
     controller.onProgressTick = { pos, dur, paused in
       MainActor.assumeIsolated {
@@ -3823,6 +3824,7 @@ struct MarcoNativePlayerView: View {
           positionSec >= 0 else { return }
     let sid = activeSessionId
     let epName = currentEpisodeDisplayName
+    let epUrl = currentEpisode?.url ?? ""
     let lineName = currentLineDisplayName
     let epIdx = episodeIndex
     let posMs = max(0, Int((positionSec * 1000.0).rounded()))
@@ -3836,6 +3838,7 @@ struct MarcoNativePlayerView: View {
         poster: request.poster,
         lineName: lineName,
         episodeName: epName,
+        episodeUrl: epUrl,
         episodeIndex: epIdx,
         positionMs: posMs,
         durationMs: durMs,
@@ -3849,6 +3852,7 @@ struct MarcoNativePlayerView: View {
     sessionId: String,
     episodeIndex epIdx: Int,
     episodeName epName: String,
+    episodeUrl epUrl: String = "",
     lineName: String,
     positionSec: Double,
     durationSec: Double
@@ -3856,7 +3860,7 @@ struct MarcoNativePlayerView: View {
     guard !isCurrentLive, durationSec > 0, positionSec >= 0 else { return }
     let posMs = max(0, Int((positionSec * 1000.0).rounded()))
     let durMs = max(0, Int((durationSec * 1000.0).rounded()))
-    Task {
+    let flushTask = Task { @MainActor in
       await store.reportPlaybackProgress(
         sessionId: sessionId,
         siteKey: request.siteKey,
@@ -3865,6 +3869,7 @@ struct MarcoNativePlayerView: View {
         poster: request.poster,
         lineName: lineName,
         episodeName: epName,
+        episodeUrl: epUrl,
         episodeIndex: epIdx,
         positionMs: posMs,
         durationMs: durMs,
@@ -3872,6 +3877,7 @@ struct MarcoNativePlayerView: View {
         finalReport: true
       )
     }
+    store.pendingFinalProgressTask = flushTask
   }
 
   private func maybeTriggerNextEpisodePrebuffer(positionSec: Double, durationSec: Double) {
@@ -3918,6 +3924,7 @@ struct MarcoNativePlayerView: View {
       sessionId: activeSessionId,
       episodeIndex: episodeIndex,
       episodeName: currentEpisodeDisplayName,
+      episodeUrl: currentEpisode?.url ?? "",
       lineName: currentLineDisplayName,
       positionSec: controller.duration,
       durationSec: controller.duration
@@ -3964,6 +3971,7 @@ struct MarcoNativePlayerView: View {
   private func performFinalTeardown() {
     guard !didTeardown else { return }
     didTeardown = true
+    store.activePlayerTeardownHandler = nil
     prebufferedEpisodeIndex = nil
     selectedDanmuCandidateId = ""
 
@@ -3972,6 +3980,7 @@ struct MarcoNativePlayerView: View {
         sessionId: activeSessionId,
         episodeIndex: episodeIndex,
         episodeName: currentEpisodeDisplayName,
+        episodeUrl: currentEpisode?.url ?? "",
         lineName: currentLineDisplayName,
         positionSec: controller.position,
         durationSec: controller.duration
@@ -4028,6 +4037,7 @@ struct MarcoNativePlayerView: View {
     let outgoingSessionId = activeSessionId
     let outgoingEpIdx = episodeIndex
     let outgoingEpName = currentEpisodeDisplayName
+    let outgoingEpUrl = currentEpisode?.url ?? ""
     let outgoingLineName = currentLineDisplayName
     let outgoingPos = controller.position
     let outgoingDur = controller.duration
@@ -4036,6 +4046,7 @@ struct MarcoNativePlayerView: View {
         sessionId: outgoingSessionId,
         episodeIndex: outgoingEpIdx,
         episodeName: outgoingEpName,
+        episodeUrl: outgoingEpUrl,
         lineName: outgoingLineName,
         positionSec: outgoingPos,
         durationSec: outgoingDur

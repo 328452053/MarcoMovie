@@ -185,6 +185,14 @@ class StorageService {
   static const String keyWebdavSyncSubs = 'webdav_sync_subs';
   static const String keyWebdavSyncHistory = 'webdav_sync_history';
   static const String keyWebdavSyncDanmu = 'webdav_sync_danmu';
+  static const String keyWebdavSyncTmdbMirrors = 'webdav_sync_tmdb_mirrors';
+  static const String keyWebdavSyncSkipSettings = 'webdav_sync_skip_settings';
+  static const String keyWebdavSyncFavoriteCalibrations =
+      'webdav_sync_favorite_calibrations';
+  static const String keyTmdbMirrorsUpdatedAt = 'tmdb_mirrors_updated_at';
+  static const String keySkipGlobalUpdatedAt = 'skip_global_updated_at';
+  static const String extrasSyncSchema = 'marco-movie-extras-sync';
+  static const int extrasSyncVersion = 1;
   static const String keySyncTombstones = 'sync_tombstones';
   static const String keySyncLastTime = 'sync_last_time';
   static const String keySyncLastStatus = 'sync_last_status';
@@ -344,6 +352,11 @@ class StorageService {
   void setWebdavClientForTesting(http.Client? client) {
     _webdavTestClient = client;
   }
+
+  /// Whether an automatic WebDAV push is scheduled, currently in flight, or
+  /// queued for a follow-up pass after the current sync completes.
+  bool get hasPendingAutoSync =>
+      (_autoSyncTimer?.isActive ?? false) || _syncInFlight || _resyncRequested;
 
   @visibleForTesting
   bool get hasPendingAutoSyncForTesting => _autoSyncTimer?.isActive ?? false;
@@ -1139,23 +1152,37 @@ class StorageService {
 
   String get tmdbApiBaseUrl =>
       (_prefs.getString(keyTmdbApiBaseUrl) ?? '').trim();
-  Future<void> setTmdbApiBaseUrl(String value) async {
+  Future<void> setTmdbApiBaseUrl(String value, {bool triggerSync = true}) async {
     final trimmed = value.trim();
     if (trimmed.isEmpty) {
       await _prefs.remove(keyTmdbApiBaseUrl);
     } else {
       await _prefs.setString(keyTmdbApiBaseUrl, trimmed);
     }
+    await _prefs.setInt(
+      keyTmdbMirrorsUpdatedAt,
+      DateTime.now().millisecondsSinceEpoch,
+    );
+    if (triggerSync && webdavAuto && webdavSyncTmdbMirrors) {
+      scheduleAutoWebdavSync(immediate: true);
+    }
   }
 
   String get tmdbImageBaseUrl =>
       (_prefs.getString(keyTmdbImageBaseUrl) ?? '').trim();
-  Future<void> setTmdbImageBaseUrl(String value) async {
+  Future<void> setTmdbImageBaseUrl(String value, {bool triggerSync = true}) async {
     final trimmed = value.trim();
     if (trimmed.isEmpty) {
       await _prefs.remove(keyTmdbImageBaseUrl);
     } else {
       await _prefs.setString(keyTmdbImageBaseUrl, trimmed);
+    }
+    await _prefs.setInt(
+      keyTmdbMirrorsUpdatedAt,
+      DateTime.now().millisecondsSinceEpoch,
+    );
+    if (triggerSync && webdavAuto && webdavSyncTmdbMirrors) {
+      scheduleAutoWebdavSync(immediate: true);
     }
   }
 
@@ -2879,11 +2906,25 @@ class StorageService {
       NextEpisodePrebufferConfig.normalizeMaxMb(mb),
     );
   }
-  Future<void> setSkipIntroSec(int seconds) async {
+  Future<void> setSkipIntroSec(int seconds, {bool triggerSync = true}) async {
     await _prefs.setInt(keySkipIntroSec, seconds.clamp(0, 600));
+    await _prefs.setInt(
+      keySkipGlobalUpdatedAt,
+      DateTime.now().millisecondsSinceEpoch,
+    );
+    if (triggerSync && webdavAuto && webdavSyncSkipSettings) {
+      scheduleAutoWebdavSync(immediate: true);
+    }
   }
-  Future<void> setSkipOutroSec(int seconds) async {
+  Future<void> setSkipOutroSec(int seconds, {bool triggerSync = true}) async {
     await _prefs.setInt(keySkipOutroSec, seconds.clamp(0, 600));
+    await _prefs.setInt(
+      keySkipGlobalUpdatedAt,
+      DateTime.now().millisecondsSinceEpoch,
+    );
+    if (triggerSync && webdavAuto && webdavSyncSkipSettings) {
+      scheduleAutoWebdavSync(immediate: true);
+    }
   }
   Future<void> setPlayerAlwaysShowClock(bool value) async {
     await _prefs.setBool(keyPlayerAlwaysShowClock, value);
@@ -2997,10 +3038,18 @@ class StorageService {
     final outro = prev?.outro ?? 0;
     if (clamped <= 0 && outro <= 0) {
       records.remove(key);
+      await _recordSyncTombstone('skip:$key', now);
     } else {
       records[key] = (intro: clamped, outro: outro, updated: now);
+      final tombs = _readSyncTombstones();
+      if (tombs.remove('skip:$key') != null) {
+        await _writeSyncTombstones(tombs);
+      }
     }
     await _writePublicVideoSkipRecords(records);
+    if (webdavAuto && webdavSyncSkipSettings) {
+      scheduleAutoWebdavSync(immediate: true);
+    }
   }
   Future<void> setVideoSkipOutroSec(
     String siteKey,
@@ -3028,10 +3077,18 @@ class StorageService {
     final intro = prev?.intro ?? 0;
     if (intro <= 0 && clamped <= 0) {
       records.remove(key);
+      await _recordSyncTombstone('skip:$key', now);
     } else {
       records[key] = (intro: intro, outro: clamped, updated: now);
+      final tombs = _readSyncTombstones();
+      if (tombs.remove('skip:$key') != null) {
+        await _writeSyncTombstones(tombs);
+      }
     }
     await _writePublicVideoSkipRecords(records);
+    if (webdavAuto && webdavSyncSkipSettings) {
+      scheduleAutoWebdavSync(immediate: true);
+    }
   }
   int countVideoSkipRecords({bool forPrivate = false}) {
     if (forPrivate) {
@@ -4555,8 +4612,51 @@ class StorageService {
           allRaw.where((e) => !privKeys.contains(e.site)).toList();
 
       final bool isPrivateEntry = privKeys.contains(entry.site);
+      final targetList = isPrivateEntry ? localPrivate : localPublic;
+      WatchHistoryEntry enrichedEntry = entry;
+      WatchHistoryEntry? existing;
+      for (final h in targetList) {
+        if (h.key == entry.key) {
+          existing = h;
+          break;
+        }
+      }
+      if (existing != null) {
+        final sameEpisode = existing.matchesEpisode(
+          candidateLineName: entry.line,
+          candidateEpisodeName: entry.episode,
+          candidateEpisodeUrl: entry.episodeMediaId,
+          candidateIndex: entry.index,
+          candidateLineId: entry.lineId,
+        );
+        enrichedEntry = entry.copyWith(
+          lineId: entry.lineId.isNotEmpty
+              ? entry.lineId
+              : (sameEpisode ? existing.lineId : ''),
+          driveKey: entry.effectiveDriveKey.isNotEmpty
+              ? entry.effectiveDriveKey
+              : (sameEpisode ? existing.effectiveDriveKey : ''),
+          episodeKey: entry.effectiveEpisodeKey.isNotEmpty
+              ? entry.effectiveEpisodeKey
+              : (sameEpisode ? existing.effectiveEpisodeKey : ''),
+          episodeMediaId: entry.effectiveMediaId.isNotEmpty
+              ? entry.effectiveMediaId
+              : (sameEpisode ? existing.effectiveMediaId : ''),
+          shareUrl: entry.shareUrl.isNotEmpty
+              ? entry.shareUrl
+              : (sameEpisode ? existing.shareUrl : ''),
+          tmdbKey:
+              entry.tmdbKey.isNotEmpty ? entry.tmdbKey : existing.tmdbKey,
+          doubanId:
+              entry.doubanId.isNotEmpty ? entry.doubanId : existing.doubanId,
+          mediaYear:
+              entry.mediaYear.isNotEmpty ? entry.mediaYear : existing.mediaYear,
+        );
+      }
+
       if (isPrivateEntry) {
-        final updatedPrivate = CmsParser.upsertHistory(localPrivate, entry);
+        final updatedPrivate =
+            CmsParser.upsertHistory(localPrivate, enrichedEntry);
         final combined = [...localPublic, ...updatedPrivate]
           ..sort((a, b) => b.updated.compareTo(a.updated));
         if (combined.length > CmsParser.maxHistoryEntries) {
@@ -4573,7 +4673,8 @@ class StorageService {
         return;
       }
 
-      final updatedPublic = CmsParser.upsertHistory(localPublic, entry);
+      final updatedPublic =
+          CmsParser.upsertHistory(localPublic, enrichedEntry);
       final combined = [...updatedPublic, ...localPrivate]
         ..sort((a, b) => b.updated.compareTo(a.updated));
       if (combined.length > CmsParser.maxHistoryEntries) {
@@ -5476,6 +5577,18 @@ class StorageService {
   bool get webdavSyncHistory => _prefs.getBool(keyWebdavSyncHistory) ?? true;
   bool get webdavSyncDanmu =>
       !OhosRuntime.isOhos && (_prefs.getBool(keyWebdavSyncDanmu) ?? false);
+  bool get webdavSyncTmdbMirrors =>
+      _prefs.getBool(keyWebdavSyncTmdbMirrors) ?? false;
+  bool get webdavSyncSkipSettings =>
+      _prefs.getBool(keyWebdavSyncSkipSettings) ?? false;
+  bool get webdavSyncFavoriteCalibrations =>
+      _prefs.getBool(keyWebdavSyncFavoriteCalibrations) ?? false;
+  bool get hasAnyExtrasSyncEnabled =>
+      webdavSyncTmdbMirrors ||
+      webdavSyncSkipSettings ||
+      webdavSyncFavoriteCalibrations;
+  int get tmdbMirrorsUpdatedAt => _prefs.getInt(keyTmdbMirrorsUpdatedAt) ?? 0;
+  int get skipGlobalUpdatedAt => _prefs.getInt(keySkipGlobalUpdatedAt) ?? 0;
   int get syncLastTime => _prefs.getInt(keySyncLastTime) ?? 0;
   String get syncLastStatus => _prefs.getString(keySyncLastStatus) ?? '';
   String get syncDanmuLastStatus =>
@@ -5511,6 +5624,9 @@ class StorageService {
     bool? syncSubs,
     bool? syncHistory,
     bool? syncDanmu,
+    bool? syncTmdbMirrors,
+    bool? syncSkipSettings,
+    bool? syncFavoriteCalibrations,
   }) async {
     await _writeSecret(keyWebdavPass, pass);
     await _prefs.setString(keyWebdavUrl, url.trim());
@@ -5527,6 +5643,18 @@ class StorageService {
       if (!syncDanmu) {
         _danmuSyncGeneration++;
       }
+    }
+    if (syncTmdbMirrors != null) {
+      await _prefs.setBool(keyWebdavSyncTmdbMirrors, syncTmdbMirrors);
+    }
+    if (syncSkipSettings != null) {
+      await _prefs.setBool(keyWebdavSyncSkipSettings, syncSkipSettings);
+    }
+    if (syncFavoriteCalibrations != null) {
+      await _prefs.setBool(
+        keyWebdavSyncFavoriteCalibrations,
+        syncFavoriteCalibrations,
+      );
     }
     if (!auto || url.trim().isEmpty) {
       cancelPendingAutoSync();
@@ -5734,6 +5862,402 @@ class StorageService {
     return uri.replace(path: nextPath).toString();
   }
 
+  /// Derives the sibling extras sidecar URL in the same WebDAV directory
+  /// (`marco-movie-sync.extras.json`) for TMDB mirror URLs (non-secret),
+  /// intro/outro skip settings, and favorited-series scrape calibrations so
+  /// Android/legacy clients rebuilding the main sync file never erase them.
+  static String resolveWebdavExtrasFileUrl(String rawUrl) {
+    final mainUrl = resolveWebdavFileUrl(rawUrl);
+    final uri = Uri.parse(mainUrl);
+    final path = uri.path;
+    final lowerPath = path.toLowerCase();
+    final String nextPath;
+    if (lowerPath.endsWith('.extras.json')) {
+      nextPath = path;
+    } else if (lowerPath.endsWith('.json')) {
+      nextPath = '${path.substring(0, path.length - 5)}.extras.json';
+    } else {
+      nextPath = '$path.extras.json';
+    }
+    return uri.replace(path: nextPath).toString();
+  }
+
+  static String _sanitizeSyncedMirrorUrl(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null ||
+        !(uri.scheme == 'http' || uri.scheme == 'https') ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      return '';
+    }
+    return trimmed;
+  }
+
+  Map<String, dynamic> exportExtrasMap({
+    int? nowMs,
+    Map<String, dynamic>? preservedRemoteExtras,
+  }) {
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final privKeys = _privateSiteKeySet();
+    final allTombs = _readSyncTombstones();
+
+    final out = <String, dynamic>{
+      'schema': extrasSyncSchema,
+      'version': extrasSyncVersion,
+      'updated': now,
+    };
+
+    if (webdavSyncTmdbMirrors) {
+      out['tmdb_mirrors'] = <String, dynamic>{
+        'apiBaseUrl': _sanitizeSyncedMirrorUrl(tmdbApiBaseUrl),
+        'imageBaseUrl': _sanitizeSyncedMirrorUrl(tmdbImageBaseUrl),
+        'updatedAt': tmdbMirrorsUpdatedAt,
+      };
+    } else if (preservedRemoteExtras?['tmdb_mirrors'] is Map) {
+      out['tmdb_mirrors'] = preservedRemoteExtras!['tmdb_mirrors'];
+    }
+
+    if (webdavSyncSkipSettings) {
+      final skips = _readPublicVideoSkipRecords();
+      final pubSkips = <String, Map<String, int>>{};
+      for (final entry in skips.entries) {
+        final site = entry.key.split('\n').first;
+        if (privKeys.contains(site)) continue;
+        if (entry.value.intro > 0 || entry.value.outro > 0) {
+          pubSkips[entry.key] = <String, int>{
+            'intro': entry.value.intro,
+            'outro': entry.value.outro,
+            'updated': entry.value.updated,
+          };
+        }
+      }
+      final skipTombs = <String, int>{
+        for (final e in allTombs.entries)
+          if (e.key.startsWith('skip:')) e.key: e.value,
+      };
+      out['skip_settings'] = <String, dynamic>{
+        'skipIntroSec': skipIntroSec,
+        'skipOutroSec': skipOutroSec,
+        'globalUpdatedAt': skipGlobalUpdatedAt,
+        'videoSkips': pubSkips,
+        'tombstones': skipTombs,
+      };
+    } else if (preservedRemoteExtras?['skip_settings'] is Map) {
+      out['skip_settings'] = preservedRemoteExtras!['skip_settings'];
+    }
+
+    if (webdavSyncFavoriteCalibrations) {
+      final favKeys = <String>{
+        for (final f in getFavorites(forPrivate: false))
+          if (!privKeys.contains(f.site)) f.key,
+      };
+      final overrides = _readSeriesScrapeOverrides();
+      final favOverrides = <String, Map<String, dynamic>>{};
+      for (final entry in overrides.entries) {
+        if (!favKeys.contains(entry.key) || entry.value.isEmpty) continue;
+        final site = entry.key.split('\n').first;
+        if (privKeys.contains(site)) continue;
+        favOverrides[entry.key] = entry.value.toJson();
+      }
+      final calTombs = <String, int>{
+        for (final e in allTombs.entries)
+          if (e.key.startsWith('cal:') &&
+              favKeys.contains(e.key.substring(4)))
+            e.key: e.value,
+      };
+      out['favorite_calibrations'] = <String, dynamic>{
+        'overrides': favOverrides,
+        'tombstones': calTombs,
+      };
+    } else if (preservedRemoteExtras?['favorite_calibrations'] is Map) {
+      out['favorite_calibrations'] =
+          preservedRemoteExtras!['favorite_calibrations'];
+    }
+
+    return out;
+  }
+
+  String exportExtrasPayload({
+    int? nowMs,
+    Map<String, dynamic>? preservedRemoteExtras,
+  }) =>
+      jsonEncode(
+        exportExtrasMap(
+          nowMs: nowMs,
+          preservedRemoteExtras: preservedRemoteExtras,
+        ),
+      );
+
+  Future<
+    ({
+      bool changed,
+      int skipRecordCount,
+      int calibrationCount,
+      bool tmdbMirrorsChanged,
+      String payloadJson,
+    })
+  >
+  mergeExtrasPayload(String? remoteRaw, {int? nowMs}) async {
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    Map<String, dynamic>? remote;
+    if (remoteRaw != null && remoteRaw.trim().isNotEmpty) {
+      if (utf8.encode(remoteRaw).length > maxSyncPayloadBytes) {
+        throw const FormatException('远端扩展同步文件超过 8 MB 大小限制');
+      }
+      final dynamic decoded = jsonDecode(remoteRaw);
+      if (decoded is Map) {
+        remote = Map<String, dynamic>.from(decoded);
+      }
+    }
+    return _mergeExtrasMap(remote, nowMs: now);
+  }
+
+  Future<
+    ({
+      bool changed,
+      int skipRecordCount,
+      int calibrationCount,
+      bool tmdbMirrorsChanged,
+      String payloadJson,
+    })
+  >
+  _mergeExtrasMap(Map<String, dynamic>? remote, {required int nowMs}) async {
+    final privKeys = _privateSiteKeySet();
+    final tombs = _readSyncTombstones();
+    var tombsDirty = false;
+    var changed = false;
+    var tmdbMirrorsChanged = false;
+
+    // 1. TMDB Mirror URLs (strictly non-secret; never touches tmdbApiKey)
+    if (webdavSyncTmdbMirrors && remote?['tmdb_mirrors'] is Map) {
+      final rm = Map<String, dynamic>.from(remote!['tmdb_mirrors'] as Map);
+      final remoteTs = (rm['updatedAt'] as num?)?.toInt() ?? 0;
+      final remoteApi = _sanitizeSyncedMirrorUrl((rm['apiBaseUrl'] ?? '').toString());
+      final remoteImg = _sanitizeSyncedMirrorUrl((rm['imageBaseUrl'] ?? '').toString());
+      final localTs = tmdbMirrorsUpdatedAt;
+      final localEmpty = tmdbApiBaseUrl.isEmpty && tmdbImageBaseUrl.isEmpty;
+      final remoteHasAny = remoteApi.isNotEmpty || remoteImg.isNotEmpty;
+      final shouldTakeRemote =
+          remoteTs > localTs || (localTs == 0 && localEmpty && remoteHasAny);
+      if (shouldTakeRemote) {
+        if (remoteApi != tmdbApiBaseUrl) {
+          if (remoteApi.isEmpty) {
+            await _prefs.remove(keyTmdbApiBaseUrl);
+          } else {
+            await _prefs.setString(keyTmdbApiBaseUrl, remoteApi);
+          }
+          tmdbMirrorsChanged = true;
+          changed = true;
+        }
+        if (remoteImg != tmdbImageBaseUrl) {
+          if (remoteImg.isEmpty) {
+            await _prefs.remove(keyTmdbImageBaseUrl);
+          } else {
+            await _prefs.setString(keyTmdbImageBaseUrl, remoteImg);
+          }
+          tmdbMirrorsChanged = true;
+          changed = true;
+        }
+        final nextTs = remoteTs > 0 ? remoteTs : nowMs;
+        if (nextTs > localTs) {
+          await _prefs.setInt(keyTmdbMirrorsUpdatedAt, nextTs);
+        }
+      }
+    }
+
+    // 2. Global & per-video skip intro/outro seconds (public videos only)
+    var skipRecordCount = 0;
+    if (webdavSyncSkipSettings) {
+      final localSkips = _readPublicVideoSkipRecords();
+      final beforeSkipsJson = jsonEncode({
+        for (final e in localSkips.entries)
+          e.key: {
+            'intro': e.value.intro,
+            'outro': e.value.outro,
+            'updated': e.value.updated,
+          },
+      });
+      if (remote?['skip_settings'] is Map) {
+        final rs = Map<String, dynamic>.from(remote!['skip_settings'] as Map);
+        final remoteGlobalTs = (rs['globalUpdatedAt'] as num?)?.toInt() ?? 0;
+        final remoteIntro = ((rs['skipIntroSec'] as num?)?.toInt() ?? 0).clamp(0, 600);
+        final remoteOutro = ((rs['skipOutroSec'] as num?)?.toInt() ?? 0).clamp(0, 600);
+        final localGlobalTs = skipGlobalUpdatedAt;
+        final localGlobalEmpty = skipIntroSec == 0 && skipOutroSec == 0;
+        final remoteGlobalNonZero = remoteIntro > 0 || remoteOutro > 0;
+        if (remoteGlobalTs > localGlobalTs ||
+            (localGlobalTs == 0 && localGlobalEmpty && remoteGlobalNonZero)) {
+          if (remoteIntro != skipIntroSec) {
+            await _prefs.setInt(keySkipIntroSec, remoteIntro);
+            changed = true;
+          }
+          if (remoteOutro != skipOutroSec) {
+            await _prefs.setInt(keySkipOutroSec, remoteOutro);
+            changed = true;
+          }
+          final nextTs = remoteGlobalTs > 0 ? remoteGlobalTs : nowMs;
+          if (nextTs > localGlobalTs) {
+            await _prefs.setInt(keySkipGlobalUpdatedAt, nextTs);
+          }
+        }
+
+        if (rs['tombstones'] is Map) {
+          for (final e in (rs['tombstones'] as Map).entries) {
+            final k = e.key.toString();
+            final v = (e.value as num?)?.toInt() ?? 0;
+            if (k.startsWith('skip:') && v > (tombs[k] ?? 0)) {
+              tombs[k] = v;
+              tombsDirty = true;
+            }
+          }
+        }
+
+        final mergedSkips =
+            <String, ({int intro, int outro, int updated})>{...localSkips};
+        if (rs['videoSkips'] is Map) {
+          for (final e in (rs['videoSkips'] as Map).entries) {
+            final k = e.key.toString();
+            final v = e.value;
+            if (k.isEmpty || v is! Map) continue;
+            final site = k.split('\n').first;
+            if (privKeys.contains(site)) continue;
+            final intro = ((v['intro'] as num?)?.toInt() ?? 0).clamp(0, 600);
+            final outro = ((v['outro'] as num?)?.toInt() ?? 0).clamp(0, 600);
+            final updated = (v['updated'] as num?)?.toInt() ?? 0;
+            if (intro <= 0 && outro <= 0) continue;
+            final cur = mergedSkips[k];
+            if (cur == null || updated > cur.updated) {
+              mergedSkips[k] = (intro: intro, outro: outro, updated: updated);
+            }
+          }
+        }
+
+        for (final k in mergedSkips.keys.toList()) {
+          final site = k.split('\n').first;
+          if (privKeys.contains(site)) {
+            mergedSkips.remove(k);
+            continue;
+          }
+          final delTs = tombs['skip:$k'] ?? 0;
+          if (delTs > 0) {
+            if (mergedSkips[k]!.updated > delTs) {
+              tombs.remove('skip:$k');
+              tombsDirty = true;
+            } else {
+              mergedSkips.remove(k);
+            }
+          }
+        }
+
+        final afterSkipsJson = jsonEncode({
+          for (final e in mergedSkips.entries)
+            e.key: {
+              'intro': e.value.intro,
+              'outro': e.value.outro,
+              'updated': e.value.updated,
+            },
+        });
+        if (afterSkipsJson != beforeSkipsJson) {
+          await _writePublicVideoSkipRecords(mergedSkips);
+          changed = true;
+        }
+        skipRecordCount = mergedSkips.length;
+      } else {
+        skipRecordCount = localSkips.length;
+      }
+    }
+
+    // 3. Series & per-episode scrape calibrations (STRICTLY favorited public series only)
+    var calibrationCount = 0;
+    if (webdavSyncFavoriteCalibrations) {
+      final favKeys = <String>{
+        for (final f in getFavorites(forPrivate: false))
+          if (!privKeys.contains(f.site)) f.key,
+      };
+      final localOverrides = _readSeriesScrapeOverrides();
+      final mergedOverrides = <String, SeriesScrapeOverride>{...localOverrides};
+      var overridesChanged = false;
+
+      if (remote?['favorite_calibrations'] is Map) {
+        final rc =
+            Map<String, dynamic>.from(remote!['favorite_calibrations'] as Map);
+        if (rc['tombstones'] is Map) {
+          for (final e in (rc['tombstones'] as Map).entries) {
+            final k = e.key.toString();
+            final v = (e.value as num?)?.toInt() ?? 0;
+            if (k.startsWith('cal:') && v > (tombs[k] ?? 0)) {
+              tombs[k] = v;
+              tombsDirty = true;
+            }
+          }
+        }
+        if (rc['overrides'] is Map) {
+          for (final e in (rc['overrides'] as Map).entries) {
+            final k = e.key.toString();
+            final v = e.value;
+            if (k.isEmpty || v is! Map) continue;
+            // Strictly scope calibration sync to favorited public series only.
+            if (!favKeys.contains(k)) continue;
+            final site = k.split('\n').first;
+            if (privKeys.contains(site)) continue;
+            final incoming = SeriesScrapeOverride.fromJson(
+              Map<String, dynamic>.from(v),
+            );
+            if (incoming.isEmpty) continue;
+            final delTs = tombs['cal:$k'] ?? 0;
+            if (delTs > 0 && delTs >= incoming.updatedAtMs) continue;
+            final existing = mergedOverrides[k];
+            if (existing == null || incoming.updatedAtMs > existing.updatedAtMs) {
+              mergedOverrides[k] = incoming;
+              overridesChanged = true;
+            }
+          }
+        }
+        for (final k in favKeys) {
+          final existing = mergedOverrides[k];
+          if (existing == null) continue;
+          final delTs = tombs['cal:$k'] ?? 0;
+          if (delTs > 0) {
+            if (existing.updatedAtMs > delTs) {
+              tombs.remove('cal:$k');
+              tombsDirty = true;
+            } else {
+              mergedOverrides.remove(k);
+              overridesChanged = true;
+            }
+          }
+        }
+      }
+
+      if (overridesChanged) {
+        await _writeSeriesScrapeOverrides(mergedOverrides);
+        seriesScrapeRevision.value++;
+        changed = true;
+      }
+      calibrationCount = mergedOverrides.keys
+          .where((k) => favKeys.contains(k))
+          .length;
+    }
+
+    if (tombsDirty) {
+      await _writeSyncTombstones(tombs);
+    }
+
+    final payloadJson = exportExtrasPayload(
+      nowMs: nowMs,
+      preservedRemoteExtras: remote,
+    );
+    return (
+      changed: changed,
+      skipRecordCount: skipRecordCount,
+      calibrationCount: calibrationCount,
+      tmdbMirrorsChanged: tmdbMirrorsChanged,
+      payloadJson: payloadJson,
+    );
+  }
+
   static String resolveLanSyncEndpoint(String rawUrl) {
     var trimmed = rawUrl.trim();
     if (trimmed.isEmpty) {
@@ -5809,6 +6333,9 @@ class StorageService {
     } else if (preservedRemoteSubscriptions != null) {
       subsPayload = preservedRemoteSubscriptions;
     }
+    final Map<String, dynamic>? extrasMap = hasAnyExtrasSyncEnabled
+        ? exportExtrasMap(nowMs: now)
+        : null;
     return jsonEncode({
       'schema': syncSchema,
       'version': syncVersion,
@@ -5816,6 +6343,7 @@ class StorageService {
       'watch_history': hist,
       'favorites': favs,
       if (subsPayload != null) 'subscriptions': subsPayload,
+      if (extrasMap != null) 'extras': extrasMap,
       'tombstones': _boundSyncTombstones(tombs),
     });
   }
@@ -6373,8 +6901,18 @@ class StorageService {
         watchHistoryRevision.value++;
       }
 
+      var extrasChanged = false;
+      if (hasAnyExtrasSyncEnabled && decoded['extras'] is Map) {
+        final extrasRes = await _mergeExtrasMap(
+          Map<String, dynamic>.from(decoded['extras'] as Map),
+          nowMs: now,
+        );
+        extrasChanged = extrasRes.changed;
+      }
+
       final changed =
           subscriptionsChanged ||
+          extrasChanged ||
           nextHistJson != beforeHistJson ||
           nextFavsJson != beforeFavsJson;
       final payloadJson = exportSyncPayload(
@@ -6434,14 +6972,27 @@ class StorageService {
 
   Future<void> flushPendingSync({
     Duration timeout = const Duration(seconds: 3),
+    bool onlyIfPending = false,
     http.Client? client,
   }) async {
+    final hadPending = hasPendingAutoSync;
     cancelPendingAutoSync();
     if (!isWebdavConfigured || !webdavAuto) return;
+    if (onlyIfPending && !hadPending) return;
+    final deadline = DateTime.now().add(timeout);
     if (_syncInFlight) {
-      final deadline = DateTime.now().add(timeout);
       while (_syncInFlight && DateTime.now().isBefore(deadline)) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      if (!_resyncRequested || _syncInFlight) return;
+      _resyncRequested = false;
+      _resyncImmediate = false;
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= const Duration(milliseconds: 200)) return;
+      try {
+        await syncWithWebdav(client: client).timeout(remaining);
+      } on Object catch (e) {
+        debugPrint('StorageService: flushPendingSync follow-up skipped: $e');
       }
       return;
     }
@@ -6653,19 +7204,31 @@ class StorageService {
     bool mainSynced = true,
     int? danmuSourceCount,
     String? danmuError,
+    int? extrasCalibrationCount,
+    String? extrasError,
   }) {
     final dt = DateTime.fromMillisecondsSinceEpoch(nowMs);
     final hh = dt.hour.toString().padLeft(2, '0');
     final mm = dt.minute.toString().padLeft(2, '0');
     if (!mainSynced) {
-      final count = danmuSourceCount ?? 0;
-      return '$prefix $hh:$mm（弹幕源 $count）';
+      final parts = <String>[];
+      if (danmuSourceCount != null) parts.add('弹幕源 $danmuSourceCount');
+      if (extrasError != null) {
+        parts.add('扩展配置失败');
+      } else if (extrasCalibrationCount != null) {
+        parts.add('校准 $extrasCalibrationCount');
+      }
+      final joined = parts.isEmpty ? '扩展配置已同步' : parts.join(' · ');
+      return '$prefix $hh:$mm（$joined）';
     }
     final subSegment = webdavSyncSubs ? ' · 订阅 $subscriptionCount' : '';
     final danmuSegment = danmuError != null
         ? ' · 弹幕源失败'
         : (danmuSourceCount != null ? ' · 弹幕源 $danmuSourceCount' : '');
-    return '$prefix $hh:$mm（历史 $historyCount · 收藏 $favoriteCount$subSegment$danmuSegment）';
+    final extrasSegment = extrasError != null
+        ? ' · 扩展配置失败'
+        : (extrasCalibrationCount != null ? ' · 校准 $extrasCalibrationCount' : '');
+    return '$prefix $hh:$mm（历史 $historyCount · 收藏 $favoriteCount$subSegment$danmuSegment$extrasSegment）';
   }
 
   Future<http.Response> _putWebdavWithMkcolRetry(
@@ -7129,7 +7692,8 @@ class StorageService {
     final targetUrl = resolveWebdavFileUrl(rawBaseUrl);
     final shouldSyncMain = webdavSyncSubs || webdavSyncHistory;
     final shouldSyncDanmu = webdavSyncDanmu && !OhosRuntime.isOhos;
-    if (!shouldSyncMain && !shouldSyncDanmu) {
+    final shouldSyncExtras = hasAnyExtrasSyncEnabled;
+    if (!shouldSyncMain && !shouldSyncDanmu && !shouldSyncExtras) {
       throw const FormatException('请至少开启一项同步内容');
     }
     _syncInFlight = true;
@@ -7301,12 +7865,33 @@ class StorageService {
         }
       }
 
+      var extrasChanged = false;
+      var extrasCalibrationCount = 0;
+      String? extrasError;
+      if (shouldSyncExtras) {
+        try {
+          final eRes = await _syncExtrasSidecarWithClient(
+            effectiveClient,
+            rawBaseUrl,
+            nowMs: now,
+          );
+          extrasChanged = eRes.changed;
+          extrasCalibrationCount = eRes.calibrationCount;
+        } catch (e) {
+          final msg = e is FormatException ? e.message : e.toString();
+          if (!shouldSyncMain && !shouldSyncDanmu) {
+            rethrow;
+          }
+          extrasError = msg;
+        }
+      }
+
       _lastHistoryAutoPushMs = now;
       await _prefs.setInt(keySyncLastTime, now);
       await _prefs.setString(
         keySyncLastStatus,
         _formatSyncSuccessSummary(
-          danmuError != null ? '部分同步完成' : '同步成功',
+          (danmuError != null || extrasError != null) ? '部分同步完成' : '同步成功',
           now,
           historyCount: historyCount,
           favoriteCount: favoriteCount,
@@ -7314,13 +7899,16 @@ class StorageService {
           mainSynced: shouldSyncMain,
           danmuSourceCount: shouldSyncDanmu ? danmuSourceCount : null,
           danmuError: danmuError,
+          extrasCalibrationCount:
+              shouldSyncExtras ? extrasCalibrationCount : null,
+          extrasError: extrasError,
         ),
       );
       return (
         historyCount: historyCount,
         favoriteCount: favoriteCount,
         subscriptionCount: subscriptionCount,
-        changed: mainChanged || danmuChanged,
+        changed: mainChanged || danmuChanged || extrasChanged,
         subscriptionsChanged: subscriptionsChanged,
         mainSynced: shouldSyncMain,
         danmuSynced: danmuSynced,
@@ -7561,6 +8149,144 @@ class StorageService {
     return _readSeriesScrapeOverrides()[key];
   }
 
+  Future<
+    ({
+      bool changed,
+      int skipRecordCount,
+      int calibrationCount,
+      bool tmdbMirrorsChanged,
+    })
+  >
+  _syncExtrasSidecarWithClient(
+    http.Client effectiveClient,
+    String rawBaseUrl, {
+    required int nowMs,
+  }) async {
+    final targetUrl = resolveWebdavExtrasFileUrl(rawBaseUrl);
+    final uri = Uri.parse(targetUrl);
+    final hostKey = _extractHostKey(uri);
+    const maxRetries = 2;
+    var attempt = 0;
+    var sawAbsent412 = false;
+    final rand = Random();
+
+    while (true) {
+      String? remoteBody;
+      String? remoteEtag;
+      var fileAbsent = false;
+
+      final getResp = await effectiveClient
+          .get(uri, headers: _webdavHeaders())
+          .timeout(const Duration(seconds: 15));
+      if (getResp.statusCode >= 200 && getResp.statusCode < 300) {
+        if (getResp.bodyBytes.length > maxSyncPayloadBytes) {
+          throw const FormatException('远端扩展同步文件超过 8 MB 大小限制');
+        }
+        remoteBody = utf8.decode(getResp.bodyBytes);
+        final h = getResp.headers['etag']?.trim();
+        if (h != null && h.isNotEmpty && !isWeakEtag(h)) {
+          remoteEtag = h;
+        }
+      } else if (getResp.statusCode == 404) {
+        remoteBody = null;
+        fileAbsent = true;
+      } else if (getResp.statusCode == 401 || getResp.statusCode == 403) {
+        throw FormatException('WebDAV 扩展同步认证失败 (HTTP ${getResp.statusCode})');
+      } else {
+        throw FormatException('WebDAV 扩展同步读取失败 (HTTP ${getResp.statusCode})');
+      }
+
+      final merged = await mergeExtrasPayload(remoteBody, nowMs: nowMs);
+      final encodedPayload = utf8.encode(merged.payloadJson);
+      if (encodedPayload.length > maxSyncPayloadBytes) {
+        throw const FormatException('本地扩展同步数据超过 8 MB 大小限制');
+      }
+
+      final skipCond =
+          hostKey.isNotEmpty && _noConditionalWriteHosts.contains(hostKey);
+      final absent412Fallback = fileAbsent && sawAbsent412;
+      String? ifMatch;
+      String? ifNoneMatch;
+      if (!skipCond) {
+        if (fileAbsent) {
+          if (!absent412Fallback) {
+            ifNoneMatch = '*';
+          }
+        } else if (remoteEtag != null && remoteEtag.isNotEmpty) {
+          ifMatch = remoteEtag;
+        }
+      }
+      final usedConditional = ifMatch != null || ifNoneMatch != null;
+
+      var putResp = await _putWebdavWithMkcolRetry(
+        effectiveClient,
+        rawBaseUrl,
+        uri,
+        encodedPayload,
+        ifMatch: ifMatch,
+        ifNoneMatch: ifNoneMatch,
+      );
+
+      if (ifNoneMatch != null &&
+          _isIfNoneMatchRejectedStatus(putResp.statusCode)) {
+        final retryResp = await _putWebdavWithMkcolRetry(
+          effectiveClient,
+          rawBaseUrl,
+          uri,
+          encodedPayload,
+        );
+        if (retryResp.statusCode >= 200 &&
+            retryResp.statusCode < 300 &&
+            hostKey.isNotEmpty) {
+          _noConditionalWriteHosts.add(hostKey);
+        }
+        putResp = retryResp;
+      }
+
+      if (putResp.statusCode == 412) {
+        if (attempt < maxRetries && !(fileAbsent && sawAbsent412)) {
+          if (ifNoneMatch != null) sawAbsent412 = true;
+          attempt++;
+          final jitterMs = 50 + rand.nextInt(100);
+          await Future<void>.delayed(Duration(milliseconds: jitterMs));
+          continue;
+        }
+        if (usedConditional) {
+          final fallbackResp = await _putWebdavWithMkcolRetry(
+            effectiveClient,
+            rawBaseUrl,
+            uri,
+            encodedPayload,
+          );
+          if (fallbackResp.statusCode >= 200 &&
+              fallbackResp.statusCode < 300 &&
+              hostKey.isNotEmpty) {
+            _noConditionalWriteHosts.add(hostKey);
+          }
+          putResp = fallbackResp;
+        }
+      }
+
+      if (putResp.statusCode == 401 || putResp.statusCode == 403) {
+        throw FormatException('WebDAV 扩展同步写入被拒绝 (HTTP ${putResp.statusCode})');
+      }
+      if (putResp.statusCode < 200 || putResp.statusCode >= 300) {
+        throw FormatException('扩展配置 ${_formatWebdavWriteError(putResp.statusCode)}');
+      }
+
+      if (absent412Fallback && hostKey.isNotEmpty) {
+        _noConditionalWriteHosts.add(hostKey);
+      }
+
+      return (
+        changed: merged.changed,
+        skipRecordCount: merged.skipRecordCount,
+        calibrationCount: merged.calibrationCount,
+        tmdbMirrorsChanged: merged.tmdbMirrorsChanged,
+      );
+    }
+  }
+
   Future<void> saveSeriesScrapeOverride(
     String siteKey,
     String videoId,
@@ -7570,16 +8296,25 @@ class StorageService {
     if (_isPrivateVideoSkip(siteKey, isPrivate)) return;
     final key = _videoSkipKey(siteKey, videoId);
     if (key.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
     final records = _readSeriesScrapeOverrides();
     if (override.isEmpty) {
       records.remove(key);
+      await _recordSyncTombstone('cal:$key', now);
     } else {
-      records[key] = override.copyWith(
-        updatedAtMs: DateTime.now().millisecondsSinceEpoch,
-      );
+      records[key] = override.copyWith(updatedAtMs: now);
+      final tombs = _readSyncTombstones();
+      if (tombs.remove('cal:$key') != null) {
+        await _writeSyncTombstones(tombs);
+      }
     }
     await _writeSeriesScrapeOverrides(records);
     seriesScrapeRevision.value++;
+    if (webdavAuto &&
+        webdavSyncFavoriteCalibrations &&
+        isFavorite(siteKey, videoId, forPrivate: false)) {
+      scheduleAutoWebdavSync(immediate: true);
+    }
   }
 
   Future<void> clearSeriesScrapeOverride(
@@ -7593,7 +8328,16 @@ class StorageService {
     final records = _readSeriesScrapeOverrides();
     if (records.remove(key) != null) {
       await _writeSeriesScrapeOverrides(records);
+      await _recordSyncTombstone(
+        'cal:$key',
+        DateTime.now().millisecondsSinceEpoch,
+      );
       seriesScrapeRevision.value++;
+      if (webdavAuto &&
+          webdavSyncFavoriteCalibrations &&
+          isFavorite(siteKey, videoId, forPrivate: false)) {
+        scheduleAutoWebdavSync(immediate: true);
+      }
     }
   }
 

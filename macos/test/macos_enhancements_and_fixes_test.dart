@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -1208,6 +1209,463 @@ void main() {
         expect(
           PosterLoader.matchesBingPosterCaption('《斗罗大陆2绝世唐门》动画官方海报', '斗罗大陆 2'),
           isTrue,
+        );
+      },
+    );
+
+    test(
+      'cross-device WatchHistory sync aligns Android fields (driveKey/episodeMediaId/episodeKey) and matches equivalent netdisk lines & episode numbers',
+      () async {
+        // 1. Deterministic mid:v1 & epk1 generation + secret/loopback rejection
+        const epUrl =
+            'https://cdn.example.test/vod/ep54.m3u8?id=54&token=secret123&expires=999999#frag';
+        const epUrlRotatedToken =
+            'https://cdn.example.test/vod/ep54.m3u8?id=54&token=rotated999&expires=111111';
+        final mid1 = WatchHistoryEntry.mediaIdentityForUrl(epUrl);
+        final mid2 = WatchHistoryEntry.mediaIdentityForUrl(epUrlRotatedToken);
+        expect(WatchHistoryEntry.isCanonicalMediaId(mid1), isTrue);
+        expect(mid1, mid2);
+        expect(
+          WatchHistoryEntry.mediaIdentityForUrl('http://127.0.0.1:8888/proxy/1'),
+          isEmpty,
+        );
+        expect(WatchHistoryEntry.stableEpisodeKey(epUrl), isEmpty);
+        final cleanEpk = WatchHistoryEntry.stableEpisodeKey(
+          'https://cdn.example.test/vod/ep54.m3u8?id=54',
+        );
+        expect(WatchHistoryEntry.isCanonicalEpisodeKey(cleanEpk), isTrue);
+
+        // 2. Android -> macOS cross-line / cross-filename matching
+        final androidEntry = WatchHistoryEntry.fromJson({
+          'site': 'wogg',
+          'id': '/voddetail/888.html',
+          'title': '光阴之外',
+          'line': '夸父智1',
+          'lineId': 'line_quark_1',
+          'driveKey': 'quark',
+          'episode': '第54集',
+          'episodeKey': cleanEpk,
+          'episodeMediaId': mid1,
+          'shareUrl': 'https://pan.quark.cn/s/abc12345',
+          'tmdbKey': 'tv:250001',
+          'doubanId': '36000001',
+          'mediaYear': '2026',
+          'index': 53,
+          'position': 612000,
+          'duration': 1400000,
+          'updated': 1766700000000,
+        });
+
+        // Preserves every Android field in toJson()
+        final roundTripped = androidEntry.toJson();
+        expect(roundTripped['lineId'], 'line_quark_1');
+        expect(roundTripped['driveKey'], 'quark');
+        expect(roundTripped['episodeKey'], cleanEpk);
+        expect(roundTripped['episodeMediaId'], mid1);
+        expect(roundTripped['shareUrl'], 'https://pan.quark.cn/s/abc12345');
+        expect(roundTripped['tmdbKey'], 'tv:250001');
+        expect(roundTripped['doubanId'], '36000001');
+        expect(roundTripped['mediaYear'], '2026');
+
+        // Matches macOS line `夸克网盘` + filename `S01E54.4K.HQ-GM.mp4`
+        expect(
+          androidEntry.matchesEpisode(
+            candidateLineName: '夸克网盘',
+            candidateEpisodeName: 'S01E54.4K.HQ-GM.mp4',
+            candidateEpisodeUrl: 'mmshare://https://pan.quark.cn/s/abc12345',
+            candidateIndex: 0,
+          ),
+          isTrue,
+        );
+        // Rejects different drive (`百度网盘 5` vs `quark`)
+        expect(
+          androidEntry.matchesEpisode(
+            candidateLineName: '百度网盘 5',
+            candidateEpisodeName: 'S01E54.4K.HQ-GM.mp4',
+            candidateEpisodeUrl: 'mmshare://https://pan.baidu.com/s/xyz999',
+            candidateIndex: 0,
+          ),
+          isFalse,
+        );
+        // Rejects wrong episode number and trailer mismatch
+        expect(
+          androidEntry.matchesEpisode(
+            candidateLineName: '夸克网盘',
+            candidateEpisodeName: 'S01E55.4K.HQ-GM.mp4',
+            candidateIndex: 1,
+          ),
+          isFalse,
+        );
+        expect(
+          androidEntry.matchesEpisode(
+            candidateLineName: '夸克网盘',
+            candidateEpisodeName: '第54集预告',
+            candidateIndex: 0,
+          ),
+          isFalse,
+        );
+
+        // 3. StorageService mergeSyncPayload & upsertWatchHistory preserve Android fields
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+        final storage = await StorageService.init();
+        final remotePayload = jsonEncode({
+          'schema': 'marco-movie-sync',
+          'version': 1,
+          'updated': 1766700000000,
+          'watch_history': [roundTripped],
+          'favorites': [],
+          'tombstones': {},
+        });
+        final merged = await storage.mergeSyncPayload(remotePayload);
+        expect(merged.historyCount, 1);
+        final saved = storage.getWatchHistory().first;
+        expect(saved.driveKey, 'quark');
+        expect(saved.lineId, 'line_quark_1');
+        expect(saved.episodeKey, cleanEpk);
+        expect(saved.episodeMediaId, mid1);
+        expect(saved.tmdbKey, 'tv:250001');
+
+        // Continuing same episode on macOS preserves compatible Android episodeKey/lineId/tmdbKey
+        await storage.upsertWatchHistory(
+          WatchHistoryEntry(
+            site: 'wogg',
+            id: '/voddetail/888.html',
+            title: '光阴之外',
+            line: '夸克网盘',
+            driveKey: 'quark',
+            episode: 'S01E54.4K.HQ-GM.mp4',
+            episodeMediaId: mid1,
+            index: 0,
+            position: 700000,
+            duration: 1400000,
+            updated: 1766700050000,
+          ),
+          triggerSync: false,
+        );
+        final afterSameEp = storage.getWatchHistory().first;
+        expect(afterSameEp.position, 700000);
+        expect(afterSameEp.lineId, 'line_quark_1');
+        expect(afterSameEp.episodeKey, cleanEpk);
+        expect(afterSameEp.tmdbKey, 'tv:250001');
+
+        // Switching to a DIFFERENT episode (E55) must NOT inherit E54's episodeKey/episodeMediaId
+        await storage.upsertWatchHistory(
+          WatchHistoryEntry(
+            site: 'wogg',
+            id: '/voddetail/888.html',
+            title: '光阴之外',
+            line: '夸克网盘',
+            driveKey: 'quark',
+            episode: 'S01E55.4K.HQ-GM.mp4',
+            index: 1,
+            position: 15000,
+            duration: 1400000,
+            updated: 1766700100000,
+          ),
+          triggerSync: false,
+        );
+        final afterNextEp = storage.getWatchHistory().first;
+        expect(afterNextEp.episode, 'S01E55.4K.HQ-GM.mp4');
+        expect(afterNextEp.episodeKey, isEmpty);
+        expect(afterNextEp.episodeMediaId, isEmpty);
+        expect(afterNextEp.tmdbKey, 'tv:250001');
+      },
+    );
+
+    test(
+      'extras sync (TMDB mirrors without API key, skip intro/outro, and favorited-only scrape calibrations) round-trips via WebDAV sidecar cleanly',
+      () async {
+        expect(
+          StorageService.resolveWebdavExtrasFileUrl(
+            'https://dav.example.test/dav/MarcoMovie/',
+          ),
+          'https://dav.example.test/dav/MarcoMovie/marco-movie-sync.extras.json',
+        );
+        expect(
+          StorageService.resolveWebdavExtrasFileUrl(
+            'https://dav.example.test/dav/family.json',
+          ),
+          'https://dav.example.test/dav/family.extras.json',
+        );
+
+        // Device A: configure TMDB (with secret key + mirrors), skip times,
+        // one favorited series calibration and one NON-favorited series calibration.
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+        final devA = await StorageService.init();
+        await devA.setTmdbApiKey('super-secret-tmdb-token');
+        await devA.setTmdbApiBaseUrl(
+          'https://api-mirror.example.test',
+          triggerSync: false,
+        );
+        await devA.setTmdbImageBaseUrl(
+          'https://img-mirror.example.test',
+          triggerSync: false,
+        );
+        await devA.setSkipIntroSec(85, triggerSync: false);
+        await devA.setSkipOutroSec(115, triggerSync: false);
+        await devA.setVideoSkipIntroSec('wogg', 'fav_1', 92);
+        await devA.setVideoSkipOutroSec('wogg', 'fav_1', 130);
+
+        const favSite = CmsSite(
+          key: 'wogg',
+          name: '玩偶哥哥',
+          type: 1,
+          api: 'https://wogg.example.test/api',
+        );
+        await devA.toggleFavorite(
+          favSite,
+          const CmsVideo(id: 'fav_1', title: '仙逆'),
+        );
+        await devA.saveSeriesScrapeOverride(
+          'wogg',
+          'fav_1',
+          const SeriesScrapeOverride(
+            source: 'tmdb',
+            subjectId: 'tv:233856',
+            matchedTitle: '仙逆',
+            matchedYear: '2023',
+            episodeCalibrations: {
+              'raw:158.mkv': EpisodeManualCalibration(
+                seasonNumber: 1,
+                episodeNumber: 158,
+                episodeTitle: '问道古神之地',
+                episodeSummary: '王林在古神之地悟道突破。',
+                episodeCoverUrl:
+                    'https://img-mirror.example.test/t/p/w500/ep158.jpg',
+              ),
+            },
+          ),
+        );
+        // Non-favorited series calibration must NEVER be exported.
+        await devA.saveSeriesScrapeOverride(
+          'wogg',
+          'unfav_2',
+          const SeriesScrapeOverride(
+            source: 'tmdb',
+            subjectId: 'tv:999999',
+            matchedTitle: '未收藏剧集',
+            matchedYear: '2025',
+          ),
+        );
+
+        await devA.saveWebdavConfig(
+          url: 'https://dav.example.test/dav/MarcoMovie/',
+          user: 'alice',
+          pass: 'pass',
+          auto: false,
+          syncSubs: false,
+          syncHistory: true,
+          syncDanmu: false,
+          syncTmdbMirrors: true,
+          syncSkipSettings: true,
+          syncFavoriteCalibrations: true,
+        );
+
+        final exportedExtras = devA.exportExtrasPayload();
+        expect(exportedExtras.contains('super-secret-tmdb-token'), isFalse);
+        expect(exportedExtras.contains('api-mirror.example.test'), isTrue);
+        expect(exportedExtras.contains('img-mirror.example.test'), isTrue);
+        expect(exportedExtras.contains('fav_1'), isTrue);
+        expect(exportedExtras.contains('问道古神之地'), isTrue);
+        expect(exportedExtras.contains('unfav_2'), isFalse);
+
+        // Simulated WebDAV server storing main + extras sidecar files
+        final webdavFiles = <String, String>{};
+        http.Client makeWebdavStub() => _StubHttpClient((req) async {
+              final url = req.url.toString();
+              if (req.method == 'GET') {
+                final body = webdavFiles[url];
+                if (body == null) return http.Response('Not Found', 404);
+                return http.Response.bytes(
+                  utf8.encode(body),
+                  200,
+                  headers: {
+                    'etag': '"etag-${body.length}"',
+                    'content-type': 'application/json; charset=utf-8',
+                  },
+                );
+              }
+              if (req.method == 'PUT') {
+                final text = utf8.decode(await req.finalize().toBytes());
+                webdavFiles[url] = text;
+                return http.Response('', 201);
+              }
+              return http.Response('', 201);
+            });
+
+        await devA.saveWebdavConfig(
+          url: 'https://dav.example.test/dav/MarcoMovie/',
+          user: 'alice',
+          pass: 'pass',
+          auto: false,
+          syncSubs: false,
+          syncHistory: true,
+          syncDanmu: false,
+          syncTmdbMirrors: true,
+          syncSkipSettings: true,
+          syncFavoriteCalibrations: true,
+        );
+        final pushRes = await devA.syncWithWebdav(client: makeWebdavStub());
+        expect(pushRes.favoriteCount, 1);
+        expect(
+          webdavFiles.containsKey(
+            'https://dav.example.test/dav/MarcoMovie/marco-movie-sync.extras.json',
+          ),
+          isTrue,
+        );
+
+        // Device B (fresh Mac): syncs from WebDAV and receives favorites + TMDB mirrors
+        // + skip times + favorited-series calibration in one sync pass!
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+        final devB = await StorageService.init();
+        await devB.saveWebdavConfig(
+          url: 'https://dav.example.test/dav/MarcoMovie/',
+          user: 'alice',
+          pass: 'pass',
+          auto: false,
+          syncSubs: false,
+          syncHistory: true,
+          syncDanmu: false,
+          syncTmdbMirrors: true,
+          syncSkipSettings: true,
+          syncFavoriteCalibrations: true,
+        );
+        final pullRes = await devB.syncWithWebdav(client: makeWebdavStub());
+        expect(pullRes.changed, isTrue);
+        expect(devB.tmdbApiKey, isEmpty);
+        expect(devB.tmdbApiBaseUrl, 'https://api-mirror.example.test');
+        expect(devB.tmdbImageBaseUrl, 'https://img-mirror.example.test');
+        expect(devB.skipIntroSec, 85);
+        expect(devB.skipOutroSec, 115);
+        expect(devB.getVideoSkipIntroSec('wogg', 'fav_1'), 92);
+        expect(devB.getVideoSkipOutroSec('wogg', 'fav_1'), 130);
+        final pulledOv = devB.getSeriesScrapeOverride('wogg', 'fav_1');
+        expect(pulledOv, isNotNull);
+        expect(pulledOv!.subjectId, 'tv:233856');
+        expect(
+          pulledOv.episodeCalibrations['raw:158.mkv']?.episodeTitle,
+          '问道古神之地',
+        );
+        expect(devB.getSeriesScrapeOverride('wogg', 'unfav_2'), isNull);
+      },
+    );
+
+    test(
+      'PosterLoader rejects 52-byte 1x1 GIF / tiny PNG placeholders and accepts real posters',
+      () {
+        // Exact 52-byte 1x1 transparent GIF returned by dead gimg0.baidu.com proxy URLs.
+        final baidu1x1Gif = Uint8List.fromList(<int>[
+          0x47, 0x49, 0x46, 0x38, 0x39, 0x61, // GIF89a
+          0x01, 0x00, 0x01, 0x00, // 1x1 logical screen
+          ...List<int>.filled(42, 0x00),
+        ]);
+        expect(PosterLoader.looksLikeValidPosterBytes(baidu1x1Gif), isFalse);
+
+        // Even if a 1x1 GIF is padded beyond 256 bytes, header dimension guard rejects it.
+        final padded1x1Gif = Uint8List.fromList(<int>[
+          0x47, 0x49, 0x46, 0x38, 0x39, 0x61, // GIF89a
+          0x01, 0x00, 0x01, 0x00, // 1x1
+          ...List<int>.filled(300, 0x00),
+        ]);
+        expect(PosterLoader.looksLikeValidPosterBytes(padded1x1Gif), isFalse);
+
+        // 1x1 PNG padded beyond 256 bytes is also rejected via IHDR dimensions.
+        final padded1x1Png = Uint8List.fromList(<int>[
+          0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+          0x00, 0x00, 0x00, 0x0D, // IHDR len
+          0x49, 0x48, 0x44, 0x52, // IHDR
+          0x00, 0x00, 0x00, 0x01, // width = 1
+          0x00, 0x00, 0x00, 0x01, // height = 1
+          ...List<int>.filled(300, 0x00),
+        ]);
+        expect(PosterLoader.looksLikeValidPosterBytes(padded1x1Png), isFalse);
+
+        // Valid JPEG >= 256 bytes and valid 300x450 PNG pass.
+        final validJpeg = Uint8List.fromList(<int>[
+          0xFF, 0xD8, 0xFF, 0xE0,
+          ...List<int>.filled(512, 0x42),
+          0xFF, 0xD9,
+        ]);
+        expect(PosterLoader.looksLikeValidPosterBytes(validJpeg), isTrue);
+
+        final validPng = Uint8List.fromList(<int>[
+          0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+          0x00, 0x00, 0x00, 0x0D,
+          0x49, 0x48, 0x44, 0x52,
+          0x00, 0x00, 0x01, 0x2C, // width = 300
+          0x00, 0x00, 0x01, 0xC2, // height = 450
+          ...List<int>.filled(300, 0x00),
+        ]);
+        expect(PosterLoader.looksLikeValidPosterBytes(validPng), isTrue);
+      },
+    );
+
+    test(
+      'flushPendingSync(onlyIfPending: true) is a zero-network no-op when clean and pushes when progress is pending',
+      () async {
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+        final storage = await StorageService.init();
+        await storage.saveWebdavConfig(
+          url: 'https://dav.example.test/dav/MarcoMovie/',
+          user: 'alice',
+          pass: 'pass',
+          auto: true,
+          syncSubs: false,
+          syncHistory: true,
+          syncDanmu: false,
+        );
+
+        int networkCalls = 0;
+        final webdavFiles = <String, String>{};
+        final client = _StubHttpClient((req) async {
+          networkCalls++;
+          final url = req.url.toString();
+          if (req.method == 'GET') {
+            final body = webdavFiles[url];
+            if (body == null) return http.Response('Not Found', 404);
+            return http.Response.bytes(
+              utf8.encode(body),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          if (req.method == 'PUT') {
+            webdavFiles[url] =
+                req is http.Request ? utf8.decode(req.bodyBytes) : '';
+            return http.Response('', 201);
+          }
+          return http.Response('', 201);
+        });
+
+        // 1. Clean state (no pending timer): zero network calls on exit.
+        expect(storage.hasPendingAutoSync, isFalse);
+        await storage.flushPendingSync(onlyIfPending: true, client: client);
+        expect(networkCalls, 0);
+
+        // 2. Record playback progress (arms auto-sync debounce timer):
+        //    flushPendingSync(onlyIfPending: true) pushes immediately and clears timer.
+        await storage.upsertWatchHistory(
+          WatchHistoryEntry.fromJson({
+            'id': '76594',
+            'site': 'wogg',
+            'title': '进击的巨人 第四季',
+            'poster': '',
+            'index': 1,
+            'episode': '第 2 集',
+            'line': '夸克',
+            'position': 120000,
+            'duration': 1440000,
+            'updated': DateTime.now().millisecondsSinceEpoch,
+          }),
+          immediate: true,
+        );
+        expect(storage.hasPendingAutoSync, isTrue);
+        await storage.flushPendingSync(onlyIfPending: true, client: client);
+        expect(networkCalls, greaterThan(0));
+        expect(storage.hasPendingAutoSync, isFalse);
+        expect(
+          webdavFiles['https://dav.example.test/dav/MarcoMovie/marco-movie-sync.json'],
+          contains('进击的巨人 第四季'),
         );
       },
     );

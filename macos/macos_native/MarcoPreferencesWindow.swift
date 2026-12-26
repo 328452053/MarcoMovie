@@ -1912,6 +1912,9 @@ struct MarcoSyncPreferencesPane: View {
   @State private var syncSubs = true
   @State private var syncHistory = true
   @State private var syncDanmu = false
+  @State private var syncTmdbMirrors = false
+  @State private var syncSkipSettings = false
+  @State private var syncFavoriteCalibrations = false
   @State private var isSyncingWebdav = false
   @State private var lanPeerAddress = ""
   @State private var isSyncingLan = false
@@ -1934,6 +1937,9 @@ struct MarcoSyncPreferencesPane: View {
         Toggle("同步订阅与片源配置", isOn: $syncSubs)
         Toggle("同步收藏与观看历史", isOn: $syncHistory)
         Toggle("同步弹幕源设置", isOn: $syncDanmu)
+        Toggle("同步 TMDB 镜像地址（不含密钥）", isOn: $syncTmdbMirrors)
+        Toggle("同步跳过片头片尾时间", isOn: $syncSkipSettings)
+        Toggle("同步已收藏剧集的刮削校准", isOn: $syncFavoriteCalibrations)
 
         if !store.syncConfig.lastStatus.isEmpty || store.syncConfig.lastTimeMs > 0 {
           LabeledContent("上次同步状态") {
@@ -1962,7 +1968,10 @@ struct MarcoSyncPreferencesPane: View {
                 autoSync: autoSync,
                 syncSubs: syncSubs,
                 syncHistory: syncHistory,
-                syncDanmu: syncDanmu
+                syncDanmu: syncDanmu,
+                syncTmdbMirrors: syncTmdbMirrors,
+                syncSkipSettings: syncSkipSettings,
+                syncFavoriteCalibrations: syncFavoriteCalibrations
               )
               webdavPassword = ""
             }
@@ -2123,6 +2132,9 @@ struct MarcoSyncPreferencesPane: View {
     syncSubs = store.syncConfig.syncSubs
     syncHistory = store.syncConfig.syncHistory
     syncDanmu = store.syncConfig.syncDanmu
+    syncTmdbMirrors = store.syncConfig.syncTmdbMirrors
+    syncSkipSettings = store.syncConfig.syncSkipSettings
+    syncFavoriteCalibrations = store.syncConfig.syncFavoriteCalibrations
   }
 
   private func exportBackupFile() {

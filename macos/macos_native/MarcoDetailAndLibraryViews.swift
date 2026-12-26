@@ -797,25 +797,37 @@ struct MarcoDetailView: View {
     return "第 \(max(1, fallbackIndex + 1)) 集"
   }
 
-  private func resolveResumedEpisode(for hist: MarcoHistoryItem) -> (episode: MarcoEpisode, fallbackIndex: Int)? {
+  private func resolveResumedLineIndex(for hist: MarcoHistoryItem, in lines: [MarcoLine]) -> Int? {
+    if !hist.line.isEmpty, let exact = lines.firstIndex(where: { $0.name == hist.line }) {
+      return exact
+    }
+    // Cross-device netdisk drive equivalence (e.g. Android `夸父智1` <-> macOS `夸克网盘`),
+    // preferring a compatible line that also contains a matching episode.
+    let compatIndices = lines.indices.filter { hist.matchesLine(lines[$0]) }
+    if let withEp = compatIndices.first(where: { hist.bestMatchingEpisodeIndex(in: lines[$0]) != nil }) {
+      return withEp
+    }
+    return compatIndices.first
+  }
+
+  private func resolveResumedEpisode(for hist: MarcoHistoryItem) -> (line: MarcoLine, episode: MarcoEpisode, originalIndex: Int, fallbackIndex: Int)? {
     let lines = effectiveVideo.lines
     guard !lines.isEmpty else { return nil }
-    let lineIdx = lines.firstIndex(where: { $0.name == hist.line }) ?? max(0, min(selectedLineIndex, lines.count - 1))
+    let lineIdx = resolveResumedLineIndex(for: hist, in: lines) ?? max(0, min(selectedLineIndex, lines.count - 1))
     let line = lines[lineIdx]
     guard !line.episodes.isEmpty else { return nil }
-    if !MarcoHistoryItem.isGenericEpisodeName(hist.episode),
-       let byName = line.episodes.firstIndex(where: { $0.name == hist.episode }) {
-      return (line.episodes[byName], byName)
+    if let matchedIdx = hist.bestMatchingEpisodeIndex(in: line) {
+      return (line, line.episodes[matchedIdx], matchedIdx, matchedIdx)
     }
     if sortByScrapedEpisode && line.name == activeLine?.name {
       let ordered = orderedIndexedEpisodes
       if !ordered.isEmpty {
         let clamped = max(0, min(hist.index, ordered.count - 1))
-        return (ordered[clamped].episode, clamped)
+        return (line, ordered[clamped].episode, ordered[clamped].originalIndex, clamped)
       }
     }
     let clamped = max(0, min(hist.index, line.episodes.count - 1))
-    return (line.episodes[clamped], clamped)
+    return (line, line.episodes[clamped], clamped, clamped)
   }
 
   private func primaryPlayButtonTitle(history: MarcoHistoryItem?) -> String {
@@ -1383,11 +1395,11 @@ struct MarcoDetailView: View {
 
   private func isResumedEpisode(line: MarcoLine, originalIndex: Int, episode: MarcoEpisode) -> Bool {
     guard let hist = effectiveHistory else { return false }
-    if !hist.line.isEmpty && hist.line != line.name {
+    if !hist.matchesLine(line) {
       return false
     }
-    if !MarcoHistoryItem.isGenericEpisodeName(hist.episode) {
-      return hist.episode == episode.name
+    if let matchedIdx = hist.bestMatchingEpisodeIndex(in: line) {
+      return matchedIdx == originalIndex
     }
     if sortByScrapedEpisode && line.name == activeLine?.name {
       let ordered = orderedIndexedEpisodes
@@ -1406,11 +1418,11 @@ struct MarcoDetailView: View {
       return
     }
     if let hist = detail.history,
-       !hist.line.isEmpty,
-       let matchedIdx = lines.firstIndex(where: { $0.name == hist.line }) {
+       let matchedIdx = resolveResumedLineIndex(for: hist, in: lines) {
       selectedLineIndex = matchedIdx
+      let epIdx = hist.bestMatchingEpisodeIndex(in: lines[matchedIdx]) ?? hist.index
       if lines[matchedIdx].episodes.count > episodeGroupSize {
-        selectedEpisodeGroupIndex = max(0, hist.index / episodeGroupSize)
+        selectedEpisodeGroupIndex = max(0, epIdx / episodeGroupSize)
       }
       return
     }
@@ -1428,26 +1440,13 @@ struct MarcoDetailView: View {
   private func triggerPrimaryPlay() {
     let lines = effectiveVideo.lines
     guard !lines.isEmpty else { return }
-    if let hist = effectiveHistory {
-      let lineIdx = lines.firstIndex(where: { $0.name == hist.line }) ?? max(0, min(selectedLineIndex, lines.count - 1))
-      let line = lines[lineIdx]
-      guard !line.episodes.isEmpty else { return }
-      let epIdx: Int
-      if !MarcoHistoryItem.isGenericEpisodeName(hist.episode),
-         let nameIdx = line.episodes.firstIndex(where: { $0.name == hist.episode }) {
-        epIdx = nameIdx
-      } else if sortByScrapedEpisode && line.name == activeLine?.name {
-        let ordered = orderedIndexedEpisodes
-        if !ordered.isEmpty {
-          let clamped = max(0, min(hist.index, ordered.count - 1))
-          epIdx = ordered[clamped].originalIndex
-        } else {
-          epIdx = max(0, min(hist.index, line.episodes.count - 1))
-        }
-      } else {
-        epIdx = max(0, min(hist.index, line.episodes.count - 1))
-      }
-      launchPlayback(line: line, episodeIndex: epIdx, resumeMs: effectiveResumeMs(for: hist))
+    if let hist = effectiveHistory,
+       let matched = resolveResumedEpisode(for: hist) {
+      launchPlayback(
+        line: matched.line,
+        episodeIndex: matched.originalIndex,
+        resumeMs: effectiveResumeMs(for: hist)
+      )
       return
     }
     guard let line = activeLine, !line.episodes.isEmpty else { return }
