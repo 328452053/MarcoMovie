@@ -680,7 +680,7 @@ final class MarcoPosterImageCache {
     if !norm.isEmpty {
       return norm
     }
-    return t.isEmpty ? "" : "title|\(t)|\(y)"
+    return t.isEmpty ? "" : "title_v2|\(t)|\(y)"
   }
 
   /// Synchronous O(1) memory lookup by raw URL + decode tier (also checks larger tiers for instant reuse).

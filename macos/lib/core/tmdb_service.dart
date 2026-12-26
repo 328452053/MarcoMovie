@@ -1129,9 +1129,19 @@ class TmdbArtworkService {
   static String _cleanTitleCore(String input, {required bool stripBrackets}) {
     var s = input.replaceAll(_htmlTagRe, ' ');
     if (stripBrackets) {
-      s = s.replaceAll(_bracketsRe, ' ');
+      final innermostRe = RegExp(r'[\(（\[【][^\(\)（）\[\]【】]*[\)）\]】]');
+      for (int i = 0; i < 4; i++) {
+        final next = s.replaceAll(innermostRe, ' ');
+        if (next == s) break;
+        s = next;
+      }
+      s = s.replaceAll(RegExp(r'[\(\)（）\[\]【】]'), ' ');
     }
     s = s.replaceAll(_bookTitleQuotesRe, ' ');
+    s = s.replaceAll(
+      RegExp(r'(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])'),
+      '',
+    );
 
     final hadNoiseBefore = s;
     s = s
@@ -1162,6 +1172,10 @@ class TmdbArtworkService {
         .replaceAll(_edgePunctRe, '')
         .replaceAll(_multiSpaceRe, ' ')
         .trim();
+    candidate = candidate.replaceFirstMapped(
+      RegExp(r'^(.{2,18}?)\s+\1(?=\s|$)', caseSensitive: false),
+      (m) => m.group(1)!,
+    );
 
     // Handle dot-separated scene release titles like `Dune.Part.Two.2024.2160p`.
     if (candidate != hadNoiseBefore &&
@@ -1290,6 +1304,19 @@ class TmdbArtworkService {
         .replaceAll('Ⅷ', '8')
         .replaceAll('Ⅸ', '9')
         .replaceAll('Ⅹ', '10');
+    s = s.replaceAllMapped(
+      RegExp(
+        r'(?<=[\u4e00-\u9fff\s·:：\-—])(III|II|IV|VI|V)(?=$|[\u4e00-\u9fff\s·:：\-—\(（\[【])',
+      ),
+      (m) => switch (m.group(1)) {
+        'II' => '2',
+        'III' => '3',
+        'IV' => '4',
+        'V' => '5',
+        'VI' => '6',
+        _ => m.group(0)!,
+      },
+    );
     s = s.replaceAll(_matchStripRe, '').toLowerCase();
     return s;
   }
@@ -2940,6 +2967,23 @@ class TmdbArtworkService {
         }
       } else {
         score += _tokenOverlapScore(targetTitle, m.title, m.originalTitle);
+      }
+
+      // Strongly prefer matching sequel numbers (`斗罗大陆2` -> `斗罗大陆II绝世唐门`)
+      // and penalize bare franchise roots (`斗罗大陆`) or wrong sequel numbers.
+      final seqRe = RegExp(
+        r'^([\u4e00-\u9fffA-Za-z]{2,}?)([0-9]{1,2})(?:$|(?=[\u4e00-\u9fffA-Za-z]))',
+      );
+      final tSeq = seqRe.firstMatch(targetNorm);
+      final cSeq = seqRe.firstMatch(titleNorm) ?? seqRe.firstMatch(cleanedTitleNorm);
+      if (tSeq != null) {
+        if (cSeq != null &&
+            cSeq.group(1) == tSeq.group(1) &&
+            cSeq.group(2) == tSeq.group(2)) {
+          score += 25.0;
+        } else if (cSeq == null || cSeq.group(2) != tSeq.group(2)) {
+          score -= 40.0;
+        }
       }
     }
 

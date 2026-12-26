@@ -3543,7 +3543,7 @@ class MacosHeadlessCoreBridge {
     final digest = sha256
         .convert(
           utf8.encode(
-            'poster|$effectiveUrl|$effectiveTitle|$effectiveYear|$preferHd',
+            'poster_v2|$effectiveUrl|$effectiveTitle|$effectiveYear|$preferHd',
           ),
         )
         .toString()
@@ -3570,64 +3570,135 @@ class MacosHeadlessCoreBridge {
         isLandscape: false,
       );
     } else {
-      if (preferHd && effectiveTitle.isNotEmpty) {
+      if (effectiveUrl.isEmpty && effectiveTitle.isNotEmpty) {
+        // When the source provides no poster URL (e.g. netdisk search sites),
+        // prefer verified official domestic databases first, then configured
+        // TMDB (with strict title verification), and only lastly fall back to
+        // caption-verified image search.
         try {
-          bytes = await PosterLoader.loadHdByTitle(
+          bytes = await PosterLoader.loadVerifiedByTitle(
             effectiveTitle,
-            rawUrl: effectiveUrl,
             year: effectiveYear,
           );
         } catch (_) {}
-      }
-      if (bytes == null || bytes.isEmpty) {
-        try {
-          bytes = await PosterLoader.load(
-            effectiveUrl,
-            title: effectiveTitle,
-            year: effectiveYear,
-          );
-        } catch (_) {}
-      }
-      if ((bytes == null || bytes.isEmpty) && effectiveTitle.isNotEmpty) {
-        try {
-          bytes = await PosterLoader.loadHdByTitle(
-            effectiveTitle,
-            rawUrl: effectiveUrl,
-            year: effectiveYear,
-          );
-        } catch (_) {}
-      }
-      if ((bytes == null || bytes.isEmpty) &&
-          effectiveTitle.isNotEmpty &&
-          TmdbArtworkService.currentConfig.isConfigured) {
-        try {
-          final preferTv = TmdbArtworkService.inferPreferTv(effectiveTitle);
-          final cachedTmdb = TmdbArtworkService.instance.peekCachedArtwork(
-            title: effectiveTitle,
-            year: effectiveYear,
-            preferTv: preferTv,
-          );
-          final tmdbMatch = cachedTmdb ??
-              await TmdbArtworkService.instance
-                  .resolveArtwork(
-                    effectiveTitle,
-                    year: effectiveYear,
-                    preferTv: preferTv ? true : null,
-                    fetchLandscapePoster: false,
+        if ((bytes == null || bytes.isEmpty) &&
+            TmdbArtworkService.currentConfig.isConfigured) {
+          try {
+            final preferTv = TmdbArtworkService.inferPreferTv(effectiveTitle);
+            final cachedTmdb = TmdbArtworkService.instance.peekCachedArtwork(
+              title: effectiveTitle,
+              year: effectiveYear,
+              preferTv: preferTv,
+            );
+            final tmdbMatch = cachedTmdb ??
+                await TmdbArtworkService.instance
+                    .resolveArtwork(
+                      effectiveTitle,
+                      year: effectiveYear,
+                      preferTv: preferTv ? true : null,
+                      fetchLandscapePoster: false,
+                    )
+                    .timeout(const Duration(seconds: 7));
+            final tmdbTitleMatches = tmdbMatch != null &&
+                (PosterLoader.isSameWorkTitle(tmdbMatch.title, effectiveTitle) ||
+                    (tmdbMatch.originalTitle.isNotEmpty &&
+                        PosterLoader.isSameWorkTitle(
+                          tmdbMatch.originalTitle,
+                          effectiveTitle,
+                        )));
+            final tmdbPosterUrl = tmdbTitleMatches
+                ? rewriteTmdbImageUrlToActiveMirror(
+                    tmdbMatch.posterUrl,
+                    preferLandscape: false,
                   )
-                  .timeout(const Duration(seconds: 7));
-          final tmdbPosterUrl = rewriteTmdbImageUrlToActiveMirror(
-            tmdbMatch?.posterUrl ?? '',
-            preferLandscape: false,
-          );
-          if (tmdbPosterUrl.isNotEmpty) {
+                : '';
+            if (tmdbPosterUrl.isNotEmpty) {
+              bytes = await PosterLoader.load(
+                tmdbPosterUrl,
+                title: effectiveTitle,
+                year: effectiveYear,
+              );
+            }
+          } catch (_) {}
+        }
+        if (bytes == null || bytes.isEmpty) {
+          try {
+            bytes = await PosterLoader.loadHdByTitle(
+              effectiveTitle,
+              rawUrl: '',
+              year: effectiveYear,
+            );
+          } catch (_) {}
+        }
+      } else {
+        if (preferHd && effectiveTitle.isNotEmpty) {
+          try {
+            bytes = await PosterLoader.loadHdByTitle(
+              effectiveTitle,
+              rawUrl: effectiveUrl,
+              year: effectiveYear,
+            );
+          } catch (_) {}
+        }
+        if (bytes == null || bytes.isEmpty) {
+          try {
             bytes = await PosterLoader.load(
-              tmdbPosterUrl,
+              effectiveUrl,
               title: effectiveTitle,
               year: effectiveYear,
             );
-          }
-        } catch (_) {}
+          } catch (_) {}
+        }
+        if ((bytes == null || bytes.isEmpty) && effectiveTitle.isNotEmpty) {
+          try {
+            bytes = await PosterLoader.loadHdByTitle(
+              effectiveTitle,
+              rawUrl: effectiveUrl,
+              year: effectiveYear,
+            );
+          } catch (_) {}
+        }
+        if ((bytes == null || bytes.isEmpty) &&
+            effectiveTitle.isNotEmpty &&
+            TmdbArtworkService.currentConfig.isConfigured) {
+          try {
+            final preferTv = TmdbArtworkService.inferPreferTv(effectiveTitle);
+            final cachedTmdb = TmdbArtworkService.instance.peekCachedArtwork(
+              title: effectiveTitle,
+              year: effectiveYear,
+              preferTv: preferTv,
+            );
+            final tmdbMatch = cachedTmdb ??
+                await TmdbArtworkService.instance
+                    .resolveArtwork(
+                      effectiveTitle,
+                      year: effectiveYear,
+                      preferTv: preferTv ? true : null,
+                      fetchLandscapePoster: false,
+                    )
+                    .timeout(const Duration(seconds: 7));
+            final tmdbTitleMatches = tmdbMatch != null &&
+                (PosterLoader.isSameWorkTitle(tmdbMatch.title, effectiveTitle) ||
+                    (tmdbMatch.originalTitle.isNotEmpty &&
+                        PosterLoader.isSameWorkTitle(
+                          tmdbMatch.originalTitle,
+                          effectiveTitle,
+                        )));
+            final tmdbPosterUrl = tmdbTitleMatches
+                ? rewriteTmdbImageUrlToActiveMirror(
+                    tmdbMatch.posterUrl,
+                    preferLandscape: false,
+                  )
+                : '';
+            if (tmdbPosterUrl.isNotEmpty) {
+              bytes = await PosterLoader.load(
+                tmdbPosterUrl,
+                title: effectiveTitle,
+                year: effectiveYear,
+              );
+            }
+          } catch (_) {}
+        }
       }
     }
 
@@ -7128,6 +7199,7 @@ class MacosHeadlessCoreBridge {
       } catch (_) {}
       for (final sub in const [
         'marco_native_poster_v1',
+        'marco_poster_cache_v7',
         'marco_poster_cache_v6',
       ]) {
         try {

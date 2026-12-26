@@ -409,9 +409,9 @@ struct MarcoDiscoverView: View {
     let curatedFirstMod = store.curatedModules.first?.id ?? ""
     let curatedFirstVid = store.curatedModules.first?.videos.first?.id ?? ""
     let curatedLastMod = store.curatedModules.last?.id ?? ""
-    let curatedBackdrops = store.curatedModules.prefix(4).compactMap { $0.videos.first?.backdrop }.joined(separator: ",")
-    let curatedCleanBackdrops = store.curatedModules.prefix(4).compactMap { $0.videos.first?.cleanBackdrop }.joined(separator: ",")
-    let curatedClearLogos = store.curatedModules.prefix(4).compactMap { mod in
+    let curatedBackdrops = store.curatedModules.prefix(8).compactMap { $0.videos.first?.backdrop }.joined(separator: ",")
+    let curatedCleanBackdrops = store.curatedModules.prefix(8).compactMap { $0.videos.first?.cleanBackdrop }.joined(separator: ",")
+    let curatedClearLogos = store.curatedModules.prefix(8).compactMap { mod in
       mod.videos.first.map { "\($0.clearLogoPath)|\($0.clearLogoUrl)" }
     }.joined(separator: ",")
     let curatedVideoCount = store.curatedModules.reduce(0) { $0 + $1.videos.count }
@@ -424,7 +424,7 @@ struct MarcoDiscoverView: View {
     guard signature != lastComputedSignature else { return }
     let nonEmptyCurated = store.curatedModules.filter { !$0.videos.isEmpty }
     cachedCuratedModules = store.settings.showCuratedDiscovery ? nonEmptyCurated : []
-    cachedShowcaseEntries = computeShowcaseEntries(nonEmptyCurated: nonEmptyCurated)
+    cachedShowcaseEntries = computeShowcaseEntries(nonEmptyCurated: cachedCuratedModules)
     cachedEditorialCollections = computeEditorialCollections(nonEmptyCurated: nonEmptyCurated)
     cachedIndexedHomeVideos = marcoDiscoverIndexedVideos(store.homeVideos, prefix: "home")
     lastComputedSignature = signature
@@ -448,18 +448,23 @@ struct MarcoDiscoverView: View {
       )
     }
 
-    for video in store.homeVideos.prefix(3) {
-      appendUnique(video, curated: false, badge: "片源热映")
-      if result.count >= 6 { return result }
-    }
-    for module in nonEmptyCurated.prefix(4) {
+    // 优先使用精选发现榜单（豆瓣热播剧、本周趋势、豆瓣高分、烂番茄等）填充全部 6 张巨幕大图，
+    // 避免采集站/网盘源首页频繁更新的微短剧占领顶部巨幕。
+    for module in nonEmptyCurated {
       if let first = module.videos.first {
         appendUnique(first, curated: true, badge: module.title)
         if result.count >= 6 { return result }
       }
     }
-    for video in store.homeVideos.dropFirst(3).prefix(4) {
-      appendUnique(video, curated: false, badge: "今日焦点")
+    for module in nonEmptyCurated {
+      if module.videos.count > 1 {
+        appendUnique(module.videos[1], curated: true, badge: module.title)
+        if result.count >= 6 { return result }
+      }
+    }
+    // 仅当用户关闭「精选发现」或榜单尚未返回时，才回退使用当前片源首页条目补齐。
+    for video in store.homeVideos.prefix(6) {
+      appendUnique(video, curated: false, badge: result.count < 3 ? "片源热映" : "今日焦点")
       if result.count >= 6 { return result }
     }
     return result

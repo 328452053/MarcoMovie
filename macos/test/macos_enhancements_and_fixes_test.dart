@@ -15,6 +15,7 @@ import 'package:marco_movie/core/series_scraper.dart';
 import 'package:marco_movie/core/storage_service.dart';
 import 'package:marco_movie/core/stylized_clearlogo_service.dart';
 import 'package:marco_movie/core/tmdb_service.dart';
+import 'package:marco_movie/ui/poster_image.dart';
 
 class _StubHttpClient extends http.BaseClient {
   final Future<http.Response> Function(http.BaseRequest req) handler;
@@ -1133,6 +1134,81 @@ void main() {
         expect(picked, isNotNull);
         expect(picked!.animeId, '4874577');
         expect(picked.animeTitle, contains('from tencent'));
+      },
+    );
+
+    test(
+      'netdisk dirty title cleaning, sequel separation, and strict Bing caption matching prevent wrong search posters',
+      () {
+        // 1. Nested brackets & anti-censorship spaces emitted by ypanso/netdisk sources
+        expect(
+          PosterLoader.cleanTitleForQuery('斗罗大陆 2 [[国漫] 斗 罗 大 陆 2 绝世唐门]'),
+          '斗罗大陆 2',
+        );
+        expect(
+          PosterLoader.cleanTitleForQuery('斗罗大陆 2 [国漫] 斗 罗 大 陆 2 绝世唐门'),
+          '斗罗大陆 2 绝世唐门',
+        );
+        expect(
+          PosterLoader.cleanTitleForQuery('斗罗大陆 2 [斗 罗 大陆 2]'),
+          '斗罗大陆 2',
+        );
+        expect(
+          PosterLoader.cleanTitleForQuery('【流浪地球2】'),
+          '流浪地球2',
+        );
+        expect(
+          TmdbArtworkService.cleanSearchTitle('斗罗大陆 2 [[国漫] 斗 罗 大 陆 2 绝世唐门]'),
+          '斗罗大陆 2',
+        );
+        expect(
+          TmdbArtworkService.cleanSearchTitle('斗罗大陆 2 [国漫] 斗 罗 大 陆 2 绝世唐门'),
+          '斗罗大陆 2 绝世唐门',
+        );
+
+        // 2. Sequel number matching: reject bare franchise root (`斗罗大陆` live-action)
+        //    and wrong sequels (`斗罗大陆3`), while matching sequel subtitle (`斗罗大陆Ⅱ绝世唐门`)
+        expect(
+          PosterLoader.isSameWorkTitle('斗罗大陆', '斗罗大陆 2'),
+          isFalse,
+        );
+        expect(
+          PosterLoader.isSameWorkTitle('斗罗大陆3 龙王传说', '斗罗大陆 2'),
+          isFalse,
+        );
+        expect(
+          PosterLoader.isSameWorkTitle('斗罗大陆Ⅱ绝世唐门 年番1', '斗罗大陆 2'),
+          isTrue,
+        );
+        expect(
+          PosterLoader.isSameWorkTitle('斗罗大陆Ⅱ绝世唐门 剧场版', '斗罗大陆 2'),
+          isFalse,
+        );
+        expect(
+          PosterLoader.isSameWorkTitle(
+            '斗罗大陆Ⅱ绝世唐门 年番1',
+            '斗罗大陆 2 [[国漫] 斗 罗 大 陆 2 ...]',
+          ),
+          isTrue,
+        );
+
+        // 3. Bing caption filter blocks unrelated movies (`八仙！`, `熊出没`) and year-collision (`斗罗大陆2021`)
+        expect(
+          PosterLoader.matchesBingPosterCaption('电影《八仙！》7月24日官方海报', '斗罗大陆 2'),
+          isFalse,
+        );
+        expect(
+          PosterLoader.matchesBingPosterCaption('《熊出没》春节档动画电影海报', '斗罗大陆 2'),
+          isFalse,
+        );
+        expect(
+          PosterLoader.matchesBingPosterCaption('《斗罗大陆》2021电视剧官方海报', '斗罗大陆 2'),
+          isFalse,
+        );
+        expect(
+          PosterLoader.matchesBingPosterCaption('《斗罗大陆2绝世唐门》动画官方海报', '斗罗大陆 2'),
+          isTrue,
+        );
       },
     );
   });

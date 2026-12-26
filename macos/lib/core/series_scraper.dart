@@ -800,15 +800,31 @@ class SeriesScraper {
     return s;
   }
 
+  static String _stripNestedBrackets(String input) {
+    var s = input;
+    final innermostRe = RegExp(r'[\(（\[【][^\(\)（）\[\]【】]*[\)）\]】]');
+    for (int i = 0; i < 4; i++) {
+      final next = s.replaceAll(innermostRe, ' ');
+      if (next == s) break;
+      s = next;
+    }
+    return s.replaceAll(RegExp(r'[\(\)（）\[\]【】]'), ' ');
+  }
+
   /// Cleans a series title for comparison while normalizing sequel Roman
   /// numerals and stripping broadcast suffixes (`年番1`, `动态漫画`, quality tags,
   /// trailing year). Call [isMotionComicText] BEFORE calling this.
   static String normalizeWorkCoreTitle(String rawTitle) {
-    var s = rawTitle
-        .replaceAll(RegExp(r'<[^>]+>'), '')
-        .replaceAll(RegExp(r'\s*from\s+[A-Za-z0-9_.\-]+\s*$', caseSensitive: false), '')
-        .replaceAll(RegExp(r'_360百科.*$|-360百科.*$|_百度百科.*$'), '')
-        .replaceAll(RegExp(r'[\(（\[【].*?[\)）\]】]'), '')
+    var s = _stripNestedBrackets(
+      rawTitle
+          .replaceAll(RegExp(r'<[^>]+>'), '')
+          .replaceAll(RegExp(r'\s*from\s+[A-Za-z0-9_.\-]+\s*$', caseSensitive: false), '')
+          .replaceAll(RegExp(r'_360百科.*$|-360百科.*$|_百度百科.*$'), ''),
+    )
+        .replaceAll(
+          RegExp(r'(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])'),
+          '',
+        )
         .replaceAll(_motionComicRe, '')
         .replaceAll(
           RegExp(
@@ -844,6 +860,11 @@ class SeriesScraper {
         )
         .replaceAll(RegExp(r'(?:19|20)\d{2}\s*$'), '')
         .trim();
+    s = s.replaceAll(RegExp(r'\s+'), ' ').trim();
+    s = s.replaceFirstMapped(
+      RegExp(r'^(.{2,18}?)\s+\1(?=\s|$)', caseSensitive: false),
+      (m) => m.group(1)!,
+    );
     s = normalizeSequelNumerals(s);
     return s
         .replaceAll(RegExp(r'[《》〈〉「」『』"“”\x27‘’：:·—\-\s_!！?？,，.。]'), '')
