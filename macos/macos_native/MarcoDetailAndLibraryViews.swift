@@ -1513,8 +1513,7 @@ struct MarcoDetailView: View {
     let playbackStartIndex: Int
     if sortByScrapedEpisode && line.name == activeLine?.name {
       let ordered = orderedIndexedEpisodes
-      if ordered.count == line.episodes.count,
-         let mappedIdx = ordered.firstIndex(where: { $0.originalIndex == episodeIndex }) {
+      if let mappedIdx = ordered.firstIndex(where: { $0.originalIndex == episodeIndex }) {
         playbackEpisodes = ordered.map(\.episode)
         playbackStartIndex = mappedIdx
       } else {

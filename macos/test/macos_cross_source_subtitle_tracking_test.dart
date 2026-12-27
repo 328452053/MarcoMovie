@@ -277,6 +277,63 @@ void main() {
         expect(content, contains('简体双语字幕'));
       },
     );
+
+    test(
+      'rejects loopback/non-http download URLs and aborts streaming downloads exceeding 6MB',
+      () async {
+        expect(
+          () => OnlineSubtitleService.validateSubtitleDownloadUri(
+            'http://127.0.0.1:8080/sub.srt',
+          ),
+          throwsFormatException,
+        );
+        expect(
+          () => OnlineSubtitleService.validateSubtitleDownloadUri(
+            'file:///etc/passwd',
+          ),
+          throwsFormatException,
+        );
+
+        final tempDir =
+            await Directory.systemTemp.createTemp('marco_sub_bound_');
+        addTearDown(() async {
+          if (await tempDir.exists()) await tempDir.delete(recursive: true);
+        });
+
+        final oversizedStub = _StubClient((req) async {
+          final url = req.url.toString();
+          if (url.contains('api.opensubtitles.com/api/v1/download')) {
+            return http.Response.bytes(
+              utf8.encode(jsonEncode({
+                'link': 'https://cdn.example/huge.srt',
+                'file_name': 'huge.srt',
+              })),
+              200,
+            );
+          }
+          return http.Response.bytes(
+            Uint8List(OnlineSubtitleService.maxSubtitleBytes + 1024),
+            200,
+          );
+        });
+
+        await expectLater(
+          OnlineSubtitleService.downloadAndStage(
+            candidate: const OnlineSubtitleCandidate(
+              provider: 'opensubtitles',
+              id: '99202',
+              title: 'Oversized Sub',
+              language: 'zh-cn',
+              format: 'SRT',
+            ),
+            cacheDir: tempDir,
+            openSubtitlesApiKey: 'test-os',
+            client: oversizedStub,
+          ),
+          throwsFormatException,
+        );
+      },
+    );
   });
 
   group('3. TrackingRatingService (Multi-Platform Ratings & Unified Follow Calendar)', () {

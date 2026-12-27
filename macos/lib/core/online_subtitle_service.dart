@@ -363,17 +363,8 @@ class OnlineSubtitleService {
         throw const HttpException('未获取到可用的直链字幕文件');
       }
 
-      final fileResp = await httpClient.get(
-        Uri.parse(downloadUrl),
-        headers: const <String, String>{'User-Agent': _userAgent},
-      ).timeout(const Duration(seconds: 20));
-      if (fileResp.statusCode < 200 || fileResp.statusCode >= 300) {
-        throw HttpException('字幕文件下载失败 (HTTP ${fileResp.statusCode})');
-      }
-      final bytes = fileResp.bodyBytes;
-      if (bytes.length > maxSubtitleBytes) {
-        throw const FormatException('字幕文件超过 6MB 上限，无法在线加载');
-      }
+      final downloadUri = validateSubtitleDownloadUri(downloadUrl);
+      final bytes = await _downloadBytesBounded(httpClient, downloadUri);
       return await stageSubtitleBytes(
         cacheDir: cacheDir,
         rawBytes: bytes,
@@ -384,6 +375,82 @@ class OnlineSubtitleService {
     } finally {
       if (ownedClient) httpClient.close();
     }
+  }
+
+  /// Validates that an online subtitle direct-download URL uses public HTTP(S)
+  /// without embedded credentials or loopback/private network targets.
+  static Uri validateSubtitleDownloadUri(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null ||
+        (uri.scheme != 'https' && uri.scheme != 'http') ||
+        !uri.hasAuthority ||
+        uri.host.trim().isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      throw const FormatException('不安全或无效的字幕下载地址');
+    }
+    final cleanHost = uri.host
+        .trim()
+        .toLowerCase()
+        .replaceAll('[', '')
+        .replaceAll(']', '');
+    if (cleanHost == 'localhost' ||
+        cleanHost.endsWith('.localhost') ||
+        cleanHost.endsWith('.local') ||
+        cleanHost == '0.0.0.0') {
+      throw const FormatException('禁止从本地或内网地址下载在线字幕');
+    }
+    final ip = InternetAddress.tryParse(cleanHost);
+    if (ip != null) {
+      if (ip.isLoopback || ip.isLinkLocal || ip.isMulticast) {
+        throw const FormatException('禁止从本地或内网地址下载在线字幕');
+      }
+      final raw = ip.rawAddress;
+      if (ip.type == InternetAddressType.IPv4 && raw.length == 4) {
+        final b0 = raw[0];
+        final b1 = raw[1];
+        if (b0 == 0 ||
+            b0 == 10 ||
+            b0 == 127 ||
+            (b0 == 169 && b1 == 254) ||
+            (b0 == 172 && b1 >= 16 && b1 <= 31) ||
+            (b0 == 192 && b1 == 168)) {
+          throw const FormatException('禁止从本地或内网地址下载在线字幕');
+        }
+      } else if (ip.type == InternetAddressType.IPv6 && raw.length == 16) {
+        if ((raw[0] & 0xFE) == 0xFC) {
+          throw const FormatException('禁止从本地或内网地址下载在线字幕');
+        }
+      }
+    }
+    return uri;
+  }
+
+  static Future<Uint8List> _downloadBytesBounded(
+    http.Client httpClient,
+    Uri downloadUri,
+  ) async {
+    final req = http.Request('GET', downloadUri)
+      ..headers['User-Agent'] = _userAgent;
+    final streamed =
+        await httpClient.send(req).timeout(const Duration(seconds: 20));
+    if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
+      throw HttpException('字幕文件下载失败 (HTTP ${streamed.statusCode})');
+    }
+    final declaredLen = streamed.contentLength;
+    if (declaredLen != null && declaredLen > maxSubtitleBytes) {
+      throw const FormatException('字幕文件超过 6MB 上限，无法在线加载');
+    }
+    final builder = BytesBuilder(copy: false);
+    var total = 0;
+    await for (final chunk
+        in streamed.stream.timeout(const Duration(seconds: 20))) {
+      total += chunk.length;
+      if (total > maxSubtitleBytes) {
+        throw const FormatException('字幕文件超过 6MB 上限，无法在线加载');
+      }
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
   }
 
   /// Stages raw subtitle bytes (including ZIP archives) into a clean UTF-8
@@ -433,7 +500,12 @@ class OnlineSubtitleService {
     OnlineSubtitleCandidate? candidate,
     bool privateSession = false,
   }) async {
-    final archive = ZipDecoder().decodeBytes(zipBytes);
+    final Archive archive;
+    try {
+      archive = ZipDecoder().decodeBytes(zipBytes);
+    } on Object {
+      throw const FormatException('无效或已损坏的 ZIP 字幕压缩包');
+    }
     final entries = <({ArchiveFile file, String baseName, int score})>[];
     var scanned = 0;
     for (final file in archive.files) {
@@ -460,9 +532,15 @@ class OnlineSubtitleService {
     entries.sort((a, b) => b.score.compareTo(a.score));
 
     Object? lastError;
+    var totalInflatedBytes = 0;
     for (final item in entries.take(_maxZipCandidatesTried)) {
       try {
         final bytes = item.file.content;
+        totalInflatedBytes += bytes.length;
+        if (bytes.length > maxSubtitleBytes ||
+            totalInflatedBytes > maxSubtitleBytes * 2) {
+          throw const FormatException('ZIP 字幕解压后超过安全大小上限');
+        }
         return await _stageSingleSubtitle(
           cacheDir: cacheDir,
           rawBytes: bytes,
