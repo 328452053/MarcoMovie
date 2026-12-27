@@ -1,3 +1,4 @@
+import 'core/windows_gpu_profile.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show DisplayFeatureType, PlatformDispatcher, PointerDeviceKind;
@@ -149,6 +150,7 @@ void _applyWinningBootstrapSideEffects(MarcoAppBootstrapResult result) {
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   configureWindowsDataDirOverride(args);
+  if (Platform.isWindows) unawaited(WindowsGpuProfile.initialize());
   AppLog.init();
   MarcoLaunchDiagnostics.record('dart_main');
   FlutterError.onError = (FlutterErrorDetails details) {
