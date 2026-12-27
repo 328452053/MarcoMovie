@@ -10346,17 +10346,40 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         site.isPrivate = store.isPrivacySpaceUnlocked
         let command = #"{"type":"msg","title":"源内菜单","msg":"我的夸克配置"}"#
         let item = CmsVideo(id: command, title: "夸克网盘", tag: "action")
+        func waitForTransition(_ message: String, until ready: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(6)
+            while !ready() && Date() < deadline {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            guard ready() else {
+                XCTFail(message)
+                throw NSError(domain: "SourceMenuTransition", code: 1)
+            }
+        }
+
         for _ in 0..<2 {
             SourceConfigCenterDetailViewController.presentOrPush(from: home, store: store, site: site, initialItem: item)
-            await settle(seconds: 0.85)
             let page = try XCTUnwrap(nav.topViewController as? SourceConfigCenterDetailViewController)
+            try await waitForTransition("Source dialog did not finish presenting") {
+                guard let alert = page.presentedViewController as? UIAlertController else { return false }
+                return alert.viewIfLoaded?.window != nil && !alert.isBeingPresented
+                    && alert.transitionCoordinator == nil && nav.transitionCoordinator == nil
+            }
             let dialog = try XCTUnwrap(page.presentedViewController as? UIAlertController)
             XCTAssertEqual(dialog.title, "源内菜单")
             XCTAssertEqual(dialog.message, "我的夸克配置")
-            dialog.dismiss(animated: false)
-            await settle(seconds: 0.12)
+            let presenter = try XCTUnwrap(dialog.presentingViewController)
+            let dismissal = expectation(description: "UIKit dismissed the source dialog")
+            presenter.dismiss(animated: false) { dismissal.fulfill() }
+            await fulfillment(of: [dismissal], timeout: 6)
+            try await waitForTransition("Dialog was reopened or blocked Back") {
+                page.presentedViewController == nil && nav.transitionCoordinator == nil
+            }
             XCTAssertNil(page.presentedViewController)
-            nav.popViewController(animated: false)
+            XCTAssertTrue(nav.popViewController(animated: false) === page)
+            try await waitForTransition("Navigation did not return to the original page") {
+                nav.topViewController === home && home.viewIfLoaded?.window != nil && nav.transitionCoordinator == nil
+            }
             XCTAssertTrue(nav.topViewController === home)
             XCTAssertEqual(nav.viewControllers.count, 1)
         }

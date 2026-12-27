@@ -5008,6 +5008,8 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
         let vc = SourceConfigCenterDetailViewController(store: store, site: site)
         vc.initialItem = initialItem
         if let nav = presenter.navigationController {
+            if let current = nav.topViewController as? SourceConfigCenterDetailViewController,
+               SourceConfigRoute.sameSite(current.site, site), current.initialItem == initialItem { return }
             nav.pushViewController(vc, animated: true)
             return
         }
@@ -5076,7 +5078,14 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
         super.viewDidAppear(animated)
         guard !openedInitialItem, let initialItem else { return }
         openedInitialItem = true
-        handleTapConfigItem(initialItem, sourceView: liveItemsCard)
+        // UIKit finishes committing the push after viewDidAppear returns.
+        // Avoid nesting the menu presentation inside that transition.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.viewIfLoaded?.window != nil,
+                  self.presentedViewController == nil, !self.isMovingFromParent,
+                  self.navigationController?.topViewController === self else { return }
+            self.handleTapConfigItem(initialItem, sourceView: self.liveItemsCard)
+        }
     }
 
     public override func viewDidDisappear(_ animated: Bool) {
