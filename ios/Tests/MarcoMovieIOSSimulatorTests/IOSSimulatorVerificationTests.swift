@@ -7888,9 +7888,17 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertFalse(pill.isArcFanPresentedForTesting, "Upward card fan overlay must dismiss cleanly")
 
         // Verify scroll-down hides Dynamic Pill into a subtle bottom-edge blur mist + borderless floating official Brand Wordmark,
-        // and scroll-stop blooms upward smoothly back into the full Dynamic Pill
+        // and holds the logo across drag end, idle, inertia and bounce until a reverse drag.
         let fullWidth = pill.outerCapsuleViewForTesting.bounds.width
-        pill.setScrollMinimized(true, animated: false)
+        coordinator.beginHomeDockDrag(at: 0)
+        coordinator.updateHomeScrollOffset(140, isDragging: true)
+        coordinator.settleHomeDockAfterDrag()
+        XCTAssertTrue(pill.isScrollMinimized)
+        coordinator.updateHomeScrollOffset(310, isDragging: false, isDecelerating: true)
+        coordinator.updateHomeScrollOffset(265, isDragging: false, isDecelerating: true)
+        coordinator.settleHomeDockAfterDrag()
+        coordinator.updateHomeScrollOffset(260, isDragging: false)
+        await settle(seconds: 0.75)
         window.layoutIfNeeded()
         XCTAssertTrue(pill.isScrollMinimized)
         XCTAssertLessThan(pill.outerCapsuleViewForTesting.bounds.width, fullWidth - 40.0, "Scrolled shell footprint must contract toward floating logo anchor")
@@ -7900,7 +7908,12 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertFalse(pill.slimBrandButtonForTesting.isHidden, "Borderless official Brand Wordmark must float over bottom mist while scrolling")
         XCTAssertGreaterThan(pill.slimBrandButtonForTesting.alpha, 0.9)
         _ = try await captureWindow(window, filename: "\(env.prefix)_25c_dynamic_pill_bottom_mist.png", settleSeconds: 0.20)
-        pill.setScrollMinimized(false, animated: false)
+        coordinator.beginHomeDockDrag(at: 260)
+        coordinator.updateHomeScrollOffset(257, isDragging: true)
+        XCTAssertTrue(pill.isScrollMinimized)
+        coordinator.updateHomeScrollOffset(251, isDragging: true)
+        coordinator.settleHomeDockAfterDrag()
+        await settle(seconds: 0.75)
         window.layoutIfNeeded()
         XCTAssertFalse(pill.isScrollMinimized)
         XCTAssertGreaterThan(pill.outerCapsuleViewForTesting.alpha, 0.95)

@@ -11997,6 +11997,10 @@ public final class HomeViewController: UIViewController,
 
     // MARK: - Scroll Handling (120Hz Zero-Allocation Path: Full-Screen Backdrop Fade, Smooth Ink, Overscroll & Dock Morph)
 
+    public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        marcoRootCoordinator?.beginHomeDockDrag(at: scrollView.contentOffset.y + scrollView.contentInset.top)
+    }
+
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         let offsetY = scrollView.contentOffset.y
         let effectiveOffsetY = offsetY + scrollView.contentInset.top
@@ -12016,7 +12020,8 @@ public final class HomeViewController: UIViewController,
         // 3. Forward scroll offset to compact floating dock scroll-shrink morph
         marcoRootCoordinator?.updateHomeScrollOffset(
             effectiveOffsetY,
-            isDragging: scrollView.isDragging || scrollView.isTracking || scrollView.isDecelerating
+            isDragging: scrollView.isDragging,
+            isDecelerating: scrollView.isDecelerating
         )
 
         // 4. Hero 3-plane 120Hz pure-GPU CATransform3D vertical parallax + top-anchored pull elastic zoom
