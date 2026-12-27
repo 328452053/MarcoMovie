@@ -32,6 +32,8 @@ import 'storage_file_store.dart';
 import 'webdav_bind_crypto.dart';
 import 'artwork/hero_artwork_coordinator.dart';
 import 'windows_window_bounds.dart';
+import 'windows_video_quality.dart';
+import 'windows_gpu_profile.dart';
 
 export 'storage_file_store.dart';
 
@@ -1014,6 +1016,12 @@ class StorageService {
   bool get episodesDescending => _prefs.getBool(keyEpisodesDescending) ?? false;
   double get playSpeed =>
       (_prefs.getDouble(keyPlaySpeed) ?? 1.0).clamp(minPlaySpeed, maxPlaySpeed);
+  bool get windowsSeamlessEpisodes =>
+      _prefs.getBool('windows_seamless_episodes') ?? true;
+  Future<void> setWindowsSeamlessEpisodes(bool value) async {
+    await _prefs.setBool('windows_seamless_episodes', value);
+  }
+
   bool get autoNext => _prefs.getBool(keyAutoNext) ?? true;
   int get skipIntroSec => (_prefs.getInt(keySkipIntroSec) ?? 0).clamp(0, 600);
   int get skipOutroSec => (_prefs.getInt(keySkipOutroSec) ?? 0).clamp(0, 600);
@@ -1115,6 +1123,24 @@ class StorageService {
       WindowsPlaybackEngine.fromId(
         _prefs.getString(WindowsPlaybackEngine.prefKey),
       ).id;
+  bool get windowsAutomaticEngine =>
+      !_prefs.containsKey(WindowsPlaybackEngine.prefKey);
+  WindowsPlaybackEngine get windowsVodEngine {
+    if (!windowsAutomaticEngine) {
+      return WindowsPlaybackEngine.fromId(windowsPlaybackEngine);
+    }
+    // Preserve explicit MPV picture and sound choices across upgrades.
+    final quality = _prefs.getString(WindowsVideoQualityController.prefKeyQualityPreset);
+    final anime = Anime4kPreset.fromId(_prefs.getString(Anime4kController.prefKeyPreset));
+    final gpu = WindowsGpuProfile.current.value;
+    if ((quality != null && !WindowsVideoQualityController.locked(WindowsQualityPreset.fromId(quality))) ||
+        AudioLoudnessPreset.fromId(_prefs.getString(
+            WindowsVideoQualityController.prefKeyLoudnessPreset)) != AudioLoudnessPreset.off ||
+        (anime != Anime4kPreset.off && gpu?.lock(anime.index, 0, 0) == null)) {
+      return WindowsPlaybackEngine.mpv;
+    }
+    return WindowsPlaybackEngine.mdk;
+  }
   String get iosPlaybackEngineMode =>
       IosPlaybackEngineMode.fromId(
         _prefs.getString(IosMpvProfile.prefKeyEngineMode),
@@ -3397,6 +3423,10 @@ class StorageService {
     await _prefs.setString(keyPlayerKernel, kernel.trim());
   }
   Future<void> setWindowsPlaybackEngine(String engine) async {
+    if (engine == 'auto') {
+      await _prefs.remove(WindowsPlaybackEngine.prefKey);
+      return;
+    }
     final normalized = WindowsPlaybackEngine.fromId(engine).id;
     await _prefs.setString(WindowsPlaybackEngine.prefKey, normalized);
   }

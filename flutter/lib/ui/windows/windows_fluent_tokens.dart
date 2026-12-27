@@ -156,6 +156,7 @@ class WinFluentTokens {
             ? (elevated ? const Color(0x2AFFF5E6) : const Color(0x1CFFF5E6))
             : (elevated ? const Color(0x261F1914) : const Color(0x181F1914)));
     return BoxDecoration(
+      color: glazeBottom,
       gradient: LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
@@ -163,7 +164,7 @@ class WinFluentTokens {
       ),
       borderRadius: BorderRadius.circular(radius),
       border: Border.all(color: rim, width: 1.0),
-      boxShadow: elevated
+      boxShadow: !dark ? null : elevated
           ? <BoxShadow>[
               BoxShadow(
                 color: Colors.black.withValues(alpha: dark ? 0.42 : 0.09),
@@ -247,7 +248,7 @@ class WinFrostedCeramic extends StatelessWidget {
       height: height,
       decoration: BoxDecoration(
         borderRadius: borderRadius,
-        boxShadow: elevated
+        boxShadow: elevated && isDark && winDark(context)
             ? <BoxShadow>[
                 BoxShadow(
                   color: Colors.black.withValues(alpha: isDark ? 0.46 : 0.13),
@@ -280,6 +281,12 @@ class WinFrostedCeramic extends StatelessWidget {
               fit: StackFit.passthrough,
               children: [
                 Material(type: MaterialType.transparency, child: content),
+                if (!isDark)
+                  Positioned(
+                    bottom: 1, left: radius * .65, right: radius * .65,
+                    height: 1,
+                    child: const IgnorePointer(child: ColoredBox(color: Color(0x140F0D09))),
+                  ),
                 Positioned(
                   top: 0,
                   left: radius * 0.4,
@@ -427,7 +434,7 @@ class _WinFluentButtonState extends State<WinFluentButton> {
     }
 
     final radius = widget.cinemaCta
-        ? 8.0
+        ? WinFluentTokens.radiusControl
         : (widget.compact ? 6.0 : WinFluentTokens.radiusControl);
 
     return MouseRegion(
@@ -456,16 +463,8 @@ class _WinFluentButtonState extends State<WinFluentButton> {
             border: border == Colors.transparent
                 ? null
                 : Border.all(color: border, width: 1),
-            boxShadow: (widget.cinemaCta && enabled)
-                ? <BoxShadow>[
-                    BoxShadow(
-                      color: Colors.black.withValues(
-                        alpha: _hovered ? 0.36 : 0.24,
-                      ),
-                      blurRadius: _hovered ? 18 : 12,
-                      offset: const Offset(0, 5),
-                    ),
-                  ]
+            gradient: widget.cinemaCta && enabled
+                ? winButtonFinish(bg, _pressed)
                 : null,
           ),
           child: Row(
@@ -812,5 +811,16 @@ Future<T?> showWinFluentDialog<T>({
         ),
       );
     },
+  );
+}
+
+/// Directional light stays inside the control, including during press.
+LinearGradient winButtonFinish(Color fill, bool pressed) {
+  final light = Color.alphaBlend(const Color(0x18FFFFFF), fill);
+  final shade = Color.alphaBlend(const Color(0x10000000), fill);
+  return LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: pressed ? [shade, fill] : [light, fill, shade],
   );
 }

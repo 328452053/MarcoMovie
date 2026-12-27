@@ -1013,7 +1013,7 @@ class _CuratedLandscapeCard extends StatelessWidget {
                             : Colors.black.withValues(alpha: 0.06),
                         width: 0.8,
                       ),
-                      boxShadow: [
+                      boxShadow: isWindowsDesktopUi && !palette.isDark ? null : [
                         BoxShadow(
                           color: Colors.black.withValues(
                             alpha: palette.isDark ? 0.32 : 0.10,
@@ -1905,7 +1905,7 @@ class _StackedCategoryPill extends StatelessWidget {
                     : Colors.black.withValues(alpha: 0.06)),
             width: 0.8,
           ),
-          boxShadow: [
+          boxShadow: isWindowsDesktopUi && !palette.isDark ? null : [
             BoxShadow(
               color: Colors.black.withValues(
                 alpha: palette.isDark ? 0.24 : 0.06,
@@ -2240,7 +2240,7 @@ class _CuratedPosterCard extends StatelessWidget {
                               : Colors.black.withValues(alpha: 0.06),
                           width: 0.8,
                         ),
-                        boxShadow: [
+                        boxShadow: isWindowsDesktopUi && !palette.isDark ? null : [
                           BoxShadow(
                             color: Colors.black.withValues(
                               alpha: palette.isDark ? 0.32 : 0.09,

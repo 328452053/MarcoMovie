@@ -67,6 +67,7 @@ class WindowsTitleBarConfig {
 /// Layouts (`HTMAXBUTTON`).
 class WindowsImmersiveFrame extends StatefulWidget {
   static const double titleBarHeight = 46.0;
+  static final pictureInPicture = ValueNotifier<bool>(false);
 
   /// True while [PlayerScreen] has screen-lock active so window caption buttons
   /// and drag-to-move regions cannot be triggered accidentally.
@@ -271,6 +272,7 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
     _isMaximized = WindowsImmersiveFrame.maximized.value;
     _isFocused = WindowsImmersiveFrame.focused.value;
     WindowsImmersiveFrame.fullScreen.addListener(_onFullScreenNotifierChanged);
+    WindowsImmersiveFrame.pictureInPicture.addListener(_onPipChanged);
     WindowsImmersiveFrame._fullScreenSyncRevision
         .addListener(_onFullScreenNotifierChanged);
     WindowsImmersiveFrame.darkSurfaceDepth.addListener(_pushDwmState);
@@ -325,6 +327,15 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
     final next = WindowsImmersiveFrame.maximized.value;
     if (mounted && _isMaximized != next) {
       setState(() => _isMaximized = next);
+    }
+  }
+
+  void _onPipChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (WindowsImmersiveFrame.pictureInPicture.value) {
+      unawaited(WindowsChromeBridge.setTitleBarHitZones(
+          titleBarHeight: 0, maximizeButtonRect: null, locked: true));
     }
   }
 
@@ -408,6 +419,7 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
     _appearance?.removeListener(_pushDwmState);
     WindowsImmersiveFrame.fullScreen
         .removeListener(_onFullScreenNotifierChanged);
+    WindowsImmersiveFrame.pictureInPicture.removeListener(_onPipChanged);
     WindowsImmersiveFrame._fullScreenSyncRevision
         .removeListener(_onFullScreenNotifierChanged);
     WindowsImmersiveFrame.darkSurfaceDepth.removeListener(_pushDwmState);
@@ -480,10 +492,11 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
   @override
   Widget build(BuildContext context) {
     final mq = MediaQuery.of(context);
-    final topInset = _isFullScreen
+    final hideCaption = _isFullScreen || WindowsImmersiveFrame.pictureInPicture.value;
+    final topInset = hideCaption
         ? mq.padding.top
         : math.max(mq.padding.top, WindowsImmersiveFrame.titleBarHeight);
-    final topViewPadding = _isFullScreen
+    final topViewPadding = hideCaption
         ? mq.viewPadding.top
         : math.max(mq.viewPadding.top, WindowsImmersiveFrame.titleBarHeight);
 
@@ -497,7 +510,7 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
           ),
           child: widget.child,
         ),
-        if (!_isFullScreen)
+        if (!hideCaption)
           Positioned(
             top: 0,
             left: 0,

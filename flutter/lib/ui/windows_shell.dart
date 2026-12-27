@@ -401,7 +401,7 @@ extension _WindowsShell on _AdaptiveShellState {
                       child: Text(title,
                           style: TextStyle(
                               color: winInk(context),
-                              fontSize: 24,
+                              fontSize: constraints.maxWidth >= 820 ? 28 : 24,
                               fontWeight: FontWeight.w600))),
                   ConstrainedBox(
                       constraints:
@@ -2499,6 +2499,7 @@ extension _WindowsShell on _AdaptiveShellState {
       (label: '首页与排版', icon: CupertinoIcons.rectangle_grid_2x2, group: 0),
       (label: '播放', icon: CupertinoIcons.play_circle, group: 1),
       (label: '内容来源', icon: CupertinoIcons.layers_alt, group: 1),
+      (label: '模块管理', icon: CupertinoIcons.cube_box, group: 1),
       (
         label: '蜘蛛扩展与网关',
         icon: CupertinoIcons.antenna_radiowaves_left_right,
@@ -2521,9 +2522,9 @@ extension _WindowsShell on _AdaptiveShellState {
             : (196.0 + 76.0 * wScale).clamp(196.0, 272.0);
         final double navFontSize = 13.5 + 3.0 * scale; // 13.5 -> 16.5
         final double navIconSize = 16.0 + 4.5 * scale; // 16.0 -> 20.5
-        final double navVertPad = 6.0 + 8.0 * scale; // 6.0 -> 14.0
+        final double navVertPad = 6.0 + 6.0 * scale;
         final double navHorizPad = 12.0 + 6.0 * scale; // 12.0 -> 18.0
-        final double navItemGap = 3.0 + 9.0 * hScale; // 3.0 -> 12.0
+        final double navItemGap = 3.0 + 5.0 * hScale;
         final double navGroupGap = 6.0 + 16.0 * hScale; // 6.0 -> 22.0
         final double splitGap = 20.0 + 24.0 * wScale; // 20.0 -> 44.0
         final double sectionGap = 18.0 + 16.0 * scale; // 18.0 -> 34.0
@@ -2575,7 +2576,7 @@ extension _WindowsShell on _AdaptiveShellState {
                             selected: tabs[i].label == _windowsSettings,
                             fontSize: navFontSize,
                             iconSize: navIconSize,
-                            borderRadius: 12,
+                            borderRadius: WinFluentTokens.radiusControl,
                             showLeadingIndicator: true,
                             padding: EdgeInsets.symmetric(
                               horizontal: navHorizPad,
@@ -2590,9 +2591,11 @@ extension _WindowsShell on _AdaptiveShellState {
                     ],
                   ),
                 ),
-                SizedBox(width: splitGap),
+                VerticalDivider(width: splitGap, thickness: 1,
+                    color: WinFluentTokens.of(context).strokeStrong),
                 Expanded(
                   child: SingleChildScrollView(
+                    key: ValueKey('windows-settings-content-$_windowsSettings'),
                     padding: EdgeInsets.only(bottom: sectionGap),
                     child: WindowsSettingsRegion(
                       child: _windowsSettingsContent(
@@ -2610,10 +2613,56 @@ extension _WindowsShell on _AdaptiveShellState {
     );
   }
 
+  List<CmsSite> get _windowsModuleSites => (_config?.sites ?? const <CmsSite>[])
+      .where((site) => _privateSessionUnlocked || !site.isEffectivelyPrivate)
+      .toList(growable: false);
+
+  void _suggestWindowsModules(List<CmsSite> updated) {
+    final previous = _windowsModuleSites
+        .map((s) => (s.key, windowsModuleFor(s)))
+        .toSet();
+    final missing = <WindowsModule>{};
+    for (final site in updated) {
+      if (!_privateSessionUnlocked && site.isEffectivelyPrivate) continue;
+      final module = windowsModuleFor(site);
+      if (module != null && !previous.contains((site.key, module))) {
+        missing.add(module);
+      }
+    }
+    if (missing.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final visible = _windowsModuleSites.map(windowsModuleFor).toSet();
+      missing.removeWhere((m) =>
+          !visible.contains(m) || WindowsModules.instance.executable(m) != null);
+      if (missing.isEmpty) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+        content: Text('新片源需要下载或启用 ${missing.map((m) => m.label).join('、')}'),
+        duration: const Duration(seconds: 8),
+        action: SnackBarAction(
+          label: '模块管理',
+          onPressed: () {
+            if (!mounted) return;
+            _windowsSettings = '模块管理';
+            _windowsNavigate('settings');
+          },
+        ),
+      ));
+    });
+  }
+
   Widget _windowsSettingsContent({
     double sectionGap = 24.0,
     double rowGap = 16.0,
   }) {
+    if (_windowsSettings == '模块管理') {
+      return WindowsModulePanel(
+        sites: _windowsModuleSites,
+        onChanged: () {
+          if (mounted) _reloadSavedConfig();
+        },
+      );
+    }
     if (_windowsSettings == '背景与外观') return const WindowsAppearanceSettings();
     if (_windowsSettings == 'TMDB 与海报') {
       return WindowsTmdbSettingsCard(
@@ -2636,6 +2685,23 @@ extension _WindowsShell on _AdaptiveShellState {
           context, () => _updateWindowsState(() {}));
     if (_windowsSettings == '播放')
       return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        WinSettingsGroup(header: '剧集播放', children: [
+          WinSettingsRow(
+            key: const ValueKey('windows-seamless-episodes'),
+            title: '无感换集与下一集预缓存',
+            subtitle: '自动连播时在片尾前准备下一集。MPV 可在同一播放队列中衔接，预加载会使用额外流量。',
+            icon: CupertinoIcons.forward_end,
+            trailing: CupertinoSwitch(
+              value: widget.storage.windowsSeamlessEpisodes,
+              activeTrackColor: winAccent(context),
+              onChanged: (value) async {
+                await widget.storage.setWindowsSeamlessEpisodes(value);
+                if (mounted) _updateWindowsState(() {});
+              },
+            ),
+          ),
+        ]),
+        SizedBox(height: sectionGap),
         _WindowsPlaybackEnhancementGroup(
           storage: widget.storage,
           onChanged: () => _updateWindowsState(() {}),
@@ -2770,6 +2836,9 @@ extension _WindowsShell on _AdaptiveShellState {
     if (_windowsSettings == '内容来源')
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _windowsHeading('内容来源'),
+        _windowsSettingRow('模块管理', windowsModuleSummary(_windowsModuleSites),
+            () => _updateWindowsState(() => _windowsSettings = '模块管理'),
+            bottomGap: rowGap),
         _windowsSettingRow(
             '订阅管理', '导入、切换、排序与移除订阅', _showSubscriptionManagerSheet,
             bottomGap: rowGap),
@@ -2886,8 +2955,8 @@ extension _WindowsShell on _AdaptiveShellState {
           ])));
 
   Widget _windowsWelcome() =>
-      _windowsEmpty('从一部影片开始。', '添加内容来源，搜索想看的影片。你的收藏与观看记录会保存在这里。',
-          action: _showImportConfigDialog);
+      WindowsWelcomeStage(onImport: _showImportConfigDialog);
+
   Future<void> _switchWindowsSearchMode(
     PanSearchMode nextMode, {
     bool rerunActiveQuery = true,
@@ -3060,7 +3129,8 @@ extension _WindowsShell on _AdaptiveShellState {
                 ],
               ),
             ),
-            WinButton('清空历史', onPressed: () async {
+            if (history.isNotEmpty && !_searchPerformed)
+              WinButton('清空历史', onPressed: () async {
               await widget.storage
                   .clearSearchHistory(forPrivate: _privateSessionUnlocked);
               if (mounted) _updateWindowsState(() {});
@@ -3068,7 +3138,8 @@ extension _WindowsShell on _AdaptiveShellState {
           ]),
           WinPanel(
               key: _windowsSearchBarAnchorKey,
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+              radius: WinFluentTokens.radiusPanel,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               child: Row(children: [
                 Expanded(
                     child: TextField(
@@ -3076,8 +3147,21 @@ extension _WindowsShell on _AdaptiveShellState {
                         controller: _searchController,
                         autofocus: true,
                         textInputAction: TextInputAction.search,
-                        style: TextStyle(color: winInk(context)),
+                        cursorColor: winAccent(context),
+                        style: TextStyle(color: winInk(context), fontSize: 16, fontWeight: FontWeight.w500),
                         decoration: InputDecoration(
+                            prefixIconColor: winAccent(context),
+                            hintStyle: TextStyle(color: winMuted(context),fontSize:15),
+                            suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                              valueListenable: _searchController,
+                              builder: (context, value, _) => value.text.isEmpty
+                                  ? const SizedBox.shrink()
+                                  : IconButton(
+                                      tooltip: '清除关键词',
+                                      onPressed: _searchController.clear,
+                                      icon: Icon(CupertinoIcons.xmark_circle_fill, size: 17, color: winMuted(context)),
+                                    ),
+                            ),
                             hintText: panMode
                                 ? '搜索网盘分享资源（PanSou / 自定义接口 / 订阅盘搜源）'
                                 : '搜索影片、剧集',
@@ -3116,9 +3200,10 @@ extension _WindowsShell on _AdaptiveShellState {
                       _runGlobalSearch(word);
                     })
                 ])),
-          SizedBox(
+          Row(children: [
+            Expanded(child: SizedBox(
               key: const ValueKey('win-search-source-rail'),
-              height: 44,
+              height: 36,
               child: ListView(
                 scrollDirection: Axis.horizontal,
                 children: [
@@ -3144,8 +3229,15 @@ extension _WindowsShell on _AdaptiveShellState {
                       ),
                     ),
                 ],
-              )),
-          if (_searching) const LinearProgressIndicator(minHeight: 2),
+              ))),
+            if (_searchPerformed && groups.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(left: 12),
+                child: Text('${groups.length} 部作品', style: TextStyle(
+                    color:winMuted(context),fontSize:13,fontWeight:FontWeight.w500)),
+              ),
+          ]),
+          if (_searching) LinearProgressIndicator(minHeight: 2, color:winAccent(context)),
           const SizedBox(height: 16),
           Expanded(
               child: groups.isEmpty
@@ -3315,7 +3407,7 @@ extension _WindowsShell on _AdaptiveShellState {
                     height: posterHeight,
                     width: double.infinity,
                     child: ClipRRect(
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.circular(WinFluentTokens.radiusPoster),
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
@@ -3326,7 +3418,7 @@ extension _WindowsShell on _AdaptiveShellState {
                                 : group.displayTitle,
                             year: group.year,
                             placeholder: const ColoredBox(
-                              color: Color(0xFF1A202C),
+                              color: Color(0xFF201C19),
                               child: Center(
                                 child: Icon(
                                   CupertinoIcons.film,
@@ -3336,7 +3428,12 @@ extension _WindowsShell on _AdaptiveShellState {
                               ),
                             ),
                           ),
-                          // Top-left aggregated source badge pill
+                          IgnorePointer(child: DecoratedBox(decoration: BoxDecoration(
+                            border: Border.all(color: const Color(0x33FFFFFF)),
+                            borderRadius: BorderRadius.circular(WinFluentTokens.radiusPoster),
+                          ))),
+                          // Keep the artwork clear when the source is already selected.
+                          if (multiSource || _searchSiteFilterKey.isEmpty)
                           Positioned(
                             top: 8,
                             left: 8,
@@ -3350,8 +3447,8 @@ extension _WindowsShell on _AdaptiveShellState {
                                 ),
                                 decoration: BoxDecoration(
                                   color: multiSource
-                                      ? const Color(0xD91E5EFF)
-                                      : const Color(0xB80B0F17),
+                                      ? const Color(0xEB805A27)
+                                      : const Color(0xD4211D19),
                                   borderRadius: BorderRadius.circular(7),
                                   border: Border.all(
                                     color: Colors.white.withValues(
@@ -3594,10 +3691,9 @@ class _WindowsPlaybackEnhancementGroupState
   @override
   void initState() {
     super.initState();
-    _windowsEngine = WindowsPlaybackEngine.fromId(
-      widget.storage.windowsPlaybackEngine,
-    );
+    _windowsEngine = widget.storage.windowsVodEngine;
     _hudPrefs.addListener(_onHudPrefsChanged);
+    WindowsGpuProfile.current.addListener(_onHudPrefsChanged);
     PlayerHudPrefs.sharedRevision.addListener(_onSharedHudPrefsChanged);
     unawaited(_hudPrefs.load());
     unawaited(_loadPresets());
@@ -3612,7 +3708,8 @@ class _WindowsPlaybackEnhancementGroupState
   }
 
   Future<void> _loadPresets() async {
-    final quality = await WindowsVideoQualityController.readSavedQualityPreset();
+    final quality =
+        await WindowsVideoQualityController.readSavedQualityPreset();
     final loudness =
         await WindowsVideoQualityController.readSavedLoudnessPreset();
     if (!mounted) return;
@@ -3624,6 +3721,7 @@ class _WindowsPlaybackEnhancementGroupState
 
   @override
   void dispose() {
+    WindowsGpuProfile.current.removeListener(_onHudPrefsChanged);
     PlayerHudPrefs.sharedRevision.removeListener(_onSharedHudPrefsChanged);
     _hudPrefs.removeListener(_onHudPrefsChanged);
     _hudPrefs.dispose();
@@ -3633,10 +3731,329 @@ class _WindowsPlaybackEnhancementGroupState
 
   @override
   Widget build(BuildContext context) {
+    final gpu = WindowsGpuProfile.current.value;
     final isMdk = _windowsEngine == WindowsPlaybackEngine.mdk;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        WinSettingsGroup(
+          header: '播放引擎',
+          footer: widget.storage.windowsAutomaticEngine
+              ? '普通点播优先使用 MDK。直播、蓝光 ISO 和需要 MPV 滤镜的内容会自动切换。'
+              : isMdk
+                  ? 'MDK 优先使用硬件解码。需要 HDR 映射或人声增强时，请切换至 MPV。'
+                  : 'MPV 优先使用硬件解码。播放时可在「更多」中切换引擎。',
+          children: [
+            Padding(
+              key: const ValueKey('windows-settings-playback-engine'),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(CupertinoIcons.desktopcomputer,
+                          size: 19, color: winAccent(context)),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '默认引擎',
+                              style: TextStyle(
+                                color: winInk(context),
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              widget.storage.windowsAutomaticEngine
+                                  ? '自动选择 · 当前点播默认使用 ${widget.storage.windowsVodEngine.shortLabel}'
+                                  : _windowsEngine.descriptionZh,
+                              style: TextStyle(
+                                color: winMuted(context),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      WinButton(
+                        '自动',
+                        key: const ValueKey('win-setting-engine-auto'),
+                        selected: widget.storage.windowsAutomaticEngine,
+                        onPressed: () async {
+                          await widget.storage.setWindowsPlaybackEngine('auto');
+                          if (!mounted) return;
+                          setState(() =>
+                              _windowsEngine = widget.storage.windowsVodEngine);
+                          widget.onChanged();
+                        },
+                      ),
+                      for (final engine in const <WindowsPlaybackEngine>[
+                        WindowsPlaybackEngine.mdk,
+                        WindowsPlaybackEngine.mpv,
+                      ])
+                        WinButton(
+                          engine == WindowsPlaybackEngine.mdk
+                              ? 'MDK · 低功耗'
+                              : 'MPV · 可调画质',
+                          key: ValueKey('win-setting-engine-${engine.id}'),
+                          selected: !widget.storage.windowsAutomaticEngine &&
+                              _windowsEngine == engine,
+                          onPressed: () async {
+                            await widget.storage.setWindowsPlaybackEngine(
+                              engine.id,
+                            );
+                            if (!mounted) return;
+                            setState(() => _windowsEngine = engine);
+                            widget.onChanged();
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 22),
+        if (gpu != null) ...[
+          WinSettingsGroup(
+            header:'显卡与 4K 输出',
+            footer:'自动档优先按屏幕和片源尺寸输出，识别到内存不足约 8 GB 或显卡低于 D3D11 时采用节能档。原生档始终保留显示范围内的细节。节能档将 4K 视频纹理长边限制为 2560 像素，解码分辨率不变。',
+            children:[
+              WinSettingsRow(
+                icon:CupertinoIcons.desktopcomputer,
+                title:gpu.name,
+                subtitle:[
+                  if(gpu.uma == 1) '共享内存' else if(gpu.uma == 0) '${(gpu.vram/1024).toStringAsFixed(1)} GB 显存',
+                  if(gpu.memory > 0) '${(gpu.memory/1024).toStringAsFixed(1)} GB 内存',
+                  gpu.availability,
+                ].join('  ·  ')),
+              Padding(padding: const EdgeInsets.symmetric(horizontal:18,vertical:14),
+                child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+                  Text(gpu.maxLongEdge==null?'按显示尺寸输出':'节能输出 · 长边上限 2560 px',style:TextStyle(color:winInk(context),fontWeight:FontWeight.w600,fontSize:14)),
+                  const SizedBox(height:10),
+                  Wrap(spacing:8,runSpacing:8,children:[
+                    for(final mode in WindowsOutputMode.values)
+                      WinButton(mode.label,key:ValueKey('windows-uhd-${mode.name}'),selected:gpu.mode==mode,onPressed:()=>gpu.select(mode)),
+                  ]),
+                ])),
+            ]),
+          const SizedBox(height:22),
+        ],
+        WinSettingsGroup(
+          header: 'MPV 画质与声音',
+          children: [
+            Padding(
+              key: const ValueKey('windows-settings-video-quality'),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(CupertinoIcons.sparkles,
+                          size: 19, color: winAccent(context)),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '画质预设',
+                              style: TextStyle(
+                                color: winInk(context),
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              _qualityPreset.descriptionZh,
+                              style: TextStyle(
+                                color: winMuted(context),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final preset in WindowsQualityPreset.values)
+                        WinButton(
+                          preset == WindowsQualityPreset.balancedHq
+                              ? '${preset.labelZh}（推荐）'
+                              : preset.labelZh,
+                          key: ValueKey('win-setting-quality-${preset.id}'),
+                          selected: _qualityPreset == preset,
+                          icon: WindowsVideoQualityController.locked(preset) ? CupertinoIcons.lock : null,
+                          onPressed: WindowsVideoQualityController.locked(preset) ? null : () async {
+                            setState(() => _qualityPreset = preset);
+                            await _qualityController.saveQualityPreset(preset);
+                            widget.onChanged();
+                          },
+                        ),
+                    ],
+                  ),
+                  if (gpu?.allowCinema == false) Padding(padding:const EdgeInsets.only(top:8),child:Text('旗舰档需要支持 FP16 的独显、2 GB 显存和约 8 GB 内存。',style:TextStyle(color:winMuted(context),fontSize:12))),
+                ],
+              ),
+            ),
+            Padding(
+              key: const ValueKey('windows-settings-audio-loudness'),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(CupertinoIcons.waveform,
+                          size: 19, color: winAccent(context)),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '对白增强',
+                              style: TextStyle(
+                                color: winInk(context),
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              _loudnessPreset.descriptionZh,
+                              style: TextStyle(
+                                color: winMuted(context),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final preset in AudioLoudnessPreset.values)
+                        WinButton(
+                          preset.labelZh,
+                          key: ValueKey('win-setting-loudness-${preset.id}'),
+                          selected: _loudnessPreset == preset,
+                          onPressed: () async {
+                            setState(() => _loudnessPreset = preset);
+                            await _qualityController.saveLoudnessPreset(preset);
+                            widget.onChanged();
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 22),
+        WinSettingsGroup(
+          header: '播放行为',
+          children: [
+            WinSettingsRow(
+              key: const ValueKey('windows-settings-hls-ad-strip'),
+              title: 'HLS 点播切片去广告',
+              subtitle: '仅处理点播 M3U8 中识别出的插播片段，直播不受影响。',
+              icon: CupertinoIcons.shield_lefthalf_fill,
+              trailing: CupertinoSwitch(
+                value: widget.storage.hlsAdStripEnabled,
+                activeTrackColor: winAccent(context),
+                onChanged: (v) async {
+                  await widget.storage.setHlsAdStripEnabled(v);
+                  LocalMediaLease.defaultHlsAdStripEnabled = v;
+                  widget.onChanged();
+                },
+              ),
+            ),
+            Padding(
+              key: const ValueKey('windows-settings-hud-autohide'),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(CupertinoIcons.timer,
+                          size: 19, color: winAccent(context)),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '播放控制栏自动隐藏延迟',
+                              style: TextStyle(
+                                color: winInk(context),
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              '鼠标静止后自动隐藏，轻微移动不会唤醒控制栏。',
+                              style: TextStyle(
+                                color: winMuted(context),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final ms
+                          in PlayerHudPrefs.desktopHudAutoHidePresetsMs)
+                        WinButton(
+                          PlayerHudPrefs.formatDesktopHudAutoHideLabel(ms),
+                          key: ValueKey('win-setting-hud-hide-$ms'),
+                          selected: _hudPrefs.data.desktopHudAutoHideMs == ms,
+                          onPressed: () async {
+                            await _hudPrefs.setDesktopHudAutoHideMs(ms);
+                            widget.onChanged();
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 22),
         WinSettingsGroup(
           header: '播放页透明艺术字',
           footer: '支持常显 / 渐隐 / 隐藏、四角位置与 50%–180% 线性缩放；播放中也可在右下角「更多」实时调整。',
@@ -3651,263 +4068,6 @@ class _WindowsPlaybackEnhancementGroupState
             ),
           ],
         ),
-        const SizedBox(height: 22),
-        WinSettingsGroup(
-      header: 'Windows 播放引擎、画质与流媒体净化',
-      footer: isMdk
-          ? '当前已选用 MDK 核显兼容引擎：采用原生 D3D11 / MFT / DXVA 零拷贝硬解，显著降低 Intel / AMD 核显占用并提升 4K/HDR 流畅度；播放页右下角「更多」可随时热切引擎。'
-          : '高画质 HDR 映射档与人声均衡增强适用于 MPV 引擎（MDK 引擎不应用此滤镜，核显轻薄本推荐切换为 MDK 核显兼容引擎）；切换后下次起播生效，播放中亦可在右下角实时热切。',
-      children: [
-        Padding(
-          key: const ValueKey('windows-settings-playback-engine'),
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(CupertinoIcons.desktopcomputer,
-                      size: 20, color: winMuted(context)),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Windows 播放引擎',
-                          style: TextStyle(
-                            color: winInk(context),
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          _windowsEngine.descriptionZh,
-                          style: TextStyle(
-                            color: winMuted(context),
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final engine in const <WindowsPlaybackEngine>[
-                    WindowsPlaybackEngine.mdk,
-                    WindowsPlaybackEngine.mpv,
-                  ])
-                    WinButton(
-                      engine.labelZh,
-                      key: ValueKey('win-setting-engine-${engine.id}'),
-                      selected: _windowsEngine == engine,
-                      onPressed: () async {
-                        setState(() => _windowsEngine = engine);
-                        await widget.storage.setWindowsPlaybackEngine(
-                          engine.id,
-                        );
-                        widget.onChanged();
-                      },
-                    ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          key: const ValueKey('windows-settings-video-quality'),
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(CupertinoIcons.sparkles,
-                      size: 20, color: winMuted(context)),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Windows 渲染画质预设',
-                          style: TextStyle(
-                            color: winInk(context),
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          _qualityPreset.descriptionZh,
-                          style: TextStyle(
-                            color: winMuted(context),
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final preset in WindowsQualityPreset.values)
-                    WinButton(
-                      preset == WindowsQualityPreset.balancedHq
-                          ? '${preset.labelZh}（推荐）'
-                          : preset.labelZh,
-                      key: ValueKey('win-setting-quality-${preset.id}'),
-                      selected: _qualityPreset == preset,
-                      onPressed: () async {
-                        setState(() => _qualityPreset = preset);
-                        await _qualityController.saveQualityPreset(preset);
-                        widget.onChanged();
-                      },
-                    ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          key: const ValueKey('windows-settings-audio-loudness'),
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(CupertinoIcons.waveform,
-                      size: 20, color: winMuted(context)),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '人声均衡与对白清晰增强',
-                          style: TextStyle(
-                            color: winInk(context),
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          _loudnessPreset.descriptionZh,
-                          style: TextStyle(
-                            color: winMuted(context),
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final preset in AudioLoudnessPreset.values)
-                    WinButton(
-                      preset.labelZh,
-                      key: ValueKey('win-setting-loudness-${preset.id}'),
-                      selected: _loudnessPreset == preset,
-                      onPressed: () async {
-                        setState(() => _loudnessPreset = preset);
-                        await _qualityController.saveLoudnessPreset(preset);
-                        widget.onChanged();
-                      },
-                    ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        WinSettingsRow(
-          key: const ValueKey('windows-settings-hls-ad-strip'),
-          title: 'HLS 点播切片去广告',
-          subtitle: '自动识别点播 M3U8 中插入的异域断层短插播广告并剥离（直播流不触发）',
-          icon: CupertinoIcons.shield_lefthalf_fill,
-          trailing: CupertinoSwitch(
-            value: widget.storage.hlsAdStripEnabled,
-            activeTrackColor: AppleColors.systemGreen,
-            onChanged: (v) async {
-              await widget.storage.setHlsAdStripEnabled(v);
-              LocalMediaLease.defaultHlsAdStripEnabled = v;
-              widget.onChanged();
-            },
-          ),
-        ),
-        Padding(
-          key: const ValueKey('windows-settings-hud-autohide'),
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(CupertinoIcons.timer, size: 20, color: winMuted(context)),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '播放控制栏自动隐藏延迟',
-                          style: TextStyle(
-                            color: winInk(context),
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          '配合 12px 欧氏位移鼠标防误触死区，避免桌面轻微震动唤醒控制栏',
-                          style: TextStyle(
-                            color: winMuted(context),
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final ms in PlayerHudPrefs.desktopHudAutoHidePresetsMs)
-                    WinButton(
-                      PlayerHudPrefs.formatDesktopHudAutoHideLabel(ms),
-                      key: ValueKey('win-setting-hud-hide-$ms'),
-                      selected: _hudPrefs.data.desktopHudAutoHideMs == ms,
-                      onPressed: () async {
-                        await _hudPrefs.setDesktopHudAutoHideMs(ms);
-                        widget.onChanged();
-                      },
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
       ],
     );
   }
@@ -4063,11 +4223,8 @@ class _WindowsMediaCacheAndRuntimeSectionState
   static (bool, String) _probeCatPawNodeRuntime() {
     if (!Platform.isWindows) return (false, '');
     try {
-      final appDir = File(Platform.resolvedExecutable).parent;
-      final candidate = File('${appDir.path}\\data\\node\\node.exe');
-      if (candidate.existsSync()) {
-        return (true, candidate.path);
-      }
+      final node = WindowsModules.instance.executable(WindowsModule.node);
+      if (node != null) return (true, node);
     } catch (_) {}
     return (false, '');
   }
@@ -4581,8 +4738,8 @@ class _WindowsMediaCacheAndRuntimeSectionState
               title: 'CatPaw / DRPY 本机运行引擎 (Node.js)',
               subtitle: _catPawNodePath.isNotEmpty
                   ? _catPawNodePath
-                  : '随包隔离 Node.js 运行时（兼容猫源、DRPY JS 与本地规则包）',
-              value: _catPawNodeReady ? '已就绪 · 内置 Node' : '未检测到组件',
+                  : '请到「模块管理」下载或启用 Node.js',
+              value: _catPawNodeReady ? '已就绪 · Node.js' : '未检测到组件',
               icon: CupertinoIcons.cube_box,
               trailing: Icon(
                 _catPawNodeReady
@@ -4600,7 +4757,7 @@ class _WindowsMediaCacheAndRuntimeSectionState
               title: 'Python 3.11 原生引擎',
               subtitle: _pythonStatus.executablePath?.isNotEmpty == true
                   ? _pythonStatus.executablePath
-                  : '随包免安装隔离运行时 (requests / lxml / pyquery / pycryptodome)',
+                  : '请到「模块管理」下载或启用 Python 3.11',
               value: pySummary,
               icon: CupertinoIcons.chevron_left_slash_chevron_right,
               trailing: Icon(
@@ -4695,7 +4852,7 @@ class _WinContinueWatchingCardState extends State<_WinContinueWatchingCard> {
                           : t.strokeSubtle,
                       width: 1,
                     ),
-                    boxShadow: <BoxShadow>[
+                    boxShadow: !t.dark ? null : <BoxShadow>[
                       BoxShadow(
                         color: Colors.black.withValues(
                           alpha: _hovered ? 0.42 : (t.dark ? 0.24 : 0.08),
@@ -4918,10 +5075,10 @@ class _WinFluentPosterCardState extends State<_WinFluentPosterCard> {
                     border: Border.all(
                       color: _hovered
                           ? t.accent.withValues(alpha: 0.65)
-                          : t.strokeSubtle,
+                          : (t.dark ? Colors.white : Colors.black).withValues(alpha: .10),
                       width: 1.0,
                     ),
-                    boxShadow: <BoxShadow>[
+                    boxShadow: !t.dark ? null : <BoxShadow>[
                       BoxShadow(
                         color: Colors.black.withValues(
                           alpha: _hovered ? 0.45 : (t.dark ? 0.24 : 0.08),
@@ -5291,7 +5448,7 @@ class _WindowsSearchNoticeToastState extends State<WindowsSearchNoticeToast> {
                           ? const Color(0x30E2BD82)
                           : const Color(0x269A6B2F),
                     ),
-                    boxShadow: [
+                    boxShadow: !isDark ? null : [
                       BoxShadow(
                         color: Colors.black.withValues(
                           alpha: isDark ? 0.45 : 0.14,
