@@ -928,39 +928,9 @@ public final class MpvPlayer extends MoviePlayer {
 
     private final Context context;
 
-    private static String hdmiPassthroughFormats(AudioManager audio) {
-        if (audio == null) return "";
-        java.util.Set<String> supported = new java.util.LinkedHashSet<>();
-        for (android.media.AudioDeviceInfo out :
-                audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
-            int type = out.getType();
-            if (type != android.media.AudioDeviceInfo.TYPE_HDMI
-                    && type != android.media.AudioDeviceInfo.TYPE_HDMI_ARC
-                    && type != android.media.AudioDeviceInfo.TYPE_HDMI_EARC) continue;
-            for (int encoding : out.getEncodings()) {
-                switch (encoding) {
-                    case android.media.AudioFormat.ENCODING_AC3:
-                        supported.add("ac3");
-                        break;
-                    case android.media.AudioFormat.ENCODING_E_AC3:
-                    case android.media.AudioFormat.ENCODING_E_AC3_JOC:
-                        supported.add("eac3");
-                        break;
-                    case android.media.AudioFormat.ENCODING_DTS:
-                        supported.add("dts");
-                        break;
-                    case android.media.AudioFormat.ENCODING_DTS_HD:
-                        supported.add("dts-hd");
-                        break;
-                    case android.media.AudioFormat.ENCODING_DOLBY_TRUEHD:
-                        supported.add("truehd");
-                        break;
-                    default:
-                        break;
-                }
-            }
-        }
-        return android.text.TextUtils.join(",", supported);
+    static String resolveMpvPassthroughFormats(Context context) {
+        if (context == null) return "";
+        return TvHardwareCapability.probePassthrough(context, true).mpvSpdifFormats;
     }
 
     private final SharedPreferences prefs;
@@ -1734,7 +1704,7 @@ public final class MpvPlayer extends MoviePlayer {
                 String passthrough =
                         TvHardwareCapability.isEffectiveEnabled(
                                         context, prefs, Prefs.TV_MPV_PASSTHROUGH, false)
-                                ? hdmiPassthroughFormats(audio)
+                                ? resolveMpvPassthroughFormats(context)
                                 : "";
                 configuredAudioSpdif = passthrough;
                 scaletempoActive = false;

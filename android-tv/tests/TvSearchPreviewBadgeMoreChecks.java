@@ -43,6 +43,7 @@ public final class TvSearchPreviewBadgeMoreChecks {
         checkSideBranchMpvHistoryAndFastRetry(root);
         checkAdversarialRedTeamFixes(root);
         checkSixItemTvUpgrades(root);
+        checkTvSoundbarAndHisenseEarcPassthrough(root);
         System.out.println("ALL PASS (" + checks + " TV checks)");
     }
 
@@ -2233,6 +2234,220 @@ public final class TvSearchPreviewBadgeMoreChecks {
                         && homeSrc.contains("Prefs.TV_HOME_CARD_TITLE_WEIGHT")
                         && homeSrc.contains("TvV17PosterCard.applyHomeCardTitleStyle("),
                 "HomeScreen applies configured title font size/weight across cards and invalidates retained cache");
+    }
+
+    private static void checkTvSoundbarAndHisenseEarcPassthrough(Path root) throws Exception {
+        // 1. Exact real-device Hisense VIDAA eARC case:
+        //    AudioManager.getDevices(OUTPUTS) returns only type=2 (TYPE_BUILTIN_SPEAKER)
+        //    name="VIDAA_TV" enc=[32(AV3A), 2(PCM), 18(EAC3_JOC), 5(AC3), 6(EAC3)]
+        TvHardwareCapability.OutputDeviceSnapshot hisenseVidaaSpeaker =
+                new TvHardwareCapability.OutputDeviceSnapshot(
+                        TvHardwareCapability.DEVICE_TYPE_BUILTIN_SPEAKER,
+                        "VIDAA_TV",
+                        new int[] {32, 2, 18, 5, 6});
+
+        // 1a. Works even when SELinux blocks untrusted_app from reading persist.tv.* properties
+        TvHardwareCapability.PassthroughProbe vidaaNoProps =
+                TvHardwareCapability.evaluatePassthrough(
+                        Collections.singletonList(hisenseVidaaSpeaker),
+                        null,
+                        null,
+                        null,
+                        "",
+                        false,
+                        false);
+        check(
+                vidaaNoProps.supported()
+                        && vidaaNoProps.viaTvSpeakerHal
+                        && !vidaaNoProps.viaOemArcProp
+                        && "AC3/E-AC3".equals(vidaaNoProps.summary)
+                        && "ac3,eac3".equals(vidaaNoProps.mpvSpdifFormats)
+                        && vidaaNoProps.verifiedAudioApiEncodings.length == 3,
+                "Hisense VIDAA speaker HAL (type=2 enc=[32,2,18,5,6]) unlocks AC3/E-AC3 passthrough even without persist.* properties");
+
+        // 1b. With Hisense persist.tv.sound_output="HDMI eARC" & persist.sys.arc_connect="earc_on"
+        String hisenseRoute =
+                TvHardwareCapability.parseOemExternalAudioRoute("HDMI eARC", "earc_on");
+        check("HDMI eARC".equals(hisenseRoute), "parseOemExternalAudioRoute detects HDMI eARC");
+        TvHardwareCapability.PassthroughProbe vidaaWithProps =
+                TvHardwareCapability.evaluatePassthrough(
+                        Collections.singletonList(hisenseVidaaSpeaker),
+                        null,
+                        null,
+                        null,
+                        hisenseRoute,
+                        false,
+                        false);
+        check(
+                vidaaWithProps.supported()
+                        && vidaaWithProps.viaOemArcProp
+                        && "HDMI eARC · AC3/E-AC3".equals(vidaaWithProps.summary)
+                        && "ac3,eac3".equals(vidaaWithProps.mpvSpdifFormats)
+                        && vidaaWithProps.verifiedAudioApiEncodings.length == 3,
+                "Hisense VIDAA with eARC system properties reports HDMI eARC · AC3/E-AC3 and ac3,eac3");
+
+        // 2. Stereo-only built-in TV speaker (enc=[2] or empty) MUST stay locked (zero false
+        // positives)
+        TvHardwareCapability.OutputDeviceSnapshot stereoSpeaker =
+                new TvHardwareCapability.OutputDeviceSnapshot(
+                        TvHardwareCapability.DEVICE_TYPE_BUILTIN_SPEAKER,
+                        "TV_SPEAKER",
+                        new int[] {2});
+        TvHardwareCapability.PassthroughProbe stereoOnly =
+                TvHardwareCapability.evaluatePassthrough(
+                        Collections.singletonList(stereoSpeaker),
+                        new int[] {2},
+                        null,
+                        null,
+                        TvHardwareCapability.parseOemExternalAudioRoute("TV Speaker", "off"),
+                        false,
+                        false);
+        check(
+                !stereoOnly.supported()
+                        && stereoOnly.summary.isEmpty()
+                        && stereoOnly.mpvSpdifFormats.isEmpty()
+                        && stereoOnly.verifiedAudioApiEncodings.length == 0,
+                "Stereo-only TV speaker stays locked as 未接功放 with zero false positives");
+
+        // 3. Optical / coaxial S/PDIF (TYPE_LINE_DIGITAL=6) with explicit encodings & IEC61937-only
+        TvHardwareCapability.OutputDeviceSnapshot opticalSpdif =
+                new TvHardwareCapability.OutputDeviceSnapshot(
+                        TvHardwareCapability.DEVICE_TYPE_LINE_DIGITAL,
+                        "OPTICAL",
+                        new int[] {2, 5, 7});
+        TvHardwareCapability.PassthroughProbe opticalProbe =
+                TvHardwareCapability.evaluatePassthrough(
+                        Collections.singletonList(opticalSpdif),
+                        null,
+                        null,
+                        null,
+                        "",
+                        false,
+                        false);
+        check(
+                opticalProbe.supported()
+                        && "光纤 · AC3/DTS".equals(opticalProbe.summary)
+                        && "ac3,dts".equals(opticalProbe.mpvSpdifFormats),
+                "Optical/coaxial TYPE_LINE_DIGITAL sink unlocks AC3/DTS passthrough");
+
+        TvHardwareCapability.OutputDeviceSnapshot opticalIecOnly =
+                new TvHardwareCapability.OutputDeviceSnapshot(
+                        TvHardwareCapability.DEVICE_TYPE_LINE_DIGITAL,
+                        "OPTICAL_IEC",
+                        new int[] {13});
+        TvHardwareCapability.PassthroughProbe opticalIecProbe =
+                TvHardwareCapability.evaluatePassthrough(
+                        Collections.singletonList(opticalIecOnly),
+                        null,
+                        null,
+                        null,
+                        "",
+                        false,
+                        false);
+        check(
+                opticalIecProbe.supported() && "ac3,dts".equals(opticalIecProbe.mpvSpdifFormats),
+                "Optical TYPE_LINE_DIGITAL with IEC61937-only falls back to AC3/DTS");
+
+        // 4. Direct playback probe (API 29-36) & legacy ACTION_HDMI_AUDIO_PLUG sticky broadcast
+        TvHardwareCapability.PassthroughProbe directOnly =
+                TvHardwareCapability.evaluatePassthrough(
+                        Collections.singletonList(stereoSpeaker),
+                        new int[] {5, 6, 7, 29, 14},
+                        null,
+                        null,
+                        "",
+                        false,
+                        false);
+        check(
+                directOnly.supported()
+                        && "AC3/E-AC3/DTS/DTS-HD/TrueHD".equals(directOnly.summary)
+                        && "ac3,eac3,dts,dts-hd,truehd".equals(directOnly.mpvSpdifFormats),
+                "Direct playback platform probe unlocks full canonical passthrough formats including DTS-HD MA (29)");
+
+        TvHardwareCapability.PassthroughProbe legacyPlug =
+                TvHardwareCapability.evaluatePassthrough(
+                        Collections.singletonList(stereoSpeaker),
+                        null,
+                        new int[] {2, 5, 6, 7},
+                        null,
+                        "",
+                        false,
+                        false);
+        check(
+                legacyPlug.supported()
+                        && "AC3/E-AC3/DTS".equals(legacyPlug.summary)
+                        && "ac3,eac3,dts".equals(legacyPlug.mpvSpdifFormats),
+                "Legacy ACTION_HDMI_AUDIO_PLUG sticky broadcast unlocks passthrough on older boxes");
+
+        // 5. OEM ARC/eARC property fallback when Audio HAL exposes zero compressed encodings:
+        //    unlocks gate & supplies MPV conservative codecs, while keeping
+        // verifiedAudioApiEncodings empty
+        //    so ExoPlayer never crashes with AudioTrack InitializationException.
+        TvHardwareCapability.PassthroughProbe oemPropOnly =
+                TvHardwareCapability.evaluatePassthrough(
+                        Collections.singletonList(stereoSpeaker),
+                        null,
+                        null,
+                        null,
+                        TvHardwareCapability.parseOemExternalAudioRoute("HDMI eARC", "earc_on"),
+                        false,
+                        false);
+        check(
+                oemPropOnly.supported()
+                        && oemPropOnly.viaOemArcProp
+                        && "HDMI eARC · AC3/E-AC3".equals(oemPropOnly.summary)
+                        && "ac3,eac3".equals(oemPropOnly.mpvSpdifFormats)
+                        && oemPropOnly.verifiedAudioApiEncodings.length == 0,
+                "OEM eARC prop fallback unlocks switch & MPV ac3,eac3 without injecting unverified ExoPlayer encodings");
+
+        // 6. Active Bluetooth-only route suppresses TV-speaker HAL passthrough during active
+        // playback
+        TvHardwareCapability.PassthroughProbe btActivePlayback =
+                TvHardwareCapability.evaluatePassthrough(
+                        Collections.singletonList(hisenseVidaaSpeaker),
+                        null,
+                        null,
+                        null,
+                        "",
+                        true,
+                        true);
+        check(
+                !btActivePlayback.supported() && btActivePlayback.mpvSpdifFormats.isEmpty(),
+                "Active Bluetooth-only playback route suppresses TV-speaker HAL bitstream passthrough");
+
+        // 7. Settings.Global manual surround format parser
+        int[] parsedManual =
+                TvHardwareCapability.parseEncodedSurroundFormats("5, 6, 18, 2, bad, 14");
+        check(
+                parsedManual.length == 4
+                        && parsedManual[0] == 5
+                        && parsedManual[1] == 6
+                        && parsedManual[2] == 18
+                        && parsedManual[3] == 14,
+                "parseEncodedSurroundFormats parses valid bitstream encodings and ignores PCM/malformed entries");
+
+        // 8. Source contract: MpvPlayer and DecoderRenderersFactory share
+        // TvHardwareCapability.probePassthrough
+        String mpvSrc =
+                readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/MpvPlayer.java");
+        String decSrc =
+                readSrc(
+                        root,
+                        "android-tv/src/main/java/com/pilipala/marcomovie/DecoderRenderersFactory.java");
+        String hwSrc =
+                readSrc(
+                        root,
+                        "android-tv/src/main/java/com/pilipala/marcomovie/TvHardwareCapability.java");
+        check(
+                mpvSrc.contains("TvHardwareCapability.probePassthrough(context, true)")
+                        && !mpvSrc.contains("hdmiPassthroughFormats(audio)")
+                        && decSrc.contains(
+                                "TvHardwareCapability.probePassthrough(appContext, true)")
+                        && decSrc.contains("selectMergedPassthroughEncodings(")
+                        && hwSrc.contains("PassthroughProbeApi29")
+                        && hwSrc.contains("PassthroughProbeApi31")
+                        && hwSrc.contains("PassthroughProbeApi33"),
+                "MpvPlayer & DecoderRenderersFactory share unified TvHardwareCapability.probePassthrough with API-guarded inner helpers");
     }
 
     private static void deleteTree(java.io.File f) {

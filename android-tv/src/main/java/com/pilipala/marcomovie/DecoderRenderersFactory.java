@@ -21,6 +21,7 @@ import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.RendererCapabilities;
+import androidx.media3.exoplayer.audio.AudioCapabilities;
 import androidx.media3.exoplayer.audio.AudioRendererEventListener;
 import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
@@ -33,8 +34,10 @@ import androidx.media3.exoplayer.video.MediaCodecVideoRenderer;
 import androidx.media3.exoplayer.video.VideoRendererEventListener;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -360,6 +363,96 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
         return filtered;
     }
 
+    private static final int[] MEDIA3_SURROUND_ENCODINGS = {
+        C.ENCODING_AC3,
+        C.ENCODING_E_AC3,
+        C.ENCODING_E_AC3_JOC,
+        C.ENCODING_DTS,
+        C.ENCODING_DTS_HD,
+        C.ENCODING_DTS_UHD_P2,
+        C.ENCODING_DOLBY_TRUEHD
+    };
+
+    private static int normalizeMedia3SurroundEncoding(int rawEncoding) {
+        if (rawEncoding == TvHardwareCapability.ENCODING_DTS_HD_MA_VAL) {
+            return C.ENCODING_DTS_HD;
+        }
+        for (int supported : MEDIA3_SURROUND_ENCODINGS) {
+            if (rawEncoding == supported) return supported;
+        }
+        return 0;
+    }
+
+    /**
+     * Pure-JVM helper returning a merged {@link AudioCapabilities} encoding array (always including
+     * {@link C#ENCODING_PCM_16BIT}) ONLY when {@code verifiedOsEncodings} contains at least one
+     * surround bitstream encoding that Media3's own {@link AudioCapabilities} missed (for example
+     * on Hisense VIDAA / Android 6–9 / non-TV UiMode ROMs where {@code ACTION_HDMI_AUDIO_PLUG} is
+     * absent and bitstream encodings are exposed on {@code TYPE_BUILTIN_SPEAKER} or {@code
+     * TYPE_LINE_DIGITAL}). Returns {@code null} when Media3 already covers all verified encodings so
+     * {@link DefaultAudioSink} preserves its native dynamic {@code AudioCapabilitiesReceiver}.
+     */
+    static int[] selectMergedPassthroughEncodings(
+            int[] verifiedOsEncodings, int[] media3SupportedEncodings) {
+        if (verifiedOsEncodings == null || verifiedOsEncodings.length == 0) return null;
+        Set<Integer> media3Set = new LinkedHashSet<>();
+        if (media3SupportedEncodings != null) {
+            for (int enc : media3SupportedEncodings) {
+                int norm = normalizeMedia3SurroundEncoding(enc);
+                if (norm != 0) media3Set.add(norm);
+            }
+        }
+        Set<Integer> merged = new LinkedHashSet<>();
+        merged.add(C.ENCODING_PCM_16BIT);
+        merged.addAll(media3Set);
+        boolean missingAny = false;
+        for (int raw : verifiedOsEncodings) {
+            int norm = normalizeMedia3SurroundEncoding(raw);
+            if (norm != 0 && !media3Set.contains(norm)) {
+                missingAny = true;
+                merged.add(norm);
+            }
+        }
+        if (!missingAny) return null;
+        int[] out = new int[merged.size()];
+        int idx = 0;
+        for (Integer v : merged) out[idx++] = v;
+        return out;
+    }
+
+    private DefaultAudioSink.Builder buildPassthroughAwareAudioSinkBuilder(
+            Context context, boolean allowPassthrough) {
+        if (!allowPassthrough || context == null || Build.VERSION.SDK_INT < 23) {
+            return new DefaultAudioSink.Builder(context);
+        }
+        try {
+            TvHardwareCapability.PassthroughProbe probe =
+                    TvHardwareCapability.probePassthrough(appContext, true);
+            if (probe.verifiedAudioApiEncodings.length == 0) {
+                return new DefaultAudioSink.Builder(context);
+            }
+            AudioCapabilities nativeCaps = AudioCapabilities.getCapabilities(context);
+            List<Integer> nativeSurround = new ArrayList<>(MEDIA3_SURROUND_ENCODINGS.length);
+            for (int enc : MEDIA3_SURROUND_ENCODINGS) {
+                if (nativeCaps.supportsEncoding(enc)) {
+                    nativeSurround.add(enc);
+                }
+            }
+            int[] nativeArr = new int[nativeSurround.size()];
+            for (int i = 0; i < nativeSurround.size(); i++) nativeArr[i] = nativeSurround.get(i);
+            int[] merged =
+                    selectMergedPassthroughEncodings(probe.verifiedAudioApiEncodings, nativeArr);
+            if (merged == null) {
+                return new DefaultAudioSink.Builder(context);
+            }
+            int maxChannels = Math.max(nativeCaps.getMaxChannelCount(), 8);
+            return new DefaultAudioSink.Builder()
+                    .setAudioCapabilities(new AudioCapabilities(merged, maxChannels));
+        } catch (Throwable ignored) {
+            return new DefaultAudioSink.Builder(context);
+        }
+    }
+
     @Override
     protected AudioSink buildAudioSink(
             Context context, boolean enableFloatOutput, boolean enableAudioTrackPlaybackParams) {
@@ -387,7 +480,7 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
         if (diag != null) {
             chain.add(diag);
         }
-        return new DefaultAudioSink.Builder(context)
+        return buildPassthroughAwareAudioSinkBuilder(context, passthroughPref && !effectActive)
                 .setEnableFloatOutput(false)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                 .setAudioProcessors(chain.toArray(new AudioProcessor[0]))

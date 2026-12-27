@@ -1223,12 +1223,14 @@ final class SettingsScreen {
                 || hwReport.tunneledPlayback.marginal) {
             addBorderlineOverrideRowIfNeeded(hwReport, "setting-tv-borderline-playback");
         }
-        toggle(
-                "HDMI 音频源码直通（Exo / MPV）",
-                "仅外接功放或回音壁时开启；关闭后统一由内置 FFmpeg 解码输出 PCM，兼容性更佳",
-                Prefs.TV_MPV_PASSTHROUGH,
-                false,
-                null);
+        String passthroughSub =
+                (hwReport.snapshot.hasHdmiPassthrough
+                                && !hwReport.snapshot.hdmiFormatsSummary.isEmpty())
+                        ? ("已探测 "
+                                + hwReport.snapshot.hdmiFormatsSummary
+                                + " · 仅外接功放或回音壁时开启；关闭后统一由内置 FFmpeg 解码输出 PCM")
+                        : "仅外接功放或回音壁时开启；关闭后统一由内置 FFmpeg 解码输出 PCM，兼容性更佳";
+        toggle("HDMI 音频源码直通（Exo / MPV）", passthroughSub, Prefs.TV_MPV_PASSTHROUGH, false, null);
         // Row 1: 默认倍速（电视端按剧集连播会话保持，返回主页或切换其他剧集自动重置 1.0×）
         if (a.prefs != null && Math.abs(a.prefs.getFloat(Prefs.PLAY_SPEED, 1f) - 1f) > 0.001f) {
             a.prefs.edit().putFloat(Prefs.PLAY_SPEED, 1f).apply();

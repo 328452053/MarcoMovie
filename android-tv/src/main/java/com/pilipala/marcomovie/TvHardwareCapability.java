@@ -5,14 +5,20 @@ package com.pilipala.marcomovie;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ConfigurationInfo;
+import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioProfile;
+import android.media.AudioTrack;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.os.Build;
+import android.provider.Settings;
 import android.view.WindowManager;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -169,7 +175,7 @@ final class TvHardwareCapability {
             }
             if (hasTunneledVideoCodec) sb.append(" · 隧道播放");
             if (hasHdmiPassthrough && !hdmiFormatsSummary.isEmpty()) {
-                sb.append(" · HDMI 直通(").append(hdmiFormatsSummary).append(')');
+                sb.append(" · 音频直通(").append(hdmiFormatsSummary).append(')');
             }
             return sb.toString();
         }
@@ -527,9 +533,10 @@ final class TvHardwareCapability {
                         hdrTmReason,
                         "启用 libplacebo 实时色域峰值计算，在 4K 高码率 HDR 片源下可能引发 GPU 过载掉帧、发烫或音画不同步。");
 
-        // 5. MPV · HDMI 音频直通：动态外设探测，必须接入支持源码直通的 HDMI / ARC / eARC 功放或回音壁
+        // 5. HDMI / ARC / eARC / 光纤音频源码直通：动态外设与系统音频策略探测，兼容独立 HDMI/ARC/eARC、
+        //    光纤/同轴 S/PDIF 及海信 VIDAA 等通过电视扬声器通道透传的回音壁/功放
         boolean hdmiOk = s.hasHdmiPassthrough;
-        String hdmiReason = hdmiOk ? "" : "未检测到支持源码直通的 HDMI / ARC / eARC 功放或回音壁 · 已自动关闭";
+        String hdmiReason = hdmiOk ? "" : "未检测到支持源码直通的 HDMI / ARC / eARC / 光纤功放或回音壁 · 已自动关闭";
         Gate hdmiPassthrough = new Gate(Prefs.TV_MPV_PASSTHROUGH, hdmiOk, true, "未接功放", hdmiReason);
 
         // 6. CatPaw Node 运行环境：原生库最低要求 Android 7.0+ (API 24+)；
@@ -931,52 +938,606 @@ final class TvHardwareCapability {
         }
     }
 
-    private static String probeHdmiPassthroughFormats(Context context) {
-        if (context == null || Build.VERSION.SDK_INT < 23) return "";
-        try {
-            AudioManager audio =
-                    (AudioManager)
-                            context.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
-            if (audio == null) return "";
-            Set<String> supported = new LinkedHashSet<>();
-            for (AudioDeviceInfo out : audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
-                int type = out.getType();
-                if (type != AudioDeviceInfo.TYPE_HDMI
-                        && type != AudioDeviceInfo.TYPE_HDMI_ARC
-                        && type != AudioDeviceInfo.TYPE_HDMI_EARC) continue;
-                for (int encoding : out.getEncodings()) {
-                    switch (encoding) {
-                        case AudioFormat.ENCODING_AC3:
-                            supported.add("AC3");
-                            break;
-                        case AudioFormat.ENCODING_E_AC3:
-                        case AudioFormat.ENCODING_E_AC3_JOC:
-                            supported.add("E-AC3");
-                            break;
-                        case AudioFormat.ENCODING_DTS:
-                            supported.add("DTS");
-                            break;
-                        case AudioFormat.ENCODING_DTS_HD:
-                            supported.add("DTS-HD");
-                            break;
-                        case AudioFormat.ENCODING_DOLBY_TRUEHD:
-                            supported.add("TrueHD");
-                            break;
-                        default:
-                            break;
+    // Android AudioFormat encoding numeric constants kept inline for pure-JVM tests & API 23 safety
+    // (avoids linking API 24–34 static fields on Android 6.0 ART).
+    static final int ENCODING_AC3_VAL = 5;
+    static final int ENCODING_E_AC3_VAL = 6;
+    static final int ENCODING_DTS_VAL = 7;
+    static final int ENCODING_DTS_HD_VAL = 8;
+    static final int ENCODING_IEC61937_VAL = 13;
+    static final int ENCODING_DOLBY_TRUEHD_VAL = 14;
+    static final int ENCODING_E_AC3_JOC_VAL = 18;
+    static final int ENCODING_DTS_HD_MA_VAL = 29;
+    static final int ENCODING_DTS_UHD_P2_VAL = 30;
+
+    // Android AudioDeviceInfo.TYPE_* numeric constants (compile-time safe across API 23–36).
+    static final int DEVICE_TYPE_BUILTIN_SPEAKER = 2;
+    static final int DEVICE_TYPE_WIRED_HEADSET = 3;
+    static final int DEVICE_TYPE_WIRED_HEADPHONES = 4;
+    static final int DEVICE_TYPE_LINE_DIGITAL = 6;
+    static final int DEVICE_TYPE_BLUETOOTH_SCO = 7;
+    static final int DEVICE_TYPE_BLUETOOTH_A2DP = 8;
+    static final int DEVICE_TYPE_HDMI = 9;
+    static final int DEVICE_TYPE_HDMI_ARC = 10;
+    static final int DEVICE_TYPE_BUS = 21;
+    static final int DEVICE_TYPE_BUILTIN_SPEAKER_SAFE = 24;
+    static final int DEVICE_TYPE_BLE_HEADSET = 26;
+    static final int DEVICE_TYPE_BLE_SPEAKER = 27;
+    static final int DEVICE_TYPE_HDMI_EARC = 29;
+    static final int DEVICE_TYPE_BLE_BROADCAST = 30;
+
+    /** Pure-JVM snapshot of a single Android output {@link AudioDeviceInfo}. */
+    static final class OutputDeviceSnapshot {
+        final int type;
+        final String productName;
+        final int[] encodings;
+
+        OutputDeviceSnapshot(int type, String productName, int[] encodings) {
+            this.type = type;
+            this.productName = productName == null ? "" : productName;
+            this.encodings = encodings == null ? new int[0] : encodings;
+        }
+    }
+
+    /** Unified result of probing digital audio passthrough capabilities across Android TVs/boxes. */
+    static final class PassthroughProbe {
+        static final PassthroughProbe NONE =
+                new PassthroughProbe(new int[0], new int[0], "", "", false, false, "");
+
+        /** All effective encodings (OS-verified + OEM ARC/eARC fallback if applicable). */
+        final int[] rawEncodings;
+
+        /** Strictly OS-reported Audio API encodings (safe to supply to ExoPlayer AudioCapabilities). */
+        final int[] verifiedAudioApiEncodings;
+
+        /** Human-readable format summary for Settings UI & hardware banner. */
+        final String summary;
+
+        /** Comma-separated libmpv {@code --audio-spdif} codec list (e.g. {@code "ac3,eac3"}). */
+        final String mpvSpdifFormats;
+
+        final boolean viaTvSpeakerHal;
+        final boolean viaOemArcProp;
+        final String routeHint;
+
+        PassthroughProbe(
+                int[] rawEncodings,
+                int[] verifiedAudioApiEncodings,
+                String summary,
+                String mpvSpdifFormats,
+                boolean viaTvSpeakerHal,
+                boolean viaOemArcProp,
+                String routeHint) {
+            this.rawEncodings = rawEncodings == null ? new int[0] : rawEncodings;
+            this.verifiedAudioApiEncodings =
+                    verifiedAudioApiEncodings == null ? new int[0] : verifiedAudioApiEncodings;
+            this.summary = summary == null ? "" : summary;
+            this.mpvSpdifFormats = mpvSpdifFormats == null ? "" : mpvSpdifFormats;
+            this.viaTvSpeakerHal = viaTvSpeakerHal;
+            this.viaOemArcProp = viaOemArcProp;
+            this.routeHint = routeHint == null ? "" : routeHint;
+        }
+
+        boolean supported() {
+            return !summary.isEmpty();
+        }
+    }
+
+    static boolean isExplicitDigitalPassthroughDeviceType(int type) {
+        return type == DEVICE_TYPE_HDMI
+                || type == DEVICE_TYPE_HDMI_ARC
+                || type == DEVICE_TYPE_HDMI_EARC
+                || type == DEVICE_TYPE_LINE_DIGITAL
+                || type == DEVICE_TYPE_BUS;
+    }
+
+    static boolean isTvForwardedSpeakerDeviceType(int type) {
+        return type == DEVICE_TYPE_BUILTIN_SPEAKER || type == DEVICE_TYPE_BUILTIN_SPEAKER_SAFE;
+    }
+
+    static boolean isBluetoothOrAnalogHeadphoneType(int type) {
+        return type == DEVICE_TYPE_BLUETOOTH_A2DP
+                || type == DEVICE_TYPE_BLUETOOTH_SCO
+                || type == DEVICE_TYPE_BLE_HEADSET
+                || type == DEVICE_TYPE_BLE_SPEAKER
+                || type == DEVICE_TYPE_BLE_BROADCAST
+                || type == DEVICE_TYPE_WIRED_HEADSET
+                || type == DEVICE_TYPE_WIRED_HEADPHONES;
+    }
+
+    static boolean isKnownPassthroughBitstreamEncoding(int encoding) {
+        return encoding == ENCODING_AC3_VAL
+                || encoding == ENCODING_E_AC3_VAL
+                || encoding == ENCODING_E_AC3_JOC_VAL
+                || encoding == ENCODING_DTS_VAL
+                || encoding == ENCODING_DTS_HD_VAL
+                || encoding == ENCODING_DTS_HD_MA_VAL
+                || encoding == ENCODING_DTS_UHD_P2_VAL
+                || encoding == ENCODING_DOLBY_TRUEHD_VAL;
+    }
+
+    /**
+     * Parses vendor TV audio output / ARC state properties (such as Hisense VIDAA {@code
+     * persist.tv.sound_output = "HDMI eARC"} and {@code persist.sys.arc_connect = "earc_on"}) into
+     * a normalized external digital route label, or {@code ""} when routing to internal speakers or
+     * unavailable.
+     */
+    static String parseOemExternalAudioRoute(String soundOutputProp, String arcConnectProp) {
+        String out = soundOutputProp == null ? "" : soundOutputProp.trim().toLowerCase(Locale.ROOT);
+        if (!out.isEmpty()
+                && !out.contains("speaker")
+                && !out.contains("internal")
+                && !out.contains("bluetooth")
+                && !out.contains("headphone")
+                && !out.equals("off")
+                && !out.equals("none")
+                && !out.equals("0")) {
+            if (out.contains("earc")) return "HDMI eARC";
+            if (out.contains("arc") || out.contains("hdmi")) return "HDMI ARC";
+            if (out.contains("spdif") || out.contains("optical") || out.contains("coax")) {
+                return "光纤/同轴";
+            }
+        }
+        String arc = arcConnectProp == null ? "" : arcConnectProp.trim().toLowerCase(Locale.ROOT);
+        if (!arc.isEmpty()
+                && !arc.equals("0")
+                && !arc.equals("false")
+                && !arc.equals("off")
+                && !arc.equals("none")
+                && !arc.contains("disconnect")
+                && !arc.contains("unplug")
+                && !arc.contains("earc_off")
+                && !arc.contains("arc_off")) {
+            if (arc.contains("earc")) return "HDMI eARC";
+            if (arc.contains("arc")
+                    || arc.equals("1")
+                    || arc.equals("true")
+                    || arc.equals("on")
+                    || arc.equals("connected")) {
+                return "HDMI ARC";
+            }
+        }
+        return "";
+    }
+
+    /**
+     * Parses Android TV {@code Settings.Global.encoded_surround_output_enabled_formats} (comma-
+     * separated integer {@link AudioFormat} encoding constants).
+     */
+    static int[] parseEncodedSurroundFormats(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return new int[0];
+        String[] parts = raw.split(",");
+        List<Integer> parsed = new ArrayList<>(parts.length);
+        for (String part : parts) {
+            if (part == null) continue;
+            String trimmed = part.trim();
+            if (trimmed.isEmpty()) continue;
+            try {
+                int enc = Integer.parseInt(trimmed);
+                if (isKnownPassthroughBitstreamEncoding(enc)) {
+                    parsed.add(enc);
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        int[] out = new int[parsed.size()];
+        for (int i = 0; i < parsed.size(); i++) out[i] = parsed.get(i);
+        return out;
+    }
+
+    /**
+     * Pure-JVM deterministic evaluator combining all Android TV passthrough capability signals:
+     *
+     * <ol>
+     *   <li>{@link AudioDeviceInfo} outputs (explicit HDMI/ARC/eARC/Optical/Bus AND TV unified
+     *       speaker HALs such as Hisense {@code VIDAA_TV} that declare AC3/E-AC3/DTS/TrueHD).
+     *   <li>Direct playback platform probes (API 33+ {@code getDirectProfilesForAttributes} and API
+     *       29–32 {@code AudioTrack.isDirectPlaybackSupported}).
+     *   <li>Legacy {@code ACTION_HDMI_AUDIO_PLUG} sticky broadcast encodings (API 23–28 TV boxes).
+     *   <li>Android TV manual/external surround settings.
+     *   <li>OEM TV ARC/eARC/SPDIF system property hints ({@code persist.tv.sound_output}, {@code
+     *       persist.sys.arc_connect}).
+     * </ol>
+     */
+    static PassthroughProbe evaluatePassthrough(
+            List<OutputDeviceSnapshot> outputDevices,
+            int[] directPlaybackEncodings,
+            int[] hdmiPlugEncodings,
+            int[] settingsSurroundEncodings,
+            String oemExternalRoute,
+            boolean activeRouteIsBluetoothOrHeadphone,
+            boolean forActivePlayback) {
+        Set<Integer> verifiedEncodings = new LinkedHashSet<>();
+        boolean sawExplicitDigital = false;
+        boolean sawExplicitOpticalOnly = false;
+        boolean sawExplicitHdmiOrArc = false;
+        boolean sawExplicitIec61937 = false;
+        boolean sawTvSpeakerBitstream = false;
+        String deviceRouteHint = "";
+
+        if (outputDevices != null) {
+            for (OutputDeviceSnapshot dev : outputDevices) {
+                if (dev == null) continue;
+                int type = dev.type;
+                boolean explicitDigital = isExplicitDigitalPassthroughDeviceType(type);
+                boolean tvSpeaker = isTvForwardedSpeakerDeviceType(type);
+                if (!explicitDigital && !tvSpeaker) continue;
+                if (tvSpeaker && forActivePlayback && activeRouteIsBluetoothOrHeadphone) {
+                    continue;
+                }
+                boolean devAddedBitstream = false;
+                for (int enc : dev.encodings) {
+                    if (isKnownPassthroughBitstreamEncoding(enc)) {
+                        verifiedEncodings.add(enc);
+                        devAddedBitstream = true;
+                    } else if (explicitDigital && enc == ENCODING_IEC61937_VAL) {
+                        sawExplicitIec61937 = true;
+                    }
+                }
+                if (explicitDigital) {
+                    if (devAddedBitstream || sawExplicitIec61937) {
+                        sawExplicitDigital = true;
+                    }
+                    if (type == DEVICE_TYPE_HDMI_EARC) {
+                        sawExplicitHdmiOrArc = true;
+                        deviceRouteHint = "HDMI eARC";
+                    } else if (type == DEVICE_TYPE_HDMI_ARC) {
+                        sawExplicitHdmiOrArc = true;
+                        if (deviceRouteHint.isEmpty()) deviceRouteHint = "HDMI ARC";
+                    } else if (type == DEVICE_TYPE_HDMI) {
+                        sawExplicitHdmiOrArc = true;
+                    } else if (type == DEVICE_TYPE_LINE_DIGITAL) {
+                        sawExplicitOpticalOnly = true;
+                        if (deviceRouteHint.isEmpty()) deviceRouteHint = "光纤/同轴";
+                    }
+                } else if (tvSpeaker && devAddedBitstream) {
+                    sawTvSpeakerBitstream = true;
+                }
+            }
+        }
+
+        if (!(forActivePlayback && activeRouteIsBluetoothOrHeadphone)) {
+            if (directPlaybackEncodings != null) {
+                for (int enc : directPlaybackEncodings) {
+                    if (isKnownPassthroughBitstreamEncoding(enc)) {
+                        verifiedEncodings.add(enc);
                     }
                 }
             }
-            if (supported.isEmpty()) return "";
-            StringBuilder sb = new StringBuilder();
-            for (String fmt : supported) {
-                if (sb.length() > 0) sb.append('/');
-                sb.append(fmt);
+            if (hdmiPlugEncodings != null) {
+                for (int enc : hdmiPlugEncodings) {
+                    if (isKnownPassthroughBitstreamEncoding(enc)) {
+                        verifiedEncodings.add(enc);
+                    }
+                }
             }
-            return sb.toString();
+            if (settingsSurroundEncodings != null) {
+                for (int enc : settingsSurroundEncodings) {
+                    if (isKnownPassthroughBitstreamEncoding(enc)) {
+                        verifiedEncodings.add(enc);
+                    }
+                }
+            }
+        }
+
+        if (verifiedEncodings.isEmpty() && sawExplicitIec61937) {
+            verifiedEncodings.add(ENCODING_AC3_VAL);
+            if (sawExplicitHdmiOrArc) {
+                verifiedEncodings.add(ENCODING_E_AC3_VAL);
+            }
+            verifiedEncodings.add(ENCODING_DTS_VAL);
+        }
+
+        String normalizedOemRoute = oemExternalRoute == null ? "" : oemExternalRoute.trim();
+        boolean viaOemArcProp = !normalizedOemRoute.isEmpty();
+        Set<Integer> effectiveEncodings = new LinkedHashSet<>(verifiedEncodings);
+        if (effectiveEncodings.isEmpty()
+                && viaOemArcProp
+                && !(forActivePlayback && activeRouteIsBluetoothOrHeadphone)) {
+            // OEM TV firmware confirmed external eARC/ARC/SPDIF audio output even though its HAL
+            // did not expose compressed encodings to Java audio APIs. Keep
+            // verifiedAudioApiEncodings
+            // empty so ExoPlayer stays safe, while unlocking the toggle and supplying conservative
+            // codecs for MPV.
+            if ("光纤/同轴".equals(normalizedOemRoute)) {
+                effectiveEncodings.add(ENCODING_AC3_VAL);
+                effectiveEncodings.add(ENCODING_DTS_VAL);
+            } else {
+                effectiveEncodings.add(ENCODING_AC3_VAL);
+                effectiveEncodings.add(ENCODING_E_AC3_VAL);
+            }
+        }
+
+        if (effectiveEncodings.isEmpty()) {
+            return PassthroughProbe.NONE;
+        }
+
+        String routeHint = "";
+        if (viaOemArcProp) {
+            routeHint = normalizedOemRoute;
+        } else if (!deviceRouteHint.isEmpty()
+                && (sawExplicitOpticalOnly && !sawExplicitHdmiOrArc)) {
+            routeHint = "光纤";
+        } else if ("HDMI eARC".equals(deviceRouteHint)) {
+            routeHint = "HDMI eARC";
+        } else if ("HDMI ARC".equals(deviceRouteHint)) {
+            routeHint = "HDMI ARC";
+        }
+
+        String fmtSummary = formatCanonicalPassthroughSummary(effectiveEncodings);
+        String mpvSpdif = formatCanonicalMpvSpdif(effectiveEncodings);
+        String displaySummary = routeHint.isEmpty() ? fmtSummary : (routeHint + " · " + fmtSummary);
+
+        return new PassthroughProbe(
+                toIntArray(effectiveEncodings),
+                toIntArray(verifiedEncodings),
+                displaySummary,
+                mpvSpdif,
+                sawTvSpeakerBitstream && !sawExplicitDigital,
+                viaOemArcProp,
+                routeHint);
+    }
+
+    private static String formatCanonicalPassthroughSummary(Set<Integer> encodings) {
+        if (encodings == null || encodings.isEmpty()) return "";
+        List<String> labels = new ArrayList<>(5);
+        if (encodings.contains(ENCODING_AC3_VAL)) labels.add("AC3");
+        if (encodings.contains(ENCODING_E_AC3_VAL) || encodings.contains(ENCODING_E_AC3_JOC_VAL)) {
+            labels.add("E-AC3");
+        }
+        if (encodings.contains(ENCODING_DTS_VAL)) labels.add("DTS");
+        if (encodings.contains(ENCODING_DTS_HD_VAL)
+                || encodings.contains(ENCODING_DTS_HD_MA_VAL)
+                || encodings.contains(ENCODING_DTS_UHD_P2_VAL)) {
+            labels.add("DTS-HD");
+        }
+        if (encodings.contains(ENCODING_DOLBY_TRUEHD_VAL)) labels.add("TrueHD");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < labels.size(); i++) {
+            if (i > 0) sb.append('/');
+            sb.append(labels.get(i));
+        }
+        return sb.toString();
+    }
+
+    private static String formatCanonicalMpvSpdif(Set<Integer> encodings) {
+        if (encodings == null || encodings.isEmpty()) return "";
+        List<String> codecs = new ArrayList<>(5);
+        if (encodings.contains(ENCODING_AC3_VAL)) codecs.add("ac3");
+        if (encodings.contains(ENCODING_E_AC3_VAL) || encodings.contains(ENCODING_E_AC3_JOC_VAL)) {
+            codecs.add("eac3");
+        }
+        if (encodings.contains(ENCODING_DTS_VAL)) codecs.add("dts");
+        if (encodings.contains(ENCODING_DTS_HD_VAL)
+                || encodings.contains(ENCODING_DTS_HD_MA_VAL)
+                || encodings.contains(ENCODING_DTS_UHD_P2_VAL)) {
+            codecs.add("dts-hd");
+        }
+        if (encodings.contains(ENCODING_DOLBY_TRUEHD_VAL)) codecs.add("truehd");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < codecs.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(codecs.get(i));
+        }
+        return sb.toString();
+    }
+
+    private static int[] toIntArray(Set<Integer> values) {
+        if (values == null || values.isEmpty()) return new int[0];
+        int[] out = new int[values.size()];
+        int idx = 0;
+        for (Integer v : values) {
+            if (v != null) out[idx++] = v;
+        }
+        if (idx == out.length) return out;
+        int[] trimmed = new int[idx];
+        System.arraycopy(out, 0, trimmed, 0, idx);
+        return trimmed;
+    }
+
+    private static String readSystemPropertySafe(String key) {
+        if (key == null || key.isEmpty()) return "";
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            Object val = sp.getMethod("get", String.class, String.class).invoke(null, key, "");
+            return val instanceof String ? ((String) val).trim() : "";
         } catch (Throwable ignored) {
             return "";
         }
+    }
+
+    private static final class PassthroughProbeApi29 {
+        static int[] queryDirectSupportedEncodings() {
+            int[] candidates = {
+                ENCODING_AC3_VAL,
+                ENCODING_E_AC3_VAL,
+                ENCODING_E_AC3_JOC_VAL,
+                ENCODING_DTS_VAL,
+                ENCODING_DTS_HD_VAL,
+                ENCODING_DOLBY_TRUEHD_VAL
+            };
+            int[] channelMasks = {AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.CHANNEL_OUT_5POINT1};
+            AudioAttributes attrs =
+                    new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build();
+            Set<Integer> supported = new LinkedHashSet<>();
+            for (int enc : candidates) {
+                for (int mask : channelMasks) {
+                    try {
+                        AudioFormat fmt =
+                                new AudioFormat.Builder()
+                                        .setEncoding(enc)
+                                        .setSampleRate(48000)
+                                        .setChannelMask(mask)
+                                        .build();
+                        if (AudioTrack.isDirectPlaybackSupported(fmt, attrs)) {
+                            supported.add(enc);
+                            break;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            return toIntArray(supported);
+        }
+    }
+
+    private static final class PassthroughProbeApi31 {
+        static void appendDeviceProfileEncodings(AudioDeviceInfo device, Set<Integer> out) {
+            if (device == null || out == null) return;
+            try {
+                List<AudioProfile> profiles = device.getAudioProfiles();
+                if (profiles == null) return;
+                for (AudioProfile p : profiles) {
+                    if (p != null) out.add(p.getFormat());
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static final class PassthroughProbeApi33 {
+        static int[] queryDirectProfiles(AudioManager audio) {
+            if (audio == null) return new int[0];
+            try {
+                AudioAttributes attrs =
+                        new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                                .build();
+                List<AudioProfile> profiles = audio.getDirectProfilesForAttributes(attrs);
+                if (profiles == null || profiles.isEmpty()) return new int[0];
+                Set<Integer> encs = new LinkedHashSet<>();
+                for (AudioProfile p : profiles) {
+                    if (p != null) encs.add(p.getFormat());
+                }
+                return toIntArray(encs);
+            } catch (Throwable ignored) {
+                return new int[0];
+            }
+        }
+
+        static boolean isActiveRouteBluetoothOrHeadphoneOnly(AudioManager audio) {
+            if (audio == null) return false;
+            try {
+                AudioAttributes attrs =
+                        new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                                .build();
+                List<AudioDeviceInfo> routed = audio.getAudioDevicesForAttributes(attrs);
+                if (routed == null || routed.isEmpty()) return false;
+                for (AudioDeviceInfo dev : routed) {
+                    if (dev == null) continue;
+                    if (!isBluetoothOrAnalogHeadphoneType(dev.getType())) {
+                        return false;
+                    }
+                }
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+    }
+
+    static PassthroughProbe probePassthrough(Context context) {
+        return probePassthrough(context, false);
+    }
+
+    static PassthroughProbe probePassthrough(Context context, boolean forActivePlayback) {
+        if (context == null || Build.VERSION.SDK_INT < 23) return PassthroughProbe.NONE;
+        try {
+            Context app = context.getApplicationContext();
+            if (app == null) app = context;
+            AudioManager audio = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+            List<OutputDeviceSnapshot> devices = new ArrayList<>();
+            if (audio != null) {
+                AudioDeviceInfo[] outs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+                if (outs != null) {
+                    for (AudioDeviceInfo out : outs) {
+                        if (out == null) continue;
+                        Set<Integer> devEncs = new LinkedHashSet<>();
+                        int[] rawEncs = out.getEncodings();
+                        if (rawEncs != null) {
+                            for (int e : rawEncs) devEncs.add(e);
+                        }
+                        if (Build.VERSION.SDK_INT >= 31) {
+                            PassthroughProbeApi31.appendDeviceProfileEncodings(out, devEncs);
+                        }
+                        CharSequence pname = out.getProductName();
+                        devices.add(
+                                new OutputDeviceSnapshot(
+                                        out.getType(),
+                                        pname == null ? "" : pname.toString(),
+                                        toIntArray(devEncs)));
+                    }
+                }
+            }
+
+            int[] directEncodings = new int[0];
+            boolean btOrHpOnlyRoute = false;
+            if (Build.VERSION.SDK_INT >= 33 && audio != null) {
+                btOrHpOnlyRoute =
+                        PassthroughProbeApi33.isActiveRouteBluetoothOrHeadphoneOnly(audio);
+                directEncodings = PassthroughProbeApi33.queryDirectProfiles(audio);
+            }
+            if (directEncodings.length == 0 && Build.VERSION.SDK_INT >= 29) {
+                directEncodings = PassthroughProbeApi29.queryDirectSupportedEncodings();
+            }
+
+            int[] hdmiPlugEncodings = new int[0];
+            try {
+                Intent plug =
+                        app.registerReceiver(
+                                null, new IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG));
+                if (plug != null && plug.getIntExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, 0) == 1) {
+                    int[] extra = plug.getIntArrayExtra(AudioManager.EXTRA_ENCODINGS);
+                    if (extra != null) hdmiPlugEncodings = extra;
+                }
+            } catch (Throwable ignored) {
+            }
+
+            int[] settingsEncodings = new int[0];
+            try {
+                int surroundMode =
+                        Settings.Global.getInt(
+                                app.getContentResolver(), "encoded_surround_output", 0);
+                if (surroundMode == 3) {
+                    settingsEncodings =
+                            parseEncodedSurroundFormats(
+                                    Settings.Global.getString(
+                                            app.getContentResolver(),
+                                            "encoded_surround_output_enabled_formats"));
+                } else if (Settings.Global.getInt(
+                                app.getContentResolver(), "external_surround_sound_enabled", 0)
+                        == 1) {
+                    settingsEncodings = new int[] {ENCODING_AC3_VAL, ENCODING_E_AC3_VAL};
+                }
+            } catch (Throwable ignored) {
+            }
+
+            String oemRoute =
+                    parseOemExternalAudioRoute(
+                            readSystemPropertySafe("persist.tv.sound_output"),
+                            readSystemPropertySafe("persist.sys.arc_connect"));
+
+            return evaluatePassthrough(
+                    devices,
+                    directEncodings,
+                    hdmiPlugEncodings,
+                    settingsEncodings,
+                    oemRoute,
+                    btOrHpOnlyRoute,
+                    forActivePlayback);
+        } catch (Throwable ignored) {
+            return PassthroughProbe.NONE;
+        }
+    }
+
+    private static String probeHdmiPassthroughFormats(Context context) {
+        return probePassthrough(context, false).summary;
     }
 
     private static String describeShortSpec(
