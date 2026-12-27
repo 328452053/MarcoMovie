@@ -1103,6 +1103,7 @@ public final class IOSStorageManager: @unchecked Sendable {
     private var favoritesCache: [FavoriteItem] = []
     private var privateFavoritesCache: [FavoriteItem] = []
     private var historyCache: [WatchHistoryItem] = []
+    private var viewingJournal = ViewingJournal()
     private var privateHistoryCache: [WatchHistoryItem] = []
     private var searchHistoryCache: [String] = []
     private var privateSearchHistoryCache: [String] = []
@@ -1325,6 +1326,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         favoritesCache = readCodable(from: file("favorites.json")) ?? []
         privateFavoritesCache = readCodable(from: file("private_favorites.json")) ?? []
         historyCache = readCodable(from: file("history.json")) ?? []
+        viewingJournal = readCodable(from: file("viewing-journal.json")) ?? ViewingJournal()
         privateHistoryCache = readCodable(from: file("private_history.json")) ?? []
         searchHistoryCache = readCodable(from: file("search_history.json")) ?? []
         privateSearchHistoryCache = readCodable(from: file("private_search_history.json")) ?? []
@@ -2871,6 +2873,39 @@ public final class IOSStorageManager: @unchecked Sendable {
 
     // MARK: - Watch History & Favorites
 
+    // A separate local file deliberately excluded from WebDAV and settings exports.
+    private func viewingKey(_ item: WatchHistoryItem) -> String {
+        Data(SHA256.hash(data: Data(item.key.utf8))).base64EncodedString()
+    }
+
+    private func pruneViewingJournalLocked() {
+        guard !viewingJournal.isEmpty else { return }
+        let allowed = Set(historyCache.filter { !isPrivateHistoryEntryLocked($0) }.map(viewingKey))
+        if viewingJournal.retain(allowed) {
+            writeCodableAtomically(viewingJournal, to: file("viewing-journal.json"))
+        }
+    }
+
+    public func visibleViewingJournal(for config: CmsConfig) -> ViewingJournal {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isPrivateSpaceActive else { return ViewingJournal() }
+        var snapshot = viewingJournal
+        snapshot.retain(Set(visiblePublicWatchHistory(for: config).map(viewingKey)))
+        return snapshot
+    }
+
+    public func recordViewing(_ item: WatchHistoryItem, credits: ViewingCredits, milliseconds: Int,
+                              ending: Date, config: CmsConfig) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isPrivateSpaceActive, isHistoryConfirmedPublic(item, config: config),
+              let saved = historyCache.first(where: { $0.key == item.key }),
+              isHistoryConfirmedPublic(saved, config: config) else { return }
+        viewingJournal.append(key: viewingKey(saved), credits: credits, milliseconds: milliseconds, ending: ending)
+        writeCodableAtomically(viewingJournal, to: file("viewing-journal.json"))
+    }
+
     public func publicWatchHistory() -> [WatchHistoryItem] {
         lock.lock()
         defer { lock.unlock() }
@@ -2913,6 +2948,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         historyCache = Array(items.prefix(CmsParser.maxHistoryEntries))
+        pruneViewingJournalLocked()
         mutationVersionCounter &+= 1
         writeCodableAtomically(historyCache, to: file("history.json"))
     }
@@ -2959,8 +2995,8 @@ public final class IOSStorageManager: @unchecked Sendable {
         if let prevDel = tombstonesCache["hist:\(item.key)"], normalized.updated <= prevDel {
             normalized.updated = prevDel + 1
         }
-        if let prevExisting = historyCache.first(where: { $0.key == item.key }),
-           normalized.updated <= prevExisting.updated
+        let prevExisting = historyCache.first(where: { $0.key == item.key })
+        if let prevExisting, normalized.updated <= prevExisting.updated
         {
             normalized.updated = prevExisting.updated + 1
         }
@@ -2987,7 +3023,9 @@ public final class IOSStorageManager: @unchecked Sendable {
             }
         }
 
+        let atCapacity = historyCache.count >= CmsParser.maxHistoryEntries
         historyCache = CmsParser.upsertHistory(historyCache, entry: normalized)
+        if atCapacity && prevExisting == nil { pruneViewingJournalLocked() }
         tombstonesCache.removeValue(forKey: "hist:\(normalized.key)")
         mutationVersionCounter &+= 1
         writeCodableAtomically(historyCache, to: file("history.json"))
@@ -3021,6 +3059,7 @@ public final class IOSStorageManager: @unchecked Sendable {
 
         let existingTs = historyCache.first(where: { $0.key == targetKey })?.updated ?? 0
         historyCache.removeAll { $0.key == targetKey }
+        pruneViewingJournalLocked()
         recordTombstoneLocked(key: "hist:\(targetKey)", timestampMs: max(nowMs, existingTs + 1))
         mutationVersionCounter &+= 1
         writeCodableAtomically(historyCache, to: file("history.json"))
@@ -3047,6 +3086,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         }
         boundTombstonesLocked()
         historyCache = []
+        pruneViewingJournalLocked()
         mutationVersionCounter &+= 1
         writeCodableAtomically(historyCache, to: file("history.json"))
         writeCodableAtomically(tombstonesCache, to: file("tombstones.json"))
@@ -5360,6 +5400,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         let previousSubs = subscriptionsCache
         subscriptionsCache = outcome.subscriptions
         historyCache = Array(outcome.watchHistory.prefix(CmsParser.maxHistoryEntries))
+        pruneViewingJournalLocked()
         favoritesCache = Array(outcome.favorites.prefix(CmsParser.maxFavoriteEntries))
         tombstonesCache = outcome.tombstones
         embyAccountsCache = outcome.embyAccounts
@@ -5909,6 +5950,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         let incomingPublicHist = decoded.watchHistory.filter { !privateCfg.isPrivateSiteKey($0.site) }
         let incomingPublicFavs = decoded.favorites.filter { !privateCfg.isPrivateSiteKey($0.site) }
         historyCache = Array((incomingPublicHist + retainedPrivateHist).prefix(CmsParser.maxHistoryEntries))
+        pruneViewingJournalLocked()
         favoritesCache = Array((incomingPublicFavs + retainedPrivateFavs).prefix(CmsParser.maxFavoriteEntries))
         searchHistoryCache = Array(decoded.searchHistory.prefix(24))
         var mergedPrefs = decoded.preferences
@@ -6291,6 +6333,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         favoritesCache = []
         privateFavoritesCache = []
         historyCache = []
+        viewingJournal = ViewingJournal()
         privateHistoryCache = []
         searchHistoryCache = []
         privateSearchHistoryCache = []

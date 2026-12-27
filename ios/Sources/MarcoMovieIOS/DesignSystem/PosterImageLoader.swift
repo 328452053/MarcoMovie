@@ -12626,7 +12626,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
     }
 
-    private static func decodeDownsampledImage(
+    static func decodeDownsampledImage(
         from data: Data,
         maxPixelDimension: CGFloat,
         scale: CGFloat = 2.0

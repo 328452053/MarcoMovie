@@ -246,8 +246,7 @@ public final class RootNavigationCoordinator: UIViewController,
     private var lastDynamicPillDataSignature: String = ""
     private var wasShowingPlaybackOrDetail: Bool = false
     private var lastObservedHistoryUpdatedMs: Int64 = 0
-    private var dynamicPillPreviousScrollOffsetY: CGFloat = 0
-    private var dynamicPillScrollIdleWorkItem: DispatchWorkItem?
+    private var dynamicPillDragAnchorY: Double = 0
     private var editorialTopBarView: MarcoEditorialTopBarView?
     private var homeEditorialOverDarkHero: Bool = true
     private var homeEditorialScrolled: Bool = false
@@ -410,7 +409,6 @@ public final class RootNavigationCoordinator: UIViewController,
     // MARK: - Lifecycle
 
     deinit {
-        dynamicPillScrollIdleWorkItem?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -850,52 +848,31 @@ public final class RootNavigationCoordinator: UIViewController,
         applyChromeVisibility(for: snapshot, animated: animated)
     }
 
-    /// 120Hz zero-allocation scroll update: NEVER spawns spring animations during dragging or inertia!
-    public func updateHomeScrollOffset(_ offsetY: CGFloat, isDragging: Bool) {
-        let deltaY = offsetY - dynamicPillPreviousScrollOffsetY
-        dynamicPillPreviousScrollOffsetY = offsetY
+    func beginHomeDockDrag(at offsetY: CGFloat) {
+        dynamicPillDragAnchorY = Double(offsetY)
+    }
+
+    /// The pill reacts to a real drag. Layout, momentum and rubber-band
+    /// callbacks leave the last deliberate direction intact.
+    public func updateHomeScrollOffset(_ offsetY: CGFloat, isDragging: Bool, isDecelerating: Bool = false) {
         lastHomeScrollOffsetY = offsetY
         guard resolveCurrentPostureSnapshot().usesBottomFloatingDock, dockOwner == .home else { return }
-        let useDynamicPill = (effectiveBottomDockStyle == .dynamicPill)
 
-        if useDynamicPill {
-            dynamicPillScrollIdleWorkItem?.cancel()
-            dynamicPillScrollIdleWorkItem = nil
-
-            if !isDragging && CACurrentMediaTime() < suppressNonDraggingScrollCollapseUntil {
-                homeDockCollapseProgress = 0
-                lastAppliedDockCollapseTarget = 0
-                dynamicPillDockView?.setScrollMinimized(false, animated: false)
-                return
-            }
-
-            let currentlyMinimized = dynamicPillDockView?.isScrollMinimized ?? false
-            let wantMinimized = DynamicPillDeckMath.resolveScrollMinimizedState(
+        if effectiveBottomDockStyle == .dynamicPill {
+            guard isDragging, let pill = dynamicPillDockView else { return }
+            let minimized = DynamicPillDeckMath.resolveScrollMinimizedState(
                 offsetY: Double(offsetY),
-                deltaY: Double(deltaY),
-                currentlyMinimized: currentlyMinimized
+                dragAnchorY: &dynamicPillDragAnchorY,
+                currentlyMinimized: pill.isScrollMinimized
             )
-            homeDockCollapseProgress = wantMinimized ? 1.0 : 0.0
+            guard minimized != pill.isScrollMinimized else { return }
+            pill.setScrollMinimized(minimized, animated: true)
+            homeDockCollapseProgress = pill.isScrollMinimized ? 1.0 : 0.0
             lastAppliedDockCollapseTarget = homeDockCollapseProgress
-            dynamicPillDockView?.setScrollMinimized(wantMinimized, animated: true)
-
-            if wantMinimized {
-                let idleWork = DispatchWorkItem { [weak self] in
-                    guard let self = self,
-                          self.effectiveBottomDockStyle == .dynamicPill,
-                          self.dockOwner == .home
-                    else { return }
-                    self.homeDockCollapseProgress = 0
-                    self.lastAppliedDockCollapseTarget = 0
-                    self.dynamicPillDockView?.setScrollMinimized(false, animated: true)
-                }
-                dynamicPillScrollIdleWorkItem = idleWork
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: idleWork)
-            }
             return
         }
 
-        if !isDragging && CACurrentMediaTime() < suppressNonDraggingScrollCollapseUntil {
+        if !isDragging && !isDecelerating && CACurrentMediaTime() < suppressNonDraggingScrollCollapseUntil {
             if homeDockCollapseProgress > 0.002 || (floatingDockView?.collapseProgress ?? 0) > 0.002 {
                 homeDockCollapseProgress = 0
                 lastAppliedDockCollapseTarget = 0
@@ -927,16 +904,7 @@ public final class RootNavigationCoordinator: UIViewController,
     /// Executes a single `UIViewPropertyAnimator` settle snap once dragging/deceleration ends.
     public func settleHomeDockAfterDrag() {
         guard resolveCurrentPostureSnapshot().usesBottomFloatingDock, dockOwner == .home else { return }
-        let useDynamicPill = (effectiveBottomDockStyle == .dynamicPill)
-        if useDynamicPill {
-            // As soon as scrolling stops, smoothly expand the slim Logo+Text card back into the full Dynamic Pill.
-            dynamicPillScrollIdleWorkItem?.cancel()
-            dynamicPillScrollIdleWorkItem = nil
-            homeDockCollapseProgress = 0
-            lastAppliedDockCollapseTarget = 0
-            dynamicPillDockView?.setScrollMinimized(false, animated: true)
-            return
-        }
+        guard effectiveBottomDockStyle != .dynamicPill else { return }
         if CACurrentMediaTime() < suppressNonDraggingScrollCollapseUntil {
             homeDockCollapseProgress = 0
             lastAppliedDockCollapseTarget = 0
@@ -2370,7 +2338,7 @@ public final class RootNavigationCoordinator: UIViewController,
             }
 
         case .openConfigCenter:
-            ConfigCenterViewController.presentSheet(from: self, store: store)
+            SourceConfigCenterDetailViewController.chooseSource(from: self, store: store, includeGlobal: true)
 
         case .settingsSources:
             openSettingsCategory(.sources)
@@ -2634,7 +2602,7 @@ public final class RootNavigationCoordinator: UIViewController,
         case .switchDepot:
             ensureHomeRootForBrandHubAction()?.presentMultiDepotPicker()
         case .openConfigCenter:
-            ConfigCenterViewController.presentSheet(from: self, store: AppStateStore.shared)
+            SourceConfigCenterDetailViewController.chooseSource(from: self, store: .shared, includeGlobal: true)
         case .refreshHome:
             ensureHomeRootForBrandHubAction()?.refreshHomeContent()
         }

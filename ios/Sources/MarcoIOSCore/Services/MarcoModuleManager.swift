@@ -1192,7 +1192,7 @@ public final class MarcoModuleManager: @unchecked Sendable {
         }
 
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8.0)
-        req.setValue("MarcoMovieIOS/0.9.3 ModuleManager", forHTTPHeaderField: "User-Agent")
+        req.setValue("MarcoMovieIOS/0.9.4 ModuleManager", forHTTPHeaderField: "User-Agent")
         let (data, resp) = try await URLSession.shared.marcoData(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw MarcoError.networkFailure("远程模块下载返回 HTTP \(http.statusCode)")

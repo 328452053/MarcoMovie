@@ -205,8 +205,8 @@ def parse_version_tuple(version_str: str) -> tuple[int, int, int]:
 
 
 def read_ios_edition_version(path: Path = EDITION_VERSIONS_PATH) -> tuple[str, str]:
-    version = "0.9.3"
-    build = "131"
+    version = "0.9.4"
+    build = "132"
     if path.is_file():
         data = json.loads(path.read_text(encoding="utf-8")).get("ios", {})
         version = str(data.get("versionName") or version)
@@ -7698,6 +7698,11 @@ def main(argv: list[str] | None = None) -> None:
             + ", ".join(result["embedded_frameworks"])
         )
         return
+
+    if args.light_simulator and os.environ.get("GITHUB_ACTIONS") == "true":
+        # Report Swift compiler and XCTest failures on the check itself, including
+        # when the verbose build log exceeds GitHub's display limit.
+        print(f"::add-matcher::{Path(__file__).resolve().with_name('swift-diagnostics.json')}")
 
     summary = prepare_all(
         min_ios=args.min_ios,

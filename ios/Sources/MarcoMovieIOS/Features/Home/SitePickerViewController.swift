@@ -2759,24 +2759,9 @@ public final class SitePickerViewController: UIViewController,
     @objc private func handleOpenConfigCenterEntry() {
         MarcoHaptics.selection()
         guard !detectedConfigCenterSites.isEmpty else { return }
-        if detectedConfigCenterSites.count == 1, let single = detectedConfigCenterSites.first {
-            SourceConfigCenterDetailViewController.presentOrPush(
-                from: self,
-                store: store,
-                site: single
-            )
-            return
-        }
-        let hub = ConfigCenterViewController(store: store, focusSourceConfigCenters: true)
-        if let nav = navigationController {
-            nav.pushViewController(hub, animated: true)
-        } else {
-            ConfigCenterViewController.presentSheet(
-                from: self,
-                store: store,
-                focusSourceConfigCenters: true
-            )
-        }
+        SourceConfigCenterDetailViewController.chooseSource(
+            from: self, store: store, sites: detectedConfigCenterSites, anchor: configCenterEntryCard
+        )
     }
 
     // MARK: - Health Probe, Abnormal Filter, One-Click Clean & Quick-Select

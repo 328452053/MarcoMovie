@@ -2063,7 +2063,7 @@ public enum CmsParser {
                     valEnd = trimmed.endIndex
                 }
                 let val = String(trimmed[fullRange.upperBound..<valEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !val.isEmpty && !val.contains("\r") && !val.contains("\n") {
+                if !val.isEmpty && LiveCatalogParser.isSingleHeaderLine(val) {
                     headers[canonicalKey] = val
                 }
             }
@@ -2140,7 +2140,7 @@ public enum CmsParser {
             result[k] = v
         }
         let ua = nonNullString(item["ua"]).trimmingCharacters(in: .whitespacesAndNewlines)
-        if !ua.isEmpty && !ua.contains("\r") && !ua.contains("\n") {
+        if !ua.isEmpty && LiveCatalogParser.isSingleHeaderLine(ua) {
             result["User-Agent"] = ua
         }
         var extObj: Any? = item["ext"]
@@ -2153,7 +2153,7 @@ public enum CmsParser {
                 result[k] = v
             }
             let extUa = firstNonEmpty(extMap["ua"], extMap["User-Agent"])
-            if !extUa.isEmpty && !extUa.contains("\r") && !extUa.contains("\n") {
+            if !extUa.isEmpty && LiveCatalogParser.isSingleHeaderLine(extUa) {
                 result["User-Agent"] = extUa
             }
         }
@@ -2182,7 +2182,7 @@ public enum CmsParser {
             guard !(v is NSNull) else { continue }
             let valStr = nonNullString(v).trimmingCharacters(in: .whitespacesAndNewlines)
             let lower = k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if let canonical = allowed[lower], !valStr.contains("\r"), !valStr.contains("\n") {
+            if let canonical = allowed[lower], LiveCatalogParser.isSingleHeaderLine(valStr) {
                 out[canonical] = valStr
             }
         }

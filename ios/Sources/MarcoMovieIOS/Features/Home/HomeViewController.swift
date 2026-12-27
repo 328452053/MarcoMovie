@@ -1324,7 +1324,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     }()
 
     private let artworkContainer = UIView()
-    private let artworkView = UIImageView()
+    private let artworkView = SpatialPosterImageView()
     private let topVignetteLayer = CAGradientLayer()
     private let artworkAlphaMaskLayer = CAGradientLayer()
     private let duoTrailingBackdropContainer = UIView()
@@ -2131,7 +2131,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         artworkView.layer.contentsRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
-        artworkView.layer.transform = CATransform3DIdentity
+        artworkView.applyDepth(.zero, over: CATransform3DIdentity)
         badgeRow.layer.transform = CATransform3DIdentity
         heroRatingRow.layer.transform = CATransform3DIdentity
         heroTaxonomyRow.layer.transform = CATransform3DIdentity
@@ -2568,7 +2568,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        artworkView.layer.transform = CATransform3DIdentity
+        artworkView.applyDepth(.zero, over: CATransform3DIdentity)
         badgeRow.layer.transform = CATransform3DIdentity
         heroRatingRow.layer.transform = CATransform3DIdentity
         heroTaxonomyRow.layer.transform = CATransform3DIdentity
@@ -2619,7 +2619,21 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         isRotationTransitionInFlight = false
     }
 
-    /// Pure-GPU 120Hz 3-plane CATransform3D parallax (Plane 0 poster, Plane 1 metadata, Plane 2 depth title + gyro tilt).
+    func applyTitleTilt(_ tilt: DeviceTiltParallaxDriver.TiltOffset) {
+        lastTilt = tilt
+        guard !isRotationTransitionInFlight else { return }
+        if UIAccessibility.isReduceMotionEnabled {
+            applyThreePlaneParallax(
+                horizontalRelativeOffset: lastHorizontalRel, containerWidth: lastContainerWidth,
+                verticalScrollOffset: lastVerticalOffset, tilt: .zero
+            )
+        } else {
+            artworkView.applyDepth(tilt.titleOffset)
+            depthTitleView.applyTitleTilt(tilt)
+        }
+    }
+
+    /// Pure-GPU 120Hz 3-plane CATransform3D parallax (Plane 0 poster, Plane 1 metadata, Plane 2 depth title + gravity).
     func applyThreePlaneParallax(
         horizontalRelativeOffset clampedRel: CGFloat,
         containerWidth: CGFloat,
@@ -2668,7 +2682,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         }
 
         if UIAccessibility.isReduceMotionEnabled || isRotationTransitionInFlight {
-            artworkView.layer.transform = CATransform3DIdentity
+            artworkView.applyDepth(.zero, over: CATransform3DIdentity)
             badgeRow.layer.transform = CATransform3DIdentity
             heroRatingRow.layer.transform = CATransform3DIdentity
             heroTaxonomyRow.layer.transform = CATransform3DIdentity
@@ -2714,7 +2728,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         }
         let scaleTransform = CATransform3DMakeScale(finalScale, finalScale, 1.0)
         let translateTransform = CATransform3DMakeTranslation(tx, ty, 0)
-        artworkView.layer.transform = CATransform3DConcat(scaleTransform, translateTransform)
+        artworkView.applyDepth(tilt.titleOffset, over: CATransform3DConcat(scaleTransform, translateTransform))
 
         // Plane 1 (midground metadata, z = +18)
         let midTx = -boundedRel * (isDualCabin ? 0.10 : 0.18)
@@ -3273,16 +3287,15 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         }
     }
 
-    private func applyEditorialMetadata(video: CmsVideo) {
-        let snapshot = resolvedPostureSnapshot()
-        let textAlignment: NSTextAlignment = usesLeftAlignedEditorialHero(for: snapshot) ? .left : .center
-        metaLabel.textAlignment = textAlignment
-        castLabel.textAlignment = textAlignment
-        overviewLabel.textAlignment = textAlignment
-        heroRatingRow.alignment = textAlignment
-        heroTaxonomyRow.alignment = textAlignment
-
-        let options = currentDisplayOptions
+    // Home and the detail route must agree even when enrichment finishes
+    // between rendering the cell and tapping it.
+    static func editorialContent(
+        video: CmsVideo,
+        currentDoubanMeta: StylizedTitleLogoService.DoubanFastMetadataResult?,
+        currentTmdbMeta: TmdbNetworkCoordinator.TmdbFastMetadataResult?,
+        currentRtScoreOverride: Int?,
+        currentExtraRatings: HeroExtraRatings?
+    ) -> (meta: HeroEditorialMetadata, video: CmsVideo) {
         let cleanRemarks = video.sanitizedRemarks
         let curatedGenreFallback = Self.firstNonEmpty(
             CuratedDiscoveryService.genreFor(video),
@@ -3295,6 +3308,62 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             rtScoreOverride: currentRtScoreOverride,
             curatedGenreFallback: curatedGenreFallback,
             extraRatings: currentExtraRatings
+        )
+
+        let cardSubParsed = Self.parseDoubanCardSubtitleIfPresent(video.description)
+        let metaText = heroMeta.formattedSummaryLine.isEmpty ? "精选高清影院" : heroMeta.formattedSummaryLine
+        let rawActor = Self.firstNonEmpty(video.actor, currentDoubanMeta?.actors, cardSubParsed?.actor)
+        let rawDirector = Self.firstNonEmpty(video.director, currentDoubanMeta?.directors, cardSubParsed?.director)
+        let primarySynopsis = Self.extractCleanPlotSynopsis(
+            from: HeroEditorialMetadataResolver.meaningfulText(video.description),
+            isDoubanCardSubtitle: cardSubParsed != nil,
+            metaText: metaText,
+            actorRaw: rawActor,
+            directorRaw: rawDirector
+        )
+        let fallbackSynopsisSource = Self.firstNonEmpty(currentDoubanMeta?.intro, currentTmdbMeta?.overview)
+        let cleanSynopsis = !primarySynopsis.isEmpty
+            ? primarySynopsis
+            : Self.extractCleanPlotSynopsis(
+                from: fallbackSynopsisSource,
+                isDoubanCardSubtitle: false,
+                metaText: metaText,
+                actorRaw: rawActor,
+                directorRaw: rawDirector
+            )
+        var snapshot = video
+        snapshot.description = cleanSynopsis
+        snapshot.actor = rawActor
+        snapshot.director = rawDirector
+        snapshot.area = heroMeta.countryArea
+        snapshot.year = heroMeta.year
+        snapshot.tag = heroMeta.genres.joined(separator: " · ")
+        snapshot.mediaCategory = heroMeta.mediaCategory
+        snapshot.doubanScore = heroMeta.doubanScore
+        snapshot.tmdbScore = heroMeta.tmdbScore
+        snapshot.rtScore = heroMeta.rtScore
+        snapshot.rtAudienceScore = heroMeta.rtAudienceScore
+        snapshot.imdbScore = heroMeta.imdbScore
+        snapshot.metacriticScore = heroMeta.metacriticScore
+        snapshot.traktScore = heroMeta.traktScore
+        snapshot.letterboxdScore = heroMeta.letterboxdScore
+        return (heroMeta, snapshot)
+    }
+
+    private func applyEditorialMetadata(video: CmsVideo) {
+        let snapshot = resolvedPostureSnapshot()
+        let textAlignment: NSTextAlignment = usesLeftAlignedEditorialHero(for: snapshot) ? .left : .center
+        metaLabel.textAlignment = textAlignment
+        castLabel.textAlignment = textAlignment
+        overviewLabel.textAlignment = textAlignment
+        heroRatingRow.alignment = textAlignment
+        heroTaxonomyRow.alignment = textAlignment
+
+        let options = currentDisplayOptions
+        let cleanRemarks = video.sanitizedRemarks
+        let (heroMeta, snapshotVideo) = Self.editorialContent(
+            video: video, currentDoubanMeta: currentDoubanMeta, currentTmdbMeta: currentTmdbMeta,
+            currentRtScoreOverride: currentRtScoreOverride, currentExtraRatings: currentExtraRatings
         )
 
         // 1. Frameless Branded Rating Emblems (豆瓣 / TMDB / 烂番茄 / 爆米花 / IMDb / Metacritic / Trakt / Letterboxd)
@@ -3362,7 +3431,6 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         badgeRow.isHidden = remarksPill.isHidden && ratingPill.isHidden
 
         // 4. Keep `metaLabel` populated & mounted for Plane-1 parallax contract and empty-taxonomy fallback
-        let cardSubParsed = Self.parseDoubanCardSubtitleIfPresent(video.description)
         let metaText = heroMeta.formattedSummaryLine.isEmpty ? "精选高清影院" : heroMeta.formattedSummaryLine
         metaLabel.attributedText = Self.makeEditorialAttributedText(
             metaText,
@@ -3373,8 +3441,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         metaLabel.accessibilityLabel = metaText
         metaLabel.isHidden = heroTaxonomyRow.hasVisiblePills || !options.anyTaxonomyEnabled
 
-        let rawActor = Self.firstNonEmpty(video.actor, currentDoubanMeta?.actors, cardSubParsed?.actor)
-        let rawDirector = Self.firstNonEmpty(video.director, currentDoubanMeta?.directors, cardSubParsed?.director)
+        let rawActor = snapshotVideo.actor
+        let rawDirector = snapshotVideo.director
         let actors = Self.parsePersonNames(from: rawActor, limit: 4)
         let directors = Self.parsePersonNames(from: rawDirector, limit: 3)
 
@@ -3400,23 +3468,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             castLabel.isHidden = true
         }
 
-        let primarySynopsis = Self.extractCleanPlotSynopsis(
-            from: video.description,
-            isDoubanCardSubtitle: cardSubParsed != nil,
-            metaText: metaText,
-            actorRaw: rawActor,
-            directorRaw: rawDirector
-        )
-        let fallbackSynopsisSource = Self.firstNonEmpty(currentDoubanMeta?.intro, currentTmdbMeta?.overview)
-        let cleanSynopsis = !primarySynopsis.isEmpty
-            ? primarySynopsis
-            : Self.extractCleanPlotSynopsis(
-                from: fallbackSynopsisSource,
-                isDoubanCardSubtitle: false,
-                metaText: metaText,
-                actorRaw: rawActor,
-                directorRaw: rawDirector
-            )
+        let cleanSynopsis = snapshotVideo.description
         if !cleanSynopsis.isEmpty {
             overviewLabel.attributedText = Self.makeEditorialAttributedText(
                 cleanSynopsis,
@@ -4105,7 +4157,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
     private static func firstNonEmpty(_ values: String?...) -> String {
         for v in values {
-            if let s = v?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+            if let s = v.map(HeroEditorialMetadataResolver.meaningfulText), !s.isEmpty {
                 return s
             }
         }
@@ -4220,8 +4272,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         ).trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !text.isEmpty else { return "" }
-        let junkValues: Set<String> = ["暂无简介", "暂无剧情", "暂无", "暂无介绍", "无"]
-        if junkValues.contains(text) { return "" }
+        guard !HeroEditorialMetadataResolver.meaningfulText(text).isEmpty else { return "" }
 
         let normText = text.replacingOccurrences(of: " ", with: "")
         let normMeta = metaText.replacingOccurrences(of: " ", with: "")
@@ -6351,6 +6402,7 @@ public final class HomeViewController: UIViewController,
     private var lastHeroPageWidth: CGFloat = 0
     private var lastPrefetchedHeroSlideIndex: Int?
     private var lastPrefetchedHeroVersion: Int = -1
+    private let tiltDriverId = "home.hero.\(UUID().uuidString)"
     private var isRegisteredWithTiltDriver: Bool = false
     private var isRotationTransitionInFlight: Bool = false
     private var heroAutoScrollTimer: Timer?
@@ -6520,8 +6572,9 @@ public final class HomeViewController: UIViewController,
         }
         studioLogoPrewarmTask?.cancel()
         if isRegisteredWithTiltDriver {
+            let driverId = tiltDriverId
             Task { @MainActor in
-                DeviceTiltParallaxDriver.shared.unregister(id: "home.hero")
+                DeviceTiltParallaxDriver.shared.unregister(id: driverId)
             }
         }
         if let observer = networkObserver {
@@ -6574,11 +6627,17 @@ public final class HomeViewController: UIViewController,
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         isRegisteredWithTiltDriver = true
-        DeviceTiltParallaxDriver.shared.register(id: "home.hero") { @MainActor [weak self] tilt in
-            guard let self = self else { return }
+        DeviceTiltParallaxDriver.shared.register(id: tiltDriverId, in: view) { [weak self] tilt in
+            guard let self = self, !self.isRotationTransitionInFlight else { return }
             self.currentHeroTiltOffset = tilt
-            guard self.hasActiveHero, !self.isRotationTransitionInFlight else { return }
-            self.pushHeroThreePlaneParallaxToVisibleCells()
+            // Sensor ticks only change transforms on currently visible slides.
+            if self.isDuoSplitStageActive {
+                self.duoSplitHeroSlideView.applyTitleTilt(tilt)
+            } else {
+                for case let cell as HomeHeroSlideCell in self.collectionView.visibleCells {
+                    cell.applyTitleTilt(tilt)
+                }
+            }
         }
     }
 
@@ -6588,9 +6647,11 @@ public final class HomeViewController: UIViewController,
         stopHeroAutoScrollTimer()
         if isRegisteredWithTiltDriver {
             isRegisteredWithTiltDriver = false
-            DeviceTiltParallaxDriver.shared.unregister(id: "home.hero")
+            DeviceTiltParallaxDriver.shared.unregister(id: tiltDriverId)
         }
         currentHeroTiltOffset = .zero
+        duoSplitHeroSlideView.applyTitleTilt(.zero)
+        for case let cell as HomeHeroSlideCell in collectionView.visibleCells { cell.applyTitleTilt(.zero) }
     }
 
     public override func updateViewConstraints() {
@@ -6650,6 +6711,7 @@ public final class HomeViewController: UIViewController,
         super.viewWillTransition(to: size, with: coordinator)
         guard isViewLoaded else { return }
         isRotationTransitionInFlight = true
+        currentHeroTiltOffset = .zero
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self, self.isViewLoaded, size.width > 1.0 else { return }
             let targetSnapshot = self.currentHomePostureSnapshot(overrideSize: size)
@@ -6970,6 +7032,7 @@ public final class HomeViewController: UIViewController,
         duoSplitHeroSlideView.onDominantColorResolved = { [weak self] videoId, color in
             self?.handleHeroSlideDominantColor(videoId: videoId, color: color)
         }
+        duoSplitHeroSlideView.applyTitleTilt(currentHeroTiltOffset)
         duoSplitHeroSlideView.refreshForPostureChange()
         duoSplitHeroPageControl.numberOfPages = heroSlides.count
         duoSplitHeroPageControl.currentPage = safeIdx
@@ -7268,7 +7331,7 @@ public final class HomeViewController: UIViewController,
                     accessibilityIdentifier: "marco.home.vertical_dock.config",
                     onTap: { [weak self] in
                         guard let self = self else { return }
-                        ConfigCenterViewController.presentSheet(from: self, store: self.store)
+                        SourceConfigCenterDetailViewController.chooseSource(from: self, store: self.store, includeGlobal: true)
                     }
                 ),
                 MarcoVerticalDockActionItem(
@@ -7302,7 +7365,7 @@ public final class HomeViewController: UIViewController,
                     image: MarcoSymbols.image("slider.horizontal.3", pointSize: 15, weight: .medium)
                 ) { [weak self] _ in
                     guard let self = self else { return }
-                    ConfigCenterViewController.presentSheet(from: self, store: self.store)
+                    SourceConfigCenterDetailViewController.chooseSource(from: self, store: self.store, includeGlobal: true)
                 },
                 UIAction(
                     title: "刷新首页",
@@ -7820,7 +7883,7 @@ public final class HomeViewController: UIViewController,
         configPill.setLabelCompressionResistance(.required)
         configPill.onTap = { [weak self] in
             guard let self = self else { return }
-            ConfigCenterViewController.presentSheet(from: self, store: self.store)
+            SourceConfigCenterDetailViewController.chooseSource(from: self, store: self.store, includeGlobal: true)
         }
         configPill.menuProvider = { [weak self] in self?.makeConfigCenterMenu() }
 
@@ -8410,7 +8473,6 @@ public final class HomeViewController: UIViewController,
                     guard let self = self else { return }
                     self.loadTask?.cancel()
                     self.cancelAllHeroEnrichmentTasks(removeInFlightKeys: true)
-                    self.store.cmsClient.abortInFlightScriptHosts(resetRuntimePools: false)
                     let storeRef = self.store
                     do {
                         _ = try await marcoWithHardTimeout(
@@ -8466,15 +8528,7 @@ public final class HomeViewController: UIViewController,
                 image: UIImage(systemName: "gearshape.2")
             ) { [weak self] _ in
                 guard let self = self else { return }
-                if configCenters.count == 1, let single = configCenters.first {
-                    SourceConfigCenterDetailViewController.presentOrPush(from: self, store: self.store, site: single)
-                } else {
-                    ConfigCenterViewController.presentSheet(
-                        from: self,
-                        store: self.store,
-                        focusSourceConfigCenters: true
-                    )
-                }
+                SourceConfigCenterDetailViewController.chooseSource(from: self, store: self.store, sites: configCenters)
             }
             return UIMenu(title: "源管理", children: [inlineList, openSourceCenters, openPicker])
         }
@@ -8523,11 +8577,7 @@ public final class HomeViewController: UIViewController,
                         image: UIImage(systemName: "ellipsis.circle")
                     ) { [weak self] _ in
                         guard let self = self else { return }
-                        ConfigCenterViewController.presentSheet(
-                            from: self,
-                            store: self.store,
-                            focusSourceConfigCenters: true
-                        )
+                        SourceConfigCenterDetailViewController.chooseSource(from: self, store: self.store, sites: sourceCenters)
                     }
                 )
             }
@@ -10993,9 +11043,6 @@ public final class HomeViewController: UIViewController,
         siteHeroSlides = []
         StylizedTitleLogoService.shared.resetTransientStateForSiteChangeOrRefresh()
         PosterImageLoader.shared.clearTransientFailureCachesForRefresh()
-        if !store.isSimulatorDemoMode {
-            store.cmsClient.abortInFlightScriptHosts(resetRuntimePools: false)
-        }
         updateFloatingHeaderControls()
         let nextSiteKey = store.activeSite?.key
         if let nextSiteKey = nextSiteKey {
@@ -11964,6 +12011,10 @@ public final class HomeViewController: UIViewController,
 
     // MARK: - Scroll Handling (120Hz Zero-Allocation Path: Full-Screen Backdrop Fade, Smooth Ink, Overscroll & Dock Morph)
 
+    public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        marcoRootCoordinator?.beginHomeDockDrag(at: scrollView.contentOffset.y + scrollView.contentInset.top)
+    }
+
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         let offsetY = scrollView.contentOffset.y
         let effectiveOffsetY = offsetY + scrollView.contentInset.top
@@ -11983,7 +12034,8 @@ public final class HomeViewController: UIViewController,
         // 3. Forward scroll offset to compact floating dock scroll-shrink morph
         marcoRootCoordinator?.updateHomeScrollOffset(
             effectiveOffsetY,
-            isDragging: scrollView.isDragging || scrollView.isTracking || scrollView.isDecelerating
+            isDragging: scrollView.isDragging,
+            isDecelerating: scrollView.isDecelerating
         )
 
         // 4. Hero 3-plane 120Hz pure-GPU CATransform3D vertical parallax + top-anchored pull elastic zoom
@@ -12471,23 +12523,9 @@ public final class HomeViewController: UIViewController,
     private func openDetail(for video: CmsVideo, site explicitSite: CmsSite?, sourceView: UIView?) {
         guard let site = explicitSite ?? resolveActiveSite() else { return }
         if site.isConfigCenterSite || CspBridge.isConfigCenterItem(video, in: site) {
-            if let matchedDrive = NetdiskCredentialSyncBridge.detectDriveProvider(
-                forConfigItemTitle: video.title,
-                id: video.id,
-                description: video.description
-            ), !site.isConfigCenterSite {
-                ConfigCenterViewController.presentSheet(
-                    from: self,
-                    store: store,
-                    initialDriveFilter: matchedDrive
-                )
-            } else {
-                SourceConfigCenterDetailViewController.presentOrPush(
-                    from: self,
-                    store: store,
-                    site: site
-                )
-            }
+            SourceConfigCenterDetailViewController.presentOrPush(
+                from: self, store: store, site: site, initialItem: video
+            )
             return
         }
         if video.isBrowsableFolderItem {
@@ -12498,10 +12536,23 @@ public final class HomeViewController: UIViewController,
             navigationController?.pushViewController(browser, animated: true)
             return
         }
+        let cached = enrichedHeroVideoById[video.id]
+        // Never join a private or unrelated catalogue entry by bare source ID.
+        let useCache = !site.isEffectivelyPrivate && !store.isPrivacySpaceUnlocked
+            && cached?.title == video.title
+            && (video.year.isEmpty || cached?.year.isEmpty == true || cached?.year == video.year)
+        let base = useCache ? Self.mergeEnrichedHeroVideo(base: video, enriched: cached ?? video) : video
+        let snapshot = HomeHeroSlideCell.editorialContent(
+            video: base,
+            currentDoubanMeta: useCache ? enrichedHeroDoubanMetaById[video.id] : nil,
+            currentTmdbMeta: useCache ? enrichedHeroTmdbMetaById[video.id] : nil,
+            currentRtScoreOverride: useCache ? enrichedHeroRtScoreById[video.id] : nil,
+            currentExtraRatings: useCache ? enrichedHeroExtraRatingsById[video.id] : nil
+        ).video
         let detail = VideoDetailViewController(
             store: store,
             site: site,
-            video: video,
+            video: snapshot.withPlaybackResources(from: video),
             initialSources: [],
             autoResumeHistory: nil
         )
