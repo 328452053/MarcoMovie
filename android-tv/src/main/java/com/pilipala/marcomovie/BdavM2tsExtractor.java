@@ -2,6 +2,7 @@ package com.pilipala.marcomovie;
 
 import android.util.SparseArray;
 import androidx.media3.common.C;
+import androidx.media3.common.ColorInfo;
 import androidx.media3.common.DataReader;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
@@ -27,9 +28,13 @@ import androidx.media3.extractor.ts.TsPayloadReader;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -81,13 +86,21 @@ final class BdavM2tsExtractor implements Extractor {
     private final Extractor delegate;
     private final Map<Integer, String> pidLanguages;
     private final BdavExtractorInput adaptedInput = new BdavExtractorInput();
+    private final DolbyVisionDualLayerMerger dvMerger;
 
     BdavM2tsExtractor(SubtitleParser.Factory subtitleParsers) {
         this(subtitleParsers, Collections.<Integer, String>emptyMap());
     }
 
     BdavM2tsExtractor(SubtitleParser.Factory subtitleParsers, Map<Integer, String> pidLanguages) {
-        this(createTsDelegate(subtitleParsers), pidLanguages);
+        this(subtitleParsers, pidLanguages, new DolbyVisionDualLayerMerger());
+    }
+
+    private BdavM2tsExtractor(
+            SubtitleParser.Factory subtitleParsers,
+            Map<Integer, String> pidLanguages,
+            DolbyVisionDualLayerMerger merger) {
+        this(createTsDelegate(subtitleParsers, merger), pidLanguages, merger);
     }
 
     BdavM2tsExtractor(Extractor delegate) {
@@ -95,14 +108,23 @@ final class BdavM2tsExtractor implements Extractor {
     }
 
     BdavM2tsExtractor(Extractor delegate, Map<Integer, String> pidLanguages) {
+        this(delegate, pidLanguages, new DolbyVisionDualLayerMerger());
+    }
+
+    private BdavM2tsExtractor(
+            Extractor delegate,
+            Map<Integer, String> pidLanguages,
+            DolbyVisionDualLayerMerger merger) {
         this.delegate = delegate;
         this.pidLanguages =
                 pidLanguages == null || pidLanguages.isEmpty()
                         ? Collections.<Integer, String>emptyMap()
                         : Collections.unmodifiableMap(new LinkedHashMap<>(pidLanguages));
+        this.dvMerger = merger;
     }
 
-    private static TsExtractor createTsDelegate(SubtitleParser.Factory subtitleParsers) {
+    private static TsExtractor createTsDelegate(
+            SubtitleParser.Factory subtitleParsers, DolbyVisionDualLayerMerger dvMerger) {
         int tsFlags =
                 DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
                         | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
@@ -115,7 +137,7 @@ final class BdavM2tsExtractor implements Extractor {
                 0,
                 parserFactory,
                 new TimestampAdjuster(0),
-                new BlurayTsPayloadReaderFactory(tsFlags),
+                new BlurayTsPayloadReaderFactory(tsFlags, null, dvMerger),
                 3600 * TS_PACKET_SIZE);
     }
 
@@ -160,16 +182,19 @@ final class BdavM2tsExtractor implements Extractor {
 
     @Override
     public void init(ExtractorOutput output) {
-        delegate.init(new BdavExtractorOutput(output, pidLanguages));
+        delegate.init(new BdavExtractorOutput(output, pidLanguages, dvMerger));
     }
 
     @Override
     public int read(ExtractorInput input, PositionHolder seekPosition) throws IOException {
         adaptedInput.bind(input);
         int result = delegate.read(adaptedInput, seekPosition);
-        if (result == RESULT_SEEK && seekPosition != null) {
+        if (result == RESULT_END_OF_INPUT) {
+            dvMerger.flushAllPending();
+        } else if (result == RESULT_SEEK && seekPosition != null) {
             seekPosition.position = logicalToPhysicalAligned(seekPosition.position);
             adaptedInput.invalidate();
+            dvMerger.resetOnSeek();
         }
         return result;
     }
@@ -177,12 +202,14 @@ final class BdavM2tsExtractor implements Extractor {
     @Override
     public void seek(long position, long timeUs) {
         adaptedInput.invalidate();
+        dvMerger.resetOnSeek();
         delegate.seek(physicalToLogical(position), timeUs);
     }
 
     @Override
     public void release() {
         adaptedInput.invalidate();
+        dvMerger.resetOnSeek();
         delegate.release();
     }
 
@@ -194,14 +221,21 @@ final class BdavM2tsExtractor implements Extractor {
     static final class BlurayTsPayloadReaderFactory implements TsPayloadReader.Factory {
         private final DefaultTsPayloadReaderFactory fallback;
         private final Boolean forceTrueHdMode;
+        private final DolbyVisionDualLayerMerger dvMerger;
 
         BlurayTsPayloadReaderFactory(int flags) {
-            this(flags, null);
+            this(flags, null, null);
         }
 
         BlurayTsPayloadReaderFactory(int flags, Boolean forceTrueHdMode) {
+            this(flags, forceTrueHdMode, null);
+        }
+
+        BlurayTsPayloadReaderFactory(
+                int flags, Boolean forceTrueHdMode, DolbyVisionDualLayerMerger dvMerger) {
             this.fallback = new DefaultTsPayloadReaderFactory(flags);
             this.forceTrueHdMode = forceTrueHdMode;
+            this.dvMerger = dvMerger;
         }
 
         @Override
@@ -214,6 +248,11 @@ final class BdavM2tsExtractor implements Extractor {
             String lang = esInfo != null ? esInfo.language : null;
             int roleFlags = esInfo != null ? esInfo.getRoleFlags() : 0;
             switch (streamType) {
+                case TsExtractor.TS_STREAM_TYPE_H265:
+                    TsPayloadReader baseH265 = fallback.createPayloadReader(streamType, esInfo);
+                    return (dvMerger != null && baseH265 != null)
+                            ? new DolbyVisionRoutingH265PayloadReader(baseH265, dvMerger)
+                            : baseH265;
                 case STREAM_TYPE_HDMV_LPCM:
                     return new PesReader(new HdmvLpcmReader(lang, roleFlags));
                 case STREAM_TYPE_HDMV_TRUEHD:
@@ -772,23 +811,47 @@ final class BdavM2tsExtractor implements Extractor {
     private static final class BdavExtractorOutput implements ExtractorOutput {
         private final ExtractorOutput delegate;
         private final Map<Integer, String> pidLanguages;
+        private final DolbyVisionDualLayerMerger dvMerger;
         private boolean seenPrimaryVideoPid;
+        private boolean seenBdromPrimary1011;
+        private DeferredEnhancementOrStandaloneTrack deferred1015Track;
+        private int deferred1015TrackId = -1;
 
-        BdavExtractorOutput(ExtractorOutput delegate, Map<Integer, String> pidLanguages) {
+        BdavExtractorOutput(
+                ExtractorOutput delegate,
+                Map<Integer, String> pidLanguages,
+                DolbyVisionDualLayerMerger dvMerger) {
             this.delegate = delegate;
             this.pidLanguages = pidLanguages;
+            this.dvMerger = dvMerger;
         }
 
         @Override
         public TrackOutput track(int id, int type) {
             int pid = id & 0x1FFF;
             if (type == C.TRACK_TYPE_VIDEO) {
+                if (pid == BDROM_DV_ENHANCEMENT_PID) {
+                    if (seenBdromPrimary1011) {
+                        dvMerger.markEnhancementLayerPresent();
+                        return new DolbyVisionEnhancementTrackOutput(dvMerger);
+                    }
+                    if (deferred1015Track == null) {
+                        deferred1015TrackId = id;
+                        deferred1015Track = new DeferredEnhancementOrStandaloneTrack(dvMerger);
+                    }
+                    return deferred1015Track;
+                }
                 if (pid == BDROM_PRIMARY_VIDEO_PID) {
+                    seenBdromPrimary1011 = true;
                     seenPrimaryVideoPid = true;
-                } else if (pid == BDROM_DV_ENHANCEMENT_PID && seenPrimaryVideoPid) {
-                    // BD-ROM UHD Dolby Vision Enhancement Layer (PID 0x1015) is not standalone
-                    // decodable; drop it so Media3 decodes the primary 4K HDR10 base layer cleanly.
-                    return new DiscardingTrackOutput();
+                    if (deferred1015Track != null) {
+                        dvMerger.markEnhancementLayerPresent();
+                    }
+                    return dvMerger.bindPrimaryTrack(delegate.track(id, type));
+                }
+                if (!seenPrimaryVideoPid) {
+                    seenPrimaryVideoPid = true;
+                    return dvMerger.bindPrimaryTrack(delegate.track(id, type));
                 }
             }
             TrackOutput base = delegate.track(id, type);
@@ -804,6 +867,14 @@ final class BdavM2tsExtractor implements Extractor {
 
         @Override
         public void endTracks() {
+            if (deferred1015Track != null) {
+                if (seenBdromPrimary1011) {
+                    dvMerger.markEnhancementLayerPresent();
+                } else {
+                    deferred1015Track.promoteToStandalone(
+                            delegate.track(deferred1015TrackId, C.TRACK_TYPE_VIDEO));
+                }
+            }
             delegate.endTracks();
         }
 
@@ -835,6 +906,532 @@ final class BdavM2tsExtractor implements Extractor {
                             return new SeekPoint(p.timeUs, logicalToPhysicalAligned(p.position));
                         }
                     });
+        }
+    }
+
+    static Format upgradeFormatToDolbyVisionProfile81(Format blFormat) {
+        if (blFormat == null || !MimeTypes.VIDEO_H265.equals(blFormat.sampleMimeType)) {
+            return blFormat;
+        }
+        List<byte[]> initData = new ArrayList<>();
+        if (blFormat.initializationData != null) {
+            initData.addAll(blFormat.initializationData);
+        }
+        initData.add(
+                DolbyVisionRpuConverter.buildProfile81ConfigRecord(
+                        blFormat.width, blFormat.height, blFormat.frameRate));
+        ColorInfo dvColor =
+                DecoderRenderersFactory.normalizeBaseLayerColorInfo(blFormat.colorInfo, 8, 1);
+        return blFormat.buildUpon()
+                .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+                .setCodecs(
+                        DolbyVisionRpuConverter.buildProfile81CodecString(
+                                blFormat.width, blFormat.height, blFormat.frameRate))
+                .setColorInfo(dvColor)
+                .setInitializationData(initData)
+                .build();
+    }
+
+    static final class DolbyVisionDualLayerMerger {
+        private static final int MAX_PENDING_RPUS = 64;
+        private static final int MAX_PENDING_BL_FRAMES = 4;
+        private static final long PTS_MATCH_TOLERANCE_US = 2_500L;
+
+        private static final class RpuEntry {
+            final long timeUs;
+            final byte[] annexBRpu;
+
+            RpuEntry(long timeUs, byte[] annexBRpu) {
+                this.timeUs = timeUs;
+                this.annexBRpu = annexBRpu;
+            }
+        }
+
+        private static final class BlFrame {
+            final long timeUs;
+            final int flags;
+            final byte[] data;
+            final TrackOutput.CryptoData cryptoData;
+
+            BlFrame(long timeUs, int flags, byte[] data, TrackOutput.CryptoData cryptoData) {
+                this.timeUs = timeUs;
+                this.flags = flags;
+                this.data = data;
+                this.cryptoData = cryptoData;
+            }
+        }
+
+        private boolean enhancementLayerPresent;
+        private DolbyVisionPrimaryTrackOutput primaryTrack;
+        private DolbyVisionElRpuReader elReader;
+        private final ArrayDeque<RpuEntry> rpuQueue = new ArrayDeque<>();
+        private final ArrayDeque<BlFrame> blQueue = new ArrayDeque<>();
+
+        void attachElReader(DolbyVisionElRpuReader reader) {
+            this.elReader = reader;
+        }
+
+        TrackOutput bindPrimaryTrack(TrackOutput base) {
+            primaryTrack = new DolbyVisionPrimaryTrackOutput(base, this);
+            return primaryTrack;
+        }
+
+        boolean hasEnhancementLayer() {
+            return enhancementLayerPresent;
+        }
+
+        void markEnhancementLayerPresent() {
+            if (!enhancementLayerPresent) {
+                enhancementLayerPresent = true;
+                if (primaryTrack != null) {
+                    primaryTrack.onEnhancementLayerActivated();
+                }
+            }
+        }
+
+        void onEnhancementRpu(long timeUs, byte[] annexBRpu) {
+            if (annexBRpu == null || annexBRpu.length == 0) return;
+            while (rpuQueue.size() >= MAX_PENDING_RPUS) {
+                rpuQueue.pollFirst();
+            }
+            rpuQueue.addLast(new RpuEntry(timeUs, annexBRpu));
+            drainReadyFrames(false);
+        }
+
+        void onBaseLayerFrame(
+                long timeUs, int flags, byte[] frameBytes, TrackOutput.CryptoData cryptoData) {
+            blQueue.addLast(new BlFrame(timeUs, flags, frameBytes, cryptoData));
+            drainReadyFrames(false);
+        }
+
+        void flushAllPending() {
+            if (elReader != null) {
+                elReader.flushPacket();
+            }
+            drainReadyFrames(true);
+        }
+
+        void resetOnSeek() {
+            if (elReader != null) {
+                elReader.seek();
+            }
+            rpuQueue.clear();
+            blQueue.clear();
+            if (primaryTrack != null) {
+                primaryTrack.resetBuffer();
+            }
+        }
+
+        private byte[] pollMatchingRpu(long blTimeUs) {
+            if (rpuQueue.isEmpty()) return null;
+            if (blTimeUs != C.TIME_UNSET) {
+                Iterator<RpuEntry> it = rpuQueue.iterator();
+                while (it.hasNext()) {
+                    RpuEntry entry = it.next();
+                    if (entry.timeUs != C.TIME_UNSET
+                            && Math.abs(entry.timeUs - blTimeUs) <= PTS_MATCH_TOLERANCE_US) {
+                        it.remove();
+                        pruneAncientRpus(blTimeUs);
+                        return entry.annexBRpu;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private void pruneAncientRpus(long refTimeUs) {
+            if (refTimeUs == C.TIME_UNSET) return;
+            Iterator<RpuEntry> it = rpuQueue.iterator();
+            while (it.hasNext()) {
+                RpuEntry entry = it.next();
+                if (entry.timeUs != C.TIME_UNSET && refTimeUs - entry.timeUs > 2_000_000L) {
+                    it.remove();
+                }
+            }
+        }
+
+        private void drainReadyFrames(boolean flushAll) {
+            if (primaryTrack == null) return;
+            while (!blQueue.isEmpty()) {
+                BlFrame head = blQueue.peekFirst();
+                byte[] rpu = pollMatchingRpu(head.timeUs);
+                if (rpu == null && !flushAll && blQueue.size() <= MAX_PENDING_BL_FRAMES) {
+                    break;
+                }
+                blQueue.pollFirst();
+                if (rpu == null && flushAll && !rpuQueue.isEmpty()) {
+                    RpuEntry fallback = rpuQueue.pollFirst();
+                    if (fallback != null) rpu = fallback.annexBRpu;
+                }
+                byte[] outBytes =
+                        rpu != null
+                                ? DolbyVisionRpuConverter.spliceRpuIntoBaseLayerAnnexB(
+                                        head.data, head.data.length, rpu)
+                                : head.data;
+                primaryTrack.emitMergedFrame(head.timeUs, head.flags, outBytes, head.cryptoData);
+            }
+        }
+    }
+
+    private static final class SampleByteAccumulator {
+        private static final int MAX_BUFFER_CAPACITY = 16 * 1024 * 1024;
+        private byte[] buf = new byte[64 * 1024];
+        private int len;
+
+        void reset() {
+            len = 0;
+            if (buf.length > 512 * 1024) {
+                buf = new byte[64 * 1024];
+            }
+        }
+
+        int append(DataReader input, int length, boolean allowEndOfInput) throws IOException {
+            if (length <= 0) return 0;
+            ensureCapacity(len + length);
+            int read = input.read(buf, len, length);
+            if (read == C.RESULT_END_OF_INPUT) {
+                if (allowEndOfInput) return C.RESULT_END_OF_INPUT;
+                throw new EOFException();
+            }
+            len += read;
+            return read;
+        }
+
+        void append(ParsableByteArray data, int length) {
+            if (length <= 0) return;
+            if (len + length > MAX_BUFFER_CAPACITY) {
+                len = 0;
+            }
+            ensureCapacity(len + length);
+            data.readBytes(buf, len, length);
+            len += length;
+        }
+
+        byte[] extractSample(int size, int offset) {
+            int safeOffset = Math.max(0, Math.min(offset, len));
+            int sampleEnd = len - safeOffset;
+            int sampleLen = Math.max(0, Math.min(size, sampleEnd));
+            int sampleStart = sampleEnd - sampleLen;
+            byte[] out = Arrays.copyOfRange(buf, sampleStart, sampleEnd);
+            if (safeOffset > 0) {
+                System.arraycopy(buf, sampleEnd, buf, 0, safeOffset);
+            }
+            len = safeOffset;
+            return out;
+        }
+
+        private void ensureCapacity(int needed) {
+            if (needed <= buf.length) return;
+            int next = Math.max(needed, buf.length * 2);
+            buf = Arrays.copyOf(buf, next);
+        }
+    }
+
+    private static final class DolbyVisionPrimaryTrackOutput implements TrackOutput {
+        private final TrackOutput delegate;
+        private final DolbyVisionDualLayerMerger merger;
+        private final SampleByteAccumulator accumulator = new SampleByteAccumulator();
+        private final ParsableByteArray emitScratch = new ParsableByteArray();
+        private Format rawBaseFormat;
+        private boolean emittedDolbyVisionFormat;
+
+        DolbyVisionPrimaryTrackOutput(TrackOutput delegate, DolbyVisionDualLayerMerger merger) {
+            this.delegate = delegate;
+            this.merger = merger;
+        }
+
+        void resetBuffer() {
+            accumulator.reset();
+        }
+
+        void onEnhancementLayerActivated() {
+            if (rawBaseFormat != null && !emittedDolbyVisionFormat) {
+                emittedDolbyVisionFormat = true;
+                delegate.format(upgradeFormatToDolbyVisionProfile81(rawBaseFormat));
+            }
+        }
+
+        @Override
+        public void durationUs(long durationUs) {
+            delegate.durationUs(durationUs);
+        }
+
+        @Override
+        public void format(Format format) {
+            rawBaseFormat = format;
+            if (merger.hasEnhancementLayer()) {
+                emittedDolbyVisionFormat = true;
+                delegate.format(upgradeFormatToDolbyVisionProfile81(format));
+            } else {
+                delegate.format(format);
+            }
+        }
+
+        @Override
+        public int sampleData(
+                DataReader input, int length, boolean allowEndOfInput, int sampleDataPart)
+                throws IOException {
+            if (!merger.hasEnhancementLayer()) {
+                return delegate.sampleData(input, length, allowEndOfInput, sampleDataPart);
+            }
+            return accumulator.append(input, length, allowEndOfInput);
+        }
+
+        @Override
+        public void sampleData(ParsableByteArray data, int length, int sampleDataPart) {
+            if (!merger.hasEnhancementLayer()) {
+                delegate.sampleData(data, length, sampleDataPart);
+                return;
+            }
+            accumulator.append(data, length);
+        }
+
+        @Override
+        public void sampleMetadata(
+                long timeUs, int flags, int size, int offset, CryptoData cryptoData) {
+            if (!merger.hasEnhancementLayer()) {
+                delegate.sampleMetadata(timeUs, flags, size, offset, cryptoData);
+                return;
+            }
+            byte[] sampleBytes = accumulator.extractSample(size, offset);
+            merger.onBaseLayerFrame(timeUs, flags, sampleBytes, cryptoData);
+        }
+
+        void emitMergedFrame(
+                long timeUs, int flags, byte[] mergedBytes, CryptoData cryptoData) {
+            emitScratch.reset(mergedBytes, mergedBytes.length);
+            delegate.sampleData(emitScratch, mergedBytes.length);
+            delegate.sampleMetadata(timeUs, flags, mergedBytes.length, 0, cryptoData);
+        }
+    }
+
+    private static final class DolbyVisionRoutingH265PayloadReader implements TsPayloadReader {
+        private final TsPayloadReader baseReader;
+        private final DolbyVisionDualLayerMerger merger;
+        private boolean isEnhancementPid;
+        private PesReader elPesReader;
+
+        DolbyVisionRoutingH265PayloadReader(
+                TsPayloadReader baseReader, DolbyVisionDualLayerMerger merger) {
+            this.baseReader = baseReader;
+            this.merger = merger;
+        }
+
+        @Override
+        public void init(
+                final TimestampAdjuster timestampAdjuster,
+                final ExtractorOutput extractorOutput,
+                final TrackIdGenerator idGenerator) {
+            baseReader.init(
+                    timestampAdjuster,
+                    new ExtractorOutput() {
+                        @Override
+                        public TrackOutput track(int id, int type) {
+                            if (type == C.TRACK_TYPE_VIDEO
+                                    && (id & 0x1FFF) == BDROM_DV_ENHANCEMENT_PID) {
+                                isEnhancementPid = true;
+                            }
+                            return extractorOutput.track(id, type);
+                        }
+
+                        @Override
+                        public void endTracks() {
+                            extractorOutput.endTracks();
+                        }
+
+                        @Override
+                        public void seekMap(SeekMap seekMap) {
+                            extractorOutput.seekMap(seekMap);
+                        }
+                    },
+                    idGenerator);
+            if (isEnhancementPid) {
+                DolbyVisionElRpuReader elReader = new DolbyVisionElRpuReader(merger);
+                merger.attachElReader(elReader);
+                elPesReader = new PesReader(elReader);
+                elPesReader.init(
+                        timestampAdjuster,
+                        extractorOutput,
+                        new TrackIdGenerator(BDROM_DV_ENHANCEMENT_PID, 1));
+            }
+        }
+
+        @Override
+        public void seek() {
+            if (isEnhancementPid && merger.hasEnhancementLayer() && elPesReader != null) {
+                elPesReader.seek();
+            } else {
+                baseReader.seek();
+            }
+        }
+
+        @Override
+        public void consume(ParsableByteArray data, int flags) throws androidx.media3.common.ParserException {
+            if (isEnhancementPid && merger.hasEnhancementLayer() && elPesReader != null) {
+                elPesReader.consume(data, flags);
+            } else {
+                baseReader.consume(data, flags);
+            }
+        }
+    }
+
+    private static final class DeferredEnhancementOrStandaloneTrack implements TrackOutput {
+        private final DolbyVisionEnhancementTrackOutput elFallback;
+        private TrackOutput standaloneTarget;
+        private Format pendingFormat;
+
+        DeferredEnhancementOrStandaloneTrack(DolbyVisionDualLayerMerger merger) {
+            this.elFallback = new DolbyVisionEnhancementTrackOutput(merger);
+        }
+
+        void promoteToStandalone(TrackOutput realTrack) {
+            this.standaloneTarget = realTrack;
+            if (realTrack != null && pendingFormat != null) {
+                realTrack.format(pendingFormat);
+                pendingFormat = null;
+            }
+        }
+
+        @Override
+        public void format(Format format) {
+            if (standaloneTarget != null) {
+                standaloneTarget.format(format);
+            } else {
+                pendingFormat = format;
+            }
+        }
+
+        @Override
+        public int sampleData(
+                DataReader input, int length, boolean allowEndOfInput, int sampleDataPart)
+                throws IOException {
+            if (standaloneTarget != null) {
+                return standaloneTarget.sampleData(input, length, allowEndOfInput, sampleDataPart);
+            }
+            return elFallback.sampleData(input, length, allowEndOfInput, sampleDataPart);
+        }
+
+        @Override
+        public void sampleData(ParsableByteArray data, int length, int sampleDataPart) {
+            if (standaloneTarget != null) {
+                standaloneTarget.sampleData(data, length, sampleDataPart);
+            } else {
+                elFallback.sampleData(data, length, sampleDataPart);
+            }
+        }
+
+        @Override
+        public void sampleMetadata(
+                long timeUs, int flags, int size, int offset, CryptoData cryptoData) {
+            if (standaloneTarget != null) {
+                standaloneTarget.sampleMetadata(timeUs, flags, size, offset, cryptoData);
+            } else {
+                elFallback.sampleMetadata(timeUs, flags, size, offset, cryptoData);
+            }
+        }
+    }
+
+    private static final class DolbyVisionElRpuReader implements ElementaryStreamReader {
+        private static final int MAX_EL_PES_BYTES = 2 * 1024 * 1024;
+        private final DolbyVisionDualLayerMerger merger;
+        private final ByteArrayOutputStream pesBuf = new ByteArrayOutputStream(4096);
+        private long currentTimeUs = C.TIME_UNSET;
+
+        DolbyVisionElRpuReader(DolbyVisionDualLayerMerger merger) {
+            this.merger = merger;
+        }
+
+        @Override
+        public void seek() {
+            pesBuf.reset();
+            currentTimeUs = C.TIME_UNSET;
+        }
+
+        @Override
+        public void createTracks(
+                ExtractorOutput extractorOutput, TsPayloadReader.TrackIdGenerator idGenerator) {
+            // Track 0x1015 was already signaled to BdavExtractorOutput during routing init.
+        }
+
+        @Override
+        public void packetStarted(long pesTimeUs, int flags) {
+            if (pesBuf.size() > 0) {
+                flushPacket();
+            }
+            pesBuf.reset();
+            if (pesTimeUs != C.TIME_UNSET) {
+                currentTimeUs = pesTimeUs;
+            }
+        }
+
+        @Override
+        public void consume(ParsableByteArray data) {
+            if (data == null) return;
+            int left = data.bytesLeft();
+            if (left <= 0) return;
+            if (pesBuf.size() + left > MAX_EL_PES_BYTES) {
+                pesBuf.reset();
+                data.skipBytes(left);
+                return;
+            }
+            pesBuf.write(data.getData(), data.getPosition(), left);
+            data.skipBytes(left);
+        }
+
+        @Override
+        public void packetFinished(boolean isEndOfInput) {
+            flushPacket();
+        }
+
+        void flushPacket() {
+            if (pesBuf.size() < 10) {
+                pesBuf.reset();
+                return;
+            }
+            byte[] elBytes = pesBuf.toByteArray();
+            pesBuf.reset();
+            byte[] convertedRpu =
+                    DolbyVisionRpuConverter.extractAndConvertRpuFromAnnexB(
+                            elBytes, 0, elBytes.length);
+            if (convertedRpu != null) {
+                merger.onEnhancementRpu(currentTimeUs, convertedRpu);
+            }
+        }
+    }
+
+    private static final class DolbyVisionEnhancementTrackOutput implements TrackOutput {
+        private final DolbyVisionDualLayerMerger merger;
+        private final SampleByteAccumulator accumulator = new SampleByteAccumulator();
+
+        DolbyVisionEnhancementTrackOutput(DolbyVisionDualLayerMerger merger) {
+            this.merger = merger;
+        }
+
+        @Override
+        public void format(Format format) {}
+
+        @Override
+        public int sampleData(
+                DataReader input, int length, boolean allowEndOfInput, int sampleDataPart)
+                throws IOException {
+            return accumulator.append(input, length, allowEndOfInput);
+        }
+
+        @Override
+        public void sampleData(ParsableByteArray data, int length, int sampleDataPart) {
+            accumulator.append(data, length);
+        }
+
+        @Override
+        public void sampleMetadata(
+                long timeUs, int flags, int size, int offset, CryptoData cryptoData) {
+            byte[] elBytes = accumulator.extractSample(size, offset);
+            byte[] convertedRpu =
+                    DolbyVisionRpuConverter.extractAndConvertRpuFromAnnexB(
+                            elBytes, 0, elBytes.length);
+            if (convertedRpu != null) {
+                merger.onEnhancementRpu(timeUs, convertedRpu);
+            }
         }
     }
 

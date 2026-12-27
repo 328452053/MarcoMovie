@@ -1018,6 +1018,11 @@ final class SettingsScreen {
                 "一键核验全部可搜索源，自动跳过异常和重复项",
                 "settings-source-check",
                 () -> TvSourceCheckDialog.show(a));
+        link(
+                "模块管理",
+                TvModuleManagerDialog.statusSummary(a),
+                "settings-module-manager",
+                () -> TvModuleManagerDialog.show(a, a::refresh));
         String qrConsoleSub =
                 TvRemoteConfigDialog.isPersistentRunning()
                         ? ("● 后台运行中："
@@ -1103,11 +1108,23 @@ final class SettingsScreen {
                             Prefs.NATIVE_PYTHON_ENABLED,
                             true,
                             a::closeEngines);
+                    TvWebViewCompat.ProbeResult wvCompatProbe = TvWebViewCompat.probe(a);
+                    String wvToggleLabel =
+                            wvCompatProbe.crashGuardTripped
+                                    ? "异步 JS 源 WebView 兜底引擎（上次闪退已自动保护）"
+                                    : (wvCompatProbe.isLegacyLowChromium()
+                                            ? "异步 JS 源 WebView 兜底引擎（旧版系统已自动保护）"
+                                            : "异步 JS 源 WebView 兜底引擎");
                     toggle(
-                            "异步 JS 源 WebView 兜底引擎",
+                            wvToggleLabel,
                             Prefs.WEBVIEW_JS_FALLBACK,
                             true,
-                            a::closeEngines);
+                            () -> {
+                                if (a.prefs.getBoolean(Prefs.WEBVIEW_JS_FALLBACK, true)) {
+                                    TvWebViewCompat.resetCrashGuard(a);
+                                }
+                                a.closeEngines();
+                            });
                     TvHardwareCapability.Report srcHwReport = TvHardwareCapability.probe(a);
                     if (srcHwReport.catpawNode.marginal || srcHwReport.nativePython.marginal) {
                         addBorderlineOverrideRowIfNeeded(
@@ -1234,6 +1251,19 @@ final class SettingsScreen {
                             .show();
                 });
         toggle("自动播放下一集", Prefs.AUTO_NEXT, true, null);
+        toggle(
+                "无感换集",
+                "预缓存下一集并复用播放通道，减少换集黑屏；开启后换集不唤起控制栏直接继续播放",
+                Prefs.TV_SEAMLESS_EPISODE_SWITCH,
+                true,
+                () -> {
+                    if (!a.prefs.getBoolean(Prefs.TV_SEAMLESS_EPISODE_SWITCH, true)) {
+                        PlaybackController.clearArmedSeamlessNext(a);
+                        if (a.nextEpisodePreloader != null) {
+                            a.nextEpisodePreloader.cancelAll();
+                        }
+                    }
+                });
         toggle("常显片名艺术字", "点播时在画面角落显示本片已有的艺术字", Prefs.TV_PLAYBACK_TITLE_LOGO_ENABLED, false, null);
         ints(
                 "艺术字位置",
@@ -1376,6 +1406,12 @@ final class SettingsScreen {
         DanmuSettingsPanel.DanmuConfig dmCfg = DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
         String dmSummary = DanmuSettingsPanel.formatConfigSummary(dmCfg);
         link("弹幕服务与偏好", dmSummary, "setting-danmu-panel", this::openDanmuPanelFromSettings);
+        TvOnlineSubtitleService.Config subApiCfg = TvOnlineSubtitleService.loadConfig(a);
+        link(
+                "在线字幕 API（射手网 / OpenSubtitles / 自定义）",
+                subApiCfg.summaryLabel(),
+                "setting-online-subtitle-api",
+                () -> TvOnlineSubtitleDialog.showConfigDialog(a, a::refresh));
         int subSize = Prefs.clampSubtitleSize(a.prefs.getInt(Prefs.SUBTITLE_SIZE, 45));
         int subBottom = Prefs.clampSubtitleBottom(a.prefs.getInt(Prefs.SUBTITLE_BOTTOM, 24));
         int subStyle = Prefs.clampSubtitleStyle(a.prefs.getInt(Prefs.SUBTITLE_STYLE, 0));
@@ -3307,7 +3343,18 @@ final class SettingsScreen {
                 new int[] {0, 4, 8, 12},
                 0);
         toggle("内置 CPython 3.11 爬虫引擎", Prefs.NATIVE_PYTHON_ENABLED, true, a::closeEngines);
-        toggle("异步 JS 源 WebView 兜底引擎", Prefs.WEBVIEW_JS_FALLBACK, true, a::closeEngines);
+        toggle(
+                TvWebViewCompat.probe(a).safeForJsFallback
+                        ? "异步 JS 源 WebView 兜底引擎"
+                        : "异步 JS 源 WebView 兜底引擎（旧版/闪退自动保护）",
+                Prefs.WEBVIEW_JS_FALLBACK,
+                true,
+                () -> {
+                    if (a.prefs.getBoolean(Prefs.WEBVIEW_JS_FALLBACK, true)) {
+                        TvWebViewCompat.resetCrashGuard(a);
+                    }
+                    a.closeEngines();
+                });
         toggle("优先使用兼容音频解码", Prefs.SOFTWARE_AUDIO, false, null);
         toggle("优先选择 AAC 音轨", Prefs.PREFER_AAC, false, null);
         link("解码组件", "查看本机已加载的音频与视频扩展", "settings-decoders", () -> open(this::decoders));
@@ -3366,6 +3413,19 @@ final class SettingsScreen {
                 });
         toggle("自动播放下一集", Prefs.AUTO_NEXT, true, null);
         if (a.isTvDevice()) {
+            toggle(
+                    "无感换集",
+                    "预缓存下一集并复用播放通道，减少换集黑屏；开启后换集不唤起控制栏直接继续播放",
+                    Prefs.TV_SEAMLESS_EPISODE_SWITCH,
+                    true,
+                    () -> {
+                        if (!a.prefs.getBoolean(Prefs.TV_SEAMLESS_EPISODE_SWITCH, true)) {
+                            PlaybackController.clearArmedSeamlessNext(a);
+                            if (a.nextEpisodePreloader != null) {
+                                a.nextEpisodePreloader.cancelAll();
+                            }
+                        }
+                    });
             toggle("播放中右上角显示进度与时间", Prefs.TV_PLAYER_TOP_RIGHT_HUD, true, null);
         } else {
             toggle("播放页常显时间", Prefs.PLAYER_ALWAYS_SHOW_CLOCK, false, null);
@@ -4219,6 +4279,11 @@ final class SettingsScreen {
         }
         toggle("启用来源扩展", Prefs.EXPERIMENTAL_CSP, true, a::closeEngines);
         toggle("仅允许 HTTPS 插件", Prefs.ONLY_ALLOW_HTTPS_PLUGINS, false, a::closeEngines);
+        link(
+                "模块管理",
+                TvModuleManagerDialog.statusSummary(a),
+                "settings-module-manager",
+                () -> TvModuleManagerDialog.show(a, a::refresh));
         link(
                 "网盘与账号",
                 "网盘扫码登录、凭据与网盘顺序（由配置提供）",

@@ -179,7 +179,8 @@ final class SourcePreferences {
 
     static List<Cms.Site> prioritized(MainActivity a, List<Cms.Site> sites) {
         if (sites == null || sites.isEmpty()) return new ArrayList<>();
-        String pref = (a != null && a.prefs != null) ? a.prefs.getString(Prefs.PREFERRED_SITE, "") : "";
+        String pref =
+                (a != null && a.prefs != null) ? a.prefs.getString(Prefs.PREFERRED_SITE, "") : "";
         if (pref == null || pref.isEmpty()) {
             return new ArrayList<>(sites);
         }

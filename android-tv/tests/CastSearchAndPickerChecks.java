@@ -933,7 +933,7 @@ public final class CastSearchAndPickerChecks {
                 "SourcePicker grid row 0 DOWN steps cleanly to row 1");
         check(
                 SourcePicker.computeNextGridPosition(0, 2, 190, android.view.View.FOCUS_LEFT)
-                        == SourcePicker.GRID_EXIT_LEFT
+                                == SourcePicker.GRID_EXIT_LEFT
                         && SourcePicker.computeNextGridPosition(
                                         1, 2, 190, android.view.View.FOCUS_LEFT)
                                 == 0,
@@ -989,8 +989,7 @@ public final class CastSearchAndPickerChecks {
                         && SourcePicker.computeNextGridPosition(
                                         0, 2, 1, android.view.View.FOCUS_DOWN)
                                 == SourcePicker.GRID_EXIT_DOWN
-                        && SourcePicker.computeNextGridPosition(
-                                        0, 2, 1, android.view.View.FOCUS_UP)
+                        && SourcePicker.computeNextGridPosition(0, 2, 1, android.view.View.FOCUS_UP)
                                 == SourcePicker.GRID_EXIT_UP,
                 "SourcePicker grid handles 1-column and 1-item edge cases cleanly");
 

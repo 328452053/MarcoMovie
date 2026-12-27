@@ -150,9 +150,7 @@ final class LocalConfigBrowser {
                 .setItems(
                         labels.toArray(new String[0]),
                         (d, which) -> folderMode(a, roots.get(which), roots.get(which), mode))
-                .setNegativeButton(
-                        altLabel,
-                        (d, w) -> runAltAction(a, mode))
+                .setNegativeButton(altLabel, (d, w) -> runAltAction(a, mode))
                 .show();
     }
 
@@ -242,7 +240,8 @@ final class LocalConfigBrowser {
                                 try {
                                     if (f.isHidden()) continue;
                                     boolean isDir = f.isDirectory();
-                                    if (!isDir && !(f.isFile() && supportedMode(f.getName(), mode))) {
+                                    if (!isDir
+                                            && !(f.isFile() && supportedMode(f.getName(), mode))) {
                                         continue;
                                     }
                                     if (f.getCanonicalPath().startsWith(prefix)) {
@@ -274,12 +273,7 @@ final class LocalConfigBrowser {
     }
 
     private static void pageMode(
-            MainActivity a,
-            File root,
-            File current,
-            List<File> entries,
-            int start,
-            int mode) {
+            MainActivity a, File root, File current, List<File> entries, int start, int mode) {
         int end = Math.min(start + 32, entries.size());
         List<String> labels = new ArrayList<>();
         labels.add(current.equals(root) ? "返回存储位置" : "上一级目录");
@@ -325,11 +319,9 @@ final class LocalConfigBrowser {
                                         if (selected.isDirectory()) {
                                             folderMode(a, root, selected, mode);
                                         } else if (mode == MODE_BACKUP_RESTORE) {
-                                            SettingsScreen.result(
-                                                    a, 46, Uri.fromFile(selected));
+                                            SettingsScreen.result(a, 46, Uri.fromFile(selected));
                                         } else if (mode == MODE_WALLPAPER) {
-                                            SettingsScreen.result(
-                                                    a, 44, Uri.fromFile(selected));
+                                            SettingsScreen.result(a, 44, Uri.fromFile(selected));
                                         } else {
                                             TvLocalSourceImporter.importUris(
                                                     a,
@@ -339,9 +331,7 @@ final class LocalConfigBrowser {
                                         }
                                     }
                                 })
-                        .setNegativeButton(
-                                altLabel,
-                                (d, w) -> runAltAction(a, mode));
+                        .setNegativeButton(altLabel, (d, w) -> runAltAction(a, mode));
         if (mode == MODE_CONFIG) {
             List<File> files = new ArrayList<>();
             for (File f : entries) if (f.isFile()) files.add(f);

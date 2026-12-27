@@ -17,6 +17,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -33,6 +34,594 @@ public final class HlsStreamProxy {
     private static final Pattern URI_ATTR = Pattern.compile("URI=\"([^\"]+)\"");
     private static final Pattern EXTINF_DURATION =
             Pattern.compile("^#EXTINF:([0-9]+(?:\\.[0-9]+)?)");
+    private static final Pattern BANDWIDTH_ATTR = Pattern.compile("BANDWIDTH=(\\d+)");
+
+    static final long PREFETCH_TTL_MS = 3L * 60L * 1000L;
+    private static final int MAX_PREFETCH_PLAYLISTS = 4;
+    private static final int MAX_PREFETCH_SEGMENTS = 8;
+    private static final int MAX_SINGLE_PLAYLIST_PREFETCH_BYTES = 512 * 1024;
+    private static final int MAX_SINGLE_SEGMENT_PREFETCH_BYTES = 2560 * 1024;
+    private static final int MAX_TOTAL_PREFETCH_BYTES = 4608 * 1024;
+
+    private static final class PrefetchedBlob {
+        final String finalUrl;
+        final String contentType;
+        final byte[] data;
+        final long fetchedAtMs;
+        final boolean reusableAsset; // true for #EXT-X-KEY / #EXT-X-MAP init header
+
+        PrefetchedBlob(
+                String finalUrl,
+                String contentType,
+                byte[] data,
+                long fetchedAtMs,
+                boolean reusableAsset) {
+            this.finalUrl = finalUrl;
+            this.contentType = contentType;
+            this.data = data;
+            this.fetchedAtMs = fetchedAtMs;
+            this.reusableAsset = reusableAsset;
+        }
+
+        boolean isFresh(long nowMs) {
+            long age = nowMs - fetchedAtMs;
+            return age >= 0L && age <= PREFETCH_TTL_MS;
+        }
+    }
+
+    private static final Object PREFETCH_LOCK = new Object();
+    private static final java.util.concurrent.atomic.AtomicLong PREFETCH_EPOCH =
+            new java.util.concurrent.atomic.AtomicLong(0L);
+    private static final LinkedHashMap<String, PrefetchedBlob> PREFETCHED_PLAYLISTS =
+            new LinkedHashMap<>(8, 0.75f, true);
+    private static final LinkedHashMap<String, PrefetchedBlob> PREFETCHED_SEGMENTS =
+            new LinkedHashMap<>(12, 0.75f, true);
+    private static int prefetchedPlaylistBytesTotal = 0;
+    private static int prefetchedSegmentBytesTotal = 0;
+
+    static void clearPrefetchCache() {
+        PREFETCH_EPOCH.incrementAndGet();
+        synchronized (PREFETCH_LOCK) {
+            PREFETCHED_PLAYLISTS.clear();
+            PREFETCHED_SEGMENTS.clear();
+            prefetchedPlaylistBytesTotal = 0;
+            prefetchedSegmentBytesTotal = 0;
+        }
+    }
+
+    static void clearAllForSpaceSwitch() {
+        clearPrefetchCache();
+        synchronized (SESSIONS) {
+            SESSIONS.clear();
+        }
+    }
+
+    static String headerFingerprint(Map<String, String> headers) {
+        if (headers == null || headers.isEmpty()) return "";
+        String cookie = "";
+        String auth = "";
+        String referer = "";
+        String ua = "";
+        for (Map.Entry<String, String> e : headers.entrySet()) {
+            String k = e.getKey();
+            String v = e.getValue();
+            if (k == null || v == null || v.isEmpty()) continue;
+            if (k.equalsIgnoreCase("Cookie")) cookie = v;
+            else if (k.equalsIgnoreCase("Authorization")) auth = v;
+            else if (k.equalsIgnoreCase("Referer")) referer = v;
+            else if (k.equalsIgnoreCase("User-Agent")) ua = v;
+        }
+        if (cookie.isEmpty() && auth.isEmpty() && referer.isEmpty() && ua.isEmpty()) return "";
+        String raw = cookie + "\n" + auth + "\n" + referer + "\n" + ua;
+        return Integer.toHexString(raw.hashCode()) + ":" + raw.length();
+    }
+
+    private static String prefetchCacheKey(String url, Map<String, String> headers) {
+        if (url == null) return "";
+        String fp = headerFingerprint(headers);
+        return fp.isEmpty() ? url : (url + "|" + fp);
+    }
+
+    static boolean isCacheableVodOrMasterPlaylist(String text) {
+        if (text == null || !text.contains("#EXTM3U")) return false;
+        return text.contains("#EXT-X-STREAM-INF")
+                || text.contains("#EXT-X-ENDLIST")
+                || text.contains("#EXT-X-PLAYLIST-TYPE:VOD");
+    }
+
+    private static void evictToFitBudgetLocked(int incomingBytes) {
+        java.util.Iterator<Map.Entry<String, PrefetchedBlob>> segIt =
+                PREFETCHED_SEGMENTS.entrySet().iterator();
+        while (segIt.hasNext()
+                && (prefetchedPlaylistBytesTotal + prefetchedSegmentBytesTotal + incomingBytes
+                        > MAX_TOTAL_PREFETCH_BYTES)) {
+            PrefetchedBlob evicted = segIt.next().getValue();
+            segIt.remove();
+            prefetchedSegmentBytesTotal =
+                    Math.max(0, prefetchedSegmentBytesTotal - evicted.data.length);
+        }
+        java.util.Iterator<Map.Entry<String, PrefetchedBlob>> plIt =
+                PREFETCHED_PLAYLISTS.entrySet().iterator();
+        while (plIt.hasNext()
+                && (prefetchedPlaylistBytesTotal + prefetchedSegmentBytesTotal + incomingBytes
+                        > MAX_TOTAL_PREFETCH_BYTES)) {
+            PrefetchedBlob evicted = plIt.next().getValue();
+            plIt.remove();
+            prefetchedPlaylistBytesTotal =
+                    Math.max(0, prefetchedPlaylistBytesTotal - evicted.data.length);
+        }
+    }
+
+    private static void putPrefetchedPlaylist(
+            String requestUrl,
+            String finalUrl,
+            Map<String, String> headers,
+            byte[] bytes,
+            long expectedEpoch,
+            AtomicBoolean cancelled) {
+        if (requestUrl == null
+                || bytes == null
+                || bytes.length == 0
+                || bytes.length > MAX_SINGLE_PLAYLIST_PREFETCH_BYTES) {
+            return;
+        }
+        if (cancelled != null && cancelled.get()) return;
+        String reqKey = prefetchCacheKey(requestUrl, headers);
+        String finalKey =
+                finalUrl != null && !finalUrl.isEmpty() && !finalUrl.equals(requestUrl)
+                        ? prefetchCacheKey(finalUrl, headers)
+                        : null;
+        long now = System.currentTimeMillis();
+        PrefetchedBlob blob =
+                new PrefetchedBlob(
+                        finalUrl == null || finalUrl.isEmpty() ? requestUrl : finalUrl,
+                        "application/vnd.apple.mpegurl",
+                        bytes,
+                        now,
+                        false);
+        synchronized (PREFETCH_LOCK) {
+            if (PREFETCH_EPOCH.get() != expectedEpoch
+                    || (cancelled != null && cancelled.get())) {
+                return;
+            }
+            PrefetchedBlob prevReq = PREFETCHED_PLAYLISTS.remove(reqKey);
+            if (prevReq != null) {
+                prefetchedPlaylistBytesTotal =
+                        Math.max(0, prefetchedPlaylistBytesTotal - prevReq.data.length);
+            }
+            if (finalKey != null) {
+                PrefetchedBlob prevFinal = PREFETCHED_PLAYLISTS.remove(finalKey);
+                if (prevFinal != null) {
+                    prefetchedPlaylistBytesTotal =
+                            Math.max(0, prefetchedPlaylistBytesTotal - prevFinal.data.length);
+                }
+            }
+            int addedSlots = finalKey != null ? 2 : 1;
+            int addedBytes = bytes.length * addedSlots;
+            java.util.Iterator<Map.Entry<String, PrefetchedBlob>> it =
+                    PREFETCHED_PLAYLISTS.entrySet().iterator();
+            while (it.hasNext() && PREFETCHED_PLAYLISTS.size() + addedSlots > MAX_PREFETCH_PLAYLISTS) {
+                PrefetchedBlob evicted = it.next().getValue();
+                it.remove();
+                prefetchedPlaylistBytesTotal =
+                        Math.max(0, prefetchedPlaylistBytesTotal - evicted.data.length);
+            }
+            evictToFitBudgetLocked(addedBytes);
+            PREFETCHED_PLAYLISTS.put(reqKey, blob);
+            prefetchedPlaylistBytesTotal += bytes.length;
+            if (finalKey != null) {
+                PREFETCHED_PLAYLISTS.put(finalKey, blob);
+                prefetchedPlaylistBytesTotal += bytes.length;
+            }
+        }
+    }
+
+    private static PrefetchedBlob takeOrPeekPrefetchedPlaylist(
+            String url, Map<String, String> headers, boolean peekOnly) {
+        if (url == null) return null;
+        String key = prefetchCacheKey(url, headers);
+        long now = System.currentTimeMillis();
+        synchronized (PREFETCH_LOCK) {
+            PrefetchedBlob blob = PREFETCHED_PLAYLISTS.get(key);
+            if (blob == null) return null;
+            if (!blob.isFresh(now)) {
+                PREFETCHED_PLAYLISTS.remove(key);
+                prefetchedPlaylistBytesTotal =
+                        Math.max(0, prefetchedPlaylistBytesTotal - blob.data.length);
+                return null;
+            }
+            if (!peekOnly) {
+                PREFETCHED_PLAYLISTS.remove(key);
+                prefetchedPlaylistBytesTotal =
+                        Math.max(0, prefetchedPlaylistBytesTotal - blob.data.length);
+            }
+            return blob;
+        }
+    }
+
+    private static void putPrefetchedSegment(
+            String url,
+            Map<String, String> headers,
+            String contentType,
+            byte[] data,
+            boolean reusableAsset,
+            long expectedEpoch,
+            AtomicBoolean cancelled) {
+        if (url == null
+                || data == null
+                || data.length == 0
+                || data.length > MAX_SINGLE_SEGMENT_PREFETCH_BYTES) {
+            return;
+        }
+        if (cancelled != null && cancelled.get()) return;
+        String key = prefetchCacheKey(url, headers);
+        long now = System.currentTimeMillis();
+        synchronized (PREFETCH_LOCK) {
+            if (PREFETCH_EPOCH.get() != expectedEpoch
+                    || (cancelled != null && cancelled.get())) {
+                return;
+            }
+            PrefetchedBlob prev = PREFETCHED_SEGMENTS.remove(key);
+            if (prev != null) {
+                prefetchedSegmentBytesTotal =
+                        Math.max(0, prefetchedSegmentBytesTotal - prev.data.length);
+            }
+            java.util.Iterator<Map.Entry<String, PrefetchedBlob>> it =
+                    PREFETCHED_SEGMENTS.entrySet().iterator();
+            while (it.hasNext() && PREFETCHED_SEGMENTS.size() >= MAX_PREFETCH_SEGMENTS) {
+                PrefetchedBlob evicted = it.next().getValue();
+                it.remove();
+                prefetchedSegmentBytesTotal =
+                        Math.max(0, prefetchedSegmentBytesTotal - evicted.data.length);
+            }
+            evictToFitBudgetLocked(data.length);
+            PREFETCHED_SEGMENTS.put(
+                    key, new PrefetchedBlob(url, contentType, data, now, reusableAsset));
+            prefetchedSegmentBytesTotal += data.length;
+        }
+    }
+
+    private static PrefetchedBlob takeOrPeekPrefetchedSegment(
+            String url, Map<String, String> headers, boolean peekOnly) {
+        if (url == null) return null;
+        String key = prefetchCacheKey(url, headers);
+        long now = System.currentTimeMillis();
+        synchronized (PREFETCH_LOCK) {
+            PrefetchedBlob blob = PREFETCHED_SEGMENTS.get(key);
+            if (blob == null) return null;
+            if (!blob.isFresh(now)) {
+                PREFETCHED_SEGMENTS.remove(key);
+                prefetchedSegmentBytesTotal =
+                        Math.max(0, prefetchedSegmentBytesTotal - blob.data.length);
+                return null;
+            }
+            if (!peekOnly && !blob.reusableAsset) {
+                PREFETCHED_SEGMENTS.remove(key);
+                prefetchedSegmentBytesTotal =
+                        Math.max(0, prefetchedSegmentBytesTotal - blob.data.length);
+            }
+            return blob;
+        }
+    }
+
+    /**
+     * Pure-JVM master playlist selector: resolves the highest-bandwidth {@code #EXT-X-STREAM-INF}
+     * variant URL (matching Media3's VOD highest-bitrate selection), or returns {@code ""} when
+     * {@code playlistText} is already a media playlist.
+     */
+    static String selectHighestBandwidthVariantUrl(String playlistText, String baseUrl) {
+        if (playlistText == null || !playlistText.contains("#EXT-X-STREAM-INF")) return "";
+        String[] lines = playlistText.replace("\r\n", "\n").replace('\r', '\n').split("\n");
+        String bestUrl = "";
+        long bestBandwidth = -1L;
+        boolean awaitingUri = false;
+        long pendingBw = 0L;
+        for (String raw : lines) {
+            String t = raw.trim();
+            if (t.isEmpty()) continue;
+            if (t.startsWith("#EXT-X-STREAM-INF")) {
+                awaitingUri = true;
+                pendingBw = 0L;
+                Matcher m = BANDWIDTH_ATTR.matcher(t);
+                if (m.find()) {
+                    try {
+                        pendingBw = Long.parseLong(m.group(1));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            } else if (awaitingUri && !t.startsWith("#")) {
+                awaitingUri = false;
+                String resolved = resolveUrl(baseUrl, t);
+                if (Cms.isHttp(resolved) && pendingBw >= bestBandwidth) {
+                    bestBandwidth = pendingBw;
+                    bestUrl = resolved;
+                }
+            } else if (t.startsWith("#")) {
+                // ignore other comment/tag lines
+            }
+        }
+        return bestUrl;
+    }
+
+    static final class SelectedPrefetchTarget {
+        final String url;
+        final boolean reusableAsset;
+
+        SelectedPrefetchTarget(String url, boolean reusableAsset) {
+            this.url = url;
+            this.reusableAsset = reusableAsset;
+        }
+    }
+
+    /**
+     * Pure-JVM Intro-aware HLS segment selector: skips media segments strictly prior to {@code
+     * startOffsetSec} (e.g. a 90s configured Intro Skip!) while preserving the active {@code
+     * #EXT-X-KEY} and {@code #EXT-X-MAP} init header at that offset, then selects up to {@code
+     * maxMediaSegments} media segments starting right at {@code startOffsetSec}.
+     */
+    static List<SelectedPrefetchTarget> selectPrefetchTargets(
+            String mediaPlaylistText,
+            String baseUrl,
+            boolean stripAds,
+            int startOffsetSec,
+            int maxMediaSegments) {
+        if (mediaPlaylistText == null || maxMediaSegments <= 0) {
+            return Collections.emptyList();
+        }
+        String[] rawLines =
+                mediaPlaylistText.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+        List<String> lines = new ArrayList<>(rawLines.length);
+        Collections.addAll(lines, rawLines);
+        if (stripAds) {
+            lines = stripDiscontinuityAds(lines, baseUrl);
+        }
+
+        String activeKeyUrl = "";
+        String activeMapUrl = "";
+        double cumulativeSec = 0.0;
+        double pendingDur = 0.0;
+        double targetSec = Math.max(0, startOffsetSec);
+
+        List<SelectedPrefetchTarget> targets = new ArrayList<>();
+        List<String> allMediaFallback = new ArrayList<>();
+        String firstKeyFallback = "";
+        String firstMapFallback = "";
+        boolean startedCollecting = false;
+        boolean nextIsByteRange = false;
+        int mediaCollected = 0;
+
+        for (String raw : lines) {
+            String t = raw.trim();
+            if (t.isEmpty()) continue;
+            if (t.startsWith("#EXT-X-BYTERANGE:")) {
+                nextIsByteRange = true;
+                continue;
+            }
+            if (t.startsWith("#EXT-X-KEY:")) {
+                Matcher km = URI_ATTR.matcher(t);
+                if (km.find()) {
+                    String ku = resolveUrl(baseUrl, km.group(1));
+                    if (Cms.isHttp(ku)) {
+                        activeKeyUrl = ku;
+                        if (firstKeyFallback.isEmpty()) firstKeyFallback = ku;
+                        if (startedCollecting) {
+                            addUniqueTarget(targets, ku, true);
+                        }
+                    }
+                } else if (t.contains("METHOD=NONE")) {
+                    activeKeyUrl = "";
+                }
+                continue;
+            }
+            if (t.startsWith("#EXT-X-MAP:")) {
+                if (t.toUpperCase(Locale.ROOT).contains("BYTERANGE=")) {
+                    activeMapUrl = "";
+                    continue;
+                }
+                Matcher mm = URI_ATTR.matcher(t);
+                if (mm.find()) {
+                    String mu = resolveUrl(baseUrl, mm.group(1));
+                    if (Cms.isHttp(mu)) {
+                        activeMapUrl = mu;
+                        if (firstMapFallback.isEmpty()) firstMapFallback = mu;
+                        if (startedCollecting) {
+                            addUniqueTarget(targets, mu, true);
+                        }
+                    }
+                }
+                continue;
+            }
+            if (t.startsWith("#EXTINF:")) {
+                Matcher dm = EXTINF_DURATION.matcher(t);
+                if (dm.find()) {
+                    try {
+                        pendingDur = Math.max(0.0, Double.parseDouble(dm.group(1)));
+                    } catch (NumberFormatException ignored) {
+                        pendingDur = 0.0;
+                    }
+                }
+                continue;
+            }
+            if (t.startsWith("#")) continue;
+
+            String segUrl = resolveUrl(baseUrl, t);
+            double segEnd = cumulativeSec + (pendingDur > 0.0 ? pendingDur : 4.0);
+            pendingDur = 0.0;
+            boolean byteRangeSlice = nextIsByteRange;
+            nextIsByteRange = false;
+            if (!Cms.isHttp(segUrl) || byteRangeSlice) {
+                cumulativeSec = segEnd;
+                continue;
+            }
+            if (allMediaFallback.size() < maxMediaSegments) {
+                allMediaFallback.add(segUrl);
+            }
+            if (!startedCollecting && segEnd > targetSec) {
+                startedCollecting = true;
+                if (!activeKeyUrl.isEmpty()) addUniqueTarget(targets, activeKeyUrl, true);
+                if (!activeMapUrl.isEmpty()) addUniqueTarget(targets, activeMapUrl, true);
+            }
+            if (startedCollecting && mediaCollected < maxMediaSegments) {
+                addUniqueTarget(targets, segUrl, false);
+                mediaCollected++;
+                if (mediaCollected >= maxMediaSegments) break;
+            }
+            cumulativeSec = segEnd;
+        }
+
+        if (mediaCollected == 0 && !allMediaFallback.isEmpty()) {
+            if (!firstKeyFallback.isEmpty()) addUniqueTarget(targets, firstKeyFallback, true);
+            if (!firstMapFallback.isEmpty()) addUniqueTarget(targets, firstMapFallback, true);
+            for (String seg : allMediaFallback) {
+                addUniqueTarget(targets, seg, false);
+            }
+        }
+        return targets;
+    }
+
+    private static void addUniqueTarget(
+            List<SelectedPrefetchTarget> list, String url, boolean reusable) {
+        for (SelectedPrefetchTarget existing : list) {
+            if (existing.url.equals(url)) return;
+        }
+        list.add(new SelectedPrefetchTarget(url, reusable));
+    }
+
+    /**
+     * Pre-caches the next episode's HLS playlist (following master variant if needed) and up to
+     * {@code maxMediaSegments} starting at {@code startOffsetSec}. Aborts immediately on {@code
+     * cancelled.get()} so main-player rebuffering never competes for bandwidth.
+     */
+    static int prefetchHeadSegments(
+            String playlistUrl,
+            Map<String, String> headers,
+            boolean stripAds,
+            int startOffsetSec,
+            int maxMediaSegments,
+            int maxTotalBytes,
+            AtomicBoolean cancelled) {
+        if (!Cms.isHttp(playlistUrl) || maxMediaSegments <= 0 || maxTotalBytes <= 0) return 0;
+        if (cancelled != null && cancelled.get()) return 0;
+        final long epochSnap = PREFETCH_EPOCH.get();
+        int totalFetched = 0;
+        try {
+            String currentPlaylistUrl = playlistUrl;
+            String mediaPlaylistText = null;
+            String mediaBaseUrl = playlistUrl;
+
+            for (int depth = 0; depth < 2; depth++) {
+                if ((cancelled != null && cancelled.get()) || PREFETCH_EPOCH.get() != epochSnap) {
+                    return totalFetched;
+                }
+                try (MediaDiskCache.UpstreamCall up =
+                        MediaDiskCache.openUpstreamCall(currentPlaylistUrl, headers, null)) {
+                    if (up.response.code() >= 400 || up.response.body() == null) {
+                        return totalFetched;
+                    }
+                    String finalUrl = up.response.request().url().toString();
+                    byte[] raw =
+                            readAllCancellable(
+                                    up.response.body().byteStream(),
+                                    MAX_SINGLE_PLAYLIST_PREFETCH_BYTES,
+                                    up.call,
+                                    cancelled);
+                    if (raw == null || raw.length == 0) return totalFetched;
+                    totalFetched += raw.length;
+                    String text = new String(raw, StandardCharsets.UTF_8);
+                    if (!isCacheableVodOrMasterPlaylist(text)) {
+                        return totalFetched;
+                    }
+                    putPrefetchedPlaylist(
+                            currentPlaylistUrl, finalUrl, headers, raw, epochSnap, cancelled);
+                    String variant = selectHighestBandwidthVariantUrl(text, finalUrl);
+                    if (!variant.isEmpty() && depth == 0) {
+                        currentPlaylistUrl = variant;
+                        continue;
+                    }
+                    mediaPlaylistText = text;
+                    mediaBaseUrl = finalUrl;
+                    break;
+                }
+            }
+
+            if (mediaPlaylistText == null
+                    || (cancelled != null && cancelled.get())
+                    || PREFETCH_EPOCH.get() != epochSnap) {
+                return totalFetched;
+            }
+            List<SelectedPrefetchTarget> targets =
+                    selectPrefetchTargets(
+                            mediaPlaylistText,
+                            mediaBaseUrl,
+                            stripAds,
+                            startOffsetSec,
+                            maxMediaSegments);
+            int remainingBudget = Math.min(maxTotalBytes, MAX_TOTAL_PREFETCH_BYTES);
+            for (SelectedPrefetchTarget target : targets) {
+                if ((cancelled != null && cancelled.get())
+                        || PREFETCH_EPOCH.get() != epochSnap
+                        || Thread.currentThread().isInterrupted()
+                        || remainingBudget <= 32 * 1024) {
+                    break;
+                }
+                int cap = Math.min(remainingBudget, MAX_SINGLE_SEGMENT_PREFETCH_BYTES);
+                try (MediaDiskCache.UpstreamCall segUp =
+                        MediaDiskCache.openUpstreamCall(target.url, headers, null)) {
+                    if (segUp.response.code() != 200 || segUp.response.body() == null) continue;
+                    long cl = parseOkHttpContentLength(segUp.response);
+                    if (cl > cap) continue;
+                    byte[] segBytes =
+                            readAllCancellable(
+                                    segUp.response.body().byteStream(),
+                                    cap,
+                                    segUp.call,
+                                    cancelled);
+                    if (segBytes != null && segBytes.length > 0) {
+                        putPrefetchedSegment(
+                                target.url,
+                                headers,
+                                segUp.response.header("Content-Type"),
+                                segBytes,
+                                target.reusableAsset,
+                                epochSnap,
+                                cancelled);
+                        totalFetched += segBytes.length;
+                        remainingBudget -= segBytes.length;
+                    }
+                } catch (IOException ignoredSeg) {
+                    // Segment too large or aborted — stop prefetching further segments cleanly
+                    break;
+                }
+            }
+            return totalFetched;
+        } catch (Throwable ignored) {
+            return totalFetched;
+        }
+    }
+
+    private static byte[] readAllCancellable(
+            InputStream in, int maxBytes, okhttp3.Call call, AtomicBoolean cancelled)
+            throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(16384);
+        byte[] buf = new byte[16384];
+        int n;
+        int total = 0;
+        while ((n = in.read(buf)) != -1) {
+            if ((cancelled != null && cancelled.get()) || Thread.currentThread().isInterrupted()) {
+                if (call != null) call.cancel();
+                return null;
+            }
+            if (n > 0) {
+                total += n;
+                if (total > maxBytes) {
+                    if (call != null) call.cancel();
+                    throw new IOException("Prefetch item exceeds cap");
+                }
+                out.write(buf, 0, n);
+            }
+        }
+        return out.toByteArray();
+    }
 
     static final class Session {
         final String id;
@@ -77,6 +666,34 @@ public final class HlsStreamProxy {
 
     private HlsStreamProxy() {}
 
+    public static boolean isHlsPlaylistPath(String path) {
+        return "/hls".equals(path) || "/hls.m3u8".equals(path);
+    }
+
+    public static boolean isHlsSegmentPath(String path) {
+        return "/seg".equals(path) || (path != null && path.startsWith("/seg."));
+    }
+
+    public static boolean isHlsRoutePath(String path) {
+        return isHlsPlaylistPath(path) || isHlsSegmentPath(path);
+    }
+
+    static String segmentRouteForUrl(String resolvedUrl, boolean raw) {
+        if (resolvedUrl != null && !resolvedUrl.isEmpty()) {
+            String clean = resolvedUrl.split("[?#]", 2)[0].toLowerCase(Locale.ROOT);
+            if (clean.endsWith(".m4s")) return "/seg.m4s";
+            if (clean.endsWith(".mp4") || clean.endsWith(".cmfv") || clean.endsWith(".cmfa")) {
+                return "/seg.mp4";
+            }
+            if (clean.endsWith(".aac")) return "/seg.aac";
+            if (clean.endsWith(".mp3")) return "/seg.mp3";
+            if (clean.endsWith(".ac3") || clean.endsWith(".eac3")) return "/seg.ac3";
+            if (clean.endsWith(".vtt")) return "/seg.vtt";
+            if (clean.endsWith(".key")) return "/seg.key";
+        }
+        return raw ? "/seg.bin" : "/seg.ts";
+    }
+
     public static boolean looksLikeHls(String url, String declaredMime) {
         if (declaredMime != null && declaredMime.toLowerCase(Locale.ROOT).contains("mpegurl")) {
             return true;
@@ -84,7 +701,10 @@ public final class HlsStreamProxy {
         if (url == null || !Cms.isHttp(url)) return false;
         String lower = url.toLowerCase(Locale.ROOT);
         if (ProxyAddress.isLoopbackHost(safeHost(url))
-                && (lower.contains("/hls?") || lower.contains("/seg?"))) {
+                && (lower.contains("/hls?")
+                        || lower.contains("/hls.m3u8?")
+                        || lower.contains("/seg?")
+                        || lower.contains("/seg."))) {
             return false;
         }
         String path = lower.split("[?#]", 2)[0];
@@ -109,7 +729,7 @@ public final class HlsStreamProxy {
         Session session = new Session(sid, headers, stripAds);
         int rootId = session.registerUrl(playlistUrl);
         SESSIONS.put(sid, session);
-        return buildLocalUrl("/hls", sid, rootId, false);
+        return buildLocalUrl("/hls.m3u8", sid, rootId, false);
     }
 
     static String buildLocalUrl(String route, String sid, int targetId, boolean raw) {
@@ -561,7 +1181,7 @@ public final class HlsStreamProxy {
             LocalProxy.simple(out, 404, "HLS target not found");
             return false;
         }
-        if ("/hls".equals(path)) {
+        if (isHlsPlaylistPath(path)) {
             return servePlaylist(session, targetUrl, method, out);
         }
         boolean raw = "1".equals(queryParams.get("raw"));
@@ -570,6 +1190,42 @@ public final class HlsStreamProxy {
 
     private static boolean servePlaylist(
             Session session, String targetUrl, String method, OutputStream out) throws IOException {
+        PrefetchedBlob cachedPl =
+                takeOrPeekPrefetchedPlaylist(
+                        targetUrl, session.headers, "HEAD".equalsIgnoreCase(method));
+        if (cachedPl != null && cachedPl.data != null && cachedPl.data.length > 0) {
+            String text = new String(cachedPl.data, StandardCharsets.UTF_8);
+            String rewritten =
+                    rewritePlaylist(
+                            text,
+                            cachedPl.finalUrl,
+                            session.stripAds,
+                            (resolved, isPlaylist, isRaw) -> {
+                                int id = session.registerUrl(resolved);
+                                return buildLocalUrl(
+                                        isPlaylist
+                                                ? "/hls.m3u8"
+                                                : segmentRouteForUrl(resolved, isRaw),
+                                        session.id,
+                                        id,
+                                        isRaw);
+                            });
+            byte[] payload = rewritten.getBytes(StandardCharsets.UTF_8);
+            String headers =
+                    "HTTP/1.1 200 OK\r\n"
+                            + "Content-Type: application/vnd.apple.mpegurl; charset=utf-8\r\n"
+                            + "Cache-Control: no-store\r\n"
+                            + "Connection: close\r\n"
+                            + "Content-Length: "
+                            + payload.length
+                            + "\r\n\r\n";
+            out.write(headers.getBytes(StandardCharsets.ISO_8859_1));
+            if (!"HEAD".equals(method)) {
+                out.write(payload);
+            }
+            out.flush();
+            return false;
+        }
         try (MediaDiskCache.UpstreamCall up =
                 MediaDiskCache.openUpstreamCall(targetUrl, session.headers, null)) {
             int code = up.response.code();
@@ -590,7 +1246,12 @@ public final class HlsStreamProxy {
                             (resolved, isPlaylist, isRaw) -> {
                                 int id = session.registerUrl(resolved);
                                 return buildLocalUrl(
-                                        isPlaylist ? "/hls" : "/seg", session.id, id, isRaw);
+                                        isPlaylist
+                                                ? "/hls.m3u8"
+                                                : segmentRouteForUrl(resolved, isRaw),
+                                        session.id,
+                                        id,
+                                        isRaw);
                             });
             byte[] payload = rewritten.getBytes(StandardCharsets.UTF_8);
             String headers =
@@ -619,6 +1280,47 @@ public final class HlsStreamProxy {
             OutputStream out)
             throws IOException {
         String range = requestHeaders != null ? requestHeaders.get("range") : null;
+        if (range == null || range.trim().isEmpty()) {
+            PrefetchedBlob cachedSeg =
+                    takeOrPeekPrefetchedSegment(
+                            targetUrl, session.headers, "HEAD".equalsIgnoreCase(method));
+            if (cachedSeg != null && cachedSeg.data != null) {
+                String lowerCachedPath =
+                        cachedSeg.finalUrl.split("[?#]", 2)[0].toLowerCase(Locale.ROOT);
+                boolean skipCachedProbe =
+                        raw
+                                || lowerCachedPath.endsWith(".m4s")
+                                || lowerCachedPath.endsWith(".mp4")
+                                || lowerCachedPath.endsWith(".key")
+                                || lowerCachedPath.endsWith(".vtt");
+                int strippedOffset =
+                        skipCachedProbe
+                                ? 0
+                                : findTsSyncOffset(
+                                        cachedSeg.data,
+                                        Math.min(PROBE_LIMIT, cachedSeg.data.length));
+                int outLen = Math.max(0, cachedSeg.data.length - strippedOffset);
+                String responseMime =
+                        strippedOffset > 0
+                                ? "video/mp2t"
+                                : (cachedSeg.contentType != null
+                                                && LocalProxy.safe(cachedSeg.contentType)
+                                        ? cachedSeg.contentType
+                                        : "video/mp2t");
+                String head =
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: "
+                                + responseMime
+                                + "\r\nContent-Length: "
+                                + outLen
+                                + "\r\n\r\n";
+                out.write(head.getBytes(StandardCharsets.ISO_8859_1));
+                if (!"HEAD".equals(method) && outLen > 0) {
+                    out.write(cachedSeg.data, strippedOffset, outLen);
+                }
+                out.flush();
+                return false;
+            }
+        }
         try (MediaDiskCache.UpstreamCall up =
                 MediaDiskCache.openUpstreamCall(targetUrl, session.headers, range)) {
             int code = up.response.code();

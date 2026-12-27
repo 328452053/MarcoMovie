@@ -1151,7 +1151,8 @@ final class TvDetailHost {
                 () -> {
                     if (!valid.get()) return;
                     SeriesScrapeStore.OverrideRecord ov =
-                            SeriesScrapeStore.load(a, s != null ? s.key : "", v.id, v.title);
+                            SeriesScrapeStore.load(
+                                    a, s != null ? s.key : "", v.id, v.title, v.year);
                     if (ov != null) {
                         TvSeriesScrapeDialog.applyOverrideToVideo(v, ov);
                     }

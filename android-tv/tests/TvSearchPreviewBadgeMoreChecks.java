@@ -2036,7 +2036,8 @@ public final class TvSearchPreviewBadgeMoreChecks {
                 !heroLbl.startsWith("⇄") && !heroLbl.endsWith("▾") && heroLbl.contains("3源"),
                 "TvDetailSourceDrawer.formatHeroTriggerLabel omits Unicode arrows/chevrons (uses TvUiIcon)");
 
-        // Item 2 & 3: Prefs.KEYS invariant & hardware-capable tunneled playback under Advanced Unlock
+        // Item 2 & 3: Prefs.KEYS invariant & hardware-capable tunneled playback under Advanced
+        // Unlock
         check(Prefs.KEYS.length == 46, "Prefs.KEYS length stays strictly at 46");
         TvHardwareCapability.Report low15gWithTunnel =
                 TvHardwareCapability.evaluate(
@@ -2157,11 +2158,22 @@ public final class TvSearchPreviewBadgeMoreChecks {
                                 == enableCard1,
                 "Source netdisk enablement cards (启用网盘 / pankaiguan / per-drive enable switches) are never filtered out and are directly invokable");
 
-        String accSrc = readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/AccountPanel.java");
-        String scSrc = readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/SourceController.java");
-        String mainSrc2 = readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/MainActivity.java");
-        String centerSrc = readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/TvNetdiskCenterScreen.java");
-        String browserSrc = readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/TvNetdiskFileBrowserScreen.java");
+        String accSrc =
+                readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/AccountPanel.java");
+        String scSrc =
+                readSrc(
+                        root,
+                        "android-tv/src/main/java/com/pilipala/marcomovie/SourceController.java");
+        String mainSrc2 =
+                readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/MainActivity.java");
+        String centerSrc =
+                readSrc(
+                        root,
+                        "android-tv/src/main/java/com/pilipala/marcomovie/TvNetdiskCenterScreen.java");
+        String browserSrc =
+                readSrc(
+                        root,
+                        "android-tv/src/main/java/com/pilipala/marcomovie/TvNetdiskFileBrowserScreen.java");
         check(
                 accSrc.contains("TvNetdiskCenterScreen.open(a)")
                         && scSrc.contains("TvNetdiskDriveClient.ENGINE_PREFIX")

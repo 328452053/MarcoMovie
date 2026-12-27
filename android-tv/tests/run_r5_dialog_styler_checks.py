@@ -753,6 +753,7 @@ public class Window {
 
     public View getDecorView() { return decorView; }
     public void setWindowAnimations(int resId) {}
+    public void setBackgroundBlurRadius(int radius) {}
     public void setBackgroundDrawableResource(int resId) {}
     public void setBackgroundDrawable(Drawable d) {}
     public void setLayout(int w, int h) { attrs.width = w; attrs.height = h; }
@@ -1209,6 +1210,8 @@ public abstract class ViewOutlineProvider {
 
 public final class Outline {
     public void setRect(int l, int t, int r, int b) {}
+    public void setRoundRect(android.graphics.Rect rect, float radius) {}
+    public void setEmpty() {}
     public void setAlpha(float a) {}
 }
 """,

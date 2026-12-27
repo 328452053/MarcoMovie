@@ -47,6 +47,7 @@ final class TvHardwareCapability {
      * non-hardware-bound features that were protected by default memory/CPU guards.
      */
     static final String PREF_BORDERLINE_OVERRIDE = "tv_hw_borderline_override";
+
     private static final String PREF_DETAIL_ARTWORK_RESTORED = "tv_detail_artwork_unlock_migrated";
 
     static final class Snapshot {
@@ -485,9 +486,7 @@ final class TvHardwareCapability {
             tunneledReason = "当前电视硬件解码器未声明支持视频隧道直通 · 已自动关闭";
         } else if (tunneledMarginal) {
             tunneledReason =
-                    "本机支持硬件隧道但内存偏低（"
-                            + s.formattedRam()
-                            + "，推荐 ≥2 GB），默认保护关闭；开启「进阶解锁」后可自担风险启用";
+                    "本机支持硬件隧道但内存偏低（" + s.formattedRam() + "，推荐 ≥2 GB），默认保护关闭；开启「进阶解锁」后可自担风险启用";
         } else {
             tunneledReason =
                     buildHardwareReason(
@@ -561,11 +560,7 @@ final class TvHardwareCapability {
         boolean pyOk = ramGe15g;
         boolean pyMarginal = !pyOk;
         String pyReason =
-                pyOk
-                        ? ""
-                        : "本机内存较低（"
-                                + s.formattedRam()
-                                + "，推荐 ≥1.5 GB），默认保护关闭；开启「进阶解锁」后可自担风险启用";
+                pyOk ? "" : "本机内存较低（" + s.formattedRam() + "，推荐 ≥1.5 GB），默认保护关闭；开启「进阶解锁」后可自担风险启用";
         Gate nativePython =
                 new Gate(
                         Prefs.NATIVE_PYTHON_ENABLED,
@@ -581,9 +576,7 @@ final class TvHardwareCapability {
         //    不再被硬件门控自动关闭，所有设备均直接可用并可随时在设置中手动开关。
         boolean episodeCardsMarginal = !notSevereLowRam;
         String episodeCardsReason =
-                notSevereLowRam
-                        ? ""
-                        : "1 GB 级低内存设备默认保护为精简集数按钮；开启「进阶解锁」后可恢复图文选集详情卡";
+                notSevereLowRam ? "" : "1 GB 级低内存设备默认保护为精简集数按钮；开启「进阶解锁」后可恢复图文选集详情卡";
         Gate episodeCards =
                 new Gate(
                         Prefs.TV_EPISODE_CARDS,
@@ -593,8 +586,7 @@ final class TvHardwareCapability {
                         "进阶可解",
                         episodeCardsReason,
                         "图文选集详情卡会加载更多分集剧照纹理，1 GB 低内存电视在长剧集滚动时可能略微增加内存压力。");
-        Gate detailArtwork =
-                new Gate(Prefs.TV_DETAIL_ARTWORK, true, false, "", "");
+        Gate detailArtwork = new Gate(Prefs.TV_DETAIL_ARTWORK, true, false, "", "");
 
         // 9. 影院通透玻璃档位（用于毛玻璃分级弹窗说明与降级保护）
         boolean cinemaGlassOk = ramGe2g && (s.sdkInt >= 31 || s.hasCrossWindowBlur);

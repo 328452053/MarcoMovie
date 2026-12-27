@@ -21,6 +21,7 @@ final class TvScrollView extends ScrollView {
         private int previousBottom, firstBottom, lastTop, nextTop;
 
         static final int VIEWPORT_OVERSCAN_DP = 48;
+
         /**
          * Below this child count (e.g. a typical 8-row / 40-card TV Home grid), let HWUI keep all
          * row RenderNodes permanently warm and natively quick-reject off-screen draw ops against
@@ -153,7 +154,8 @@ final class TvScrollView extends ScrollView {
             int end = Math.min(lastLast, childCount - 1);
             for (int i = lastFirst; i >= 0 && i <= end; i++) {
                 View child = getChildAt(i);
-                if (child != null && child.getVisibility() != GONE) drawChild(canvas, child, drawTime);
+                if (child != null && child.getVisibility() != GONE)
+                    drawChild(canvas, child, drawTime);
             }
         }
     }

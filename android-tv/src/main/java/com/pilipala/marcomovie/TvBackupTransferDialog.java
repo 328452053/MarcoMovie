@@ -104,11 +104,7 @@ final class TvBackupTransferDialog {
                                                 SettingsScreen.result(
                                                         a, 46, Uri.fromFile(uploadedFile));
                                             }),
-                            () ->
-                                    a.ui.post(
-                                            () ->
-                                                    a.toast(
-                                                            "备份文件已开始发送到手机/电脑，下载完成后可关闭此窗口")));
+                            () -> a.ui.post(() -> a.toast("备份文件已开始发送到手机/电脑，下载完成后可关闭此窗口")));
             final LanBackupServer activeServer = server;
             String urlStr = activeServer.address(ip);
 
@@ -143,8 +139,7 @@ final class TvBackupTransferDialog {
             qrCard.setBackground(a.bg(Color.WHITE, 18));
             ImageView qr = new ImageView(a);
             qr.setTag(exportMode ? "backup-export-qr" : "backup-restore-qr");
-            qr.setImageBitmap(
-                    Bitmap.createBitmap(pixels, qrSize, qrSize, Bitmap.Config.ARGB_8888));
+            qr.setImageBitmap(Bitmap.createBitmap(pixels, qrSize, qrSize, Bitmap.Config.ARGB_8888));
             qrCard.addView(qr, new LinearLayout.LayoutParams(qrSize, qrSize));
             panel.addView(qrCard, new LinearLayout.LayoutParams(-2, -2));
 
@@ -154,8 +149,7 @@ final class TvBackupTransferDialog {
             urlView.setPadding(0, a.dp(12), 0, 0);
             panel.addView(urlView);
 
-            TextView tip =
-                    a.text("仅限当前局域网一次性访问 · 二维码 8 分钟内有效", 11.5f, MainActivity.MUTED);
+            TextView tip = a.text("仅限当前局域网一次性访问 · 二维码 8 分钟内有效", 11.5f, MainActivity.MUTED);
             tip.setGravity(Gravity.CENTER);
             tip.setPadding(0, a.dp(6), 0, 0);
             panel.addView(tip);
@@ -408,10 +402,7 @@ final class TvBackupTransferDialog {
                         }
                         if (!uploadAccepted.compareAndSet(false, true)) {
                             writeTextResponse(
-                                    out,
-                                    "409 Conflict",
-                                    "text/plain; charset=utf-8",
-                                    "已有备份正在处理中");
+                                    out, "409 Conflict", "text/plain; charset=utf-8", "已有备份正在处理中");
                             return;
                         }
                         File tmp = File.createTempFile("tv-lan-restore-", ".json");

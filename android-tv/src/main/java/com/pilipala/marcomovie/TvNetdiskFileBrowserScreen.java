@@ -116,8 +116,7 @@ final class TvNetdiskFileBrowserScreen {
         final String normKey =
                 preferredDriveKey == null ? "" : preferredDriveKey.trim().toLowerCase(Locale.ROOT);
         MainActivity.Screen page =
-                new MainActivity.Screen(
-                        () -> new TvNetdiskFileBrowserScreen(a, normKey).render());
+                new MainActivity.Screen(() -> new TvNetdiskFileBrowserScreen(a, normKey).render());
         page.focus = PAGE_FOCUS_TAG;
         a.open(page, true);
     }
@@ -150,10 +149,7 @@ final class TvNetdiskFileBrowserScreen {
                             || NetdiskCookieSync.hasVaultCredential(a, d.key);
             if (!logged) continue;
             if (TvNetdiskDriveClient.supportsDirectBrowse(d.key)) {
-                String sub =
-                        "uc".equals(d.key) && ucTvLogged
-                                ? "已登录 · TV 双端加速"
-                                : "已登录 · 直连文件浏览与播放";
+                String sub = "uc".equals(d.key) && ucTvLogged ? "已登录 · TV 双端加速" : "已登录 · 直连文件浏览与播放";
                 out.add(
                         new DriveEntry(
                                 "drive:" + d.key,
@@ -195,7 +191,8 @@ final class TvNetdiskFileBrowserScreen {
     }
 
     private static Cms.Site findPersonalDriveSpider(MainActivity a, String driveKey) {
-        if (a == null || a.config == null || a.config.sites == null || driveKey == null) return null;
+        if (a == null || a.config == null || a.config.sites == null || driveKey == null)
+            return null;
         String key = driveKey.trim().toLowerCase(Locale.ROOT);
         for (Cms.Site s : a.config.sites) {
             if (s == null || AccountPanel.isLikelyConfigCenterSite(s)) continue;
@@ -217,14 +214,18 @@ final class TvNetdiskFileBrowserScreen {
                 return s;
             }
             if ("thunder".equals(key)
-                    && (combined.contains("迅雷") || combined.contains("thunder") || combined.contains("xunlei"))) {
+                    && (combined.contains("迅雷")
+                            || combined.contains("thunder")
+                            || combined.contains("xunlei"))) {
                 return s;
             }
             if ("189".equals(key) && (combined.contains("189") || combined.contains("天翼"))) {
                 return s;
             }
             if ("139".equals(key)
-                    && (combined.contains("139") || combined.contains("移动") || combined.contains("和彩云"))) {
+                    && (combined.contains("139")
+                            || combined.contains("移动")
+                            || combined.contains("和彩云"))) {
                 return s;
             }
             if ("123".equals(key) && combined.contains("123")) {
@@ -338,7 +339,8 @@ final class TvNetdiskFileBrowserScreen {
         leftWrap.setClipChildren(false);
         leftWrap.setClipToPadding(false);
         leftWrap.setPadding(a.dp(10), a.dp(10), a.dp(10), a.dp(10));
-        leftWrap.setBackground(TvGlassTier.createLiquidPanel(a, a.dp(18), TvGlassTier.currentTier(a)));
+        leftWrap.setBackground(
+                TvGlassTier.createLiquidPanel(a, a.dp(18), TvGlassTier.currentTier(a)));
         split.addView(leftWrap, new LinearLayout.LayoutParams(a.dp(256), -1));
 
         TextView railHeader = a.text("已登录网盘 (" + entries.size() + ")", 13f, 0xc8ebebf5);
@@ -422,7 +424,8 @@ final class TvNetdiskFileBrowserScreen {
 
         LinearLayout btnRow = a.row();
         btnRow.setGravity(Gravity.CENTER);
-        Button goLogin = makeHeaderPill("返回网盘中心扫码登录", "netdisk-files-empty-back", true, a::onBackPressed);
+        Button goLogin =
+                makeHeaderPill("返回网盘中心扫码登录", "netdisk-files-empty-back", true, a::onBackPressed);
         TvUiIcon.attach(a, goLogin, TvUiIcon.Kind.CLOUD, 13, 6);
         btnRow.addView(goLogin, new LinearLayout.LayoutParams(-2, a.dp(42)));
 
@@ -559,7 +562,10 @@ final class TvNetdiskFileBrowserScreen {
         updateBreadcrumbAndUpBtn();
         if (initialFocus && !leftTabViews.isEmpty()) {
             int idx = entries.indexOf(entry);
-            View target = idx >= 0 && idx < leftTabViews.size() ? leftTabViews.get(idx) : leftTabViews.get(0);
+            View target =
+                    idx >= 0 && idx < leftTabViews.size()
+                            ? leftTabViews.get(idx)
+                            : leftTabViews.get(0);
             a.tvInitialFocus = target;
             target.post(target::requestFocus);
         }
@@ -606,10 +612,7 @@ final class TvNetdiskFileBrowserScreen {
             rightRowViews.clear();
         }
         if (statusBannerTv != null) {
-            statusBannerTv.setText(
-                    appendPage
-                            ? "正在加载更多文件…"
-                            : ("正在读取「" + frame.title + "」目录…"));
+            statusBannerTv.setText(appendPage ? "正在加载更多文件…" : ("正在读取「" + frame.title + "」目录…"));
         }
 
         if (entry.kind == KIND_SPIDER_DRIVE && entry.spiderSite == null) {
@@ -674,7 +677,9 @@ final class TvNetdiskFileBrowserScreen {
                                             ? listing.videos
                                             : new ArrayList<>();
                             final boolean more =
-                                    listing != null && listing.pageCount > reqPage && !vids.isEmpty();
+                                    listing != null
+                                            && listing.pageCount > reqPage
+                                            && !vids.isEmpty();
                             a.ui.post(
                                     () -> {
                                         if (stale(reqId)) return;
@@ -788,10 +793,7 @@ final class TvNetdiskFileBrowserScreen {
                 rightRowViews.add(row);
             }
         } else {
-            Cms.Site targetSite =
-                    externalSite != null
-                            ? externalSite
-                            : activeEntry.spiderSite;
+            Cms.Site targetSite = externalSite != null ? externalSite : activeEntry.spiderSite;
             int folderCount = 0;
             int fileCount = 0;
             for (Cms.Video v : spiderItems) {
@@ -816,7 +818,11 @@ final class TvNetdiskFileBrowserScreen {
 
         if (hasMorePages) {
             Button moreBtn =
-                    makeHeaderPill("加载更多文件…", "netdisk-files-load-more", false, () -> loadCurrentFolder(true));
+                    makeHeaderPill(
+                            "加载更多文件…",
+                            "netdisk-files-load-more",
+                            false,
+                            () -> loadCurrentFolder(true));
             TvUiIcon.attach(a, moreBtn, TvUiIcon.Kind.CHEVRON_DOWN, 12, 5);
             LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-1, a.dp(42));
             mlp.topMargin = a.dp(12);
@@ -841,8 +847,7 @@ final class TvNetdiskFileBrowserScreen {
                 item.isDir
                         ? TvUiIcon.Kind.FOLDER
                         : (item.isVideo() ? TvUiIcon.Kind.FILM : TvUiIcon.Kind.CLOUD);
-        int idleTint =
-                item.isDir ? 0xff7cc4ff : (item.isVideo() ? 0xff4ade80 : 0xff94a3b8);
+        int idleTint = item.isDir ? 0xff7cc4ff : (item.isVideo() ? 0xff4ade80 : 0xff94a3b8);
 
         final TextView titleTv = a.text(item.name, 14.5f, 0xfff5f5f7);
         titleTv.setTypeface(null, item.isDir || item.isVideo() ? Typeface.BOLD : Typeface.NORMAL);
@@ -948,8 +953,7 @@ final class TvNetdiskFileBrowserScreen {
         titleTv.setTypeface(null, Typeface.BOLD);
         titleTv.setSingleLine(true);
         titleTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        TvUiIcon.attach(
-                a, titleTv, isFolder ? TvUiIcon.Kind.FOLDER : TvUiIcon.Kind.FILM, 15, 8);
+        TvUiIcon.attach(a, titleTv, isFolder ? TvUiIcon.Kind.FOLDER : TvUiIcon.Kind.FILM, 15, 8);
         row.addView(titleTv, new LinearLayout.LayoutParams(0, -2, 1f));
 
         String rem = item.remarks == null ? "" : item.remarks.trim();
@@ -1005,11 +1009,7 @@ final class TvNetdiskFileBrowserScreen {
                         : folderStack.get(folderStack.size() - 1).title;
         TvNetdiskDriveClient.FolderPlaybackBundle bundle =
                 TvNetdiskDriveClient.buildFolderEpisodeVideo(
-                        activeEntry.driveKey,
-                        activeEntry.title,
-                        folderTitle,
-                        directItems,
-                        clicked);
+                        activeEntry.driveKey, activeEntry.title, folderTitle, directItems, clicked);
         if (openDetail || bundle.line == null || bundle.line.episodes.isEmpty()) {
             a.openListing(bundle.site, bundle.video);
             return;
@@ -1035,7 +1035,11 @@ final class TvNetdiskFileBrowserScreen {
     }
 
     private void styleFileRow(
-            LinearLayout row, TextView titleTv, TextView metaTv, int idleMetaColor, boolean focused) {
+            LinearLayout row,
+            TextView titleTv,
+            TextView metaTv,
+            int idleMetaColor,
+            boolean focused) {
         int bg = focused ? 0xfff5f5f7 : 0x16ffffff;
         int border = focused ? 0xffffffff : 0x1cffffff;
         row.setBackground(TvV17Surface.rounded(bg, a.dp(12), border, Math.max(1, a.dp(1))));
@@ -1048,11 +1052,7 @@ final class TvNetdiskFileBrowserScreen {
     }
 
     private void addEmptyFolderBanner() {
-        TextView empty =
-                a.text(
-                        videoOnlyFilter ? "当前目录下没有可播放的视频文件" : "当前目录为空",
-                        14.5f,
-                        0xa8ebebf5);
+        TextView empty = a.text(videoOnlyFilter ? "当前目录下没有可播放的视频文件" : "当前目录为空", 14.5f, 0xa8ebebf5);
         empty.setGravity(Gravity.CENTER);
         empty.setPadding(a.dp(16), a.dp(48), a.dp(16), a.dp(48));
         rightListCol.addView(empty, new LinearLayout.LayoutParams(-1, -2));
@@ -1066,8 +1066,7 @@ final class TvNetdiskFileBrowserScreen {
 
         TextView msg =
                 a.text(
-                        entry.title
-                                + " 已登录用于片源网盘线路播放。若需直接管理文件并点播，可挂载 AList 媒体库，或在订阅源中包含对应的个人云盘片源。",
+                        entry.title + " 已登录用于片源网盘线路播放。若需直接管理文件并点播，可挂载 AList 媒体库，或在订阅源中包含对应的个人云盘片源。",
                         14f,
                         0xccebebf5);
         msg.setLineSpacing(a.dp(3), 1.05f);
@@ -1100,7 +1099,8 @@ final class TvNetdiskFileBrowserScreen {
         actions.setClipToPadding(false);
         actions.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
         Button retryBtn =
-                makeHeaderPill("重试加载", "netdisk-files-retry", false, () -> loadCurrentFolder(false));
+                makeHeaderPill(
+                        "重试加载", "netdisk-files-retry", false, () -> loadCurrentFolder(false));
         TvUiIcon.attach(a, retryBtn, TvUiIcon.Kind.REFRESH, 12, 5);
         actions.addView(retryBtn, new LinearLayout.LayoutParams(-2, a.dp(40)));
         rightRowViews.add(retryBtn);

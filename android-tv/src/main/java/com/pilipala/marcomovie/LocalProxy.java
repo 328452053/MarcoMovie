@@ -757,7 +757,7 @@ public final class LocalProxy implements Closeable {
         boolean isProxyRoute =
                 "/proxy".equals(path) && (method.equals("GET") || method.equals("HEAD"));
         boolean isHlsRoute =
-                ("/hls".equals(path) || "/seg".equals(path))
+                HlsStreamProxy.isHlsRoutePath(path)
                         && (method.equals("GET") || method.equals("HEAD"));
         boolean isDiskCacheRoute =
                 path.startsWith("/kcache/") && (method.equals("GET") || method.equals("HEAD"));

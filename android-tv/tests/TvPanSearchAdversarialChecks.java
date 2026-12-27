@@ -126,7 +126,8 @@ public final class TvPanSearchAdversarialChecks {
     }
 
     private static void testDetailShareExpansionAndAdversarialLoops() throws Exception {
-        Cms.Site t4Site = makeSite("pansoui", "盘搜|集合", "https://search.example.test/wanpan.php", true);
+        Cms.Site t4Site =
+                makeSite("pansoui", "盘搜|集合", "https://search.example.test/wanpan.php", true);
         Cms.Site pushSite = makeSite("push_agent", "推送", "csp_Push", false);
 
         String t4DetailJson =
@@ -144,7 +145,8 @@ public final class TvPanSearchAdversarialChecks {
                         + "\"vod_play_from\":\"夸克原画$$$UC无限\","
                         + "\"vod_play_url\":\"第1集$q1#第2集$q2$$$第1集$u1#第2集$u2\"}]}";
         PanSearchSupport.PushExpansionResult res =
-                PanSearchSupport.expandTargetsViaPush(t4Site, pushSite, targets, (ps, t) -> pushDetailJson);
+                PanSearchSupport.expandTargetsViaPush(
+                        t4Site, pushSite, targets, (ps, t) -> pushDetailJson);
         check(res.expanded && res.lines.size() == 2, "TV expanded into 2 cloud lines");
         check(res.lines.get(0).playbackSite == pushSite, "TV expanded lines bound to pushSite");
 
@@ -235,13 +237,16 @@ public final class TvPanSearchAdversarialChecks {
                 "TV rejects spoofed share host");
 
         // Multi-repo mirror inference: origin is mirror.example.test/tv/pg while spider + >=2 sites
-        // point to upstream.example.test/p/ -> relative ./lib/yiso.txt MUST resolve against upstream!
+        // point to upstream.example.test/p/ -> relative ./lib/yiso.txt MUST resolve against
+        // upstream!
         JSONArray sites = new JSONArray();
         sites.put(
                 new JSONObject()
                         .put("key", "s1")
                         .put("api", "csp_YiSo")
-                        .put("ext", "https://upstream.example.test/p/lib/tokenm.json$$$./lib/yiso.txt"));
+                        .put(
+                                "ext",
+                                "https://upstream.example.test/p/lib/tokenm.json$$$./lib/yiso.txt"));
         sites.put(
                 new JSONObject()
                         .put("key", "s2")
@@ -282,11 +287,10 @@ public final class TvPanSearchAdversarialChecks {
     }
 
     private static void testFolderCycleAndRedirectOrder() {
+        check(PanSearchSupport.shouldGuardFolderCycle("f1", "f1", 0), "TV blocks folder self-loop");
         check(
-                PanSearchSupport.shouldGuardFolderCycle("f1", "f1", 0),
-                "TV blocks folder self-loop");
-        check(
-                PanSearchSupport.shouldGuardFolderCycle("f1", "f2", PanSearchSupport.MAX_FOLDER_DEPTH),
+                PanSearchSupport.shouldGuardFolderCycle(
+                        "f1", "f2", PanSearchSupport.MAX_FOLDER_DEPTH),
                 "TV blocks deep folder loop");
         check(
                 !PanSearchSupport.shouldGuardFolderCycle("f1", "f2", 2),
@@ -305,7 +309,8 @@ public final class TvPanSearchAdversarialChecks {
 
         Cms.Site site = makeSite("S1", "盘搜", "csp_PanSou", true);
         List<Cms.Video> ranked =
-                TvDetailHost.rankedSiteMatches(site, target, Collections.singletonList(folderCandidate));
+                TvDetailHost.rankedSiteMatches(
+                        site, target, Collections.singletonList(folderCandidate));
         check(ranked.isEmpty(), "TV TvDetailHost rejects folder candidate (arg order fixed)");
     }
 
@@ -316,7 +321,9 @@ public final class TvPanSearchAdversarialChecks {
         check(
                 "http://127.0.0.1:9978/proxy?do=js&site=pan&x=1".equals(Proxy.getUrl("pan", "x=1")),
                 "TV Proxy.getUrl(siteKey, param)");
-        check("http://127.0.0.1:9978".equals(Proxy.getHostUrl(true)), "TV Proxy.getHostUrl(boolean)");
+        check(
+                "http://127.0.0.1:9978".equals(Proxy.getHostUrl(true)),
+                "TV Proxy.getHostUrl(boolean)");
 
         Date parsed = HttpDate.parse("Wed, 21 Oct 2015 07:28:00 GMT");
         check(parsed != null, "TV HttpDate.parse RFC1123");
@@ -351,7 +358,8 @@ public final class TvPanSearchAdversarialChecks {
                 !JsEngine.eligible(makeSite("j3", "S", "file:///data/rule.txt?x=.js", true)),
                 "JsEngine.eligible rejects non-script file extension disguised in query");
         check(
-                JsEngine.eligible(makeSite("j4", "S", "https://example.test/spider.js?token=1", true)),
+                JsEngine.eligible(
+                        makeSite("j4", "S", "https://example.test/spider.js?token=1", true)),
                 "JsEngine.eligible accepts http script");
         check(
                 !JsEngine.eligible(makeSite("j5", "S", "https://example.test/app.jar?v=2", true)),

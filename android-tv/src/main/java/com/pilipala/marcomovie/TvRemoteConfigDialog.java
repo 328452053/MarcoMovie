@@ -571,8 +571,9 @@ final class TvRemoteConfigDialog {
             // 2. Netdisk Priority, PanSou, Custom Pan APIs, Auto-Extracted & AList
             root.put("netdisk", buildNetdiskJson(a));
 
-            // 3. Danmu & Blocklist
+            // 3. Danmu & Blocklist + Online Subtitle APIs
             root.put("danmu", buildDanmuJson(a));
+            root.put("subtitle", buildSubtitleJson(a));
 
             // 4. Live Sources & Prefs
             root.put("live", buildLiveJson(a));
@@ -802,6 +803,19 @@ final class TvRemoteConfigDialog {
             return d;
         }
 
+        private JSONObject buildSubtitleJson(MainActivity a) throws Exception {
+            TvOnlineSubtitleService.Config cfg = TvOnlineSubtitleService.loadConfig(a);
+            JSONObject s = new JSONObject();
+            s.put("hasAssrtToken", cfg.hasAssrt());
+            s.put("hasOpenSubtitlesKey", cfg.hasOpenSubtitles());
+            s.put("customApiUrl", cfg.customApiUrl);
+            s.put("hasCustomApiKey", !cfg.customApiKey.isEmpty());
+            s.put("customApiName", cfg.customApiName);
+            s.put("configuredCount", cfg.configuredCount());
+            s.put("summary", cfg.summaryLabel());
+            return s;
+        }
+
         private JSONObject buildLiveJson(MainActivity a) throws Exception {
             JSONObject lv = new JSONObject();
             JSONArray customArr = new JSONArray();
@@ -994,6 +1008,9 @@ final class TvRemoteConfigDialog {
                             synchronized (act) {
                                 act.engineEpoch++;
                             }
+                            if (act.searchScreen != null) {
+                                act.searchScreen.onPanSearchConfigChanged();
+                            }
                         });
                 publishRemoteUpdate("已更新盘搜自动提取设置", false, false);
                 return okMsg("已保存盘搜提取设置 ✓");
@@ -1026,6 +1043,9 @@ final class TvRemoteConfigDialog {
                             synchronized (act) {
                                 act.engineEpoch++;
                             }
+                            if (act.searchScreen != null) {
+                                act.searchScreen.onPanSearchConfigChanged();
+                            }
                         });
                 publishRemoteUpdate("已添加 PanSou：" + inst.name, false, false);
                 return okMsg("已添加 PanSou 并启用 ✓");
@@ -1048,6 +1068,9 @@ final class TvRemoteConfigDialog {
                             PanSearchHub.savePanSouInstances(act, all);
                             synchronized (act) {
                                 act.engineEpoch++;
+                            }
+                            if (act.searchScreen != null) {
+                                act.searchScreen.onPanSearchConfigChanged();
                             }
                         });
                 publishRemoteUpdate("已更新 PanSou 列表", false, false);
@@ -1097,6 +1120,9 @@ final class TvRemoteConfigDialog {
                             synchronized (act) {
                                 act.engineEpoch++;
                             }
+                            if (act.searchScreen != null) {
+                                act.searchScreen.onPanSearchConfigChanged();
+                            }
                         });
                 publishRemoteUpdate("已添加自定义盘搜：" + api.name, false, false);
                 return okMsg("已添加自定义盘搜接口 ✓");
@@ -1118,6 +1144,9 @@ final class TvRemoteConfigDialog {
                             PanSearchHub.saveCustomApis(act, all);
                             synchronized (act) {
                                 act.engineEpoch++;
+                            }
+                            if (act.searchScreen != null) {
+                                act.searchScreen.onPanSearchConfigChanged();
                             }
                         });
                 publishRemoteUpdate("已更新自定义盘搜接口", false, false);
@@ -1193,6 +1222,80 @@ final class TvRemoteConfigDialog {
                 return okMsg("已移除 AList 挂载 ✓");
             }
             throw new Exception("未知的网盘/盘搜操作：" + action);
+        }
+
+        @Override
+        public JSONObject handleSubtitleAction(JSONObject body) throws Exception {
+            final MainActivity a = requireActivity();
+            if (a.privateMode) {
+                throw new Exception("隐私空间模式下不可修改或测试在线字幕配置");
+            }
+            String action = body.optString("action", "save").trim();
+            final TvOnlineSubtitleService.Config existing = TvOnlineSubtitleService.loadConfig(a);
+            if ("clear".equals(action)) {
+                runOnUiSync(TvOnlineSubtitleService::clearConfig);
+                publishRemoteUpdate("已清空在线字幕 API 配置", false, false);
+                return okMsg("已清空在线字幕 API 配置 ✓");
+            }
+            String assrtInput = TvOnlineSubtitleService.cleanSecret(body.optString("assrtToken", ""));
+            String osInput =
+                    TvOnlineSubtitleService.cleanSecret(body.optString("openSubtitlesKey", ""));
+            boolean clearAssrt = body.optBoolean("clearAssrt", false);
+            boolean clearOs = body.optBoolean("clearOpenSubtitles", false);
+            String finalAssrt = clearAssrt ? "" : (!assrtInput.isEmpty() ? assrtInput : existing.assrtToken);
+            String finalOs = clearOs ? "" : (!osInput.isEmpty() ? osInput : existing.openSubtitlesKey);
+            String rawCustomUrl = body.has("customApiUrl")
+                    ? body.optString("customApiUrl", "").trim()
+                    : existing.customApiUrl;
+            String customKeyInput =
+                    TvOnlineSubtitleService.cleanSecret(body.optString("customApiKey", ""));
+            String finalCustomKey =
+                    rawCustomUrl.isEmpty()
+                            ? ""
+                            : (!customKeyInput.isEmpty() ? customKeyInput : existing.customApiKey);
+            String customName =
+                    body.has("customApiName")
+                            ? body.optString("customApiName", "").trim()
+                            : existing.customApiName;
+            final TvOnlineSubtitleService.Config candidate =
+                    new TvOnlineSubtitleService.Config(
+                            finalAssrt, finalOs, rawCustomUrl, finalCustomKey, customName);
+            if ("test".equals(action)) {
+                if (!candidate.hasAnyProvider()) {
+                    throw new Exception("请先填写至少一个字幕 API Token 或接口地址");
+                }
+                List<TvOnlineSubtitleService.ProbeResult> probes =
+                        TvOnlineSubtitleService.testConnectivitySync(candidate);
+                JSONArray arr = new JSONArray();
+                int okCnt = 0;
+                for (TvOnlineSubtitleService.ProbeResult pr : probes) {
+                    if (pr.ok) okCnt++;
+                    arr.put(
+                            new JSONObject()
+                                    .put("provider", pr.provider)
+                                    .put("ok", pr.ok)
+                                    .put("message", pr.message)
+                                    .put("latencyMs", pr.latencyMs));
+                }
+                return new JSONObject()
+                        .put("ok", true)
+                        .put("okCount", okCnt)
+                        .put("results", arr);
+            }
+            if (!rawCustomUrl.isEmpty() && candidate.customApiUrl.isEmpty()) {
+                throw new Exception("自定义字幕 API 地址格式无效，请以 http:// 或 https:// 开头");
+            }
+            runOnUiSync(
+                    act ->
+                            TvOnlineSubtitleService.saveConfig(
+                                    act,
+                                    candidate.assrtToken,
+                                    candidate.openSubtitlesKey,
+                                    candidate.customApiUrl,
+                                    candidate.customApiKey,
+                                    candidate.customApiName));
+            publishRemoteUpdate("已更新在线字幕 API 配置", false, false);
+            return okMsg("已保存在线字幕 API：" + candidate.summaryLabel());
         }
 
         @Override

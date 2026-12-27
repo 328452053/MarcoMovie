@@ -188,32 +188,26 @@ final class TvDetailAllSourceSearchDialog {
                         ? PanSearchHub.MODE_PAN_SEARCH
                         : PanSearchHub.MODE_SUBSCRIPTION;
         String scope = activeSearchGroup == null ? "" : activeSearchGroup.trim();
+        if (resolvedMode == PanSearchHub.MODE_PAN_SEARCH) {
+            List<Cms.Site> allPan =
+                    PanSearchHub.partitionSitesForMode(a, subscriptionSites, resolvedMode);
+            if (!scope.isEmpty() && !GlobalSearchScreen.SEARCH_SCOPE_ALL_DEPOTS.equals(scope)) {
+                List<Cms.Site> scoped = GlobalSearchScreen.filterSitesByScope(a, allPan, scope);
+                if (!scoped.isEmpty()) return scoped;
+            }
+            return allPan;
+        }
         if (!scope.isEmpty() && !GlobalSearchScreen.SEARCH_SCOPE_ALL_DEPOTS.equals(scope)) {
             List<Cms.Site> scoped =
                     GlobalSearchScreen.filterSitesByScope(a, subscriptionSites, scope);
-            if (resolvedMode == PanSearchHub.MODE_SUBSCRIPTION
-                    && TvSearchGroupStore.isCustomGroupScope(scope)) {
+            if (TvSearchGroupStore.isCustomGroupScope(scope)) {
                 // Keep every site the user explicitly selected into their custom search group.
                 return scoped;
-            }
-            if (resolvedMode == PanSearchHub.MODE_PAN_SEARCH) {
-                List<Cms.Site> panOnly = new ArrayList<>();
-                for (Cms.Site s : scoped) {
-                    if (s != null
-                            && (PanSearchHub.isManagedSite(s)
-                                    || PanSearchSupport.isPanSearchSite(s))) {
-                        panOnly.add(s);
-                    }
-                }
-                return panOnly;
             }
             return PanSearchHub.partitionSitesForMode(a, scoped, resolvedMode);
         }
         List<Cms.Site> partitioned =
                 PanSearchHub.partitionSitesForMode(a, subscriptionSites, resolvedMode);
-        if (resolvedMode == PanSearchHub.MODE_PAN_SEARCH) {
-            return partitioned;
-        }
         return GlobalSearchScreen.filterSitesByScope(a, partitioned, scope);
     }
 
@@ -242,7 +236,7 @@ final class TvDetailAllSourceSearchDialog {
         final String query;
         final OnResultSelected callback;
         final int pageTicket;
-        final TvSearchContext searchContext;
+        TvSearchContext searchContext;
         final int artworkScope;
 
         Dialog dialog;
@@ -298,6 +292,10 @@ final class TvDetailAllSourceSearchDialog {
             this.pageTicket = a.generation;
             this.searchContext = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
             this.artworkScope = ImageLoader.newScope();
+        }
+
+        void refreshSearchContext() {
+            this.searchContext = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
         }
 
         boolean alive() {
@@ -413,6 +411,7 @@ final class TvDetailAllSourceSearchDialog {
                                     PanSearchHub.showConfigDialog(
                                             a,
                                             () -> {
+                                                refreshSearchContext();
                                                 if (!alive()) return;
                                                 refreshGroupButton();
                                                 startSearch();
@@ -958,11 +957,13 @@ final class TvDetailAllSourceSearchDialog {
                     Prefs.clampSearchTimeoutSeconds(a.prefs.getInt(Prefs.SEARCH_TIMEOUT, 20))
                             * 1000L;
             long perSourceMs =
-                    sourceCount >= 200
-                            ? Math.min(3500L, rawTimeoutMs)
-                            : sourceCount >= 40
-                                    ? Math.min(4500L, rawTimeoutMs)
-                                    : Math.min(6000L, rawTimeoutMs);
+                    activeSearchMode == PanSearchHub.MODE_PAN_SEARCH
+                            ? Math.max(15_000L, rawTimeoutMs)
+                            : (sourceCount >= 200
+                                    ? Math.min(3500L, rawTimeoutMs)
+                                    : sourceCount >= 40
+                                            ? Math.min(4500L, rawTimeoutMs)
+                                            : Math.min(6000L, rawTimeoutMs));
             long sessionMs =
                     SearchCoordinator.computeSessionTimeoutMs(sourceCount, perSourceMs, threads);
             final java.util.concurrent.ConcurrentHashMap<String, Long> latency =

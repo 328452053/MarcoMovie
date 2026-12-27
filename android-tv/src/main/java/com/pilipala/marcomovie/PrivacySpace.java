@@ -297,6 +297,13 @@ final class PrivacySpace {
             TvRemoteConfigDialog.onEnterPrivacySpace();
         }
         a.cancelPageRequests();
+        PlaybackController.clearArmedSeamlessNext(a);
+        if (a.nextEpisodePreloader != null) {
+            a.nextEpisodePreloader.cancelAll();
+        }
+        HlsStreamProxy.clearAllForSpaceSwitch();
+        TvIosFrostedGlassDrawable.clearStaticCaches();
+        PlaybackController.releaseParkedKernelPlayer(a);
         a.closeEngines();
         // Discard only transient derived state. Public/private persisted user data is retained.
         a.ui.removeCallbacks(a.learnPendingTitles);

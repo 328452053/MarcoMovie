@@ -49,6 +49,9 @@ public final class MpvPlayer extends MoviePlayer {
     static final long STALL_STAGE2_RECOVERY_MS = 4000L;
     static final long STALL_STAGE2_BUFFERING_MS = 7000L;
     static final long STALL_STAGE3_FALLBACK_MS = 4500L;
+    static final long NATIVE_WORKER_WEDGE_TIMEOUT_MS = 2200L;
+    static final long AUDIO_ONLY_VIDEO_FREEZE_MS = 3200L;
+    static final int MAX_TRACK_SNAPSHOT_COUNT = 48;
 
     enum StallRecoveryAction {
         NONE,
@@ -281,9 +284,18 @@ public final class MpvPlayer extends MoviePlayer {
         private boolean active;
         private boolean destroying;
         private long generation;
+        private volatile long activeCommandStartedAtNs;
 
         NativeLifecycleCoordinator(Object nativeLock) {
             this.nativeLock = nativeLock;
+        }
+
+        boolean isCommandWedged(long thresholdMs) {
+            long started = activeCommandStartedAtNs;
+            if (started <= 0L) return false;
+            long elapsedMs =
+                    TimeUnit.NANOSECONDS.toMillis(Math.max(0L, System.nanoTime() - started));
+            return elapsedMs >= Math.max(100L, thresholdMs);
         }
 
         long acquireCreateLease(long waitBudgetMs, CancelCheck cancelled)
@@ -343,6 +355,7 @@ public final class MpvPlayer extends MoviePlayer {
                 Runnable onComplete) {
             worker.execute(
                     () -> {
+                        activeCommandStartedAtNs = System.nanoTime();
                         try {
                             synchronized (nativeLock) {
                                 synchronized (stateLock) {
@@ -351,6 +364,7 @@ public final class MpvPlayer extends MoviePlayer {
                                 command.run();
                             }
                         } finally {
+                            activeCommandStartedAtNs = 0L;
                             if (onComplete != null) onComplete.run();
                         }
                     });
@@ -367,12 +381,14 @@ public final class MpvPlayer extends MoviePlayer {
             }
             return pool.submit(
                     () -> {
+                        activeCommandStartedAtNs = System.nanoTime();
                         try {
                             synchronized (nativeLock) {
                                 nativeDestroy.run();
                             }
                         } catch (Throwable ignored) {
                         } finally {
+                            activeCommandStartedAtNs = 0L;
                             synchronized (stateLock) {
                                 destroying = false;
                                 stateLock.notifyAll();
@@ -728,6 +744,76 @@ public final class MpvPlayer extends MoviePlayer {
         return baseHwdec;
     }
 
+    /**
+     * Detects Matroska ({@code .mkv} / {@code .mk3d} / {@code video/x-matroska}) streams from URL
+     * path/query, title/MIME hints, or libmpv's demuxer {@code file-format} property.
+     */
+    static boolean isMkvTargetHint(String targetPath, String titleOrMime, String fileFormat) {
+        if (fileFormat != null && !fileFormat.isEmpty()) {
+            String fmt = fileFormat.toLowerCase(Locale.ROOT);
+            if (fmt.contains("matroska") || fmt.contains("mkv")) {
+                return true;
+            }
+        }
+        String combined =
+                ((targetPath == null ? "" : targetPath)
+                                + " "
+                                + (titleOrMime == null ? "" : titleOrMime))
+                        .toLowerCase(Locale.ROOT);
+        if (combined.contains("matroska")
+                || combined.contains("format=mkv")
+                || combined.contains("ext=mkv")) {
+            return true;
+        }
+        String decoded = combined;
+        if (combined.indexOf('%') >= 0) {
+            try {
+                decoded = java.net.URLDecoder.decode(combined, "UTF-8").toLowerCase(Locale.ROOT);
+            } catch (Throwable ignored) {
+                decoded = combined;
+            }
+        }
+        return decoded.matches(".*\\.(?:mkv|mk3d)(?:$|[^a-z0-9]).*");
+    }
+
+    static boolean isUhd4kHint(String targetPath, String titleOrMime) {
+        String combined =
+                ((targetPath == null ? "" : targetPath)
+                                + " "
+                                + (titleOrMime == null ? "" : titleOrMime))
+                        .toLowerCase(Locale.ROOT);
+        return combined.contains("2160p")
+                || combined.contains("3840x")
+                || combined.contains("4k")
+                || combined.contains("uhd")
+                || combined.contains("remux");
+    }
+
+    /**
+     * Routes standard MKV streams on 32-bit Android TV GLES away from zero-copy {@code AImageReader
+     * -> EGLImage} ({@code hwdec=mediacodec}) onto hardware {@code mediacodec-copy}, while keeping
+     * 4K/2160p UHD MKVs on zero-copy {@code mediacodec} first so 32-bit TVs are not starved by
+     * ~600–1500 MB/s CPU frame readbacks (falling back to {@code mediacodec-copy} only if zero-copy
+     * fails to produce video frames).
+     */
+    static String resolveTvMkvSafeHwdec(
+            String baseHwdec,
+            String targetPath,
+            String titleOrMime,
+            boolean forceDvToneMap) {
+        if (baseHwdec == null || baseHwdec.isEmpty()) return "";
+        if (forceDvToneMap || !isDirectMediaCodecHwdec(baseHwdec)) {
+            return baseHwdec;
+        }
+        if (isUhd4kHint(targetPath, titleOrMime)) {
+            return baseHwdec;
+        }
+        if (isMkvTargetHint(targetPath, titleOrMime, "")) {
+            return "mediacodec-copy";
+        }
+        return baseHwdec;
+    }
+
     static int mpvBufferBytes(long maxHeapBytes, boolean is64Bit) {
         int base = safeBufferBytes(maxHeapBytes);
         if (is64Bit) return base;
@@ -942,6 +1028,12 @@ public final class MpvPlayer extends MoviePlayer {
     private volatile double positionSec;
     private volatile double durationSec;
     private volatile double firstObservedPlayPosSec = -1.0;
+    private volatile double observedEstimatedVfFps;
+    private volatile boolean videoFramesConfirmed;
+    private volatile String observedFileFormat = "";
+    private volatile boolean mkvRuntimeHwdecApplied;
+    private volatile double audioAdvanceFreezeStartPosSec = -1.0;
+    private volatile long audioAdvanceFreezeSinceMs;
     private volatile boolean playbackProgressConfirmed;
     private volatile boolean hwdecDirectFailureDetected;
     private volatile boolean runtimeBlacklistApplied;
@@ -951,6 +1043,7 @@ public final class MpvPlayer extends MoviePlayer {
     private volatile long deferredLoadSerial;
     private volatile boolean mpvSeeking;
     private volatile long mpvPendingSeekGen;
+    private volatile int initialStartPosMs = -1;
     private volatile long requestedSeekSerial;
     private volatile long issuedSeekSerial;
     private volatile long observedSeekSerial;
@@ -1164,7 +1257,31 @@ public final class MpvPlayer extends MoviePlayer {
                                 double base = firstObservedPlayPosSec;
                                 if (base < 0.0) {
                                     firstObservedPlayPosSec = value;
-                                } else if (Math.abs(value - base) >= 0.15) {
+                                } else if (Math.abs(value - base) >= 0.15
+                                        && (videoFramesConfirmed
+                                                || Boolean.FALSE.equals(hasVideoTrack))) {
+                                    playbackProgressConfirmed = true;
+                                    if (prepareStarted > 0 && firstFrameMs < 0) {
+                                        firstFrameMs =
+                                                Math.max(
+                                                        0L,
+                                                        SystemClock.elapsedRealtime()
+                                                                - prepareStarted);
+                                    }
+                                }
+                            }
+                        } else if ("estimated-vf-fps".equals(property) && value >= 0) {
+                            observedEstimatedVfFps = value;
+                            if (value > 0.5) {
+                                videoFramesConfirmed = true;
+                                audioAdvanceFreezeStartPosSec = -1.0;
+                                audioAdvanceFreezeSinceMs = 0L;
+                                if (prepared
+                                        && !paused
+                                        && !mpvSeeking
+                                        && !playbackProgressConfirmed
+                                        && firstObservedPlayPosSec >= 0.0
+                                        && Math.abs(positionSec - firstObservedPlayPosSec) >= 0.10) {
                                     playbackProgressConfirmed = true;
                                     if (prepareStarted > 0 && firstFrameMs < 0) {
                                         firstFrameMs =
@@ -1331,6 +1448,43 @@ public final class MpvPlayer extends MoviePlayer {
                             }
                         } else if ("hwdec-current".equals(property)) {
                             hwdecCurrent = text;
+                        } else if ("file-format".equals(property)) {
+                            observedFileFormat = text;
+                            boolean uhdFramesAlreadyPlaying =
+                                    videoFramesConfirmed
+                                            && (width >= 3000
+                                                    || rawWidth >= 3000
+                                                    || height >= 1800
+                                                    || rawHeight >= 1800);
+                            if (!text.isEmpty()
+                                    && !mkvRuntimeHwdecApplied
+                                    && !forceDvToneMap
+                                    && !uhdFramesAlreadyPlaying
+                                    && isMkvTargetHint("", "", text)
+                                    && isDirectMediaCodecHwdec(
+                                            !hwdecCurrent.isEmpty()
+                                                    ? hwdecCurrent
+                                                    : configuredHwdec)) {
+                                mkvRuntimeHwdecApplied = true;
+                                AppLog.i(
+                                        "MpvPlayer",
+                                        "detected Matroska container ("
+                                                + text
+                                                + ") -> switching hwdec to mediacodec-copy");
+                                LIFECYCLE.enqueueCommand(
+                                        lifecycleGen,
+                                        MPV_DESTROY_POOL,
+                                        () -> {
+                                            if (released || !initialized) return;
+                                            try {
+                                                MPVLib.setPropertyString(
+                                                        "hwdec", "mediacodec-copy");
+                                                MPVLib.setPropertyString(
+                                                        "hwdec-extra-frames", "4");
+                                            } catch (Throwable ignored) {
+                                            }
+                                        });
+                            }
                         }
                     } catch (Throwable ignored) {
                     }
@@ -1602,6 +1756,14 @@ public final class MpvPlayer extends MoviePlayer {
                 // 32-bit armeabi-v7a TVs, which stalls demux_mkv opening and drops frames on cues.
                 MPVLib.setOptionString("embeddedfonts", is64Bit ? "yes" : "no");
                 MPVLib.setOptionString("sub-font-size", "44");
+                File installedSubFontsDir = TvModuleCatalog.installedSubtitleFontsDir(context);
+                if (installedSubFontsDir != null) {
+                    MPVLib.setOptionString("config", "yes");
+                    MPVLib.setOptionString("config-dir", installedSubFontsDir.getAbsolutePath());
+                    MPVLib.setOptionString(
+                            "sub-fonts-dir", installedSubFontsDir.getAbsolutePath());
+                    MPVLib.setOptionString("sub-font", TvModuleCatalog.CJK_SUBTITLE_FONT_FAMILY);
+                }
                 MPVLib.setOptionString("keep-open", "no");
                 MPVLib.setOptionString("idle", "yes");
                 MPVLib.setOptionString("ytdl", "no");
@@ -1628,10 +1790,14 @@ public final class MpvPlayer extends MoviePlayer {
                 MPVLib.setOptionString("linear-downscaling", "no");
                 MPVLib.setOptionString("sigmoid-upscaling", "no");
                 boolean dv5HwShaderPath = forceDvToneMap && !"no".equals(configuredHwdec);
-                if (hdrToneMappingActive && !dv5HwShaderPath) {
-                    MPVLib.setOptionString("tone-mapping", "bt.2390");
-                    if ("gpu-next".equals(configuredVo)) {
-                        MPVLib.setOptionString("gamut-mapping-mode", "auto");
+                if (!dv5HwShaderPath) {
+                    if (hdrToneMappingActive) {
+                        MPVLib.setOptionString("tone-mapping", "bt.2390");
+                        if ("gpu-next".equals(configuredVo)) {
+                            MPVLib.setOptionString("gamut-mapping-mode", "auto");
+                        }
+                    } else {
+                        MPVLib.setOptionString("tone-mapping", "hable");
                     }
                 }
                 List<String> shaderPaths = new ArrayList<>(2);
@@ -1656,10 +1822,18 @@ public final class MpvPlayer extends MoviePlayer {
                     }
                 }
                 if (anime4kActive) {
-                    File shader = extractAnime4kShader(context);
-                    if (shader != null && shader.isFile()) {
-                        shaderPaths.add(shader.getAbsolutePath());
+                    List<File> extraShaders = TvModuleCatalog.installedAnime4kShaders(context);
+                    if (!extraShaders.isEmpty()) {
+                        for (File shader : extraShaders) {
+                            shaderPaths.add(shader.getAbsolutePath());
+                        }
                         MPVLib.setOptionString("dscale", "mitchell");
+                    } else {
+                        File shader = extractAnime4kShader(context);
+                        if (shader != null && shader.isFile()) {
+                            shaderPaths.add(shader.getAbsolutePath());
+                            MPVLib.setOptionString("dscale", "mitchell");
+                        }
                     }
                 }
                 if (!shaderPaths.isEmpty()) {
@@ -1675,6 +1849,7 @@ public final class MpvPlayer extends MoviePlayer {
                 MPVLib.addObserver(observer);
                 MPVLib.addLogObserver(logObserver);
                 MPVLib.observeProperty("time-pos", MPVLib.MPV_FORMAT_DOUBLE);
+                MPVLib.observeProperty("estimated-vf-fps", MPVLib.MPV_FORMAT_DOUBLE);
                 MPVLib.observeProperty("duration", MPVLib.MPV_FORMAT_DOUBLE);
                 MPVLib.observeProperty("container-fps", MPVLib.MPV_FORMAT_DOUBLE);
                 MPVLib.observeProperty("pause", MPVLib.MPV_FORMAT_FLAG);
@@ -1689,6 +1864,7 @@ public final class MpvPlayer extends MoviePlayer {
                 MPVLib.observeProperty("current-ao", MPVLib.MPV_FORMAT_STRING);
                 MPVLib.observeProperty("video-params/gamma", MPVLib.MPV_FORMAT_STRING);
                 MPVLib.observeProperty("hwdec-current", MPVLib.MPV_FORMAT_STRING);
+                MPVLib.observeProperty("file-format", MPVLib.MPV_FORMAT_STRING);
                 // Do NOT observe "sub-text" over MPV_FORMAT_STRING: libmpv renders styled ASS/SRT
                 // natively via libass, whereas libplayer.so returns raw UTF-8 without
                 // Modified-UTF-8
@@ -1802,6 +1978,9 @@ public final class MpvPlayer extends MoviePlayer {
         fileLoaded = true;
         prepared = true;
         firstObservedPlayPosSec = -1.0;
+        videoFramesConfirmed = false;
+        audioAdvanceFreezeStartPosSec = -1.0;
+        audioAdvanceFreezeSinceMs = 0L;
         playbackProgressConfirmed = false;
         stallRecoveryStage = 0;
         stallStageSinceMs = SystemClock.elapsedRealtime();
@@ -1866,10 +2045,16 @@ public final class MpvPlayer extends MoviePlayer {
                             MPVLib.setPropertyDouble("speed", (double) targetSpeed);
                         }
                         MPVLib.setPropertyString("loop-file", targetRepeat ? "inf" : "no");
+                        MPVLib.setPropertyString("start", "none");
                     } catch (Exception error) {
                         AppLog.w("MpvPlayer", "post-load local setup failed", error);
                     }
                 });
+        final int pendingStartMs = initialStartPosMs;
+        if (pendingStartMs >= 0) {
+            initialStartPosMs = -1;
+            seekTo(pendingStartMs);
+        }
         if (wantPlay) queuePauseProperty(false);
         if (preparedListener != null) {
             preparedListener.onPrepared(MpvPlayer.this);
@@ -1967,6 +2152,7 @@ public final class MpvPlayer extends MoviePlayer {
                 () -> {
                     checkState();
                     mpvLastHttpStatus = 0;
+                    initialStartPosMs = -1;
                     mediaUri = uri;
                     headers = Collections.unmodifiableMap(new LinkedHashMap<>(requestHeaders));
                     return null;
@@ -2013,10 +2199,10 @@ public final class MpvPlayer extends MoviePlayer {
                     }
                     return null;
                 });
-        if (detachLatch[0] != null) {
+        if (detachLatch[0] != null && !LIFECYCLE.isCommandWedged(SURFACE_DETACH_WAIT_MS)) {
             // Allow healthy surfaceDestroyed() detach to finish in ~15ms before SurfaceFlinger
-            // tears down the window, while strictly capping wait time to prevent main-thread ANR
-            // if libmpv holds its core lock on a stalled stream/codec.
+            // tears down the window, while strictly capping wait time (and skipping wait completely
+            // if the native worker is already wedged) to prevent main-thread remote-control stalls.
             try {
                 detachLatch[0].await(SURFACE_DETACH_WAIT_MS, TimeUnit.MILLISECONDS);
             } catch (InterruptedException interrupted) {
@@ -2255,6 +2441,12 @@ public final class MpvPlayer extends MoviePlayer {
                     positionSec = 0;
                     durationSec = 0;
                     firstObservedPlayPosSec = -1.0;
+                    observedEstimatedVfFps = 0.0;
+                    videoFramesConfirmed = false;
+                    observedFileFormat = "";
+                    mkvRuntimeHwdecApplied = false;
+                    audioAdvanceFreezeStartPosSec = -1.0;
+                    audioAdvanceFreezeSinceMs = 0L;
                     playbackProgressConfirmed = false;
                     hwdecDirectFailureDetected = false;
                     runtimeBlacklistApplied = false;
@@ -2269,20 +2461,35 @@ public final class MpvPlayer extends MoviePlayer {
                     prepareStarted = SystemClock.elapsedRealtime();
 
                     final String targetPath = resolveMpvTarget(mediaUri);
+                    final Map<String, String> mergedHeaders = new LinkedHashMap<>(headers);
+                    MoviePlayer.applyDefaultOriginHeaders(targetPath, mergedHeaders);
                     final PreparedHttpHeaders preparedHeaders =
                             prepareHttpHeaders(
-                                    mediaUri, targetPath, headers, defaultUserAgent(context));
+                                    mediaUri, targetPath, mergedHeaders, defaultUserAgent(context));
                     final String finalUserAgent = preparedHeaders.userAgent;
                     final String finalReferer = preparedHeaders.referer;
                     final List<String> extraHeaderFields = preparedHeaders.extraHeaderFields;
                     final boolean liveStream = options.optBoolean("live", false);
-                    final String streamHint = options.optString("title", "");
+                    final String streamHint =
+                            options.optString("title", "")
+                                    + " "
+                                    + options.optString("mime", "")
+                                    + " "
+                                    + options.optString("contentType", "");
                     currentStreamLive = liveStream;
                     liveInterlacedFallbackApplied = false;
                     final String targetHwdec =
                             liveStream
                                     ? resolveTvLiveHwdec(configuredHwdec, targetPath, streamHint)
-                                    : configuredHwdec;
+                                    : resolveTvMkvSafeHwdec(
+                                            configuredHwdec,
+                                            targetPath,
+                                            streamHint,
+                                            forceDvToneMap);
+                    if ("mediacodec-copy".equalsIgnoreCase(targetHwdec)
+                            && isMkvTargetHint(targetPath, streamHint, "")) {
+                        mkvRuntimeHwdecApplied = true;
+                    }
                     final boolean liveStartInterlaced =
                             liveStream && "mediacodec-copy".equalsIgnoreCase(targetHwdec);
                     AppLog.i(
@@ -2305,6 +2512,11 @@ public final class MpvPlayer extends MoviePlayer {
                                 try {
                                     if (targetHwdec != null && !targetHwdec.isEmpty()) {
                                         MPVLib.setPropertyString("hwdec", targetHwdec);
+                                        if ("mediacodec-copy".equalsIgnoreCase(targetHwdec)
+                                                && !liveStream
+                                                && !forceDvToneMap) {
+                                            MPVLib.setPropertyString("hwdec-extra-frames", "4");
+                                        }
                                     }
                                     MPVLib.setPropertyString(
                                             "deinterlace", liveStartInterlaced ? "auto" : "no");
@@ -2322,6 +2534,9 @@ public final class MpvPlayer extends MoviePlayer {
                                     MPVLib.setPropertyString(
                                             "stream-lavf-o",
                                             isHttpTarget ? VOD_STREAM_LAVF_OPTIONS : "");
+                                    MPVLib.setPropertyString(
+                                            "demuxer-lavf-o",
+                                            isHttpTarget ? "allowed_extensions=ALL" : "");
                                     MPVLib.setPropertyString("http-header-fields", "");
                                     for (String field : extraHeaderFields) {
                                         MPVLib.command(
@@ -2334,6 +2549,13 @@ public final class MpvPlayer extends MoviePlayer {
                                     }
                                     MPVLib.setPropertyString("user-agent", finalUserAgent);
                                     MPVLib.setPropertyString("referrer", finalReferer);
+                                    int startPosMs = initialStartPosMs;
+                                    initialStartPosMs = -1;
+                                    MPVLib.setPropertyString(
+                                            "start",
+                                            startPosMs > 0
+                                                    ? formatMpvStartOption(startPosMs)
+                                                    : "none");
                                     MPVLib.setPropertyBoolean("pause", Boolean.TRUE);
                                     MPVLib.command(
                                             new String[] {"loadfile", targetPath, "replace"});
@@ -2399,12 +2621,49 @@ public final class MpvPlayer extends MoviePlayer {
      */
     boolean checkAndRecoverPlaybackStall(boolean foreground, Surface currentSurface, long nowMs) {
         if (released || !initialized || !prepared) return false;
+        if (foreground
+                && wantPlay
+                && !paused
+                && !forceDvToneMap
+                && LIFECYCLE.isCommandWedged(NATIVE_WORKER_WEDGE_TIMEOUT_MS)) {
+            AppLog.w(
+                    "MpvPlayer",
+                    "native worker wedged >="
+                            + NATIVE_WORKER_WEDGE_TIMEOUT_MS
+                            + "ms -> immediate Media3 fallback");
+            return true;
+        }
         if (pausedForCache && !hwdecDirectFailureDetected) {
             stallStageSinceMs = nowMs;
+            audioAdvanceFreezeSinceMs = 0L;
             return false;
         }
         boolean surfaceValid = currentSurface != null && currentSurface.isValid();
         boolean hasVideo = Boolean.TRUE.equals(hasVideoTrack) || detectMpvHasVideoTrack();
+        // Detect audio-advancing video freeze (MKV plays audio so time-pos moves, while zero video
+        // frames render and estimated-vf-fps stays <= 0.1).
+        if (foreground
+                && wantPlay
+                && !paused
+                && !mpvSeeking
+                && !eofReached
+                && hasVideo
+                && surfaceValid
+                && observedEstimatedVfFps <= 0.1) {
+            if (audioAdvanceFreezeSinceMs <= 0L || audioAdvanceFreezeStartPosSec < 0.0) {
+                audioAdvanceFreezeSinceMs = nowMs;
+                audioAdvanceFreezeStartPosSec = positionSec;
+            } else if (nowMs - audioAdvanceFreezeSinceMs >= AUDIO_ONLY_VIDEO_FREEZE_MS
+                    && Math.abs(positionSec - audioAdvanceFreezeStartPosSec) >= 1.0) {
+                videoFramesConfirmed = false;
+                playbackProgressConfirmed = false;
+                audioAdvanceFreezeSinceMs = nowMs;
+                audioAdvanceFreezeStartPosSec = positionSec;
+            }
+        } else {
+            audioAdvanceFreezeSinceMs = 0L;
+            audioAdvanceFreezeStartPosSec = -1.0;
+        }
         if (stallStageSinceMs <= 0L) {
             stallStageSinceMs = nowMs;
         }
@@ -2474,6 +2733,30 @@ public final class MpvPlayer extends MoviePlayer {
         }
 
         if (action == StallRecoveryAction.DOWNGRADE_TO_SW_AND_AUDIO_SAFE) {
+            // 32-bit Android TV CPUs cannot software-decode 4K / high-res HEVC MKV in real time
+            // (which saturates all 4 cores and lags remote input); skip futile SW decode and route
+            // straight to hardware Media3 when >= 1080p HEVC/AV1 or >= 4K.
+            int vidLongEdge = Math.max(width > 0 ? width : rawWidth, height > 0 ? height : rawHeight);
+            String vcLower = videoCodec == null ? "" : videoCodec.toLowerCase(Locale.ROOT);
+            boolean heavyHwOnlyStream =
+                    !forceDvToneMap
+                            && (vidLongEdge >= 3200
+                                    || (vidLongEdge >= 1800
+                                            && (vcLower.contains("hevc")
+                                                    || vcLower.contains("h265")
+                                                    || vcLower.contains("av1"))));
+            if (heavyHwOnlyStream) {
+                stallRecoveryStage = 3;
+                stallStageSinceMs = nowMs;
+                AppLog.w(
+                        "MpvPlayer",
+                        "stall_recovery skipping 32-bit SW decode for heavy stream ("
+                                + vidLongEdge
+                                + "p "
+                                + videoCodec
+                                + ") -> immediate Media3 fallback");
+                return true;
+            }
             stallRecoveryStage = 2;
             stallStageSinceMs = nowMs;
             hwdecDirectFailureDetected = false;
@@ -2655,18 +2938,44 @@ public final class MpvPlayer extends MoviePlayer {
         return super.isSeekInFlight() || mpvSeeking;
     }
 
+    static String resolveMpvSeekMode(boolean liveStream) {
+        return "absolute+keyframes";
+    }
+
+    static String[] buildMpvSeekCommand(int targetMs, int prePosMs, boolean liveStream) {
+        int clamped = Math.max(0, targetMs);
+        int cur = Math.max(0, prePosMs);
+        if (!liveStream && clamped > cur && (clamped - cur) <= 30_000) {
+            return new String[] {
+                "seek", formatMpvStartOption(clamped - cur), "relative+keyframes"
+            };
+        }
+        return new String[] {
+            "seek", formatMpvStartOption(clamped), resolveMpvSeekMode(liveStream)
+        };
+    }
+
+    static String formatMpvStartOption(int startPosMs) {
+        int clamped = Math.max(0, startPosMs);
+        return String.format(Locale.ROOT, "%.3f", clamped / 1000.0);
+    }
+
     @Override
     public void seekTo(int ms) {
         onMain(
                 () -> {
                     checkState();
                     int clamped = Math.max(0, ms);
+                    if (!fileLoaded) {
+                        initialStartPosMs = clamped;
+                        return null;
+                    }
                     int prePos = getCurrentPosition();
                     sawEofReached = false;
                     firstObservedPlayPosSec = -1.0;
                     mpvPendingSeekGen = beginSeek(clamped, prePos);
                     final long serial = ++requestedSeekSerial;
-                    double seconds = clamped / 1000.0;
+                    final String[] seekCmd = buildMpvSeekCommand(clamped, prePos, currentStreamLive);
                     LIFECYCLE.enqueueCommand(
                             lifecycleGen,
                             MPV_DESTROY_POOL,
@@ -2674,12 +2983,7 @@ public final class MpvPlayer extends MoviePlayer {
                                 if (released || serial != requestedSeekSerial) return;
                                 issuedSeekSerial = serial;
                                 try {
-                                    MPVLib.command(
-                                            new String[] {
-                                                "seek",
-                                                String.format(Locale.ROOT, "%.3f", seconds),
-                                                "absolute"
-                                            });
+                                    MPVLib.command(seekCmd);
                                 } catch (RuntimeException e) {
                                     main.post(
                                             () -> {
@@ -3092,6 +3396,7 @@ public final class MpvPlayer extends MoviePlayer {
                     checkState();
                     if (subtitle != null) {
                         final String resolvedSub = resolveMpvTarget(subtitle);
+                        final String cleanTitle = name == null ? "" : name.trim();
                         if (!resolvedSub.isEmpty()) {
                             LIFECYCLE.enqueueCommand(
                                     lifecycleGen,
@@ -3099,10 +3404,21 @@ public final class MpvPlayer extends MoviePlayer {
                                     () -> {
                                         if (!released && initialized) {
                                             try {
-                                                MPVLib.command(
-                                                        new String[] {
-                                                            "sub-add", resolvedSub, "select"
-                                                        });
+                                                if (!cleanTitle.isEmpty()) {
+                                                    MPVLib.command(
+                                                            new String[] {
+                                                                "sub-add",
+                                                                resolvedSub,
+                                                                "select",
+                                                                cleanTitle
+                                                            });
+                                                } else {
+                                                    MPVLib.command(
+                                                            new String[] {
+                                                                "sub-add", resolvedSub, "select"
+                                                            });
+                                                }
+                                                MPVLib.setPropertyString("sub-visibility", "yes");
                                             } catch (Throwable ignored) {
                                             }
                                         }
@@ -3225,8 +3541,20 @@ public final class MpvPlayer extends MoviePlayer {
         // property is an MPV node, and fetching its string form can stall on TV devices.
         Integer count = MPVLib.getPropertyInt("track-list/count");
         if (count == null) return null;
+        int limit = Math.min(Math.max(0, count), MAX_TRACK_SNAPSHOT_COUNT);
         JSONArray snapshot = new JSONArray();
-        for (int i = 0; i < count && !released && generation == trackGeneration; i++) {
+        for (int i = 0; i < limit && !released && generation == trackGeneration; i++) {
+            // Yield immediately if the user pressed Play/Pause or Seek on the remote so multi-track
+            // MKVs (30-50 subtitle tracks) never block remote control responsiveness.
+            if (pendingPause != null || requestedSeekSerial != issuedSeekSerial) {
+                main.post(
+                        () -> {
+                            if (!released) {
+                                trackRefreshPending = true;
+                            }
+                        });
+                return null;
+            }
             String key = "track-list/" + i + "/";
             Integer id = MPVLib.getPropertyInt(key + "id");
             String type = MPVLib.getPropertyString(key + "type");

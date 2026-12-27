@@ -266,8 +266,23 @@ final class TvRemoteConsoleHtml {
                 .append("<div class='probe-box' id='alProbe'></div></div>")
                 .append("</section>");
 
-        // Tab 3: 弹幕与屏蔽
+        // Tab 3: 弹幕与在线字幕
         h.append("<section class='pane' id='p-danmu'>")
+                .append(
+                        "<div class='card'><div class='ct'><span>在线字幕 API（射手网 / OpenSubtitles / 自定义）</span><span class='badge blue' id='subApiBadge'></span></div>")
+                .append(
+                        "<div class='muted'>配置后可在电视播放器「字幕」菜单中一键在线搜索并挂载中英字幕（支持自动解压 ZIP 与 GB18030/UTF-16 转码）。已保存的密钥留空保持不变。</div>")
+                .append(
+                        "<div class='grid2'><div><label class='lbl'>射手网 (ASSRT) Token</label><input type='password' id='subAssrt' placeholder='留空保持不变'/></div>")
+                .append(
+                        "<div><label class='lbl'>OpenSubtitles API Key</label><input type='password' id='subOsKey' placeholder='留空保持不变'/></div></div>")
+                .append(
+                        "<div class='grid2'><div><label class='lbl'>自定义字幕 API 地址（可选，支持 {query}）</label><input type='text' id='subCustUrl' placeholder='留空则不启用自定义接口'/></div>")
+                .append(
+                        "<div><label class='lbl'>自定义 API Key（可选，留空保持不变）</label><input type='password' id='subCustKey' placeholder='通过 Bearer / X-API-Key 发送'/></div></div>")
+                .append(
+                        "<div class='acts'><button class='btn pri' onclick='saveSubApi()'>保存字幕 API</button><button class='btn ok' onclick='testSubApi()'>测试字幕连接</button><button class='btn dan' onclick='clearSubApi()'>清空配置</button></div>")
+                .append("<div class='probe-box' id='subProbe'></div></div>")
                 .append(
                         "<div class='card'><div class='ct'><span>弹幕服务（兼容 huangxd-/danmu_api）</span><span class='badge blue' id='dmSrvBadge'></span></div>")
                 .append(
@@ -816,8 +831,23 @@ final class TvRemoteConsoleHtml {
                 .append(
                         "function addAlist(){const url=$('alUrl').value.trim();if(!url)return toast('请先填写 AList 服务地址');const b=$('alProbe');b.style.display='block';b.textContent='正在让电视校验并挂载 AList…';safeRun(async()=>{const r=await api('netdisk',{action:'addAlist',baseUrl:url,name:$('alName').value.trim(),rootPath:$('alRoot').value.trim()||'/',username:$('alUser').value.trim(),password:$('alPass').value,token:$('alToken').value.trim(),folderPassword:$('alDirPass').value});b.textContent=r.ok?('✓ '+(r.message||'挂载成功')):('✕ '+(r.error||'挂载失败'));if(r.ok){$('alUrl').value='';$('alName').value='';$('alPass').value='';$('alToken').value='';$('alDirPass').value='';load();}},'alProbe');}\n")
 
-                // 3. Danmu & Blocklist
-                .append("function renderDanmu(){const d=ST.danmu||{};")
+                // 3. Danmu & Blocklist + Online Subtitle APIs
+                .append("function renderSubtitleApi(){const s=ST.subtitle||{};")
+                .append("$('subApiBadge').textContent=(s.configuredCount||0)+' 个已配置';")
+                .append(
+                        "$('subAssrt').value='';$('subAssrt').placeholder=s.hasAssrtToken?'已配置（留空保持不变）':'输入射手网 ASSRT Token';")
+                .append(
+                        "$('subOsKey').value='';$('subOsKey').placeholder=s.hasOpenSubtitlesKey?'已配置（留空保持不变）':'输入 OpenSubtitles API Key';")
+                .append("$('subCustUrl').value=s.customApiUrl||'';")
+                .append(
+                        "$('subCustKey').value='';$('subCustKey').placeholder=s.hasCustomApiKey?'已配置（留空保持不变）':'可选 API Key';}\n")
+                .append(
+                        "function saveSubApi(){safeRun(async()=>{const r=await api('subtitle',{action:'save',assrtToken:$('subAssrt').value.trim(),openSubtitlesKey:$('subOsKey').value.trim(),customApiUrl:$('subCustUrl').value.trim(),customApiKey:$('subCustKey').value.trim()});toast(r.ok?(r.message||'在线字幕配置已保存'):(r.error||'保存失败'));if(r.ok)load();});}\n")
+                .append(
+                        "function testSubApi(){const b=$('subProbe');b.style.display='block';b.textContent='正在测试在线字幕 API 连通性…';safeRun(async()=>{const r=await api('subtitle',{action:'test',assrtToken:$('subAssrt').value.trim(),openSubtitlesKey:$('subOsKey').value.trim(),customApiUrl:$('subCustUrl').value.trim(),customApiKey:$('subCustKey').value.trim()});if(!r.ok){b.textContent='✕ '+(r.error||'测试失败');return;}b.textContent=(r.results||[]).map(x=>(x.ok?'✓ ':'✕ ')+x.provider+'：'+x.message+(x.latencyMs?' ('+x.latencyMs+'ms)':'')).join('\\n')||'未返回测试结果';},'subProbe');}\n")
+                .append(
+                        "function clearSubApi(){if(!confirm('确定清空已保存的全部在线字幕 API 配置？'))return;safeRun(async()=>{const r=await api('subtitle',{action:'clear'});toast(r.ok?(r.message||'已清空'):(r.error||'失败'));if(r.ok)load();});}\n")
+                .append("function renderDanmu(){renderSubtitleApi();const d=ST.danmu||{};")
                 .append(
                         "$('dmUrls').value=d.serverUrls||'';$('dmAppId').value=d.appId||'';$('dmAppSecret').value='';")
                 .append("$('dmSrvBadge').textContent=(d.serverCount||0)+' 个有效源';")

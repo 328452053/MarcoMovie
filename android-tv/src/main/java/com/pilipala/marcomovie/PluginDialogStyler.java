@@ -2121,16 +2121,16 @@ final class PluginDialogStyler {
         }
 
         if (STYLED_CARD_ROOTS.add(cardRoot)) {
-            // Match iOS AppleGlassSurface obsidian-slate palette (#242429 -> #16161B)
+            // Match iOS 26 / CatTV frosted obsidian-crystal palette
             GradientDrawable glassCard =
                     new GradientDrawable(
                             GradientDrawable.Orientation.TOP_BOTTOM,
-                            new int[] {0xf524242a, 0xf816161b});
-            glassCard.setCornerRadius(a.dp(24));
-            glassCard.setStroke(Math.max(1, a.dp(0.9f)), 0x34ffffff);
+                            new int[] {0xdc171c28, 0xe810141e});
+            glassCard.setCornerRadius(a.dp(28));
+            glassCard.setStroke(Math.max(1, a.dp(1f)), 0x62ffffff);
             cardRoot.setBackground(
                     tv
-                            ? TvGlassTier.createLiquidPanel(a, a.dp(24), TvGlassTier.currentTier(a))
+                            ? TvGlassTier.createLiquidPanel(a, a.dp(28), TvGlassTier.currentTier(a))
                             : glassCard);
             // AOSP AlertDialogLayout.tryOnMeasure() passes the raw parent widthMeasureSpec to
             // topPanel/customPanel/buttonPanel without subtracting cardRoot horizontal padding,

@@ -450,7 +450,9 @@ public final class TvRemoteConfigChecks {
 
             // 7b. HTTP hardening: missing Host -> 403, duplicate Host -> 400, truncated body -> 400
             String noHostResp =
-                    rawHttp(port, "GET " + base + "/api/ping HTTP/1.0\r\nConnection: close\r\n\r\n");
+                    rawHttp(
+                            port,
+                            "GET " + base + "/api/ping HTTP/1.0\r\nConnection: close\r\n\r\n");
             String dupHostResp =
                     rawHttp(
                             port,
@@ -633,8 +635,7 @@ public final class TvRemoteConfigChecks {
         }
 
         // 8. Optional bounded TTL constructor still expires cleanly when requested
-        try (TvRemoteConfigServer expServer =
-                new TvRemoteConfigServer("127.0.0.1", delegate, 5L)) {
+        try (TvRemoteConfigServer expServer = new TvRemoteConfigServer("127.0.0.1", delegate, 5L)) {
             Thread.sleep(25L);
             String expiredResp = httpGet(expServer.port(), expServer.basePath() + "/api/ping");
             check(
@@ -656,7 +657,10 @@ public final class TvRemoteConfigChecks {
 
         check(
                 "quark".equals(TvNetdiskOrderStore.detectDriveKey("夸克4K原画"))
-                        && "uc".equals(TvNetdiskOrderStore.detectDriveKey("https://drive.uc.cn/s/abc"))
+                        && "uc"
+                                .equals(
+                                        TvNetdiskOrderStore.detectDriveKey(
+                                                "https://drive.uc.cn/s/abc"))
                         && "baidu".equals(TvNetdiskOrderStore.detectDriveKey("嘟嘟无限2"))
                         && "ali".equals(TvNetdiskOrderStore.detectDriveKey("阿里云盘原画"))
                         && "115".equals(TvNetdiskOrderStore.detectDriveKey("115cdn"))
@@ -681,8 +685,7 @@ public final class TvRemoteConfigChecks {
                         && "pansou::a".equals(orderedSites.get(2).key),
                 "TvNetdiskOrderStore reorders pan-search sites and appends unlisted sites in original order");
 
-        List<String> secOrder =
-                TvHomeSections.parseOrderIds("hot_movies,hero,unknown,hot_movies");
+        List<String> secOrder = TvHomeSections.parseOrderIds("hot_movies,hero,unknown,hot_movies");
         check(
                 secOrder.size() == TvHomeSections.ALL_SPECS.size()
                         && TvHomeSections.ID_HOT_MOVIES.equals(secOrder.get(0))
@@ -822,7 +825,8 @@ public final class TvRemoteConfigChecks {
                                 true, false, false, TvHomeSections.POSTER_SOURCE_SUBSCRIPTION),
                 "HomeScreen.shouldAutoLoadSourceForSubscriptionHero gates auto-fetch strictly to non-private TV with Hero visible");
 
-        // 2. HomeScreen.selectSubscriptionHero prioritizes posters, deduplicates, strips action cards & risky titles in Green Mode
+        // 2. HomeScreen.selectSubscriptionHero prioritizes posters, deduplicates, strips action
+        // cards & risky titles in Green Mode
         Cms.Video vAction = new Cms.Video();
         vAction.id = "act1";
         vAction.title = "扫码配置网盘";
@@ -869,7 +873,8 @@ public final class TvRemoteConfigChecks {
                 eyebrow.contains("玩偶4K") && eyebrow.contains("更新至36集"),
                 "HomeScreen.buildSubscriptionHeroEyebrow formats active source name and remarks");
 
-        // 3. SourcePicker.applyPartialSiteOrder preserves unlisted slots during filtered drag reorder
+        // 3. SourcePicker.applyPartialSiteOrder preserves unlisted slots during filtered drag
+        // reorder
         Cms.Site sa = new Cms.Site();
         sa.key = "a";
         sa.group = "g1";
@@ -898,7 +903,8 @@ public final class TvRemoteConfigChecks {
                         && "c".equals(partial.get(4).key),
                 "SourcePicker.applyPartialSiteOrder reorders filtered subset strictly within its slots without disturbing other groups");
 
-        // 4. TvMultiSourceStore reorderSubscriptions, moveSubscriptionTo, and editSubscription (name + URL)
+        // 4. TvMultiSourceStore reorderSubscriptions, moveSubscriptionTo, and editSubscription
+        // (name + URL)
         java.io.File cfgDir = java.nio.file.Files.createTempDirectory("tv_sub_edit_test_").toFile();
         try {
             ConfigLibrary lib = new ConfigLibrary(cfgDir);
@@ -982,7 +988,8 @@ public final class TvRemoteConfigChecks {
         check(
                 settingsSrc.contains("setting-tv-home-poster-source")
                         && settingsSrc.contains("TvHomeSections.setPosterSource(")
-                        && pickerSrc.contains("currentTab == TAB_SUBSCRIPTIONS ? \"subs\" : \"sites\"")
+                        && pickerSrc.contains(
+                                "currentTab == TAB_SUBSCRIPTIONS ? \"subs\" : \"sites\"")
                         && pickerSrc.contains("reorderSitesProgrammatic(")
                         && pickerSrc.contains("resetSiteOverrideProgrammatic("),
                 "SettingsScreen exposes home poster source selector and SourcePicker deep-links QR management directly to subs/sites");

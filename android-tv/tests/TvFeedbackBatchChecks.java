@@ -390,7 +390,8 @@ public final class TvFeedbackBatchChecks {
                         && pickerSrc.contains("focusLeftRail()")
                         && pickerSrc.contains("focusContentFromRail()")
                         && pickerSrc.contains("catPawAvailable == curCatPaw")
-                        && pickerSrc.contains("a.dp(tv ? 42 : 60)")
+                        && (pickerSrc.contains("a.dp(tv ? 42 : 60)")
+                                || pickerSrc.contains("a.dp(tv ? 44 : 60)"))
                         && pickerSrc.contains("titleView.setSingleLine(true)"),
                 "SourcePicker TV layout clips sidebar scroll, validates full shell cache key, and wires compact cards + rail");
         String danmuDlgSrc = readTvSrc("TvDanmuSearchDialog.java");

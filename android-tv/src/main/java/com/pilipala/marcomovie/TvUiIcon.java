@@ -201,8 +201,7 @@ final class TvUiIcon extends Drawable {
 
             case HEART_OUTLINE:
             case HEART_FILLED:
-                paint.setStyle(
-                        kind == Kind.HEART_FILLED ? Paint.Style.FILL : Paint.Style.STROKE);
+                paint.setStyle(kind == Kind.HEART_FILLED ? Paint.Style.FILL : Paint.Style.STROKE);
                 buildHeartPath(path, ox, oy, s);
                 c.drawPath(path, paint);
                 break;
@@ -258,8 +257,7 @@ final class TvUiIcon extends Drawable {
             case SEARCH:
                 paint.setStyle(Paint.Style.STROKE);
                 c.drawCircle(ox + s * 0.44f, oy + s * 0.44f, s * 0.27f, paint);
-                c.drawLine(
-                        ox + s * 0.64f, oy + s * 0.64f, ox + s * 0.86f, oy + s * 0.86f, paint);
+                c.drawLine(ox + s * 0.64f, oy + s * 0.64f, ox + s * 0.86f, oy + s * 0.86f, paint);
                 break;
 
             case SORT_ASC:

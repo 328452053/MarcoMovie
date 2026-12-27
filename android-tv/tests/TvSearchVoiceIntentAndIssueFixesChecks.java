@@ -98,7 +98,8 @@ public final class TvSearchVoiceIntentAndIssueFixesChecks {
                 new TvOnlineSuggest.Result(
                         Collections.singletonList("庆余年"),
                         Collections.singleton(PhoneticSearchIndex.suggestionDedupeKey("庆余年")));
-        TvOnlineSuggest.Result combined = TvOnlineSuggest.combineOnlineResults(sparseIqiyi, so360, 12);
+        TvOnlineSuggest.Result combined =
+                TvOnlineSuggest.combineOnlineResults(sparseIqiyi, so360, 12);
         check(
                 combined.titles.size() >= 3
                         && "庆余年".equals(combined.titles.get(0))
@@ -114,12 +115,16 @@ public final class TvSearchVoiceIntentAndIssueFixesChecks {
                 "cleanSuggestTitle accepts 1-char CJK movie titles like 影 while rejecting 1-char ASCII");
         check(
                 "凡人修仙传".equals(TvOnlineSuggest.recoverCleanTitleFromNoise("凡人修仙传完整版", false))
-                        && "汉宫飞燕".equals(TvOnlineSuggest.recoverCleanTitleFromNoise("汉宫飞燕电视剧", false))
+                        && "汉宫飞燕"
+                                .equals(
+                                        TvOnlineSuggest.recoverCleanTitleFromNoise(
+                                                "汉宫飞燕电视剧", false))
                         && "".equals(TvOnlineSuggest.recoverCleanTitleFromNoise("韩国犯罪电影全集", false))
                         && "".equals(TvOnlineSuggest.recoverCleanTitleFromNoise("庆余年预告", false)),
                 "recoverCleanTitleFromNoise strips safe suffixes while never keeping trailers or category spam");
 
-        // 1c. Sequel promotion in mergeDetailedSuggestions (online catalog sequel beats stale local list)
+        // 1c. Sequel promotion in mergeDetailedSuggestions (online catalog sequel beats stale local
+        // list)
         TvOnlineSuggest.Result qynOnline =
                 new TvOnlineSuggest.Result(
                         Arrays.asList("庆余年", "庆余年第二季"),
@@ -129,11 +134,7 @@ public final class TvSearchVoiceIntentAndIssueFixesChecks {
                                         PhoneticSearchIndex.suggestionDedupeKey("庆余年第二季"))));
         List<String> qynMerged =
                 TvOnlineSuggest.mergeDetailedSuggestions(
-                        qynOnline,
-                        Arrays.asList("清源诺", "青岩念", "轻语暖", "情缘难"),
-                        "qyn",
-                        cold,
-                        8);
+                        qynOnline, Arrays.asList("清源诺", "青岩念", "轻语暖", "情缘难"), "qyn", cold, 8);
         check(
                 qynMerged.size() >= 2
                         && "庆余年".equals(qynMerged.get(0))
@@ -152,7 +153,8 @@ public final class TvSearchVoiceIntentAndIssueFixesChecks {
 
         // 1e. No truncated single-char hijack & TVBox typing auto-search suppression
         PinyinKeyboardModel kbd =
-                new PinyinKeyboardModel(Files.newInputStream(assets.resolve("pinyin-characters.tsv")));
+                new PinyinKeyboardModel(
+                        Files.newInputStream(assets.resolve("pinyin-characters.tsv")));
         kbd.input("fanr");
         check(
                 !kbd.candidates().isEmpty()
@@ -166,9 +168,12 @@ public final class TvSearchVoiceIntentAndIssueFixesChecks {
                 "hasFullSyllableCandidate accepts true single-syllable 'he'");
         check(
                 GlobalSearchScreen.shouldSuppressTvTypingAutoSearch(true, true, false, false)
-                        && GlobalSearchScreen.shouldSuppressTvTypingAutoSearch(true, false, true, false)
-                        && !GlobalSearchScreen.shouldSuppressTvTypingAutoSearch(false, true, false, false)
-                        && !GlobalSearchScreen.shouldSuppressTvTypingAutoSearch(true, false, false, false),
+                        && GlobalSearchScreen.shouldSuppressTvTypingAutoSearch(
+                                true, false, true, false)
+                        && !GlobalSearchScreen.shouldSuppressTvTypingAutoSearch(
+                                false, true, false, false)
+                        && !GlobalSearchScreen.shouldSuppressTvTypingAutoSearch(
+                                true, false, false, false),
                 "shouldSuppressTvTypingAutoSearch prevents premature multi-source spider storms during TV initials typing");
 
         // 1f. TVBox / OK影视 search matcher: wide recall + relevance ranking + optional exact mode
@@ -233,17 +238,22 @@ public final class TvSearchVoiceIntentAndIssueFixesChecks {
                 "TvSettingsRegistry registers TV_EXTERNAL_SEARCH_ENABLED under CAT_SOURCES");
 
         check(
-                "庆余年".equals(
-                                TvExternalSearch.resolveKeyword(
-                                        TvExternalSearch.ACTION_EXTERNAL_SEARCH,
-                                        "  庆余年\r\n",
-                                        null))
-                        && "流浪地球".equals(
-                                TvExternalSearch.resolveKeyword(
-                                        TvExternalSearch.ACTION_ANDROID_SEARCH, null, "流浪地球"))
-                        && "".equals(
-                                TvExternalSearch.resolveKeyword(
-                                        "android.intent.action.MAIN", "庆余年", "庆余年")),
+                "庆余年"
+                                .equals(
+                                        TvExternalSearch.resolveKeyword(
+                                                TvExternalSearch.ACTION_EXTERNAL_SEARCH,
+                                                "  庆余年\r\n",
+                                                null))
+                        && "流浪地球"
+                                .equals(
+                                        TvExternalSearch.resolveKeyword(
+                                                TvExternalSearch.ACTION_ANDROID_SEARCH,
+                                                null,
+                                                "流浪地球"))
+                        && ""
+                                .equals(
+                                        TvExternalSearch.resolveKeyword(
+                                                "android.intent.action.MAIN", "庆余年", "庆余年")),
                 "TvExternalSearch resolves custom & standard SEARCH actions, strips control chars, ignores other actions");
 
         StringBuilder longKw = new StringBuilder();
@@ -268,9 +278,10 @@ public final class TvSearchVoiceIntentAndIssueFixesChecks {
                 "熊出没".equals(TvExternalSearch.normalizeVoiceTranscript("我想看熊出没。"))
                         && "庆余年".equals(TvExternalSearch.normalizeVoiceTranscript("帮我搜索庆余年！"))
                         && "影".equals(TvExternalSearch.normalizeVoiceTranscript("影。"))
-                        && "三体".equals(
-                                TvExternalSearch.pickVoiceResult(
-                                        Arrays.asList("   ", "播放三体？", "三体"))),
+                        && "三体"
+                                .equals(
+                                        TvExternalSearch.pickVoiceResult(
+                                                Arrays.asList("   ", "播放三体？", "三体"))),
                 "TvExternalSearch cleans Chinese TV ASR punctuation & spoken command prefixes");
 
         String manifest = readSrc(root, "android-tv/src/main/AndroidManifest.xml");
@@ -305,7 +316,10 @@ public final class TvSearchVoiceIntentAndIssueFixesChecks {
                         && !DecoderRenderersFactory.shouldDeferFfmpegForCommonAudio(
                                 29, 256, false, DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                         && !DecoderRenderersFactory.shouldDeferFfmpegForCommonAudio(
-                                23, 128, false, DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER),
+                                23,
+                                128,
+                                false,
+                                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER),
                 "DecoderRenderersFactory defers eager FFmpeg dlopen on pre-API-26/<=192MB only in ON mode");
 
         List<MediaCodecInfo> amlPlusGoogleAac =
@@ -375,12 +389,15 @@ public final class TvSearchVoiceIntentAndIssueFixesChecks {
             List<CrashReportStore.CrashReport> reports = CrashReportStore.loadReports(tmpDir);
             check(
                     reports.size() == 1
-                            && reports.get(0).stackTrace.contains("OpeningStage: ATTACH_PREPARE heap=42/128MB"),
+                            && reports.get(0)
+                                    .stackTrace
+                                    .contains("OpeningStage: ATTACH_PREPARE heap=42/128MB"),
                     "harvested pre-API-30 report preserves opening sub-stage & heap diagnostics");
         } finally {
             for (File f : tmpDir.listFiles() == null ? new File[0] : tmpDir.listFiles()) {
                 if (f.isDirectory()) {
-                    for (File sub : f.listFiles() == null ? new File[0] : f.listFiles()) sub.delete();
+                    for (File sub : f.listFiles() == null ? new File[0] : f.listFiles())
+                        sub.delete();
                 }
                 f.delete();
             }
@@ -395,24 +412,26 @@ public final class TvSearchVoiceIntentAndIssueFixesChecks {
         check(
                 scrollSrc.contains("if (child == null || child.getVisibility() == GONE) continue;")
                         && scrollSrc.contains("int end = Math.min(lastLast, childCount - 1);")
-                        && scrollSrc.contains("if (child != null && child.getVisibility() != GONE)"),
+                        && scrollSrc.contains(
+                                "if (child != null && child.getVisibility() != GONE)"),
                 "Issue #353: TvScrollView guards null child and out-of-bounds index in updateRange & dispatchDraw");
 
         // Issue #305 / PR #306: Accept-Encoding: identity always set, overriding case variants
         Map<String, String> inHeaders = new LinkedHashMap<>();
         inHeaders.put("User-Agent", "TestUA");
         inHeaders.put("accept-encoding", "gzip, deflate");
-        Map<String, String> outHeaders =
-                MoviePlayer.sanitizeHeadersForAddress(null, inHeaders);
+        Map<String, String> outHeaders = MoviePlayer.sanitizeHeadersForAddress(null, inHeaders);
         check(
                 "identity".equals(outHeaders.get("Accept-Encoding"))
                         && !outHeaders.containsKey("accept-encoding")
                         && "TestUA".equals(outHeaders.get("User-Agent")),
                 "Issue #305: MoviePlayer.sanitizeHeadersForAddress enforces Accept-Encoding: identity");
 
-        // Issue #352: 4K/HDR TV streams never auto-downgrade SurfaceView -> TextureView & get 8s grace
+        // Issue #352: 4K/HDR TV streams never auto-downgrade SurfaceView -> TextureView & get 8s
+        // grace
         check(
-                !PlaybackController.shouldAllowBlackScreenTextureViewFallback(true, true, 1920, 1080)
+                !PlaybackController.shouldAllowBlackScreenTextureViewFallback(
+                                true, true, 1920, 1080)
                         && !PlaybackController.shouldAllowBlackScreenTextureViewFallback(
                                 true, false, 3840, 2160)
                         && PlaybackController.shouldAllowBlackScreenTextureViewFallback(
@@ -435,7 +454,9 @@ public final class TvSearchVoiceIntentAndIssueFixesChecks {
 
         // Issue #351: CatalogScreen mounts HomeAmbient & HomeScreen unpauses before syncing poster
         String catalogSrc =
-                readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/CatalogScreen.java");
+                readSrc(
+                        root,
+                        "android-tv/src/main/java/com/pilipala/marcomovie/CatalogScreen.java");
         String homeSrc =
                 readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/HomeScreen.java");
         check(
@@ -471,7 +492,8 @@ public final class TvSearchVoiceIntentAndIssueFixesChecks {
                         TvExternalSearch.ACTION_EXTERNAL_SEARCH, emojis.toString(), null);
         check(
                 boundedEmoji.codePointCount(0, boundedEmoji.length()) == 80
-                        && !Character.isHighSurrogate(boundedEmoji.charAt(boundedEmoji.length() - 1)),
+                        && !Character.isHighSurrogate(
+                                boundedEmoji.charAt(boundedEmoji.length() - 1)),
                 "Red-team: 80-codepoint external search cap preserves surrogate-pair integrity");
 
         String ctrl =
@@ -491,17 +513,20 @@ public final class TvSearchVoiceIntentAndIssueFixesChecks {
                 !TvExternalSearch.shouldDispatch(true, false, false, "庆余年", 2799L, 2000L)
                         && TvExternalSearch.shouldDispatch(true, false, false, "庆余年", 2800L, 2000L)
                         && TvExternalSearch.shouldDispatch(true, false, false, "庆余年", 500L, 0L)
-                        && "".equals(
-                                TvExternalSearch.resolveKeyword(
-                                        "android.intent.action.VIEW", "庆余年", "庆余年")),
+                        && ""
+                                .equals(
+                                        TvExternalSearch.resolveKeyword(
+                                                "android.intent.action.VIEW", "庆余年", "庆余年")),
                 "Red-team: external search boundary cooldown (799ms vs 800ms) and action spoof rejection");
 
         String mainSrc =
                 readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/MainActivity.java");
         check(
-                mainSrc.contains("final boolean externalSearchLaunched = dispatchPendingExternalSearchIfReady();")
+                mainSrc.contains(
+                                "final boolean externalSearchLaunched = dispatchPendingExternalSearchIfReady();")
                         && mainSrc.contains("} else if (!externalSearchLaunched")
-                        && mainSrc.contains("if (!back.isEmpty()) {\n                leavePlayback();"),
+                        && mainSrc.contains(
+                                "if (!back.isEmpty()) {\n                leavePlayback();"),
                 "Red-team: MainActivity prevents startup modal hijack over external search and guards empty back stack on playback teardown");
 
         // 3. Pre-API-30 CrashReportStore async/sync race protection
@@ -537,7 +562,8 @@ public final class TvSearchVoiceIntentAndIssueFixesChecks {
         } finally {
             for (File f : raceDir.listFiles() == null ? new File[0] : raceDir.listFiles()) {
                 if (f.isDirectory()) {
-                    for (File sub : f.listFiles() == null ? new File[0] : f.listFiles()) sub.delete();
+                    for (File sub : f.listFiles() == null ? new File[0] : f.listFiles())
+                        sub.delete();
                 }
                 f.delete();
             }
@@ -555,11 +581,18 @@ public final class TvSearchVoiceIntentAndIssueFixesChecks {
                 "Red-team: TvOnlineSuggest bounds cascading fallback latency under dead/slow networks");
 
         check(
-                TvOnlineSuggest.parseIqiyiSuggestDetailed("<html>502</html>", "qyn", null, 8).isEmpty()
-                        && TvOnlineSuggest.parseYoukuSuggestDetailed("{broken", "qyn", null, 8).isEmpty()
-                        && TvOnlineSuggest.parse360KanSuggestDetailed("{\"data\":null}", "qyn", null, 8).isEmpty()
+                TvOnlineSuggest.parseIqiyiSuggestDetailed("<html>502</html>", "qyn", null, 8)
+                                .isEmpty()
+                        && TvOnlineSuggest.parseYoukuSuggestDetailed("{broken", "qyn", null, 8)
+                                .isEmpty()
+                        && TvOnlineSuggest.parse360KanSuggestDetailed(
+                                        "{\"data\":null}", "qyn", null, 8)
+                                .isEmpty()
                         && "".equals(TvOnlineSuggest.recoverCleanTitleFromNoise("电视剧", false))
-                        && "".equals(TvExternalSearch.pickVoiceResult(Collections.<String>emptyList())),
+                        && ""
+                                .equals(
+                                        TvExternalSearch.pickVoiceResult(
+                                                Collections.<String>emptyList())),
                 "Red-team: suggest parsers & noise recovery safely reject HTML/malformed JSON/generic stems");
 
         // 5. TvSearchMatcher punctuation / C++ / single-letter ASCII / junk placeholder defenses

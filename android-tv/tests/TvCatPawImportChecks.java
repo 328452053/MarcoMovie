@@ -146,9 +146,7 @@ public final class TvCatPawImportChecks {
             if (path.equals("/denied/index.js.md5")) {
                 return 401;
             }
-            check(
-                    AUTH.equals(getRequestProperty("Authorization")),
-                    "auth scoped to original host");
+            check(AUTH.equals(getRequestProperty("Authorization")), "auth scoped to original host");
             if (path.equals("/httpcdn/index.js.md5")) {
                 body = md5;
                 return 200;
@@ -240,7 +238,8 @@ public final class TvCatPawImportChecks {
         Cms.Config obfParsed = Cms.parseConfig(obfCfg, "");
         check(
                 obfParsed.sites.size() == 1
-                        && obfParsed.sites
+                        && obfParsed
+                                .sites
                                 .get(0)
                                 .api
                                 .equals(

@@ -78,8 +78,19 @@ final class PanSearchHub {
     private static final int MAX_PARSED_ITEMS = 200;
     private static final int MAX_SYNTHETIC_CACHE = 600;
     private static final long HTTP_TOTAL_BUDGET_MS = 20_000L;
-    private static final ConcurrentHashMap<String, String> JWT_TOKEN_CACHE =
+    private static final long JWT_TOKEN_TTL_MS = 12L * 60L * 60L * 1000L;
+    private static final ConcurrentHashMap<String, CachedJwtToken> JWT_TOKEN_CACHE =
             new ConcurrentHashMap<>();
+
+    private static final class CachedJwtToken {
+        final String token;
+        final long fetchedAtMs;
+
+        CachedJwtToken(String token, long fetchedAtMs) {
+            this.token = token;
+            this.fetchedAtMs = fetchedAtMs;
+        }
+    }
     private static final Map<String, ShareItemRecord> SYNTHETIC_ITEMS =
             Collections.synchronizedMap(
                     new LinkedHashMap<String, ShareItemRecord>(64, 0.75f, true) {
@@ -97,12 +108,14 @@ final class PanSearchHub {
             Pattern.compile(
                     "(https?://(?:pan\\.quark\\.cn/s/[A-Za-z0-9_-]+"
                             + "|(?:drive|fast)\\.uc\\.cn/s/[A-Za-z0-9_-]+"
-                            + "|pan\\.baidu\\.com/s/[A-Za-z0-9_-]+"
+                            + "|(?:pan|yun)\\.baidu\\.com/(?:s/[A-Za-z0-9_-]+|share/init)"
                             + "|(?:www\\.)?(?:aliyundrive|alipan)\\.com/s/[A-Za-z0-9_-]+"
                             + "|(?:115|115cdn|anxia)\\.com/s/[A-Za-z0-9_-]+"
-                            + "|cloud\\.189\\.cn/t/[A-Za-z0-9_-]+"
+                            + "|(?:h5\\.)?cloud\\.189\\.cn/(?:t/[A-Za-z0-9_-]+|web/share|share\\.html)"
+                            + "|(?:caiyun|yun)\\.139\\.com/(?:m/i|w/i)/[A-Za-z0-9_-]+"
                             + "|pan\\.xunlei\\.com/s/[A-Za-z0-9_-]+"
-                            + "|(?:www\\.)?(?:123pan|123684|123865|123912)\\.com/s/[A-Za-z0-9_-]+"
+                            + "|(?:www\\.)?(?:123pan\\.com|123pan\\.cn|123684\\.com|123865\\.com|123912\\.com|123592\\.com)/s/[A-Za-z0-9_-]+(?:\\.html)?"
+                            + "|(?:www\\.)?guangyapan\\.com/s/[A-Za-z0-9_-]+"
                             + "|mypikpak\\.com/s/[A-Za-z0-9_-]+)"
                             + "(?:\\?[^\\s\"'<>\\]\\)]*)?)",
                     Pattern.CASE_INSENSITIVE);
@@ -748,21 +761,28 @@ final class PanSearchHub {
             throws Exception {
         String base = normalizePanSouBaseUrl(inst.baseUrl);
         if (base.isEmpty()) throw new IOException("PanSou 地址无效");
+        return executePanSouSearchAttempt(inst, base, keyword, page, true);
+    }
+
+    private static List<ShareItemRecord> executePanSouSearchAttempt(
+            PanSouInstance inst, String base, String keyword, int page, boolean allowAuthRetry)
+            throws Exception {
         Map<String, String> headers = new LinkedHashMap<>();
         headers.put("Accept", "application/json, text/plain, */*");
         headers.put("User-Agent", Cms.MOBILE_USER_AGENT);
-        applyPanSouAuthHeader(base, inst.auth, headers);
+        boolean usedCachedJwt = applyPanSouAuthHeader(base, inst.auth, headers, !allowAuthRetry);
 
         String encodedKw = URLEncoder.encode(keyword, "UTF-8");
+        String normalizedCloudTypes = normalizeCloudTypesCsv(inst.cloudTypes);
         StringBuilder getUrl =
                 new StringBuilder(base)
                         .append("/api/search?kw=")
                         .append(encodedKw)
                         .append("&res=merge");
         if (page > 1) getUrl.append("&page=").append(page);
-        if (inst.cloudTypes != null && !inst.cloudTypes.trim().isEmpty()) {
+        if (!normalizedCloudTypes.isEmpty()) {
             getUrl.append("&cloud_types=")
-                    .append(URLEncoder.encode(inst.cloudTypes.trim(), "UTF-8"));
+                    .append(URLEncoder.encode(normalizedCloudTypes, "UTF-8"));
         }
 
         String raw = null;
@@ -770,22 +790,41 @@ final class PanSearchHub {
         try {
             raw = httpRequest("GET", getUrl.toString(), headers, null);
         } catch (IOException e) {
+            if (allowAuthRetry && isAuthFailureError(e) && usedCachedJwt) {
+                evictPanSouJwtCache(base, inst.auth);
+                return executePanSouSearchAttempt(inst, base, keyword, page, false);
+            }
             firstErr = e;
+        }
+        if (raw != null) {
+            PanSouErrorEnvelope envErr = inspectPanSouJsonError(raw);
+            if (envErr != null) {
+                if (allowAuthRetry && envErr.authError && usedCachedJwt) {
+                    evictPanSouJwtCache(base, inst.auth);
+                    return executePanSouSearchAttempt(inst, base, keyword, page, false);
+                }
+                throw new IOException(envErr.message);
+            }
         }
         List<ShareItemRecord> parsed =
                 raw != null
                         ? parseUniversalResponse(raw, keyword, "ps:" + inst.id)
                         : Collections.emptyList();
         if (!parsed.isEmpty()) return parsed;
+        // If GET already returned a valid PanSou JSON success envelope with 0 results, do not
+        // double latency by firing an identical POST /api/search.
+        if (firstErr == null && isValidPanSouSuccessEnvelope(raw)) {
+            return parsed;
+        }
 
-        // Fallback to PanSou POST /api/search JSON contract
+        // Fallback to PanSou POST /api/search JSON contract (for POST-only deployments / proxies)
         JSONObject postBody = new JSONObject();
         postBody.put("kw", keyword);
         postBody.put("page", page);
         postBody.put("res", "merge");
-        if (inst.cloudTypes != null && !inst.cloudTypes.trim().isEmpty()) {
+        if (!normalizedCloudTypes.isEmpty()) {
             JSONArray cts = new JSONArray();
-            for (String part : inst.cloudTypes.split("[,，\\s]+")) {
+            for (String part : normalizedCloudTypes.split(",")) {
                 if (!part.trim().isEmpty()) cts.put(part.trim());
             }
             if (cts.length() > 0) postBody.put("cloud_types", cts);
@@ -795,34 +834,139 @@ final class PanSearchHub {
         try {
             String postRaw =
                     httpRequest("POST", base + "/api/search", postHeaders, postBody.toString());
+            PanSouErrorEnvelope postEnvErr = inspectPanSouJsonError(postRaw);
+            if (postEnvErr != null) {
+                if (allowAuthRetry && postEnvErr.authError && usedCachedJwt) {
+                    evictPanSouJwtCache(base, inst.auth);
+                    return executePanSouSearchAttempt(inst, base, keyword, page, false);
+                }
+                throw new IOException(postEnvErr.message);
+            }
             List<ShareItemRecord> postParsed =
                     parseUniversalResponse(postRaw, keyword, "ps:" + inst.id);
             if (!postParsed.isEmpty() || firstErr == null) return postParsed;
         } catch (IOException postErr) {
+            if (allowAuthRetry && isAuthFailureError(postErr) && usedCachedJwt) {
+                evictPanSouJwtCache(base, inst.auth);
+                return executePanSouSearchAttempt(inst, base, keyword, page, false);
+            }
             if (firstErr != null) throw firstErr;
             throw postErr;
         }
         return parsed;
     }
 
-    private static void applyPanSouAuthHeader(
-            String base, String auth, Map<String, String> headers) {
-        if (auth == null || auth.trim().isEmpty()) return;
+    static String normalizeCloudTypesCsv(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String part : raw.trim().split("[,，、;；\\s]+")) {
+            String clean = part.trim().toLowerCase(Locale.ROOT);
+            if (clean.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(',');
+            sb.append(clean);
+        }
+        return sb.toString();
+    }
+
+    private static final class PanSouErrorEnvelope {
+        final boolean authError;
+        final String message;
+
+        PanSouErrorEnvelope(boolean authError, String message) {
+            this.authError = authError;
+            this.message = message;
+        }
+    }
+
+    private static boolean isAuthFailureError(IOException e) {
+        if (e == null || e.getMessage() == null) return false;
+        String m = e.getMessage().toLowerCase(Locale.ROOT);
+        return m.contains("http 401") || m.contains("http 403") || m.contains("unauthorized");
+    }
+
+    private static PanSouErrorEnvelope inspectPanSouJsonError(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith("{")) return null;
+        try {
+            JSONObject root = new JSONObject(trimmed);
+            if (!root.has("code")) return null;
+            int code = root.optInt("code", 0);
+            if (code == 0 || code == 200) return null;
+            String msg =
+                    firstNonEmpty(
+                            safeOptString(root, "message"),
+                            safeOptString(root, "msg"),
+                            safeOptString(root, "error"));
+            boolean auth =
+                    code == 401
+                            || code == 403
+                            || msg.toLowerCase(Locale.ROOT).contains("token")
+                            || msg.toLowerCase(Locale.ROOT).contains("auth")
+                            || msg.contains("登录")
+                            || msg.contains("鉴权");
+            if (code >= 400 || code < 0 || auth) {
+                String desc =
+                        auth
+                                ? ("PanSou 鉴权失败" + (msg.isEmpty() ? "，请检查账号或 Token" : "：" + msg))
+                                : ("PanSou 返回错误 (" + code + ")" + (msg.isEmpty() ? "" : "：" + msg));
+                return new PanSouErrorEnvelope(auth, desc);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static boolean isValidPanSouSuccessEnvelope(String raw) {
+        if (raw == null) return false;
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith("{")) return false;
+        try {
+            JSONObject root = new JSONObject(trimmed);
+            int code = root.optInt("code", -1);
+            if ((code == 0 || code == 200) && (root.has("data") || root.has("merged_by_type"))) {
+                return true;
+            }
+            return root.optJSONObject("data") != null
+                    && (root.optJSONObject("data").has("merged_by_type")
+                            || root.optJSONObject("data").has("total")
+                            || root.optJSONObject("data").has("results"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void evictPanSouJwtCache(String base, String auth) {
+        if (base == null || auth == null) return;
+        JWT_TOKEN_CACHE.remove(base + "|" + auth.trim());
+    }
+
+    private static boolean applyPanSouAuthHeader(
+            String base, String auth, Map<String, String> headers, boolean forceRefresh)
+            throws IOException {
+        if (auth == null || auth.trim().isEmpty()) return false;
         String trimmed = auth.trim();
         if (trimmed.toLowerCase(Locale.ROOT).startsWith("bearer ")) {
             headers.put("Authorization", trimmed);
-            return;
+            return false;
         }
         int colon = trimmed.indexOf(':');
         if (colon <= 0) {
             headers.put("Authorization", "Bearer " + trimmed);
-            return;
+            return false;
         }
         String cacheKey = base + "|" + trimmed;
-        String cached = JWT_TOKEN_CACHE.get(cacheKey);
-        if (cached != null && !cached.isEmpty()) {
-            headers.put("Authorization", "Bearer " + cached);
-            return;
+        long now = System.currentTimeMillis();
+        if (!forceRefresh) {
+            CachedJwtToken cached = JWT_TOKEN_CACHE.get(cacheKey);
+            if (cached != null
+                    && !cached.token.isEmpty()
+                    && now - cached.fetchedAtMs < JWT_TOKEN_TTL_MS) {
+                headers.put("Authorization", "Bearer " + cached.token);
+                return true;
+            }
+        } else {
+            JWT_TOKEN_CACHE.remove(cacheKey);
         }
         try {
             JSONObject login = new JSONObject();
@@ -838,11 +982,17 @@ final class PanSearchHub {
                 token = obj.optJSONObject("data").optString("token", "").trim();
             }
             if (!token.isEmpty()) {
-                JWT_TOKEN_CACHE.put(cacheKey, token);
+                JWT_TOKEN_CACHE.put(cacheKey, new CachedJwtToken(token, now));
                 headers.put("Authorization", "Bearer " + token);
+                return false;
+            }
+        } catch (IOException io) {
+            if (isAuthFailureError(io)) {
+                throw new IOException("PanSou 登录鉴权失败（" + io.getMessage() + "）", io);
             }
         } catch (Throwable ignored) {
         }
+        return false;
     }
 
     static List<ShareItemRecord> executeCustomApiSearch(CustomPanApi api, String keyword, int page)
@@ -1635,6 +1785,7 @@ final class PanSearchHub {
         if (u.contains("pan.quark.cn") || h.contains("quark") || h.contains("夸克")) return "quark";
         if (u.contains(".uc.cn") || "uc".equals(h) || h.contains("优汐")) return "uc";
         if (u.contains("pan.baidu.com")
+                || u.contains("yun.baidu.com")
                 || h.contains("baidu")
                 || h.contains("bdy")
                 || h.contains("百度")) return "baidu";
@@ -1650,13 +1801,22 @@ final class PanSearchHub {
                 || h.contains("tianyi")
                 || h.contains("189")
                 || h.contains("天翼")) return "tianyi";
+        if (u.contains("139.com")
+                || h.contains("139")
+                || h.contains("yidong")
+                || h.contains("mobile")
+                || h.contains("移动")) return "139";
         if (u.contains("pan.xunlei.com") || h.contains("xunlei") || h.contains("迅雷"))
             return "xunlei";
         if (u.contains("123pan.com")
+                || u.contains("123pan.cn")
                 || u.contains("123684.com")
                 || u.contains("123865.com")
                 || u.contains("123912.com")
+                || u.contains("123592.com")
                 || h.contains("123")) return "123";
+        if (u.contains("guangyapan.com") || h.contains("guangya") || h.contains("光鸭"))
+            return "guangya";
         if (u.contains("mypikpak.com") || h.contains("pikpak")) return "pikpak";
         return "netdisk";
     }
@@ -1678,8 +1838,10 @@ final class PanSearchHub {
         if ("aliyun".equals(driveType)) return "阿里云盘";
         if ("115".equals(driveType)) return "115网盘";
         if ("tianyi".equals(driveType)) return "天翼云盘";
+        if ("139".equals(driveType)) return "移动云盘";
         if ("xunlei".equals(driveType)) return "迅雷云盘";
         if ("123".equals(driveType)) return "123云盘";
+        if ("guangya".equals(driveType)) return "光鸭盘";
         if ("pikpak".equals(driveType)) return "PikPak";
         return "网盘分享";
     }
@@ -2514,6 +2676,9 @@ final class PanSearchHub {
         if (a != null) {
             synchronized (a) {
                 a.engineEpoch++;
+            }
+            if (a.searchScreen != null) {
+                a.searchScreen.refreshSearchContextForConfigChange();
             }
         }
         if (onChanged != null) onChanged.run();

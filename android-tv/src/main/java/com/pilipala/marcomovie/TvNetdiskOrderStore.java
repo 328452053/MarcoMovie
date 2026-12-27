@@ -230,8 +230,10 @@ final class TvNetdiskOrderStore {
                 || lower.equals("123")) return "123";
         if (lower.contains("xunlei") || lower.contains("thunder") || lower.contains("迅雷"))
             return "thunder";
-        if (lower.contains("139") || lower.contains("移动云盘") || lower.contains("移动网盘") || lower.contains("ydyun"))
-            return "139";
+        if (lower.contains("139")
+                || lower.contains("移动云盘")
+                || lower.contains("移动网盘")
+                || lower.contains("ydyun")) return "139";
         if (lower.contains("pikpak")) return "pikpak";
         return "";
     }
@@ -346,7 +348,10 @@ final class TvNetdiskOrderStore {
      * preserving the original relative order of any newly added or unlisted candidates.
      */
     static List<Cms.Site> applyPanSearchOrder(List<Cms.Site> candidates, List<String> savedOrder) {
-        if (candidates == null || candidates.size() <= 1 || savedOrder == null || savedOrder.isEmpty()) {
+        if (candidates == null
+                || candidates.size() <= 1
+                || savedOrder == null
+                || savedOrder.isEmpty()) {
             return candidates == null ? Collections.emptyList() : new ArrayList<>(candidates);
         }
         final Map<String, Integer> rank = new HashMap<>(savedOrder.size() * 2);

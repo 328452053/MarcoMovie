@@ -94,6 +94,10 @@ final class TvRemoteConfigServer implements Closeable {
             return new JSONObject().put("ok", false).put("error", "not_supported");
         }
 
+        default JSONObject handleSubtitleAction(JSONObject body) throws Exception {
+            return new JSONObject().put("ok", false).put("error", "not_supported");
+        }
+
         default JSONObject handleLiveAction(JSONObject body) throws Exception {
             return new JSONObject().put("ok", false).put("error", "not_supported");
         }
@@ -498,6 +502,7 @@ final class TvRemoteConfigServer implements Closeable {
         if ("home".equals(route)) return delegate.handleHomeAction(req);
         if ("netdisk".equals(route)) return delegate.handleNetdiskAction(req);
         if ("danmu".equals(route)) return delegate.handleDanmuAction(req);
+        if ("subtitle".equals(route)) return delegate.handleSubtitleAction(req);
         if ("live".equals(route)) return delegate.handleLiveAction(req);
         if ("wallpaper".equals(route)) return delegate.handleWallpaperAction(req);
         if ("sync".equals(route)) return delegate.handleSyncAction(req);

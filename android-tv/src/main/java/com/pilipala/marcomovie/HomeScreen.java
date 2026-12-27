@@ -26,6 +26,9 @@ final class HomeScreen {
     static final long LIBRARY_HOME_BUDGET_MS = 14_000L;
     static final long LIBRARY_HOME_VIDEOS_PROBE_MS = 4_000L;
     static final long LIBRARY_CATEGORY_BUDGET_MS = 14_000L;
+    static final long CATEGORY_DISK_CACHE_MAX_AGE_MS = 24L * 3600L * 1000L;
+    static final long CATEGORY_PREFETCH_FRESH_MS = 15L * 60L * 1000L;
+    static final int CATEGORY_PREFETCH_BUDGET_PER_SITE = 4;
     static final long LIBRARY_SILENT_REFRESH_BUDGET_MS = 10_000L;
     private static final java.util.concurrent.ScheduledExecutorService LIBRARY_WATCHDOG =
             java.util.concurrent.Executors.newSingleThreadScheduledExecutor(
@@ -167,7 +170,45 @@ final class HomeScreen {
     Runnable pendingGrid;
     Runnable pendingTabSwitch;
     private Runnable pendingAutoOpenLibrary;
+    private Runnable pendingCategoryPrefetch;
+    private volatile CategoryPrefetchFlight activeCategoryPrefetch;
+    private final Set<String> categoryPrefetchFailed = new HashSet<>();
+    private final Set<String> categoryPrefetchedIds = new HashSet<>();
+    private final java.util.ArrayDeque<String> pendingSwrRevalidateCategories =
+            new java.util.ArrayDeque<>();
+    private int categoryCacheEpoch;
+    private int categoryPrefetchImageScope = ImageLoader.newScope();
     private java.util.concurrent.ScheduledFuture<?> activeLoadWatchdog;
+
+    static final class DiskCategoryEntry {
+        final Cms.Listing listing;
+        final long savedAtMs;
+
+        DiskCategoryEntry(Cms.Listing listing, long savedAtMs) {
+            this.listing = listing;
+            this.savedAtMs = savedAtMs;
+        }
+    }
+
+    private static final class CategoryPrefetchFlight {
+        final String siteKey;
+        final String categoryId;
+        final java.util.concurrent.CountDownLatch done =
+                new java.util.concurrent.CountDownLatch(1);
+        volatile java.util.concurrent.Future<?> future;
+        volatile java.util.concurrent.ScheduledFuture<?> watchdog;
+        volatile java.util.concurrent.ScheduledFuture<?> wedgeCheck;
+        volatile Thread workerThread;
+        volatile boolean started;
+        volatile Cms.Listing listing;
+        volatile boolean cancelled;
+        volatile boolean failed;
+
+        CategoryPrefetchFlight(String siteKey, String categoryId) {
+            this.siteKey = siteKey;
+            this.categoryId = categoryId;
+        }
+    }
 
     private void replaceLoadWatchdog(java.util.concurrent.ScheduledFuture<?> next) {
         java.util.concurrent.ScheduledFuture<?> prev = activeLoadWatchdog;
@@ -222,6 +263,7 @@ final class HomeScreen {
         Snapshot snapshot;
         final Map<String, String> selectedFilters = new LinkedHashMap<>();
         final Map<String, Cms.Listing> categoryCache = new HashMap<>();
+        final Map<String, Long> categoryCacheTimes = new HashMap<>();
 
         State(String key) {
             site = key;
@@ -1456,8 +1498,9 @@ final class HomeScreen {
                                 showWindow(state.windowStart + windowSize());
                                 return;
                             }
-                            nextLoadExplicitWindowAdvance = state.ready;
-                            loadCategory(!state.ready);
+                            boolean reloadFirst = !state.ready || state.videos.isEmpty();
+                            nextLoadExplicitWindowAdvance = !reloadFirst;
+                            loadCategory(reloadFirst);
                             nextLoadExplicitWindowAdvance = false;
                         });
         LinearLayout footer = a.row();
@@ -1582,6 +1625,7 @@ final class HomeScreen {
                             a.ui.removeCallbacks(pendingAutoOpenLibrary);
                             pendingAutoOpenLibrary = null;
                         }
+                        cancelCategoryPrefetch(null);
                         if (v instanceof TvScrollView) {
                             ((TvScrollView) v).onMotionSettled = null;
                         }
@@ -2062,6 +2106,11 @@ final class HomeScreen {
     void switchSiteInPlace(Cms.Site nextSite, int anchorRelTopPx, int fallbackScrollY) {
         if (!active() || nextSite == null) return;
         cancelPendingAutoOpenSourceLibrary();
+        cancelCategoryPrefetch(null);
+        categoryCacheEpoch++;
+        categoryPrefetchFailed.clear();
+        categoryPrefetchedIds.clear();
+        pendingSwrRevalidateCategories.clear();
         if (nextSite.key.equals(a.crashRecoveredDeferredSite)) {
             a.crashRecoveredDeferredSite = "";
         }
@@ -2074,6 +2123,7 @@ final class HomeScreen {
             pendingTabSwitch = null;
         }
         a.cancelPageRequests();
+        a.cancelDetailPrefetch();
         replaceLoadWatchdog(null);
         request++;
         gridEpoch++;
@@ -2621,6 +2671,12 @@ final class HomeScreen {
                         || (!state.ready && !canRenderCachedCategory(state, snapshot)))) {
             scheduleAutoOpenSourceLibrary();
         }
+        if (snapshot != null && !snapshot.categories.isEmpty()) {
+            hydrateCategoryDiskCachesAsync();
+            if (canPrefetchSourceLibraryCategories()) {
+                scheduleCategoryPrefetch(1100L);
+            }
+        }
         if (a.scroll != null) {
             int sy = a.scroll.getScrollY();
             if (a.homeDock != null) {
@@ -2778,13 +2834,26 @@ final class HomeScreen {
                 new java.util.concurrent.atomic.AtomicReference<>();
         final java.util.concurrent.atomic.AtomicReference<java.util.concurrent.Future<?>>
                 submittedFuture = new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<java.util.concurrent.ScheduledFuture<?>>
+                wedgeCheckRef = new java.util.concurrent.atomic.AtomicReference<>();
         final java.util.concurrent.ScheduledFuture<?> watchdog =
                 LIBRARY_WATCHDOG.schedule(
                         () -> {
                             if (!settled.compareAndSet(false, true)) return;
-                            SourceGate.markWedged(workerThread.get());
                             java.util.concurrent.Future<?> pending = submittedFuture.get();
                             if (pending != null) pending.cancel(true);
+                            final Thread timedOutWorker = workerThread.get();
+                            if (timedOutWorker != null) {
+                                wedgeCheckRef.set(
+                                        LIBRARY_WATCHDOG.schedule(
+                                                () -> {
+                                                    if (workerThread.get() == timedOutWorker) {
+                                                        SourceGate.markWedged(timedOutWorker);
+                                                    }
+                                                },
+                                                400L,
+                                                java.util.concurrent.TimeUnit.MILLISECONDS));
+                            }
                             AppLog.w(
                                     "HomeScreen",
                                     "loadHome watchdog timed out for " + reqSite.key,
@@ -2997,6 +3066,9 @@ final class HomeScreen {
                             } finally {
                                 watchdog.cancel(false);
                                 workerThread.set(null);
+                                java.util.concurrent.ScheduledFuture<?> wc =
+                                        wedgeCheckRef.getAndSet(null);
+                                if (wc != null) wc.cancel(false);
                             }
                         });
         submittedFuture.set(future);
@@ -3147,6 +3219,700 @@ final class HomeScreen {
             return snap;
         } catch (Throwable ignored) {
             return null;
+        }
+    }
+
+    private static final int MAX_DISK_CATEGORY_FILES = 64;
+
+    static java.io.File categoryCacheFile(
+            java.io.File cacheDir, String siteKey, String categoryId) {
+        return categoryCacheFile(cacheDir, siteKey, categoryId, true);
+    }
+
+    private static java.io.File categoryCacheFile(
+            java.io.File cacheDir, String siteKey, String categoryId, boolean createDir) {
+        if (cacheDir == null
+                || siteKey == null
+                || siteKey.isEmpty()
+                || categoryId == null
+                || categoryId.isEmpty()) {
+            return null;
+        }
+        try {
+            java.io.File dir = new java.io.File(cacheDir, "home_snap_v1");
+            if (createDir && !dir.exists()) dir.mkdirs();
+            return new java.io.File(
+                    dir,
+                    "cat_"
+                            + shortSha256Hex(siteKey)
+                            + "_"
+                            + shortSha256Hex(categoryId)
+                            + ".json");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String shortSha256Hex(String value) throws Exception {
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        byte[] digest =
+                md.digest((value == null ? "" : value).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        StringBuilder hex = new StringBuilder(16);
+        for (int i = 0; i < 8 && i < digest.length; i++) {
+            hex.append(String.format(java.util.Locale.US, "%02x", digest[i] & 0xff));
+        }
+        return hex.toString();
+    }
+
+    static void writeDiskCategoryCache(
+            java.io.File cacheDir, String siteKey, String categoryId, Cms.Listing listing) {
+        if (cacheDir == null || listing == null || listing.videos.isEmpty()) return;
+        java.io.File file = categoryCacheFile(cacheDir, siteKey, categoryId, true);
+        if (file == null) return;
+        java.io.File tmp =
+                new java.io.File(
+                        file.getParentFile(),
+                        file.getName()
+                                + "."
+                                + Thread.currentThread().getId()
+                                + "."
+                                + System.nanoTime()
+                                + ".tmp");
+        try {
+            JSONObject root = new JSONObject();
+            root.put("pageCount", Math.max(1, listing.pageCount));
+            root.put("pageCountExplicit", listing.pageCountExplicit);
+            root.put("savedAt", System.currentTimeMillis());
+            org.json.JSONArray vids = new org.json.JSONArray();
+            int limit = Math.min(40, listing.videos.size());
+            for (int i = 0; i < limit; i++) {
+                Cms.Video v = listing.videos.get(i);
+                if (v == null || v.id == null || v.id.isEmpty()) continue;
+                JSONObject vj = new JSONObject();
+                vj.put("id", v.id);
+                vj.put("title", v.title == null ? "" : v.title);
+                vj.put("poster", v.poster == null ? "" : v.poster);
+                vj.put("remarks", v.remarks == null ? "" : v.remarks);
+                vj.put("year", v.year == null ? "" : v.year);
+                vj.put("area", v.area == null ? "" : v.area);
+                vj.put("genre", v.genre == null ? "" : v.genre);
+                vj.put("actor", v.actor == null ? "" : v.actor);
+                vj.put("director", v.director == null ? "" : v.director);
+                vj.put("description", v.description == null ? "" : v.description);
+                vj.put("tag", v.tag == null ? "" : v.tag);
+                vj.put("action", v.action == null ? "" : v.action);
+                vj.put("doubanScore", v.doubanScore == null ? "" : v.doubanScore);
+                vj.put("doubanId", v.doubanId == null ? "" : v.doubanId);
+                vids.put(vj);
+            }
+            if (vids.length() == 0) return;
+            root.put("videos", vids);
+            byte[] bytes = root.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                out.write(bytes);
+            }
+            if (!tmp.renameTo(file)) {
+                if (file.exists()) file.delete();
+                if (!tmp.renameTo(file)) {
+                    tmp.delete();
+                    return;
+                }
+            }
+            pruneDiskCategoryCacheDir(file.getParentFile(), System.currentTimeMillis());
+        } catch (Throwable ignored) {
+            try {
+                tmp.delete();
+            } catch (Throwable ignoredDel) {
+            }
+        }
+    }
+
+    private static void pruneDiskCategoryCacheDir(java.io.File dir, long nowMs) {
+        if (dir == null || !dir.isDirectory()) return;
+        java.io.File[] all = dir.listFiles();
+        if (all == null || all.length == 0) return;
+        List<java.io.File> catFiles = new ArrayList<>();
+        for (java.io.File f : all) {
+            if (f == null || !f.isFile()) continue;
+            String name = f.getName();
+            if (name.startsWith("cat_") && name.endsWith(".tmp")) {
+                if (nowMs - f.lastModified() > 5L * 60L * 1000L) f.delete();
+            } else if (name.startsWith("cat_") && name.endsWith(".json")) {
+                if (nowMs - f.lastModified() > CATEGORY_DISK_CACHE_MAX_AGE_MS) {
+                    f.delete();
+                } else {
+                    catFiles.add(f);
+                }
+            }
+        }
+        if (catFiles.size() <= MAX_DISK_CATEGORY_FILES) return;
+        java.util.Collections.sort(
+                catFiles, (aFile, bFile) -> Long.compare(aFile.lastModified(), bFile.lastModified()));
+        int toRemove = catFiles.size() - MAX_DISK_CATEGORY_FILES;
+        for (int i = 0; i < toRemove; i++) {
+            catFiles.get(i).delete();
+        }
+    }
+
+    static DiskCategoryEntry readDiskCategoryCache(
+            java.io.File cacheDir, String siteKey, String categoryId, long nowMs) {
+        java.io.File file = categoryCacheFile(cacheDir, siteKey, categoryId, false);
+        if (file == null || !file.exists() || file.length() <= 0 || file.length() > 256 * 1024) {
+            return null;
+        }
+        long fileMod = file.lastModified();
+        if (fileMod > 0L && nowMs - fileMod > CATEGORY_DISK_CACHE_MAX_AGE_MS) {
+            try {
+                file.delete();
+            } catch (Throwable ignored) {
+            }
+            return null;
+        }
+        try (java.io.InputStream in = new java.io.FileInputStream(file)) {
+            JSONObject root = new JSONObject(Cms.read(in, 256 * 1024));
+            long savedAt = root.optLong("savedAt", fileMod);
+            if (savedAt > 0L && nowMs - savedAt > CATEGORY_DISK_CACHE_MAX_AGE_MS) {
+                try {
+                    file.delete();
+                } catch (Throwable ignored) {
+                }
+                return null;
+            }
+            org.json.JSONArray vids = root.optJSONArray("videos");
+            if (vids == null || vids.length() == 0) return null;
+            Cms.Listing listing = new Cms.Listing();
+            listing.pageCount = Math.max(1, root.optInt("pageCount", 1));
+            listing.pageCountExplicit = root.optBoolean("pageCountExplicit", false);
+            for (int i = 0; i < vids.length(); i++) {
+                JSONObject vj = vids.optJSONObject(i);
+                if (vj == null) continue;
+                Cms.Video v = new Cms.Video();
+                v.id = vj.optString("id", "");
+                v.title = vj.optString("title", "");
+                v.poster = vj.optString("poster", "");
+                v.remarks = vj.optString("remarks", "");
+                v.year = vj.optString("year", "");
+                v.area = vj.optString("area", "");
+                v.genre = vj.optString("genre", vj.optString("tag", ""));
+                v.actor = vj.optString("actor", "");
+                v.director = vj.optString("director", "");
+                v.description = vj.optString("description", "");
+                v.tag = vj.optString("tag", "");
+                v.action = vj.optString("action", "");
+                v.doubanScore = vj.optString("doubanScore", "");
+                v.doubanId = vj.optString("doubanId", "");
+                if (!v.id.isEmpty() && !v.title.isEmpty()) {
+                    listing.videos.add(v);
+                }
+            }
+            if (listing.videos.isEmpty()) return null;
+            return new DiskCategoryEntry(listing, savedAt > 0L ? savedAt : nowMs);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    static boolean isPriorityLibraryCategoryName(String name) {
+        if (name == null || name.isEmpty()) return false;
+        return name.contains("电影")
+                || name.contains("剧集")
+                || name.contains("电视剧")
+                || name.contains("连续剧")
+                || name.contains("美剧")
+                || name.contains("韩剧")
+                || name.contains("日剧")
+                || name.contains("国剧")
+                || name.contains("动漫")
+                || name.contains("番剧")
+                || name.contains("综艺")
+                || name.contains("短剧");
+    }
+
+    /**
+     * Pure-JVM background prefetch planner for TV library categories: prioritizes adjacent tabs
+     * around the active tab and high-frequency movie/drama/anime/variety categories so switching
+     * tabs hits RAM immediately (0 ms network wait) without flooding spiders.
+     */
+    static List<String> selectCategoryPrefetchOrder(
+            List<Cms.Category> categories,
+            String activeCategory,
+            Set<String> freshIds,
+            Set<String> failedIds,
+            int limit) {
+        List<String> out = new ArrayList<>();
+        if (categories == null || categories.isEmpty() || limit <= 0) return out;
+        String activeId = activeCategory == null ? "" : activeCategory;
+        int activeIdx = -1;
+        if (!activeId.isEmpty()) {
+            for (int i = 0; i < categories.size(); i++) {
+                Cms.Category c = categories.get(i);
+                if (c != null && activeId.equals(c.id)) {
+                    activeIdx = i;
+                    break;
+                }
+            }
+        }
+        java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+        int[] neighborIndices =
+                activeIdx < 0
+                        ? new int[] {0, 1, 2}
+                        : new int[] {activeIdx + 1, activeIdx - 1, activeIdx + 2};
+        for (int idx : neighborIndices) {
+            if (idx < 0 || idx >= categories.size()) continue;
+            addPrefetchCandidate(
+                    categories.get(idx), activeId, freshIds, failedIds, seen, out, limit);
+            if (out.size() >= limit) return out;
+        }
+        for (int i = 0; i < categories.size() && out.size() < limit; i++) {
+            Cms.Category c = categories.get(i);
+            if (c != null && isPriorityLibraryCategoryName(c.name)) {
+                addPrefetchCandidate(c, activeId, freshIds, failedIds, seen, out, limit);
+            }
+        }
+        for (int i = 0; i < categories.size() && out.size() < limit; i++) {
+            addPrefetchCandidate(
+                    categories.get(i), activeId, freshIds, failedIds, seen, out, limit);
+        }
+        return out;
+    }
+
+    private static void addPrefetchCandidate(
+            Cms.Category c,
+            String activeId,
+            Set<String> freshIds,
+            Set<String> failedIds,
+            Set<String> seen,
+            List<String> out,
+            int limit) {
+        if (c == null || c.id == null || c.id.isEmpty() || out.size() >= limit) return;
+        if (c.id.equals(activeId)) return;
+        if (freshIds != null && freshIds.contains(c.id)) return;
+        if (failedIds != null && failedIds.contains(c.id)) return;
+        if (seen.add(c.id)) out.add(c.id);
+    }
+
+    static boolean sameListingContent(Cms.Listing left, Cms.Listing right) {
+        if (left == right) return true;
+        if (left == null || right == null) return false;
+        if (left.videos.size() != right.videos.size()) return false;
+        int n = Math.min(left.videos.size(), 40);
+        for (int i = 0; i < n; i++) {
+            Cms.Video a = left.videos.get(i);
+            Cms.Video b = right.videos.get(i);
+            if (a == b) continue;
+            if (a == null || b == null) return false;
+            if (!Objects.equals(a.id, b.id)
+                    || !Objects.equals(a.title, b.title)
+                    || !Objects.equals(a.poster, b.poster)
+                    || !Objects.equals(a.remarks, b.remarks)
+                    || !Objects.equals(a.doubanScore, b.doubanScore)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static int remainingCategoryPrefetchBudget(int usedCount) {
+        return Math.max(0, CATEGORY_PREFETCH_BUDGET_PER_SITE - Math.max(0, usedCount));
+    }
+
+    private boolean canPrefetchSourceLibraryCategories() {
+        return active()
+                && a.isTvDevice()
+                && !a.privateMode
+                && a.foreground
+                && site != null
+                && snapshot != null
+                && state != null
+                && !snapshot.categories.isEmpty()
+                && isSourceLibrarySectionVisible()
+                && (libraryAction == null || libraryAction.getVisibility() != View.VISIBLE)
+                && !site.key.equals(a.crashRecoveredDeferredSite)
+                && !SourceController.isConfigOrNetdiskSite(site)
+                && (site.api == null || !site.api.contains("fixture.test"));
+    }
+
+    private void cancelPrefetchFlight(CategoryPrefetchFlight flight, boolean markWedgedIfStuck) {
+        if (flight == null) return;
+        flight.cancelled = true;
+        if (activeCategoryPrefetch == flight) {
+            activeCategoryPrefetch = null;
+        }
+        java.util.concurrent.ScheduledFuture<?> wd = flight.watchdog;
+        flight.watchdog = null;
+        if (wd != null) wd.cancel(false);
+        java.util.concurrent.Future<?> f = flight.future;
+        if (f != null && !f.isDone()) f.cancel(true);
+        flight.done.countDown();
+        if (markWedgedIfStuck) {
+            final Thread stuckWorker = flight.workerThread;
+            if (stuckWorker != null) {
+                flight.wedgeCheck =
+                        LIBRARY_WATCHDOG.schedule(
+                                () -> {
+                                    if (flight.workerThread == stuckWorker) {
+                                        SourceGate.markWedged(stuckWorker);
+                                    }
+                                },
+                                400L,
+                                java.util.concurrent.TimeUnit.MILLISECONDS);
+            }
+        }
+    }
+
+    private void cancelCategoryPrefetch(String keepCategoryId) {
+        if (pendingCategoryPrefetch != null) {
+            a.ui.removeCallbacks(pendingCategoryPrefetch);
+            pendingCategoryPrefetch = null;
+        }
+        if (keepCategoryId == null || keepCategoryId.isEmpty()) {
+            ImageLoader.cancelScope(a, categoryPrefetchImageScope);
+            categoryPrefetchImageScope = ImageLoader.newScope();
+        }
+        CategoryPrefetchFlight flight = activeCategoryPrefetch;
+        if (flight != null) {
+            if (keepCategoryId != null
+                    && !keepCategoryId.isEmpty()
+                    && site != null
+                    && site.key.equals(flight.siteKey)
+                    && keepCategoryId.equals(flight.categoryId)) {
+                return;
+            }
+            cancelPrefetchFlight(flight, true);
+        }
+    }
+
+    private void hydrateCategoryDiskCachesAsync() {
+        if (!active()
+                || a.privateMode
+                || site == null
+                || snapshot == null
+                || state == null
+                || snapshot.categories.isEmpty()
+                || SourceController.isConfigOrNetdiskSite(site)) {
+            return;
+        }
+        final Cms.Site reqSite = site;
+        final State reqState = state;
+        final int reqTicket = ticket;
+        final int reqCacheEpoch = categoryCacheEpoch;
+        final java.io.File cacheDir = a.getCacheDir();
+        final List<String> candidates = new ArrayList<>();
+        final Set<String> seen = new java.util.LinkedHashSet<>();
+        int maxScan = Math.min(8, snapshot.categories.size());
+        for (int i = 0; i < maxScan; i++) {
+            Cms.Category c = snapshot.categories.get(i);
+            if (c != null && !c.id.isEmpty() && !reqState.categoryCache.containsKey(c.id)) {
+                if (seen.add(c.id)) candidates.add(c.id);
+            }
+        }
+        for (Cms.Category c : snapshot.categories) {
+            if (candidates.size() >= 10) break;
+            if (c != null
+                    && !c.id.isEmpty()
+                    && isPriorityLibraryCategoryName(c.name)
+                    && !reqState.categoryCache.containsKey(c.id)) {
+                if (seen.add(c.id)) candidates.add(c.id);
+            }
+        }
+        if (candidates.isEmpty()) return;
+        final int cardWPx = a.dp(Math.max(48, posterWidth));
+        final int cardHPx = a.dp(Math.max(48, posterWidth) * 1.5f);
+        try {
+            RequestScope.submit(
+                    a.worker,
+                    () -> {
+                        long now = System.currentTimeMillis();
+                        final Map<String, DiskCategoryEntry> loaded = new LinkedHashMap<>();
+                        for (String catId : candidates) {
+                            if (reqTicket != ticket || a.isFinishing()) return;
+                            DiskCategoryEntry entry =
+                                    readDiskCategoryCache(cacheDir, reqSite.key, catId, now);
+                            if (entry != null && !entry.listing.videos.isEmpty()) {
+                                loaded.put(catId, entry);
+                            }
+                        }
+                        if (loaded.isEmpty()) return;
+                        a.ui.post(
+                                () -> {
+                                    if (!active()
+                                            || reqTicket != ticket
+                                            || reqCacheEpoch != categoryCacheEpoch
+                                            || reqSite != site
+                                            || reqState != state) {
+                                        return;
+                                    }
+                                    int warmedCats = 0;
+                                    for (Map.Entry<String, DiskCategoryEntry> e :
+                                            loaded.entrySet()) {
+                                        if (!state.categoryCache.containsKey(e.getKey())) {
+                                            state.categoryCache.put(
+                                                    e.getKey(), e.getValue().listing);
+                                            state.categoryCacheTimes.put(
+                                                    e.getKey(), e.getValue().savedAtMs);
+                                            if (a.isTvDevice()
+                                                    && !a.isLowRamTv()
+                                                    && warmedCats < 2) {
+                                                warmedCats++;
+                                                List<Cms.Video> vids = e.getValue().listing.videos;
+                                                int n = Math.min(COLUMNS, vids.size());
+                                                for (int i = 0; i < n; i++) {
+                                                    ImageLoader.preloadDiskCachedPoster(
+                                                            a, vids.get(i).poster, cardWPx, cardHPx);
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+                    });
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+        }
+    }
+
+    private void scheduleCategoryPrefetch(long delayMs) {
+        if (!canPrefetchSourceLibraryCategories()) {
+            return;
+        }
+        if (pendingCategoryPrefetch != null) {
+            a.ui.removeCallbacks(pendingCategoryPrefetch);
+            pendingCategoryPrefetch = null;
+        }
+        final int scheduledTicket = ticket;
+        final Cms.Site scheduledSite = site;
+        final State scheduledState = state;
+        final Runnable task =
+                new Runnable() {
+                    private int deferCount;
+
+                    @Override
+                    public void run() {
+                        if (pendingCategoryPrefetch == this) pendingCategoryPrefetch = null;
+                        if (!canPrefetchSourceLibraryCategories()
+                                || scheduledTicket != ticket
+                                || scheduledSite != site
+                                || scheduledState != state) {
+                            return;
+                        }
+                        if (busy
+                                || navigationBusy
+                                || hasModalDialogOpen()
+                                || activeCategoryPrefetch != null) {
+                            if (deferCount++ < 12) {
+                                pendingCategoryPrefetch = this;
+                                a.ui.postDelayed(this, 900L);
+                            }
+                            return;
+                        }
+                        startNextCategoryPrefetch();
+                    }
+                };
+        pendingCategoryPrefetch = task;
+        a.ui.postDelayed(task, Math.max(0L, delayMs));
+    }
+
+    private void startNextCategoryPrefetch() {
+        if (!canPrefetchSourceLibraryCategories()
+                || busy
+                || navigationBusy
+                || hasModalDialogOpen()
+                || activeCategoryPrefetch != null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        String nextCatId = null;
+        boolean isSwrRevalidate = false;
+        while (!pendingSwrRevalidateCategories.isEmpty()) {
+            String swr = pendingSwrRevalidateCategories.pollFirst();
+            if (swr == null || swr.isEmpty() || categoryPrefetchFailed.contains(swr)) continue;
+            Long ts = state.categoryCacheTimes.get(swr);
+            if (ts == null || now - ts >= CATEGORY_PREFETCH_FRESH_MS) {
+                nextCatId = swr;
+                isSwrRevalidate = true;
+                break;
+            }
+        }
+        if (nextCatId == null) {
+            int remainingBudget = remainingCategoryPrefetchBudget(categoryPrefetchedIds.size());
+            if (remainingBudget <= 0) return;
+            Set<String> freshIds = new HashSet<>();
+            for (Map.Entry<String, Cms.Listing> e : state.categoryCache.entrySet()) {
+                Long ts = state.categoryCacheTimes.get(e.getKey());
+                if (e.getValue() != null
+                        && !e.getValue().videos.isEmpty()
+                        && ts != null
+                        && now - ts < CATEGORY_PREFETCH_FRESH_MS) {
+                    freshIds.add(e.getKey());
+                }
+            }
+            List<String> order =
+                    selectCategoryPrefetchOrder(
+                            snapshot.categories,
+                            state.category,
+                            freshIds,
+                            categoryPrefetchFailed,
+                            remainingBudget);
+            if (order.isEmpty()) return;
+            nextCatId = order.get(0);
+        }
+        final String targetCatId = nextCatId;
+        final boolean swrMode = isSwrRevalidate;
+        final Cms.Site reqSite = site;
+        final State reqState = state;
+        final int reqTicket = ticket;
+        final int reqImageScope = categoryPrefetchImageScope;
+        final java.io.File cacheDir = a.getCacheDir();
+        final CategoryPrefetchFlight flight = new CategoryPrefetchFlight(reqSite.key, targetCatId);
+        activeCategoryPrefetch = flight;
+        final int cardWPx = a.dp(Math.max(48, posterWidth));
+        final int cardHPx = a.dp(Math.max(48, posterWidth) * 1.5f);
+        flight.watchdog =
+                LIBRARY_WATCHDOG.schedule(
+                        () -> {
+                            flight.failed = true;
+                            cancelPrefetchFlight(flight, true);
+                        },
+                        10_000L,
+                        java.util.concurrent.TimeUnit.MILLISECONDS);
+        try {
+            flight.future =
+                    RequestScope.submit(
+                            a.worker,
+                            () -> {
+                                flight.started = true;
+                                flight.workerThread = Thread.currentThread();
+                                RequestScope.configureSearchBudget(10_000L, true);
+                                try {
+                                    if (flight.cancelled
+                                            || reqTicket != ticket
+                                            || a.isFinishing()) {
+                                        return;
+                                    }
+                                    SourceEngine engine = a.engine(reqSite);
+                                    RequestScope.checkCurrent();
+                                    String raw = engine.categoryPrefetch(targetCatId, 1);
+                                    RequestScope.checkCurrent();
+                                    Cms.Listing list = Cms.listing(raw);
+                                    clean(list.videos);
+                                    if (shouldRetrySilentEmptyCategory(
+                                            true,
+                                            false,
+                                            list.videos.size(),
+                                            RequestScope.remainingBudgetMs())) {
+                                        Thread.sleep(220L);
+                                        RequestScope.checkCurrent();
+                                        Cms.Listing retryList =
+                                                Cms.listing(
+                                                        engine.categoryPrefetch(targetCatId, 1));
+                                        clean(retryList.videos);
+                                        if (!retryList.videos.isEmpty()) list = retryList;
+                                    }
+                                    if (list.videos.isEmpty()) {
+                                        flight.failed = true;
+                                        return;
+                                    }
+                                    list.pageCount =
+                                            resolveEffectivePageCount(
+                                                    1,
+                                                    list.pageCount,
+                                                    list.pageCountExplicit,
+                                                    list.videos.size(),
+                                                    MIN_IMPLICIT_PAGE_PROBE_ITEMS);
+                                    if (!a.privateMode && !flight.cancelled) {
+                                        writeDiskCategoryCache(
+                                                cacheDir, reqSite.key, targetCatId, list);
+                                    }
+                                    flight.listing = list;
+                                } catch (Throwable ignored) {
+                                    flight.failed = true;
+                                } finally {
+                                    flight.workerThread = null;
+                                    java.util.concurrent.ScheduledFuture<?> wd = flight.watchdog;
+                                    flight.watchdog = null;
+                                    if (wd != null) wd.cancel(false);
+                                    java.util.concurrent.ScheduledFuture<?> wc = flight.wedgeCheck;
+                                    flight.wedgeCheck = null;
+                                    if (wc != null) wc.cancel(false);
+                                    flight.done.countDown();
+                                    a.ui.post(
+                                            () -> {
+                                                if (activeCategoryPrefetch == flight) {
+                                                    activeCategoryPrefetch = null;
+                                                }
+                                                if (!active()
+                                                        || reqTicket != ticket
+                                                        || reqSite != site
+                                                        || reqState != state) {
+                                                    return;
+                                                }
+                                                if (flight.listing != null
+                                                        && !flight.listing.videos.isEmpty()) {
+                                                    if (!swrMode) {
+                                                        categoryPrefetchedIds.add(targetCatId);
+                                                    }
+                                                    Cms.Listing previous =
+                                                            state.categoryCache.get(targetCatId);
+                                                    state.categoryCache.put(
+                                                            targetCatId, flight.listing);
+                                                    state.categoryCacheTimes.put(
+                                                            targetCatId,
+                                                            System.currentTimeMillis());
+                                                    if (a.isTvDevice()
+                                                            && !a.isLowRamTv()
+                                                            && a.foreground
+                                                            && !busy
+                                                            && !navigationBusy
+                                                            && reqImageScope
+                                                                    == categoryPrefetchImageScope) {
+                                                        int warmCount =
+                                                                Math.min(
+                                                                        COLUMNS,
+                                                                        flight.listing.videos
+                                                                                .size());
+                                                        for (int i = 0; i < warmCount; i++) {
+                                                            ImageLoader.loadPosterBitmap(
+                                                                    a,
+                                                                    flight.listing.videos.get(i)
+                                                                            .poster,
+                                                                    cardWPx,
+                                                                    cardHPx,
+                                                                    reqTicket,
+                                                                    reqImageScope,
+                                                                    null,
+                                                                    bmp -> {});
+                                                        }
+                                                    }
+                                                    if (swrMode
+                                                            && targetCatId.equals(state.category)
+                                                            && state.selectedFilters.isEmpty()
+                                                            && state.page == 1
+                                                            && state.windowStart == 0
+                                                            && !busy
+                                                            && !navigationBusy
+                                                            && focusedLibraryRowIndex() < 0
+                                                            && !sameListingContent(
+                                                                    previous, flight.listing)) {
+                                                        state.videos.clear();
+                                                        state.videos.addAll(flight.listing.videos);
+                                                        state.pages =
+                                                                Math.max(
+                                                                        1,
+                                                                        flight.listing.pageCount);
+                                                        state.ready = true;
+                                                        drawGrid(false);
+                                                    }
+                                                } else if (flight.failed && !flight.cancelled) {
+                                                    categoryPrefetchFailed.add(targetCatId);
+                                                }
+                                                if (!flight.cancelled
+                                                        && !busy
+                                                        && canPrefetchSourceLibraryCategories()) {
+                                                    scheduleCategoryPrefetch(450L);
+                                                }
+                                            });
+                                }
+                            });
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            cancelPrefetchFlight(flight, false);
         }
     }
 
@@ -4803,6 +5569,7 @@ final class HomeScreen {
     void pauseForOccludedPage() {
         a.ui.removeCallbacks(settleNavigation);
         cancelPendingAutoOpenSourceLibrary();
+        cancelCategoryPrefetch(null);
         navigationBusy = false;
         rapidNavBurstActive = false;
         rapidNavKeyStreak = 0;
@@ -4848,8 +5615,13 @@ final class HomeScreen {
                 && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             String activeCat = state.category == null ? "" : state.category;
             Cms.Listing keep = state.categoryCache.get(activeCat);
+            Long keepTime = state.categoryCacheTimes.get(activeCat);
             state.categoryCache.clear();
-            if (keep != null) state.categoryCache.put(activeCat, keep);
+            state.categoryCacheTimes.clear();
+            if (keep != null) {
+                state.categoryCache.put(activeCat, keep);
+                if (keepTime != null) state.categoryCacheTimes.put(activeCat, keepTime);
+            }
         }
         if (content != null
                 && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
@@ -6202,12 +6974,14 @@ final class HomeScreen {
                     initial.videos.addAll(snapshot.videos);
                     initial.pageCount = snapshot.pages;
                     state.categoryCache.put(snapshot.skip, initial);
+                    state.categoryCacheTimes.put(snapshot.skip, snapshot.time);
                 }
             } else {
                 state.category = "";
             }
         }
         buildTabs();
+        hydrateCategoryDiskCachesAsync();
         refreshSubscriptionHeroIfNeeded();
         boolean switchAnchorActive =
                 pendingSwitchAnchor != null
@@ -6251,6 +7025,9 @@ final class HomeScreen {
                         snapshot != null && !snapshot.recommendationsPending && state.ready);
             }
         }
+        if (allowSourceRequest && snapshot != null && !snapshot.categories.isEmpty()) {
+            scheduleCategoryPrefetch(950L);
+        }
     }
 
     static boolean canRenderCachedCategory(State state, Snapshot snapshot) {
@@ -6262,8 +7039,32 @@ final class HomeScreen {
 
     void reloadCurrentCategory() {
         if (!active() || site == null) return;
+        cancelCategoryPrefetch(null);
+        categoryCacheEpoch++;
+        categoryPrefetchFailed.clear();
+        categoryPrefetchedIds.clear();
+        pendingSwrRevalidateCategories.clear();
         a.homeData.remove(site.key);
         state.categoryCache.clear();
+        state.categoryCacheTimes.clear();
+        final String targetCat = state.category == null ? "" : state.category;
+        final String targetSiteKey = site.key;
+        if (!a.privateMode && !targetCat.isEmpty()) {
+            try {
+                RequestScope.submit(
+                        a.worker,
+                        () -> {
+                            try {
+                                java.io.File catFile =
+                                        categoryCacheFile(
+                                                a.getCacheDir(), targetSiteKey, targetCat, false);
+                                if (catFile != null && catFile.exists()) catFile.delete();
+                            } catch (Throwable ignored) {
+                            }
+                        });
+            } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            }
+        }
         if (state.category.isEmpty() && snapshot != null && !snapshot.skip.isEmpty()) {
             state.category = snapshot.skip;
         }
@@ -6353,11 +7154,39 @@ final class HomeScreen {
         return definitions;
     }
 
+    static final int TV_FILTER_TOGGLE_FOCUS_FILL = 0x94243854;
+    static final int TV_FILTER_TOGGLE_ACTIVE_FOCUS_FILL = 0xaa2563eb;
+
+    static boolean shouldToggleFiltersOnCategoryClick(
+            boolean tvDevice, boolean isConfigOrNetdisk, String categoryId) {
+        return tvDevice && !isConfigOrNetdisk && categoryId != null && !categoryId.isEmpty();
+    }
+
+    private boolean isReducedTransparency() {
+        return a != null
+                && a.prefs != null
+                && a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
+    }
+
     void styleFilterToggle(boolean focused) {
         if (filterToggle == null) return;
         boolean hasActive = state != null && !state.selectedFilters.isEmpty();
-        int idleFill = hasActive ? 0xaa2563eb : 0x66344352;
-        int focusFill = hasActive ? 0xff3b82f6 : 0xff344452;
+        boolean tv = a.isTvDevice();
+        boolean rt = tv && isReducedTransparency();
+        int idleFill =
+                rt
+                        ? (hasActive ? 0xff1d4ed8 : 0xff222a36)
+                        : (hasActive
+                                ? (tv ? 0x7a2b7bf6 : 0xaa2563eb)
+                                : (tv ? 0x26ffffff : 0x66344352));
+        int focusFill =
+                rt
+                        ? (hasActive ? 0xff2563eb : 0xff354353)
+                        : (tv
+                                ? (hasActive
+                                        ? TV_FILTER_TOGGLE_ACTIVE_FOCUS_FILL
+                                        : TV_FILTER_TOGGLE_FOCUS_FILL)
+                                : (hasActive ? 0xff3b82f6 : 0xff344452));
         FocusMotion.style(
                 a,
                 filterToggle,
@@ -6365,10 +7194,10 @@ final class HomeScreen {
                 idleFill,
                 focusFill,
                 17,
-                hasActive ? Color.WHITE : 0xffd7e2ed,
+                hasActive ? Color.WHITE : (tv ? 0xffeef4fc : 0xffd7e2ed),
                 Color.WHITE,
                 true,
-                1.02f);
+                tv ? 1.035f : 1.02f);
     }
 
     void updateFilterToggle() {
@@ -6392,7 +7221,33 @@ final class HomeScreen {
                 || "home-earlier".equals(focusTag);
     }
 
+    boolean collapseExpandedFiltersOnBack() {
+        if (!active() || !a.isTvDevice() || state == null || !state.filtersExpanded) {
+            return false;
+        }
+        boolean wasApplying = applyingFilters;
+        applyingFilters = true;
+        try {
+            state.filtersExpanded = false;
+            if (inlineFilters != null) inlineFilters.render();
+            updateTabs();
+            wireNavigation();
+            View tab = selectedTab();
+            if (tab != null && tab.isShown()) {
+                if (a.current != null && tab.getTag() != null) {
+                    a.current.focus = String.valueOf(tab.getTag());
+                }
+                tab.requestFocus();
+                scrollCategoryIntoView(tab);
+            }
+        } finally {
+            applyingFilters = wasApplying;
+        }
+        return true;
+    }
+
     boolean returnLibraryToCategories() {
+        if (collapseExpandedFiltersOnBack()) return true;
         if (!active() || a.root == null || a.scroll == null) return false;
         View focus = a.getCurrentFocus();
         String tag = focus == null ? "" : String.valueOf(focus.getTag());
@@ -6433,17 +7288,31 @@ final class HomeScreen {
         if (snapshot == null || SourceController.isConfigOrNetdiskSite(site)) return;
         if (a.isTvDevice()) {
             if (state.category.isEmpty() && !snapshot.categories.isEmpty()) {
+                String firstCat = "";
+                for (Cms.Category c : snapshot.categories) {
+                    if (c != null && c.id != null && !c.id.isEmpty()) {
+                        firstCat = c.id;
+                        break;
+                    }
+                }
+                if (firstCat.isEmpty()) {
+                    a.toast("当前片源暂无可筛选的分类");
+                    return;
+                }
                 boolean wasApplying = applyingFilters;
                 applyingFilters = true;
                 try {
-                    String firstCat = snapshot.categories.get(0).id;
-                    state.category = firstCat;
-                    state.filtersExpanded = true;
                     state.ready = false;
                     busy = false;
-                    choose(firstCat, false);
-                    View target = inlineFilters.firstSelectedChip();
-                    if (target != null) target.requestFocus();
+                    choose(firstCat, false, true);
+                    View target =
+                            inlineFilters != null ? inlineFilters.firstSelectedChip() : null;
+                    if (target != null) {
+                        if (a.current != null && target.getTag() != null) {
+                            a.current.focus = String.valueOf(target.getTag());
+                        }
+                        target.requestFocus();
+                    }
                 } finally {
                     applyingFilters = wasApplying;
                 }
@@ -6462,7 +7331,12 @@ final class HomeScreen {
                 wireNavigation();
                 if (state.filtersExpanded) {
                     View target = inlineFilters.firstSelectedChip();
-                    if (target != null) target.requestFocus();
+                    if (target != null) {
+                        if (a.current != null && target.getTag() != null) {
+                            a.current.focus = String.valueOf(target.getTag());
+                        }
+                        target.requestFocus();
+                    }
                 }
             } finally {
                 applyingFilters = wasApplying;
@@ -6517,6 +7391,31 @@ final class HomeScreen {
         }
     }
 
+    /**
+     * Pure-JVM TV category tab-focus debounce policy: keeps cached tab hops snappy while waiting
+     * past normal remote tap cadence (150-300ms) before launching uncached spider HTTP calls,
+     * preventing rapid D-pad sweeps from flooding and aborting HTTP/2 streams.
+     */
+    static long categoryFocusDebounceMs(boolean cached, boolean reduced) {
+        if (cached) {
+            return reduced ? 0L : 50L;
+        }
+        return 360L;
+    }
+
+    static boolean shouldRetrySilentEmptyCategory(
+            boolean firstPage, boolean hasFilters, int videoCount, long remainingBudgetMs) {
+        return firstPage && !hasFilters && videoCount == 0 && remainingBudgetMs > 4_000L;
+    }
+
+    private boolean isCategoryTabCached(String id) {
+        if (snapshot == null || state == null) return false;
+        if (id == null || id.isEmpty()) {
+            return !snapshot.recommendationsPending;
+        }
+        return state.selectedFilters.isEmpty() && state.categoryCache.containsKey(id);
+    }
+
     void addTab(String label, String id, int index) {
         TextView button =
                 pill(
@@ -6527,6 +7426,37 @@ final class HomeScreen {
                                 a.ui.removeCallbacks(pendingTabSwitch);
                                 pendingTabSwitch = null;
                             }
+                            if (shouldToggleFiltersOnCategoryClick(
+                                    a.isTvDevice(),
+                                    SourceController.isConfigOrNetdiskSite(site),
+                                    id)) {
+                                if (id.equals(state.category)) {
+                                    if (state.categoryFailed || (!state.ready && !busy)) {
+                                        choose(id, true, state.filtersExpanded);
+                                    } else {
+                                        showFilters();
+                                    }
+                                } else {
+                                    boolean wasApplying = applyingFilters;
+                                    applyingFilters = true;
+                                    try {
+                                        choose(id, true, true);
+                                        if (inlineFilters != null) {
+                                            View target = inlineFilters.firstSelectedChip();
+                                            if (target != null) {
+                                                if (a.current != null && target.getTag() != null) {
+                                                    a.current.focus =
+                                                            String.valueOf(target.getTag());
+                                                }
+                                                target.requestFocus();
+                                            }
+                                        }
+                                    } finally {
+                                        applyingFilters = wasApplying;
+                                    }
+                                }
+                                return;
+                            }
                             choose(id, true);
                         });
         tabIds.put(button, id);
@@ -6534,7 +7464,21 @@ final class HomeScreen {
                 (v, f) -> {
                     styleTab(button);
                     filters.invalidate();
-                    if (!f || buildingTabs || applyingFilters || !a.isTvDevice() || !active())
+                    if (!f) {
+                        if (a.isTvDevice() && active() && filters != null) {
+                            filters.post(
+                                    () -> {
+                                        if (active()
+                                                && filters != null
+                                                && !filters.hasFocus()) {
+                                            View sel = selectedTab();
+                                            if (sel != null) filters.selection.select(sel);
+                                        }
+                                    });
+                        }
+                        return;
+                    }
+                    if (buildingTabs || applyingFilters || !a.isTvDevice() || !active())
                         return;
                     filters.selection.select(button);
                     scrollCategoryIntoView(button);
@@ -6543,7 +7487,8 @@ final class HomeScreen {
                         pendingTabSwitch = null;
                     }
                     if (!id.equals(state.category)) {
-                        if (a.reduced) {
+                        long delayMs = categoryFocusDebounceMs(isCategoryTabCached(id), a.reduced);
+                        if (delayMs <= 0L) {
                             choose(id, true);
                         } else {
                             pendingTabSwitch =
@@ -6555,7 +7500,7 @@ final class HomeScreen {
                                             choose(id, true);
                                         }
                                     };
-                            a.ui.postDelayed(pendingTabSwitch, 110);
+                            a.ui.postDelayed(pendingTabSwitch, delayMs);
                         }
                     }
                 });
@@ -6584,6 +7529,7 @@ final class HomeScreen {
 
     void styleCategory(TextView b, boolean selected) {
         b.setSelected(selected);
+        boolean tvFocused = a.isTvDevice() && b.hasFocus();
         FocusMotion.style(
                 a,
                 b,
@@ -6596,7 +7542,16 @@ final class HomeScreen {
                 false,
                 1f);
         b.setBackground(null);
-        b.setTextColor(selected ? Color.WHITE : 0xffc8d0df);
+        if (tvFocused) {
+            b.setTextColor(Color.WHITE);
+            b.setTypeface(null, Typeface.BOLD);
+        } else if (selected) {
+            b.setTextColor(Color.WHITE);
+            b.setTypeface(null, Typeface.BOLD);
+        } else {
+            b.setTextColor(a.isTvDevice() ? 0xd0dbe4f2 : 0xffc8d0df);
+            b.setTypeface(null, Typeface.NORMAL);
+        }
         if (selected) {
             filters.selection.select(b);
             scrollCategoryIntoView(b);
@@ -6669,9 +7624,11 @@ final class HomeScreen {
                 boolean hidden = false;
                 String name = "更多分类";
                 int visibleLimit =
-                        SourceController.isConfigOrNetdiskSite(site)
-                                ? Math.min(16, snapshot.categories.size())
-                                : 4;
+                        a.isTvDevice()
+                                ? Math.min(128, snapshot.categories.size())
+                                : (SourceController.isConfigOrNetdiskSite(site)
+                                        ? Math.min(16, snapshot.categories.size())
+                                        : 4);
                 for (int i = visibleLimit; i < snapshot.categories.size(); i++)
                     if (snapshot.categories.get(i).id.equals(state.category)) {
                         hidden = true;
@@ -6683,12 +7640,14 @@ final class HomeScreen {
                 if (hidden) styleCategory(b, true);
                 else {
                     b.setSelected(false);
+                    boolean tv = a.isTvDevice();
+                    boolean rt = tv && isReducedTransparency();
                     FocusMotion.style(
                             a,
                             b,
                             b.hasFocus(),
-                            0xff24242b,
-                            0xff36363e,
+                            tv ? (rt ? 0xff222a36 : 0x26ffffff) : 0xff24242b,
+                            tv ? (rt ? 0xff354353 : TV_FILTER_TOGGLE_FOCUS_FILL) : 0xff36363e,
                             Math.round(17 * navScale),
                             MainActivity.WHITE,
                             MainActivity.WHITE,
@@ -6707,9 +7666,35 @@ final class HomeScreen {
         return tabs.isEmpty() ? source : tabs.get(0);
     }
 
+    void chooseFromInlineFilterCategory(String categoryId) {
+        if (categoryId == null || categoryId.isEmpty() || state == null) return;
+        if (categoryId.equals(state.category)) return;
+        String focusTag = InlineFilters.CATEGORY_CHIP_TAG_PREFIX + categoryId;
+        boolean wasApplying = applyingFilters;
+        applyingFilters = true;
+        try {
+            if (a.current != null) a.current.focus = focusTag;
+            choose(categoryId, true, true);
+            View chip =
+                    inlineFilters != null ? inlineFilters.findViewWithTag(focusTag) : null;
+            if (chip == null && inlineFilters != null) {
+                chip = inlineFilters.firstSelectedChip();
+            }
+            if (chip != null) chip.requestFocus();
+        } finally {
+            applyingFilters = wasApplying;
+        }
+    }
+
     void choose(String category, boolean user) {
+        choose(category, user, false);
+    }
+
+    void choose(String category, boolean user, boolean keepFiltersExpanded) {
         if (category.equals(state.category) && (state.ready || busy)) return;
         a.cancelPageRequests();
+        a.cancelDetailPrefetch();
+        cancelCategoryPrefetch(category);
         replaceLoadWatchdog(null);
         request++;
         busy = false;
@@ -6726,9 +7711,11 @@ final class HomeScreen {
         }
         state.category = category;
         if (a.isTvDevice()) {
-            if (category.isEmpty()
-                    || SourceController.isConfigOrNetdiskSite(site)
-                    || categoryChanged) {
+            if (category.isEmpty() || SourceController.isConfigOrNetdiskSite(site)) {
+                state.filtersExpanded = false;
+            } else if (keepFiltersExpanded) {
+                state.filtersExpanded = true;
+            } else if (categoryChanged) {
                 state.filtersExpanded = false;
             }
         }
@@ -6771,7 +7758,7 @@ final class HomeScreen {
         more.setVisibility(View.GONE);
         updateTabs();
         wireNavigation();
-        if (user) {
+        if (user && !keepFiltersExpanded) {
             View tab = selectedTab();
             if (a.current != null) {
                 a.current.focus = String.valueOf(tab.getTag());
@@ -6790,6 +7777,8 @@ final class HomeScreen {
                 bar.requestRectangleOnScreen(
                         new Rect(0, -a.dp(8), bar.getWidth(), bar.getHeight()), false);
             }
+        } else if (keepFiltersExpanded && a.isTvDevice()) {
+            scrollCategoryIntoView(selectedTab());
         }
         if (category.isEmpty() && snapshot.recommendationsPending) {
             loadHome();
@@ -6800,14 +7789,22 @@ final class HomeScreen {
             state.pages = snapshot.skip.isEmpty() ? 1 : snapshot.pages;
             state.ready = true;
             drawGrid(false);
-            if (!user) restoreFocus();
+            if (!user && !keepFiltersExpanded) restoreFocus();
         } else if (state.selectedFilters.isEmpty() && state.categoryCache.containsKey(category)) {
             Cms.Listing cached = state.categoryCache.get(category);
             state.videos.addAll(cached.videos);
             state.pages = Math.max(1, cached.pageCount);
             state.ready = true;
             drawGrid(false);
-            if (!user) restoreFocus();
+            if (!user && !keepFiltersExpanded) restoreFocus();
+            Long cachedAt = state.categoryCacheTimes.get(category);
+            if (cachedAt == null
+                    || System.currentTimeMillis() - cachedAt >= CATEGORY_PREFETCH_FRESH_MS) {
+                if (!pendingSwrRevalidateCategories.contains(category)) {
+                    pendingSwrRevalidateCategories.addFirst(category);
+                }
+            }
+            scheduleCategoryPrefetch(650L);
         } else loadCategory(true);
     }
 
@@ -6857,13 +7854,26 @@ final class HomeScreen {
                 new java.util.concurrent.atomic.AtomicReference<>();
         final java.util.concurrent.atomic.AtomicReference<java.util.concurrent.Future<?>>
                 catFutureRef = new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<java.util.concurrent.ScheduledFuture<?>>
+                catWedgeCheckRef = new java.util.concurrent.atomic.AtomicReference<>();
         final java.util.concurrent.ScheduledFuture<?> catWatchdog =
                 LIBRARY_WATCHDOG.schedule(
                         () -> {
                             if (!catSettled.compareAndSet(false, true)) return;
-                            SourceGate.markWedged(catWorker.get());
                             java.util.concurrent.Future<?> f = catFutureRef.get();
                             if (f != null) f.cancel(true);
+                            final Thread timedOutWorker = catWorker.get();
+                            if (timedOutWorker != null) {
+                                catWedgeCheckRef.set(
+                                        LIBRARY_WATCHDOG.schedule(
+                                                () -> {
+                                                    if (catWorker.get() == timedOutWorker) {
+                                                        SourceGate.markWedged(timedOutWorker);
+                                                    }
+                                                },
+                                                400L,
+                                                java.util.concurrent.TimeUnit.MILLISECONDS));
+                            }
                             AppLog.w(
                                     "HomeScreen",
                                     "loadCategory watchdog timed out for " + reqSite.key,
@@ -6909,23 +7919,121 @@ final class HomeScreen {
                             RequestScope.configureSearchBudget(LIBRARY_CATEGORY_BUDGET_MS, true);
                             try {
                                 timing.dispatched = android.os.SystemClock.elapsedRealtime();
-                                SourceEngine engine = a.engine(reqSite);
-                                timing.engineReady = android.os.SystemClock.elapsedRealtime();
-                                long[] phases = new long[2];
-                                String raw =
-                                        SourceGate.measured(
-                                                phases,
-                                                () ->
-                                                        engine.category(
-                                                                effectiveCategory,
-                                                                page,
-                                                                remoteFilters));
-                                timing.returned = android.os.SystemClock.elapsedRealtime();
-                                timing.gateWaitNanos = phases[0];
-                                timing.delegateNanos = phases[1];
-                                RequestScope.checkCurrent();
-                                Cms.Listing list = Cms.listing(raw);
-                                clean(list.videos);
+                                SourceEngine engine = null;
+                                Cms.Listing list = null;
+                                boolean fromCoalescedPrefetch = false;
+                                if (first && selections.isEmpty() && subMatch == null) {
+                                    CategoryPrefetchFlight inflight = activeCategoryPrefetch;
+                                    if (inflight != null
+                                            && !inflight.cancelled
+                                            && reqSite.key.equals(inflight.siteKey)
+                                            && category.equals(inflight.categoryId)) {
+                                        if (!inflight.started) {
+                                            cancelPrefetchFlight(inflight, false);
+                                        } else {
+                                            long waitMs =
+                                                    Math.min(
+                                                            10_000L,
+                                                            Math.max(
+                                                                    500L,
+                                                                    RequestScope
+                                                                            .remainingBudgetMs()));
+                                            boolean completed =
+                                                    inflight.done.await(
+                                                            waitMs,
+                                                            java.util.concurrent.TimeUnit
+                                                                    .MILLISECONDS);
+                                            RequestScope.checkCurrent();
+                                            if (!completed) {
+                                                Thread stuck = inflight.workerThread;
+                                                cancelPrefetchFlight(inflight, false);
+                                                if (stuck != null) SourceGate.markWedged(stuck);
+                                                throw new java.io.IOException(
+                                                        "分类响应超时，请重试或切换其他线路");
+                                            }
+                                            if (inflight.listing != null
+                                                    && !inflight.listing.videos.isEmpty()) {
+                                                list = inflight.listing;
+                                                fromCoalescedPrefetch = true;
+                                                timing.engineReady =
+                                                        android.os.SystemClock.elapsedRealtime();
+                                                timing.returned = timing.engineReady;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (list == null) {
+                                    engine = a.engine(reqSite);
+                                    final SourceEngine activeEngine = engine;
+                                    timing.engineReady = android.os.SystemClock.elapsedRealtime();
+                                    long[] phases = new long[2];
+                                    String raw =
+                                            SourceGate.measured(
+                                                    phases,
+                                                    () ->
+                                                            activeEngine.category(
+                                                                    effectiveCategory,
+                                                                    page,
+                                                                    remoteFilters));
+                                    timing.returned = android.os.SystemClock.elapsedRealtime();
+                                    timing.gateWaitNanos = phases[0];
+                                    timing.delegateNanos = phases[1];
+                                    RequestScope.checkCurrent();
+                                    list = Cms.listing(raw);
+                                    clean(list.videos);
+                                    // Some CatVod spiders swallow transient HTTP/2 RST_STREAM or
+                                    // read resets and return "{}" / {"list":[]} on page 1; retry
+                                    // once cleanly if we were not cancelled and still have ample
+                                    // budget.
+                                    if (shouldRetrySilentEmptyCategory(
+                                            first,
+                                            !selections.isEmpty(),
+                                            list.videos.size(),
+                                            RequestScope.remainingBudgetMs())) {
+                                        try {
+                                            Thread.sleep(220L);
+                                        } catch (InterruptedException ie) {
+                                            Thread.currentThread().interrupt();
+                                            throw ie;
+                                        }
+                                        RequestScope.checkCurrent();
+                                        String retryRaw =
+                                                SourceGate.measured(
+                                                        phases,
+                                                        () ->
+                                                                activeEngine.category(
+                                                                        effectiveCategory,
+                                                                        page,
+                                                                        remoteFilters));
+                                        timing.returned = android.os.SystemClock.elapsedRealtime();
+                                        timing.gateWaitNanos = phases[0];
+                                        timing.delegateNanos = phases[1];
+                                        RequestScope.checkCurrent();
+                                        Cms.Listing retryList = Cms.listing(retryRaw);
+                                        clean(retryList.videos);
+                                        if (!retryList.videos.isEmpty()) {
+                                            list = retryList;
+                                        }
+                                    }
+                                }
+                                if (first
+                                        && !fromCoalescedPrefetch
+                                        && !a.privateMode
+                                        && selections.isEmpty()
+                                        && !list.videos.isEmpty()) {
+                                    Cms.Listing diskCopy = new Cms.Listing();
+                                    diskCopy.videos.addAll(list.videos);
+                                    diskCopy.pageCount =
+                                            resolveEffectivePageCount(
+                                                    1,
+                                                    list.pageCount,
+                                                    list.pageCountExplicit,
+                                                    list.videos.size(),
+                                                    MIN_IMPLICIT_PAGE_PROBE_ITEMS);
+                                    diskCopy.pageCountExplicit = list.pageCountExplicit;
+                                    writeDiskCategoryCache(
+                                            a.getCacheDir(), reqSite.key, category, diskCopy);
+                                }
                                 int received = list.videos.size();
                                 boolean remoteIgnored =
                                         !selections.isEmpty()
@@ -6977,6 +8085,7 @@ final class HomeScreen {
                                         && received > 0
                                         && resolvedPage < resolvedPageCount
                                         && scanned < 6) {
+                                    if (engine == null) engine = a.engine(reqSite);
                                     int nextPage = resolvedPage + 1;
                                     String extraRaw =
                                             engine.category(
@@ -7016,6 +8125,7 @@ final class HomeScreen {
                                 }
                                 final int finalPage = resolvedPage;
                                 final int finalPageCount = resolvedPageCount;
+                                final boolean finalPageCountExplicit = list.pageCountExplicit;
                                 final boolean finalLocalFallback = localScan;
                                 final String filterNote;
                                 if (selections.isEmpty()) {
@@ -7144,9 +8254,13 @@ final class HomeScreen {
                                                             cached.videos.addAll(state.videos);
                                                             cached.pageCount = state.pages;
                                                             cached.pageCountExplicit =
-                                                                    list.pageCountExplicit;
+                                                                    finalPageCountExplicit;
                                                             state.categoryCache.put(
                                                                     category, cached);
+                                                            state.categoryCacheTimes.put(
+                                                                    category,
+                                                                    System.currentTimeMillis());
+                                                            categoryPrefetchFailed.remove(category);
                                                         }
                                                         // Keep focus on the button until the first
                                                         // new card exists, and restore focus to the
@@ -7159,6 +8273,24 @@ final class HomeScreen {
                                                                         ? "home-video:" + focusIndex
                                                                         : null;
                                                         drawGrid(!first && !changedWindow);
+                                                        if (first
+                                                                && a.isTvDevice()
+                                                                && state.filtersExpanded
+                                                                && inlineFilters != null) {
+                                                            inlineFilters.render();
+                                                            wireNavigation();
+                                                        }
+                                                        if (first
+                                                                && selections.isEmpty()
+                                                                && state.videos.isEmpty()
+                                                                && (panSearchWorkbench == null
+                                                                        || panSearchWorkbench
+                                                                                        .getVisibility()
+                                                                                != View.VISIBLE)) {
+                                                            more.setText("重新加载");
+                                                            more.setVisibility(View.VISIBLE);
+                                                            wireNavigation();
+                                                        }
                                                         if (activeHeroFromSubscription
                                                                 && (activeHeroList == null
                                                                         || activeHeroList
@@ -7185,6 +8317,9 @@ final class HomeScreen {
                                                                 && a.current.focus.startsWith(
                                                                         "home-video:")) {
                                                             restoreFocus();
+                                                        }
+                                                        if (first) {
+                                                            scheduleCategoryPrefetch(750L);
                                                         }
                                                         if (traceLoadMore) {
                                                             long uiUs =
@@ -7267,6 +8402,9 @@ final class HomeScreen {
                             } finally {
                                 catWatchdog.cancel(false);
                                 catWorker.set(null);
+                                java.util.concurrent.ScheduledFuture<?> wc =
+                                        catWedgeCheckRef.getAndSet(null);
+                                if (wc != null) wc.cancel(false);
                             }
                         });
         catFutureRef.set(catFuture);
@@ -7724,6 +8862,9 @@ final class HomeScreen {
                 forceGridRowAppend
                         ? Long.MAX_VALUE
                         : (tvOffscreenInitial ? 4000000L : (start == 0 ? 12000000L : 5000000L));
+        int atomicRowCap = a.isLowRamTv() ? Math.min(COLUMNS, 4) : COLUMNS;
+        int minAtomicEnd =
+                (!tvOffscreenInitial && start == 0) ? Math.min(windowEnd(), atomicRowCap) : start;
         long batchStarted = System.nanoTime();
         for (int index = start; index < windowEnd() && index < start + batchCount; index++) {
             int column = (index - state.windowStart) % COLUMNS;
@@ -7753,7 +8894,9 @@ final class HomeScreen {
             row.addView(card, column, size);
             focusRow.add(card);
             end = index + 1;
-            if (!forceGridRowAppend && System.nanoTime() - batchStarted >= budgetNs) break;
+            if (!forceGridRowAppend
+                    && end >= minAtomicEnd
+                    && System.nanoTime() - batchStarted >= budgetNs) break;
         }
         if (MainActivity.isHomePerfLogEnabled()) {
             long nowNs = System.nanoTime();
@@ -7818,8 +8961,8 @@ final class HomeScreen {
             boolean moreShownBefore = more.isShown();
             updateMore();
             updateFilterContinueButton();
-            if (more.isShown() != moreShownBefore && !rows.isEmpty()) {
-                wireGridRowsFrom(rows.size() - 1);
+            if (more.isShown() != moreShownBefore) {
+                wireNavigation(rows.isEmpty() ? 0 : rows.size() - 1);
             }
             if (restore
                     && a.current != null
@@ -8004,21 +9147,26 @@ final class HomeScreen {
         focusable(b, tag);
         b.setOnClickListener(v -> action.run());
         if (a.isTvDevice()) {
+            boolean rt = isReducedTransparency();
+            int idleBg = rt ? 0xff222a36 : 0x26ffffff;
+            int focusBg = rt ? 0xff354353 : TV_FILTER_TOGGLE_FOCUS_FILL;
             FocusMotion.style(
-                    a, b, false, 0x24ffffff, 0xfff5f5f7, radius, 0xffe8eef7, 0xff111318, false, 1f);
+                    a, b, false, idleBg, focusBg, radius, 0xffe8eef7, Color.WHITE, true, 1f);
             b.setOnFocusChangeListener(
-                    (v, f) ->
-                            FocusMotion.style(
-                                    a,
-                                    b,
-                                    f,
-                                    0x24ffffff,
-                                    0xfff5f5f7,
-                                    radius,
-                                    0xffe8eef7,
-                                    0xff111318,
-                                    false,
-                                    1f));
+                    (v, f) -> {
+                        boolean curRt = isReducedTransparency();
+                        FocusMotion.style(
+                                a,
+                                b,
+                                f,
+                                curRt ? 0xff222a36 : 0x26ffffff,
+                                curRt ? 0xff354353 : TV_FILTER_TOGGLE_FOCUS_FILL,
+                                radius,
+                                0xffe8eef7,
+                                Color.WHITE,
+                                true,
+                                1f);
+                    });
         } else {
             b.setBackground(a.bg(0xff24242b, radius));
             b.setOnFocusChangeListener((v, f) -> outline(b, f, radius, 0xff24242b));
@@ -8316,11 +9464,19 @@ final class HomeScreen {
                     tabs.isEmpty() ? libraryAction.getId() : selectedTab().getId());
             if (tabs.isEmpty()) source.setNextFocusDownId(libraryAction.getId());
         }
+        View panPrimaryBtn =
+                panSearchWorkbench != null && panSearchWorkbench.isShown()
+                        ? panSearchWorkbench.findViewWithTag("pan-search-primary")
+                        : null;
         int contentDownId =
                 earlier.isShown()
                         ? earlier.getId()
                         : rows.isEmpty()
-                                ? (more.isShown() ? more.getId() : -1)
+                                ? (more.isShown()
+                                        ? more.getId()
+                                        : (panPrimaryBtn != null && panPrimaryBtn.isShown()
+                                                ? panPrimaryBtn.getId()
+                                                : -1))
                                 : rows.get(0).get(0).getId();
         boolean inlineExpanded = inlineFilters != null && inlineFilters.expanded();
         boolean inlineSummary = inlineFilters != null && inlineFilters.summaryShown();
@@ -8456,6 +9612,9 @@ final class HomeScreen {
         earlier.setNextFocusDownId(rows.isEmpty() ? more.getId() : rows.get(0).get(0).getId());
         more.setNextFocusUpId(
                 rows.isEmpty() ? aboveGridId : rows.get(rows.size() - 1).get(0).getId());
+        if (panPrimaryBtn != null && panPrimaryBtn.isShown()) {
+            panPrimaryBtn.setNextFocusUpId(aboveGridId);
+        }
     }
 
     private static class CuratedShelfViewport extends android.widget.HorizontalScrollView {
@@ -9034,6 +10193,22 @@ final class HomeScreen {
             }
             home.recordNavKeyDown(event.getRepeatCount());
             home.beginNavigation();
+            if (key == android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                    && home.pendingTabSwitch != null
+                    && home.tabIds.containsKey(focus)) {
+                String targetId = home.tabIds.get(focus);
+                if (targetId != null
+                        && home.state != null
+                        && !targetId.equals(home.state.category)) {
+                    boolean cached = home.isCategoryTabCached(targetId);
+                    a.ui.removeCallbacks(home.pendingTabSwitch);
+                    home.pendingTabSwitch = null;
+                    home.choose(targetId, true);
+                    if (!cached) {
+                        return true;
+                    }
+                }
+            }
             if (home.moveBetweenShelves(focus, key)) return true;
         }
         int id =
@@ -9142,18 +10317,24 @@ final class HomeScreen {
     }
 
     void styleSource(boolean focused) {
+        boolean tv = a.isTvDevice();
+        boolean rt = tv && isReducedTransparency();
         FocusMotion.style(
                 a,
                 source,
                 focused,
-                0x66344352,
-                0xff344452,
+                tv ? (rt ? 0xff222a36 : 0x28ffffff) : 0x66344352,
+                tv ? (rt ? 0xff354353 : TV_FILTER_TOGGLE_FOCUS_FILL) : 0xff344452,
                 // Fully rounded capsule matching the 34dp pill height.
                 17,
-                0xffd7e2ed,
+                tv ? 0xfff5f7fa : 0xffd7e2ed,
                 Color.WHITE,
                 true,
-                1.02f);
+                tv ? 1.035f : 1.02f);
+        android.graphics.drawable.Drawable[] cds = source.getCompoundDrawables();
+        if (cds != null && cds.length > 2 && cds[2] instanceof SourceChevron) {
+            ((SourceChevron) cds[2]).setFocused(tv && focused);
+        }
     }
 
     /**
@@ -10105,12 +11286,17 @@ final class HomeScreen {
 
         SourceChevron(MainActivity a) {
             this.a = a;
-            paint.setColor(0xffd7e2ed);
+            paint.setColor(0xe6e8eff8);
             paint.setStyle(android.graphics.Paint.Style.STROKE);
             paint.setStrokeWidth(a.dp(1.4f));
             paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
             paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
             setBounds(0, 0, a.dp(10), a.dp(10));
+        }
+
+        void setFocused(boolean focused) {
+            paint.setColor(focused ? 0xffffffff : 0xe6e8eff8);
+            invalidateSelf();
         }
 
         @Override

@@ -297,11 +297,12 @@ final class TvPlayerMoreSheet {
         railLp.topMargin = a.dp(14);
         panel.addView(tabRail, railLp);
 
-        // Scrollable control card container
+        // Scrollable control card container (clip children to scroll viewport so scrolled rows
+        // never bleed into header/tabRail while horizontal 6dp padding preserves focus scale).
         final ScrollView scroll = new ScrollView(a);
         scroll.setVerticalScrollBarEnabled(false);
-        scroll.setClipChildren(false);
-        scroll.setClipToPadding(false);
+        scroll.setClipChildren(true);
+        scroll.setClipToPadding(true);
         final LinearLayout listContainer = new LinearLayout(a);
         listContainer.setOrientation(LinearLayout.VERTICAL);
         listContainer.setPadding(a.dp(6), a.dp(12), a.dp(6), a.dp(8));

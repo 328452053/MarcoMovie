@@ -63,8 +63,7 @@ final class TvV17PosterCard {
                 clampHomeTitleWeight(
                         a != null && a.prefs != null
                                 ? a.prefs.getInt(
-                                        Prefs.TV_HOME_CARD_TITLE_WEIGHT,
-                                        HOME_TITLE_WEIGHT_NORMAL)
+                                        Prefs.TV_HOME_CARD_TITLE_WEIGHT, HOME_TITLE_WEIGHT_NORMAL)
                                 : HOME_TITLE_WEIGHT_NORMAL);
         if (titleView != null) {
             titleView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, sizeSp);
@@ -91,6 +90,7 @@ final class TvV17PosterCard {
         int heightDp = computeHomeCardTitleHeightDp(sizeSp);
         return a != null ? a.dp(heightDp) : heightDp;
     }
+
     private static final int IDLE_TITLE_COLOR = 0xff949fb0;
     private static final int FOCUSED_TITLE_COLOR = 0xfff5f5f7;
     private static final int TAG_POSTER_VIEW = 0x5f505354; // "PST"
@@ -359,7 +359,9 @@ final class TvV17PosterCard {
 
     /** Hides redundant rounded-rect placeholder overdraw once an opaque poster bitmap is bound. */
     static void onPosterBitmapBound(ImageView art, android.graphics.Bitmap bitmap) {
-        if (art == null || !shouldClearPlaceholderBackground(isOpaqueCoverBitmap(bitmap), art.getScaleType())) {
+        if (art == null
+                || !shouldClearPlaceholderBackground(
+                        isOpaqueCoverBitmap(bitmap), art.getScaleType())) {
             return;
         }
         Drawable artBg = art.getBackground();
@@ -527,8 +529,7 @@ final class TvV17PosterCard {
         }
     }
 
-    static boolean shouldSnapPosterLift(
-            int sdkInt, boolean reducedMotion, boolean rapidKeyBurst) {
+    static boolean shouldSnapPosterLift(int sdkInt, boolean reducedMotion, boolean rapidKeyBurst) {
         return reducedMotion || (sdkInt <= 28 && rapidKeyBurst);
     }
 
@@ -595,7 +596,8 @@ final class TvV17PosterCard {
                     ImageView innerArt = findPosterView(artSurface);
                     if (innerArt != null && innerArt != artSurface) {
                         Drawable placeholder = innerArt.getBackground();
-                        if (placeholder == null && innerArt.getTag(TAG_PLACEHOLDER_BG) instanceof Drawable) {
+                        if (placeholder == null
+                                && innerArt.getTag(TAG_PLACEHOLDER_BG) instanceof Drawable) {
                             placeholder = (Drawable) innerArt.getTag(TAG_PLACEHOLDER_BG);
                         }
                         if (placeholder != null && artSurface.getTag(TAG_PLACEHOLDER_BG) == null) {

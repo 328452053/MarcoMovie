@@ -42,6 +42,11 @@ TEST_AUTHORITIES = {
     'android-tv/tests/TvPanSearchAdversarialChecks.java': {
         'h5.cloud.189.cn',
     },
+    'android-tv/tests/TvMergedBranchFourItemsChecks.java': {
+        'example.com',
+        'fastly.jsdelivr.net',
+        'pypi.tuna.tsinghua.edu.cn',
+    },
     'android-tv/tests/TvNetdiskMkvPlaybackChecks.java': {
         'cdn.anxia.com',
         'dl-pc.quark.cn',
@@ -195,6 +200,15 @@ EXPERIMENT_HOSTS = {
     'scripts/prepare_windows_python_runtime.py': {'files.pythonhosted.org', 'www.python.org'},
     'scripts/test_windows_python_packaging.py': {'files.pythonhosted.org', 'www.python.org'},
     'flutter/windows_native/marco_webview2_plugin.cpp': {'marco.localhost'},
+    'android-tv/src/main/java/com/pilipala/marcomovie/TvModuleCatalog.java': {
+        'cdn.jsdelivr.net',
+        'fastly.jsdelivr.net',
+        'files.pythonhosted.org',
+        'gcore.jsdelivr.net',
+        'mirrors.aliyun.com',
+        'pypi.mirrors.ustc.edu.cn',
+        'pypi.tuna.tsinghua.edu.cn',
+    },
     '.github/workflows/build-multiplatform.yml': {'gitcode.com'},
 }
 

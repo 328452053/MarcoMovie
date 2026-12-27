@@ -2098,6 +2098,95 @@ final class TvMultiSourceStore {
     }
 
     /**
+     * Fetches and parses a refreshed subscription URL while preserving any active child warehouse
+     * ({@code _marco_origin}) previously chosen inside a multi-warehouse ({@code urls} / {@code
+     * storeHouse}) subscription and updating {@code _marco_depots} from the fresh parent catalog.
+     */
+    static Cms.Config resolveRefreshedSubscriptionConfig(
+            String subscriptionOrigin, String existingRaw, SubscriptionManager.Fetcher fetcher)
+            throws Exception {
+        String fetchedRaw = fetcher.fetch(subscriptionOrigin);
+        if (fetchedRaw == null || fetchedRaw.trim().isEmpty()) {
+            throw new IOException("订阅返回空内容");
+        }
+        if (Cms.utf8ByteLength(fetchedRaw) > ConfigLibrary.MAX_SUBSCRIPTION_BYTES) {
+            throw new IOException("订阅正文超过 16 MB 限制，保留上次可用配置");
+        }
+        String prevLeafOrigin = "";
+        if (existingRaw != null && !existingRaw.trim().isEmpty()) {
+            try {
+                String cleanPrev = Cms.withoutComments(existingRaw).trim();
+                if (cleanPrev.startsWith("{")) {
+                    JSONObject prevObj = new JSONObject(cleanPrev);
+                    prevLeafOrigin =
+                            Cms.optSafeString(
+                                            prevObj, com.pilipala.source.Warehouse.ORIGIN, "")
+                                    .trim();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (Cms.isHttp(prevLeafOrigin) && !prevLeafOrigin.equals(subscriptionOrigin)) {
+            try {
+                String cleanFetched = Cms.withoutComments(fetchedRaw).trim();
+                if (cleanFetched.startsWith("{")) {
+                    JSONObject rootObj = new JSONObject(cleanFetched);
+                    if (com.pilipala.source.Warehouse.isCatalog(rootObj)) {
+                        JSONArray freshDepots =
+                                com.pilipala.source.Warehouse.depots(rootObj, subscriptionOrigin);
+                        boolean stillListed = false;
+                        for (int i = 0; i < freshDepots.length(); i++) {
+                            JSONObject d = freshDepots.optJSONObject(i);
+                            if (d != null
+                                    && prevLeafOrigin.equals(d.optString("url", "").trim())) {
+                                stillListed = true;
+                                break;
+                            }
+                        }
+                        if (stillListed) {
+                            String freshLeafRaw = fetcher.fetch(prevLeafOrigin);
+                            if (freshLeafRaw != null
+                                    && !freshLeafRaw.trim().isEmpty()
+                                    && Cms.utf8ByteLength(freshLeafRaw)
+                                            <= ConfigLibrary.MAX_SUBSCRIPTION_BYTES) {
+                                Cms.Config leafParsed =
+                                        Cms.parseConfigWithFetcher(
+                                                freshLeafRaw, prevLeafOrigin, fetcher::fetch);
+                                if (!leafParsed.sites.isEmpty()
+                                        || freshLeafRaw.contains("\"lives\"")) {
+                                    String parentCatalogJson =
+                                            new JSONObject()
+                                                    .put(
+                                                            com.pilipala.source.Warehouse.DEPOTS,
+                                                            freshDepots)
+                                                    .put(
+                                                            com.pilipala.source.Warehouse.ROOT,
+                                                            subscriptionOrigin)
+                                                    .toString();
+                                    String combined =
+                                            com.pilipala.source.Warehouse.retainDirectory(
+                                                    leafParsed.raw,
+                                                    prevLeafOrigin,
+                                                    parentCatalogJson,
+                                                    raw ->
+                                                            new JSONObject(
+                                                                    Cms.withoutComments(raw)));
+                                    return Cms.parseConfigWithFetcher(
+                                            combined, prevLeafOrigin, fetcher::fetch);
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Fall back to resolving the updated multi-warehouse catalog from its first
+                // healthy depot if the previous child depot is offline or invalid.
+            }
+        }
+        return Cms.parseConfigWithFetcher(fetchedRaw, subscriptionOrigin, fetcher::fetch);
+    }
+
+    /**
      * Refreshes one enabled subscription safely: preserves per-site disabled switches, keeps last
      * good snapshot on fetch/parse failure (recording {@code lastError} on the card), and aborts
      * commit if state revision changed while fetching.
@@ -2114,18 +2203,22 @@ final class TvMultiSourceStore {
         if (target == null || target.origin.isEmpty() || !Cms.isHttp(target.origin)) {
             return false;
         }
+        String existingRaw = "";
+        if (library != null) {
+            try {
+                ConfigLibrary.Entry existingEntry = findLibraryEntry(library.entries(), target);
+                if (existingEntry != null) {
+                    existingRaw = library.raw(existingEntry);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         String fetchedRaw;
         Cms.Config parsed;
         try {
-            fetchedRaw = fetcher.fetch(target.origin);
-            if (fetchedRaw == null || fetchedRaw.trim().isEmpty()) {
-                throw new IOException("订阅返回空内容");
-            }
-            if (Cms.utf8ByteLength(fetchedRaw) > ConfigLibrary.MAX_SUBSCRIPTION_BYTES) {
-                throw new IOException("订阅正文超过 16 MB 限制，保留上次可用配置");
-            }
-            parsed = Cms.parseConfig(fetchedRaw, target.origin);
-            boolean hasLiveBlock = fetchedRaw.contains("\"lives\"");
+            parsed = resolveRefreshedSubscriptionConfig(target.origin, existingRaw, fetcher);
+            fetchedRaw = parsed.raw;
+            boolean hasLiveBlock = fetchedRaw != null && fetchedRaw.contains("\"lives\"");
             if (parsed.sites.isEmpty() && !hasLiveBlock) {
                 throw new IOException("订阅未包含有效片源");
             }

@@ -132,7 +132,9 @@ final class CatalogScreen {
                 () -> Cms.categories(a.engine(s).home()),
                 cats -> {
                     if (cats.isEmpty()) {
-                        if (s != null && s.searchable && !SourceController.isConfigOrNetdiskSite(s)) {
+                        if (s != null
+                                && s.searchable
+                                && !SourceController.isConfigOrNetdiskSite(s)) {
                             a.paragraph("该来源为搜索型片源（如网盘搜索），可直接搜索片名观看。");
                             a.gap(a.body, 10);
                             Button siteSearchBtn =
@@ -416,8 +418,7 @@ final class CatalogScreen {
                                 catalogAmbient != null
                                         ? new ImageView(a) {
                                             @Override
-                                            public void setImageBitmap(
-                                                    android.graphics.Bitmap bm) {
+                                            public void setImageBitmap(android.graphics.Bitmap bm) {
                                                 super.setImageBitmap(bm);
                                                 catalogAmbient.posterReady(this);
                                             }
@@ -870,6 +871,10 @@ final class CatalogScreen {
         v.id = id;
         v.title = e.title == null ? "" : e.title;
         v.poster = e.poster == null ? "" : e.poster;
+        v.year = WatchHistory.sanitizeMediaYear(e.mediaYear);
+        if (e.doubanId != null && !e.doubanId.trim().isEmpty()) {
+            v.doubanId = WatchHistory.sanitizeDoubanId(e.doubanId);
+        }
         SourceController.prefetchDetail(a, site, v, true);
     }
 
@@ -932,6 +937,10 @@ final class CatalogScreen {
                 Cms.Video fallbackVideo = new Cms.Video();
                 fallbackVideo.title = e.title.trim();
                 fallbackVideo.poster = e.poster == null ? "" : e.poster;
+                fallbackVideo.year = WatchHistory.sanitizeMediaYear(e.mediaYear);
+                if (e.doubanId != null && !e.doubanId.trim().isEmpty()) {
+                    fallbackVideo.doubanId = WatchHistory.sanitizeDoubanId(e.doubanId);
+                }
                 fallbackVideo.searchQuery = e.searchQuery == null ? "" : e.searchQuery.trim();
                 TvDetailHost.openCurated(a, fallbackVideo);
                 return;
@@ -1182,6 +1191,10 @@ final class CatalogScreen {
                         : e.id;
         listing.title = e.title;
         listing.poster = e.poster;
+        listing.year = WatchHistory.sanitizeMediaYear(e.mediaYear);
+        if (e.doubanId != null && !e.doubanId.trim().isEmpty()) {
+            listing.doubanId = WatchHistory.sanitizeDoubanId(e.doubanId);
+        }
         listing.searchQuery = e.searchQuery == null ? "" : e.searchQuery.trim();
         a.open(new MainActivity.Screen(() -> a.detail(selected, listing)), true);
     }
@@ -1918,9 +1931,12 @@ final class CatalogScreen {
                                                                                     > 0) {
                                                                                 return;
                                                                             }
-                                                                            if (HomeScreen.isHomeNavigating(a)
-                                                                                    || a.isRecentlyInteracting(
-                                                                                            3000L)) {
+                                                                            if (HomeScreen
+                                                                                            .isHomeNavigating(
+                                                                                                    a)
+                                                                                    || a
+                                                                                            .isRecentlyInteracting(
+                                                                                                    3000L)) {
                                                                                 a.ui.postDelayed(
                                                                                         this, 600L);
                                                                                 return;
@@ -2309,8 +2325,7 @@ final class CatalogScreen {
                             final TvHistoryCardTheme theme =
                                     obtainTvHistoryTheme(a, cardW, artWPx, artHPx);
                             theme.prepareBitmapsAsync(a);
-                            if (!shouldAttachOffscreenHistoryHost(
-                                    a.isTvDevice(), a.isLowRamTv())) {
+                            if (!shouldAttachOffscreenHistoryHost(a.isTvDevice(), a.isLowRamTv())) {
                                 uiTotalUs[0] += Math.max(0L, (System.nanoTime() - uiT0) / 1000L);
                                 finishOnce.run();
                                 return;

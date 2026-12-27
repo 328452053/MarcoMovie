@@ -1402,14 +1402,35 @@ final class TvV17DetailScreen {
         cover.setArtworkAltTitles(ImmersivePoster.collectArtworkAltTitles(video, officialDetails));
         cover.onLogoResolved =
                 logoUrl -> {
-                    if (logoUrl != null && !logoUrl.trim().isEmpty() && headerLogoUrl.isEmpty()) {
+                    if (logoUrl == null || logoUrl.trim().isEmpty()) return;
+                    SeriesScrapeStore.OverrideRecord curOv =
+                            SeriesScrapeStore.load(
+                                    host,
+                                    site != null ? site.key : "",
+                                    this.video != null ? this.video.id : "",
+                                    this.video != null ? this.video.title : "",
+                                    this.video != null ? this.video.year : "");
+                    if (curOv != null && (curOv.scrapeDisabled || curOv.logoDisabled)) return;
+                    if (headerLogoUrl.isEmpty()
+                            || (curOv != null
+                                    && curOv.manualLogoSelected
+                                    && logoUrl.trim().equals(curOv.logoUrl))) {
                         setTitleLogoUrl(logoUrl);
                     }
                 };
+        SeriesScrapeStore.OverrideRecord initOv =
+                SeriesScrapeStore.load(
+                        a, site != null ? site.key : "", video.id, video.title, video.year);
+        boolean autoLogoDisabled =
+                initOv != null && (initOv.scrapeDisabled || initOv.logoDisabled);
+        if (autoLogoDisabled && !headerLogoUrl.isEmpty()) {
+            setTitleLogoUrl("");
+        }
         if (showArtwork) {
             cover.load(
                     artwork, video.title, video.year, video.actor, video.director, true, likelyTv);
-        } else if (headerLogoUrl.isEmpty()
+        } else if (!autoLogoDisabled
+                && headerLogoUrl.isEmpty()
                 && video.title != null
                 && !video.title.trim().isEmpty()) {
             final int logoTicket = a.generation;
@@ -1549,6 +1570,9 @@ final class TvV17DetailScreen {
     void setTitleLogoUrl(String logoUrl) {
         String clean = logoUrl == null ? "" : logoUrl.trim();
         this.headerLogoUrl = clean;
+        if (!clean.isEmpty() && this.video != null) {
+            syncResolvedLogoCacheForCurrentVideo(this.video.year, clean);
+        }
         if (artisticTitleView instanceof TvArtisticTitleView) {
             ((TvArtisticTitleView) artisticTitleView).updateLogoUrl(clean);
         } else {
@@ -1556,25 +1580,68 @@ final class TvV17DetailScreen {
         }
     }
 
+    static boolean shouldBridgeResolvedLogoYear(String prevYear, String nextYear) {
+        if (nextYear == null || nextYear.trim().isEmpty()) return false;
+        String cleanPrev = prevYear == null ? "" : prevYear.trim();
+        String cleanNext = nextYear.trim();
+        return cleanPrev.isEmpty() || cleanPrev.equals(cleanNext);
+    }
+
+    private void syncResolvedLogoCacheForCurrentVideo(String prevYear, String logoUrl) {
+        if (video == null || logoUrl == null || logoUrl.trim().isEmpty()) return;
+        String cleanTitle = ImmersivePoster.normalizeTitleForBackdrop(video.title);
+        if (cleanTitle.isEmpty()) return;
+        String nextYear = ImmersivePoster.extractYearFallback(video.year, video.title);
+        if (nextYear.isEmpty()) return;
+        String cleanPrevYear =
+                prevYear == null ? "" : ImmersivePoster.extractYearFallback(prevYear, video.title);
+        if (!shouldBridgeResolvedLogoYear(cleanPrevYear, nextYear)) return;
+        String siteK = site != null && site.key != null ? site.key : "";
+        SeriesScrapeStore.OverrideRecord ov =
+                SeriesScrapeStore.load(host, siteK, video.id, video.title, video.year);
+        if (ov != null && (ov.scrapeDisabled || ov.logoDisabled)) return;
+        String trimmedLogo = logoUrl.trim();
+        TvClearLogoResolver.rememberExternalLogoUrl(cleanTitle, nextYear, trimmedLogo);
+        ImmersivePoster.mergeResolvedLogoIntoBundle(cleanTitle, nextYear, trimmedLogo);
+    }
+
     void refreshArtworkAfterScrapeUpdate(SeriesScrapeStore.OverrideRecord ov) {
         if (video == null) return;
         String siteK = site != null ? site.key : "";
-        String nextLogo = ov != null && ov.logoUrl != null ? ov.logoUrl.trim() : "";
-        String nextBackdrop = ov != null && ov.backdropUrl != null ? ov.backdropUrl.trim() : "";
-        ImmersivePoster.ArtworkBundle refreshed =
-                ImmersivePoster.peekResolvedArtwork(host, siteK, video);
-        if (nextLogo.isEmpty() && refreshed != null && !refreshed.logoUrl.isEmpty()) {
-            nextLogo = refreshed.logoUrl.trim();
+        boolean disableLogo = ov != null && (ov.scrapeDisabled || ov.logoDisabled);
+        boolean disableScrape = ov != null && ov.scrapeDisabled;
+        String nextLogo =
+                disableLogo ? "" : (ov != null && ov.logoUrl != null ? ov.logoUrl.trim() : "");
+        String nextBackdrop =
+                disableScrape
+                        ? ""
+                        : (ov != null && ov.backdropUrl != null ? ov.backdropUrl.trim() : "");
+        if (!disableScrape) {
+            ImmersivePoster.ArtworkBundle refreshed =
+                    ImmersivePoster.peekResolvedArtwork(host, siteK, video);
+            if (!disableLogo
+                    && nextLogo.isEmpty()
+                    && refreshed != null
+                    && !refreshed.logoUrl.isEmpty()) {
+                nextLogo = refreshed.logoUrl.trim();
+            }
+            if (nextBackdrop.isEmpty() && refreshed != null && !refreshed.backdropUrl.isEmpty()) {
+                nextBackdrop = refreshed.backdropUrl.trim();
+            }
         }
-        if (nextBackdrop.isEmpty() && refreshed != null && !refreshed.backdropUrl.isEmpty()) {
-            nextBackdrop = refreshed.backdropUrl.trim();
+        if (ov != null && !ov.scrapeDisabled && !ov.matchedTitle.isEmpty()) {
+            this.headerTitleText = ov.matchedTitle.trim();
+            if (!ov.year.isEmpty()) this.headerYearText = ov.year.trim();
+            fallbackTitleView.setText(this.headerTitleText);
+            applyHeaderTitleToCustomView();
         }
         boolean logoChanged = !Objects.equals(nextLogo, headerLogoUrl);
         if (logoChanged) {
             setTitleLogoUrl(nextLogo);
         }
         boolean backdropChanged = !Objects.equals(nextBackdrop, lastOverrideBackdrop);
-        boolean clearedOverride = ov == null && (!lastOverrideBackdrop.isEmpty() || logoChanged);
+        boolean clearedOverride =
+                (ov == null && (!lastOverrideBackdrop.isEmpty() || logoChanged)) || disableScrape;
         if (artworkEnabled && (backdropChanged || clearedOverride)) {
             lastOverrideBackdrop = nextBackdrop;
             String targetArtwork =
@@ -3079,12 +3146,16 @@ final class TvV17DetailScreen {
                 focusTagAfterRefresh(
                         resolvedSite == null ? site : resolvedSite,
                         resolvedVideo == null ? video : resolvedVideo);
+        String prevVideoYear = this.video != null ? this.video.year : "";
         if (resolvedSite != null) this.site = resolvedSite;
         if (resolvedVideo != null) this.video = resolvedVideo;
         if (this.video != null) {
             cover.setVideoIdentity(this.site != null ? this.site.key : "", this.video);
             if (this.video.backdrop != null && !this.video.backdrop.trim().isEmpty()) {
                 cover.setKnownBackdropUrl(this.video.backdrop);
+            }
+            if (!headerLogoUrl.isEmpty()) {
+                syncResolvedLogoCacheForCurrentVideo(prevVideoYear, headerLogoUrl);
             }
         }
         this.currentBookmark = bookmark;

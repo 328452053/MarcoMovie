@@ -495,13 +495,22 @@ final class TvFnosConnectDialog {
         timeoutTask[0] = failTimeout;
         a.ui.postDelayed(failTimeout, FN_ID_TIMEOUT_MS);
 
+        if (TvWebViewCompat.isDisabledByCrashGuard(a)) {
+            done[0] = true;
+            cleanup.run();
+            callback.onError("系统 WebView 处于闪退保护状态，请在「设置 → 模块管理」重置后重试");
+            return;
+        }
+        TvWebViewCompat.GuardToken wvGuard = null;
         try {
+            wvGuard = TvWebViewCompat.acquireNativeGuard(a, "fnos_connect_webview");
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             cm.setCookie("https://" + FN_CONNECT_HOST, "mode=relay; path=/");
             if (Build.VERSION.SDK_INT >= 21) cm.flush();
 
             WebView wv = new WebView(a);
+            TvWebViewCompat.applyLegacySafety(wv);
             webViewRef[0] = wv;
             WebSettings ws = wv.getSettings();
             ws.setJavaScriptEnabled(true);
@@ -683,11 +692,16 @@ final class TvFnosConnectDialog {
             }
             wv.loadUrl("https://" + FN_CONNECT_HOST + "/" + fnId.trim());
         } catch (Throwable err) {
+            if (TvWebViewCompat.isFatalWebViewThrowable(err)) {
+                TvWebViewCompat.recordWebViewCrash(a, err.getMessage());
+            }
             if (!done[0]) {
                 done[0] = true;
                 cleanup.run();
                 callback.onError("设备 WebView 不可用，请改用局域网 IP:5666 直连");
             }
+        } finally {
+            if (wvGuard != null) wvGuard.close();
         }
     }
 

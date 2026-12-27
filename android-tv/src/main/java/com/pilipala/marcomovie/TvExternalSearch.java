@@ -15,8 +15,7 @@ final class TvExternalSearch {
     static final String EXTRA_QUERY = "query";
     static final long MIN_DISPATCH_INTERVAL_MS = 800L;
 
-    private static final Pattern TRAILING_VOICE_PUNCT =
-            Pattern.compile("[\\s。！？，、；：.,!?;:~～]+$");
+    private static final Pattern TRAILING_VOICE_PUNCT = Pattern.compile("[\\s。！？，、；：.,!?;:~～]+$");
     // Only strip unambiguous spoken lead-ins; bare verbs (搜索/查找/播放/打开) require an explicit
     // whitespace/colon separator so real titles like 《打开生活的正确方式》《搜索风云》《想看你微笑》
     // are never truncated.

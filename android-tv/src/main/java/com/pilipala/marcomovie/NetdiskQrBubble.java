@@ -1567,14 +1567,15 @@ final class NetdiskQrBubble {
         card.setClipChildren(true);
         card.setClipToPadding(true);
         card.setPadding(pad, pad, pad, pad);
-        GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(0xf5191d28);
-        cardBg.setCornerRadius(a.dp(16));
-        cardBg.setStroke(Math.max(1, a.dp(1)), 0x46ffffff);
-        card.setBackground(
-                a.isTvDevice()
-                        ? TvGlassTier.createLiquidPanel(a, a.dp(16), TvGlassTier.currentTier(a))
-                        : cardBg);
+        if (a.isTvDevice()) {
+            card.setBackground(TvGlassTier.createLiquidPanel(a, a.dp(22), TvGlassTier.currentTier(a)));
+        } else {
+            GradientDrawable cardBg = new GradientDrawable();
+            cardBg.setColor(0xf5191d28);
+            cardBg.setCornerRadius(a.dp(22));
+            cardBg.setStroke(Math.max(1, a.dp(1)), 0x54ffffff);
+            card.setBackground(cardBg);
+        }
         card.setFocusable(true);
         card.setFocusableInTouchMode(true);
         UiCompat.setDefaultFocusHighlightEnabled(card, false);
@@ -1768,6 +1769,7 @@ final class NetdiskQrBubble {
                     w.getDecorView().setTag("netdisk-qr-bubble");
                     w.setBackgroundDrawableResource(android.R.color.transparent);
                     w.setGravity(Gravity.TOP | Gravity.START);
+                    TvGlassTier.frostWindow(a, w, a.dp(22), true);
                     WindowManager.LayoutParams wlp = w.getAttributes();
                     wlp.gravity = Gravity.TOP | Gravity.START;
                     wlp.x = place.x;
@@ -1787,6 +1789,7 @@ final class NetdiskQrBubble {
                         .alpha(1f)
                         .setDuration(200)
                         .setInterpolator(new DecelerateInterpolator())
+                        .withEndAction(card::invalidate)
                         .start();
                 card.post(card::requestFocus);
                 return true;

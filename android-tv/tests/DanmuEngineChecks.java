@@ -2331,8 +2331,7 @@ public final class DanmuEngineChecks {
                                         "庆余年 [4K] @tencent")),
                 "danmu_api @platform suffix is preserved when cleaning search keyword");
         double platScore =
-                DandanplayProvider.scoreSearchCandidate(
-                        "庆余年", 1, 1, "庆余年 from tencent", "第1集");
+                DandanplayProvider.scoreSearchCandidate("庆余年", 1, 1, "庆余年 from tencent", "第1集");
         check(
                 platScore >= 0.85,
                 "danmu_api 'from tencent' suffix still achieves high exact-title score ("
@@ -2347,7 +2346,9 @@ public final class DanmuEngineChecks {
                         + "{\"cid\":3,\"p\":\"30.00,4,#00ff00,[iqiyi]\",\"m\":\"爱奇艺底部绿字\"}"
                         + "]}";
         List<DanmuItem> mixed = DandanplayProvider.parseDanmuPayload(mixedJson, 100);
-        check(mixed.size() == 3, "Parses mixed danmu_api 4-part, Bilibili 5-part, and hex p formats");
+        check(
+                mixed.size() == 3,
+                "Parses mixed danmu_api 4-part, Bilibili 5-part, and hex p formats");
         check(
                 mixed.get(0).timeMs == 12500L
                         && mixed.get(0).mode == 1
@@ -2445,14 +2446,12 @@ public final class DanmuEngineChecks {
                 DandanplayProvider.parseDanmuPayload(
                         bigJsonStr, DandanplayProvider.MAX_FULL_EPISODE_ITEMS);
         check(
-                parsed35kJson.size() == n35k
-                        && parsed35kJson.get(n35k - 1).timeMs == 3499900L,
+                parsed35kJson.size() == n35k && parsed35kJson.get(n35k - 1).timeMs == 3499900L,
                 "Streaming JSON parser retains all 35,000 (>20k) danmaku to end of episode");
 
         List<DanmakuData.Comment> direct35kJson = DanmakuData.parse(bigJsonStr);
         check(
-                direct35kJson.size() == n35k
-                        && direct35kJson.get(n35k - 1).time == 3499900L,
+                direct35kJson.size() == n35k && direct35kJson.get(n35k - 1).time == 3499900L,
                 "DanmakuData.parse retains all 35,000 (>20k) JSON danmaku");
 
         // 6. >20,000 danmaku XML stress test (35,000 <d> tags) — ZERO DOM, ALL retained!
@@ -2474,13 +2473,11 @@ public final class DanmuEngineChecks {
                 DandanplayProvider.parseDanmuPayload(
                         bigXmlStr, DandanplayProvider.MAX_FULL_EPISODE_ITEMS);
         check(
-                parsed35kXml.size() == n35k
-                        && parsed35kXml.get(n35k - 1).timeMs == 3499900L,
+                parsed35kXml.size() == n35k && parsed35kXml.get(n35k - 1).timeMs == 3499900L,
                 "Zero-DOM streaming XML parser retains all 35,000 (>20k) danmaku");
         List<DanmakuData.Comment> direct35kXml = DanmakuData.parse(bigXmlStr);
         check(
-                direct35kXml.size() == n35k
-                        && direct35kXml.get(n35k - 1).time == 3499900L,
+                direct35kXml.size() == n35k && direct35kXml.get(n35k - 1).time == 3499900L,
                 "DanmakuData.parse retains all 35,000 (>20k) XML danmaku");
 
         // 7. >100,000 danmaku (>8 MB payload!) uniform timeline-stratified downsampling test
@@ -2502,7 +2499,9 @@ public final class DanmuEngineChecks {
         String hugeJsonStr = hugeJson.toString();
         check(
                 hugeJsonStr.length() > 8 * 1024 * 1024,
-                "120k danmaku payload exceeds legacy 8 MB cap (" + hugeJsonStr.length() + " chars)");
+                "120k danmaku payload exceeds legacy 8 MB cap ("
+                        + hugeJsonStr.length()
+                        + " chars)");
         List<DanmuItem> sampled100k =
                 DandanplayProvider.parseDanmuPayload(
                         hugeJsonStr, DandanplayProvider.MAX_FULL_EPISODE_ITEMS);
@@ -2534,8 +2533,7 @@ public final class DanmuEngineChecks {
                         && advParsed.get(2).mode == 5,
                 "Named modes in p preserve mode/color and negative/NaN/Infinity timestamps are rejected");
 
-        MatchQuery qS2 =
-                new MatchQuery("庆余年 第二季", "第1集", 2, 1, 2700, false, "", "");
+        MatchQuery qS2 = new MatchQuery("庆余年 第二季", "第1集", 2, 1, 2700, false, "", "");
         check(
                 !DandanplayProvider.isCandidateCompatible(
                         qS2, "100", "庆余年 from tencent", "第1集", "1", false),
@@ -2546,8 +2544,7 @@ public final class DanmuEngineChecks {
                         + "foo<![CDATA[a&amp;b</d>]]>bar &amp; baz</d></i>";
         List<DanmuItem> cdataItems = DandanplayProvider.parseDanmuPayload(mixedCdataXml, 10);
         check(
-                cdataItems.size() == 1
-                        && "fooa&amp;b</d>bar & baz".equals(cdataItems.get(0).text),
+                cdataItems.size() == 1 && "fooa&amp;b</d>bar & baz".equals(cdataItems.get(0).text),
                 "XML CDATA stays verbatim (no entity corruption) while surrounding entities unescape");
 
         // HTTP 200 API error body must fail testOriginConnection + streaming openSession 25k test

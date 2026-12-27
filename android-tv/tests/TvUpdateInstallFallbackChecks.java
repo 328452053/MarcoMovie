@@ -28,8 +28,7 @@ public final class TvUpdateInstallFallbackChecks {
     private static String readTvSrc(String fileName) throws Exception {
         return new String(
                 Files.readAllBytes(
-                        Paths.get(
-                                "android-tv/src/main/java/com/pilipala/marcomovie/" + fileName)),
+                        Paths.get("android-tv/src/main/java/com/pilipala/marcomovie/" + fileName)),
                 StandardCharsets.UTF_8);
     }
 

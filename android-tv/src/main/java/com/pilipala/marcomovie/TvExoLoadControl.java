@@ -16,6 +16,7 @@ final class TvExoLoadControl extends DefaultLoadControl {
     private final boolean lowRam;
     volatile boolean progressiveVod;
     volatile boolean localFile;
+    volatile boolean parkedForReuse;
     volatile StartupTransferRate startupRate;
     private volatile long selectedBps;
     private long durationUs;
@@ -122,6 +123,12 @@ final class TvExoLoadControl extends DefaultLoadControl {
         if (headroomBytes <= 0L) return Math.min(targetBytes, 6 * MIB);
         long safeHalf = Math.max(4L * MIB, headroomBytes / 2L);
         return (int) Math.min(targetBytes, safeHalf);
+    }
+
+    @Override
+    public boolean shouldContinueLoading(Parameters parameters) {
+        if (parkedForReuse) return false;
+        return super.shouldContinueLoading(parameters);
     }
 
     @Override

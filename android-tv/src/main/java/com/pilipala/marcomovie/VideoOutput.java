@@ -656,6 +656,11 @@ final class VideoOutput extends FrameLayout
         return surfaceView != null;
     }
 
+    Surface currentSurface() {
+        Surface s = current;
+        return (s != null && s.isValid()) ? s : null;
+    }
+
     void setHdrContent(boolean hdr) {
         if (this.hdrContent == hdr) return;
         this.hdrContent = hdr;
@@ -902,7 +907,8 @@ final class VideoOutput extends FrameLayout
 
     @Override
     public void draw(Canvas canvas) {
-        if (com.pilipala.glass.GlassworkSurface.isCapturingBackdrop()) {
+        if (com.pilipala.glass.GlassworkSurface.isCapturingBackdrop()
+                || TvIosFrostedGlassDrawable.isCapturingBackdrop()) {
             if (glassFrame != null && !glassFrame.isRecycled())
                 canvas.drawBitmap(
                         glassFrame, null, new Rect(0, 0, getWidth(), getHeight()), glassPaint);

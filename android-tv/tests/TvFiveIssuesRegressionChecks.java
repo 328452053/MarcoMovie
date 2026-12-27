@@ -135,7 +135,8 @@ public final class TvFiveIssuesRegressionChecks {
                     exported != null
                             && TvSearchGroupStore.importJson(tmp2.toFile(), exported)
                             && TvSearchGroupStore.load(tmp2.toFile()).groups.size() == 2
-                            && g1.scopeToken().equals(TvSearchGroupStore.activeScope(tmp2.toFile())),
+                            && g1.scopeToken()
+                                    .equals(TvSearchGroupStore.activeScope(tmp2.toFile())),
                     "Issue #1: backup export & import round-trips custom search groups and active scope");
 
             check(
@@ -173,7 +174,8 @@ public final class TvFiveIssuesRegressionChecks {
     }
 
     private static void testIssue2PanSearchCookieSyncAllDrives() throws Exception {
-        // Auto-grant scope: managed PanSearch + push_agent + extracted pan-search, NOT arbitrary Guard
+        // Auto-grant scope: managed PanSearch + push_agent + extracted pan-search, NOT arbitrary
+        // Guard
         Cms.Site panSou = mkSite("pansou:1", "PanSou", "pansou://1", "盘搜");
         Cms.Site pushGuard = mkSite("push_agent", "推送", "csp_PushGuard", "默认");
         Cms.Site ypanSo = mkSite("ypanso", "云盘搜", "csp_YpansoGuard", "盘搜");
@@ -207,7 +209,8 @@ public final class TvFiveIssuesRegressionChecks {
         vault.put("pikpak", "token=pikpak_cookie_value_1234567890");
 
         Object pushExt =
-                NetdiskCookieSync.rewriteSiteExtForRuntime(null, "推送", "csp_PushGuard", vault, 9978);
+                NetdiskCookieSync.rewriteSiteExtForRuntime(
+                        null, "推送", "csp_PushGuard", vault, 9978);
         Object panExt =
                 NetdiskCookieSync.rewriteSiteExtForRuntime(
                         "", "盘搜", "csp_PanSouGuard", vault, 9978);
@@ -260,7 +263,10 @@ public final class TvFiveIssuesRegressionChecks {
         // 1. Symbol / emoji / separator de-obfuscation
         check(
                 "庆余年".equals(TvTitleNormalizer.normalizeTitleForBackdrop("🔥庆🌟余🌟年【4K】"))
-                        && "云初令".equals(TvTitleNormalizer.normalizeTitleForBackdrop("✔️云初令（2026)【4K】24集全❤️"))
+                        && "云初令"
+                                .equals(
+                                        TvTitleNormalizer.normalizeTitleForBackdrop(
+                                                "✔️云初令（2026)【4K】24集全❤️"))
                         && "庆余年".equals(TvTitleNormalizer.normalizeTitleForBackdrop("庆*余*年"))
                         && "庆余年".equals(TvTitleNormalizer.normalizeTitleForBackdrop("庆·余·年"))
                         && "庆余年".equals(TvTitleNormalizer.normalizeTitleForBackdrop("庆_余_年"))
@@ -311,25 +317,30 @@ public final class TvFiveIssuesRegressionChecks {
 
         // 2. Real bundled PhoneticSearchIndex homophone & initials matching
         try (InputStream chars =
-                        new FileInputStream("android-tv/src/main/assets/search/pinyin-characters.tsv");
+                        new FileInputStream(
+                                "android-tv/src/main/assets/search/pinyin-characters.tsv");
                 InputStream phrases =
                         new FileInputStream(
                                 "android-tv/src/main/assets/search/pinyin-phrases.dict.yaml");
                 InputStream titles =
-                        new FileInputStream("android-tv/src/main/assets/search/title-phrases.txt")) {
+                        new FileInputStream(
+                                "android-tv/src/main/assets/search/title-phrases.txt")) {
             PhoneticSearchIndex idx = new PhoneticSearchIndex(chars, phrases, titles);
 
             check(
                     TvTitleNormalizer.isPhoneticallyCompatibleTitle(idx, "青鱼年", "庆余年")
                             && TvTitleNormalizer.isPhoneticallyCompatibleTitle(idx, "清余年", "庆余年")
                             && TvTitleNormalizer.isPhoneticallyCompatibleTitle(idx, "狂标", "狂飙")
-                            && TvTitleNormalizer.isPhoneticallyCompatibleTitle(idx, "糖朝鬼事录", "唐朝诡事录")
+                            && TvTitleNormalizer.isPhoneticallyCompatibleTitle(
+                                    idx, "糖朝鬼事录", "唐朝诡事录")
                             && TvTitleNormalizer.isPhoneticallyCompatibleTitle(idx, "长相丝", "长相思")
                             && TvTitleNormalizer.isPhoneticallyCompatibleTitle(idx, "山体", "三体")
                             && TvTitleNormalizer.isPhoneticallyCompatibleTitle(idx, "Q.Y.N", "庆余年")
-                            && TvTitleNormalizer.isPhoneticallyCompatibleTitle(idx, "XXZJCF", "现在就出发第四季")
+                            && TvTitleNormalizer.isPhoneticallyCompatibleTitle(
+                                    idx, "XXZJCF", "现在就出发第四季")
                             && TvTitleNormalizer.isPhoneticallyCompatibleTitle(idx, "qyn2", "庆余年")
-                            && TvTitleNormalizer.isPhoneticallyCompatibleTitle(idx, "qingyunian", "庆余年")
+                            && TvTitleNormalizer.isPhoneticallyCompatibleTitle(
+                                    idx, "qingyunian", "庆余年")
                             && TvTitleNormalizer.isPhoneticallyCompatibleTitle(idx, "庆Y年", "庆余年")
                             && TvTitleNormalizer.isPhoneticallyCompatibleTitle(idx, "网盘资源", "庆余年")
                             && !TvTitleNormalizer.isPhoneticallyCompatibleTitle(idx, "繁花", "庆余年"),
@@ -338,9 +349,13 @@ public final class TvFiveIssuesRegressionChecks {
             // Dictionary reverse resolution without searchQuery
             check(
                     "庆余年".equals(TvTitleNormalizer.resolveObfuscatedTitle(idx, "青鱼年"))
-                            && "唐朝诡事录".equals(TvTitleNormalizer.resolveObfuscatedTitle(idx, "糖朝鬼事录"))
+                            && "唐朝诡事录"
+                                    .equals(TvTitleNormalizer.resolveObfuscatedTitle(idx, "糖朝鬼事录"))
                             && "庆余年".equals(TvTitleNormalizer.resolveObfuscatedTitle(idx, "Q.Y.N"))
-                            && "庆余年".equals(TvTitleNormalizer.resolveObfuscatedTitle(idx, "qingyunian"))
+                            && "庆余年"
+                                    .equals(
+                                            TvTitleNormalizer.resolveObfuscatedTitle(
+                                                    idx, "qingyunian"))
                             && TvTitleNormalizer.resolveObfuscatedTitle(idx, "FROM").isEmpty()
                             && TvTitleNormalizer.resolveObfuscatedTitle(idx, "庆余年").isEmpty(),
                     "Issue #3: dictionary reverse lookup resolves homophones & initials when no searchQuery exists");
@@ -379,12 +394,14 @@ public final class TvFiveIssuesRegressionChecks {
                                 "cdnfhnfile.115cdn.net", ".115.com")
                         && TvCloudShareResolver.isCookieDomainAllowed("dl-pc.quark.cn", ".quark.cn")
                         && TvCloudShareResolver.isCookieDomainAllowed("dl.ucweb.com", ".uc.cn")
-                        && !TvCloudShareResolver.isCookieDomainAllowed("evil.example.com", ".quark.cn"),
+                        && !TvCloudShareResolver.isCookieDomainAllowed(
+                                "evil.example.com", ".quark.cn"),
                 "Issue #4: multi-domain cookie routing preserves Cookie across baidupcs.com & 115cdn.net redirects");
 
         check(
                 TvCloudShareResolver.shouldInvalidateCachedUrlForStatus(412)
-                        && !TvCloudShareResolver.defaultMediaUaForUrl("https://drive-pc.quark.cn/a.mkv")
+                        && !TvCloudShareResolver.defaultMediaUaForUrl(
+                                        "https://drive-pc.quark.cn/a.mkv")
                                 .isEmpty()
                         && !TvCloudShareResolver.defaultMediaUaForUrl("https://drive.uc.cn/a.mkv")
                                 .isEmpty()
@@ -397,14 +414,17 @@ public final class TvFiveIssuesRegressionChecks {
                 PlaybackFailure.message(2004, 412).contains("412"),
                 "Issue #4: PlaybackFailure surfaces explicit actionable HTTP 412 message");
 
-        // Live local HttpServer verifying transparent 412 -> LeaseRefresher -> fresh __puus recovery
-        final byte[] payload = "MARCO_412_RECOVERED_STREAM_PAYLOAD_0123456789".getBytes(StandardCharsets.UTF_8);
+        // Live local HttpServer verifying transparent 412 -> LeaseRefresher -> fresh __puus
+        // recovery
+        final byte[] payload =
+                "MARCO_412_RECOVERED_STREAM_PAYLOAD_0123456789".getBytes(StandardCharsets.UTF_8);
         final AtomicInteger oldHits = new AtomicInteger(0);
         final AtomicInteger freshHits = new AtomicInteger(0);
         final AtomicInteger refreshCalls = new AtomicInteger(0);
         final String[] seenFreshCookie = {""};
 
-        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        HttpServer server =
+                HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         int port = server.getAddress().getPort();
         String baseUrl = "http://127.0.0.1:" + port;
         server.createContext(
@@ -444,7 +464,8 @@ public final class TvFiveIssuesRegressionChecks {
                             () -> {
                                 refreshCalls.incrementAndGet();
                                 Map<String, String> freshHeaders = new LinkedHashMap<>();
-                                freshHeaders.put("Cookie", "__pus=valid; __puus=fresh_from_download");
+                                freshHeaders.put(
+                                        "Cookie", "__pus=valid; __puus=fresh_from_download");
                                 freshHeaders.put("User-Agent", TvCloudShareResolver.QUARK_UA);
                                 return new TvCloudShareResolver.RefreshedLease(
                                         baseUrl + "/fresh-stream", freshHeaders);
@@ -497,29 +518,81 @@ public final class TvFiveIssuesRegressionChecks {
         // 3. Progressive stall recovery state machine
         check(
                 MpvPlayer.evaluatePlaybackStallAction(
-                                true, true, true, false, false, false, true, true, true, false,
-                                false, 0, 10_000L, "mediacodec", false)
+                                true,
+                                true,
+                                true,
+                                false,
+                                false,
+                                false,
+                                true,
+                                true,
+                                true,
+                                false,
+                                false,
+                                0,
+                                10_000L,
+                                "mediacodec",
+                                false)
                         == MpvPlayer.StallRecoveryAction.NONE,
                 "Issue #5: confirmed advancing playback never triggers stall recovery");
 
         check(
                 MpvPlayer.evaluatePlaybackStallAction(
-                                true, true, true, false, false, false, true, true, false, false,
-                                false, 0, 3600L, "mediacodec,mediacodec-copy", false)
+                                true,
+                                true,
+                                true,
+                                false,
+                                false,
+                                false,
+                                true,
+                                true,
+                                false,
+                                false,
+                                false,
+                                0,
+                                3600L,
+                                "mediacodec,mediacodec-copy",
+                                false)
                         == MpvPlayer.StallRecoveryAction.DOWNGRADE_TO_MEDIACODEC_COPY,
                 "Issue #5: Stage 0 -> Stage 1 downgrades stalled direct mediacodec to mediacodec-copy");
 
         check(
                 MpvPlayer.evaluatePlaybackStallAction(
-                                true, true, true, false, false, false, true, true, false, true,
-                                false, 0, 500L, "mediacodec", false)
+                                true,
+                                true,
+                                true,
+                                false,
+                                false,
+                                false,
+                                true,
+                                true,
+                                false,
+                                true,
+                                false,
+                                0,
+                                500L,
+                                "mediacodec",
+                                false)
                         == MpvPlayer.StallRecoveryAction.DOWNGRADE_TO_MEDIACODEC_COPY,
                 "Issue #5: immediate aimagereader failure log fast-tracks Stage 1 downgrade");
 
         check(
                 MpvPlayer.evaluatePlaybackStallAction(
-                                true, true, true, false, false, false, true, true, false, false,
-                                false, 1, 4100L, "mediacodec-copy", false)
+                                true,
+                                true,
+                                true,
+                                false,
+                                false,
+                                false,
+                                true,
+                                true,
+                                false,
+                                false,
+                                false,
+                                1,
+                                4100L,
+                                "mediacodec-copy",
+                                false)
                         == MpvPlayer.StallRecoveryAction.DOWNGRADE_TO_SW_AND_AUDIO_SAFE,
                 "Issue #5: Stage 1 -> Stage 2 downgrades to software decode + audio-safe clock");
 
@@ -544,13 +617,15 @@ public final class TvFiveIssuesRegressionChecks {
         check(
                 mpvSrc.contains("deferredLoadTask")
                         && mpvSrc.contains("MPVLib.setOptionString(\"gpu-api\", \"opengl\")")
-                        && mpvSrc.contains("MPVLib.setOptionString(\"cache-pause-initial\", \"no\")")
+                        && mpvSrc.contains(
+                                "MPVLib.setOptionString(\"cache-pause-initial\", \"no\")")
                         && mpvSrc.contains("MPVLib.setPropertyString(\"force-window\", \"yes\")")
                         && mpvSrc.contains("MPVLib.addLogObserver(logObserver)")
                         && mpvSrc.contains("MPVLib.removeLogObserver(logObserver)")
                         && pcSrc.contains("checkAndRecoverPlaybackStall(")
                         && pcSrc.contains("explicitMpvSelected")
-                        && voSrc.contains("if (listener != null && w > 0 && h > 0) listener.resized(w, h);"),
+                        && voSrc.contains(
+                                "if (listener != null && w > 0 && h > 0) listener.resized(w, h);"),
                 "Issue #5: MPV surface-first loadfile, log observer, explicit MPV SurfaceView, and stall watchdog wired");
     }
 

@@ -348,8 +348,7 @@ final class MiniDetails {
         actionRowLp.topMargin = a.dp(14);
         hero.addView(actionRow, actionRowLp);
 
-        Button expand =
-                DetailScreen.heroPlayButton(a, "返回全屏播放", "mini-expand", a::expandPlayback);
+        Button expand = DetailScreen.heroPlayButton(a, "返回全屏播放", "mini-expand", a::expandPlayback);
         TvUiIcon.attach(a, expand, TvUiIcon.Kind.PLAY, 14, 7);
         expand.setId(View.generateViewId());
         expand.setSingleLine(true);

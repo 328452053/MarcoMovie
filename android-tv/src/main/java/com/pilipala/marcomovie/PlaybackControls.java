@@ -45,11 +45,14 @@ final class PlaybackControls {
     private TvSeekFramePreview seekFramePreview;
     private TvSeekPreviewAnchor seekPreviewAnchor;
     private final TvSeekPreviewPreference seekPreviewPreference;
+    private boolean playbackBuffering;
+    private String preparedPreviewPlayUrl;
+    private Map<String, String> preparedPreviewHeaders;
     private boolean sliderCancelled;
     final boolean modernTv;
     final Cms.Site site;
     final Cms.Video video;
-    final Cms.Episode resolved;
+    Cms.Episode resolved;
     boolean playWhenPrepared = true;
     final LinearLayout dockOverlay;
     final SeekBar timeline;
@@ -57,7 +60,7 @@ final class PlaybackControls {
     final VideoOutput surface;
     final PlaybackEffects effects = new PlaybackEffects();
     final DanmakuView danmaku;
-    final DanmuOwnership.RequestContext danmuOwner;
+    DanmuOwnership.RequestContext danmuOwner;
     final DanmuOwnership.EpisodeStatus danmuStatus = new DanmuOwnership.EpisodeStatus();
     boolean danmakuLoaded;
     private DanmuSegmentCache danmuSegmentCache;
@@ -420,6 +423,7 @@ final class PlaybackControls {
         pendingIntroSkipMs = 0;
         pendingResumeMs = 0;
         pendingResumeIsIntro = false;
+        pendingIntroSkipDirect = false;
         if (skipCountdownPill != null) skipCountdownPill.dismissSilently();
         danmuLoadSerial++;
         closeSegmentedDanmuSession();
@@ -520,7 +524,7 @@ final class PlaybackControls {
         return a.resumeAt < 0 || introPosition(0) == 0;
     }
 
-    private int introPosition(int duration) {
+    int introPosition(int duration) {
         int legacy = getVideoIntro(a, site, video) * 1000;
         return a.isTvDevice() && !a.isLive() && !a.isCast()
                 ? (int) Math.min(Integer.MAX_VALUE, markers().effective(true, duration, legacy))
@@ -542,6 +546,10 @@ final class PlaybackControls {
     int lastSeekTargetMs = -1;
     int pendingResumeMs;
     boolean pendingResumeIsIntro;
+    boolean pendingIntroSkipDirect;
+    private boolean suppressIntroCountdownOnce;
+    private boolean suppressAutoIntroToastOnce;
+    private boolean lastPreparedAutoSkippedIntro;
     int videoWidth, videoHeight;
 
     boolean isUserSeeking() {
@@ -549,10 +557,15 @@ final class PlaybackControls {
     }
 
     void recordUserSeek(int targetMs) {
+        pendingResumeMs = 0;
+        pendingResumeIsIntro = false;
+        pendingIntroSkipDirect = false;
         lastSeekTimeMs = android.os.SystemClock.uptimeMillis();
         lastSeekTargetMs = Math.max(0, targetMs);
         PlaybackController.notifyPendingHistoryMigrationSeek(a, lastSeekTargetMs);
-        timeline.setProgress(lastSeekTargetMs);
+        if (timeline.isEnabled()) {
+            timeline.setProgress(lastSeekTargetMs);
+        }
         lastDanmuTvSeeking = false;
         onDanmuSeekSettled(lastSeekTargetMs);
     }
@@ -587,6 +600,10 @@ final class PlaybackControls {
     }
 
     void onDanmuBufferingChanged(boolean buffering) {
+        playbackBuffering = buffering;
+        if (seekFramePreview != null) {
+            seekFramePreview.setMainPlaybackBuffering(buffering);
+        }
         if (danmaku == null || danmaku.closed) return;
         syncDanmuPlaybackState();
         if (!buffering && danmaku.enabled) {
@@ -603,6 +620,13 @@ final class PlaybackControls {
     }
 
     void onDanmuPlaybackSeekCompleted(long actualPositionMs) {
+        if (seekFramePreview != null && a.player != null && a.prepared) {
+            int dur = a.player.getDuration();
+            if (dur <= 0 && a.playingBookmark != null) dur = a.playingBookmark.duration;
+            if (dur > 0) {
+                seekFramePreview.onPlaybackProgress((int) Math.max(0L, actualPositionMs), dur);
+            }
+        }
         if (danmaku == null || danmaku.closed) return;
         if (danmaku.enabled
                 && danmuSegmentCache != null
@@ -1508,7 +1532,7 @@ final class PlaybackControls {
         float rate = effectivePlaybackSpeed();
         int introSec = live ? 0 : getVideoIntro(a, site, video);
         int outroSec = live ? 0 : getVideoOutro(a, site, video);
-        int engineMode = a.prefs != null ? a.prefs.getInt(Prefs.PLAYER_ENGINE, 0) : 0;
+        int engineMode = effectiveActiveEngineMode();
         return TvPlayerToolbarOrder.tooltipLabel(
                 key, live, a.playing, rate, introSec, outroSec, engineMode);
     }
@@ -1752,6 +1776,8 @@ final class PlaybackControls {
         final float arrowHalfWidth;
         final float strokeWidth;
         float arrowCenterX = -1f;
+        private float cachedShaderW = -1f;
+        private float cachedShaderH = -1f;
 
         TooltipBubbleDrawable(
                 int fillColor,
@@ -1783,6 +1809,28 @@ final class PlaybackControls {
         public void draw(Canvas c) {
             Rect b = getBounds();
             if (b.width() <= 0 || b.height() <= 0) return;
+            if (b.width() != cachedShaderW || b.height() != cachedShaderH) {
+                cachedShaderW = b.width();
+                cachedShaderH = b.height();
+                fillPaint.setShader(
+                        new android.graphics.LinearGradient(
+                                0f,
+                                b.top,
+                                0f,
+                                b.bottom,
+                                new int[] {0xD8181E2B, 0xE60F131D},
+                                null,
+                                android.graphics.Shader.TileMode.CLAMP));
+                strokePaint.setShader(
+                        new android.graphics.LinearGradient(
+                                b.left,
+                                b.top,
+                                b.right,
+                                b.bottom,
+                                new int[] {0x9EFFFFFF, 0x2EFFFFFF, 0x66FFFFFF},
+                                new float[] {0f, 0.5f, 1f},
+                                android.graphics.Shader.TileMode.CLAMP));
+            }
             float halfStroke = strokeWidth * 0.5f;
             float l = b.left + halfStroke;
             float t = b.top + halfStroke;
@@ -1844,13 +1892,102 @@ final class PlaybackControls {
     private void setSeekPreviewEnabled(boolean enabled) {
         if (enabled) {
             seekPreviewAnchor = new TvSeekPreviewAnchor(a, timeline);
-            seekFramePreview = TvSeekFramePreview.create(a, site, resolved, seekPreviewAnchor);
+            seekFramePreview =
+                    TvSeekFramePreview.create(
+                            a,
+                            site,
+                            resolved,
+                            preparedPreviewPlayUrl,
+                            preparedPreviewHeaders,
+                            seekPreviewAnchor);
+            if (seekFramePreview != null) {
+                seekFramePreview.setMainPlaybackBuffering(playbackBuffering);
+                if (a.prepared) {
+                    seekFramePreview.onPlaybackPrepared();
+                    seedSeekPreviewProgress();
+                }
+            }
         } else {
             if (seekFramePreview != null) seekFramePreview.close();
             if (seekPreviewAnchor != null) seekPreviewAnchor.close();
             seekFramePreview = null;
             seekPreviewAnchor = null;
         }
+    }
+
+    /**
+     * Receives the effective prepared playback URL (such as {@link HlsStreamProxy} with ad-strip
+     * and headers baked in, or {@link MediaDiskCache} with cached header/body blocks) so seek
+     * preview shares the exact prepared timeline and local cache instead of raw unproxied URLs.
+     */
+    void onPreparedPlayUrl(String playUrl, Map<String, String> headers) {
+        preparedPreviewPlayUrl = playUrl;
+        preparedPreviewHeaders =
+                headers != null ? new java.util.LinkedHashMap<>(headers) : null;
+        if (seekPreviewAnchor == null) return;
+        if (playUrl == null || playUrl.isEmpty()) return;
+        if (BlurayIsoProxy.isBlurayProxyUrl(playUrl)) {
+            if (seekFramePreview != null) {
+                seekFramePreview.close();
+                seekFramePreview = null;
+            }
+            return;
+        }
+        if (seekFramePreview != null) {
+            if (playUrl.equals(seekFramePreview.activeAddress())) return;
+            if (seekFramePreview.isSeekingActive()) return;
+        }
+        TvSeekFramePreview upgraded =
+                TvSeekFramePreview.create(
+                        a,
+                        site,
+                        resolved,
+                        preparedPreviewPlayUrl,
+                        preparedPreviewHeaders,
+                        seekPreviewAnchor);
+        if (upgraded != null) {
+            if (seekFramePreview == null) {
+                seekFramePreview = upgraded;
+                seekFramePreview.setMainPlaybackBuffering(playbackBuffering);
+                if (a.prepared) {
+                    seekFramePreview.onPlaybackPrepared();
+                    seedSeekPreviewProgress();
+                }
+            } else if (!upgraded.activeAddress().equals(seekFramePreview.activeAddress())) {
+                seekFramePreview.close();
+                seekFramePreview = upgraded;
+                seekFramePreview.setMainPlaybackBuffering(playbackBuffering);
+                if (a.prepared) {
+                    seekFramePreview.onPlaybackPrepared();
+                    seedSeekPreviewProgress();
+                }
+            } else {
+                upgraded.close();
+            }
+        }
+    }
+
+    private void seedSeekPreviewProgress() {
+        if (seekFramePreview == null
+                || a.player == null
+                || playbackBuffering
+                || !a.foreground
+                || a.miniMode) return;
+        int dur = a.player.getDuration();
+        if (dur <= 0 && a.playingBookmark != null) dur = a.playingBookmark.duration;
+        if (dur > 0) {
+            seekFramePreview.onPlaybackProgress(Math.max(0, a.player.getCurrentPosition()), dur);
+        }
+    }
+
+    void onRemoteSeekDirectionReversed() {
+        if (seekFramePreview != null) seekFramePreview.onDirectionReversed();
+    }
+
+    void setPreparedPreviewPlayUrlOnly(String playUrl, Map<String, String> headers) {
+        preparedPreviewPlayUrl = playUrl;
+        preparedPreviewHeaders =
+                headers != null ? new java.util.LinkedHashMap<>(headers) : null;
     }
 
     void updateRemoteSeekPreview(SeekGesture gesture) {
@@ -2414,9 +2551,31 @@ final class PlaybackControls {
         buttons.put(key, b);
     }
 
+    private static String shortEngineName(int mode) {
+        return mode == 3 ? "MPV" : (mode == 2 ? "IJK" : (mode == 1 ? "系统" : "Exo"));
+    }
+
+    int effectiveActiveEngineMode() {
+        MoviePlayer p = a != null ? a.player : null;
+        if (p instanceof MpvPlayer) return 3;
+        if (p instanceof SystemPlayer) return 1;
+        if (p != null) return p.isIjkCompatMode() ? 2 : 0;
+        return a != null && a.prefs != null ? a.prefs.getInt(Prefs.PLAYER_ENGINE, 0) : 0;
+    }
+
+    String effectiveEngineMenuSummary() {
+        int prefMode = a != null && a.prefs != null ? a.prefs.getInt(Prefs.PLAYER_ENGINE, 0) : 0;
+        int activeMode = effectiveActiveEngineMode();
+        String prefLabel = shortEngineName(prefMode);
+        if (a != null && a.player != null && activeMode != prefMode) {
+            return "全局: " + prefLabel + " · 本次: " + shortEngineName(activeMode);
+        }
+        return prefLabel;
+    }
+
     private String style1PillLabel(String key) {
         boolean live = site != null && "live".equals(site.key);
-        int eng = a.prefs != null ? a.prefs.getInt(Prefs.PLAYER_ENGINE, 0) : 0;
+        int eng = effectiveActiveEngineMode();
         return TvPlayerToolbarOrder.classicPillLabel(
                 key, live, effectivePlaybackSpeed(), a.playing, eng);
     }
@@ -3793,6 +3952,15 @@ final class PlaybackControls {
     }
 
     private boolean step(int direction, boolean automatic) {
+        if (direction == 1
+                && PlaybackController.isSeamlessEpisodeSwitchEnabled(a)
+                && PlaybackController.tryCommitArmedSeamlessNext(
+                        a,
+                        automatic
+                                ? PlaybackController.SEAMLESS_TRIGGER_NATURAL_END
+                                : PlaybackController.SEAMLESS_TRIGGER_MANUAL)) {
+            return true;
+        }
         if (EmbyMediaSourcePicker.isMultiLineEmbySeries(video, a.activeEpisode)) {
             boolean repeatList = a.prefs != null && a.prefs.getInt(Prefs.REPEAT_MODE, 0) == 2;
             EmbyMediaSourcePicker.AdjacentTarget adj =
@@ -3813,6 +3981,17 @@ final class PlaybackControls {
         if (a.prefs.getInt(Prefs.REPEAT_MODE, 0) == 2)
             next = (next + line.episodes.size()) % line.episodes.size();
         if (next < 0 || next >= line.episodes.size()) return false;
+        if (next == i && a.player != null && a.prepared) {
+            int dur = a.player.getDuration();
+            int target = introPosition(dur);
+            long tail = outroPosition(dur);
+            if (a.isTvDevice() && tail > 0 && target >= tail) {
+                target = 0;
+            }
+            recordUserSeek(target);
+            a.player.seekTo(target);
+            return true;
+        }
         transitioning = true;
         resetEpisodeTransientState();
         markSleepTimerInPlaceSwitch();
@@ -3825,7 +4004,16 @@ final class PlaybackControls {
     void reload(boolean preserve) {
         int position =
                 preserve && a.prepared && a.player != null ? a.player.getCurrentPosition() : 0;
+        if (resolved != null && resolved.media != null) {
+            PlaybackController.clearTransientFallbackFlags(resolved.media);
+        }
+        if (a.activeEpisode != null && a.activeEpisode.media != null) {
+            PlaybackController.clearTransientFallbackFlags(a.activeEpisode.media);
+        }
         markSleepTimerInPlaceSwitch();
+        // Explicit user Reload must construct a fresh player kernel rather than reusing a
+        // potentially glitched or settings-stale ExoPlayer instance.
+        PlaybackController.releaseParkedKernelPlayer(a);
         if (a.activeLine != null && a.activeEpisode != null)
             a.changeEpisode(site, video, a.activeLine, a.activeEpisode, position);
         else {
@@ -3993,8 +4181,7 @@ final class PlaybackControls {
                         ? false
                         : TvHardwareCapability.isEffectiveEnabled(
                                 a, a.prefs, Prefs.ANIME4K_ENABLED, false);
-        String engLabel =
-                engMode == 3 ? "MPV" : (engMode == 2 ? "IJK" : (engMode == 1 ? "系统" : "Exo"));
+        String engLabel = effectiveEngineMenuSummary();
         String[] items = {
             (engMode == 0 ? "✓ " : "") + "播放器内核 · Exo (Media3)",
             (engMode == 3 ? "✓ " : "") + "播放器内核 · MPV 高画质 (HDR / Anime4K / ASS)",
@@ -5874,6 +6061,10 @@ final class PlaybackControls {
         rows.add(
                 PlayerBubble.Row.item(
                         subStyleIdx, "字幕样式 · " + subtitleStyleLabel() + "（以后播放沿用）", false));
+        final int subOnlineIdx = nextIdx++;
+        rows.add(
+                PlayerBubble.Row.item(
+                        subOnlineIdx, "在线搜索字幕…（射手网 / OpenSubtitles / 自定义）", false));
         final int subImportIdx = nextIdx++;
         rows.add(PlayerBubble.Row.item(subImportIdx, "导入字幕文件…（本集）", false));
 
@@ -5960,6 +6151,8 @@ final class PlaybackControls {
                                     applySubtitleStyle();
                                 },
                                 () -> tracksCombinedMenu(subStyleIdx, onCancelBack));
+                    } else if (i == subOnlineIdx) {
+                        TvOnlineSubtitleDialog.showSearchDialog(a, this);
                     } else if (i == subImportIdx) {
                         a.pickSubtitle();
                     } else if (audioAutoIdx >= 0 && i == audioAutoIdx) {
@@ -6007,6 +6200,7 @@ final class PlaybackControls {
         final int trackEnd = labels.size();
         labels.add("字幕大小与位置（播放中预览 · 以后播放沿用）");
         labels.add("字幕颜色与样式 · " + subtitleStyleLabel() + "（以后播放沿用）");
+        labels.add("在线搜索字幕…（射手网 / OpenSubtitles / 自定义）");
         labels.add("导入字幕文件…（本集）");
         choose(
                 "字幕（本剧记忆）",
@@ -6030,6 +6224,8 @@ final class PlaybackControls {
                                     applySubtitleStyle();
                                 },
                                 this::subtitleQuickMenu);
+                    } else if (i == trackEnd + 2) {
+                        TvOnlineSubtitleDialog.showSearchDialog(a, this);
                     } else {
                         a.pickSubtitle();
                     }
@@ -6303,6 +6499,7 @@ final class PlaybackControls {
         if (a.isTvDevice() && !a.isLive() && !a.isCast()) {
             markers().inheritLegacy(intro);
         }
+        PlaybackController.clearArmedSeamlessNext(a);
         refreshMarkerPlaybackMode();
         updateLabels();
         if (intro) {
@@ -6326,6 +6523,7 @@ final class PlaybackControls {
                     if (a.isTvDevice() && !a.isLive() && !a.isCast()) {
                         markers().inheritLegacy(intro);
                     }
+                    PlaybackController.clearArmedSeamlessNext(a);
                     refreshMarkerPlaybackMode();
                     updateLabels();
                 });
@@ -6811,6 +7009,7 @@ final class PlaybackControls {
                 a.prefs.getInt(Prefs.REPEAT_MODE, 0),
                 i -> {
                     a.prefs.edit().putInt(Prefs.REPEAT_MODE, i).apply();
+                    PlaybackController.clearArmedSeamlessNext(a);
                     if (a.player != null)
                         a.player.setRepeatOne(
                                 shouldEnableNativeRepeatOne(
@@ -6836,6 +7035,7 @@ final class PlaybackControls {
                 idx -> {
                     long t = android.os.SystemClock.elapsedRealtime();
                     SESSION_SLEEP_TIMER.selectPreset(idx, t);
+                    PlaybackController.clearArmedSeamlessNext(a);
                     if (sleepWarningPill != null) sleepWarningPill.hide();
                     if (a.playerChrome != null) a.playerChrome.syncSleepHudPill(t);
                     refreshMarkerPlaybackMode();
@@ -6849,7 +7049,7 @@ final class PlaybackControls {
                 onCancelBack);
     }
 
-    private void triggerSleepExpiry() {
+    void triggerSleepExpiry() {
         if (sleepWarningPill != null) sleepWarningPill.hide();
         if (skipCountdownPill != null) skipCountdownPill.dismissSilently();
         if (a.player != null && a.prepared) {
@@ -6894,6 +7094,8 @@ final class PlaybackControls {
             }
             recordUserSeek(target);
             a.player.seekTo(target);
+        } else if (PlaybackController.tryCommitArmedSeamlessNext(a, true)) {
+            return;
         } else if (!step(1, true)) {
             transitioning = true;
             a.player.pause();
@@ -7182,6 +7384,8 @@ final class PlaybackControls {
         boolean alwaysClock = a.prefs.getBoolean(clockKey, a.isTvDevice());
         boolean slimProgress = PlayerHudPrefs.isSlimProgressEnabled(a);
         boolean autoNext = a.prefs.getBoolean(Prefs.AUTO_NEXT, true);
+        boolean seamlessSwitch =
+                a.prefs.getBoolean(Prefs.TV_SEAMLESS_EPISODE_SWITCH, true);
         String sleepSummary =
                 SESSION_SLEEP_TIMER.summaryLabel(android.os.SystemClock.elapsedRealtime());
         boolean offerCast = !a.isTvDevice() && !a.privateMode && !a.isCast();
@@ -7198,8 +7402,7 @@ final class PlaybackControls {
                 Math.max(
                         0, Math.min(repeatLabels.length - 1, a.prefs.getInt(Prefs.REPEAT_MODE, 0)));
         int engMode = a.prefs.getInt(Prefs.PLAYER_ENGINE, 0);
-        String engLabel =
-                engMode == 3 ? "MPV" : (engMode == 2 ? "IJK" : (engMode == 1 ? "系统" : "Exo"));
+        String engLabel = effectiveEngineMenuSummary();
         int decMode = a.prefs.getInt(Prefs.DECODER_MODE, 0);
         String decLabel = decMode == 1 ? "硬件解码" : (decMode == 2 ? "软件优先" : "自动");
         int outMode = a.prefs.getInt(Prefs.VIDEO_OUTPUT, 0);
@@ -7267,7 +7470,31 @@ final class PlaybackControls {
                             () -> {
                                 boolean nextVal = !a.prefs.getBoolean(Prefs.AUTO_NEXT, true);
                                 a.prefs.edit().putBoolean(Prefs.AUTO_NEXT, nextVal).apply();
+                                PlaybackController.clearArmedSeamlessNext(a);
                                 a.toast(nextVal ? "已开启自动播放下一集" : "已关闭自动播放下一集");
+                            }));
+            final int tvSeamlessIdx = tIdx++;
+            epItems.add(
+                    TvPlayerMoreSheet.Item.toggle(
+                            tvSeamlessIdx,
+                            "无感换集",
+                            "预缓存下一集减少黑屏，换集不唤起控制栏",
+                            seamlessSwitch,
+                            () -> {
+                                boolean nextVal =
+                                        !a.prefs.getBoolean(
+                                                Prefs.TV_SEAMLESS_EPISODE_SWITCH, true);
+                                a.prefs
+                                        .edit()
+                                        .putBoolean(Prefs.TV_SEAMLESS_EPISODE_SWITCH, nextVal)
+                                        .apply();
+                                if (!nextVal) {
+                                    PlaybackController.clearArmedSeamlessNext(a);
+                                    if (a.nextEpisodePreloader != null) {
+                                        a.nextEpisodePreloader.cancelAll();
+                                    }
+                                }
+                                a.toast(nextVal ? "已开启无感换集 · 换集不唤起控制栏" : "已关闭无感换集");
                             }));
             final int tvSleepIdx = tIdx++;
             epItems.add(
@@ -7549,8 +7776,33 @@ final class PlaybackControls {
                 () -> {
                     boolean nextVal = !autoNext;
                     a.prefs.edit().putBoolean(Prefs.AUTO_NEXT, nextVal).apply();
+                    PlaybackController.clearArmedSeamlessNext(a);
                     a.toast(nextVal ? "已开启自动播放下一集（以后播放沿用）" : "已关闭自动播放下一集（以后播放沿用）");
                 });
+
+        if (a.isTvDevice()) {
+            final int seamlessIdx = idx++;
+            rows.add(
+                    PlayerBubble.Row.item(
+                            seamlessIdx,
+                            "无感换集：" + (seamlessSwitch ? "开启（换集不唤起控制栏）" : "关闭"),
+                            seamlessSwitch));
+            actions.add(
+                    () -> {
+                        boolean nextVal = !seamlessSwitch;
+                        a.prefs
+                                .edit()
+                                .putBoolean(Prefs.TV_SEAMLESS_EPISODE_SWITCH, nextVal)
+                                .apply();
+                        if (!nextVal) {
+                            PlaybackController.clearArmedSeamlessNext(a);
+                            if (a.nextEpisodePreloader != null) {
+                                a.nextEpisodePreloader.cancelAll();
+                            }
+                        }
+                        a.toast(nextVal ? "已开启无感换集 · 换集不唤起控制栏" : "已关闭无感换集");
+                    });
+        }
 
         final int sleepIdx = idx++;
         rows.add(PlayerBubble.Row.item(sleepIdx, "定时关闭 · " + sleepSummary, false));
@@ -7876,8 +8128,8 @@ final class PlaybackControls {
         }
         Button decBtn = buttons.get("decoder");
         if (decBtn != null) {
-            int eng = a.prefs.getInt(Prefs.PLAYER_ENGINE, 0);
-            String engLabel = eng == 3 ? "MPV" : (eng == 2 ? "IJK" : (eng == 1 ? "系统" : "Exo"));
+            int eng = effectiveActiveEngineMode();
+            String engLabel = shortEngineName(eng);
             if (decBtn instanceof ModernIconButton) {
                 decBtn.setContentDescription("解码 · " + engLabel);
                 if (a.isTvDevice() && !modernTv) {
@@ -8342,6 +8594,79 @@ final class PlaybackControls {
         }
     }
 
+    private boolean deferTrackPrefForInPlaceTransition;
+
+    /**
+     * Synchronizes HUD, markers, danmaku, subtitles, and intro-skip state in-place after a 0ms
+     * Media3 gapless playlist transition on the live {@code SurfaceView}.
+     */
+    void onInPlaceEpisodeTransition(
+            Cms.Episode nextResolved,
+            DanmuOwnership.RequestContext nextDanmuOwner,
+            int alreadySeekedPosMs,
+            boolean automaticContinuousSwitch) {
+        transitioning = false;
+        preserveSleepTimerForInPlaceSwitch = false;
+        if (nextResolved != null) {
+            resolved = nextResolved;
+        }
+        if (nextDanmuOwner != null) {
+            danmuOwner = nextDanmuOwner;
+        }
+        if (seekFramePreview != null || seekPreviewAnchor != null) {
+            setSeekPreviewEnabled(false);
+            setSeekPreviewEnabled(true);
+        }
+        if (a.player != null && a.playerChrome != null) {
+            int vw = a.player.getVideoWidth();
+            int vh = a.player.getVideoHeight();
+            if (vw > 0 && vh > 0) {
+                a.playerChrome.resolution(vw, vh);
+            }
+        }
+        if (subtitle != null) {
+            subtitle.setCues(Collections.emptyList());
+        }
+        lastSubtitle = "";
+        deferTrackPrefForInPlaceTransition = true;
+        try {
+            if (alreadySeekedPosMs > 0) {
+                a.resumeAt = -1;
+                prepared();
+                recordUserSeek(alreadySeekedPosMs);
+                if (automaticContinuousSwitch) {
+                    int dur = a.player != null ? a.player.getDuration() : 0;
+                    int expectedIntro = introPosition(dur);
+                    if (expectedIntro > 0 && Math.abs(alreadySeekedPosMs - expectedIntro) <= 1500) {
+                        a.toast("已无感连播 " + currentEpisodeDisplayLabel() + " · 已自动跳过片头");
+                    } else {
+                        a.toast("已无感连播 " + currentEpisodeDisplayLabel());
+                    }
+                }
+            } else {
+                a.resumeAt = 0;
+                suppressIntroCountdownOnce = automaticContinuousSwitch;
+                suppressAutoIntroToastOnce = automaticContinuousSwitch;
+                lastPreparedAutoSkippedIntro = false;
+                try {
+                    prepared();
+                } finally {
+                    suppressIntroCountdownOnce = false;
+                    suppressAutoIntroToastOnce = false;
+                }
+                if (automaticContinuousSwitch) {
+                    if (lastPreparedAutoSkippedIntro) {
+                        a.toast("已无感连播 " + currentEpisodeDisplayLabel() + " · 已自动跳过片头");
+                    } else {
+                        a.toast("已无感连播 " + currentEpisodeDisplayLabel());
+                    }
+                }
+            }
+        } finally {
+            deferTrackPrefForInPlaceTransition = false;
+        }
+    }
+
     void prepared() {
         resetEpisodeTransientState();
         if (a.player == null) return;
@@ -8389,6 +8714,11 @@ final class PlaybackControls {
                     a.prefs.getInt(Prefs.AUDIO_EFFECT, 0), a.prefs.getInt(Prefs.LOUDNESS_BOOST, 0));
         } catch (Throwable ignored) {
         }
+        if (seekFramePreview != null) {
+            playbackBuffering = false;
+            seekFramePreview.setMainPlaybackBuffering(false);
+            seekFramePreview.onPlaybackPrepared();
+        }
         warnIfTvSystemAudioMuted();
         int duration = a.player.getDuration();
         if (duration <= 0 && a.playingBookmark != null && a.playingBookmark.duration > 0) {
@@ -8400,6 +8730,9 @@ final class PlaybackControls {
         timeline.setKeyProgressIncrement(15000);
         boolean explicitRestart = a.resumeAt < 0;
         boolean historyResume = a.resumeAt > 0;
+        boolean directAutoIntro =
+                suppressIntroCountdownOnce
+                        || (a.playerChrome != null && a.playerChrome.automaticEpisode);
         int seek =
                 ("live".equals(site.key) || explicitRestart)
                         ? 0
@@ -8410,7 +8743,9 @@ final class PlaybackControls {
                 if (seek < duration - 1000) {
                     pendingResumeMs = 0;
                     pendingResumeIsIntro = false;
+                    pendingIntroSkipDirect = false;
                     if (!historyResume
+                            && !directAutoIntro
                             && !a.miniMode
                             && skipCountdownPill != null
                             && PlayerHudPrefs.isSkipCountdownEnabled(a)) {
@@ -8422,18 +8757,31 @@ final class PlaybackControls {
                     } else {
                         recordUserSeek(seek);
                         a.player.seekTo(seek);
+                        if (!historyResume && a.playingBookmark != null) {
+                            a.playingBookmark.position = Math.max(a.playingBookmark.position, seek);
+                        }
                         if (historyResume) {
                             a.toast("已为您续播至 " + PlaybackController.formatTime(seek));
+                        } else if (directAutoIntro) {
+                            lastPreparedAutoSkippedIntro = true;
+                            if (!suppressAutoIntroToastOnce) {
+                                a.toast("已自动跳过片头");
+                            }
                         }
                     }
                 }
             } else {
                 pendingResumeMs = seek;
                 pendingResumeIsIntro = !historyResume;
+                pendingIntroSkipDirect = !historyResume && directAutoIntro;
                 if (historyResume) {
                     a.toast("已为您续播至 " + PlaybackController.formatTime(seek));
                 }
             }
+        }
+        if (seekFramePreview != null && duration > 0) {
+            int initialPreviewPos = seek > 0 ? seek : Math.max(0, a.player.getCurrentPosition());
+            seekFramePreview.onPlaybackProgress(initialPreviewPos, duration);
         }
         if ("live".equals(site.key)) {
             a.player.setSpeed(1.0f);
@@ -8452,8 +8800,10 @@ final class PlaybackControls {
         updateLabels();
         syncModernActionVisibility();
         refreshPlayPauseGlyph();
-        applyRememberedSubtitleIfNeeded();
-        applyPreferredAudioIfNeeded();
+        if (!deferTrackPrefForInPlaceTransition) {
+            applyRememberedSubtitleIfNeeded();
+            applyPreferredAudioIfNeeded();
+        }
         if ((!subtitlePrefAppliedForEpisode || !audioPrefAppliedForEpisode) && a.ui != null) {
             final MoviePlayer owner = a.player;
             a.ui.postDelayed(
@@ -8510,6 +8860,12 @@ final class PlaybackControls {
         }
     }
 
+    static boolean shouldApplyPendingResume(int currentPosMs, int targetMs, int durationMs) {
+        if (targetMs <= 0 || durationMs <= 0) return false;
+        if (targetMs >= durationMs - 1000) return false;
+        return currentPosMs >= 0 && currentPosMs < targetMs - 2000 && currentPosMs < 30_000;
+    }
+
     void tick() {
         if (a.touchPlayerGesture != null) {
             a.touchPlayerGesture.syncRuntimeState();
@@ -8527,22 +8883,28 @@ final class PlaybackControls {
         if (pendingResumeMs > 0 && duration > 0) {
             int target = pendingResumeMs;
             boolean isIntroPending = pendingResumeIsIntro;
+            boolean isIntroDirect = pendingIntroSkipDirect;
             pendingResumeMs = 0;
             pendingResumeIsIntro = false;
+            pendingIntroSkipDirect = false;
             int curPosNow = a.player.getCurrentPosition();
             if (target < duration - 1000) {
                 if (isIntroPending) {
                     if (curPosNow < target - 1000) {
-                        if (!a.miniMode
+                        if (!isIntroDirect
+                                && !a.miniMode
                                 && skipCountdownPill != null
                                 && PlayerHudPrefs.isSkipCountdownEnabled(a)) {
                             pendingIntroSkipMs = target;
                         } else {
                             recordUserSeek(target);
                             a.player.seekTo(target);
+                            if (isIntroDirect) {
+                                a.toast("已自动跳过片头");
+                            }
                         }
                     }
-                } else if (curPosNow < Math.min(target - 2000, 5000)) {
+                } else if (shouldApplyPendingResume(curPosNow, target, duration)) {
                     recordUserSeek(target);
                     a.player.seekTo(target);
                 }
@@ -8554,6 +8916,9 @@ final class PlaybackControls {
             danmuSegmentCache.onPlaybackTick(actualPosition, a.player.isPlaying());
         }
         int position = displayPosition(actualPosition);
+        if (seekFramePreview != null && duration > 0 && !playbackBuffering && a.foreground && !a.miniMode) {
+            seekFramePreview.onPlaybackProgress(actualPosition, duration);
+        }
         if (a.controlsVisible) {
             syncTimelineView(position, duration);
         }
@@ -8571,6 +8936,16 @@ final class PlaybackControls {
             }
         }
         long tailNode = outroPosition(duration);
+        long effectiveOutroForPrefetch = outroSkipCancelledForEpisode ? 0L : tailNode;
+        PlaybackController.onVodPlaybackProgressTick(
+                a,
+                site,
+                video,
+                a.activeLine,
+                a.activeEpisode,
+                actualPosition,
+                duration,
+                effectiveOutroForPrefetch);
         markerTail.node(tailNode);
         markerTail.observe(actualPosition);
         if (!transitioning
@@ -8602,7 +8977,8 @@ final class PlaybackControls {
         if (!transitioning
                 && (a.prefs.getBoolean(Prefs.AUTO_NEXT, true)
                         || a.prefs.getInt(Prefs.REPEAT_MODE, 0) == 2)
-                && step(1, true)) return;
+                && (PlaybackController.tryCommitArmedSeamlessNext(a, false) || step(1, true)))
+            return;
         a.showControls(true);
         a.playStatus.setText("播放结束 · 按确认重播");
     }
@@ -8634,6 +9010,14 @@ final class PlaybackControls {
             int clamped = Math.max(0, Math.min(position, max));
             if ((seekFramePreview == null || !seekFramePreview.holdingCommit())
                     && timeline.getProgress() != clamped) timeline.setProgress(clamped);
+            if (seekFramePreview != null
+                    && a.prepared
+                    && !isUserSeeking()
+                    && !playbackBuffering
+                    && a.foreground
+                    && !a.miniMode) {
+                seekFramePreview.onPlaybackProgress(clamped, max);
+            }
         } else {
             if (timeline.isEnabled()) timeline.setEnabled(false);
             if (timeline.getMax() != 100) timeline.setMax(100);

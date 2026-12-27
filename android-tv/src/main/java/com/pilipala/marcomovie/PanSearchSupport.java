@@ -52,11 +52,14 @@ final class PanSearchSupport {
         "yiso",
         "upyun",
         "xiaozhitiao",
+        "zhitiao",
+        "csp_paper",
+        "gitcafe",
         "tgyunpan",
         "tgsou",
         "dapanso",
         "jiansou",
-        "jso",
+        "csp_jso",
         "tiu6",
         "wanpan.php",
         "aipanso",
@@ -67,52 +70,10 @@ final class PanSearchSupport {
     };
 
     private static final String[] PAN_SEARCH_NAME_TOKENS = {
-        "盘搜",
-        "盤搜",
-        "搜盘",
-        "聚剧",
-        "四盘",
-        "三盘",
-        "双盘",
-        "剧搜",
-        "劇搜",
-        "聚搜",
-        "聚盘搜",
-        "云搜",
-        "雲搜",
-        "易搜",
-        "抠搜",
-        "优汐搜",
-        "夸搜",
-        "米搜",
-        "秒搜",
-        "影搜",
-        "趣盘搜",
-        "趣盤搜",
-        "爱盘搜",
-        "愛盤搜",
-        "大盘搜",
-        "皮卡搜",
-        "简搜",
-        "觅盘",
-        "盘友圈",
-        "网盘搜索",
-        "網盤搜索",
-        "夸克搜索",
-        "阿里搜索",
-        "迅雷搜索",
-        "全盘┃综合",
-        "全盘|综合",
-        "盘搜┃综合",
-        "爱盘┃综合",
-        "九七┃综合",
-        "盘她┃夸父",
-        "盘他┃嘟嘟",
-        "抠抠┃搜搜",
-        "优汐┃搜搜",
-        "tg搜索",
-        "tg频道搜索",
-        "tg群组搜索"
+        "盘搜", "盤搜", "搜盘", "聚剧", "四盘", "三盘", "双盘", "剧搜", "劇搜", "聚搜", "聚盘搜", "云搜", "雲搜", "易搜", "抠搜",
+        "优汐搜", "夸搜", "米搜", "秒搜", "影搜", "趣盘搜", "趣盤搜", "爱盘搜", "愛盤搜", "大盘搜", "皮卡搜", "简搜", "觅盘", "盘友圈",
+        "网盘搜索", "網盤搜索", "夸克搜索", "阿里搜索", "迅雷搜索", "小纸条", "纸条", "全盘┃综合", "全盘|综合", "盘搜┃综合", "爱盘┃综合", "九七┃综合",
+        "盘她┃夸父", "盘他┃嘟嘟", "抠抠┃搜搜", "优汐┃搜搜", "tg搜索", "tg频道搜索", "tg群组搜索"
     };
 
     private static final String[] PAN_SEARCH_NORM_NAME_TOKENS =
@@ -132,8 +93,7 @@ final class PanSearchSupport {
         StringBuilder sb = null;
         for (int i = 0; i < len; i++) {
             char c = s.charAt(i);
-            boolean sep =
-                    Character.isWhitespace(c) || c == '┃' || c == '|' || c == '丨' || c == '｜';
+            boolean sep = Character.isWhitespace(c) || c == '┃' || c == '|' || c == '丨' || c == '｜';
             if (sep) {
                 if (sb == null) {
                     sb = new StringBuilder(len);
@@ -177,14 +137,7 @@ final class PanSearchSupport {
     }
 
     private static final String[] PLACEHOLDER_FAILURE_MARKERS = {
-        "网盘解析失败",
-        "網盤解析失敗",
-        "未解析到可播放媒体文件",
-        "未解析到可播放媒體文件",
-        "无效线路",
-        "無效線路",
-        "解析失败",
-        "分享已失效"
+        "网盘解析失败", "網盤解析失敗", "未解析到可播放媒体文件", "未解析到可播放媒體文件", "无效线路", "無效線路", "解析失败", "分享已失效"
     };
 
     interface SiteAvailabilityChecker {
@@ -499,10 +452,7 @@ final class PanSearchSupport {
     }
 
     static PushExpansionResult expandTargetsViaPush(
-            Cms.Site sourceSite,
-            Cms.Site pushSite,
-            List<String> targets,
-            DetailFetcher fetcher) {
+            Cms.Site sourceSite, Cms.Site pushSite, List<String> targets, DetailFetcher fetcher) {
         if (pushSite == null
                 || fetcher == null
                 || targets == null

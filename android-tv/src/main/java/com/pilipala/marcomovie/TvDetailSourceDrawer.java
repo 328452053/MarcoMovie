@@ -406,7 +406,7 @@ final class TvDetailSourceDrawer extends TvRemoteDialog {
             w.setLayout(panelW, panelH);
             w.setGravity(Gravity.CENTER);
             WindowManager.LayoutParams lp = w.getAttributes();
-            lp.dimAmount = 0.62f;
+            lp.dimAmount = 0.34f;
             w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             w.setAttributes(lp);
         }

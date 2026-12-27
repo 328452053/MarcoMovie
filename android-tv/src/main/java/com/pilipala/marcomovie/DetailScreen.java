@@ -100,11 +100,7 @@ final class DetailScreen {
                 Favorites.contains(a.prefs.getString(Prefs.FAVORITES, "[]"), s.key, listing.id);
         final Button favorite =
                 glassNavButton(
-                        a,
-                        initialFav ? "已收藏" : "加入收藏",
-                        "detail-favorite",
-                        initialFav,
-                        () -> {});
+                        a, initialFav ? "已收藏" : "加入收藏", "detail-favorite", initialFav, () -> {});
         TvUiIcon.attach(
                 a,
                 favorite,
@@ -1016,11 +1012,7 @@ final class DetailScreen {
                             renderEpisodes(a, site, video, safeLineIdx, 0, panel, "episodes-order");
                         });
         TvUiIcon.attach(
-                a,
-                order,
-                descending ? TvUiIcon.Kind.SORT_DESC : TvUiIcon.Kind.SORT_ASC,
-                12,
-                5);
+                a, order, descending ? TvUiIcon.Kind.SORT_DESC : TvUiIcon.Kind.SORT_ASC, 12, 5);
         order.setContentDescription("选集排序：" + (descending ? "倒序，点击改为正序" : "正序，点击改为倒序"));
         orderRow.addView(order);
         panel.addView(orderRow, new LinearLayout.LayoutParams(-1, -2));

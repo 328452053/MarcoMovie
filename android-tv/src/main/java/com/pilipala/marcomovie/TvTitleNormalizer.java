@@ -35,7 +35,8 @@ final class TvTitleNormalizer {
                             + "|mp4|mkv|avi|flv|iso|\\d+(?:\\.\\d+)?\\s*(?:gb|gib|mb|mib)"
                             + ")(?![A-Za-z0-9])");
     private static final Pattern TITLE_CAM_MODIFIERS =
-            Pattern.compile("(?i)(?<=[\\s._\\-·•—–|/+\\u4e00-\\u9fa5])(?:tc|ts|cam)(?![A-Za-z0-9])");
+            Pattern.compile(
+                    "(?i)(?<=[\\s._\\-·•—–|/+\\u4e00-\\u9fa5])(?:tc|ts|cam)(?![A-Za-z0-9])");
     private static final Pattern TITLE_CJK_LINE_MODIFIERS =
             Pattern.compile(
                     "(?i)(?:臻彩(?:视听|超高清|高清|max|pro|版)?|臻享(?:视听|超高清|4k|版)?|帧享(?:影音|超高清|4k|版)?|帧绮映画(?:max)?|菁彩(?:hdr|视听|超高清)?|极光4k|奇异果4k|"
@@ -53,12 +54,12 @@ final class TvTitleNormalizer {
     private static final Pattern TITLE_ATTACHED_RECENT_YEAR_TAIL =
             Pattern.compile("(?<=[\\u4e00-\\u9fa5])(?:20[2-3]\\d)\\s*$");
     private static final Pattern TITLE_DANGLING_SEPARATORS =
-            Pattern.compile("^[\\s._\\-·•—–|/+,:：*★☆~#^+=《》「」『』〈〉]+|[\\s._\\-·•—–|/+,:：*★☆~#^+=《》「」『』〈〉]+$");
+            Pattern.compile(
+                    "^[\\s._\\-·•—–|/+,:：*★☆~#^+=《》「」『』〈〉]+|[\\s._\\-·•—–|/+,:：*★☆~#^+=《》「」『』〈〉]+$");
     private static final Pattern TITLE_DECORATIVE_SYMBOLS =
             Pattern.compile(
                     "[\\x{1F300}-\\x{1FAFF}\\x{2600}-\\x{27BF}\\x{2B00}-\\x{2BFF}\\uFE0E\\uFE0F\\u200B-\\u200D\\uFEFF]");
-    private static final Pattern TITLE_BOOK_QUOTES =
-            Pattern.compile("[《》「」『』〈〉]");
+    private static final Pattern TITLE_BOOK_QUOTES = Pattern.compile("[《》「」『』〈〉]");
     // Non-interpunct obfuscation symbols inserted between CJK chars: 庆*余*年, 庆_余_年, 庆/余/年, 庆#余#年
     private static final Pattern TITLE_CJK_INNER_OBFUSCATION =
             Pattern.compile(
@@ -80,17 +81,16 @@ final class TvTitleNormalizer {
     private static final java.util.Set<String> COMMON_SHORT_ENGLISH_TITLES =
             new java.util.HashSet<>(
                     java.util.Arrays.asList(
-                            "from", "lost", "dark", "dune", "hero", "home", "love", "life",
-                            "fire", "soul", "star", "wars", "time", "game", "king", "wolf",
-                            "bear", "lion", "host", "wall", "moon", "nope", "mars", "rome",
-                            "troy", "fury", "heat", "rush", "rage", "salt", "saw", "her",
-                            "him", "run", "one", "two", "six", "ten", "red", "bad", "big",
-                            "old", "new", "boy", "man", "god", "dog", "cat", "car", "war",
-                            "spy", "cop", "top", "gun", "ice", "age", "end", "day", "sun",
-                            "sky", "sea", "air", "art", "fbi", "csi", "cia", "ncis", "ufo",
-                            "halo", "jaws", "cars", "coco", "luca", "soul", "bolt", "rio",
-                            "ted", "alf", "glee", "boys", "beef", "silo", "fall", "prey",
-                            "lift", "trap", "salt", "dune2", "f1"));
+                            "from", "lost", "dark", "dune", "hero", "home", "love", "life", "fire",
+                            "soul", "star", "wars", "time", "game", "king", "wolf", "bear", "lion",
+                            "host", "wall", "moon", "nope", "mars", "rome", "troy", "fury", "heat",
+                            "rush", "rage", "salt", "saw", "her", "him", "run", "one", "two", "six",
+                            "ten", "red", "bad", "big", "old", "new", "boy", "man", "god", "dog",
+                            "cat", "car", "war", "spy", "cop", "top", "gun", "ice", "age", "end",
+                            "day", "sun", "sky", "sea", "air", "art", "fbi", "csi", "cia", "ncis",
+                            "ufo", "halo", "jaws", "cars", "coco", "luca", "soul", "bolt", "rio",
+                            "ted", "alf", "glee", "boys", "beef", "silo", "fall", "prey", "lift",
+                            "trap", "salt", "dune2", "f1"));
     private static final Pattern TITLE_EXTRACTABLE_YEAR =
             Pattern.compile(
                     "(?:[\\[【(（]|[\\s._\\-·•—–|/+])(19[4-9]\\d|20[0-2]\\d|203[0-2])(?=[\\]】)）]|[\\s._\\-·•—–|/+]|$)");
@@ -131,7 +131,8 @@ final class TvTitleNormalizer {
         s = TITLE_DELIMITED_LINE_WORDS.matcher(s).replaceAll(" ");
         boolean strippedModifiers = !s.equals(beforeModifiers);
 
-        // Repeat cleanup pass in case removing middle modifiers exposed trailing route words or years.
+        // Repeat cleanup pass in case removing middle modifiers exposed trailing route words or
+        // years.
         for (int pass = 0; pass < 2; pass++) {
             s = TITLE_DANGLING_SEPARATORS.matcher(s).replaceAll("").trim();
             String withoutDelims = TITLE_DELIMITED_LINE_WORDS.matcher(s).replaceAll(" ");
@@ -200,7 +201,9 @@ final class TvTitleNormalizer {
         if (letters.length() < 2) return false;
         // All-uppercase abbreviations (QYN, TCGSL, LLDQ2, KB) or consonant-heavy lowercase initials
         // (qyn, tcgsl, ckdsh) are almost always Chinese pinyin initials rather than English words.
-        boolean allUpper = compact.replaceAll("[0-9]+$", "").equals(letters.toUpperCase(java.util.Locale.ROOT));
+        boolean allUpper =
+                compact.replaceAll("[0-9]+$", "")
+                        .equals(letters.toUpperCase(java.util.Locale.ROOT));
         int vowels = 0;
         for (int i = 0; i < letters.length(); i++) {
             char c = letters.charAt(i);
@@ -293,6 +296,24 @@ final class TvTitleNormalizer {
         return effective.resolveObfuscatedTitleFromDictionary(norm);
     }
 
+    /**
+     * Checks whether {@code cleanPrimary} is a strictly more specific CJK title that already
+     * contains a shorter CJK {@code cleanQuery} (for example, primary {@code "哈利波特与魔法石"} vs
+     * search query {@code "哈利波特"}). In that case the shorter query must neither jump ahead of
+     * the specific title nor leak in as an artwork fallback.
+     */
+    static boolean isMoreSpecificCjkTitleThanQuery(String cleanPrimary, String cleanQuery) {
+        if (cleanPrimary == null || cleanQuery == null) return false;
+        if (!containsAnyCjk(cleanPrimary) || !containsAnyCjk(cleanQuery)) return false;
+        String p =
+                PhoneticSearchIndex.normalize(cleanPrimary)
+                        .replaceAll("[\\s·・•‧∙:：\\-—–()（）《》「」【】]+", "");
+        String q =
+                PhoneticSearchIndex.normalize(cleanQuery)
+                        .replaceAll("[\\s·・•‧∙:：\\-—–()（）《》「」【】]+", "");
+        return !q.isEmpty() && p.length() > q.length() && p.contains(q);
+    }
+
     static java.util.List<String> resolveArtworkCandidateTitles(
             PhoneticSearchIndex index,
             Cms.Video item,
@@ -311,8 +332,7 @@ final class TvTitleNormalizer {
 
         String searchQuery =
                 item != null && item.searchQuery != null ? item.searchQuery.trim() : "";
-        String cleanQuery =
-                searchQuery.isEmpty() ? "" : normalizeTitleForBackdrop(searchQuery);
+        String cleanQuery = searchQuery.isEmpty() ? "" : normalizeTitleForBackdrop(searchQuery);
         if (!cleanQuery.isEmpty() && isLikelyObfuscatedInitials(cleanQuery)) {
             String expandedQuery = resolveObfuscatedTitle(effectiveIndex, cleanQuery);
             if (!expandedQuery.isEmpty()) cleanQuery = expandedQuery;
@@ -322,6 +342,10 @@ final class TvTitleNormalizer {
                 !cleanQuery.isEmpty()
                         && !isGenericPanPlaceholderTitle(cleanQuery)
                         && isPhoneticallyCompatibleTitle(effectiveIndex, cleanPrimary, cleanQuery);
+        boolean primaryMoreSpecificCjk =
+                !primaryGeneric
+                        && !primaryObfuscatedInitials
+                        && isMoreSpecificCjkTitleThanQuery(cleanPrimary, cleanQuery);
 
         String dictResolved =
                 primaryGeneric ? "" : resolveObfuscatedTitle(effectiveIndex, cleanPrimary);
@@ -333,6 +357,7 @@ final class TvTitleNormalizer {
                 queryCompatible && !cleanQuery.equalsIgnoreCase(cleanPrimary);
         boolean promoteQueryFirst =
                 queryCompatible
+                        && !primaryMoreSpecificCjk
                         && (primaryGeneric
                                 || primaryObfuscatedInitials
                                 || (primaryDiffersFromQuery && containsAnyCjk(cleanQuery)));
@@ -345,7 +370,7 @@ final class TvTitleNormalizer {
         if (!cleanPrimary.isEmpty() && !primaryGeneric) {
             ordered.add(cleanPrimary);
         }
-        if (queryCompatible && !cleanQuery.isEmpty()) {
+        if (queryCompatible && !primaryMoreSpecificCjk && !cleanQuery.isEmpty()) {
             ordered.add(cleanQuery);
         }
         if (!epHint.isEmpty() && !epHint.equalsIgnoreCase(cleanPrimary)) {

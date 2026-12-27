@@ -930,11 +930,13 @@ public final class PhoneticSearchIndex {
                             boolean chineseX =
                                     !x.isEmpty()
                                             && Character.UnicodeBlock.of(x.charAt(0))
-                                                    == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS;
+                                                    == Character.UnicodeBlock
+                                                            .CJK_UNIFIED_IDEOGRAPHS;
                             boolean chineseY =
                                     !y.isEmpty()
                                             && Character.UnicodeBlock.of(y.charAt(0))
-                                                    == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS;
+                                                    == Character.UnicodeBlock
+                                                            .CJK_UNIFIED_IDEOGRAPHS;
                             if (chineseX != chineseY) return chineseX ? -1 : 1;
                         }
                     }
@@ -955,7 +957,10 @@ public final class PhoneticSearchIndex {
     }
 
     private static boolean isLiteralAsciiStart(String title, String normalizedQuery) {
-        if (title == null || title.isEmpty() || normalizedQuery == null || normalizedQuery.length() < 2) {
+        if (title == null
+                || title.isEmpty()
+                || normalizedQuery == null
+                || normalizedQuery.length() < 2) {
             return false;
         }
         char first = title.charAt(0);
@@ -1167,7 +1172,8 @@ public final class PhoneticSearchIndex {
     private static String compactInitialsStandalone(String raw) {
         if (raw == null) return "";
         String t = raw.trim();
-        if (t.matches("^(?:[A-Za-z](?:[\\s._\\-·•/|+~*]+[A-Za-z])+)(?:[\\s._\\-·•]*[0-9]{1,2})?$")) {
+        if (t.matches(
+                "^(?:[A-Za-z](?:[\\s._\\-·•/|+~*]+[A-Za-z])+)(?:[\\s._\\-·•]*[0-9]{1,2})?$")) {
             return t.replaceAll("[^A-Za-z0-9]", "");
         }
         return t;
@@ -1199,8 +1205,7 @@ public final class PhoneticSearchIndex {
      * "青鱼年", punctuated initials like "Q.Y.N", full pinyin like "qingyunian", or mixed "庆Y年")
      * phonetically corresponds to a clean search query like "庆余年".
      */
-    public synchronized boolean isPhoneticallyCompatible(
-            String resNorm, String queryNorm) {
+    public synchronized boolean isPhoneticallyCompatible(String resNorm, String queryNorm) {
         if (resNorm == null || queryNorm == null) return false;
         String resTrim = resNorm.trim();
         String queryTrim = queryNorm.trim();
@@ -1272,7 +1277,8 @@ public final class PhoneticSearchIndex {
             if (matched == resTokens.length) return true;
             if (resTokens.length >= 4 && matched * 4 >= resTokens.length * 3) return true;
         }
-        // Prefix homophone match when resource title carries trailing subtitle/noise (e.g. "青鱼年 完结")
+        // Prefix homophone match when resource title carries trailing subtitle/noise (e.g. "青鱼年
+        // 完结")
         if (resTokens.length > queryTokens.length && queryTokens.length >= 2) {
             int matched = 0;
             for (int i = 0; i < queryTokens.length; i++) {
@@ -1336,7 +1342,8 @@ public final class PhoneticSearchIndex {
                 }
             }
             if (!bestTitle.isEmpty()
-                    && (bestScore >= 12000 || (bestScore >= 6000 && bestScore >= secondScore + 1500))) {
+                    && (bestScore >= 12000
+                            || (bestScore >= 6000 && bestScore >= secondScore + 1500))) {
                 return bestTitle;
             }
             return "";

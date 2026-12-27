@@ -1399,10 +1399,25 @@ final class ImmersivePoster extends FrameLayout {
         for (int i = 0; i < Math.min(3, v.lines.size()); i++) {
             Cms.Line line = v.lines.get(i);
             if (line == null || line.episodes == null || line.episodes.isEmpty()) continue;
-            Cms.Episode ep = line.episodes.get(0);
-            if (ep == null) continue;
-            String candidate = extractEnglishTitleFromFilename(ep.name);
-            if (!candidate.isEmpty()) return candidate;
+            Cms.Episode ep0 = line.episodes.get(0);
+            if (ep0 == null) continue;
+            String candidate = extractEnglishTitleFromFilename(ep0.name);
+            if (candidate.isEmpty()) continue;
+            if (line.episodes.size() > 1) {
+                // Multi-film anthology collections (e.g. "哈利波特" containing "Harry Potter and the
+                // Philosophers Stone" + "Harry Potter and the Chamber of Secrets") have distinct
+                // English titles across episodes. Never leak episode 0's individual film title onto
+                // the whole collection; allow only when episode 1 shares the same English title
+                // (standard TV series episodes) or has no distinct English title.
+                Cms.Episode ep1 = line.episodes.get(1);
+                String second = ep1 == null ? "" : extractEnglishTitleFromFilename(ep1.name);
+                if (!second.isEmpty()
+                        && !normalizeForStrictCompare(candidate)
+                                .equals(normalizeForStrictCompare(second))) {
+                    continue;
+                }
+            }
+            return candidate;
         }
         return "";
     }
@@ -1621,32 +1636,47 @@ final class ImmersivePoster extends FrameLayout {
         String cleanYear = extractYearFallback(item.year, item.title);
         String key = wideCacheKey(cleanTitle, cleanYear);
         ArtworkBundle bundle = cachedArtworkBundle(cleanTitle, cleanYear);
+        boolean suppressLogo = false;
         if (context != null) {
             SeriesScrapeStore.OverrideRecord ov =
                     SeriesScrapeStore.load(context, siteKey, item.id, item.title, item.year);
-            if (ov != null && (!ov.backdropUrl.isEmpty() || !ov.logoUrl.isEmpty())) {
-                String effBackdrop =
-                        !ov.backdropUrl.isEmpty()
-                                ? ov.backdropUrl
-                                : (bundle != null ? bundle.backdropUrl : "");
-                String effLogo =
-                        !ov.logoUrl.isEmpty() ? ov.logoUrl : (bundle != null ? bundle.logoUrl : "");
-                if (bundle == null
-                        || !effBackdrop.equals(bundle.backdropUrl)
-                        || !effLogo.equals(bundle.logoUrl)) {
-                    int left =
-                            bundle != null && bundle.leftColor != 0
-                                    ? bundle.leftColor
-                                    : MobileDetailScreen.defaultAmbientForTitle(item.title);
-                    int right = bundle != null && bundle.rightColor != 0 ? bundle.rightColor : left;
-                    bundle =
-                            new ArtworkBundle(
-                                    effBackdrop, effLogo, left, right, System.currentTimeMillis());
-                    ARTWORK_BUNDLE_CACHE.put(key, bundle);
+            if (ov != null) {
+                suppressLogo = ov.scrapeDisabled || ov.logoDisabled;
+                if (suppressLogo || !ov.backdropUrl.isEmpty() || !ov.logoUrl.isEmpty()) {
+                    String effBackdrop =
+                            ov.scrapeDisabled
+                                    ? ""
+                                    : (!ov.backdropUrl.isEmpty()
+                                            ? ov.backdropUrl
+                                            : (bundle != null ? bundle.backdropUrl : ""));
+                    String effLogo =
+                            suppressLogo
+                                    ? ""
+                                    : (!ov.logoUrl.isEmpty()
+                                            ? ov.logoUrl
+                                            : (bundle != null ? bundle.logoUrl : ""));
+                    if (bundle == null
+                            || !effBackdrop.equals(bundle.backdropUrl)
+                            || !effLogo.equals(bundle.logoUrl)) {
+                        int left =
+                                bundle != null && bundle.leftColor != 0
+                                        ? bundle.leftColor
+                                        : MobileDetailScreen.defaultAmbientForTitle(item.title);
+                        int right =
+                                bundle != null && bundle.rightColor != 0 ? bundle.rightColor : left;
+                        bundle =
+                                new ArtworkBundle(
+                                        effBackdrop,
+                                        effLogo,
+                                        left,
+                                        right,
+                                        System.currentTimeMillis());
+                        ARTWORK_BUNDLE_CACHE.put(key, bundle);
+                    }
                 }
             }
         }
-        if (bundle == null || bundle.logoUrl.isEmpty()) {
+        if (!suppressLogo && (bundle == null || bundle.logoUrl.isEmpty())) {
             String cachedLogo =
                     TvClearLogoResolver.peekCachedLogoUrl(context, cleanTitle, cleanYear);
             if (cachedLogo.isEmpty()) {

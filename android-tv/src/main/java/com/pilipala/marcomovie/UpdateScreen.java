@@ -541,6 +541,8 @@ final class UpdateScreen {
         // Version, status, and primary update actions
         LinearLayout leftCard = a.vertical();
         leftCard.setTag("update-tv-hero");
+        leftCard.setClipChildren(false);
+        leftCard.setClipToPadding(false);
         leftCard.setPadding(a.dp(22), a.dp(20), a.dp(22), a.dp(20));
         leftCard.setBackground(cardSurface(0xd81c2421, 0xe6121816, 22, 0x2effffff));
 
@@ -700,6 +702,8 @@ final class UpdateScreen {
         // The changelog remains part of the left update/controls column.
         LinearLayout rightCard = a.vertical();
         rightCard.setTag("update-tv-notes-card");
+        rightCard.setClipChildren(false);
+        rightCard.setClipToPadding(false);
         rightCard.setPadding(a.dp(22), a.dp(20), a.dp(22), a.dp(20));
         rightCard.setBackground(cardSurface(0xc8171d24, 0xd812171d, 22, 0x26ffffff));
 
@@ -783,6 +787,8 @@ final class UpdateScreen {
         updateColumn.addView(rightCard, new LinearLayout.LayoutParams(-1, -2));
         a.gap(updateColumn, 14);
         LinearLayout bottomStrip = a.vertical();
+        bottomStrip.setClipChildren(false);
+        bottomStrip.setClipToPadding(false);
         bottomStrip.setPadding(a.dp(10), a.dp(10), a.dp(10), a.dp(10));
         bottomStrip.setBackground(cardSurface(0xb81b2320, 0xb8131917, 18, 0x24ffffff));
 
@@ -1353,19 +1359,18 @@ final class UpdateScreen {
             if (shouldPreferDirectInstallOnTv(a.isTvDevice(), false)) {
                 // OEM Android TV ROMs (Android 9/11 Xiaomi/Hisense/TCL/etc.) often expose a stub or
                 // non-functional MANAGE_UNKNOWN_APP_SOURCES page while allowing global unknown
-                // sources or local media-center APK installs. Always make direct install primary
-                // and keep both Settings & Save-to-Downloads one click away!
+                // sources APK installs. Keep two streamlined actions on a single horizontal row.
                 AppDialog dlg =
                         new AppDialog.Builder(a)
                                 .setTitle("安装 " + updates.available.version)
                                 .setMessage(
                                         hasPerAppSettings
-                                                ? "可先点击「直接尝试安装」；若电视系统拦截安装，可点击「打开授权页面」开启允许未知来源，或点击「保存到本机下载」后在电视媒体中心/电视管家中安装。"
-                                                : "该电视未提供应用级安装授权页（如小米澎湃 OS 电视）。可先点「确认安装」；若系统拦截，请前往「设置 → 账号与安全 → 安装未知来源的应用」开启允许，或点击「保存到本机下载」后在电视「媒体中心 / 电视管家」中直接安装。")
+                                                ? "可先点击「直接尝试安装」；若电视系统拦截安装，可点击「打开授权页面」开启允许未知来源。"
+                                                : "该电视未提供应用级安装授权页（如小米澎湃 OS 电视）。可先点「确认安装」；若系统拦截，请前往「设置 → 账号与安全 → 安装未知来源的应用」开启允许。")
                                 .setPositiveButton(
                                         hasPerAppSettings ? "直接尝试安装" : "确认安装",
                                         (d, n) -> prepareInstall())
-                                .setNeutralButton(
+                                .setNegativeButton(
                                         hasPerAppSettings ? "打开授权页面" : "打开安全设置",
                                         (d, n) -> {
                                             if (!openUnknownSourcesSettings()) {
@@ -1373,8 +1378,6 @@ final class UpdateScreen {
                                                         "请使用遥控器打开电视「设置 → 账号与安全 → 安装未知来源的应用」并设为允许。");
                                             }
                                         })
-                                .setNegativeButton(
-                                        "保存到本机下载", (d, n) -> exportVerifiedApkToDownloads())
                                 .setDefaultFocusButton(DialogInterface.BUTTON_POSITIVE)
                                 .show();
                 Button pos = dlg.getButton(DialogInterface.BUTTON_POSITIVE);
@@ -1393,8 +1396,7 @@ final class UpdateScreen {
                                                 a.notice("当前设备未提供授权页面，请前往系统设置开启未知来源安装，或直接尝试安装。");
                                             }
                                         })
-                                .setNeutralButton("直接尝试安装", (d, n) -> prepareInstall())
-                                .setNegativeButton("稍后", null)
+                                .setNegativeButton("直接尝试安装", (d, n) -> prepareInstall())
                                 .setDefaultFocusButton(DialogInterface.BUTTON_POSITIVE)
                                 .show();
                 Button pos = dlg.getButton(DialogInterface.BUTTON_POSITIVE);
@@ -1403,17 +1405,15 @@ final class UpdateScreen {
                 AppDialog dlg =
                         new AppDialog.Builder(a)
                                 .setTitle("安装 " + updates.available.version)
-                                .setMessage("当前系统未提供应用级安装授权页，可先点击「确认安装」，或点击「保存到本机下载」后在文件管理器中安装。")
+                                .setMessage("当前系统未提供应用级安装授权页，可先点击「确认安装」，或打开安全设置开启未知来源应用安装。")
                                 .setPositiveButton("确认安装", (d, n) -> prepareInstall())
-                                .setNeutralButton(
+                                .setNegativeButton(
                                         "打开安全设置",
                                         (d, n) -> {
                                             if (!openUnknownSourcesSettings()) {
                                                 a.notice("请前往系统安全设置开启未知来源应用安装。");
                                             }
                                         })
-                                .setNegativeButton(
-                                        "保存到本机下载", (d, n) -> exportVerifiedApkToDownloads())
                                 .setDefaultFocusButton(DialogInterface.BUTTON_POSITIVE)
                                 .show();
                 Button pos = dlg.getButton(DialogInterface.BUTTON_POSITIVE);
@@ -1421,21 +1421,14 @@ final class UpdateScreen {
             }
             return;
         }
-        AppDialog.Builder confirmBuilder =
+        AppDialog confirmDlg =
                 new AppDialog.Builder(a)
                         .setTitle("安装 " + updates.available.version + "？")
-                        .setMessage(
-                                a.isTvDevice()
-                                        ? "将打开系统的安装确认页面。覆盖升级保留配置、收藏和观看记录。\n\n若当前电视系统限制直接安装，也可点击「保存到本机下载」后在电视媒体中心或文件管理中安装。"
-                                        : "将打开系统的安装确认页面。覆盖升级保留配置、收藏和观看记录。")
+                        .setMessage("将打开系统的安装确认页面。覆盖升级保留配置、收藏和观看记录。")
                         .setPositiveButton("确认安装", (d, n) -> prepareInstall())
                         .setNegativeButton("稍后", null)
-                        .setDefaultFocusButton(DialogInterface.BUTTON_POSITIVE);
-        if (a.isTvDevice()) {
-            confirmBuilder.setNeutralButton(
-                    "保存到本机下载", (d, n) -> exportVerifiedApkToDownloads());
-        }
-        AppDialog confirmDlg = confirmBuilder.show();
+                        .setDefaultFocusButton(DialogInterface.BUTTON_POSITIVE)
+                        .show();
         Button confirmBtn = confirmDlg.getButton(DialogInterface.BUTTON_POSITIVE);
         if (confirmBtn != null) confirmBtn.requestFocus();
     }
@@ -1573,7 +1566,8 @@ final class UpdateScreen {
         return false;
     }
 
-    private void launchPackageInstallerSession(final UpdateManager.Release release, final int epoch) {
+    private void launchPackageInstallerSession(
+            final UpdateManager.Release release, final int epoch) {
         if (release == null) {
             updates.prefs.edit().remove("pending_code").apply();
             updates.message = "电视系统拦截了直接安装，可保存到本机下载目录安装";
@@ -1644,7 +1638,10 @@ final class UpdateScreen {
                         final boolean userCancelled =
                                 updates.cancelled() || error instanceof InterruptedException;
                         if (!userCancelled) {
-                            AppLog.w("UpdateScreen", "PackageInstaller session fallback failed", error);
+                            AppLog.w(
+                                    "UpdateScreen",
+                                    "PackageInstaller session fallback failed",
+                                    error);
                         }
                         if (sessionId >= 0) {
                             try {
@@ -1669,7 +1666,9 @@ final class UpdateScreen {
                                     }
                                     updates.message = "电视系统拦截了直接安装，可保存到本机下载目录安装";
                                     refresh();
-                                    if (!a.isFinishing() && !a.isDestroyed() && epoch == a.generation) {
+                                    if (!a.isFinishing()
+                                            && !a.isDestroyed()
+                                            && epoch == a.generation) {
                                         showInstallBlockedDialog();
                                     }
                                 });
@@ -1746,15 +1745,13 @@ final class UpdateScreen {
         String detail = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
         if (detail != null && !detail.trim().isEmpty()) {
             AppLog.w(
-                    "UpdateScreen",
-                    "PackageInstaller status=" + statusCode + " message=" + detail);
+                    "UpdateScreen", "PackageInstaller status=" + statusCode + " message=" + detail);
         }
         if (statusCode == PackageInstaller.STATUS_FAILURE_ABORTED) {
             boolean tvUnverifiedInstall =
                     a.isTvDevice() && !canRequestPackageInstallsCompat(a) && updates.ready();
             if (tvUnverifiedInstall) {
-                updates.message =
-                        "系统未完成安装。可确认「电视设置 → 账号与安全 → 安装未知来源的应用」已开启，或选择「保存到本机下载」后在电视媒体中心安装";
+                updates.message = "系统未完成安装。可确认「电视设置 → 账号与安全 → 安装未知来源的应用」已开启，或选择「保存到本机下载」后在电视媒体中心安装";
                 if (a.updateScreen != null) {
                     a.updateScreen.refresh();
                     a.updateScreen.showInstallBlockedDialog();
@@ -1787,20 +1784,23 @@ final class UpdateScreen {
     }
 
     private void showInstallBlockedDialog() {
-        new AppDialog.Builder(a)
-                .setTitle("电视系统限制了应用内直接安装")
-                .setMessage(
-                        "当前电视系统拒绝直接拉起安装器。请确认已在「设置 → 账号与安全」开启「安装未知来源的应用」；也可将已校验的新版安装包保存到本机 Download 目录，直接在电视自带的「媒体中心 / 高清播放器 / 电视管家」中点击安装（无需 U 盘或电脑）。")
-                .setPositiveButton("保存到本机下载", (d, n) -> exportVerifiedApkToDownloads())
-                .setNeutralButton(
-                        "打开安全设置",
-                        (d, n) -> {
-                            if (!openUnknownSourcesSettings()) {
-                                a.notice("请前往电视「设置 → 账号与安全 → 安装未知来源的应用」开启允许。");
-                            }
-                        })
-                .setNegativeButton("关闭", null)
-                .show();
+        AppDialog dlg =
+                new AppDialog.Builder(a)
+                        .setTitle("电视系统限制了应用内直接安装")
+                        .setMessage(
+                                "当前电视系统拒绝直接拉起安装器。请前往电视「设置 → 账号与安全」确认已开启「安装未知来源的应用」，开启后返回本页重试安装。")
+                        .setPositiveButton(
+                                "打开安全设置",
+                                (d, n) -> {
+                                    if (!openUnknownSourcesSettings()) {
+                                        a.notice("请前往电视「设置 → 账号与安全 → 安装未知来源的应用」开启允许。");
+                                    }
+                                })
+                        .setNegativeButton("关闭", null)
+                        .setDefaultFocusButton(DialogInterface.BUTTON_POSITIVE)
+                        .show();
+        Button pos = dlg.getButton(DialogInterface.BUTTON_POSITIVE);
+        if (pos != null) pos.requestFocus();
     }
 
     private void exportVerifiedApkToDownloads() {

@@ -1753,6 +1753,8 @@ final class NetdiskCookieSync {
                 || lower.equals("marco_remote_notice")
                 || lower.equals("movie_secure_credentials")
                 || lower.equals("pan_search_hub")
+                || lower.equals("tv_online_subtitle_api")
+                || lower.equals("tv_spider_boot_guard")
                 || lower.equals("private-lock")
                 || lower.equals("live_channel_order")
                 || lower.equals("live_state")

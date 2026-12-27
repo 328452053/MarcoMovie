@@ -1878,10 +1878,7 @@ public final class Wave2AndroidWireChecks {
                                                 "https://danmu.example/seg/" + w));
                             }
                             return new EpisodeSession(
-                                    boundEpisodeId,
-                                    true,
-                                    segs,
-                                    Collections.<DanmuItem>emptyList());
+                                    boundEpisodeId, true, segs, Collections.<DanmuItem>emptyList());
                         }
 
                         @Override

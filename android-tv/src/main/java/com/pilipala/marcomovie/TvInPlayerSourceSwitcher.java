@@ -160,9 +160,7 @@ final class TvInPlayerSourceSwitcher {
                         ? "正在并发扫描更多同名片源（已找到 " + altCount + " 个）"
                         : "正在并发扫描更多同名片源，匹配到新片源后将自动刷新";
             }
-            return altCount == 0
-                    ? "正在后台匹配同名片源，匹配后可直接原地切源续播"
-                    : "正在后台匹配同名片源（已找到 " + altCount + " 个）";
+            return altCount == 0 ? "正在后台匹配同名片源，匹配后可直接原地切源续播" : "正在后台匹配同名片源（已找到 " + altCount + " 个）";
         }
         if (finished) {
             return altCount > 0 ? ("本轮匹配完成 · 共 " + altCount + " 个同名片源") : "本轮匹配结束";
@@ -296,11 +294,17 @@ final class TvInPlayerSourceSwitcher {
                         || explicitScanning
                         || controls.sourceWarmCoordinator != null)) {
             final android.app.Dialog menu = controls.activeDialog;
-            warmSourcesInBackground(a, controls, found -> {
-                if (a.playbackControls != controls || controls.activeDialog != menu
-                        || menu == null || !menu.isShowing() || DIALOG_GENERATION.get() != openGen) return;
-                warmCallback.accept(found);
-            });
+            warmSourcesInBackground(
+                    a,
+                    controls,
+                    found -> {
+                        if (a.playbackControls != controls
+                                || controls.activeDialog != menu
+                                || menu == null
+                                || !menu.isShowing()
+                                || DIALOG_GENERATION.get() != openGen) return;
+                        warmCallback.accept(found);
+                    });
         }
     }
 
@@ -344,13 +348,7 @@ final class TvInPlayerSourceSwitcher {
         }
         MenuModel updated =
                 buildMenuModel(
-                        a,
-                        controls,
-                        "",
-                        scanning,
-                        finished,
-                        explicitScanning,
-                        onRescanInPlace);
+                        a, controls, "", scanning, finished, explicitScanning, onRescanInPlace);
         if (updated == null) return;
         if (updated.signature.equals(lastSignature[0])) return;
         lastSignature[0] = updated.signature;
@@ -469,7 +467,8 @@ final class TvInPlayerSourceSwitcher {
                 if (active) {
                     label.append("（当前）");
                 } else if (EmbyMediaSourcePicker.isSameEmbyLineSwitch(curEmbyItemId, l)
-                        && EmbyMediaSourcePicker.findEpisodeByEmbyItemId(l, curEmbyItemId) == null) {
+                        && EmbyMediaSourcePicker.findEpisodeByEmbyItemId(l, curEmbyItemId)
+                                == null) {
                     label.append("（无本集）");
                 }
                 rows.add(
@@ -485,7 +484,9 @@ final class TvInPlayerSourceSwitcher {
             for (int ev = 0; ev < embyVerCount; ev++) {
                 org.json.JSONObject evObj = embyVersions.optJSONObject(ev);
                 String evName =
-                        evObj != null ? evObj.optString("name", "版本 " + (ev + 1)) : "版本 " + (ev + 1);
+                        evObj != null
+                                ? evObj.optString("name", "版本 " + (ev + 1))
+                                : "版本 " + (ev + 1);
                 boolean activeEv = (ev == curEmbyVerIdx);
                 rows.add(
                         PlayerBubble.Row.itemWithKey(
@@ -572,7 +573,10 @@ final class TvInPlayerSourceSwitcher {
             for (int i = 0; i < altCount; i++) {
                 TvDetailHost.SourceCandidate cand = altSources.get(i);
                 String altKey =
-                        "alt:" + (cand != null && cand.site != null ? cand.site.key : String.valueOf(i));
+                        "alt:"
+                                + (cand != null && cand.site != null
+                                        ? cand.site.key
+                                        : String.valueOf(i));
                 rows.add(
                         PlayerBubble.Row.itemWithKey(
                                 nextActionIdx++, altKey, formatAltSourceRow(cand), false, true));
@@ -626,7 +630,8 @@ final class TvInPlayerSourceSwitcher {
         String panelTitle =
                 altCount > 0
                         ? "换源 / 线路 / 画质"
-                        : ((lineCount > 0 && (embyVerCount > 0 || qCount > 0 || vTrackMenuCount > 0))
+                        : ((lineCount > 0
+                                        && (embyVerCount > 0 || qCount > 0 || vTrackMenuCount > 0))
                                 ? "线路 / 画质"
                                 : (embyVerCount > 0
                                         ? "版本 / 画质"
@@ -690,7 +695,9 @@ final class TvInPlayerSourceSwitcher {
                     }
                     int qChoice = i - qStart;
                     if (qChoice >= 0 && qChoice < finalQCount && finalQualities != null) {
-                        if (isLiveMode && resolved.media.optBoolean("live") && a.liveSession != null) {
+                        if (isLiveMode
+                                && resolved.media.optBoolean("live")
+                                && a.liveSession != null) {
                             LiveController.tuneLive(a, a.liveSession.index, qChoice);
                             return;
                         }
@@ -720,7 +727,9 @@ final class TvInPlayerSourceSwitcher {
                         return;
                     }
                     int evChoice = i - embyVerStart;
-                    if (evChoice >= 0 && evChoice < finalEmbyVerCount && finalEmbyVersions != null) {
+                    if (evChoice >= 0
+                            && evChoice < finalEmbyVerCount
+                            && finalEmbyVersions != null) {
                         org.json.JSONObject evObj = finalEmbyVersions.optJSONObject(evChoice);
                         if (evObj != null) {
                             String vUrl = evObj.optString("url", "").trim();
@@ -861,14 +870,17 @@ final class TvInPlayerSourceSwitcher {
             if (other.site.key.equals(picked.site.key) && !other.key().equals(picked.key()))
                 otherMatches.add(other);
         }
-        Collections.sort(otherMatches, (left, right) -> Boolean.compare(
-                !Cms.hasReadyLines(left.effectiveVideo()), !Cms.hasReadyLines(right.effectiveVideo())));
+        Collections.sort(
+                otherMatches,
+                (left, right) ->
+                        Boolean.compare(
+                                !Cms.hasReadyLines(left.effectiveVideo()),
+                                !Cms.hasReadyLines(right.effectiveVideo())));
         for (TvDetailHost.SourceCandidate other : otherMatches) {
             if (attempts.size() >= TvDetailHost.MAX_MATCHES_PER_SITE) break;
             attempts.add(other);
         }
-        if (!Cms.hasReadyLines(picked.effectiveVideo()))
-            a.toast("正在读取所选片源，当前播放继续");
+        if (!Cms.hasReadyLines(picked.effectiveVideo())) a.toast("正在读取所选片源，当前播放继续");
         final int ticket = a.generation, session = a.playbackSessionId, epoch = a.engineEpoch;
         final TvSearchContext context = new TvSearchContext(a.config, a.privateMode, epoch);
         final Cms.Video fromVideo = controls.video;
@@ -938,8 +950,8 @@ final class TvInPlayerSourceSwitcher {
         }.next();
     }
 
-    private static void warmSourcesInBackground(MainActivity a, PlaybackControls controls,
-            WarmListener onResults) {
+    private static void warmSourcesInBackground(
+            MainActivity a, PlaybackControls controls, WarmListener onResults) {
         controls.sourceWarmListener = onResults;
         if (controls.sourceWarmCoordinator != null) return;
         Cms.Video video = controls.video;
@@ -955,11 +967,17 @@ final class TvInPlayerSourceSwitcher {
             if (!known.contains(site.key) && !controls.scannedSwitchSites.contains(site.key))
                 remaining.add(site);
         }
-        List<Cms.Site> ordered = a.tvSourceCheck.prioritizeSearch(a.config, a.privateMode, epoch,
-                remaining, a.prefs.getString(Prefs.SELECTED_SITE, ""),
-                android.os.SystemClock.elapsedRealtime());
-        List<Cms.Site> sites = TvDetailHost.selectPreSearchSources(ordered, "", excludeKey,
-                TvDetailHost.INLINE_PRE_SEARCH_MAX_SOURCES);
+        List<Cms.Site> ordered =
+                a.tvSourceCheck.prioritizeSearch(
+                        a.config,
+                        a.privateMode,
+                        epoch,
+                        remaining,
+                        a.prefs.getString(Prefs.SELECTED_SITE, ""),
+                        android.os.SystemClock.elapsedRealtime());
+        List<Cms.Site> sites =
+                TvDetailHost.selectPreSearchSources(
+                        ordered, "", excludeKey, TvDetailHost.INLINE_PRE_SEARCH_MAX_SOURCES);
         if (sites.isEmpty()) {
             controls.sourceWarmListener = null;
             onResults.accept(false);
@@ -971,78 +989,131 @@ final class TvInPlayerSourceSwitcher {
         final SearchCoordinator[] owner = new SearchCoordinator[1];
         java.util.concurrent.ConcurrentHashMap<String, Long> latency =
                 new java.util.concurrent.ConcurrentHashMap<>();
-        owner[0] = new SearchCoordinator(
-                (site, keyword) -> {
-                    long started = android.os.SystemClock.elapsedRealtime();
-                    try {
-                        return TvDetailHost.rankedSiteMatches(site, video,
-                                TvNativeCheckClient.fetchPage(a, context, site, keyword, 1).videos);
-                    } finally {
-                        latency.put(site.key, 1L + android.os.SystemClock.elapsedRealtime() - started);
-                    }
-                },
-                (site, videos, outcome) -> a.ui.post(() -> {
-                    if (a.playbackControls != controls || controls.sourceWarmCoordinator != owner[0]
-                            || !context.matches(a.config, a.privateMode, a.engineEpoch)
-                            || a.isFinishing()) {
-                        owner[0].close();
-                        if (controls.sourceWarmCoordinator == owner[0]) {
-                            controls.sourceWarmCoordinator = null;
-                            controls.sourceWarmListener = null;
-                        }
-                        return;
-                    }
-                    Long ms = latency.remove(site.key);
-                    a.tvSourceCheck.recordSearchTiming(site, outcome, ms == null ? 0L : ms.longValue(),
-                            android.os.SystemClock.elapsedRealtime());
-                    // A queued site can time out before it runs. Keep it eligible for the next scan.
-                    if (outcome != SearchCoordinator.Outcome.BUSY)
-                        controls.scannedSwitchSites.add(site.key);
-                    if (outcome == SearchCoordinator.Outcome.RESULT) {
-                        for (Cms.Video match : videos) {
-                            TvDetailHost.SourceCandidate candidate = new TvDetailHost.SourceCandidate(
-                                    site, match, Cms.hasReadyLines(match) ? match : null,
-                                    Math.max(40, TvCuratedHome.scoreSourceMatch(video, match)), ms == null ? 0L : ms.longValue());
-                            TvDetailHost.publishAggregatedSource(epoch, query, video, candidate);
-                            if (!prefetched[0] && !Cms.hasReadyLines(match) && !site.isNetdiskSite()) {
-                                prefetched[0] = true;
-                                prefetchSwitchDetail(a, controls, context, epoch, query, candidate);
+        owner[0] =
+                new SearchCoordinator(
+                        (site, keyword) -> {
+                            long started = android.os.SystemClock.elapsedRealtime();
+                            try {
+                                return TvDetailHost.rankedSiteMatches(
+                                        site,
+                                        video,
+                                        TvNativeCheckClient.fetchPage(a, context, site, keyword, 1)
+                                                .videos);
+                            } finally {
+                                latency.put(
+                                        site.key,
+                                        1L + android.os.SystemClock.elapsedRealtime() - started);
                             }
-                        }
-                        if (!refreshScheduled[0]) {
-                            refreshScheduled[0] = true;
-                            a.ui.postDelayed(() -> {
-                                if (controls.sourceWarmCoordinator != owner[0]) return;
-                                refreshScheduled[0] = false;
-                                WarmListener listener = controls.sourceWarmListener;
-                                if (listener != null) listener.accept(true);
-                            }, 280L);
-                        }
-                    }
-                    if (--pending[0] == 0) {
-                        owner[0].close();
-                        controls.sourceWarmCoordinator = null;
-                        WarmListener listener = controls.sourceWarmListener;
-                        controls.sourceWarmListener = null;
-                        if (listener != null) listener.accept(refreshScheduled[0]);
-                    }
-                }),
-                TvDetailHost.INLINE_PRE_SEARCH_SITE_TIMEOUT_MS,
-                TvDetailHost.INLINE_PRE_SEARCH_SESSION_TIMEOUT_MS,
-                8, TvDetailHost.INLINE_PRE_SEARCH_CONCURRENCY);
+                        },
+                        (site, videos, outcome) ->
+                                a.ui.post(
+                                        () -> {
+                                            if (a.playbackControls != controls
+                                                    || controls.sourceWarmCoordinator != owner[0]
+                                                    || !context.matches(
+                                                            a.config, a.privateMode, a.engineEpoch)
+                                                    || a.isFinishing()) {
+                                                owner[0].close();
+                                                if (controls.sourceWarmCoordinator == owner[0]) {
+                                                    controls.sourceWarmCoordinator = null;
+                                                    controls.sourceWarmListener = null;
+                                                }
+                                                return;
+                                            }
+                                            Long ms = latency.remove(site.key);
+                                            a.tvSourceCheck.recordSearchTiming(
+                                                    site,
+                                                    outcome,
+                                                    ms == null ? 0L : ms.longValue(),
+                                                    android.os.SystemClock.elapsedRealtime());
+                                            // A queued site can time out before it runs. Keep it
+                                            // eligible for the next scan.
+                                            if (outcome != SearchCoordinator.Outcome.BUSY)
+                                                controls.scannedSwitchSites.add(site.key);
+                                            if (outcome == SearchCoordinator.Outcome.RESULT) {
+                                                for (Cms.Video match : videos) {
+                                                    TvDetailHost.SourceCandidate candidate =
+                                                            new TvDetailHost.SourceCandidate(
+                                                                    site,
+                                                                    match,
+                                                                    Cms.hasReadyLines(match)
+                                                                            ? match
+                                                                            : null,
+                                                                    Math.max(
+                                                                            40,
+                                                                            TvCuratedHome
+                                                                                    .scoreSourceMatch(
+                                                                                            video,
+                                                                                            match)),
+                                                                    ms == null
+                                                                            ? 0L
+                                                                            : ms.longValue());
+                                                    TvDetailHost.publishAggregatedSource(
+                                                            epoch, query, video, candidate);
+                                                    if (!prefetched[0]
+                                                            && !Cms.hasReadyLines(match)
+                                                            && !site.isNetdiskSite()) {
+                                                        prefetched[0] = true;
+                                                        prefetchSwitchDetail(
+                                                                a, controls, context, epoch, query,
+                                                                candidate);
+                                                    }
+                                                }
+                                                if (!refreshScheduled[0]) {
+                                                    refreshScheduled[0] = true;
+                                                    a.ui.postDelayed(
+                                                            () -> {
+                                                                if (controls.sourceWarmCoordinator
+                                                                        != owner[0]) return;
+                                                                refreshScheduled[0] = false;
+                                                                WarmListener listener =
+                                                                        controls.sourceWarmListener;
+                                                                if (listener != null)
+                                                                    listener.accept(true);
+                                                            },
+                                                            280L);
+                                                }
+                                            }
+                                            if (--pending[0] == 0) {
+                                                owner[0].close();
+                                                controls.sourceWarmCoordinator = null;
+                                                WarmListener listener = controls.sourceWarmListener;
+                                                controls.sourceWarmListener = null;
+                                                if (listener != null)
+                                                    listener.accept(refreshScheduled[0]);
+                                            }
+                                        }),
+                        TvDetailHost.INLINE_PRE_SEARCH_SITE_TIMEOUT_MS,
+                        TvDetailHost.INLINE_PRE_SEARCH_SESSION_TIMEOUT_MS,
+                        8,
+                        TvDetailHost.INLINE_PRE_SEARCH_CONCURRENCY);
         controls.sourceWarmCoordinator = owner[0];
         owner[0].start(sites, query);
     }
 
-    private static void prefetchSwitchDetail(MainActivity a, PlaybackControls controls,
-            TvSearchContext context, int epoch, String query, TvDetailHost.SourceCandidate candidate) {
-        a.loadDetail(candidate.site, candidate.listing.id, detail -> {
-            if (a.playbackControls != controls || !context.matches(a.config, a.privateMode, a.engineEpoch)
-                    || !Cms.hasReadyLines(detail) || !TvDetailHost.sameEdition(controls.video, detail)
-                    || !TvDetailHost.detailMatchesCandidate(candidate, detail,
-                            TvDetailHost.getCachedAggregatedSources(a, controls.video))) return;
-            TvDetailHost.publishAggregatedSource(epoch, query, controls.video,
-                    candidate.withResolvedDetail(detail, 0L));
-        }, ignored -> {});
+    private static void prefetchSwitchDetail(
+            MainActivity a,
+            PlaybackControls controls,
+            TvSearchContext context,
+            int epoch,
+            String query,
+            TvDetailHost.SourceCandidate candidate) {
+        a.loadDetail(
+                candidate.site,
+                candidate.listing.id,
+                detail -> {
+                    if (a.playbackControls != controls
+                            || !context.matches(a.config, a.privateMode, a.engineEpoch)
+                            || !Cms.hasReadyLines(detail)
+                            || !TvDetailHost.sameEdition(controls.video, detail)
+                            || !TvDetailHost.detailMatchesCandidate(
+                                    candidate,
+                                    detail,
+                                    TvDetailHost.getCachedAggregatedSources(a, controls.video)))
+                        return;
+                    TvDetailHost.publishAggregatedSource(
+                            epoch, query, controls.video, candidate.withResolvedDetail(detail, 0L));
+                },
+                ignored -> {});
     }
 }

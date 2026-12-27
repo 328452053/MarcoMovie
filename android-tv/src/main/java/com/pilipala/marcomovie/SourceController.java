@@ -106,6 +106,17 @@ final class SourceController {
     }
 
     static String fetchImport(android.content.Context context, String address) throws Exception {
+        return fetchImportInternal(context, address, false);
+    }
+
+    static String fetchFreshImport(android.content.Context context, String address)
+            throws Exception {
+        return fetchImportInternal(context, address, true);
+    }
+
+    private static String fetchImportInternal(
+            android.content.Context context, String address, boolean bypassCache)
+            throws Exception {
         if (com.pilipala.emby.CheckedScript.matches(address)) {
             return installOrWrapCheckedScript(
                     context, com.pilipala.emby.CheckedScript.read(address));
@@ -120,7 +131,10 @@ final class SourceController {
                         return installOrWrapCheckedScript(
                                 context, com.pilipala.emby.CheckedScript.read(candidate));
                     }
-                    String raw = Cms.fetchImport(candidate);
+                    String raw =
+                            bypassCache
+                                    ? Cms.fetchFreshImport(candidate)
+                                    : Cms.fetchImport(candidate);
                     if (com.pilipala.catpaw.CatPawHost.isBundle(raw)) {
                         return new com.pilipala.catpaw.CatPawHost(context).install(raw);
                     }
@@ -138,11 +152,56 @@ final class SourceController {
                                 + lastErr.getClass().getSimpleName());
             }
         }
-        String raw = Cms.fetchImport(address);
+        String raw = bypassCache ? Cms.fetchFreshImport(address) : Cms.fetchImport(address);
         if (raw != null && com.pilipala.catpaw.CatPawHost.isBundle(raw)) {
             return new com.pilipala.catpaw.CatPawHost(context).install(raw);
         }
         return raw;
+    }
+
+    /**
+     * Purges volatile disk caches (home snapshots, detail caches, JS/Python spider caches, and live
+     * channel catalog caches) so refreshed subscriptions and updated remote spider scripts take
+     * effect immediately.
+     */
+    static void purgeVolatileRefreshCaches(android.content.Context context) {
+        TvSpiderBootGuard.clearAllForContext(context);
+        purgeVolatileRefreshCaches(context != null ? context.getCacheDir() : null);
+    }
+
+    static void purgeVolatileRefreshCaches(java.io.File cacheDir) {
+        try {
+            LiveController.clearCatalogCache();
+        } catch (Throwable ignored) {
+        }
+        if (cacheDir == null || !cacheDir.isDirectory()) return;
+        for (String name :
+                new String[] {
+                    "home_snap_v1",
+                    "detail_v1",
+                    "js-modules",
+                    "python-spiders",
+                    "py_spiders",
+                    "tv_curated_home_v1.json"
+                }) {
+            deleteRefreshCacheQuietly(new java.io.File(cacheDir, name));
+        }
+    }
+
+    private static void deleteRefreshCacheQuietly(java.io.File target) {
+        if (target == null || !target.exists()) return;
+        if (target.isDirectory()) {
+            java.io.File[] children = target.listFiles();
+            if (children != null) {
+                for (java.io.File child : children) {
+                    deleteRefreshCacheQuietly(child);
+                }
+            }
+        }
+        try {
+            target.delete();
+        } catch (Throwable ignored) {
+        }
     }
 
     static boolean available(MainActivity a, Cms.Site s) {
@@ -152,17 +211,33 @@ final class SourceController {
     static boolean available(MainActivity a, Cms.Config cfg, Cms.Site s) {
         if (s == null) return false;
         String api = s.api == null ? "" : s.api;
+        boolean catpawEnabled =
+                a == null
+                        || a.prefs == null
+                        || TvHardwareCapability.isEffectiveEnabled(
+                                a, a.prefs, Prefs.CATPAW_NODE_ENABLED, true);
+        boolean jsDrpyEnabled =
+                a == null || a.prefs == null || a.prefs.getBoolean(Prefs.JS_DRPY_ENABLED, true);
+        boolean pyEnabled =
+                a == null
+                        || a.prefs == null
+                        || TvHardwareCapability.isEffectiveEnabled(
+                                a, a.prefs, Prefs.NATIVE_PYTHON_ENABLED, true);
         return PanSearchHub.isManagedSite(s)
                 || api.startsWith(FnosAccounts.PREFIX)
                 || api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX)
                 || api.startsWith(AlistEngine.PREFIX)
                 || api.startsWith(TvNetdiskDriveClient.ENGINE_PREFIX)
-                || api.startsWith("catpaw://")
+                || (api.startsWith("catpaw://") && catpawEnabled)
                 || HttpT4Engine.eligible(s)
                 || s.supported()
                 || (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                         && ((CspEngine.eligible(s) && !s.primaryJar(cfg).isEmpty())
+                                || (NativePythonEngine.eligible(s)
+                                        && (pyEnabled || jsDrpyEnabled)
+                                        && cfg != null)
                                 || ((JsEngine.eligible(s) || DrpyEngine.eligible(s))
+                                        && jsDrpyEnabled
                                         && cfg != null)));
     }
 
@@ -171,11 +246,54 @@ final class SourceController {
         return prefEnabled && !searchFastFail && WebViewJsEngine.shouldFallbackFromJsError(jsError);
     }
 
+    static boolean shouldTryWebViewFallback(
+            android.content.Context ctx,
+            boolean prefEnabled,
+            boolean searchFastFail,
+            Throwable jsError) {
+        if (!shouldTryWebViewFallback(prefEnabled, searchFastFail, jsError)) return false;
+        TvWebViewCompat.ProbeResult probe = TvWebViewCompat.probe(ctx);
+        if (!probe.safeForJsFallback) {
+            AppLog.w(
+                    "SourceController",
+                    "Skip WebView JS fallback due to WebView compat guard: "
+                            + probe.displayPackageAndVersion()
+                            + " · "
+                            + probe.statusSummary(),
+                    null);
+            return false;
+        }
+        return true;
+    }
+
     static String siteSupportSummary(MainActivity a, Cms.Config cfg, Cms.Site s) {
         if (s == null) return "该线路当前不可用";
+        String api = s.api == null ? "" : s.api;
+        if (api.startsWith("catpaw://")
+                && a != null
+                && a.prefs != null
+                && !TvHardwareCapability.isEffectiveEnabled(
+                        a, a.prefs, Prefs.CATPAW_NODE_ENABLED, true)) {
+            return "该线路需要猫源 (CatPaw / Node.js) 模块，请在「设置 → 模块管理」中开启。";
+        }
+        if (a != null
+                && a.prefs != null
+                && !a.prefs.getBoolean(Prefs.JS_DRPY_ENABLED, true)
+                && (DrpyEngine.eligible(s)
+                        || (JsEngine.eligible(s) && !NativePythonEngine.eligible(s)))) {
+            return "该线路需要 JS / DRPY 脚本模块，请在「设置 → 模块管理」中开启。";
+        }
+        if (a != null
+                && a.prefs != null
+                && NativePythonEngine.eligible(s)
+                && !TvHardwareCapability.isEffectiveEnabled(
+                        a, a.prefs, Prefs.NATIVE_PYTHON_ENABLED, true)
+                && !a.prefs.getBoolean(Prefs.JS_DRPY_ENABLED, true)) {
+            return "该线路需要 Python 爬虫模块，请在「设置 → 模块管理」中开启并安装。";
+        }
         if (!a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                 && (CspEngine.eligible(s) || JsEngine.eligible(s) || DrpyEngine.eligible(s))) {
-            return "该线路依赖扩展插件支持，请先在设置中开启“启用来源扩展”。";
+            return "该线路依赖扩展插件支持，请先在「设置 → 模块管理」中开启对应模块。";
         }
         if (CspEngine.eligible(s) && s.primaryJar(cfg).isEmpty()) {
             return "该线路缺少独立 JAR 或配置级 spider，暂时无法加载。";
@@ -215,6 +333,10 @@ final class SourceController {
             }
         }
         CspEngine.evictPureDexLoadersForCookieSync();
+        if (a.nextEpisodePreloader != null) {
+            a.nextEpisodePreloader.cancelAll();
+        }
+        HlsStreamProxy.clearPrefetchCache();
         if (!evicted.isEmpty()) {
             closeEnginesAsync(evicted);
         }
@@ -255,7 +377,8 @@ final class SourceController {
                 throw new IOException("搜索上下文已失效");
             SourceEngine existing = a.engines.get(s.key);
             if (existing != null
-                    && ((existing instanceof QueuedSourceEngine
+                    && (existing.isClosed()
+                            || (existing instanceof QueuedSourceEngine
                                     && ((QueuedSourceEngine) existing).isWedged())
                             || (pendingAccountReload.containsKey(existing)
                                     && !accountEngineInUse(a, s.key)))) {
@@ -303,10 +426,17 @@ final class SourceController {
                     else if (api.startsWith(AlistEngine.PREFIX)) raw = new AlistEngine(a, s);
                     else if (api.startsWith(TvNetdiskDriveClient.ENGINE_PREFIX))
                         raw = new TvNetdiskDriveClient.Engine(a, s);
-                    else if (api.startsWith("catpaw://")) raw = new CatPawEngine(a, snapshot, s);
+                    else if (api.startsWith("catpaw://")) {
+                        if (!TvHardwareCapability.isEffectiveEnabled(
+                                a, a.prefs, Prefs.CATPAW_NODE_ENABLED, true)) {
+                            throw new IOException("猫源 (CatPaw / Node.js) 模块未启用，请在「模块管理」中开启");
+                        }
+                        raw = new CatPawEngine(a, snapshot, s);
+                    }
                     else if (HttpT4Engine.eligible(s)) raw = new HttpT4Engine(s);
                     else if (s.supported()) raw = new JsonCmsEngine(s);
                     else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
+                            && a.prefs.getBoolean(Prefs.JS_DRPY_ENABLED, true)
                             && DrpyEngine.eligible(s)
                             && snapshot != null) raw = new DrpyEngine(a, snapshot, s);
                     else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
@@ -346,6 +476,7 @@ final class SourceController {
                             raw = new JsEngine(a.getApplication(), snapshot, s);
                         }
                     } else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
+                            && a.prefs.getBoolean(Prefs.JS_DRPY_ENABLED, true)
                             && JsEngine.eligible(s)
                             && snapshot != null) {
                         ensureProxy(a, snapshot);
@@ -355,6 +486,7 @@ final class SourceController {
                             raw = new DrpyEngine(a, snapshot, s, rule.source);
                         } catch (Throwable jsError) {
                             if (shouldTryWebViewFallback(
+                                    a,
                                     a.prefs.getBoolean(Prefs.WEBVIEW_JS_FALLBACK, true),
                                     RequestScope.isSearchFastFail(),
                                     jsError)) {
@@ -402,6 +534,12 @@ final class SourceController {
                                         a.lastActiveDetailSiteKey == null
                                                 ? ""
                                                 : a.lastActiveDetailSiteKey;
+                                String activePlayingKey =
+                                        a.playbackControls != null
+                                                        && a.playbackControls.site != null
+                                                        && a.playbackControls.site.key != null
+                                                ? a.playbackControls.site.key
+                                                : "";
                                 evicted = new ArrayList<>();
                                 java.util.Iterator<java.util.Map.Entry<String, SourceEngine>> it =
                                         a.engines.entrySet().iterator();
@@ -412,7 +550,9 @@ final class SourceController {
                                             || ek.equals(selectedKey)
                                             || ek.equals(configCenterKey)
                                             || (!activeDetailKey.isEmpty()
-                                                    && ek.equals(activeDetailKey))) {
+                                                    && ek.equals(activeDetailKey))
+                                            || (!activePlayingKey.isEmpty()
+                                                    && ek.equals(activePlayingKey))) {
                                         continue;
                                     }
                                     evicted.add(entry.getValue());
@@ -464,6 +604,12 @@ final class SourceController {
             old = new ArrayList<>(a.engines.values());
             a.engines.clear();
         }
+        TvSpiderHttpGate.GLOBAL.advanceEpoch();
+        PlaybackController.clearArmedSeamlessNext(a);
+        if (a.nextEpisodePreloader != null) {
+            a.nextEpisodePreloader.cancelAll();
+        }
+        HlsStreamProxy.clearPrefetchCache();
         if (!old.isEmpty()) closeEnginesAsync(old);
     }
 
@@ -661,7 +807,31 @@ final class SourceController {
         }
     }
 
+    static boolean isEphemeralDetailSite(Cms.Site site) {
+        if (site == null) return false;
+        String merged =
+                ((site.key == null ? "" : site.key)
+                                + " "
+                                + (site.name == null ? "" : site.name)
+                                + " "
+                                + (site.api == null ? "" : site.api))
+                        .toLowerCase(java.util.Locale.ROOT);
+        return merged.contains("bili") || merged.contains("哔哩") || merged.contains("b站");
+    }
+
+    static boolean hasEphemeralDetailUrls(String raw) {
+        if (raw == null || raw.isEmpty()) return false;
+        String low = raw.toLowerCase(java.util.Locale.ROOT);
+        return low.contains("/proxy?")
+                || low.contains("proxy://")
+                || low.contains("_mm_token=")
+                || low.contains("bilivideo.")
+                || low.contains("/upgcxcode/")
+                || low.contains("upsig=");
+    }
+
     static DiskCacheHit readDetailDiskCacheWithAge(MainActivity a, Cms.Site site, String id) {
+        if (isEphemeralDetailSite(site)) return null;
         java.io.File f = detailDiskFile(a, site, id);
         if (f == null || !f.isFile() || f.length() < 16 || f.length() > 1024 * 1024) return null;
         long age = System.currentTimeMillis() - f.lastModified();
@@ -672,8 +842,16 @@ final class SourceController {
             byte[] buf = new byte[4096];
             int n;
             while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-            return new DiskCacheHit(
-                    new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8), age);
+            String payload =
+                    new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+            if (hasEphemeralDetailUrls(payload)) {
+                try {
+                    f.delete();
+                } catch (Throwable ignored) {
+                }
+                return null;
+            }
+            return new DiskCacheHit(payload, age);
         } catch (Throwable ignored) {
             return null;
         }
@@ -686,6 +864,7 @@ final class SourceController {
 
     private static void writeDetailDiskCache(MainActivity a, Cms.Site site, String id, String raw) {
         if (raw == null || raw.length() < 16 || raw.length() > 1024 * 1024) return;
+        if (isEphemeralDetailSite(site) || hasEphemeralDetailUrls(raw)) return;
         java.io.File f = detailDiskFile(a, site, id);
         if (f == null) return;
         try {
@@ -801,6 +980,7 @@ final class SourceController {
                 RequestScope.submit(
                         a.details,
                         () -> {
+                            RequestScope.configureSearchBudget(4_500L, true);
                             try {
                                 if (networkOnlyForHistory
                                         ? a.detailCache.hasFreshNetwork(key)
@@ -838,7 +1018,7 @@ final class SourceController {
                                                     String fetched =
                                                             SourceGate.measured(
                                                                     phases,
-                                                                    () -> source.detail(id));
+                                                                    () -> source.detailPrefetch(id));
                                                     if (fetched != null
                                                             && prefetchContext.matches(
                                                                     a.config,
@@ -950,46 +1130,72 @@ final class SourceController {
                                 if (cachedVideo == null) {
                                     final long[] phases = new long[2];
                                     Throwable detailFetchErr = null;
-                                    try {
-                                        raw =
-                                                a.detailFlights.get(
-                                                        refresh ? "manual-refresh:" + key : key,
-                                                        () -> {
-                                                            String cached =
-                                                                    skipDetailCache
-                                                                            ? null
-                                                                            : usableDetailResponse(
-                                                                                    requireFreshNetwork
-                                                                                            ? a
-                                                                                                    .detailCache
-                                                                                                    .getFreshNetwork(
-                                                                                                            key)
-                                                                                            : a
-                                                                                                    .detailCache
-                                                                                                    .get(
-                                                                                                            key));
-                                                            if (cached != null) return cached;
-                                                            SourceEngine source =
-                                                                    engine(a, site, detailContext);
-                                                            timing.engineReady =
-                                                                    SystemClock.elapsedRealtime();
-                                                            String fetched =
-                                                                    SourceGate.measured(
-                                                                            phases,
-                                                                            () ->
-                                                                                    source.detail(
-                                                                                            id));
-                                                            return fetched;
-                                                        });
-                                    } catch (Throwable err) {
-                                        if (err instanceof InterruptedException
-                                                || Thread.currentThread().isInterrupted()) {
-                                            throw err;
+                                    final String flightKey = refresh ? "manual-refresh:" + key : key;
+                                    for (int attempt = 0; attempt < 2; attempt++) {
+                                        try {
+                                            raw =
+                                                    a.detailFlights.get(
+                                                            attempt == 0
+                                                                    ? flightKey
+                                                                    : ("retry:" + flightKey),
+                                                            () -> {
+                                                                String cached =
+                                                                        skipDetailCache
+                                                                                ? null
+                                                                                : usableDetailResponse(
+                                                                                        requireFreshNetwork
+                                                                                                ? a
+                                                                                                        .detailCache
+                                                                                                        .getFreshNetwork(
+                                                                                                                key)
+                                                                                                : a
+                                                                                                        .detailCache
+                                                                                                        .get(
+                                                                                                                key));
+                                                                if (cached != null) return cached;
+                                                                SourceEngine source =
+                                                                        engine(
+                                                                                a,
+                                                                                site,
+                                                                                detailContext);
+                                                                timing.engineReady =
+                                                                        SystemClock
+                                                                                .elapsedRealtime();
+                                                                String fetched =
+                                                                        SourceGate.measured(
+                                                                                phases,
+                                                                                () ->
+                                                                                        source.detail(
+                                                                                                id));
+                                                                return fetched;
+                                                            });
+                                            break;
+                                        } catch (Throwable err) {
+                                            boolean cancelledByCoalescedPrefetch =
+                                                    attempt == 0
+                                                            && !Thread.currentThread()
+                                                                    .isInterrupted()
+                                                            && (RequestScope.current() == null
+                                                                    || !RequestScope.current()
+                                                                            .cancelled)
+                                                            && (err instanceof InterruptedException
+                                                                    || err
+                                                                            instanceof
+                                                                            java.io
+                                                                                    .InterruptedIOException);
+                                            if (cancelledByCoalescedPrefetch) {
+                                                continue;
+                                            }
+                                            if (err instanceof InterruptedException
+                                                    || Thread.currentThread().isInterrupted()) {
+                                                throw err;
+                                            }
+                                            if (!PanSearchSupport.isShareOrPushTarget(id)) {
+                                                throw err;
+                                            }
+                                            detailFetchErr = err;
+                                            break;
                                         }
-                                        if (!PanSearchSupport.isShareOrPushTarget(id)) {
-                                            throw err;
-                                        }
-                                        detailFetchErr = err;
                                     }
                                     if (timing.engineReady == 0)
                                         timing.engineReady = SystemClock.elapsedRealtime();
@@ -2683,7 +2889,7 @@ final class SourceController {
                                             a.multiSourceStore.refreshSingleSubscription(
                                                     library,
                                                     sub.id,
-                                                    url -> fetchImport(a, url),
+                                                    url -> fetchFreshImport(a, url),
                                                     now);
                                     if (changed) updated++;
                                     else {
@@ -2720,7 +2926,9 @@ final class SourceController {
                                         .putString(Prefs.SUBSCRIPTION_LAST_AUTO_STATUS, statusText)
                                         .apply();
                             }
-                            if (updated > 0) {
+                            if (updated > 0 || (force && checked > 0 && failed < checked)) {
+                                purgeVolatileRefreshCaches(a);
+                                CspEngine.invalidateHttpJarSelectorsForRefresh(a);
                                 final long postRev = a.multiSourceStore.currentRevision();
                                 final TvMultiSourceStore.EffectiveBuild freshBuild =
                                         a.multiSourceStore.buildEffectiveConfig(
@@ -2728,6 +2936,12 @@ final class SourceController {
                                                 a.prefs.getString(Prefs.PREFERRED_SITE, ""),
                                                 (cfg, site) -> available(a, cfg, site));
                                 final int updCount = updated;
+                                final String toastText =
+                                        updCount > 0
+                                                ? ((force ? "已刷新并更新 " : "已自动更新 ")
+                                                        + updCount
+                                                        + " 个已启用订阅")
+                                                : statusText;
                                 final Runnable applyFreshMulti =
                                         () -> {
                                             if (a.isFinishing()
@@ -2742,7 +2956,7 @@ final class SourceController {
                                                     false,
                                                     0,
                                                     0,
-                                                    "已自动更新 " + updCount + " 个已启用订阅");
+                                                    toastText);
                                         };
                                 a.ui.post(
                                         () -> {
@@ -2767,7 +2981,7 @@ final class SourceController {
                                         snapshotRaw,
                                         now,
                                         force,
-                                        url -> fetchImport(a, url));
+                                        url -> fetchFreshImport(a, url));
                         String stamp = formatShortTimestamp(now);
                         String statusText;
                         if (summary.checkedCount == 0) {
@@ -2800,8 +3014,10 @@ final class SourceController {
                         }
 
                         if (summary.activeChanged && !summary.updatedActiveRaw.isEmpty()) {
+                            purgeVolatileRefreshCaches(a);
+                            CspEngine.invalidateHttpJarSelectorsForRefresh(a);
                             final Cms.Config fresh =
-                                    Cms.parseConfig(
+                                    Cms.parseFreshConfig(
                                             summary.updatedActiveRaw, summary.updatedActiveOrigin);
                             a.configStore.write(fresh.raw);
                             final Runnable applyFreshSingle =
@@ -2835,17 +3051,31 @@ final class SourceController {
                                                                 || !available(a, fresh, match);
                                             }
                                             closeEngines(a);
+                                            for (MainActivity.Screen s : a.back) {
+                                                if (s != null) {
+                                                    s.retainedHome = null;
+                                                    s.retainedSearch = null;
+                                                }
+                                            }
                                             a.config = fresh;
                                             a.configOrigin = summary.updatedActiveOrigin;
                                             if (a.current != null && a.current.home) {
                                                 if (force) {
+                                                    a.current.retainedHome = null;
                                                     a.refresh();
                                                 } else {
                                                     a.applyBackgroundHomeDataSync(
                                                             "daily_sub", siteInvalidated);
                                                 }
+                                            } else if (force
+                                                    && a.current != null
+                                                    && !a.current.player) {
+                                                a.refresh();
                                             }
-                                            a.toast("已自动更新 " + summary.updatedCount + " 个订阅源");
+                                            a.toast(
+                                                    (force ? "已刷新并更新 " : "已自动更新 ")
+                                                            + summary.updatedCount
+                                                            + " 个订阅源");
                                         } else {
                                             AppLog.i(
                                                     "SourceController",
@@ -2857,11 +3087,18 @@ final class SourceController {
                             a.ui.post(
                                     () -> {
                                         if (force) applyFreshSingle.run();
-                                        else
+                                            else
                                             a.deferBackgroundHomeAction(
                                                     "daily_sub", applyFreshSingle);
                                     });
                         } else if (force) {
+                            final boolean refreshedPlugins =
+                                    summary.checkedCount > 0
+                                            && summary.failedCount < summary.checkedCount;
+                            if (refreshedPlugins) {
+                                purgeVolatileRefreshCaches(a);
+                                CspEngine.invalidateHttpJarSelectorsForRefresh(a);
+                            }
                             final String msg =
                                     summary.checkedCount == 0
                                             ? "当前没有可在线刷新的 HTTP 订阅源"
@@ -2869,12 +3106,28 @@ final class SourceController {
                                                     ? ("已更新 " + summary.updatedCount + " 个订阅源")
                                                     : summary.failedCount == summary.checkedCount
                                                             ? "订阅刷新失败，原配置已保留"
-                                                            : "全部订阅源已是最新（共检查 "
+                                                            : "已刷新全部订阅源与脚本缓存（共检查 "
                                                                     + summary.checkedCount
                                                                     + " 个）";
                             a.ui.post(
                                     () -> {
                                         if (!a.isFinishing()) {
+                                            boolean playingNow =
+                                                    a.player != null
+                                                            || (a.current != null
+                                                                    && a.current.player);
+                                            if (refreshedPlugins && !playingNow) {
+                                                closeEngines(a);
+                                                for (MainActivity.Screen s : a.back) {
+                                                    if (s != null) {
+                                                        s.retainedHome = null;
+                                                        s.retainedSearch = null;
+                                                    }
+                                                }
+                                                if (a.current != null && a.current.home) {
+                                                    a.current.retainedHome = null;
+                                                }
+                                            }
                                             a.toast(msg);
                                             if (a.current != null && !a.current.player) {
                                                 a.refresh();

@@ -370,7 +370,31 @@ public final class MediaDiskCache {
                 || lower.endsWith(".iso")) {
             return false;
         }
+        if (isSignedBiliCdnUrl(url)) {
+            return false;
+        }
         return true;
+    }
+
+    static boolean isSignedBiliCdnUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
+        String lower = url.toLowerCase(Locale.ROOT);
+        if (lower.contains("/upgcxcode/")) return true;
+        try {
+            String host = new URI(url).getHost();
+            if (host != null) {
+                String h = host.toLowerCase(Locale.ROOT);
+                if (h.equals("bilivideo.com")
+                        || h.endsWith(".bilivideo.com")
+                        || h.equals("bilivideo.cn")
+                        || h.endsWith(".bilivideo.cn")
+                        || h.endsWith(".hdslb.com")) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
     }
 
     public String register(String url, Map<String, String> headers) {
@@ -1339,7 +1363,8 @@ public final class MediaDiskCache {
                 } else if (code == 200 && body != null) {
                     long len = parseOkHttpContentLength(resp);
                     meta.contentLength = len;
-                    meta.rangeSupported = "bytes".equalsIgnoreCase(resp.header("Accept-Ranges"));
+                    meta.rangeSupported =
+                            resolveCold200RangeSupported(resp.header("Accept-Ranges"), len);
                     if (len > 0 && len <= BLOCK_SIZE) {
                         byte[] whole = readExactUpTo(body.byteStream(), (int) len);
                         meta.contentLength = whole.length;
@@ -1348,13 +1373,45 @@ public final class MediaDiskCache {
                             writeAtomically(new File(entryDir, "b_0.bin"), whole);
                         }
                         saveMeta(entryDir, meta);
+                    } else if (len > BLOCK_SIZE && meta.rangeSupported) {
+                        saveMeta(entryDir, meta);
                     }
                 } else if (code == 416) {
+                    // Transient 416 on cold probe must not poison persisted rangeSupported metadata.
                     meta.rangeSupported = false;
                 }
             }
             return serveWithMeta(session, entryDir, method, rangeHeader, out, meta, null, -1);
         }
+    }
+
+    static long parseRequestedRangeStart(String rangeHeader) {
+        if (rangeHeader == null || rangeHeader.trim().isEmpty()) return 0L;
+        long[] parsed = parseRangeHeader(rangeHeader, Long.MAX_VALUE);
+        if (parsed == null) return -1L;
+        return Math.max(0L, parsed[0]);
+    }
+
+    static boolean shouldDowngrade416ToFullStream(String rangeHeader) {
+        if (rangeHeader == null || rangeHeader.trim().isEmpty()) return false;
+        // Only drop a byte-0 probe Range (e.g. bytes=0-524287) on 416; NEVER rewrite a non-zero
+        // seek Range to null (byte 0, 200 OK), which causes players to snap back to 00:00.
+        return parseRequestedRangeStart(rangeHeader) == 0L;
+    }
+
+    static boolean shouldRejectIgnoredNonZeroRange200(int httpCode, String rangeHeader) {
+        if (httpCode != 200 || rangeHeader == null || rangeHeader.trim().isEmpty()) return false;
+        return parseRequestedRangeStart(rangeHeader) > 2L * 1024L * 1024L;
+    }
+
+    static boolean resolveCold200RangeSupported(String acceptRangesHeader, long contentLength) {
+        if (acceptRangesHeader != null && "none".equalsIgnoreCase(acceptRangesHeader.trim())) {
+            return false;
+        }
+        if (acceptRangesHeader != null && "bytes".equalsIgnoreCase(acceptRangesHeader.trim())) {
+            return true;
+        }
+        return contentLength > 0L && contentLength <= BLOCK_SIZE;
     }
 
     private boolean passthroughStream(
@@ -1363,10 +1420,14 @@ public final class MediaDiskCache {
         UpstreamCall up = openUpstreamCall(session.url, session.headers, rangeHeader);
         try {
             int code = up.response.code();
-            if (code == 416 && rangeHeader != null) {
+            if (code == 416 && shouldDowngrade416ToFullStream(rangeHeader)) {
                 up.close();
                 up = openUpstreamCall(session.url, session.headers, null);
                 code = up.response.code();
+            }
+            if (shouldRejectIgnoredNonZeroRange200(code, rangeHeader)) {
+                LocalProxy.simple(out, 416, "Upstream ignored seek Range");
+                return false;
             }
             if (code >= 400) {
                 LocalProxy.simple(out, code, "Upstream HTTP " + code);
@@ -1521,7 +1582,7 @@ public final class MediaDiskCache {
             rb.header("Range", rangeHeader);
         }
         Call call = client.newCall(rb.build());
-        Runnable cancelHook = call::cancel;
+        Runnable cancelHook = () -> RequestScope.runAsyncCancel(call::cancel);
         RequestScope.onCancel(cancelHook);
         try {
             Response resp = call.execute();
@@ -1636,6 +1697,119 @@ public final class MediaDiskCache {
             long size = directoryBytes(dir);
             deleteRecursive(dir);
             total -= size;
+        }
+    }
+
+    /**
+     * Warms up to {@code maxPrefetchBytes} (block-aligned) from the head of a cacheable direct VOD
+     * stream so switching to the next episode can start from local disk blocks immediately. Aborts
+     * promptly whenever {@code cancelled} turns true (e.g. main-player buffering yield).
+     */
+    int prefetchHeadBytes(
+            String url,
+            Map<String, String> headers,
+            int maxPrefetchBytes,
+            AtomicBoolean cancelled) {
+        if (rootDir == null
+                || maxBytes <= 0L
+                || maxPrefetchBytes <= 0
+                || !isCacheableDirectUrl(url, null)) {
+            return 0;
+        }
+        if (cancelled != null && cancelled.get()) return 0;
+        String key = sha256(url);
+        File entryDir = new File(rootDir, key);
+        if (!entryDir.exists() && !entryDir.mkdirs()) return 0;
+        File firstBlock = new File(entryDir, "b_0.bin");
+        if (firstBlock.isFile() && firstBlock.length() > 0L) {
+            touchMeta(entryDir);
+            return (int) Math.min(Integer.MAX_VALUE, firstBlock.length());
+        }
+        int targetBytes =
+                Math.min(
+                        Math.max(BLOCK_SIZE, (maxPrefetchBytes / BLOCK_SIZE) * BLOCK_SIZE),
+                        4 * 1024 * 1024);
+        int rangeEnd = targetBytes - 1;
+        UpstreamCall upstream = null;
+        int cachedTotal = 0;
+        try {
+            upstream = openUpstreamCall(url, headers, "bytes=0-" + rangeEnd);
+            if (cancelled != null && cancelled.get()) return 0;
+            int code = upstream.response.code();
+            if (code != 206) {
+                return 0;
+            }
+            String cr = upstream.response.header("Content-Range");
+            long[] parsedCr = cr == null ? null : LocalProxy.parseContentRange(cr);
+            // Strictly require a valid 0-based Content-Range with full total length; never fall
+            // back to 206 Content-Length (1 MiB), which would permanently truncate the cached movie.
+            if (parsedCr == null
+                    || parsedCr[0] != 0L
+                    || parsedCr[1] < 0L
+                    || parsedCr[2] <= 0L
+                    || parsedCr[1] >= parsedCr[2]) {
+                return 0;
+            }
+            long totalLen = parsedCr[2];
+            long expectedEnd = Math.min((long) rangeEnd, totalLen - 1L);
+            Meta meta = new Meta();
+            meta.contentLength = totalLen;
+            String ct = upstream.response.header("Content-Type");
+            if (ct != null && !ct.trim().isEmpty()) meta.contentType = ct.trim();
+            meta.rangeSupported = true;
+            meta.cappedRanges = parsedCr[1] < expectedEnd;
+
+            ResponseBody body = upstream.response.body();
+            if (body == null) return 0;
+            InputStream in = body.byteStream();
+            byte[] blockBuf = new byte[BLOCK_SIZE];
+            int filled = 0;
+            long blockIdx = 0L;
+            boolean wroteAnyBlock = false;
+            byte[] chunk = new byte[16384];
+            while (cachedTotal < targetBytes) {
+                if ((cancelled != null && cancelled.get())
+                        || Thread.currentThread().isInterrupted()) {
+                    upstream.call.cancel();
+                    break;
+                }
+                int toRead = Math.min(chunk.length, BLOCK_SIZE - filled);
+                int n = in.read(chunk, 0, toRead);
+                if (n < 0) break;
+                if (n == 0) continue;
+                System.arraycopy(chunk, 0, blockBuf, filled, n);
+                filled += n;
+                cachedTotal += n;
+                if (filled == BLOCK_SIZE) {
+                    writeAtomically(new File(entryDir, "b_" + blockIdx + ".bin"), blockBuf);
+                    if (!wroteAnyBlock) {
+                        saveMeta(entryDir, meta);
+                    }
+                    wroteAnyBlock = true;
+                    blockIdx++;
+                    filled = 0;
+                }
+            }
+            if (filled > 0 && (blockIdx * BLOCK_SIZE + filled) >= totalLen) {
+                byte[] tail = new byte[filled];
+                System.arraycopy(blockBuf, 0, tail, 0, filled);
+                writeAtomically(new File(entryDir, "b_" + blockIdx + ".bin"), tail);
+                wroteAnyBlock = true;
+            }
+            if (wroteAnyBlock) {
+                saveMeta(entryDir, meta);
+                trimIfNeeded();
+            }
+            return wroteAnyBlock ? cachedTotal : 0;
+        } catch (Throwable ignored) {
+            return cachedTotal;
+        } finally {
+            if (upstream != null) {
+                try {
+                    upstream.close();
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 

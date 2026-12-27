@@ -555,13 +555,14 @@ final class CrashReportStore {
             String stageNote) {
         if (filesDir == null || phase == null) return;
         File file = phaseBreadcrumbFile(filesDir);
-        if (phase == ExitPhase.PLAYER_OPENING) {
+        if (phase == ExitPhase.PLAYER_OPENING || phase == ExitPhase.PLAYER_SEEKING) {
             // If the user clicked Play right after cold relaunch before startup harvest ran,
             // preserve any unharvested prior-PID breadcrumb instead of overwriting it.
             if (file.isFile() && harvestTemplate != null) {
                 collectPreApi30Breadcrumb(filesDir, currentPid, nowMs, harvestTemplate);
             }
             String cleanStage = safeStr(stageNote).replace('|', '_').replace('\n', ' ');
+            String phaseTag = phase == ExitPhase.PLAYER_SEEKING ? "SEEK" : "";
             String payload =
                     currentPid
                             + "|"
@@ -576,7 +577,8 @@ final class CrashReportStore {
                             + versionCode
                             + "|"
                             + safeStr(versionName).replace('|', '_')
-                            + (cleanStage.isEmpty() ? "" : "|" + cleanStage);
+                            + (cleanStage.isEmpty() && phaseTag.isEmpty() ? "" : "|" + cleanStage)
+                            + (phaseTag.isEmpty() ? "" : "|" + phaseTag);
             File tmp = new File(filesDir, PHASE_BREADCRUMB_FILE + ".tmp");
             try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(payload.getBytes(StandardCharsets.UTF_8));
@@ -656,6 +658,8 @@ final class CrashReportStore {
             priorVerName = safeStr(parts[6]);
         }
         String priorStageNote = parts.length >= 8 ? safeStr(parts[7]) : "";
+        boolean isSeekingPhase =
+                parts.length >= 9 && "SEEK".equalsIgnoreCase(safeStr(parts[8]).trim());
         file.delete();
         if (ts <= 0L || (nowMs > ts && nowMs - ts > MAX_AGE_MS)) {
             return false;
@@ -670,14 +674,20 @@ final class CrashReportStore {
         if (priorVerCode > 0) template.appVersionCode = priorVerCode;
         if (!priorVerName.isEmpty()) template.appVersion = priorVerName;
         template.kind = KIND_NATIVE;
-        template.id = "exit_legacy_" + ts + "_" + Math.abs(priorPid);
-        template.screen = "上次播放启动阶段进程异常终止";
+        template.id =
+                (isSeekingPhase ? "exit_legacy_seek_" : "exit_legacy_")
+                        + ts
+                        + "_"
+                        + Math.abs(priorPid);
+        template.screen =
+                isSeekingPhase ? "上次快进/快退阶段进程异常终止" : "上次播放启动阶段进程异常终止";
         template.playbackSnapshot =
                 "engine=" + engine + ", decoder=" + decoder + ", output=" + output;
-        String stateDesc =
-                describeExitState(encodeExitState(ExitPhase.PLAYER_OPENING, engine, decoder));
+        ExitPhase recordedPhase =
+                isSeekingPhase ? ExitPhase.PLAYER_SEEKING : ExitPhase.PLAYER_OPENING;
+        String stateDesc = describeExitState(encodeExitState(recordedPhase, engine, decoder));
         template.summary =
-                "播放启动阶段异常终止 (API "
+                (isSeekingPhase ? "播放快进/快退阶段异常终止 (API " : "播放启动阶段异常终止 (API ")
                         + template.sdkInt
                         + " 无系统 ExitReason, "
                         + template.playbackSnapshot
@@ -685,20 +695,36 @@ final class CrashReportStore {
                         + ")";
         template.stackTrace =
                 "PreApi30Breadcrumb: "
-                        + (stateDesc.isEmpty() ? "PLAYER_OPENING" : stateDesc)
-                        + (priorStageNote.isEmpty() ? "" : "\nOpeningStage: " + priorStageNote)
+                        + (stateDesc.isEmpty() ? recordedPhase.name() : stateDesc)
+                        + (priorStageNote.isEmpty()
+                                ? ""
+                                : (isSeekingPhase ? "\nSeekStage: " : "\nOpeningStage: ")
+                                        + priorStageNote)
                         + "\nPriorPid: "
                         + priorPid
                         + "\nPlaybackConfig: "
                         + template.playbackSnapshot
                         + "\nNote: Android < 11 does not provide ApplicationExitInfo; the prior"
-                        + " process exited before PLAYER_PREPARED or PLAYER_RELEASE (likely native"
-                        + " crash or LMK/OOM kill).";
+                        + " process exited "
+                        + (isSeekingPhase
+                                ? "during active seek/flush (likely native OMX/FFmpeg crash or"
+                                        + " LMK/OOM kill)."
+                                : "before PLAYER_PREPARED or PLAYER_RELEASE (likely native crash"
+                                        + " or LMK/OOM kill).");
         template.fingerprint =
                 computeFingerprint(
                         KIND_NATIVE,
-                        "pre_api30_player_opening_e" + engine + "_d" + decoder + "_o" + output,
-                        "at com.pilipala.marcomovie.PlaybackController.playerPage");
+                        (isSeekingPhase
+                                        ? "pre_api30_player_seeking_e"
+                                        : "pre_api30_player_opening_e")
+                                + engine
+                                + "_d"
+                                + decoder
+                                + "_o"
+                                + output,
+                        isSeekingPhase
+                                ? "at com.pilipala.marcomovie.MoviePlayer.seekTo"
+                                : "at com.pilipala.marcomovie.PlaybackController.playerPage");
         saveReport(filesDir, template);
         return true;
     }
@@ -708,7 +734,8 @@ final class CrashReportStore {
         PLAYER_OPENING,
         PLAYER_PREPARED,
         PLAYER_RELEASE,
-        HOME_READY
+        HOME_READY,
+        PLAYER_SEEKING
     }
 
     private static final java.util.concurrent.atomic.AtomicInteger exitStateSerial =
@@ -747,9 +774,77 @@ final class CrashReportStore {
     }
 
     /**
-     * Synchronously deletes a same-PID pre-API-30 {@code PLAYER_OPENING} breadcrumb so normal
-     * backgrounding/power-off in {@code onStop} or clean {@code releasePlayer} cannot race an
-     * async executor and leave a false crash report behind.
+     * Records a lightweight pre-API-30 seek breadcrumb so native OMX/FFmpeg/LMK crashes triggered by
+     * fast-forward/rewind on Android 6–10 (especially Android 9) are captured on next launch instead
+     * of vanishing silently. Never writes while Privacy Space is active.
+     */
+    static void notePreApi30SeekStarted(
+            Context context,
+            boolean tvDevice,
+            int engine,
+            int decoder,
+            int fromMs,
+            int targetMs) {
+        if (context == null || Build.VERSION.SDK_INT >= 30 || PrivacySpace.active) return;
+        try {
+            File filesDir = context.getFilesDir();
+            if (filesDir == null) return;
+            SharedPreferences sp = context.getSharedPreferences(Prefs.FILE, 0);
+            int output = sp != null ? sp.getInt(Prefs.VIDEO_OUTPUT, 0) : 0;
+            Runtime rt = Runtime.getRuntime();
+            long usedMb = Math.max(0L, (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L));
+            long maxMb = Math.max(1L, rt.maxMemory() / (1024L * 1024L));
+            int verCode = cachedAppVersionCode;
+            String verName = cachedAppVersionName;
+            if (verCode <= 0 || verName == null) {
+                try {
+                    verCode = UpdateManager.installedCode(context);
+                    verName = UpdateManager.installedVersion(context);
+                    cachedAppVersionCode = verCode;
+                    cachedAppVersionName = verName;
+                } catch (Throwable ignored) {
+                }
+            }
+            String note =
+                    "seek "
+                            + Math.max(0, fromMs / 1000)
+                            + "s->"
+                            + Math.max(0, targetMs / 1000)
+                            + "s heap="
+                            + usedMb
+                            + "/"
+                            + maxMb
+                            + "MB";
+            synchronized (PRE_API30_BREADCRUMB_LOCK) {
+                exitStateSerial.incrementAndGet();
+                CrashReport earlyTpl =
+                        phaseBreadcrumbFile(filesDir).isFile()
+                                ? createMinimalBaseReport(
+                                        tvDevice,
+                                        Math.max(0, verCode),
+                                        verName == null ? "" : verName)
+                                : null;
+                updatePreApi30PhaseBreadcrumb(
+                        filesDir,
+                        ExitPhase.PLAYER_SEEKING,
+                        android.os.Process.myPid(),
+                        System.currentTimeMillis(),
+                        engine,
+                        decoder,
+                        output,
+                        Math.max(0, verCode),
+                        verName == null ? "" : verName,
+                        earlyTpl,
+                        note);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Synchronously deletes a same-PID pre-API-30 {@code PLAYER_OPENING} or {@code PLAYER_SEEKING}
+     * breadcrumb so normal backgrounding/power-off in {@code onStop} or clean {@code releasePlayer}
+     * cannot race an async executor and leave a false crash report behind.
      */
     static void clearPreApi30BreadcrumbSyncIfSamePid(Context context) {
         if (context == null || Build.VERSION.SDK_INT >= 30) return;

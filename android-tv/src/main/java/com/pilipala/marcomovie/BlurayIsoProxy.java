@@ -172,6 +172,7 @@ final class BlurayIsoProxy implements Closeable {
         final double durationSeconds;
         final Map<Integer, String> pidLanguages;
         final int primaryVideoCodingType;
+        final boolean hasDolbyVision;
 
         PlaylistResolution(
                 String playlistName,
@@ -188,7 +189,8 @@ final class BlurayIsoProxy implements Closeable {
                     contentType,
                     durationSeconds,
                     Collections.<Integer, String>emptyMap(),
-                    0);
+                    0,
+                    false);
         }
 
         PlaylistResolution(
@@ -200,6 +202,28 @@ final class BlurayIsoProxy implements Closeable {
                 double durationSeconds,
                 Map<Integer, String> pidLanguages,
                 int primaryVideoCodingType) {
+            this(
+                    playlistName,
+                    files,
+                    totalBytes,
+                    fileExt,
+                    contentType,
+                    durationSeconds,
+                    pidLanguages,
+                    primaryVideoCodingType,
+                    false);
+        }
+
+        PlaylistResolution(
+                String playlistName,
+                List<IsoFileEntry> files,
+                long totalBytes,
+                String fileExt,
+                String contentType,
+                double durationSeconds,
+                Map<Integer, String> pidLanguages,
+                int primaryVideoCodingType,
+                boolean hasDolbyVision) {
             this.playlistName = playlistName;
             this.files = Collections.unmodifiableList(new ArrayList<>(files));
             this.totalBytes = totalBytes;
@@ -211,6 +235,7 @@ final class BlurayIsoProxy implements Closeable {
                             ? Collections.<Integer, String>emptyMap()
                             : Collections.unmodifiableMap(new LinkedHashMap<>(pidLanguages));
             this.primaryVideoCodingType = primaryVideoCodingType;
+            this.hasDolbyVision = hasDolbyVision;
         }
     }
 
@@ -3024,6 +3049,57 @@ final class BlurayIsoProxy implements Closeable {
         return lease.resolution.primaryVideoCodingType;
     }
 
+    static boolean resolveLeaseHasDolbyVision(String proxyUrl) {
+        Lease lease = resolveActiveLeaseFromProxyUrl(proxyUrl);
+        return lease != null && lease.resolution != null && lease.resolution.hasDolbyVision;
+    }
+
+    static boolean probeM2tsHasDolbyVision(byte[] buf, int len) {
+        if (buf == null || len < 192) return false;
+        int limit = Math.min(len, buf.length);
+        for (int off = 0; off + 192 <= limit; off += 192) {
+            if ((buf[off + 4] & 0xFF) != 0x47) break;
+            int pid = ((buf[off + 5] & 0x1F) << 8) | (buf[off + 6] & 0xFF);
+            if (pid == 0x1015) return true;
+        }
+        for (int i = 0; i + 4 <= limit; i++) {
+            if (buf[i] == 'D'
+                    && buf[i + 1] == 'O'
+                    && buf[i + 2] == 'V'
+                    && buf[i + 3] == 'I') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean probeFirstSegmentDolbyVision(
+            BlockCachedReader cached, List<VirtualSegment> segments, String fileExt) {
+        if (cached == null
+                || segments == null
+                || segments.isEmpty()
+                || !".m2ts".equalsIgnoreCase(fileExt)) {
+            return false;
+        }
+        try {
+            IsoFileEntry first = segments.get(0).file;
+            if (first == null) return false;
+            if (first.inlineData != null && first.inlineData.length >= 192) {
+                return probeM2tsHasDolbyVision(first.inlineData, first.inlineData.length);
+            }
+            if (first.extents != null && !first.extents.isEmpty()) {
+                IsoExtent ext = first.extents.get(0);
+                int readLen = (int) Math.min(96 * 1024L, ext.length);
+                if (readLen >= 192) {
+                    byte[] sample = cached.readBytes(ext.isoOffset, readLen);
+                    return probeM2tsHasDolbyVision(sample, sample.length);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     static void releaseInactiveLeases(MainActivity a) {
         releaseInactiveLeases(a, "");
     }
@@ -3236,7 +3312,10 @@ final class BlurayIsoProxy implements Closeable {
                 throw new BlurayIsoException(
                         "iso_no_playable_video", "当前光盘镜像(.iso)中未找到可播放视频，请切换其他线路");
             }
-            if (cursor != resolution.totalBytes) {
+            boolean detectedDv =
+                    resolution.hasDolbyVision
+                            || probeFirstSegmentDolbyVision(cached, segments, resolution.fileExt);
+            if (cursor != resolution.totalBytes || detectedDv != resolution.hasDolbyVision) {
                 resolution =
                         new PlaylistResolution(
                                 resolution.playlistName,
@@ -3246,7 +3325,8 @@ final class BlurayIsoProxy implements Closeable {
                                 resolution.contentType,
                                 resolution.durationSeconds,
                                 resolution.pidLanguages,
-                                resolution.primaryVideoCodingType);
+                                resolution.primaryVideoCodingType,
+                                detectedDv);
             }
             if ((cancelled != null && cancelled.isCancelled())
                     || Thread.currentThread().isInterrupted()) {

@@ -97,6 +97,19 @@ final class CatPawEngine implements SourceEngine {
         return query("wd", word, "pg", "" + page);
     }
 
+    @Override
+    public String playerPrefetch(String flag, String id) throws Exception {
+        // Side-effect-free background prefetch: resolve directly from CatPaw without invoking
+        // tryDirectNetdiskFallback (which creates cloud temp-folder saves and /proxy leases).
+        JSONObject result = new JSONObject(query("play", id, "flag", flag));
+        resolveLocal(result);
+        String url = result.optString("url", "").trim();
+        if (!url.isEmpty() || result.opt("url") instanceof org.json.JSONArray) {
+            return result.toString();
+        }
+        return "{}";
+    }
+
     public String player(String flag, String id) throws Exception {
         try {
             JSONObject result = new JSONObject(query("play", id, "flag", flag));

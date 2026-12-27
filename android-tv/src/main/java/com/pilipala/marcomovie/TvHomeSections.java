@@ -79,9 +79,7 @@ final class TvHomeSections {
     }
 
     static String posterSourceLabel(int source) {
-        return normalizePosterSource(source) == POSTER_SOURCE_SUBSCRIPTION
-                ? "从订阅源中拉取"
-                : "自动拉取（默认）";
+        return normalizePosterSource(source) == POSTER_SOURCE_SUBSCRIPTION ? "从订阅源中拉取" : "自动拉取（默认）";
     }
 
     static String posterSourceDescription(int source) {

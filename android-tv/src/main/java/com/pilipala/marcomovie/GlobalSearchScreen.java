@@ -4143,7 +4143,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
             if (site == null) continue;
             if (a != null && a.engines != null && a.engines.containsKey(site.key)) {
                 warm.add(site);
-            } else if (site.supported()
+            } else if (PanSearchHub.isManagedSite(site)
+                    || site.supported()
                     || HttpT4Engine.eligible(site)
                     || (site.api != null
                             && (site.api.startsWith("emby://")
@@ -6070,6 +6071,14 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
     }
 
+    void refreshSearchContextForConfigChange() {
+        if (closed || a == null || a.isFinishing() || a.switchingPrivacy) return;
+        pageContext = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
+        resultConfig = a.config;
+        resultPrivateMode = a.privateMode;
+        searchMultiSourceRev = a.multiSourceRevision();
+    }
+
     private void switchSearchMode(int nextMode) {
         int resolved =
                 nextMode == PanSearchHub.MODE_PAN_SEARCH
@@ -6081,10 +6090,12 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
         cancelOnlineSuggestionWork();
         cancelWork();
+        refreshSearchContextForConfigChange();
         ++searchSerial;
         activeSearchMode = resolved;
         PanSearchHub.setSearchMode(a, resolved);
-        activeSearchGroup = TvSearchGroupStore.activeScope(a);
+        activeSearchGroup =
+                resolved == PanSearchHub.MODE_PAN_SEARCH ? "" : TvSearchGroupStore.activeScope(a);
         activeFilter = "";
         refreshSearchModeButtons();
         List<Cms.Site> available = collectAvailableSearchSites();
@@ -6110,7 +6121,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
     }
 
-    private void onPanSearchConfigChanged() {
+    void onPanSearchConfigChanged() {
+        refreshSearchContextForConfigChange();
         List<Cms.Site> available = collectAvailableSearchSites();
         refreshGroupScopeButton(available);
         if (!submitted.isEmpty()) {
@@ -6179,18 +6191,16 @@ public final class GlobalSearchScreen implements AutoCloseable {
             // custom group) before filterSitesByScope isolates strictly to group members.
             return baseSubscriptionSites;
         }
-        if (activeSearchMode == PanSearchHub.MODE_PAN_SEARCH
-                && !activeSearchGroup.isEmpty()
-                && !SEARCH_SCOPE_ALL_DEPOTS.equals(activeSearchGroup)) {
-            List<Cms.Site> scoped = filterSitesByScope(a, baseSubscriptionSites, activeSearchGroup);
-            List<Cms.Site> panScoped = new ArrayList<>();
-            for (Cms.Site s : scoped) {
-                if (s != null
-                        && (PanSearchHub.isManagedSite(s) || PanSearchSupport.isPanSearchSite(s))) {
-                    panScoped.add(s);
-                }
+        if (activeSearchMode == PanSearchHub.MODE_PAN_SEARCH) {
+            List<Cms.Site> allPan =
+                    PanSearchHub.partitionSitesForMode(
+                            a, baseSubscriptionSites, PanSearchHub.MODE_PAN_SEARCH);
+            if (!activeSearchGroup.isEmpty()
+                    && !SEARCH_SCOPE_ALL_DEPOTS.equals(activeSearchGroup)) {
+                List<Cms.Site> scoped = filterSitesByScope(a, allPan, activeSearchGroup);
+                if (!scoped.isEmpty()) return scoped;
             }
-            return panScoped;
+            return allPan;
         }
         return PanSearchHub.partitionSitesForMode(a, baseSubscriptionSites, activeSearchMode);
     }
@@ -6665,6 +6675,11 @@ public final class GlobalSearchScreen implements AutoCloseable {
             return;
         }
         List<Cms.Site> groupSites = filterSitesByScope(a, allAvailable, activeSearchGroup);
+        if (activeSearchMode == PanSearchHub.MODE_PAN_SEARCH
+                && groupSites.isEmpty()
+                && !allAvailable.isEmpty()) {
+            groupSites = allAvailable;
+        }
         launchSearchWithCandidateSites(groupSites, query, serial, preserveFilter, autoCollapseLeft);
     }
 
@@ -6768,14 +6783,25 @@ public final class GlobalSearchScreen implements AutoCloseable {
         SearchCoordinator.configureThreads(effectiveThreads);
         long rawSearchTimeoutMs =
                 Prefs.clampSearchTimeoutSeconds(a.prefs.getInt(Prefs.SEARCH_TIMEOUT, 20)) * 1000L;
+        boolean hasManagedPanSite = activeSearchMode == PanSearchHub.MODE_PAN_SEARCH;
+        if (!hasManagedPanSite) {
+            for (Cms.Site s : sources) {
+                if (PanSearchHub.isManagedSite(s)) {
+                    hasManagedPanSite = true;
+                    break;
+                }
+            }
+        }
         long effectiveSearchTimeoutMs =
-                total >= 200
-                        ? Math.min(3500L, rawSearchTimeoutMs)
-                        : total >= 40
-                                ? Math.min(4500L, rawSearchTimeoutMs)
-                                : (sources.size() > 3
-                                        ? Math.min(6000L, rawSearchTimeoutMs)
-                                        : rawSearchTimeoutMs);
+                hasManagedPanSite
+                        ? Math.max(15_000L, rawSearchTimeoutMs)
+                        : (total >= 200
+                                ? Math.min(3500L, rawSearchTimeoutMs)
+                                : total >= 40
+                                        ? Math.min(4500L, rawSearchTimeoutMs)
+                                        : (sources.size() > 3
+                                                ? Math.min(6000L, rawSearchTimeoutMs)
+                                                : rawSearchTimeoutMs));
         long effectiveSessionMs =
                 SearchCoordinator.computeSessionTimeoutMs(
                         sources.size(), effectiveSearchTimeoutMs, effectiveThreads);
@@ -6999,11 +7025,15 @@ public final class GlobalSearchScreen implements AutoCloseable {
             return Collections.unmodifiableList(
                     new ArrayList<>(raw.subList(0, Math.max(0, maxRetained))));
         }
+        boolean effectiveExact =
+                activeSearchMode != PanSearchHub.MODE_PAN_SEARCH
+                        && !PanSearchHub.isManagedSite(site)
+                        && isExactSearchEnabled();
         TvSearchPages pages =
                 TvSearchPages.firstVideos(
                         query,
                         Collections.singletonList(query),
-                        TvSearchMatcher.tvBoxSearchMatcher(query, isExactSearchEnabled()),
+                        TvSearchMatcher.tvBoxSearchMatcher(query, effectiveExact),
                         (term, page) -> fetchSearchPage(context, site, term, page),
                         maxRetained,
                         0);
