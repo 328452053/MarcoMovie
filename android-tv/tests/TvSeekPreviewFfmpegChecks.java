@@ -67,7 +67,8 @@ public final class TvSeekPreviewFfmpegChecks {
                 !TvSeekFramePreview.shouldDispatchExtraction(false, false, true, now, 0L, false),
                 "missing marker blocks extraction dispatch");
         check(
-                !TvSeekFramePreview.shouldDispatchExtraction(false, false, false, now, now + 1000L, false),
+                !TvSeekFramePreview.shouldDispatchExtraction(
+                        false, false, false, now, now + 1000L, false),
                 "retryAfter cooldown blocks extraction storm");
     }
 
@@ -136,7 +137,8 @@ public final class TvSeekPreviewFfmpegChecks {
                 tier2 >= 0 && !allNeighbors.contains(tier2),
                 "Progressive pre-sampler transitions smoothly to Tier 2 sparse episode strip");
 
-        // C1 regression guard: 3-hour movie (180 min) must strictly cap Tier 1 + Tier 2 <= 35 < LruCache(48)
+        // C1 regression guard: 3-hour movie (180 min) must strictly cap Tier 1 + Tier 2 <= 35 <
+        // LruCache(48)
         int movie3h = 180 * 60 * 1000;
         java.util.HashSet<Integer> movieCache = new java.util.HashSet<>();
         java.util.HashSet<Integer> noFail = new java.util.HashSet<>();
@@ -150,12 +152,14 @@ public final class TvSeekPreviewFfmpegChecks {
             steps++;
         }
         check(
-                steps <= 35 && TvSeekFramePreview.pickNextBackgroundSampleKey(
-                                3_600_000, movie3h, bucket, false, movieCache, noFail)
-                        == -1,
+                steps <= 35
+                        && TvSeekFramePreview.pickNextBackgroundSampleKey(
+                                        3_600_000, movie3h, bucket, false, movieCache, noFail)
+                                == -1,
                 "3h movie pre-sampler terminates at <= 35 keys (< 48 LRU cap, zero eviction thrashing)");
 
-        // H1 regression guard: non-5s HLS segments (6s segments) cycle cleanly through all distinct neighbors
+        // H1 regression guard: non-5s HLS segments (6s segments) cycle cleanly through all distinct
+        // neighbors
         java.util.HashSet<Integer> hls6sCache = new java.util.HashSet<>();
         TvSeekFramePreview.KeyMapper seg6s = t -> (t / 6_000) * 6_000;
         int hlsCount = 0;
@@ -164,7 +168,9 @@ public final class TvSeekPreviewFfmpegChecks {
                     TvSeekFramePreview.pickNextBackgroundSampleKey(
                             451_400, duration, bucket, true, hls6sCache, noFail, seg6s);
             if (nextSeg < 0) break;
-            check(hls6sCache.add(nextSeg), "6s HLS pre-sampler never re-picks already cached segment");
+            check(
+                    hls6sCache.add(nextSeg),
+                    "6s HLS pre-sampler never re-picks already cached segment");
             hlsCount++;
         }
         check(
@@ -178,7 +184,8 @@ public final class TvSeekPreviewFfmpegChecks {
         strip.add(465_000);
         check(
                 TvSeekFramePreview.findNearestCachedKey(strip, 465_000, 90_000) == 465_000
-                        && TvSeekFramePreview.findNearestCachedKey(strip, 490_000, 90_000) == 465_000
+                        && TvSeekFramePreview.findNearestCachedKey(strip, 490_000, 90_000)
+                                == 465_000
                         && TvSeekFramePreview.findNearestCachedKey(strip, 700_000, 90_000) == -1,
                 "findNearestCachedKey resolves exact/nearest RAM thumbnails within delta and rejects distant keys");
     }
@@ -218,8 +225,14 @@ public final class TvSeekPreviewFfmpegChecks {
         // Case 3: Lighter 720p quality variant still beats 4K stream when available
         JSONArray qualities =
                 new JSONArray()
-                        .put(new JSONObject().put("name", "4K原画").put("url", "https://cdn.example/4k.mkv"))
-                        .put(new JSONObject().put("name", "高清720P").put("url", "https://cdn.example/720p.mp4"));
+                        .put(
+                                new JSONObject()
+                                        .put("name", "4K原画")
+                                        .put("url", "https://cdn.example/4k.mkv"))
+                        .put(
+                                new JSONObject()
+                                        .put("name", "高清720P")
+                                        .put("url", "https://cdn.example/720p.mp4"));
         TvSeekFramePreview.PreviewVariant lighter =
                 TvSeekFramePreview.resolvePlaybackTarget(
                         "https://cdn.example/4k.mkv",
@@ -305,7 +318,8 @@ public final class TvSeekPreviewFfmpegChecks {
     }
 
     private static void checkActiveCallBudgetAndHeaderPinning() throws Exception {
-        // Verify Pages pins block 0, block 1 (2nd header block), and final 2 EOF blocks across 30 evictions
+        // Verify Pages pins block 0, block 1 (2nd header block), and final 2 EOF blocks across 30
+        // evictions
         TvPreviewRangeFile.Pages pages = new TvPreviewRangeFile.Pages("http://127.0.0.1/4k.mkv");
         int blk = 256 * 1024;
         pages.length = 40L * blk;
@@ -342,7 +356,9 @@ public final class TvSeekPreviewFfmpegChecks {
                         int last = Math.min(fixture.length - 1, Integer.parseInt(bounds[1]));
                         hits.incrementAndGet();
                         ex.getResponseHeaders()
-                                .add("Content-Range", "bytes " + start + "-" + last + "/" + fixture.length);
+                                .add(
+                                        "Content-Range",
+                                        "bytes " + start + "-" + last + "/" + fixture.length);
                         ex.sendResponseHeaders(206, last - start + 1);
                         ex.getResponseBody().write(fixture, start, last - start + 1);
                     } finally {
@@ -353,11 +369,13 @@ public final class TvSeekPreviewFfmpegChecks {
         try {
             URL url = new URL("http://127.0.0.1:" + server.getAddress().getPort() + "/movie.mkv");
             TvPreviewRangeFile.Budget warmBudget =
-                    TvPreviewRangeFile.Budget.forPlayback(null, false, Collections.emptyMap(), null);
+                    TvPreviewRangeFile.Budget.forPlayback(
+                            null, false, Collections.emptyMap(), null);
             try (TvPreviewRangeFile file = new TvPreviewRangeFile(url, warmBudget)) {
                 check(file.size() == fixture.length, "warm TvPreviewRangeFile probes size cleanly");
                 TvPreviewRangeFile.Budget callA =
-                        TvPreviewRangeFile.Budget.forPlayback(null, false, Collections.emptyMap(), null);
+                        TvPreviewRangeFile.Budget.forPlayback(
+                                null, false, Collections.emptyMap(), null);
                 callA.cancel();
                 file.setActiveCallBudget(callA);
                 boolean aborted = false;
@@ -368,15 +386,20 @@ public final class TvSeekPreviewFfmpegChecks {
                 } finally {
                     file.setActiveCallBudget(null);
                 }
-                check(aborted && !warmBudget.cancelled(), "cancelled activeCallBudget aborts read without poisoning warmBudget");
+                check(
+                        aborted && !warmBudget.cancelled(),
+                        "cancelled activeCallBudget aborts read without poisoning warmBudget");
 
                 TvPreviewRangeFile.Budget callB =
-                        TvPreviewRangeFile.Budget.forPlayback(null, false, Collections.emptyMap(), null);
+                        TvPreviewRangeFile.Budget.forPlayback(
+                                null, false, Collections.emptyMap(), null);
                 file.setActiveCallBudget(callB);
                 try {
                     byte[] out = new byte[16];
                     int n = file.read(512 * 1024, out, 0, 16);
-                    check(n == 16 && (out[0] & 0xFF) == 0, "subsequent callBudget reads cleanly on same warm TvPreviewRangeFile");
+                    check(
+                            n == 16 && (out[0] & 0xFF) == 0,
+                            "subsequent callBudget reads cleanly on same warm TvPreviewRangeFile");
                 } finally {
                     file.setActiveCallBudget(null);
                 }
@@ -403,7 +426,9 @@ public final class TvSeekPreviewFfmpegChecks {
                         int last = Math.min(fixture.length - 1, Integer.parseInt(bounds[1]));
                         requestedStarts.add((long) start);
                         ex.getResponseHeaders()
-                                .add("Content-Range", "bytes " + start + "-" + last + "/" + fixture.length);
+                                .add(
+                                        "Content-Range",
+                                        "bytes " + start + "-" + last + "/" + fixture.length);
                         ex.sendResponseHeaders(206, last - start + 1);
                         ex.getResponseBody().write(fixture, start, last - start + 1);
                     } finally {
@@ -414,12 +439,14 @@ public final class TvSeekPreviewFfmpegChecks {
         try {
             URL url = new URL("http://127.0.0.1:" + server.getAddress().getPort() + "/align.mkv");
             TvPreviewRangeFile.Budget b =
-                    TvPreviewRangeFile.Budget.forPlayback(null, false, Collections.emptyMap(), null);
+                    TvPreviewRangeFile.Budget.forPlayback(
+                            null, false, Collections.emptyMap(), null);
             try (TvPreviewRangeFile file = new TvPreviewRangeFile(url, b)) {
                 check(file.size() == fixture.length, "alignment fixture probes 3 MiB cleanly");
                 requestedStarts.clear();
                 // Mid-file seek at block 2 + 400 KiB (only 112 KiB left in block 2):
-                // Reading 256 KiB across the 1536 KiB block boundary must complete in 1 single HTTP RTT!
+                // Reading 256 KiB across the 1536 KiB block boundary must complete in 1 single HTTP
+                // RTT!
                 long midPos = 2L * blk + 400L * 1024L;
                 byte[] buf = new byte[256 * 1024];
                 int got = 0;
@@ -437,7 +464,8 @@ public final class TvSeekPreviewFfmpegChecks {
                                 && buf[buf.length - 1] == fixture[(int) midPos + buf.length - 1],
                         "mid-file unaligned 4K IDR read across 512 KiB block boundary finishes in 1 single 64 KiB-aligned HTTP RTT");
 
-                // EOF Cues read near tail of final block must stay 512 KiB-aligned so tailFirst pins it!
+                // EOF Cues read near tail of final block must stay 512 KiB-aligned so tailFirst
+                // pins it!
                 requestedStarts.clear();
                 long tailPos = 5L * blk + 450L * 1024L;
                 byte[] tailOut = new byte[32];
@@ -455,14 +483,33 @@ public final class TvSeekPreviewFfmpegChecks {
 
     private static void checkSourceAndNativeContracts(Path root) throws Exception {
         String cSrc = readSrc(root, "android-tv/src/main/cpp/tv_preview_ffmpeg.c");
-        String ffJava = readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/TvFfmpegFrameExtractor.java");
-        String anchorSrc = readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/TvSeekPreviewAnchor.java");
+        String ffJava =
+                readSrc(
+                        root,
+                        "android-tv/src/main/java/com/pilipala/marcomovie/TvFfmpegFrameExtractor.java");
+        String anchorSrc =
+                readSrc(
+                        root,
+                        "android-tv/src/main/java/com/pilipala/marcomovie/TvSeekPreviewAnchor.java");
         String buildPy = readSrc(root, "android-tv/build_media3_video_jni.py");
-        String prevSrc = readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/TvSeekFramePreview.java");
-        String hlsSrc = readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/TvHlsFramePreview.java");
-        String controlsSrc = readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/PlaybackControls.java");
-        String controllerSrc = readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/PlaybackController.java");
-        String mainActivitySrc = readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/MainActivity.java");
+        String prevSrc =
+                readSrc(
+                        root,
+                        "android-tv/src/main/java/com/pilipala/marcomovie/TvSeekFramePreview.java");
+        String hlsSrc =
+                readSrc(
+                        root,
+                        "android-tv/src/main/java/com/pilipala/marcomovie/TvHlsFramePreview.java");
+        String controlsSrc =
+                readSrc(
+                        root,
+                        "android-tv/src/main/java/com/pilipala/marcomovie/PlaybackControls.java");
+        String controllerSrc =
+                readSrc(
+                        root,
+                        "android-tv/src/main/java/com/pilipala/marcomovie/PlaybackController.java");
+        String mainActivitySrc =
+                readSrc(root, "android-tv/src/main/java/com/pilipala/marcomovie/MainActivity.java");
 
         check(
                 cSrc.contains("FF_THREAD_SLICE")
@@ -509,7 +556,8 @@ public final class TvSeekPreviewFfmpegChecks {
                 controlsSrc.contains("void onPreparedPlayUrl(")
                         && controlsSrc.contains("seekFramePreview.onPlaybackPrepared()")
                         && controlsSrc.contains("seekFramePreview.setMainPlaybackBuffering(")
-                        && controlsSrc.contains("seekFramePreview.onPlaybackProgress(actualPosition, duration)")
+                        && controlsSrc.contains(
+                                "seekFramePreview.onPlaybackProgress(actualPosition, duration)")
                         && controllerSrc.contains("a.playbackControls.onPreparedPlayUrl(")
                         && mainActivitySrc.contains("isCommittedSeekContinuationKey(")
                         && prevSrc.contains("pickNextBackgroundSampleKey(")

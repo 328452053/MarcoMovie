@@ -1936,7 +1936,9 @@ final class SourcePicker {
                             ViewGroup.LayoutParams.WRAP_CONTENT));
 
             strokePx = Math.max(1, a.dp(tv ? 1.15f : 1f));
-            cardBg = makeCardDrawable(a, tv ? 0x18ffffff : 0xff222a36, tv ? 0x24ffffff : 0, 1, tv ? 15 : 14);
+            cardBg =
+                    makeCardDrawable(
+                            a, tv ? 0x18ffffff : 0xff222a36, tv ? 0x24ffffff : 0, 1, tv ? 15 : 14);
 
             card.setFocusable(true);
             card.setFocusableInTouchMode(tv);
@@ -1979,19 +1981,24 @@ final class SourcePicker {
                             p -> {
                                 SiteRow r = boundRow;
                                 if (r == null) return;
-                                boolean tvGlass = tv && TvGlassTier.currentTier(a) != TvGlassTier.TIER_MINIMAL;
+                                boolean tvGlass =
+                                        tv
+                                                && TvGlassTier.currentTier(a)
+                                                        != TvGlassTier.TIER_MINIMAL;
                                 int idleFill =
                                         tvGlass
                                                 ? (r.current ? 0x342b7bf6 : 0x18ffffff)
-                                                : (r.current ? 0xff1c3654 : (tv ? 0xff222834 : 0xff222a36));
+                                                : (r.current
+                                                        ? 0xff1c3654
+                                                        : (tv ? 0xff222834 : 0xff222a36));
                                 int focusFill =
-                                        tv
-                                                ? 0xfcffffff
-                                                : (r.current ? 0xff1f4d57 : 0xff2f4156);
+                                        tv ? 0xfcffffff : (r.current ? 0xff1f4d57 : 0xff2f4156);
                                 int idleStroke =
                                         tvGlass
                                                 ? (r.current ? 0x7c99d0ff : 0x26ffffff)
-                                                : (r.current ? 0x887ab8ff : (tv ? 0x2effffff : 0xff3b4657));
+                                                : (r.current
+                                                        ? 0x887ab8ff
+                                                        : (tv ? 0x2effffff : 0xff3b4657));
                                 int focusStroke = MainActivity.WHITE;
                                 int idleTitle = r.available ? 0xfff5f7fa : 0xff8b96a6;
                                 int focusTitle = tv ? 0xff10151e : MainActivity.WHITE;
@@ -2172,7 +2179,9 @@ final class SourcePicker {
                             ViewGroup.LayoutParams.WRAP_CONTENT));
 
             strokePx = Math.max(1, a.dp(1.2f));
-            cardBg = makeCardDrawable(a, tv ? 0x1cffffff : 0xff202c38, tv ? 0x28ffffff : 0x3854687d, 1, 16);
+            cardBg =
+                    makeCardDrawable(
+                            a, tv ? 0x1cffffff : 0xff202c38, tv ? 0x28ffffff : 0x3854687d, 1, 16);
 
             card = a.vertical();
             card.setFocusable(true);
@@ -2225,12 +2234,16 @@ final class SourcePicker {
                             card,
                             1.022f,
                             p -> {
-                                boolean tvGlass = tv && TvGlassTier.currentTier(a) != TvGlassTier.TIER_MINIMAL;
+                                boolean tvGlass =
+                                        tv
+                                                && TvGlassTier.currentTier(a)
+                                                        != TvGlassTier.TIER_MINIMAL;
                                 int idleFill =
                                         tvGlass
                                                 ? (boundCurrent ? 0x342b7bf6 : 0x1cffffff)
                                                 : (boundCurrent ? 0xff19333d : 0xff202c38);
-                                int focusFill = tv ? 0xfcffffff : (boundCurrent ? 0xff234c58 : 0xff35495b);
+                                int focusFill =
+                                        tv ? 0xfcffffff : (boundCurrent ? 0xff234c58 : 0xff35495b);
                                 int idleStroke =
                                         tvGlass
                                                 ? (boundCurrent ? 0x7a99d0ff : 0x28ffffff)
@@ -2241,7 +2254,8 @@ final class SourcePicker {
                                         FocusMotion.lerpColor(idleStroke, MainActivity.WHITE, p));
                                 if (tv) {
                                     titleView.setTextColor(
-                                            FocusMotion.lerpColor(MainActivity.WHITE, 0xff10151e, p));
+                                            FocusMotion.lerpColor(
+                                                    MainActivity.WHITE, 0xff10151e, p));
                                     int idleMeta = boundHasWarning ? 0xfffbbf24 : 0xc8d2dce8;
                                     int focusMeta = boundHasWarning ? 0xffb45309 : 0xff46546a;
                                     metaView.setTextColor(
@@ -2751,7 +2765,8 @@ final class SourcePicker {
                                 int baseStroke = currentTab == TAB_LINES ? 0x7c99d0ff : 0x22ffffff;
                                 if (!(tabLines.getBackground() instanceof GradientDrawable)) {
                                     tabLines.setBackground(
-                                            makeCardDrawable(a, baseBg, baseStroke, 1, tv ? 14 : 12));
+                                            makeCardDrawable(
+                                                    a, baseBg, baseStroke, 1, tv ? 14 : 12));
                                 }
                                 GradientDrawable gd = (GradientDrawable) tabLines.getBackground();
                                 gd.setColor(FocusMotion.lerpColor(baseBg, 0xffffffff, p));
@@ -2771,7 +2786,8 @@ final class SourcePicker {
                                 int baseStroke = currentTab != TAB_LINES ? 0x7c99d0ff : 0x22ffffff;
                                 if (!(tabSubs.getBackground() instanceof GradientDrawable)) {
                                     tabSubs.setBackground(
-                                            makeCardDrawable(a, baseBg, baseStroke, 1, tv ? 14 : 12));
+                                            makeCardDrawable(
+                                                    a, baseBg, baseStroke, 1, tv ? 14 : 12));
                                 }
                                 GradientDrawable gd = (GradientDrawable) tabSubs.getBackground();
                                 gd.setColor(FocusMotion.lerpColor(baseBg, 0xffffffff, p));
@@ -3007,9 +3023,7 @@ final class SourcePicker {
             applyFastTextProps(focusPreview);
             focusPreview.setPadding(a.dp(12), a.dp(4), a.dp(12), a.dp(4));
             focusPreview.setBackground(
-                    tv
-                            ? makeCardDrawable(a, 0x1affffff, 0x26ffffff, 1, 12)
-                            : a.bg(0xff1b2634, 9));
+                    tv ? makeCardDrawable(a, 0x1affffff, 0x26ffffff, 1, 12) : a.bg(0xff1b2634, 9));
 
             this.linesPane = a.vertical();
             linesPane.setTag("source-lines-pane");
@@ -3156,19 +3170,11 @@ final class SourcePicker {
                                     p -> {
                                         if (!(tb.getBackground() instanceof GradientDrawable)) {
                                             tb.setBackground(
-                                                    makeCardDrawable(
-                                                            a,
-                                                            baseBg,
-                                                            baseStroke,
-                                                            1,
-                                                            14));
+                                                    makeCardDrawable(a, baseBg, baseStroke, 1, 14));
                                         }
                                         GradientDrawable gd = (GradientDrawable) tb.getBackground();
-                                        gd.setColor(
-                                                FocusMotion.lerpColor(
-                                                        baseBg, 0xffffffff, p));
-                                        int strokeW =
-                                                p > 0.25f ? Math.max(1, a.dp(1.2f)) : 1;
+                                        gd.setColor(FocusMotion.lerpColor(baseBg, 0xffffffff, p));
+                                        int strokeW = p > 0.25f ? Math.max(1, a.dp(1.2f)) : 1;
                                         gd.setStroke(
                                                 Math.max(1, strokeW),
                                                 FocusMotion.lerpColor(baseStroke, focusStroke, p));
@@ -3687,22 +3693,23 @@ final class SourcePicker {
                                                                 instanceof GradientDrawable)) {
                                                             pill.setBackground(
                                                                     makeCardDrawable(
-                                                                            a, baseBg, baseStroke, 1, 999));
+                                                                            a,
+                                                                            baseBg,
+                                                                            baseStroke,
+                                                                            1,
+                                                                            999));
                                                         }
                                                         GradientDrawable gd =
-                                                                (GradientDrawable) pill.getBackground();
+                                                                (GradientDrawable)
+                                                                        pill.getBackground();
                                                         gd.setCornerRadius(a.dp(999));
                                                         gd.setColor(
                                                                 FocusMotion.lerpColor(
-                                                                        baseBg,
-                                                                        0xffffffff,
-                                                                        p));
+                                                                        baseBg, 0xffffffff, p));
                                                         gd.setStroke(
                                                                 Math.max(1, a.dp(1)),
                                                                 FocusMotion.lerpColor(
-                                                                        baseStroke,
-                                                                        0xffffffff,
-                                                                        p));
+                                                                        baseStroke, 0xffffffff, p));
                                                         pill.setTextColor(
                                                                 FocusMotion.lerpColor(
                                                                         MainActivity.WHITE,

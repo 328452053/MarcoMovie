@@ -2031,8 +2031,7 @@ public final class CspEngine implements SourceEngine {
                         diagnostic(operation + "_failed", site.api, error);
                     }
                     throw new EngineException(
-                            "扩展来源请求失败：" + error.getClass().getSimpleName() + "。请检查来源或稍后重试。",
-                            error);
+                            "扩展来源请求失败：" + error.getClass().getSimpleName() + "。请检查来源或稍后重试。", error);
                 }
             }
         }
@@ -2700,8 +2699,7 @@ public final class CspEngine implements SourceEngine {
                                     ? TvCloudShareResolver.parseQuarkShareSpec(id)
                                     : null;
                     boolean isQuarkLine =
-                            "quark".equals(lineDrive)
-                                    || (lineDrive.isEmpty() && quarkSpec != null);
+                            "quark".equals(lineDrive) || (lineDrive.isEmpty() && quarkSpec != null);
                     Map<String, String> approved =
                             (isGuardSite || isQuarkLine || !lineDrive.isEmpty())
                                     ? NetdiskCookieSync.approvedCredentials(
@@ -3057,8 +3055,8 @@ public final class CspEngine implements SourceEngine {
         return resolveSpiderPlayer(spider, flag, id, false);
     }
 
-    static String resolveSpiderPlayer(
-            Spider spider, String flag, String id, boolean isPrefetch) throws Exception {
+    static String resolveSpiderPlayer(Spider spider, String flag, String id, boolean isPrefetch)
+            throws Exception {
         Throwable lastError = null;
         String raw = null;
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -3464,8 +3462,8 @@ public final class CspEngine implements SourceEngine {
         // never stall waiting on per-artifact monitor contention.
         File fastIdentity = new File(folder, "selection-" + key + ".txt");
         if (fastIdentity.isFile() && fastIdentity.length() == 64) {
-            try (InputStream in = new FileInputStream(fastIdentity)) {
-                String fastSha = Cms.read(in, 128).trim();
+            try {
+                String fastSha = readSmallAsciiToken(fastIdentity, 128);
                 if (fastSha.matches("[0-9a-f]{64}")) {
                     File fastCached = new File(folder, fastSha + ".jar");
                     VerifiedArtifact verified = VERIFIED_CACHE.get(fastSha);
@@ -3486,10 +3484,7 @@ public final class CspEngine implements SourceEngine {
             File identity = new File(folder, "selection-" + key + ".txt");
             File staleIdentity = new File(folder, "stale-" + key + ".txt");
             if (identity.exists()) {
-                String sha;
-                try (InputStream in = new FileInputStream(identity)) {
-                    sha = Cms.read(in, 128).trim();
-                }
+                String sha = readSmallAsciiToken(identity, 128);
                 if (sha.matches("[0-9a-f]{64}")) {
                     File cached = new File(folder, sha + ".jar");
                     if (verifyCachedArtifact(cached, sha, expected)) return cached;
@@ -3675,10 +3670,7 @@ public final class CspEngine implements SourceEngine {
             } catch (Exception fetchErr) {
                 if (staleIdentity.isFile()) {
                     try {
-                        String fallbackSha;
-                        try (InputStream in = new FileInputStream(staleIdentity)) {
-                            fallbackSha = Cms.read(in, 128).trim();
-                        }
+                        String fallbackSha = readSmallAsciiToken(staleIdentity, 128);
                         if (fallbackSha.matches("[0-9a-f]{64}")) {
                             File fallbackJar = new File(folder, fallbackSha + ".jar");
                             if (verifyCachedArtifact(fallbackJar, fallbackSha, expected)) {
@@ -3686,11 +3678,14 @@ public final class CspEngine implements SourceEngine {
                                     out.write(fallbackSha.getBytes("UTF-8"));
                                 }
                                 staleIdentity.delete();
-                                AppLog.w(
-                                        "CspEngine",
-                                        "Plugin refresh failed, restored last good cached JAR: "
-                                                + address,
-                                        fetchErr);
+                                try {
+                                    AppLog.w(
+                                            "CspEngine",
+                                            "Plugin refresh failed, restored last good cached JAR: "
+                                                    + address,
+                                            fetchErr);
+                                } catch (Throwable ignored) {
+                                }
                                 return fallbackJar;
                             }
                         }
@@ -3702,6 +3697,20 @@ public final class CspEngine implements SourceEngine {
                 temp.delete();
             }
         }
+    }
+
+    private static String readSmallAsciiToken(File file, int maxBytes) throws IOException {
+        if (file == null || !file.isFile()) return "";
+        byte[] buf = new byte[Math.max(16, maxBytes)];
+        int off = 0;
+        try (InputStream in = new FileInputStream(file)) {
+            while (off < buf.length) {
+                int n = in.read(buf, off, buf.length - off);
+                if (n < 0) break;
+                off += n;
+            }
+        }
+        return new String(buf, 0, off, "UTF-8").trim();
     }
 
     static boolean looksLikeHtmlInsteadOfJar(File file) {

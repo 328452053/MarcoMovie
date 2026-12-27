@@ -431,13 +431,7 @@ final class TvIosFrostedGlassDrawable extends Drawable {
                             : new float[] {0f, 0.5f, 1f};
             rimPaint.setShader(
                     new LinearGradient(
-                            left,
-                            top,
-                            right,
-                            bottom,
-                            rimColors,
-                            rimStops,
-                            Shader.TileMode.CLAMP));
+                            left, top, right, bottom, rimColors, rimStops, Shader.TileMode.CLAMP));
         }
 
         // Skip CPU snapshot when minimal tier, over live video, inside a.root, OR when Android 12+
@@ -534,7 +528,8 @@ final class TvIosFrostedGlassDrawable extends Drawable {
         coatPaint.setAlpha(alpha);
         canvas.drawRoundRect(drawRect, r, r, coatPaint);
 
-        // 3. Tactile 64x64 micro-frost matte grain + curved top meniscus sheen + radial optical bloom
+        // 3. Tactile 64x64 micro-frost matte grain + curved top meniscus sheen + radial optical
+        // bloom
         if (tier != TvGlassTier.TIER_MINIMAL) {
             BitmapShader grain = obtainFrostGrainShader();
             if (grain != null) {
@@ -550,10 +545,11 @@ final class TvIosFrostedGlassDrawable extends Drawable {
 
         // 4. Inner prismatic glass bevel + crisp dual-pole Fresnel specular outer rim
         if (r > 0.5f) {
-            float density =
-                    a != null ? a.getResources().getDisplayMetrics().density : 1.5f;
+            float density = a != null ? a.getResources().getDisplayMetrics().density : 1.5f;
             float strokeW = Math.max(1f, density * 1.0f);
-            if (tier != TvGlassTier.TIER_MINIMAL && drawRect.width() > 24f && drawRect.height() > 24f) {
+            if (tier != TvGlassTier.TIER_MINIMAL
+                    && drawRect.width() > 24f
+                    && drawRect.height() > 24f) {
                 float bevelInset = strokeW * 1.65f;
                 innerBevelPaint.setStrokeWidth(Math.max(1f, density * 0.75f));
                 innerBevelPaint.setAlpha(alpha);

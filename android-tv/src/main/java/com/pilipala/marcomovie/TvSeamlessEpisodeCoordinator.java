@@ -50,8 +50,7 @@ final class TvSeamlessEpisodeCoordinator {
         return durationMs;
     }
 
-    static boolean shouldTriggerNextPrefetch(
-            long positionMs, long durationMs, long outroNodeMs) {
+    static boolean shouldTriggerNextPrefetch(long positionMs, long durationMs, long outroNodeMs) {
         if (positionMs < 0L) return false;
         long effectiveEnd = resolveEffectiveEndMs(durationMs, outroNodeMs);
         if (effectiveEnd <= 0L) {

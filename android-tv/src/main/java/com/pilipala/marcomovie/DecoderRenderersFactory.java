@@ -257,8 +257,7 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
      * absent/unspecified or 10-bit, because MKV/TS/HLS HDR10/HLG streams commonly carry color
      * signaling solely in HEVC SPS VUI — injecting SDR BT.709 overrides VUI and washes out HDR.
      */
-    static boolean shouldInjectDefaultHevcSdrColorMetadata(
-            boolean dv5GlRawHevc, Format resolved) {
+    static boolean shouldInjectDefaultHevcSdrColorMetadata(boolean dv5GlRawHevc, Format resolved) {
         if (dv5GlRawHevc || resolved == null) return false;
         if (!MimeTypes.VIDEO_H265.equals(resolved.sampleMimeType)) return false;
         ColorInfo ci = resolved.colorInfo;

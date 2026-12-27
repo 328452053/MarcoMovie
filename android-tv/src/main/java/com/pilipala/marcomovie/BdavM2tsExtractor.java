@@ -1197,8 +1197,7 @@ final class BdavM2tsExtractor implements Extractor {
             merger.onBaseLayerFrame(timeUs, flags, sampleBytes, cryptoData);
         }
 
-        void emitMergedFrame(
-                long timeUs, int flags, byte[] mergedBytes, CryptoData cryptoData) {
+        void emitMergedFrame(long timeUs, int flags, byte[] mergedBytes, CryptoData cryptoData) {
             emitScratch.reset(mergedBytes, mergedBytes.length);
             delegate.sampleData(emitScratch, mergedBytes.length);
             delegate.sampleMetadata(timeUs, flags, mergedBytes.length, 0, cryptoData);
@@ -1266,7 +1265,8 @@ final class BdavM2tsExtractor implements Extractor {
         }
 
         @Override
-        public void consume(ParsableByteArray data, int flags) throws androidx.media3.common.ParserException {
+        public void consume(ParsableByteArray data, int flags)
+                throws androidx.media3.common.ParserException {
             if (isEnhancementPid && merger.hasEnhancementLayer() && elPesReader != null) {
                 elPesReader.consume(data, flags);
             } else {

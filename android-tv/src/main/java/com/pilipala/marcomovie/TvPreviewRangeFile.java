@@ -390,10 +390,8 @@ final class TvPreviewRangeFile implements Closeable {
                         && length > 0
                         && position >= 2L * blockSize
                         && (base + blockSize) - position < 256L * 1024L) {
-                    long lastAligned =
-                            length > 0 ? ((length - 1L) / blockSize) * blockSize : -1L;
-                    long prevAligned =
-                            lastAligned >= blockSize ? lastAligned - blockSize : -1L;
+                    long lastAligned = length > 0 ? ((length - 1L) / blockSize) * blockSize : -1L;
+                    long prevAligned = lastAligned >= blockSize ? lastAligned - blockSize : -1L;
                     boolean inTailZone =
                             lastAligned >= 0 && (base == lastAligned || base == prevAligned);
                     if (!inTailZone) {
@@ -581,7 +579,8 @@ final class TvPreviewRangeFile implements Closeable {
                         && (status == 401 || status == 403 || status == 410)
                         && targetUrl != originalUrl
                         && !targetUrl.equals(originalUrl)) {
-                    // Signed CDN redirect target may have expired; re-resolve once from originalUrl.
+                    // Signed CDN redirect target may have expired; re-resolve once from
+                    // originalUrl.
                     retriedExpiredRedirect = true;
                     targetUrl = originalUrl;
                     url = originalUrl;

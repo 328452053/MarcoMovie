@@ -47,11 +47,8 @@ final class TvOnlineSubtitleDialog {
         final AppDialog[] holder = {null};
 
         // Top QR Web Console button for effortless phone paste
-        final LinearLayout qrRow = buildActionRow(
-                a,
-                "📱 微信扫码配置在线字幕 API（手机粘贴 Token 更省事）",
-                "推荐",
-                true);
+        final LinearLayout qrRow =
+                buildActionRow(a, "📱 微信扫码配置在线字幕 API（手机粘贴 Token 更省事）", "推荐", true);
         qrRow.setOnClickListener(
                 v -> {
                     if (holder[0] != null) holder[0].dismiss();
@@ -62,9 +59,7 @@ final class TvOnlineSubtitleDialog {
         body.addView(qrRow, qrlp);
 
         // 1. ASSRT (射手网)
-        body.addView(
-                fieldLabel(a, "射手网 (ASSRT) API Token（前往 assrt.net 注册免费获取）"),
-                labelLp(a));
+        body.addView(fieldLabel(a, "射手网 (ASSRT) API Token（前往 assrt.net 注册免费获取）"), labelLp(a));
         final EditText assrtInput =
                 createField(
                         a,
@@ -77,9 +72,7 @@ final class TvOnlineSubtitleDialog {
                 inputLp(a));
 
         // 2. OpenSubtitles REST v1
-        body.addView(
-                fieldLabel(a, "OpenSubtitles REST v1 API Key（可选，适合外语/英文字幕）"),
-                labelLp(a));
+        body.addView(fieldLabel(a, "OpenSubtitles REST v1 API Key（可选，适合外语/英文字幕）"), labelLp(a));
         final EditText osInput =
                 createField(
                         a,
@@ -88,23 +81,18 @@ final class TvOnlineSubtitleDialog {
                                 : "输入 OpenSubtitles API Key",
                         true);
         body.addView(
-                TvQrInputHelper.wrap(
-                        a, osInput, "OpenSubtitles API Key", false, true, false, null),
+                TvQrInputHelper.wrap(a, osInput, "OpenSubtitles API Key", false, true, false, null),
                 inputLp(a));
 
         // 3. Custom JSON Subtitle API
-        body.addView(
-                fieldLabel(a, "自定义字幕 API 地址（可选，支持 {query} 占位符或自动附加 ?q=）"),
-                labelLp(a));
+        body.addView(fieldLabel(a, "自定义字幕 API 地址（可选，支持 {query} 占位符或自动附加 ?q=）"), labelLp(a));
         final EditText customUrlInput =
                 createField(a, "输入自定义字幕接口地址（支持 {query} 占位符或自动附加 ?q=）", false);
         if (existing.hasCustom()) {
             customUrlInput.setText(existing.customApiUrl);
             customUrlInput.setSelection(existing.customApiUrl.length());
         }
-        body.addView(
-                TvQrInputHelper.wrap(a, customUrlInput, "自定义字幕 API 地址"),
-                inputLp(a));
+        body.addView(TvQrInputHelper.wrap(a, customUrlInput, "自定义字幕 API 地址"), inputLp(a));
 
         body.addView(fieldLabel(a, "自定义字幕 API Key（可选，留空不修改）"), labelLp(a));
         final EditText customKeyInput =
@@ -115,8 +103,7 @@ final class TvOnlineSubtitleDialog {
                                 : "可选，将通过 Authorization Bearer / X-API-Key 发送",
                         true);
         body.addView(
-                TvQrInputHelper.wrap(
-                        a, customKeyInput, "自定义字幕 API Key", false, true, false, null),
+                TvQrInputHelper.wrap(a, customKeyInput, "自定义字幕 API Key", false, true, false, null),
                 inputLp(a));
 
         final TextView probeStatus = a.text("", 12f, 0xff9ad1ff);
@@ -155,7 +142,8 @@ final class TvOnlineSubtitleDialog {
                                             .append(p.provider)
                                             .append("：")
                                             .append(p.message);
-                                    if (p.latencyMs > 0) sb.append(" (").append(p.latencyMs).append("ms)");
+                                    if (p.latencyMs > 0)
+                                        sb.append(" (").append(p.latencyMs).append("ms)");
                                     if (!p.ok) allOk = false;
                                 }
                                 final boolean okFinal = allOk;
@@ -253,9 +241,7 @@ final class TvOnlineSubtitleDialog {
 
         final Cms.Video playingVideo = controls != null ? controls.video : null;
         final Cms.Episode playingEp =
-                controls != null && controls.resolved != null
-                        ? controls.resolved
-                        : a.activeEpisode;
+                controls != null && controls.resolved != null ? controls.resolved : a.activeEpisode;
         final String rawTitle =
                 playingVideo != null && playingVideo.title != null
                         ? playingVideo.title
@@ -282,9 +268,7 @@ final class TvOnlineSubtitleDialog {
         final EditText queryInput = createField(a, "输入剧名或英文片名（可附带 S01E01 / 年份）", false);
         queryInput.setText(defaultQuery);
         queryInput.setSelection(defaultQuery.length());
-        body.addView(
-                TvQrInputHelper.wrap(a, queryInput, "在线字幕搜索词"),
-                inputLp(a));
+        body.addView(TvQrInputHelper.wrap(a, queryInput, "在线字幕搜索词"), inputLp(a));
 
         final AppDialog[] dialogHolder = {null};
         final TextView statusTv = a.text("正在搜索在线字幕…", 12.5f, 0xffd0d6e2);
@@ -410,8 +394,7 @@ final class TvOnlineSubtitleDialog {
         body.addView(msg, new LinearLayout.LayoutParams(-1, -2));
 
         final AppDialog[] holder = {null};
-        LinearLayout qrBtn =
-                buildActionRow(a, "📱 微信扫码配置字幕 API（推荐）", "扫码", true);
+        LinearLayout qrBtn = buildActionRow(a, "📱 微信扫码配置字幕 API（推荐）", "扫码", true);
         qrBtn.setOnClickListener(
                 v -> {
                     if (holder[0] != null) holder[0].dismiss();
@@ -480,7 +463,8 @@ final class TvOnlineSubtitleDialog {
                                     }
                                     if (a.player instanceof SystemPlayer
                                             && !"application/x-subrip".equals(staged.mime)) {
-                                        a.toast("系统内核仅原生支持 SRT 字幕，建议切换 Media3 或 MPV 内核挂载 ASS/VTT 字幕");
+                                        a.toast(
+                                                "系统内核仅原生支持 SRT 字幕，建议切换 Media3 或 MPV 内核挂载 ASS/VTT 字幕");
                                     }
                                     try {
                                         a.player.addExternalSubtitle(
@@ -636,8 +620,7 @@ final class TvOnlineSubtitleDialog {
         input.setHintTextColor(0x88ffffff);
         input.setHint(hint);
         if (secret) {
-            input.setInputType(
-                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         }
         input.setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10));
         input.setBackground(a.bg(0x28ffffff, 12));

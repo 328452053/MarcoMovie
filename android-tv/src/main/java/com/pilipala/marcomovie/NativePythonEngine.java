@@ -225,7 +225,10 @@ public final class NativePythonEngine implements SourceEngine {
         File stdlibZip = new File(root, "stdlib-pyc.zip");
         File cacert = new File(root, "site-packages/certifi/cacert.pem");
         File runnerPy = new File(root, "runner/android_runner.py");
-        if (!versionFile.isFile() || !stdlibZip.isFile() || !cacert.isFile() || !runnerPy.isFile()) {
+        if (!versionFile.isFile()
+                || !stdlibZip.isFile()
+                || !cacert.isFile()
+                || !runnerPy.isFile()) {
             return false;
         }
         try {

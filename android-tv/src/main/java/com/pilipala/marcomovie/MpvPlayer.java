@@ -797,10 +797,7 @@ public final class MpvPlayer extends MoviePlayer {
      * fails to produce video frames).
      */
     static String resolveTvMkvSafeHwdec(
-            String baseHwdec,
-            String targetPath,
-            String titleOrMime,
-            boolean forceDvToneMap) {
+            String baseHwdec, String targetPath, String titleOrMime, boolean forceDvToneMap) {
         if (baseHwdec == null || baseHwdec.isEmpty()) return "";
         if (forceDvToneMap || !isDirectMediaCodecHwdec(baseHwdec)) {
             return baseHwdec;
@@ -1281,7 +1278,8 @@ public final class MpvPlayer extends MoviePlayer {
                                         && !mpvSeeking
                                         && !playbackProgressConfirmed
                                         && firstObservedPlayPosSec >= 0.0
-                                        && Math.abs(positionSec - firstObservedPlayPosSec) >= 0.10) {
+                                        && Math.abs(positionSec - firstObservedPlayPosSec)
+                                                >= 0.10) {
                                     playbackProgressConfirmed = true;
                                     if (prepareStarted > 0 && firstFrameMs < 0) {
                                         firstFrameMs =
@@ -1479,8 +1477,7 @@ public final class MpvPlayer extends MoviePlayer {
                                             try {
                                                 MPVLib.setPropertyString(
                                                         "hwdec", "mediacodec-copy");
-                                                MPVLib.setPropertyString(
-                                                        "hwdec-extra-frames", "4");
+                                                MPVLib.setPropertyString("hwdec-extra-frames", "4");
                                             } catch (Throwable ignored) {
                                             }
                                         });
@@ -1760,8 +1757,7 @@ public final class MpvPlayer extends MoviePlayer {
                 if (installedSubFontsDir != null) {
                     MPVLib.setOptionString("config", "yes");
                     MPVLib.setOptionString("config-dir", installedSubFontsDir.getAbsolutePath());
-                    MPVLib.setOptionString(
-                            "sub-fonts-dir", installedSubFontsDir.getAbsolutePath());
+                    MPVLib.setOptionString("sub-fonts-dir", installedSubFontsDir.getAbsolutePath());
                     MPVLib.setOptionString("sub-font", TvModuleCatalog.CJK_SUBTITLE_FONT_FAMILY);
                 }
                 MPVLib.setOptionString("keep-open", "no");
@@ -2736,7 +2732,8 @@ public final class MpvPlayer extends MoviePlayer {
             // 32-bit Android TV CPUs cannot software-decode 4K / high-res HEVC MKV in real time
             // (which saturates all 4 cores and lags remote input); skip futile SW decode and route
             // straight to hardware Media3 when >= 1080p HEVC/AV1 or >= 4K.
-            int vidLongEdge = Math.max(width > 0 ? width : rawWidth, height > 0 ? height : rawHeight);
+            int vidLongEdge =
+                    Math.max(width > 0 ? width : rawWidth, height > 0 ? height : rawHeight);
             String vcLower = videoCodec == null ? "" : videoCodec.toLowerCase(Locale.ROOT);
             boolean heavyHwOnlyStream =
                     !forceDvToneMap
@@ -2946,13 +2943,9 @@ public final class MpvPlayer extends MoviePlayer {
         int clamped = Math.max(0, targetMs);
         int cur = Math.max(0, prePosMs);
         if (!liveStream && clamped > cur && (clamped - cur) <= 30_000) {
-            return new String[] {
-                "seek", formatMpvStartOption(clamped - cur), "relative+keyframes"
-            };
+            return new String[] {"seek", formatMpvStartOption(clamped - cur), "relative+keyframes"};
         }
-        return new String[] {
-            "seek", formatMpvStartOption(clamped), resolveMpvSeekMode(liveStream)
-        };
+        return new String[] {"seek", formatMpvStartOption(clamped), resolveMpvSeekMode(liveStream)};
     }
 
     static String formatMpvStartOption(int startPosMs) {
@@ -2975,7 +2968,8 @@ public final class MpvPlayer extends MoviePlayer {
                     firstObservedPlayPosSec = -1.0;
                     mpvPendingSeekGen = beginSeek(clamped, prePos);
                     final long serial = ++requestedSeekSerial;
-                    final String[] seekCmd = buildMpvSeekCommand(clamped, prePos, currentStreamLive);
+                    final String[] seekCmd =
+                            buildMpvSeekCommand(clamped, prePos, currentStreamLive);
                     LIFECYCLE.enqueueCommand(
                             lifecycleGen,
                             MPV_DESTROY_POOL,

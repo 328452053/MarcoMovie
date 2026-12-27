@@ -37,8 +37,7 @@ final class TvPublicLogoGallery {
                             + "|"
                             + Pattern.quote(MEDIA_CDN + "original/")
                             + ")([A-Za-z0-9_-]{1,100}\\.(?:jpg|jpeg|png|webp))");
-    private static final Pattern TITLE_INTERPUNCT =
-            Pattern.compile("[·・•‧∙:：\\-—–'’\"“”!?！？,，、]+");
+    private static final Pattern TITLE_INTERPUNCT = Pattern.compile("[·・•‧∙:：\\-—–'’\"“”!?！？,，、]+");
     private static final Pattern CJK_SPACE_CJK =
             Pattern.compile("([\\u4e00-\\u9fff])\\s+([\\u4e00-\\u9fff])");
     private static final Pattern SIZE_DIMS =
@@ -79,8 +78,7 @@ final class TvPublicLogoGallery {
             Pattern.compile("[\\s·:：\\-—]*第\\s*[一1]\\s*[季部]");
     private static final Pattern EN_SEASON_QUALIFIER_LOCAL =
             Pattern.compile("(?i)[\\s·:：\\-—]*(?:\\bSeason\\s*\\d+\\b|\\bS0?\\d{1,2}\\b)");
-    private static final Pattern EMPTY_BRACKETS =
-            Pattern.compile("[（(\\[【]\\s*[)）\\]】]");
+    private static final Pattern EMPTY_BRACKETS = Pattern.compile("[（(\\[【]\\s*[)）\\]】]");
     private static final Pattern TRAILING_TV_SEASON_DIGIT =
             Pattern.compile(
                     "^([\\u4e00-\\u9fa5A-Za-z][\\u4e00-\\u9fa5A-Za-z\\s·:：\\-—]{0,28}?[\\u4e00-\\u9fa5A-Za-z])\\s*([2-9])\\s*$");
@@ -177,7 +175,12 @@ final class TvPublicLogoGallery {
     }
 
     private static Match resolveWorkWithSeasonFallback(
-            Session web, Document initialSearch, String type, String title, String target, String year)
+            Session web,
+            Document initialSearch,
+            String type,
+            String title,
+            String target,
+            String year)
             throws IOException {
         Match work = matchSearch(initialSearch, type, target, year);
         if (work != null) return work;
@@ -517,9 +520,7 @@ final class TvPublicLogoGallery {
     static String titleKey(String raw) {
         if (raw == null) return "";
         String norm =
-                Normalizer.normalize(raw, Normalizer.Form.NFKC)
-                        .toLowerCase(Locale.ROOT)
-                        .trim();
+                Normalizer.normalize(raw, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT).trim();
         norm = TITLE_INTERPUNCT.matcher(norm).replaceAll(" ");
         norm = norm.replaceAll("\\s+", " ").trim();
         // Remove whitespace strictly between CJK characters so "哈利·波特" and "哈利波特" match
@@ -571,13 +572,7 @@ final class TvPublicLogoGallery {
         final int height;
         final int rank;
 
-        LogoChoice(
-                String url,
-                String language,
-                String region,
-                int width,
-                int height,
-                int rank) {
+        LogoChoice(String url, String language, String region, int width, int height, int rank) {
             this.url = url == null ? "" : url;
             this.language = language == null ? "" : language;
             this.region = region == null ? "" : region;
@@ -592,7 +587,8 @@ final class TvPublicLogoGallery {
             String r = region.toUpperCase(Locale.ROOT);
             if ("zh".equals(l) || "cn".equals(l)) {
                 if ("CN".equals(r) || "SG".equals(r)) langTag = "简体中文 · " + r;
-                else if ("TW".equals(r) || "HK".equals(r) || "MO".equals(r)) langTag = "繁体中文 · " + r;
+                else if ("TW".equals(r) || "HK".equals(r) || "MO".equals(r))
+                    langTag = "繁体中文 · " + r;
                 else langTag = "中文";
             } else if ("en".equals(l)) {
                 langTag = r.isEmpty() ? "英文 · EN" : ("英文 · " + r);
@@ -659,7 +655,8 @@ final class TvPublicLogoGallery {
                 if (results == null) continue;
                 int added = 0;
                 java.util.LinkedHashSet<String> seenCardIds = new java.util.LinkedHashSet<>();
-                for (Element card : results.select(".card.v4.tight, div.card, div[data-object-id]")) {
+                for (Element card :
+                        results.select(".card.v4.tight, div.card, div[data-object-id]")) {
                     // Skip outer containers wrapping nested result cards so metadata never mixes.
                     if (card.selectFirst("div.card, div[data-object-id]") != null
                             && card.selectFirst("div.card, div[data-object-id]") != card) {
@@ -720,8 +717,7 @@ final class TvPublicLogoGallery {
     }
 
     static java.util.List<LogoChoice> listLogoCandidatesById(String mediaType, String tmdbId) {
-        return listLogoCandidatesById(
-                mediaType, tmdbId, TvTmdbArtworkClient.getTmdbOkHttpClient());
+        return listLogoCandidatesById(mediaType, tmdbId, TvTmdbArtworkClient.getTmdbOkHttpClient());
     }
 
     static java.util.List<LogoChoice> listLogoCandidatesById(
@@ -786,9 +782,8 @@ final class TvPublicLogoGallery {
         for (Element card : panel.select("ul.images.logos > li")) {
             String kindAttr = card.attr("data-image-kind");
             Element tag = card.selectFirst("input[data-kind=title_logo][data-language]");
-            if (tag == null
-                    && !kindAttr.isEmpty()
-                    && !"title_logo".equalsIgnoreCase(kindAttr)) continue;
+            if (tag == null && !kindAttr.isEmpty() && !"title_logo".equalsIgnoreCase(kindAttr))
+                continue;
             Element source = card.selectFirst(".image_content > a.image[href]");
             String file = extractOriginalLogoFile(card, source);
             if (file.isEmpty()) continue;

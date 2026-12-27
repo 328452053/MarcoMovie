@@ -81,7 +81,9 @@ public final class TvUserFeedbacks2026Checks {
         check(req.pythonSites == 1, "TV module manager detects Python spider site");
         check(req.jsDrpySites == 1, "TV module manager detects JS/DRPY site");
         check(req.jarSpiderSites == 1, "TV module manager detects JAR Spider site");
-        check(req.distinctJarDeclarations == 1, "TV module manager collects spider JAR declaration");
+        check(
+                req.distinctJarDeclarations == 1,
+                "TV module manager collects spider JAR declaration");
         check(req.needsAnyModule(), "TV module manager flags module requirement");
         check(
                 "0 B".equals(TvModuleManagerDialog.formatBytes(0))
@@ -181,8 +183,7 @@ public final class TvUserFeedbacks2026Checks {
         parses.add(biliJson);
 
         List<Cms.Parse> ordered =
-                ExternalParserResolver.orderParsersForFlag(
-                        parses, "bilibili", "", null, "哔哩源");
+                ExternalParserResolver.orderParsersForFlag(parses, "bilibili", "", null, "哔哩源");
         check(
                 ordered.size() == 3
                         && ordered.get(0) == biliJson
@@ -207,15 +208,20 @@ public final class TvUserFeedbacks2026Checks {
                         && !HlsStreamProxy.isHlsPlaylistPath("/seg.ts"),
                 "HlsStreamProxy recognizes both /hls.m3u8 and legacy /hls");
         check(
-                "/seg.ts".equals(
-                                HlsStreamProxy.segmentRouteForUrl(
-                                        "https://cdn.example.com/disguised_chunk_001.png", false))
-                        && "/seg.m4s".equals(
-                                HlsStreamProxy.segmentRouteForUrl(
-                                        "https://cdn.example.com/chunk_init.m4s?token=1", false))
-                        && "/seg.key".equals(
-                                HlsStreamProxy.segmentRouteForUrl(
-                                        "https://cdn.example.com/enc.key", false)),
+                "/seg.ts"
+                                .equals(
+                                        HlsStreamProxy.segmentRouteForUrl(
+                                                "https://cdn.example.com/disguised_chunk_001.png",
+                                                false))
+                        && "/seg.m4s"
+                                .equals(
+                                        HlsStreamProxy.segmentRouteForUrl(
+                                                "https://cdn.example.com/chunk_init.m4s?token=1",
+                                                false))
+                        && "/seg.key"
+                                .equals(
+                                        HlsStreamProxy.segmentRouteForUrl(
+                                                "https://cdn.example.com/enc.key", false)),
                 "HlsStreamProxy maps disguised image segments to /seg.ts and fMP4/key extensions");
         check(
                 HlsStreamProxy.isHlsSegmentPath("/seg.ts")
@@ -270,8 +276,7 @@ public final class TvUserFeedbacks2026Checks {
                         && (p81Rbsp[0] & 0xFF) == 0x19
                         && (p81Rbsp[p81Rbsp.length - 1] & 0xFF) == 0x80,
                 "Converted Profile 8.1 RPU starts with 0x19 and ends with 0x80 trailing byte");
-        int expectedCrc =
-                DolbyVisionRpuConverter.computeCrc32Mpeg2(p81Rbsp, 1, p81Rbsp.length - 6);
+        int expectedCrc = DolbyVisionRpuConverter.computeCrc32Mpeg2(p81Rbsp, 1, p81Rbsp.length - 6);
         int actualCrc =
                 ((p81Rbsp[p81Rbsp.length - 5] & 0xFF) << 24)
                         | ((p81Rbsp[p81Rbsp.length - 4] & 0xFF) << 16)
@@ -356,7 +361,9 @@ public final class TvUserFeedbacks2026Checks {
         }
 
         CapturingTrack videoTrack = out.tracks.get(0x1011);
-        check(videoTrack != null && videoTrack.format != null, "BDAV extractor emits PID 0x1011 track");
+        check(
+                videoTrack != null && videoTrack.format != null,
+                "BDAV extractor emits PID 0x1011 track");
         check(
                 MimeTypes.VIDEO_DOLBY_VISION.equals(videoTrack.format.sampleMimeType)
                         && videoTrack.format.codecs != null
@@ -370,7 +377,8 @@ public final class TvUserFeedbacks2026Checks {
         }
         check(hasDvccInit, "Upgraded Dolby Vision Format carries 24-byte Profile 8.1 dvcC record");
         check(
-                !videoTrack.samples.isEmpty() && containsAnnexBNalType(videoTrack.samples.get(0), 62),
+                !videoTrack.samples.isEmpty()
+                        && containsAnnexBNalType(videoTrack.samples.get(0), 62),
                 "Merged Base Layer access unit contains converted Profile 8.1 UNSPEC62 RPU NAL (samples="
                         + videoTrack.samples.size()
                         + ", firstLen="
@@ -498,7 +506,8 @@ public final class TvUserFeedbacks2026Checks {
                             && lastCacheControl.get().toLowerCase().contains("no-cache"),
                     "invalidateHttpJarSelectorsForRefresh forces fresh re-download of updated spider.jar");
 
-            // Offline fallback: if spider CDN fails with 503 after invalidation, restore last-good v2
+            // Offline fallback: if spider CDN fails with 503 after invalidation, restore last-good
+            // v2
             CspEngine.invalidateHttpJarSelectorsForRefresh(filesDir);
             failJar503.set(true);
             java.io.File fallbackJar = CspEngine.obtainFromFilesDir(null, filesDir, false, jarUrl);
@@ -506,12 +515,11 @@ public final class TvUserFeedbacks2026Checks {
                     shaV2.equals(CspEngine.digest(fallbackJar, "SHA-256")),
                     "CspEngine restores last-good cached JAR when upstream spider host returns 503");
 
-            // 2. Volatile cache purge verification (home_snap_v1, detail_v1, js-modules, python-spiders)
+            // 2. Volatile cache purge verification (home_snap_v1, detail_v1, js-modules,
+            // python-spiders)
             java.io.File cacheDir = tmpRoot.resolve("cache").toFile();
             for (String sub :
-                    new String[] {
-                        "home_snap_v1", "detail_v1", "js-modules", "python-spiders"
-                    }) {
+                    new String[] {"home_snap_v1", "detail_v1", "js-modules", "python-spiders"}) {
                 java.io.File d = new java.io.File(cacheDir, sub);
                 d.mkdirs();
                 Files.write(
@@ -579,8 +587,7 @@ public final class TvUserFeedbacks2026Checks {
                     c3Url,
                     "{\"sites\":[{\"key\":\"c3_a\",\"name\":\"三仓A\",\"type\":1,\"api\":\"https://c3.example.com/api\"}]}");
 
-            boolean refreshed =
-                    store.refreshSingleSubscription(lib, rec.id, remote::get, 3000L);
+            boolean refreshed = store.refreshSingleSubscription(lib, rec.id, remote::get, 3000L);
             TvMultiSourceStore.EffectiveBuild eff =
                     store.buildEffectiveConfig(lib, "", (cfg, s) -> true);
             TvMultiSourceStore.SubscriptionRecord afterRec = store.readState().findById(rec.id);
@@ -744,8 +751,21 @@ public final class TvUserFeedbacks2026Checks {
                         buildMinimalHevcSps3840x2160(),
                         new byte[] {0, 0, 0, 1, 0x44, 0x01, (byte) 0xC1, 0x73, (byte) 0xD1, 0x24},
                         new byte[] {
-                            0, 0, 0, 1, 0x26, 0x01, (byte) 0xAF, 0x08, 0x44, 0x22, 0x11, 0x22, 0x33,
-                            0x44, (byte) 0x80
+                            0,
+                            0,
+                            0,
+                            1,
+                            0x26,
+                            0x01,
+                            (byte) 0xAF,
+                            0x08,
+                            0x44,
+                            0x22,
+                            0x11,
+                            0x22,
+                            0x33,
+                            0x44,
+                            (byte) 0x80
                         });
         byte[] elAu1 = concat(new byte[] {0, 0, 0, 1, 0x46, 0x01, (byte) 0x80}, elRpuAnnexB);
 
@@ -757,8 +777,21 @@ public final class TvUserFeedbacks2026Checks {
                 concat(
                         new byte[] {0, 0, 0, 1, 0x46, 0x01, (byte) 0x80},
                         new byte[] {
-                            0, 0, 0, 1, 0x02, 0x01, (byte) 0xD0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
-                            0x77, (byte) 0x80
+                            0,
+                            0,
+                            0,
+                            1,
+                            0x02,
+                            0x01,
+                            (byte) 0xD0,
+                            0x11,
+                            0x22,
+                            0x33,
+                            0x44,
+                            0x55,
+                            0x66,
+                            0x77,
+                            (byte) 0x80
                         });
         byte[] elAu2 = concat(new byte[] {0, 0, 0, 1, 0x46, 0x01, (byte) 0x80}, elRpuAnnexB);
         writePesPackets(out, 0x1015, 93750L, elAu2, ccByPid);
@@ -768,8 +801,21 @@ public final class TvUserFeedbacks2026Checks {
                 concat(
                         new byte[] {0, 0, 0, 1, 0x46, 0x01, (byte) 0x80},
                         new byte[] {
-                            0, 0, 0, 1, 0x02, 0x01, (byte) 0xD0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
-                            0x77, (byte) 0x80
+                            0,
+                            0,
+                            0,
+                            1,
+                            0x02,
+                            0x01,
+                            (byte) 0xD0,
+                            0x11,
+                            0x22,
+                            0x33,
+                            0x44,
+                            0x55,
+                            0x66,
+                            0x77,
+                            (byte) 0x80
                         },
                         new byte[] {0, 0, 0, 1, 0x46, 0x01, (byte) 0x80});
         byte[] elAu3 = concat(new byte[] {0, 0, 0, 1, 0x46, 0x01, (byte) 0x80}, elRpuAnnexB);
@@ -785,11 +831,7 @@ public final class TvUserFeedbacks2026Checks {
         byte[] payload = new byte[184];
         Arrays.fill(payload, (byte) 0xFF);
         System.arraycopy(
-                sectionWithPointer,
-                0,
-                payload,
-                0,
-                Math.min(184, sectionWithPointer.length));
+                sectionWithPointer, 0, payload, 0, Math.min(184, sectionWithPointer.length));
         return makeBdavPacket(pid, sectionWithPointer.length > 0, cc, payload);
     }
 

@@ -213,8 +213,7 @@ final class TvOnlineSubtitleService {
             String customApiName) {
         if (ctx == null || PrivacySpace.active) return;
         Config clean =
-                new Config(
-                        assrtToken, openSubtitlesKey, customApiUrl, customApiKey, customApiName);
+                new Config(assrtToken, openSubtitlesKey, customApiUrl, customApiKey, customApiName);
         SharedPreferences sp = ctx.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE);
         sp.edit()
                 .putString(KEY_ASSRT_TOKEN, encryptSafe(clean.assrtToken))
@@ -271,9 +270,7 @@ final class TvOnlineSubtitleService {
         try {
             // Allow placeholder tokens like {query} during validation
             String check =
-                    s.replace("{query}", "test")
-                            .replace("{title}", "test")
-                            .replace("{q}", "test");
+                    s.replace("{query}", "test").replace("{title}", "test").replace("{q}", "test");
             URL u = new URL(check);
             String host = u.getHost();
             if (host == null || host.trim().isEmpty()) return "";
@@ -327,11 +324,7 @@ final class TvOnlineSubtitleService {
     }
 
     static List<SubtitleCandidate> searchSubtitlesSync(
-            Config cfg,
-            String rawQuery,
-            int episodeNumber,
-            String assrtBase,
-            String openSubBase) {
+            Config cfg, String rawQuery, int episodeNumber, String assrtBase, String openSubBase) {
         List<SubtitleCandidate> results = new ArrayList<>();
         if (cfg == null || !cfg.hasAnyProvider() || PrivacySpace.active) return results;
         String query = normalizeManualQuery(rawQuery);
@@ -356,7 +349,8 @@ final class TvOnlineSubtitleService {
             String token, String query, int episodeNumber, String base) {
         List<SubtitleCandidate> out = new ArrayList<>();
         try {
-            String origin = trimTrailingSlash(base == null || base.isEmpty() ? DEFAULT_ASSRT_BASE : base);
+            String origin =
+                    trimTrailingSlash(base == null || base.isEmpty() ? DEFAULT_ASSRT_BASE : base);
             String url =
                     origin
                             + "/v1/sub/search?token="
@@ -386,9 +380,7 @@ final class TvOnlineSubtitleService {
                 JSONObject langObj = item.optJSONObject("lang");
                 if (langObj != null) lang = langObj.optString("desc", "").trim();
                 int score = scoreCandidate(title, lang, format, episodeNumber) + 15;
-                out.add(
-                        new SubtitleCandidate(
-                                "assrt", "射手网", id, title, lang, format, "", score));
+                out.add(new SubtitleCandidate("assrt", "射手网", id, title, lang, format, "", score));
             }
         } catch (Exception ignored) {
         }
@@ -478,7 +470,8 @@ final class TvOnlineSubtitleService {
                                 item.optString("link", ""),
                                 item.optString("file_url", ""));
                 if (directUrl.isEmpty()
-                        || (!directUrl.startsWith("http://") && !directUrl.startsWith("https://"))) {
+                        || (!directUrl.startsWith("http://")
+                                && !directUrl.startsWith("https://"))) {
                     continue;
                 }
                 String title =
@@ -490,9 +483,7 @@ final class TvOnlineSubtitleService {
                                 item.optString("release", ""));
                 if (title.isEmpty()) title = cfg.customApiName + " #" + (i + 1);
                 String lang =
-                        firstNonEmpty(
-                                item.optString("language", ""),
-                                item.optString("lang", ""));
+                        firstNonEmpty(item.optString("language", ""), item.optString("lang", ""));
                 String fmt =
                         firstNonEmpty(
                                 item.optString("format", ""),
@@ -592,12 +583,7 @@ final class TvOnlineSubtitleService {
             Config cfg, SubtitleCandidate cand, File cacheDir, int episodeNumber)
             throws IOException {
         return downloadAndStageSubtitleSync(
-                cfg,
-                cand,
-                cacheDir,
-                episodeNumber,
-                DEFAULT_ASSRT_BASE,
-                DEFAULT_OPENSUBTITLES_BASE);
+                cfg, cand, cacheDir, episodeNumber, DEFAULT_ASSRT_BASE, DEFAULT_OPENSUBTITLES_BASE);
     }
 
     static StagedSubtitle downloadAndStageSubtitleSync(
@@ -655,15 +641,13 @@ final class TvOnlineSubtitleService {
             } catch (NumberFormatException e) {
                 throw new IOException("无效的 OpenSubtitles 文件 ID");
             }
-            byte[] payload =
-                    ("{\"file_id\":" + fileId + "}").getBytes(StandardCharsets.UTF_8);
+            byte[] payload = ("{\"file_id\":" + fileId + "}").getBytes(StandardCharsets.UTF_8);
             HttpReply dlReply = httpRequest("POST", dlApi, headers, payload, 7000, 12000);
             if (!dlReply.isOk()) {
                 throw new IOException("OpenSubtitles 下载授权失败 (HTTP " + dlReply.code + ")");
             }
             try {
-                JSONObject json =
-                        new JSONObject(new String(dlReply.body, StandardCharsets.UTF_8));
+                JSONObject json = new JSONObject(new String(dlReply.body, StandardCharsets.UTF_8));
                 downloadUrl = json.optString("link", "").trim();
                 String fn = json.optString("file_name", "").trim();
                 if (!fn.isEmpty()) suggestedName = fn;
@@ -671,8 +655,7 @@ final class TvOnlineSubtitleService {
                 throw new IOException("解析 OpenSubtitles 下载地址失败");
             }
         } else if ("custom".equals(cand.provider)) {
-            if (!cfg.customApiKey.isEmpty()
-                    && sameOrigin(cfg.customApiUrl, downloadUrl)) {
+            if (!cfg.customApiKey.isEmpty() && sameOrigin(cfg.customApiUrl, downloadUrl)) {
                 downloadHeaders.put("Authorization", "Bearer " + cfg.customApiKey);
                 downloadHeaders.put("X-API-Key", cfg.customApiKey);
             }
@@ -823,8 +806,7 @@ final class TvOnlineSubtitleService {
                 if (!r.isOk()) {
                     results.add(new ProbeResult("射手网 (ASSRT)", false, "HTTP " + r.code, dt));
                 } else {
-                    JSONObject obj =
-                            new JSONObject(new String(r.body, StandardCharsets.UTF_8));
+                    JSONObject obj = new JSONObject(new String(r.body, StandardCharsets.UTF_8));
                     int st = obj.optInt("status", -1);
                     if (st == 0) {
                         results.add(new ProbeResult("射手网 (ASSRT)", true, "Token 有效，连接正常", dt));
@@ -866,7 +848,11 @@ final class TvOnlineSubtitleService {
                     results.add(new ProbeResult("OpenSubtitles", true, "API Key 有效，连接正常", dt));
                 } else if (r.code == 401 || r.code == 403) {
                     results.add(
-                            new ProbeResult("OpenSubtitles", false, "API Key 无效或被拒 (HTTP " + r.code + ")", dt));
+                            new ProbeResult(
+                                    "OpenSubtitles",
+                                    false,
+                                    "API Key 无效或被拒 (HTTP " + r.code + ")",
+                                    dt));
                 } else {
                     results.add(new ProbeResult("OpenSubtitles", false, "HTTP " + r.code, dt));
                 }
@@ -904,8 +890,7 @@ final class TvOnlineSubtitleService {
                                         "返回有效 JSON（" + arr.length() + " 条）",
                                         dt));
                     } else {
-                        results.add(
-                                new ProbeResult(cfg.customApiName, false, "返回非预期 JSON 结构", dt));
+                        results.add(new ProbeResult(cfg.customApiName, false, "返回非预期 JSON 结构", dt));
                     }
                 }
             } catch (Exception e) {

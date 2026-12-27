@@ -180,8 +180,7 @@ public final class HlsStreamProxy {
                         now,
                         false);
         synchronized (PREFETCH_LOCK) {
-            if (PREFETCH_EPOCH.get() != expectedEpoch
-                    || (cancelled != null && cancelled.get())) {
+            if (PREFETCH_EPOCH.get() != expectedEpoch || (cancelled != null && cancelled.get())) {
                 return;
             }
             PrefetchedBlob prevReq = PREFETCHED_PLAYLISTS.remove(reqKey);
@@ -200,7 +199,8 @@ public final class HlsStreamProxy {
             int addedBytes = bytes.length * addedSlots;
             java.util.Iterator<Map.Entry<String, PrefetchedBlob>> it =
                     PREFETCHED_PLAYLISTS.entrySet().iterator();
-            while (it.hasNext() && PREFETCHED_PLAYLISTS.size() + addedSlots > MAX_PREFETCH_PLAYLISTS) {
+            while (it.hasNext()
+                    && PREFETCHED_PLAYLISTS.size() + addedSlots > MAX_PREFETCH_PLAYLISTS) {
                 PrefetchedBlob evicted = it.next().getValue();
                 it.remove();
                 prefetchedPlaylistBytesTotal =
@@ -257,8 +257,7 @@ public final class HlsStreamProxy {
         String key = prefetchCacheKey(url, headers);
         long now = System.currentTimeMillis();
         synchronized (PREFETCH_LOCK) {
-            if (PREFETCH_EPOCH.get() != expectedEpoch
-                    || (cancelled != null && cancelled.get())) {
+            if (PREFETCH_EPOCH.get() != expectedEpoch || (cancelled != null && cancelled.get())) {
                 return;
             }
             PrefetchedBlob prev = PREFETCHED_SEGMENTS.remove(key);
@@ -572,10 +571,7 @@ public final class HlsStreamProxy {
                     if (cl > cap) continue;
                     byte[] segBytes =
                             readAllCancellable(
-                                    segUp.response.body().byteStream(),
-                                    cap,
-                                    segUp.call,
-                                    cancelled);
+                                    segUp.response.body().byteStream(), cap, segUp.call, cancelled);
                     if (segBytes != null && segBytes.length > 0) {
                         putPrefetchedSegment(
                                 target.url,

@@ -90,9 +90,7 @@ final class InlineFilters extends LinearLayout {
     }
 
     private void centerChipInViewport(
-            final HorizontalScrollView viewport,
-            final LinearLayout options,
-            final View button) {
+            final HorizontalScrollView viewport, final LinearLayout options, final View button) {
         if (viewport == null || options == null || button == null) return;
         Runnable doScroll =
                 () -> {
@@ -112,15 +110,7 @@ final class InlineFilters extends LinearLayout {
                 new OnLayoutChangeListener() {
                     @Override
                     public void onLayoutChange(
-                            View v,
-                            int l,
-                            int t,
-                            int r,
-                            int b,
-                            int ol,
-                            int ot,
-                            int or,
-                            int ob) {
+                            View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
                         if (viewport.getWidth() <= 0 || options.getWidth() <= 0) return;
                         viewport.removeOnLayoutChangeListener(this);
                         if (button.hasFocus()) doScroll.run();
@@ -507,8 +497,7 @@ final class InlineFilters extends LinearLayout {
                                 : (checked ? TV_CHIP_CHECKED_FILL : 0x26ffffff));
         android.graphics.drawable.GradientDrawable background = a.bg(fill, 16);
         if (focused) {
-            background.setStroke(
-                    Math.max(2, a.dp(1.6f)), rt ? 0xffd5e4f5 : TV_CHIP_FOCUS_STROKE);
+            background.setStroke(Math.max(2, a.dp(1.6f)), rt ? 0xffd5e4f5 : TV_CHIP_FOCUS_STROKE);
         } else if (checked) {
             background.setStroke(Math.max(1, a.dp(1)), 0xaa93c5fd);
         }
@@ -605,8 +594,7 @@ final class InlineFilters extends LinearLayout {
                                         : 0x00000000));
         android.graphics.drawable.GradientDrawable background = a.bg(fill, 16);
         if (focused) {
-            background.setStroke(
-                    Math.max(2, a.dp(1.6f)), rt ? 0xffd5e4f5 : TV_CHIP_FOCUS_STROKE);
+            background.setStroke(Math.max(2, a.dp(1.6f)), rt ? 0xffd5e4f5 : TV_CHIP_FOCUS_STROKE);
         } else if (checked && !value[1].isEmpty()) {
             background.setStroke(Math.max(1, a.dp(1)), 0xaa93c5fd);
         }

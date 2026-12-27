@@ -1922,8 +1922,7 @@ final class PlaybackControls {
      */
     void onPreparedPlayUrl(String playUrl, Map<String, String> headers) {
         preparedPreviewPlayUrl = playUrl;
-        preparedPreviewHeaders =
-                headers != null ? new java.util.LinkedHashMap<>(headers) : null;
+        preparedPreviewHeaders = headers != null ? new java.util.LinkedHashMap<>(headers) : null;
         if (seekPreviewAnchor == null) return;
         if (playUrl == null || playUrl.isEmpty()) return;
         if (BlurayIsoProxy.isBlurayProxyUrl(playUrl)) {
@@ -1986,8 +1985,7 @@ final class PlaybackControls {
 
     void setPreparedPreviewPlayUrlOnly(String playUrl, Map<String, String> headers) {
         preparedPreviewPlayUrl = playUrl;
-        preparedPreviewHeaders =
-                headers != null ? new java.util.LinkedHashMap<>(headers) : null;
+        preparedPreviewHeaders = headers != null ? new java.util.LinkedHashMap<>(headers) : null;
     }
 
     void updateRemoteSeekPreview(SeekGesture gesture) {
@@ -6062,9 +6060,7 @@ final class PlaybackControls {
                 PlayerBubble.Row.item(
                         subStyleIdx, "字幕样式 · " + subtitleStyleLabel() + "（以后播放沿用）", false));
         final int subOnlineIdx = nextIdx++;
-        rows.add(
-                PlayerBubble.Row.item(
-                        subOnlineIdx, "在线搜索字幕…（射手网 / OpenSubtitles / 自定义）", false));
+        rows.add(PlayerBubble.Row.item(subOnlineIdx, "在线搜索字幕…（射手网 / OpenSubtitles / 自定义）", false));
         final int subImportIdx = nextIdx++;
         rows.add(PlayerBubble.Row.item(subImportIdx, "导入字幕文件…（本集）", false));
 
@@ -7384,8 +7380,7 @@ final class PlaybackControls {
         boolean alwaysClock = a.prefs.getBoolean(clockKey, a.isTvDevice());
         boolean slimProgress = PlayerHudPrefs.isSlimProgressEnabled(a);
         boolean autoNext = a.prefs.getBoolean(Prefs.AUTO_NEXT, true);
-        boolean seamlessSwitch =
-                a.prefs.getBoolean(Prefs.TV_SEAMLESS_EPISODE_SWITCH, true);
+        boolean seamlessSwitch = a.prefs.getBoolean(Prefs.TV_SEAMLESS_EPISODE_SWITCH, true);
         String sleepSummary =
                 SESSION_SLEEP_TIMER.summaryLabel(android.os.SystemClock.elapsedRealtime());
         boolean offerCast = !a.isTvDevice() && !a.privateMode && !a.isCast();
@@ -7482,8 +7477,7 @@ final class PlaybackControls {
                             seamlessSwitch,
                             () -> {
                                 boolean nextVal =
-                                        !a.prefs.getBoolean(
-                                                Prefs.TV_SEAMLESS_EPISODE_SWITCH, true);
+                                        !a.prefs.getBoolean(Prefs.TV_SEAMLESS_EPISODE_SWITCH, true);
                                 a.prefs
                                         .edit()
                                         .putBoolean(Prefs.TV_SEAMLESS_EPISODE_SWITCH, nextVal)
@@ -8916,7 +8910,11 @@ final class PlaybackControls {
             danmuSegmentCache.onPlaybackTick(actualPosition, a.player.isPlaying());
         }
         int position = displayPosition(actualPosition);
-        if (seekFramePreview != null && duration > 0 && !playbackBuffering && a.foreground && !a.miniMode) {
+        if (seekFramePreview != null
+                && duration > 0
+                && !playbackBuffering
+                && a.foreground
+                && !a.miniMode) {
             seekFramePreview.onPlaybackProgress(actualPosition, duration);
         }
         if (a.controlsVisible) {

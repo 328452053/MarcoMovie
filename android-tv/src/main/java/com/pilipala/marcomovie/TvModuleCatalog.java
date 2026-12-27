@@ -232,7 +232,8 @@ final class TvModuleCatalog {
                                         1L * 1024L * 1024L,
                                         pypiMirrorUrls(
                                                 "/packages/b7/ce/149a00dd41f10bc29e5921b496af8b574d8413afcd5e30dfa0ed46c2cc5e/six-1.17.0-py2.py3-none-any.whl"))),
-                        Arrays.asList("html5lib/__init__.py", "webencodings/__init__.py", "six.py")));
+                        Arrays.asList(
+                                "html5lib/__init__.py", "webencodings/__init__.py", "six.py")));
 
         list.add(
                 new ModuleSpec(
@@ -262,7 +263,10 @@ final class TvModuleCatalog {
                                         1L * 1024L * 1024L,
                                         pypiMirrorUrls(
                                                 "/packages/14/2f/967ba146e6d58cf6a652da73885f52fc68001525b4197effc174321d70b4/jmespath-1.1.0-py3-none-any.whl"))),
-                        Arrays.asList("jsonpath_ng/__init__.py", "ply/__init__.py", "jmespath/__init__.py")));
+                        Arrays.asList(
+                                "jsonpath_ng/__init__.py",
+                                "ply/__init__.py",
+                                "jmespath/__init__.py")));
 
         list.add(
                 new ModuleSpec(
@@ -385,8 +389,10 @@ final class TvModuleCatalog {
         if ("catpaw".equals(coreId)) {
             if (hwReport != null && !hwReport.catpawNode.supported) {
                 return hwReport.catpawNode.marginal
-                        ? new Suitability(SuitabilityTier.CAUTION_LOW_RAM, hwReport.catpawNode.shortTag)
-                        : new Suitability(SuitabilityTier.UNSUPPORTED, hwReport.catpawNode.shortTag);
+                        ? new Suitability(
+                                SuitabilityTier.CAUTION_LOW_RAM, hwReport.catpawNode.shortTag)
+                        : new Suitability(
+                                SuitabilityTier.UNSUPPORTED, hwReport.catpawNode.shortTag);
             }
             return new Suitability(
                     siteNeedsModule ? SuitabilityTier.RECOMMENDED : SuitabilityTier.COMPATIBLE,
@@ -429,9 +435,9 @@ final class TvModuleCatalog {
             if (hwReport != null && !hwReport.nativePython.supported) {
                 return hwReport.nativePython.marginal
                         ? new Suitability(
-                                SuitabilityTier.CAUTION_LOW_RAM,
-                                "内存较紧张，需先在硬件解锁后开启 Python 引擎")
-                        : new Suitability(SuitabilityTier.UNSUPPORTED, hwReport.nativePython.shortTag);
+                                SuitabilityTier.CAUTION_LOW_RAM, "内存较紧张，需先在硬件解锁后开启 Python 引擎")
+                        : new Suitability(
+                                SuitabilityTier.UNSUPPORTED, hwReport.nativePython.shortTag);
             }
             return new Suitability(
                     hasPythonSites ? SuitabilityTier.RECOMMENDED : SuitabilityTier.COMPATIBLE,
@@ -441,12 +447,10 @@ final class TvModuleCatalog {
             if (hwReport != null && !hwReport.anime4k.supported) {
                 if (hwReport.snapshot.glEsMajorVersion > 0
                         && hwReport.snapshot.glEsMajorVersion < 3) {
-                    return new Suitability(
-                            SuitabilityTier.UNSUPPORTED, "GPU 不支持 OpenGL ES 3.0+");
+                    return new Suitability(SuitabilityTier.UNSUPPORTED, "GPU 不支持 OpenGL ES 3.0+");
                 }
                 return hwReport.anime4k.marginal
-                        ? new Suitability(
-                                SuitabilityTier.CAUTION_LOW_RAM, "建议 3GB+ 内存设备开启 Anime4K")
+                        ? new Suitability(SuitabilityTier.CAUTION_LOW_RAM, "建议 3GB+ 内存设备开启 Anime4K")
                         : new Suitability(SuitabilityTier.UNSUPPORTED, hwReport.anime4k.shortTag);
             }
             return new Suitability(SuitabilityTier.RECOMMENDED, "本机 GPU 与内存支持 Anime4K 进阶滤镜");
@@ -515,7 +519,10 @@ final class TvModuleCatalog {
         File shaderDir = new File(new File(filesDir, MODULES_ROOT_DIR), SHADERS_SUBDIR);
         File restore = new File(shaderDir, ANIME4K_RESTORE_FILE);
         File upscale = new File(shaderDir, ANIME4K_UPSCALE_M_FILE);
-        if (restore.isFile() && restore.length() > 0L && upscale.isFile() && upscale.length() > 0L) {
+        if (restore.isFile()
+                && restore.length() > 0L
+                && upscale.isFile()
+                && upscale.length() > 0L) {
             return Arrays.asList(restore, upscale);
         }
         return Collections.emptyList();
@@ -556,8 +563,8 @@ final class TvModuleCatalog {
         }
     }
 
-    static void downloadAndInstall(
-            Context ctx, ModuleSpec spec, ProgressListener progress) throws IOException {
+    static void downloadAndInstall(Context ctx, ModuleSpec spec, ProgressListener progress)
+            throws IOException {
         File filesDir = appFilesDir(ctx);
         if (filesDir == null) {
             throw new IOException("应用存储目录不可用");
@@ -610,8 +617,7 @@ final class TvModuleCatalog {
                                         + art.fileName);
                     }
                     File partFile = new File(stageRoot, art.fileName + ".part");
-                    downloadVerifiedArtifact(
-                            client, art, partFile, allowLoopbackHttpForTests);
+                    downloadVerifiedArtifact(client, art, partFile, allowLoopbackHttpForTests);
                     verifiedDownloads.add(partFile);
                 }
 
@@ -748,10 +754,7 @@ final class TvModuleCatalog {
     }
 
     private static void downloadVerifiedArtifact(
-            OkHttpClient client,
-            ArtifactSpec art,
-            File dstFile,
-            boolean allowLoopbackHttpForTests)
+            OkHttpClient client, ArtifactSpec art, File dstFile, boolean allowLoopbackHttpForTests)
             throws IOException {
         IOException lastError = null;
         long limit = Math.min(MAX_ARTIFACT_BYTES, Math.max(1024L, art.maxBytes));
@@ -771,7 +774,11 @@ final class TvModuleCatalog {
                                     .build();
                     try (Response resp = client.newCall(req).execute()) {
                         int code = resp.code();
-                        if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                        if (code == 301
+                                || code == 302
+                                || code == 303
+                                || code == 307
+                                || code == 308) {
                             if (hop >= MAX_REDIRECT_HOPS) {
                                 throw new IOException("镜像重定向次数过多 (" + startUrl + ")");
                             }
@@ -817,9 +824,7 @@ final class TvModuleCatalog {
                 lastError = err;
             }
         }
-        throw lastError != null
-                ? lastError
-                : new IOException("所有国内镜像下载均失败：" + art.fileName);
+        throw lastError != null ? lastError : new IOException("所有国内镜像下载均失败：" + art.fileName);
     }
 
     private static String streamToFileWithSha256(InputStream in, File dst, long maxBytes)

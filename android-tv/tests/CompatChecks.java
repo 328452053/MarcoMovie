@@ -713,6 +713,8 @@ public final class CompatChecks {
                                 pkg.resolve("LocalSourcePackage.java").toString(),
                                 pkg.resolve("DrpyEngine.java").toString(),
                                 pkg.resolve("QuarkRangeReadAhead.java").toString(),
+                                pkg.resolve("HlsStreamProxy.java").toString(),
+                                pkg.resolve("MediaDiskCache.java").toString(),
                                 pkg.resolve("LocalProxy.java").toString(),
                                 pkg.resolve("MagnetStream.java").toString(),
                                 root.resolve(
@@ -725,6 +727,9 @@ public final class CompatChecks {
                                 pkg.resolve("MediaOptions.java").toString(),
                                 pkg.resolve("DanmuProvider.java").toString(),
                                 pkg.resolve("DanmuOwnership.java").toString(),
+                                pkg.resolve("TvSpiderHttpGate.java").toString(),
+                                pkg.resolve("TvSpiderBootGuard.java").toString(),
+                                pkg.resolve("TvSpiderReaper.java").toString(),
                                 pkg.resolve("JsEngine.java").toString(),
                                 pkg.resolve("TvFtyQuarkSession.java").toString(),
                                 pkg.resolve("TvFtyBaiduStream.java").toString(),

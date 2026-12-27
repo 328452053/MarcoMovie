@@ -154,12 +154,10 @@ public final class TvSixFeedbacksChecks {
             hp1.title = "哈利波特与魔法石";
             hp1.searchQuery = "哈利波特";
             List<String> cands =
-                    TvTitleNormalizer.resolveArtworkCandidateTitles(
-                            idx, hp1, hp1.title, null, "");
+                    TvTitleNormalizer.resolveArtworkCandidateTitles(idx, hp1, hp1.title, null, "");
             check(
                     !cands.isEmpty()
-                            && ("哈利·波特与魔法石".equals(cands.get(0))
-                                    || "哈利波特与魔法石".equals(cands.get(0)))
+                            && ("哈利·波特与魔法石".equals(cands.get(0)) || "哈利波特与魔法石".equals(cands.get(0)))
                             && !cands.contains("哈利波特"),
                     "Specific CJK title '哈利波特与魔法石' is never demoted behind shorter searchQuery '哈利波特'");
         }
@@ -175,15 +173,9 @@ public final class TvSixFeedbacksChecks {
                 !TvClearLogoResolver.matchesClearLogoCaption(
                                 "《哈利波特与魔法石》简体中文剧名透明logo png", "哈利波特", "哈利波特", "哈利波特")
                         && !TvClearLogoResolver.matchesClearLogoCaption(
-                                "《哈利波特》简体中文剧名透明logo png",
-                                "哈利波特与魔法石",
-                                "哈利波特与魔法石",
-                                "哈利波特与魔法石")
+                                "《哈利波特》简体中文剧名透明logo png", "哈利波特与魔法石", "哈利波特与魔法石", "哈利波特与魔法石")
                         && TvClearLogoResolver.matchesClearLogoCaption(
-                                "《哈利波特与魔法石》简体中文片名透明logo png",
-                                "哈利波特与魔法石",
-                                "哈利波特与魔法石",
-                                "哈利波特与魔法石"),
+                                "《哈利波特与魔法石》简体中文片名透明logo png", "哈利波特与魔法石", "哈利波特与魔法石", "哈利波特与魔法石"),
                 "Bing caption verifier rejects '哈利波特' <-> '哈利波特与魔法石' cross-collision in both directions");
 
         Cms.Video anthology = new Cms.Video();
@@ -342,8 +334,10 @@ public final class TvSixFeedbacksChecks {
         final AtomicReference<String> seenRedirectAuth = new AtomicReference<>("");
         final AtomicInteger osDownloads = new AtomicInteger();
 
-        HttpServer primary = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
-        HttpServer secondary = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        HttpServer primary =
+                HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        HttpServer secondary =
+                HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
         String base1 = "http://127.0.0.1:" + primary.getAddress().getPort();
         String base2 = "http://127.0.0.1:" + secondary.getAddress().getPort();
 
@@ -415,7 +409,9 @@ public final class TvSixFeedbacksChecks {
                 ex -> {
                     osDownloads.incrementAndGet();
                     String body =
-                            "{\"link\":\"" + base2 + "/cdn/custom.ass\",\"file_name\":\"hp_e02.ass\"}";
+                            "{\"link\":\""
+                                    + base2
+                                    + "/cdn/custom.ass\",\"file_name\":\"hp_e02.ass\"}";
                     byte[] b = body.getBytes(StandardCharsets.UTF_8);
                     ex.sendResponseHeaders(200, b.length);
                     try (OutputStream os = ex.getResponseBody()) {
@@ -458,17 +454,13 @@ public final class TvSixFeedbacksChecks {
             List<TvOnlineSubtitleService.ProbeResult> probes =
                     TvOnlineSubtitleService.testConnectivitySync(cfg, base1, base1);
             check(
-                    probes.size() == 3
-                            && probes.get(0).ok
-                            && probes.get(1).ok
-                            && probes.get(2).ok,
+                    probes.size() == 3 && probes.get(0).ok && probes.get(1).ok && probes.get(2).ok,
                     "TvOnlineSubtitleService probes ASSRT, OpenSubtitles, and Custom API cleanly");
 
             List<TvOnlineSubtitleService.SubtitleCandidate> found =
                     TvOnlineSubtitleService.searchSubtitlesSync(cfg, "哈利波特", 2, base1, base1);
             check(
-                    found.size() == 3
-                            && "Bearer custom-bearer-secret".equals(seenCustomAuth.get()),
+                    found.size() == 3 && "Bearer custom-bearer-secret".equals(seenCustomAuth.get()),
                     "TvOnlineSubtitleService searches ASSRT + OpenSubtitles + Custom API with auth headers");
 
             File cacheDir = new File(tempRoot, "sub_cache");
@@ -486,7 +478,8 @@ public final class TvSixFeedbacksChecks {
                     TvOnlineSubtitleService.downloadAndStageSubtitleSync(
                             cfg, assrtCand, cacheDir, 2, base1, base1);
             String srtText =
-                    new String(Files.readAllBytes(stagedAssrt.file.toPath()), StandardCharsets.UTF_8);
+                    new String(
+                            Files.readAllBytes(stagedAssrt.file.toPath()), StandardCharsets.UTF_8);
             check(
                     "application/x-subrip".equals(stagedAssrt.mime)
                             && srtText.contains("欢迎来到霍格沃茨第二集")
@@ -562,8 +555,7 @@ public final class TvSixFeedbacksChecks {
                 "Rapid back-to-back seeks coalesce while in-flight on Android 9");
 
         // 4. TrueHD ffmpegReset UAF workaround
-        Class<?> ffmpegDecCls =
-                Class.forName("androidx.media3.decoder.ffmpeg.FfmpegAudioDecoder");
+        Class<?> ffmpegDecCls = Class.forName("androidx.media3.decoder.ffmpeg.FfmpegAudioDecoder");
         Method reinitMethod =
                 ffmpegDecCls.getDeclaredMethod("shouldReinitializeOnReset", String.class);
         reinitMethod.setAccessible(true);
@@ -663,7 +655,10 @@ public final class TvSixFeedbacksChecks {
                 harvested.size() == 1
                         && CrashReportStore.KIND_NATIVE.equals(harvested.get(0).kind)
                         && harvested.get(0).summary.contains("快进/快退")
-                        && harvested.get(0).stackTrace.contains("SeekStage: seek 120s->180s heap=95/192MB"),
+                        && harvested
+                                .get(0)
+                                .stackTrace
+                                .contains("SeekStage: seek 120s->180s heap=95/192MB"),
                 "Harvested Android 9 seek crash report records KIND_NATIVE, seek stage, and heap diagnostics");
     }
 

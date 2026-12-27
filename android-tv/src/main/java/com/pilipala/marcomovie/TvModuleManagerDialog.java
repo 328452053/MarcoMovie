@@ -210,8 +210,7 @@ final class TvModuleManagerDialog {
         }
         JSONObject manifest =
                 new JSONObject(
-                        new String(
-                                readAssetBytes(ctx, "catpaw/drpy-assets.json", 65536), "UTF-8"));
+                        new String(readAssetBytes(ctx, "catpaw/drpy-assets.json", 65536), "UTF-8"));
         if (manifest.optInt("version") != 1
                 || !CatPawHost.DRPY_RUNTIME.equals(manifest.optString("runtime"))) {
             throw new IOException("DRPY 运行资源版本不匹配");
@@ -439,9 +438,7 @@ final class TvModuleManagerDialog {
                     TvHardwareCapability.Report hwReport = TvHardwareCapability.probe(a);
                     TvWebViewCompat.ProbeResult wvProbe = TvWebViewCompat.probe(a);
                     subtitleTv.setText(
-                            req.describeShort()
-                                    + "\n本机配置："
-                                    + hwReport.snapshot.summaryLabel());
+                            req.describeShort() + "\n本机配置：" + hwReport.snapshot.summaryLabel());
                     listHost.removeAllViews();
 
                     Runnable refreshUi =
@@ -523,8 +520,7 @@ final class TvModuleManagerDialog {
                                                 stageCatPawAndDrpyAssets(a, true);
                                                 a.prefs
                                                         .edit()
-                                                        .putBoolean(
-                                                                Prefs.CATPAW_NODE_ENABLED, true)
+                                                        .putBoolean(Prefs.CATPAW_NODE_ENABLED, true)
                                                         .apply();
                                                 a.ui.post(
                                                         () -> {
@@ -937,10 +933,7 @@ final class TvModuleManagerDialog {
                             "tv-mod-wv-toggle",
                             () -> {
                                 boolean next = !wvPrefEnabled;
-                                a.prefs
-                                        .edit()
-                                        .putBoolean(Prefs.WEBVIEW_JS_FALLBACK, next)
-                                        .apply();
+                                a.prefs.edit().putBoolean(Prefs.WEBVIEW_JS_FALLBACK, next).apply();
                                 if (next) TvWebViewCompat.resetCrashGuard(a);
                                 refreshUi.run();
                             });
@@ -1141,7 +1134,9 @@ final class TvModuleManagerDialog {
         String meta =
                 spec.description
                         + "\n体积："
-                        + (installed ? (formatBytes(bytes) + " · 许可 " + spec.license) : (spec.sizeHint + " · 许可 " + spec.license))
+                        + (installed
+                                ? (formatBytes(bytes) + " · 许可 " + spec.license)
+                                : (spec.sizeHint + " · 许可 " + spec.license))
                         + (!suit.note.isEmpty() ? (" · " + suit.note) : "");
         LinearLayout actions = a.row();
         boolean blockedUnsupported = suit.tier == TvModuleCatalog.SuitabilityTier.UNSUPPORTED;
@@ -1189,9 +1184,7 @@ final class TvModuleManagerDialog {
                                                     busy[0] = false;
                                                     if (!isActivityAlive(a)) return;
                                                     a.notice(
-                                                            spec.title
-                                                                    + " 安装失败："
-                                                                    + e.getMessage());
+                                                            spec.title + " 安装失败：" + e.getMessage());
                                                 });
                                     }
                                 });
@@ -1241,12 +1234,10 @@ final class TvModuleManagerDialog {
         header.addView(titleTv, new LinearLayout.LayoutParams(0, -2, 1f));
 
         if (suitability != null && suitability.tier != null) {
-            TextView suitBadge =
-                    a.text(suitability.tier.label, 11f, suitability.tier.color);
+            TextView suitBadge = a.text(suitability.tier.label, 11f, suitability.tier.color);
             suitBadge.setTypeface(null, Typeface.BOLD);
             suitBadge.setPadding(a.dp(9), a.dp(3), a.dp(9), a.dp(3));
-            suitBadge.setBackground(
-                    a.bg((suitability.tier.color & 0x00ffffff) | 0x24000000, 999));
+            suitBadge.setBackground(a.bg((suitability.tier.color & 0x00ffffff) | 0x24000000, 999));
             LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-2, -2);
             slp.rightMargin = a.dp(6);
             header.addView(suitBadge, slp);

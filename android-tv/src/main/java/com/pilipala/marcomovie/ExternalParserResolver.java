@@ -285,17 +285,14 @@ final class ExternalParserResolver {
         if (lineFlag == null || lineFlag.trim().isEmpty()) return false;
         String cleanLine = lineFlag.trim().toLowerCase(Locale.ROOT);
         boolean lineIsBili =
-                cleanLine.contains("bili")
-                        || cleanLine.contains("哔哩")
-                        || cleanLine.contains("b站");
+                cleanLine.contains("bili") || cleanLine.contains("哔哩") || cleanLine.contains("b站");
         for (String f : parse.flags) {
             if (f == null || f.trim().isEmpty()) continue;
             String cf = f.trim().toLowerCase(Locale.ROOT);
             if (cleanLine.equals(cf) || cleanLine.contains(cf) || cf.contains(cleanLine)) {
                 return true;
             }
-            if (lineIsBili
-                    && (cf.contains("bili") || cf.contains("哔哩") || cf.contains("b站"))) {
+            if (lineIsBili && (cf.contains("bili") || cf.contains("哔哩") || cf.contains("b站"))) {
                 return true;
             }
         }

@@ -989,8 +989,7 @@ final class SpiderGatewayServer implements Closeable {
                 } catch (Throwable jsError) {
                     if (SourceController.shouldTryWebViewFallback(
                             a,
-                            a.prefs == null
-                                    || a.prefs.getBoolean(Prefs.WEBVIEW_JS_FALLBACK, true),
+                            a.prefs == null || a.prefs.getBoolean(Prefs.WEBVIEW_JS_FALLBACK, true),
                             false,
                             jsError)) {
                         raw = new WebViewJsEngine(a.getApplication(), remoteCfg, remoteSite);

@@ -138,13 +138,15 @@ final class TvWebViewCompat {
 
         String statusSummary() {
             if (crashGuardTripped) {
-                return "闪退保护中"
-                        + (crashGuardReason.isEmpty() ? "" : " · " + crashGuardReason);
+                return "闪退保护中" + (crashGuardReason.isEmpty() ? "" : " · " + crashGuardReason);
             }
             if (isLegacyLowChromium()) {
                 String ver =
                         chromiumMajor > 0
-                                ? ("Chromium " + chromiumMajor + " < " + MIN_SAFE_JS_FALLBACK_CHROMIUM_MAJOR)
+                                ? ("Chromium "
+                                        + chromiumMajor
+                                        + " < "
+                                        + MIN_SAFE_JS_FALLBACK_CHROMIUM_MAJOR)
                                 : "内核版本未知";
                 return "旧版系统自动保护（" + ver + "，已自动关闭 JS 兜底以防闪退）";
             }

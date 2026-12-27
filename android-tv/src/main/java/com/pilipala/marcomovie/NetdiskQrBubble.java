@@ -1568,7 +1568,8 @@ final class NetdiskQrBubble {
         card.setClipToPadding(true);
         card.setPadding(pad, pad, pad, pad);
         if (a.isTvDevice()) {
-            card.setBackground(TvGlassTier.createLiquidPanel(a, a.dp(22), TvGlassTier.currentTier(a)));
+            card.setBackground(
+                    TvGlassTier.createLiquidPanel(a, a.dp(22), TvGlassTier.currentTier(a)));
         } else {
             GradientDrawable cardBg = new GradientDrawable();
             cardBg.setColor(0xf5191d28);

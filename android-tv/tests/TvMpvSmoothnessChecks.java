@@ -77,11 +77,11 @@ public final class TvMpvSmoothnessChecks {
         // 5. Smart live TV hwdec: progressive stays zero-copy, 1080i/576i starts on mediacodec-copy
         check(
                 "mediacodec,mediacodec-copy"
-                        .equals(
-                                MpvPlayer.resolveTvLiveHwdec(
-                                        "mediacodec,mediacodec-copy",
-                                        "http://live.example/cctv1_4k50.m3u8",
-                                        "CCTV-1 4K"))
+                                .equals(
+                                        MpvPlayer.resolveTvLiveHwdec(
+                                                "mediacodec,mediacodec-copy",
+                                                "http://live.example/cctv1_4k50.m3u8",
+                                                "CCTV-1 4K"))
                         && "mediacodec-copy"
                                 .equals(
                                         MpvPlayer.resolveTvLiveHwdec(

@@ -396,7 +396,8 @@ final class TvFfmpegFrameExtractor {
         if (normRot == 90 || normRot == 180 || normRot == 270) {
             Matrix m = new Matrix();
             m.postRotate(normRot);
-            Bitmap rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
+            Bitmap rotated =
+                    Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
             if (rotated != bmp) bmp.recycle();
             return rotated;
         }

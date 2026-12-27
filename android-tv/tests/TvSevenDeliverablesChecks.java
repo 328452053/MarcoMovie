@@ -77,7 +77,8 @@ public final class TvSevenDeliverablesChecks {
         Cms.Site jarSite = new Cms.Site();
         jarSite.key = "csp_bili";
         jarSite.api = "csp_Bili";
-        jarSite.jar = "https://example.invalid/custom_spider.jar;md5;0123456789abcdef0123456789abcdef";
+        jarSite.jar =
+                "https://example.invalid/custom_spider.jar;md5;0123456789abcdef0123456789abcdef";
         jarSite.type = 3;
         cfg.sites.add(jarSite);
 
@@ -253,8 +254,20 @@ public final class TvSevenDeliverablesChecks {
         // Splice converted UNSPEC62 RPU before trailing EOS NAL (type 36)
         byte[] blSliceAndEos =
                 new byte[] {
-                    0, 0, 0, 1, 0x26, 0x01, (byte) 0xAA, (byte) 0xBB, // IDR_W_RADL (NAL 19)
-                    0, 0, 0, 1, 0x48, 0x01 // EOS_NUT (NAL 36 = 0x24 << 1 = 0x48)
+                    0,
+                    0,
+                    0,
+                    1,
+                    0x26,
+                    0x01,
+                    (byte) 0xAA,
+                    (byte) 0xBB, // IDR_W_RADL (NAL 19)
+                    0,
+                    0,
+                    0,
+                    1,
+                    0x48,
+                    0x01 // EOS_NUT (NAL 36 = 0x24 << 1 = 0x48)
                 };
         byte[] fakeRpu = new byte[] {0, 0, 0, 1, 0x7C, 0x01, 0x19, 0x08};
         byte[] spliced =
@@ -270,7 +283,8 @@ public final class TvSevenDeliverablesChecks {
         // 5. TV MPV MKV Audio-Only Black Screen & Remote Control Freeze Fix
         // =========================================================================
         check(
-                MpvPlayer.isMkvTargetHint("https://cdn.example.invalid/Movie.2026.2160p.mkv", "", "")
+                MpvPlayer.isMkvTargetHint(
+                                "https://cdn.example.invalid/Movie.2026.2160p.mkv", "", "")
                         && MpvPlayer.isMkvTargetHint(
                                 "http://127.0.0.1:9978/proxy?file=test%2Emkv&token=1", "", "")
                         && MpvPlayer.isMkvTargetHint(

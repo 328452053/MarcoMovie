@@ -1237,16 +1237,20 @@ final class TvRemoteConfigDialog {
                 publishRemoteUpdate("已清空在线字幕 API 配置", false, false);
                 return okMsg("已清空在线字幕 API 配置 ✓");
             }
-            String assrtInput = TvOnlineSubtitleService.cleanSecret(body.optString("assrtToken", ""));
+            String assrtInput =
+                    TvOnlineSubtitleService.cleanSecret(body.optString("assrtToken", ""));
             String osInput =
                     TvOnlineSubtitleService.cleanSecret(body.optString("openSubtitlesKey", ""));
             boolean clearAssrt = body.optBoolean("clearAssrt", false);
             boolean clearOs = body.optBoolean("clearOpenSubtitles", false);
-            String finalAssrt = clearAssrt ? "" : (!assrtInput.isEmpty() ? assrtInput : existing.assrtToken);
-            String finalOs = clearOs ? "" : (!osInput.isEmpty() ? osInput : existing.openSubtitlesKey);
-            String rawCustomUrl = body.has("customApiUrl")
-                    ? body.optString("customApiUrl", "").trim()
-                    : existing.customApiUrl;
+            String finalAssrt =
+                    clearAssrt ? "" : (!assrtInput.isEmpty() ? assrtInput : existing.assrtToken);
+            String finalOs =
+                    clearOs ? "" : (!osInput.isEmpty() ? osInput : existing.openSubtitlesKey);
+            String rawCustomUrl =
+                    body.has("customApiUrl")
+                            ? body.optString("customApiUrl", "").trim()
+                            : existing.customApiUrl;
             String customKeyInput =
                     TvOnlineSubtitleService.cleanSecret(body.optString("customApiKey", ""));
             String finalCustomKey =
@@ -1277,10 +1281,7 @@ final class TvRemoteConfigDialog {
                                     .put("message", pr.message)
                                     .put("latencyMs", pr.latencyMs));
                 }
-                return new JSONObject()
-                        .put("ok", true)
-                        .put("okCount", okCnt)
-                        .put("results", arr);
+                return new JSONObject().put("ok", true).put("okCount", okCnt).put("results", arr);
             }
             if (!rawCustomUrl.isEmpty() && candidate.customApiUrl.isEmpty()) {
                 throw new Exception("自定义字幕 API 地址格式无效，请以 http:// 或 https:// 开头");

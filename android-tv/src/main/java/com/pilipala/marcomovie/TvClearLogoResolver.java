@@ -1784,7 +1784,8 @@ final class TvClearLogoResolver {
                 TvPublicLogoGallery.findCandidate(title, year, series);
         if (candidate == null) return null;
         // Trust verified official TMDB public gallery logos directly instead of letting noisy Bing
-        // image searches overwrite an exact work-bound logo with a wrong installment/franchise logo.
+        // image searches overwrite an exact work-bound logo with a wrong installment/franchise
+        // logo.
         return candidate.url;
     }
 

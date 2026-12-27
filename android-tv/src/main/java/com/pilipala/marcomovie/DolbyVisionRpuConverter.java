@@ -83,7 +83,12 @@ final class DolbyVisionRpuConverter {
         rec[0] = 1; // dv_version_major
         rec[1] = 0; // dv_version_minor
         rec[2] = (byte) (((8 & 0x7F) << 1) | ((dvLevel >>> 5) & 0x01));
-        rec[3] = (byte) (((dvLevel & 0x1F) << 3) | 0x04 /* rpu=1 */ | 0x00 /* el=0 */ | 0x01 /* bl=1 */);
+        rec[3] =
+                (byte)
+                        (((dvLevel & 0x1F) << 3)
+                                | 0x04 /* rpu=1 */
+                                | 0x00 /* el=0 */
+                                | 0x01 /* bl=1 */);
         rec[4] = (byte) ((1 & 0x0F) << 4); // dv_bl_signal_compatibility_id = 1 (HDR10)
         return rec;
     }
@@ -205,7 +210,11 @@ final class DolbyVisionRpuConverter {
         int p = offset;
         int end = offset + length;
         // Strip optional Annex-B start code
-        if (p + 4 < end && input[p] == 0 && input[p + 1] == 0 && input[p + 2] == 0 && input[p + 3] == 1) {
+        if (p + 4 < end
+                && input[p] == 0
+                && input[p + 1] == 0
+                && input[p + 2] == 0
+                && input[p + 3] == 1) {
             p += 4;
         } else if (p + 3 < end && input[p] == 0 && input[p + 1] == 0 && input[p + 2] == 1) {
             p += 3;
@@ -225,7 +234,8 @@ final class DolbyVisionRpuConverter {
             return null;
         }
 
-        // First check if input is already unescaped RBSP (valid CRC-32/MPEG-2), else unescape 00 00 03.
+        // First check if input is already unescaped RBSP (valid CRC-32/MPEG-2), else unescape 00 00
+        // 03.
         byte[] rbsp = tryValidateRpuRbsp(input, p, end - p);
         if (rbsp == null) {
             byte[] unescaped = unescapeEmulationPrevention(input, p, end - p);
@@ -363,7 +373,8 @@ final class DolbyVisionRpuConverter {
         boolean usePrevVdrRpu = r.readBit();
 
         // Only convert Profile 7 (vdr_rpu_profile == 1 with EL spatial resampling or residual) or
-        // normalize Profile 8; reject Profile 4 (vdrBitDepth != 12 with EL) or Profile 5 (profile 0).
+        // normalize Profile 8; reject Profile 4 (vdrBitDepth != 12 with EL) or Profile 5 (profile
+        // 0).
         if (vdrRpuProfile != 1) {
             return null;
         }
@@ -569,7 +580,8 @@ final class DolbyVisionRpuConverter {
                 // Force signal_color_space = 0 for Profile 8.1
                 r.readBits(2);
                 w.writeBits(2, 0);
-                // Copy signal_chroma_format (2), full_range (2), min_pq (12), max_pq (12), diag (10)
+                // Copy signal_chroma_format (2), full_range (2), min_pq (12), max_pq (12), diag
+                // (10)
                 int pqStart = r.bitPos();
                 r.skipBits(2 + 2 + 12 + 12 + 10);
                 w.copyBitsFrom(rbsp, pqStart, 2 + 2 + 12 + 12 + 10);

@@ -1835,12 +1835,7 @@ final class PlaybackController {
                     }
                 }
                 resolveCmsWithParser(
-                        a,
-                        s,
-                        v,
-                        ep,
-                        effectivePrimarySite.playUrl,
-                        line != null ? line.name : "");
+                        a, s, v, ep, effectivePrimarySite.playUrl, line != null ? line.name : "");
                 return;
             }
         }
@@ -2426,10 +2421,7 @@ final class PlaybackController {
                                                                 ? finalLine.name
                                                                 : "";
                                                 if (ExternalParserResolver.inferMissingParserFlag(
-                                                        finalResult,
-                                                        url,
-                                                        a.config,
-                                                        lineFlag)) {
+                                                        finalResult, url, a.config, lineFlag)) {
                                                     parseFlag = 1;
                                                 }
                                                 if (!url.isEmpty()
@@ -2982,8 +2974,7 @@ final class PlaybackController {
     static boolean isSeamlessEpisodeSwitchEnabled(MainActivity a) {
         return a != null
                 && a.isTvDevice()
-                && (a.prefs == null
-                        || a.prefs.getBoolean(Prefs.TV_SEAMLESS_EPISODE_SWITCH, true));
+                && (a.prefs == null || a.prefs.getBoolean(Prefs.TV_SEAMLESS_EPISODE_SWITCH, true));
     }
 
     private static boolean isPlayableSeamlessTargetUrl(String rewrittenUrl) {
@@ -3114,7 +3105,8 @@ final class PlaybackController {
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String loc = resp.header("Location");
                     if (loc == null || loc.trim().isEmpty()) return false;
-                    String nextUrl = new java.net.URL(new java.net.URL(currentUrl), loc.trim()).toString();
+                    String nextUrl =
+                            new java.net.URL(new java.net.URL(currentUrl), loc.trim()).toString();
                     if (isSameLoopbackOrigin(currentUrl, nextUrl)
                             && TvNextEpisodePreloader.isSafeExternalLoopbackProxyUrl(nextUrl)) {
                         currentUrl = nextUrl;
@@ -3129,7 +3121,9 @@ final class PlaybackController {
                     return false;
                 }
                 if (isNonMediaWarmContentType(resp.header("Content-Type"))) {
-                    AppLog.i("SeamlessSwitch", "loopback_warm_reject_ct " + resp.header("Content-Type"));
+                    AppLog.i(
+                            "SeamlessSwitch",
+                            "loopback_warm_reject_ct " + resp.header("Content-Type"));
                     call.cancel();
                     return false;
                 }
@@ -3165,7 +3159,9 @@ final class PlaybackController {
                     call.cancel();
                 }
                 if (total <= 0) return false;
-                if (code == 200 && total < 512 && MediaContentProbe.classify(headProbe, headLen, null) == null) {
+                if (code == 200
+                        && total < 512
+                        && MediaContentProbe.classify(headProbe, headLen, null) == null) {
                     AppLog.i("SeamlessSwitch", "loopback_warm_reject_tiny200 bytes=" + total);
                     return false;
                 }
@@ -3175,9 +3171,7 @@ final class PlaybackController {
                         "loopback_warm_ok status=" + code + " bytes=" + total + " ms=" + elapsedMs);
                 return true;
             } catch (Throwable err) {
-                AppLog.i(
-                        "SeamlessSwitch",
-                        "loopback_warm_err " + err.getClass().getSimpleName());
+                AppLog.i("SeamlessSwitch", "loopback_warm_err " + err.getClass().getSimpleName());
                 return false;
             } finally {
                 RequestScope.offCancel(onCancel);
@@ -3204,10 +3198,7 @@ final class PlaybackController {
                 && line == a.armedSeamlessNext.line
                 && episode == a.armedSeamlessNext.nextEpisode
                 && tryCommitArmedSeamlessNext(
-                        a,
-                        automatic
-                                ? SEAMLESS_TRIGGER_NATURAL_END
-                                : SEAMLESS_TRIGGER_MANUAL)) {
+                        a, automatic ? SEAMLESS_TRIGGER_NATURAL_END : SEAMLESS_TRIGGER_MANUAL)) {
             return;
         }
         boolean quiet =
@@ -3436,16 +3427,14 @@ final class PlaybackController {
             }
         }
         Cms.Episode curResolved = currentPlayerEpisode(a, ep);
-        String curPlayUrl =
-                curResolved != null && curResolved.url != null ? curResolved.url : "";
+        String curPlayUrl = curResolved != null && curResolved.url != null ? curResolved.url : "";
         String activePlayerUri = a.player != null ? a.player.getCurrentUriString() : "";
         if (BlurayIsoProxy.isIsoTarget(curPlayUrl, curResolved)
                 || BlurayIsoProxy.isBlurayProxyUrl(activePlayerUri)) {
             if (a.armedSeamlessNext != null) clearArmedSeamlessNext(a);
             return;
         }
-        boolean tailOnlyTarget =
-                TvNextEpisodePreloader.isTailOnlySeamlessTarget(line, curPlayUrl);
+        boolean tailOnlyTarget = TvNextEpisodePreloader.isTailOnlySeamlessTarget(line, curPlayUrl);
         boolean inTailPrefetchWindow =
                 durationMs > 0
                         && TvSeamlessEpisodeCoordinator.shouldTriggerNextPrefetch(
@@ -3479,8 +3468,7 @@ final class PlaybackController {
         int repeatMode = a.prefs == null ? 0 : a.prefs.getInt(Prefs.REPEAT_MODE, 0);
         boolean sleepEndsAtEp = PlaybackControls.SESSION_SLEEP_TIMER.isEndOfEpisodeMode();
         if (a.nextEpisodePreloader == null) return;
-        TvNextEpisodePreloader.PrefetchedEpisode cached =
-                a.nextEpisodePreloader.peekIfFresh(epKey);
+        TvNextEpisodePreloader.PrefetchedEpisode cached = a.nextEpisodePreloader.peekIfFresh(epKey);
         boolean shouldArmNow =
                 tailOnlyTarget
                         ? (cached != null
@@ -3606,11 +3594,7 @@ final class PlaybackController {
         }
         final int sessionIdSnap = a.playbackSessionId;
         if (!a.player.queueNextMediaSource(
-                token,
-                Uri.parse(wrappedPlayUrl),
-                nextHeaders,
-                resolvedNext.media,
-                targetStartMs)) {
+                token, Uri.parse(wrappedPlayUrl), nextHeaders, resolvedNext.media, targetStartMs)) {
             return;
         }
         final ArmedSeamlessNext armed =
@@ -3701,8 +3685,7 @@ final class PlaybackController {
             }
         }
         a.armedSeamlessNext = null;
-        int appliedStartMs =
-                a.player.advanceToQueuedMediaSource(armed.token, armed.targetStartMs);
+        int appliedStartMs = a.player.advanceToQueuedMediaSource(armed.token, armed.targetStartMs);
         if (appliedStartMs < 0) {
             return false;
         }
@@ -3785,8 +3768,7 @@ final class PlaybackController {
             nextBm.tmdbKey = TvCrossSourceHistoryMerger.resolveTmdbKey(a, s, v);
             nextBm.doubanId = TvCrossSourceHistoryMerger.resolveDoubanId(a, s, v);
             nextBm.mediaYear = v != null ? WatchHistory.sanitizeMediaYear(v.year) : "";
-            nextBm.searchQuery =
-                    v != null && v.searchQuery != null ? v.searchQuery.trim() : "";
+            nextBm.searchQuery = v != null && v.searchQuery != null ? v.searchQuery.trim() : "";
             String shareCand =
                     (v != null
                                     && v.id != null
@@ -3822,9 +3804,7 @@ final class PlaybackController {
         }
         if (a.playStatus != null) {
             a.playStatus.setText(
-                    a.isTvDevice()
-                            ? "正在播放 · 确认暂停 · 上下键显示工具条"
-                            : "正在播放 · 双击暂停 · 左右滑快进 · 上下滑调亮度音量");
+                    a.isTvDevice() ? "正在播放 · 确认暂停 · 上下键显示工具条" : "正在播放 · 双击暂停 · 左右滑快进 · 上下滑调亮度音量");
         }
         if (a.playbackControls != null) {
             String nextWrappedUrl =
@@ -3846,7 +3826,11 @@ final class PlaybackController {
     }
 
     static void prepareInPlaceSwitch(
-            MainActivity a, Cms.Site nextSite, Cms.Video nextVideo, Cms.Line line, Cms.Episode episode) {
+            MainActivity a,
+            Cms.Site nextSite,
+            Cms.Video nextVideo,
+            Cms.Line line,
+            Cms.Episode episode) {
         a.playbackSessionId++;
         a.playbackOutputState = null;
         clearArmedSeamlessNext(a);
@@ -4027,8 +4011,7 @@ final class PlaybackController {
             return;
         }
         final boolean repeatPlaylist = a.prefs != null && a.prefs.getInt(Prefs.REPEAT_MODE, 0) == 2;
-        final Cms.Episode nextEp =
-                TvNextEpisodePreloader.findNextEpisode(line, ep, repeatPlaylist);
+        final Cms.Episode nextEp = TvNextEpisodePreloader.findNextEpisode(line, ep, repeatPlaylist);
         final Cms.Site effectiveSite = (line.playbackSite != null) ? line.playbackSite : s;
         final Cms.Episode curResolved = currentPlayerEpisode(a, ep);
         final String curPlayUrl =
@@ -4050,9 +4033,9 @@ final class PlaybackController {
         final TvNextEpisodePreloader preloader = ensureNextEpisodePreloader(a);
         if (preloader == null) return;
         final int capturedEpoch = a.engineEpoch;
-        final TvSearchContext searchCtx = new TvSearchContext(a.config, a.privateMode, capturedEpoch);
-        final String nextKey =
-                TvNextEpisodePreloader.episodeKey(capturedEpoch, s, v, line, nextEp);
+        final TvSearchContext searchCtx =
+                new TvSearchContext(a.config, a.privateMode, capturedEpoch);
+        final String nextKey = TvNextEpisodePreloader.episodeKey(capturedEpoch, s, v, line, nextEp);
         final boolean lowRam = isLowRamForPrefetch(a);
         final int memClassMb = memoryClassMbForPrefetch(a);
         final int curWidth = a.playbackControls != null ? a.playbackControls.videoWidth : 0;
@@ -4075,13 +4058,11 @@ final class PlaybackController {
             }
         } catch (Throwable ignored) {
         }
-        final int nextIntroMsForPrefetch = Math.max(0, PlaybackControls.getVideoIntro(a, s, v) * 1000);
+        final int nextIntroMsForPrefetch =
+                Math.max(0, PlaybackControls.getVideoIntro(a, s, v) * 1000);
         final int nextStartSecForPrefetch =
                 TvSeamlessEpisodeCoordinator.resolveNextStartPositionMs(
-                                savedNextBookmarkMs,
-                                nextIntroMsForPrefetch,
-                                knownNextDurMs,
-                                true)
+                                savedNextBookmarkMs, nextIntroMsForPrefetch, knownNextDurMs, true)
                         / 1000;
         final boolean stripHlsAds =
                 a.prefs != null && a.prefs.getBoolean(Prefs.HLS_AD_STRIP, false);
@@ -4125,8 +4106,7 @@ final class PlaybackController {
                             }
                         }
                     } else if (HttpT4Engine.eligible(effectiveSite)) {
-                        SourceEngine eng =
-                                SourceController.engine(a, effectiveSite, searchCtx);
+                        SourceEngine eng = SourceController.engine(a, effectiveSite, searchCtx);
                         if (cancelled.get() || eng == null) return null;
                         String raw = eng.playerPrefetch(line.name, nextEp.url);
                         if (cancelled.get() || raw == null || raw.trim().isEmpty()) return null;
@@ -4144,7 +4124,8 @@ final class PlaybackController {
                         resolvedUrl = parsed.url.trim();
                         if (parsed.headers != null) resolvedHeaders.putAll(parsed.headers);
                         if (parsed.media != null) resolvedMedia = parsed.media;
-                    } else if ((CspEngine.eligible(effectiveSite) && !JsEngine.eligible(effectiveSite))
+                    } else if ((CspEngine.eligible(effectiveSite)
+                                    && !JsEngine.eligible(effectiveSite))
                             || (effectiveSite.api != null
                                     && effectiveSite.api.startsWith("catpaw://"))) {
                         // Reuse ONLY an already-initialized engine (never spin up a new spider in
@@ -5082,7 +5063,8 @@ final class PlaybackController {
                                                                             "_autoMpvFallback"),
                                                                     MpvPlayer::isAvailable));
                                     String mediaCodecsHint =
-                                            ep.media.optString("codecs", "")
+                                            ep.media
+                                                    .optString("codecs", "")
                                                     .toLowerCase(java.util.Locale.ROOT);
                                     boolean explicitDv5Hint =
                                             ep.media.optBoolean("_dvProfile5Detected")
@@ -6128,7 +6110,8 @@ final class PlaybackController {
                                                                 final Cms.Episode activeErrEp =
                                                                         currentPlayerEpisode(a, ep);
                                                                 if (activeErrEp != ep) {
-                                                                    if (seamlessReopenScheduled[0]) {
+                                                                    if (seamlessReopenScheduled[
+                                                                            0]) {
                                                                         return true;
                                                                     }
                                                                     seamlessReopenScheduled[0] =
@@ -6220,8 +6203,7 @@ final class PlaybackController {
                                                                                         0),
                                                                                 a.activeEpisode
                                                                                                         != null
-                                                                                                && a
-                                                                                                                .activeEpisode
+                                                                                                && a.activeEpisode
                                                                                                                 .media
                                                                                                         != null
                                                                                         ? a
@@ -6233,8 +6215,9 @@ final class PlaybackController {
                                                                                         : 0);
                                                                 if (TvPlaybackRetryPolicy
                                                                         .shouldRetryLocalProxyServerError(
-                                                                                "live".equals(
-                                                                                        s.key),
+                                                                                "live"
+                                                                                        .equals(
+                                                                                                s.key),
                                                                                 playUrl,
                                                                                 failedHttpStatus,
                                                                                 prevLocalProxyRetries)) {
@@ -6287,8 +6270,7 @@ final class PlaybackController {
                                                                                         0),
                                                                                 a.activeEpisode
                                                                                                         != null
-                                                                                                && a
-                                                                                                                .activeEpisode
+                                                                                                && a.activeEpisode
                                                                                                                 .media
                                                                                                         != null
                                                                                         ? a
@@ -6301,8 +6283,9 @@ final class PlaybackController {
                                                                 if (a.activeLine != null
                                                                         && a.activeEpisode != null
                                                                         && !shouldProbeIsoOnPlaybackError(
-                                                                                "live".equals(
-                                                                                        s.key),
+                                                                                "live"
+                                                                                        .equals(
+                                                                                                s.key),
                                                                                 mp
                                                                                         instanceof
                                                                                         MpvPlayer,
@@ -6357,9 +6340,7 @@ final class PlaybackController {
                                                                                         && !a
                                                                                                 .isFinishing()) {
                                                                                     resolveWithinPlayRequest(
-                                                                                            a,
-                                                                                            s,
-                                                                                            v,
+                                                                                            a, s, v,
                                                                                             retryLine,
                                                                                             retryEp);
                                                                                 }
@@ -6951,12 +6932,14 @@ final class PlaybackController {
                                                                                         .shouldSkipRedundantSoftwareFallback(
                                                                                                 mp
                                                                                                         .activeVideoDecoderName(),
-                                                                                                a.prefs
+                                                                                                a
+                                                                                                        .prefs
                                                                                                         .getInt(
                                                                                                                 Prefs
                                                                                                                         .DECODER_MODE,
                                                                                                                 0),
-                                                                                                ep.media
+                                                                                                ep
+                                                                                                        .media
                                                                                                         .optBoolean(
                                                                                                                 "_softwareFallback"),
                                                                                                 mp

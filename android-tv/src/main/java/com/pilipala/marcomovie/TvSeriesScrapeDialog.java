@@ -122,8 +122,12 @@ final class TvSeriesScrapeDialog {
 
         String displayLabel() {
             StringBuilder sb = new StringBuilder();
-            sb.append("[").append(sourceDisplayName()).append(" · ").append(kindDisplayName())
-                    .append("] ").append(title);
+            sb.append("[")
+                    .append(sourceDisplayName())
+                    .append(" · ")
+                    .append(kindDisplayName())
+                    .append("] ")
+                    .append(title);
             if (!year.isEmpty()) sb.append(" (").append(year).append(")");
             if (score > 0.1) sb.append(String.format(Locale.US, " · %.1f分", score));
             if (totalEpisodes > 0) sb.append(" · ").append(totalEpisodes).append("集");
@@ -582,7 +586,8 @@ final class TvSeriesScrapeDialog {
                             () -> {
                                 if (a.isFinishing() || ticket != a.generation) return;
                                 if (tmdbHits.isEmpty()) {
-                                    // Still allow disabling ClearLogo or retrying with another keyword
+                                    // Still allow disabling ClearLogo or retrying with another
+                                    // keyword
                                     showVisualClearLogoList(
                                             a,
                                             siteKey,
@@ -613,15 +618,8 @@ final class TvSeriesScrapeDialog {
                                     return;
                                 }
                                 showTmdbWorkSelectorForLogos(
-                                        a,
-                                        siteKey,
-                                        videoId,
-                                        rawTitle,
-                                        video,
-                                        query,
-                                        tmdbHits,
-                                        record,
-                                        onUpdated);
+                                        a, siteKey, videoId, rawTitle, video, query, tmdbHits,
+                                        record, onUpdated);
                             });
                 });
     }
@@ -641,11 +639,7 @@ final class TvSeriesScrapeDialog {
         body.setClipToPadding(false);
         body.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
 
-        TextView tip =
-                a.text(
-                        "先选择对应的准确条目（可区分系列与单部电影），再挑选该作品下的透明艺术字：",
-                        12.5f,
-                        0xffd0d6e2);
+        TextView tip = a.text("先选择对应的准确条目（可区分系列与单部电影），再挑选该作品下的透明艺术字：", 12.5f, 0xffd0d6e2);
         tip.setPadding(a.dp(4), 0, a.dp(4), a.dp(10));
         body.addView(tip, new LinearLayout.LayoutParams(-1, -2));
 
@@ -682,13 +676,7 @@ final class TvSeriesScrapeDialog {
                                 "更换关键词",
                                 (d, w) ->
                                         showLogoKeywordPrompt(
-                                                a,
-                                                siteKey,
-                                                videoId,
-                                                rawTitle,
-                                                video,
-                                                query,
-                                                record,
+                                                a, siteKey, videoId, rawTitle, video, query, record,
                                                 onUpdated))
                         .setNegativeButton("取消", null)
                         .show();
@@ -715,17 +703,8 @@ final class TvSeriesScrapeDialog {
                             () -> {
                                 if (a.isFinishing() || ticket != a.generation) return;
                                 showVisualClearLogoList(
-                                        a,
-                                        siteKey,
-                                        videoId,
-                                        rawTitle,
-                                        video,
-                                        mediaType,
-                                        tmdbId,
-                                        workTitle,
-                                        choices,
-                                        record,
-                                        onUpdated);
+                                        a, siteKey, videoId, rawTitle, video, mediaType, tmdbId,
+                                        workTitle, choices, record, onUpdated);
                             });
                 });
     }
@@ -750,11 +729,7 @@ final class TvSeriesScrapeDialog {
         String headerMsg =
                 choices.isEmpty()
                         ? "未从 TMDB 获取到「" + workTitle + "」的透明艺术字，可更换关键词或选择仅显示书法文字标题。"
-                        : "作品「"
-                                + workTitle
-                                + "」共找到 "
-                                + choices.size()
-                                + " 个官方透明艺术字，上下方向键预览并按确认应用：";
+                        : "作品「" + workTitle + "」共找到 " + choices.size() + " 个官方透明艺术字，上下方向键预览并按确认应用：";
         TextView tip = a.text(headerMsg, 12.5f, 0xffd0d6e2);
         tip.setLineSpacing(a.dp(3), 1f);
         tip.setPadding(a.dp(4), 0, a.dp(4), a.dp(10));
@@ -794,28 +769,20 @@ final class TvSeriesScrapeDialog {
             card.addView(metaCol, mlp);
 
             final TextView lbl =
-                    a.text(
-                            (isCurrent ? "✓ " : "") + choice.label(),
-                            14f,
-                            MainActivity.WHITE);
+                    a.text((isCurrent ? "✓ " : "") + choice.label(), 14f, MainActivity.WHITE);
             lbl.setTypeface(null, Typeface.BOLD);
             lbl.setSingleLine(true);
             lbl.setEllipsize(TextUtils.TruncateAt.END);
             metaCol.addView(lbl, new LinearLayout.LayoutParams(-1, -2));
 
-            final TextView sub =
-                    a.text(
-                            isCurrent ? "当前使用中的艺术字" : "按确认立即应用此艺术字",
-                            11.5f,
-                            0xff9aa5b8);
+            final TextView sub = a.text(isCurrent ? "当前使用中的艺术字" : "按确认立即应用此艺术字", 11.5f, 0xff9aa5b8);
             sub.setSingleLine(true);
             LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
             slp.topMargin = a.dp(4);
             metaCol.addView(sub, slp);
 
             styleLogoCard(a, card, lbl, sub, false, isCurrent);
-            card.setOnFocusChangeListener(
-                    (v, f) -> styleLogoCard(a, card, lbl, sub, f, isCurrent));
+            card.setOnFocusChangeListener((v, f) -> styleLogoCard(a, card, lbl, sub, f, isCurrent));
 
             ImageLoader.loadTransparentArtworkBitmap(
                     a,
@@ -844,12 +811,7 @@ final class TvSeriesScrapeDialog {
                         SeriesScrapeStore.save(a, siteKey, videoId, rawTitle, record);
                         if (!workTitle.isEmpty()) {
                             SeriesScrapeStore.saveArtworkOverride(
-                                    a,
-                                    siteKey,
-                                    videoId,
-                                    workTitle,
-                                    record.backdropUrl,
-                                    choice.url);
+                                    a, siteKey, videoId, workTitle, record.backdropUrl, choice.url);
                         }
                         a.toast("已切换艺术字：" + choice.label());
                         if (holder[0] != null) holder[0].dismiss();
@@ -870,15 +832,12 @@ final class TvSeriesScrapeDialog {
         textOnlyRow.setFocusableInTouchMode(false);
         textOnlyRow.setClickable(true);
         UiCompat.setDefaultFocusHighlightEnabled(textOnlyRow, false);
-        final TextView textOnlyTitle =
-                a.text("🔤 不使用艺术字（仅显示书法文字标题）", 13.5f, MainActivity.WHITE);
+        final TextView textOnlyTitle = a.text("🔤 不使用艺术字（仅显示书法文字标题）", 13.5f, MainActivity.WHITE);
         textOnlyRow.addView(textOnlyTitle, new LinearLayout.LayoutParams(0, -2, 1f));
-        final TextView textOnlyBadge =
-                a.text(record.logoDisabled ? "当前生效" : "切换", 12f, 0xffd0d6e2);
+        final TextView textOnlyBadge = a.text(record.logoDisabled ? "当前生效" : "切换", 12f, 0xffd0d6e2);
         textOnlyBadge.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
         textOnlyRow.addView(textOnlyBadge, new LinearLayout.LayoutParams(-2, -2));
-        styleScrapeRow(
-                a, textOnlyRow, textOnlyTitle, textOnlyBadge, false, record.logoDisabled);
+        styleScrapeRow(a, textOnlyRow, textOnlyTitle, textOnlyBadge, false, record.logoDisabled);
         textOnlyRow.setOnFocusChangeListener(
                 (v, f) ->
                         styleScrapeRow(
@@ -909,14 +868,8 @@ final class TvSeriesScrapeDialog {
                                 "更换关键词/作品",
                                 (d, w) ->
                                         showLogoKeywordPrompt(
-                                                a,
-                                                siteKey,
-                                                videoId,
-                                                rawTitle,
-                                                video,
-                                                workTitle,
-                                                record,
-                                                onUpdated))
+                                                a, siteKey, videoId, rawTitle, video, workTitle,
+                                                record, onUpdated))
                         .setNegativeButton("关闭", null)
                         .show();
     }
@@ -1121,8 +1074,7 @@ final class TvSeriesScrapeDialog {
 
         new AppDialog.Builder(a)
                 .setTitle("手动搜索并选片绑定")
-                .setMessage(
-                        "同时检索 TMDB、豆瓣与 Bangumi，可手动挑选准确作品（支持精确区分系列与单部电影、查看详情并选择官方艺术字）。")
+                .setMessage("同时检索 TMDB、豆瓣与 Bangumi，可手动挑选准确作品（支持精确区分系列与单部电影、查看详情并选择官方艺术字）。")
                 .setView(box)
                 .setPositiveButton(
                         "搜索候选作品",
@@ -1189,11 +1141,7 @@ final class TvSeriesScrapeDialog {
         body.setClipToPadding(false);
         body.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
 
-        TextView tip =
-                a.text(
-                        "按上下键浏览候选结果，按确认查看详情并绑定（TMDB 条目支持精确绑定官方透明艺术字）：",
-                        12.5f,
-                        0xffd0d6e2);
+        TextView tip = a.text("按上下键浏览候选结果，按确认查看详情并绑定（TMDB 条目支持精确绑定官方透明艺术字）：", 12.5f, 0xffd0d6e2);
         tip.setPadding(a.dp(4), 0, a.dp(4), a.dp(10));
         body.addView(tip, new LinearLayout.LayoutParams(-1, -2));
 
@@ -1332,7 +1280,8 @@ final class TvSeriesScrapeDialog {
 
     static boolean isExactCandidateMatch(MediaCandidate cand, String query, String targetYear) {
         if (cand == null || query == null) return false;
-        String qKey = TvPublicLogoGallery.titleKey(TvTitleNormalizer.normalizeTitleForBackdrop(query));
+        String qKey =
+                TvPublicLogoGallery.titleKey(TvTitleNormalizer.normalizeTitleForBackdrop(query));
         String cKey = TvPublicLogoGallery.titleKey(cand.title);
         String oKey = TvPublicLogoGallery.titleKey(cand.originalTitle);
         boolean titleExact = !qKey.isEmpty() && (qKey.equals(cKey) || qKey.equals(oKey));
@@ -1375,13 +1324,17 @@ final class TvSeriesScrapeDialog {
         headerRow.addView(infoCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
         StringBuilder metaLines = new StringBuilder();
-        metaLines.append("来源：").append(cand.sourceDisplayName()).append(" · ")
+        metaLines
+                .append("来源：")
+                .append(cand.sourceDisplayName())
+                .append(" · ")
                 .append(cand.kindDisplayName());
         if (!cand.year.isEmpty()) metaLines.append(" · ").append(cand.year);
         if (cand.score > 0.1) {
             metaLines.append(String.format(Locale.US, " · %.1f 分", cand.score));
         }
-        if (cand.totalEpisodes > 0) metaLines.append(" · 共 ").append(cand.totalEpisodes).append(" 集");
+        if (cand.totalEpisodes > 0)
+            metaLines.append(" · 共 ").append(cand.totalEpisodes).append(" 集");
         if (!cand.originalTitle.isEmpty() && !cand.originalTitle.equalsIgnoreCase(cand.title)) {
             metaLines.append("\n原名：").append(cand.originalTitle);
         }
@@ -1410,8 +1363,7 @@ final class TvSeriesScrapeDialog {
         pickLogoBtn.setFocusableInTouchMode(false);
         pickLogoBtn.setClickable(true);
         UiCompat.setDefaultFocusHighlightEnabled(pickLogoBtn, false);
-        final TextView pickLogoTitle =
-                a.text("🎨 确认绑定并立刻手动挑选该作品的艺术字", 13.5f, MainActivity.WHITE);
+        final TextView pickLogoTitle = a.text("🎨 确认绑定并立刻手动挑选该作品的艺术字", 13.5f, MainActivity.WHITE);
         pickLogoBtn.addView(pickLogoTitle, new LinearLayout.LayoutParams(0, -2, 1f));
         final TextView pickLogoBadge = a.text("推荐", 12f, 0xff4ade80);
         pickLogoBadge.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
@@ -1424,15 +1376,7 @@ final class TvSeriesScrapeDialog {
                     if (confirmHolder[0] != null) confirmHolder[0].dismiss();
                     if (selectorToClose != null) selectorToClose.dismiss();
                     applyCandidateAsync(
-                            a,
-                            siteKey,
-                            videoId,
-                            rawTitle,
-                            video,
-                            cand,
-                            record,
-                            true,
-                            onUpdated);
+                            a, siteKey, videoId, rawTitle, video, cand, record, true, onUpdated);
                 });
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
         blp.topMargin = a.dp(12);
@@ -1448,15 +1392,8 @@ final class TvSeriesScrapeDialog {
                                 (d, w) -> {
                                     if (selectorToClose != null) selectorToClose.dismiss();
                                     applyCandidateAsync(
-                                            a,
-                                            siteKey,
-                                            videoId,
-                                            rawTitle,
-                                            video,
-                                            cand,
-                                            record,
-                                            false,
-                                            onUpdated);
+                                            a, siteKey, videoId, rawTitle, video, cand, record,
+                                            false, onUpdated);
                                 })
                         .setNegativeButton("重新选择", null)
                         .setDefaultFocusButton(DialogInterface.BUTTON_POSITIVE)
@@ -1597,7 +1534,8 @@ final class TvSeriesScrapeDialog {
                                 if (onUpdated != null) onUpdated.run();
                                 if (openLogoPickerAfter) {
                                     showClearLogoPickerEntry(
-                                            a, siteKey, videoId, rawTitle, video, record, onUpdated);
+                                            a, siteKey, videoId, rawTitle, video, record,
+                                            onUpdated);
                                 }
                             });
                 });

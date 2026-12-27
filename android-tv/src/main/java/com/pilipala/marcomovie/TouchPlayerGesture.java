@@ -217,7 +217,9 @@ final class TouchPlayerGesture implements View.OnTouchListener {
                 }
                 rootAttachListener = null;
             }
-            if (windowFocusRegistered && windowFocusListener != null && Build.VERSION.SDK_INT >= 18) {
+            if (windowFocusRegistered
+                    && windowFocusListener != null
+                    && Build.VERSION.SDK_INT >= 18) {
                 ViewTreeObserver vto = root.getViewTreeObserver();
                 if (vto != null && vto.isAlive()) {
                     vto.removeOnWindowFocusChangeListener(windowFocusListener);

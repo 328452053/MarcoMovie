@@ -149,10 +149,7 @@ public final class WebResolver {
         if (TvWebViewCompat.isDisabledByCrashGuard(activity)) {
             view = null;
             stopped = true;
-            main.post(
-                    () ->
-                            callback.failed(
-                                    "系统 WebView 上次触发闪退保护，已暂缓网页嗅探；可在「设置 → 模块管理」重置后重试。"));
+            main.post(() -> callback.failed("系统 WebView 上次触发闪退保护，已暂缓网页嗅探；可在「设置 → 模块管理」重置后重试。"));
             return;
         }
         TvWebViewCompat.GuardToken guard = null;

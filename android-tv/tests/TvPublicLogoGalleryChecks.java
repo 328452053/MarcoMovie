@@ -236,9 +236,12 @@ public final class TvPublicLogoGalleryChecks {
         String[] hant = TvPublicLogoGallery.parseLanguageAndRegion("zh-Hant", "");
         String[] hansSg = TvPublicLogoGallery.parseLanguageAndRegion("zh-Hans-SG", "");
         String[] hantHk = TvPublicLogoGallery.parseLanguageAndRegion("zh-Hant-HK", "");
-        if (!"zh".equals(hans[0]) || !"CN".equals(hans[1])
-                || !"zh".equals(hant[0]) || !"TW".equals(hant[1])
-                || !"SG".equals(hansSg[1]) || !"HK".equals(hantHk[1]))
+        if (!"zh".equals(hans[0])
+                || !"CN".equals(hans[1])
+                || !"zh".equals(hant[0])
+                || !"TW".equals(hant[1])
+                || !"SG".equals(hansSg[1])
+                || !"HK".equals(hantHk[1]))
             throw new AssertionError("BCP-47 script subtags not parsed accurately");
 
         // P1-2 & P1-3: Preserve uppercase English acronyms & strip bracketed TV seasons cleanly

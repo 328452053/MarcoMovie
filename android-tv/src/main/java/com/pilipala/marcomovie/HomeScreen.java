@@ -193,8 +193,7 @@ final class HomeScreen {
     private static final class CategoryPrefetchFlight {
         final String siteKey;
         final String categoryId;
-        final java.util.concurrent.CountDownLatch done =
-                new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
         volatile java.util.concurrent.Future<?> future;
         volatile java.util.concurrent.ScheduledFuture<?> watchdog;
         volatile java.util.concurrent.ScheduledFuture<?> wedgeCheck;
@@ -3243,11 +3242,7 @@ final class HomeScreen {
             if (createDir && !dir.exists()) dir.mkdirs();
             return new java.io.File(
                     dir,
-                    "cat_"
-                            + shortSha256Hex(siteKey)
-                            + "_"
-                            + shortSha256Hex(categoryId)
-                            + ".json");
+                    "cat_" + shortSha256Hex(siteKey) + "_" + shortSha256Hex(categoryId) + ".json");
         } catch (Throwable ignored) {
             return null;
         }
@@ -3256,7 +3251,9 @@ final class HomeScreen {
     private static String shortSha256Hex(String value) throws Exception {
         java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
         byte[] digest =
-                md.digest((value == null ? "" : value).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                md.digest(
+                        (value == null ? "" : value)
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         StringBuilder hex = new StringBuilder(16);
         for (int i = 0; i < 8 && i < digest.length; i++) {
             hex.append(String.format(java.util.Locale.US, "%02x", digest[i] & 0xff));
@@ -3347,7 +3344,8 @@ final class HomeScreen {
         }
         if (catFiles.size() <= MAX_DISK_CATEGORY_FILES) return;
         java.util.Collections.sort(
-                catFiles, (aFile, bFile) -> Long.compare(aFile.lastModified(), bFile.lastModified()));
+                catFiles,
+                (aFile, bFile) -> Long.compare(aFile.lastModified(), bFile.lastModified()));
         int toRemove = catFiles.size() - MAX_DISK_CATEGORY_FILES;
         for (int i = 0; i < toRemove; i++) {
             catFiles.get(i).delete();
@@ -3658,7 +3656,10 @@ final class HomeScreen {
                                                 int n = Math.min(COLUMNS, vids.size());
                                                 for (int i = 0; i < n; i++) {
                                                     ImageLoader.preloadDiskCachedPoster(
-                                                            a, vids.get(i).poster, cardWPx, cardHPx);
+                                                            a,
+                                                            vids.get(i).poster,
+                                                            cardWPx,
+                                                            cardHPx);
                                                 }
                                             }
                                         }
@@ -7305,8 +7306,7 @@ final class HomeScreen {
                     state.ready = false;
                     busy = false;
                     choose(firstCat, false, true);
-                    View target =
-                            inlineFilters != null ? inlineFilters.firstSelectedChip() : null;
+                    View target = inlineFilters != null ? inlineFilters.firstSelectedChip() : null;
                     if (target != null) {
                         if (a.current != null && target.getTag() != null) {
                             a.current.focus = String.valueOf(target.getTag());
@@ -7468,9 +7468,7 @@ final class HomeScreen {
                         if (a.isTvDevice() && active() && filters != null) {
                             filters.post(
                                     () -> {
-                                        if (active()
-                                                && filters != null
-                                                && !filters.hasFocus()) {
+                                        if (active() && filters != null && !filters.hasFocus()) {
                                             View sel = selectedTab();
                                             if (sel != null) filters.selection.select(sel);
                                         }
@@ -7478,8 +7476,7 @@ final class HomeScreen {
                         }
                         return;
                     }
-                    if (buildingTabs || applyingFilters || !a.isTvDevice() || !active())
-                        return;
+                    if (buildingTabs || applyingFilters || !a.isTvDevice() || !active()) return;
                     filters.selection.select(button);
                     scrollCategoryIntoView(button);
                     if (pendingTabSwitch != null) {
@@ -7675,8 +7672,7 @@ final class HomeScreen {
         try {
             if (a.current != null) a.current.focus = focusTag;
             choose(categoryId, true, true);
-            View chip =
-                    inlineFilters != null ? inlineFilters.findViewWithTag(focusTag) : null;
+            View chip = inlineFilters != null ? inlineFilters.findViewWithTag(focusTag) : null;
             if (chip == null && inlineFilters != null) {
                 chip = inlineFilters.firstSelectedChip();
             }
@@ -7948,8 +7944,7 @@ final class HomeScreen {
                                                 Thread stuck = inflight.workerThread;
                                                 cancelPrefetchFlight(inflight, false);
                                                 if (stuck != null) SourceGate.markWedged(stuck);
-                                                throw new java.io.IOException(
-                                                        "分类响应超时，请重试或切换其他线路");
+                                                throw new java.io.IOException("分类响应超时，请重试或切换其他线路");
                                             }
                                             if (inflight.listing != null
                                                     && !inflight.listing.videos.isEmpty()) {

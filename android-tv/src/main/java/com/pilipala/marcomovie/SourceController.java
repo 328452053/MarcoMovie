@@ -115,8 +115,7 @@ final class SourceController {
     }
 
     private static String fetchImportInternal(
-            android.content.Context context, String address, boolean bypassCache)
-            throws Exception {
+            android.content.Context context, String address, boolean bypassCache) throws Exception {
         if (com.pilipala.emby.CheckedScript.matches(address)) {
             return installOrWrapCheckedScript(
                     context, com.pilipala.emby.CheckedScript.read(address));
@@ -432,8 +431,7 @@ final class SourceController {
                             throw new IOException("猫源 (CatPaw / Node.js) 模块未启用，请在「模块管理」中开启");
                         }
                         raw = new CatPawEngine(a, snapshot, s);
-                    }
-                    else if (HttpT4Engine.eligible(s)) raw = new HttpT4Engine(s);
+                    } else if (HttpT4Engine.eligible(s)) raw = new HttpT4Engine(s);
                     else if (s.supported()) raw = new JsonCmsEngine(s);
                     else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && a.prefs.getBoolean(Prefs.JS_DRPY_ENABLED, true)
@@ -842,8 +840,7 @@ final class SourceController {
             byte[] buf = new byte[4096];
             int n;
             while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-            String payload =
-                    new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+            String payload = new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
             if (hasEphemeralDetailUrls(payload)) {
                 try {
                     f.delete();
@@ -1018,7 +1015,9 @@ final class SourceController {
                                                     String fetched =
                                                             SourceGate.measured(
                                                                     phases,
-                                                                    () -> source.detailPrefetch(id));
+                                                                    () ->
+                                                                            source.detailPrefetch(
+                                                                                    id));
                                                     if (fetched != null
                                                             && prefetchContext.matches(
                                                                     a.config,
@@ -1130,7 +1129,8 @@ final class SourceController {
                                 if (cachedVideo == null) {
                                     final long[] phases = new long[2];
                                     Throwable detailFetchErr = null;
-                                    final String flightKey = refresh ? "manual-refresh:" + key : key;
+                                    final String flightKey =
+                                            refresh ? "manual-refresh:" + key : key;
                                     for (int attempt = 0; attempt < 2; attempt++) {
                                         try {
                                             raw =
@@ -1165,8 +1165,9 @@ final class SourceController {
                                                                         SourceGate.measured(
                                                                                 phases,
                                                                                 () ->
-                                                                                        source.detail(
-                                                                                                id));
+                                                                                        source
+                                                                                                .detail(
+                                                                                                        id));
                                                                 return fetched;
                                                             });
                                             break;
@@ -2952,11 +2953,7 @@ final class SourceController {
                                                 return;
                                             }
                                             a.applyMultiSourceEffectiveBuild(
-                                                    freshBuild,
-                                                    false,
-                                                    0,
-                                                    0,
-                                                    toastText);
+                                                    freshBuild, false, 0, 0, toastText);
                                         };
                                 a.ui.post(
                                         () -> {
@@ -3087,7 +3084,7 @@ final class SourceController {
                             a.ui.post(
                                     () -> {
                                         if (force) applyFreshSingle.run();
-                                            else
+                                        else
                                             a.deferBackgroundHomeAction(
                                                     "daily_sub", applyFreshSingle);
                                     });

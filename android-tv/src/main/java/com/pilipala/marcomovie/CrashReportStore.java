@@ -679,8 +679,7 @@ final class CrashReportStore {
                         + ts
                         + "_"
                         + Math.abs(priorPid);
-        template.screen =
-                isSeekingPhase ? "上次快进/快退阶段进程异常终止" : "上次播放启动阶段进程异常终止";
+        template.screen = isSeekingPhase ? "上次快进/快退阶段进程异常终止" : "上次播放启动阶段进程异常终止";
         template.playbackSnapshot =
                 "engine=" + engine + ", decoder=" + decoder + ", output=" + output;
         ExitPhase recordedPhase =
@@ -779,12 +778,7 @@ final class CrashReportStore {
      * of vanishing silently. Never writes while Privacy Space is active.
      */
     static void notePreApi30SeekStarted(
-            Context context,
-            boolean tvDevice,
-            int engine,
-            int decoder,
-            int fromMs,
-            int targetMs) {
+            Context context, boolean tvDevice, int engine, int decoder, int fromMs, int targetMs) {
         if (context == null || Build.VERSION.SDK_INT >= 30 || PrivacySpace.active) return;
         try {
             File filesDir = context.getFilesDir();

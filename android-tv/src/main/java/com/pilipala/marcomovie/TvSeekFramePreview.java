@@ -220,7 +220,9 @@ final class TvSeekFramePreview {
                 && !BlurayIsoProxy.isBlurayProxyUrl(preparedPlayUrl)) {
             if (ProxyAddress.isInProcessMediaProxy(preparedPlayUrl)) {
                 Map<String, String> effHeaders =
-                        preparedHeaders != null ? preparedHeaders : java.util.Collections.emptyMap();
+                        preparedHeaders != null
+                                ? preparedHeaders
+                                : java.util.Collections.emptyMap();
                 return new PreviewVariant(preparedPlayUrl, effHeaders, false);
             }
             if ((preparedPlayUrl.startsWith("http://") || preparedPlayUrl.startsWith("https://"))
@@ -296,9 +298,7 @@ final class TvSeekFramePreview {
             long cand = (long) anchor + delta;
             if (cand < 0L || cand > maxValid) continue;
             int key =
-                    mapper != null
-                            ? mapper.map((int) cand)
-                            : (((int) cand / bucketMs) * bucketMs);
+                    mapper != null ? mapper.map((int) cand) : (((int) cand / bucketMs) * bucketMs);
             if (key < 0) continue;
             if ((cachedKeys == null || !cachedKeys.contains(key))
                     && (failedKeys == null || !failedKeys.contains(key))) {
@@ -887,8 +887,8 @@ final class TvSeekFramePreview {
             if (!commit.active()
                     || Math.abs((long) sampleTime(wanted) - target) <= SeekGesture.TAP_MS * 2L) {
                 show(wanted, hit);
-                if (remoteGesture == null
-                        || !remoteGesture.accelerated(SystemClock.uptimeMillis())) return;
+                if (remoteGesture == null || !remoteGesture.accelerated(SystemClock.uptimeMillis()))
+                    return;
             } else {
                 if (image != null) image.setImageDrawable(null);
                 shown = -1;
@@ -1051,10 +1051,7 @@ final class TvSeekFramePreview {
         final long started = now;
         boolean warm = isExtractorWarm();
         nextRead =
-                now
-                        + (network && storyboard == null
-                                ? (warm ? 95L : 180L)
-                                : (warm ? 50L : 100L));
+                now + (network && storyboard == null ? (warm ? 95L : 180L) : (warm ? 50L : 100L));
         WORKER.execute(
                 () -> {
                     Bitmap frame = null;
@@ -1115,7 +1112,9 @@ final class TvSeekFramePreview {
                                                                 && finalKey != wanted
                                                         ? 0
                                                         : SystemClock.uptimeMillis()
-                                                                + (hardUnsupported ? 15000L : 2500L);
+                                                                + (hardUnsupported
+                                                                        ? 15000L
+                                                                        : 2500L);
                                     } else {
                                         consecutiveFailures++;
                                         if (shown < 0 && lastReady < 0) {

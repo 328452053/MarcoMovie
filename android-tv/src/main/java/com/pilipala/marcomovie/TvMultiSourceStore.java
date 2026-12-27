@@ -2119,8 +2119,7 @@ final class TvMultiSourceStore {
                 if (cleanPrev.startsWith("{")) {
                     JSONObject prevObj = new JSONObject(cleanPrev);
                     prevLeafOrigin =
-                            Cms.optSafeString(
-                                            prevObj, com.pilipala.source.Warehouse.ORIGIN, "")
+                            Cms.optSafeString(prevObj, com.pilipala.source.Warehouse.ORIGIN, "")
                                     .trim();
                 }
             } catch (Throwable ignored) {
@@ -2137,8 +2136,7 @@ final class TvMultiSourceStore {
                         boolean stillListed = false;
                         for (int i = 0; i < freshDepots.length(); i++) {
                             JSONObject d = freshDepots.optJSONObject(i);
-                            if (d != null
-                                    && prevLeafOrigin.equals(d.optString("url", "").trim())) {
+                            if (d != null && prevLeafOrigin.equals(d.optString("url", "").trim())) {
                                 stillListed = true;
                                 break;
                             }

@@ -1218,10 +1218,7 @@ public final class Cms {
     }
 
     static Config parseConfig(
-            String text,
-            String origin,
-            JSONObject[] sourceObject,
-            Warehouse.Reader warehouseReader)
+            String text, String origin, JSONObject[] sourceObject, Warehouse.Reader warehouseReader)
             throws Exception {
         if (configExceedsLimit(text)) {
             throw new IOException("配置超过 16 MB 限制");

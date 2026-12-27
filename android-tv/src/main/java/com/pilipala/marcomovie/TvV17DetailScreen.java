@@ -1421,8 +1421,7 @@ final class TvV17DetailScreen {
         SeriesScrapeStore.OverrideRecord initOv =
                 SeriesScrapeStore.load(
                         a, site != null ? site.key : "", video.id, video.title, video.year);
-        boolean autoLogoDisabled =
-                initOv != null && (initOv.scrapeDisabled || initOv.logoDisabled);
+        boolean autoLogoDisabled = initOv != null && (initOv.scrapeDisabled || initOv.logoDisabled);
         if (autoLogoDisabled && !headerLogoUrl.isEmpty()) {
             setTitleLogoUrl("");
         }

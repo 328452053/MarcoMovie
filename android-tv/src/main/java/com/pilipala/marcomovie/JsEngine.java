@@ -52,8 +52,7 @@ public final class JsEngine implements SourceEngine {
     private final Map<String, String> modules = new HashMap<>();
     private final Object approvedExt;
     private final Map<String, String> approvedNetdiskCredentials;
-    private final TvSpiderHttpGate.SessionScope httpSession =
-            TvSpiderHttpGate.GLOBAL.newSession();
+    private final TvSpiderHttpGate.SessionScope httpSession = TvSpiderHttpGate.GLOBAL.newSession();
     private QuickJSContext context;
     private QuickJsDeadline nativeDeadline;
     private final long operationTimeoutMillis;
@@ -1298,9 +1297,7 @@ public final class JsEngine implements SourceEngine {
                                     android.text.TextUtils.join(", ", h.getValue()));
                     byte[] bytes;
                     InputStream stream =
-                            code >= 400
-                                    ? connection.getErrorStream()
-                                    : connection.getInputStream();
+                            code >= 400 ? connection.getErrorStream() : connection.getInputStream();
                     String compression = connection.getContentEncoding();
                     if (stream != null && "gzip".equalsIgnoreCase(compression))
                         stream = new java.util.zip.GZIPInputStream(stream);

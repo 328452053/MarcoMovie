@@ -460,8 +460,7 @@ public final class CheckedScript {
                             || next.getHost().isEmpty()
                             || next.getRawUserInfo() != null
                             || next.getPort() > 65535
-                            || next.getPort() == 0)
-                        throw new ImportError("脚本订阅跳转地址无效");
+                            || next.getPort() == 0) throw new ImportError("脚本订阅跳转地址无效");
                     boolean sameAsInitial = sameOrigin(initial, next);
                     if (!allowCrossOriginPayloadRedirect) {
                         boolean safeUpgrade =

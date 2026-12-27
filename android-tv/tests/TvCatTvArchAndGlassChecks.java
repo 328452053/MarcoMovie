@@ -60,7 +60,8 @@ public final class TvCatTvArchAndGlassChecks {
 
             Object idleSpider = new Object();
             AtomicInteger idleDestroyCount = new AtomicInteger(0);
-            boolean immediate = reaper.scheduleDestroy(idleSpider, idleDestroyCount::incrementAndGet);
+            boolean immediate =
+                    reaper.scheduleDestroy(idleSpider, idleDestroyCount::incrementAndGet);
             check(
                     immediate && idleDestroyCount.get() == 1 && reaper.trackedCount() == 0,
                     "TvSpiderReaper destroys idle spider immediately and cleans tracking table");
@@ -191,7 +192,9 @@ public final class TvCatTvArchAndGlassChecks {
             } catch (IOException e) {
                 rejectedByCap = e.getMessage() != null && e.getMessage().contains("上限");
             }
-            check(rejectedByCap, "TvSpiderHttpGate rejects excess requests when pending queue full");
+            check(
+                    rejectedByCap,
+                    "TvSpiderHttpGate rejects excess requests when pending queue full");
 
             CountDownLatch abortHookLatch = new CountDownLatch(1);
             sess1.registerAbortHook(abortHookLatch::countDown);
@@ -224,7 +227,8 @@ public final class TvCatTvArchAndGlassChecks {
         jar.storeResponseCookies(
                 apiUri,
                 TvSpiderHttpGate.singletonHeader(
-                        "Set-Cookie", "sid=abc123; Domain=media.test; Path=/v1; Secure; Max-Age=60"),
+                        "Set-Cookie",
+                        "sid=abc123; Domain=media.test; Path=/v1; Secure; Max-Age=60"),
                 t0);
         jar.storeResponseCookies(
                 apiUri,
@@ -251,15 +255,13 @@ public final class TvCatTvArchAndGlassChecks {
         // 3. TvSpiderBootGuard: crash breadcrumb promotion, threshold quarantine, TTL expiry
         // =========================================================================
         TvSpiderBootGuard.InMemoryStore bootStore = new TvSpiderBootGuard.InMemoryStore();
-        TvSpiderBootGuard guardProc1 =
-                new TvSpiderBootGuard(bootStore, "proc-1", 2, 60_000L);
+        TvSpiderBootGuard guardProc1 = new TvSpiderBootGuard(bootStore, "proc-1", 2, 60_000L);
         String badJarSha = "deadbeef0123456789abcdef";
         String goodJarSha = "0123456789abcdefdeadbeef";
         // Simulate process-1 crashing natively mid-init (beginJarInit never completes)
         guardProc1.beginJarInit(badJarSha, 10_000L);
         // Simulate process-2 booting with the same persisted store
-        TvSpiderBootGuard guardProc2 =
-                new TvSpiderBootGuard(bootStore, "proc-2", 2, 60_000L);
+        TvSpiderBootGuard guardProc2 = new TvSpiderBootGuard(bootStore, "proc-2", 2, 60_000L);
         check(
                 !guardProc2.isQuarantined(badJarSha, 15_000L)
                         && guardProc2.failureCount(badJarSha) == 1,
@@ -350,7 +352,8 @@ public final class TvCatTvArchAndGlassChecks {
         TvNextEpisodePreloader preloader =
                 new TvNextEpisodePreloader(fakeClock::get, null, null, 0L, 15_000L, 60_000L);
         check(
-                TvNextEpisodePreloader.shouldPrefetch(false, false, false, true, false, 100_000L, 0L)
+                TvNextEpisodePreloader.shouldPrefetch(
+                                false, false, false, true, false, 100_000L, 0L)
                         && !TvNextEpisodePreloader.shouldPrefetch(
                                 true, false, false, true, false, 100_000L, 0L)
                         && !TvNextEpisodePreloader.shouldPrefetch(
@@ -490,7 +493,8 @@ public final class TvCatTvArchAndGlassChecks {
                 TvIosFrostedGlassDrawable.resolveCoatColors(TvGlassTier.TIER_CINEMA, false);
         int[] minimalCoat =
                 TvIosFrostedGlassDrawable.resolveCoatColors(TvGlassTier.TIER_MINIMAL, true);
-        int[] cinemaRim = TvIosFrostedGlassDrawable.resolveFresnelRimColors(TvGlassTier.TIER_CINEMA);
+        int[] cinemaRim =
+                TvIosFrostedGlassDrawable.resolveFresnelRimColors(TvGlassTier.TIER_CINEMA);
         int topVideoAlpha = (overVideoCinema[0] >>> 24) & 0xFF;
         int topUiAlpha = (overUiCinema[0] >>> 24) & 0xFF;
         int minimalAlpha = (minimalCoat[0] >>> 24) & 0xFF;
@@ -526,9 +530,9 @@ public final class TvCatTvArchAndGlassChecks {
         String pbNorm = pbSrc.replaceAll("\\s+", " ");
         check(
                 pbNorm.contains("a.playRequestSequencer.next(")
-                        && pbNorm.contains("claimParkedKernelIfCompatible(")
-                        && pbNorm.contains("onMainPlayerBuffering( buf)")
-                                || pbNorm.contains("onMainPlayerBuffering(buf)"),
+                                && pbNorm.contains("claimParkedKernelIfCompatible(")
+                                && pbNorm.contains("onMainPlayerBuffering( buf)")
+                        || pbNorm.contains("onMainPlayerBuffering(buf)"),
                 "Direction 2 playRequestSequencer, kernel reuse, and preloader buffering yield are"
                         + " wired into PlaybackController");
         check(
@@ -616,28 +620,53 @@ public final class TvCatTvArchAndGlassChecks {
                         + " prefetch");
         preloader.shutdown();
         check(
-                !preloader.schedule(
-                        "after_shutdown",
-                        false,
-                        false,
-                        false,
-                        c -> null),
+                !preloader.schedule("after_shutdown", false, false, false, c -> null),
                 "Adversarial M4: TvNextEpisodePreloader.schedule after shutdown safely returns"
                         + " false");
 
         // Adversarial H3: kernel reuse rejects non-empty DRM and changed playback prefs signature
         TvKernelReusePolicy.SessionSpec prefSigA =
                 new TvKernelReusePolicy.SessionSpec(
-                        "siteA", "vod100", false, false, 0, false, false, false, false, "", false,
+                        "siteA",
+                        "vod100",
+                        false,
+                        false,
+                        0,
+                        false,
+                        false,
+                        false,
+                        false,
+                        "",
+                        false,
                         "60|false|true|0");
         TvKernelReusePolicy.SessionSpec prefSigB =
                 new TvKernelReusePolicy.SessionSpec(
-                        "siteA", "vod100", false, false, 0, false, false, false, false, "", false,
+                        "siteA",
+                        "vod100",
+                        false,
+                        false,
+                        0,
+                        false,
+                        false,
+                        false,
+                        false,
+                        "",
+                        false,
                         "120|true|true|0");
         TvKernelReusePolicy.SessionSpec drmSame =
                 new TvKernelReusePolicy.SessionSpec(
-                        "siteA", "vod100", false, false, 0, false, false, false, false, "widevine",
-                        false, "60|false|true|0");
+                        "siteA",
+                        "vod100",
+                        false,
+                        false,
+                        0,
+                        false,
+                        false,
+                        false,
+                        false,
+                        "widevine",
+                        false,
+                        "60|false|true|0");
         check(
                 !TvKernelReusePolicy.canReuseMedia3Kernel(prefSigA, prefSigB, false, false)
                         && !TvKernelReusePolicy.canReuseMedia3Kernel(
@@ -672,10 +701,8 @@ public final class TvCatTvArchAndGlassChecks {
         long dur45m = 45L * 60_000L; // 2,700,000 ms
         long outroAt42m = 42L * 60_000L; // 2,520,000 ms (3m outro)
         check(
-                TvSeamlessEpisodeCoordinator.resolveEffectiveEndMs(dur45m, outroAt42m)
-                                == outroAt42m
-                        && TvSeamlessEpisodeCoordinator.resolveEffectiveEndMs(dur45m, 0L)
-                                == dur45m
+                TvSeamlessEpisodeCoordinator.resolveEffectiveEndMs(dur45m, outroAt42m) == outroAt42m
+                        && TvSeamlessEpisodeCoordinator.resolveEffectiveEndMs(dur45m, 0L) == dur45m
                         && !TvSeamlessEpisodeCoordinator.shouldTriggerNextPrefetch(
                                 outroAt42m - 80_000L, dur45m, outroAt42m)
                         && TvSeamlessEpisodeCoordinator.shouldTriggerNextPrefetch(
@@ -686,10 +713,8 @@ public final class TvCatTvArchAndGlassChecks {
         // Short 90s clip triggers at 15s (90s - 75s), unknown duration triggers at 30s
         check(
                 TvSeamlessEpisodeCoordinator.shouldTriggerNextPrefetch(15_000L, 90_000L, 0L)
-                        && !TvSeamlessEpisodeCoordinator.shouldTriggerNextPrefetch(
-                                10_000L, 0L, 0L)
-                        && TvSeamlessEpisodeCoordinator.shouldTriggerNextPrefetch(
-                                30_000L, 0L, 0L),
+                        && !TvSeamlessEpisodeCoordinator.shouldTriggerNextPrefetch(10_000L, 0L, 0L)
+                        && TvSeamlessEpisodeCoordinator.shouldTriggerNextPrefetch(30_000L, 0L, 0L),
                 "TvSeamlessEpisodeCoordinator handles short episodes and unknown-duration streams");
 
         // Aged > 4m cached URL refreshes within final 45s before effective end
@@ -738,7 +763,8 @@ public final class TvCatTvArchAndGlassChecks {
 
         // Intro/History start offset coupling & short-clip EOF guard
         check(
-                TvSeamlessEpisodeCoordinator.resolveNextStartPositionMs(320_000, 90_000, 2_700_000, true)
+                TvSeamlessEpisodeCoordinator.resolveNextStartPositionMs(
+                                        320_000, 90_000, 2_700_000, true)
                                 == 320_000
                         && TvSeamlessEpisodeCoordinator.resolveNextStartPositionMs(
                                         0, 90_000, 2_700_000, true)
@@ -847,7 +873,8 @@ public final class TvCatTvArchAndGlassChecks {
                 touchSrc.contains("void detach()")
                         && touchSrc.contains("removeOnWindowFocusChangeListener(")
                         && mainSrc.contains("playerRootLayoutListener")
-                        && pbSrc.contains("removeOnLayoutChangeListener(a.playerRootLayoutListener)"),
+                        && pbSrc.contains(
+                                "removeOnLayoutChangeListener(a.playerRootLayoutListener)"),
                 "Adversarial S-3.1/3.2: TouchPlayerGesture.detach() and single-slot"
                         + " playerRootLayoutListener prevent view listener leaks across switches");
         check(
@@ -1007,7 +1034,8 @@ public final class TvCatTvArchAndGlassChecks {
                 mainSrc.contains("void cancelDetailPrefetch()")
                         && homeSrc.contains("a.cancelDetailPrefetch()")
                         && qEngineSrc.contains("public String detailPrefetch(String id)")
-                        && qEngineSrc.contains("public String playerPrefetch(String flag, String id)")
+                        && qEngineSrc.contains(
+                                "public String playerPrefetch(String flag, String id)")
                         && homeSrc.contains("home.tabIds.containsKey(focus)")
                         && homeSrc.contains("if (catWorker.get() == timedOutWorker)")
                         && homeSrc.contains("shouldRetrySilentEmptyCategory(")
@@ -1054,7 +1082,10 @@ public final class TvCatTvArchAndGlassChecks {
                 TvNextEpisodePreloader.isEligibleForSeamlessSpiderPrefetch(
                                 cspVodSite, epOpaqueSpiderId, "https://cdn.vod.test/ep1.m3u8", true)
                         && !TvNextEpisodePreloader.isEligibleForSeamlessSpiderPrefetch(
-                                cspVodSite, epOpaqueSpiderId, "http://127.0.0.1:41351/file.mkv", true)
+                                cspVodSite,
+                                epOpaqueSpiderId,
+                                "http://127.0.0.1:41351/file.mkv",
+                                true)
                         && TvNextEpisodePreloader.isEligibleForSeamlessSpiderPrefetch(
                                 cspVodSite,
                                 epOpaqueSpiderId,
@@ -1068,7 +1099,10 @@ public final class TvCatTvArchAndGlassChecks {
                                 true,
                                 true)
                         && !TvNextEpisodePreloader.isEligibleForSeamlessSpiderPrefetch(
-                                cspVodSite, epOpaqueSpiderId, "https://cdn.vod.test/ep1.m3u8", false)
+                                cspVodSite,
+                                epOpaqueSpiderId,
+                                "https://cdn.vod.test/ep1.m3u8",
+                                false)
                         && !TvNextEpisodePreloader.isEligibleForSeamlessSpiderPrefetch(
                                 embySite, epNormal, "https://emby.test/stream", true)
                         && TvNextEpisodePreloader.isSafeExternalLoopbackProxyUrl(
@@ -1138,8 +1172,7 @@ public final class TvCatTvArchAndGlassChecks {
                                 "TvClearLogoResolver.rememberCachedLogoBitmap(activeLogoUri,"
                                         + " activeLogoBitmap)")
                         && playerChromeSrc.contains("primaryTarget.isShowingClearLogo()")
-                        && playerChromeSrc.contains(
-                                "ImmersivePoster.mergeResolvedLogoIntoBundle("),
+                        && playerChromeSrc.contains("ImmersivePoster.mergeResolvedLogoIntoBundle("),
                 "Live-TV Player ClearLogo Fix: history entries preserve mediaYear, Detail->Player"
                         + " bridges yearless-to-dated ClearLogo cache safely without cross-year"
                         + " remake collisions, PRE_PLAYBACK_TRIM retains active ClearLogo bitmap,"

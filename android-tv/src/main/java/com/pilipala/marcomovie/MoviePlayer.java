@@ -278,8 +278,7 @@ public class MoviePlayer {
                                                 if (ref == null || ref.trim().isEmpty()) {
                                                     rb = req.newBuilder();
                                                     rb.header(
-                                                            "Referer",
-                                                            "https://www.bilibili.com/");
+                                                            "Referer", "https://www.bilibili.com/");
                                                 }
                                                 String ua = req.header("User-Agent");
                                                 if (isGenericAppUserAgent(ua)) {
@@ -1200,8 +1199,10 @@ public class MoviePlayer {
                                 @Override
                                 public void onLoadError(
                                         EventTime time,
-                                        androidx.media3.exoplayer.source.LoadEventInfo loadEventInfo,
-                                        androidx.media3.exoplayer.source.MediaLoadData mediaLoadData,
+                                        androidx.media3.exoplayer.source.LoadEventInfo
+                                                loadEventInfo,
+                                        androidx.media3.exoplayer.source.MediaLoadData
+                                                mediaLoadData,
                                         java.io.IOException error,
                                         boolean wasCanceled) {
                                     if (released
@@ -1215,7 +1216,9 @@ public class MoviePlayer {
                                     if (failedToken == null || failedToken.isEmpty()) return;
                                     boolean fatal =
                                             error instanceof androidx.media3.common.ParserException
-                                                    || error instanceof java.io.FileNotFoundException;
+                                                    || error
+                                                            instanceof
+                                                            java.io.FileNotFoundException;
                                     if (!fatal) {
                                         for (Throwable c = error; c != null; c = c.getCause()) {
                                             if (c
@@ -1253,11 +1256,13 @@ public class MoviePlayer {
                                                 () -> {
                                                     if (released
                                                             || exo == null
-                                                            || !failedToken.equals(queuedMediaToken)) {
+                                                            || !failedToken.equals(
+                                                                    queuedMediaToken)) {
                                                         return;
                                                     }
                                                     if (exo.getMediaItemCount() > 1
-                                                            && exo.getCurrentMediaItemIndex() == 0) {
+                                                            && exo.getCurrentMediaItemIndex()
+                                                                    == 0) {
                                                         dropQueuedNextOnMain(failedToken);
                                                     }
                                                 });
@@ -1567,7 +1572,9 @@ public class MoviePlayer {
 
                                 @Override
                                 public void onVideoSizeChanged(VideoSize size) {
-                                    if (!released && !awaitingNextMediaSource && sizeListener != null)
+                                    if (!released
+                                            && !awaitingNextMediaSource
+                                            && sizeListener != null)
                                         sizeListener.onVideoSizeChanged(
                                                 MoviePlayer.this,
                                                 Math.round(size.width * size.pixelWidthHeightRatio),
@@ -1621,8 +1628,10 @@ public class MoviePlayer {
                                                             mediaMime, epName, uri)) {
                                                 hlsFallbackAttempted = true;
                                                 mediaMime = MimeTypes.APPLICATION_M3U8;
-                                                long resumePos = Math.max(0L, exo.getCurrentPosition());
-                                                if (resumePos <= 0L && lastRequestedSeekTargetMs > 0) {
+                                                long resumePos =
+                                                        Math.max(0L, exo.getCurrentPosition());
+                                                if (resumePos <= 0L
+                                                        && lastRequestedSeekTargetMs > 0) {
                                                     resumePos = lastRequestedSeekTargetMs;
                                                 }
                                                 try {
@@ -1657,8 +1666,10 @@ public class MoviePlayer {
                                                         ambiguousMediaName
                                                                 ? MediaContentProbe.BINARY
                                                                 : null;
-                                                long resumePos = Math.max(0L, exo.getCurrentPosition());
-                                                if (resumePos <= 0L && lastRequestedSeekTargetMs > 0) {
+                                                long resumePos =
+                                                        Math.max(0L, exo.getCurrentPosition());
+                                                if (resumePos <= 0L
+                                                        && lastRequestedSeekTargetMs > 0) {
                                                     resumePos = lastRequestedSeekTargetMs;
                                                 }
                                                 try {
@@ -1837,7 +1848,8 @@ public class MoviePlayer {
                 () -> {
                     if (released || exo == null) return null;
                     boolean disable =
-                            shouldDisableVideoTrackOnSurfaceInvalid(released, dv5GlToneMap, invalid);
+                            shouldDisableVideoTrackOnSurfaceInvalid(
+                                    released, dv5GlToneMap, invalid);
                     if (disable) {
                         setSurface(null);
                         // On API 23+ active playback, Media3 setVideoSurface(null) routes safely to
@@ -1958,8 +1970,7 @@ public class MoviePlayer {
                                 androidx.media3.common.PlaybackParameters.DEFAULT);
                         exo.setRepeatMode(Player.REPEAT_MODE_OFF);
                         exo.setVolume(1.0f);
-                        exo.setSeekParameters(
-                                androidx.media3.exoplayer.SeekParameters.DEFAULT);
+                        exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.DEFAULT);
                         firstFrameRenderedOnCurrentSurface = false;
                         videoOutputInvalid = false;
                         readySent = false;
@@ -2316,7 +2327,8 @@ public class MoviePlayer {
                         if (released || exo == null) return null;
                         if (awaitingNextMediaSource) {
                             // Defer playWhenReady until startExoPrepare() installs the new episode
-                            // MediaSource so Episode 1 never resumes audio/video during async probe.
+                            // MediaSource so Episode 1 never resumes audio/video during async
+                            // probe.
                             pendingPlayWhenReady = true;
                         } else {
                             exo.setPlayWhenReady(true);
@@ -3303,6 +3315,7 @@ public class MoviePlayer {
             CrashReportStore.clearPreApi30BreadcrumbSyncIfSamePid(context);
         }
     }
+
     private final Runnable flushCoalescedSeekTask =
             () -> {
                 int target = coalescedSeekTargetMs;
@@ -4176,7 +4189,8 @@ public class MoviePlayer {
     }
 
     private MediaItem mediaItem(Uri address, boolean usingLocalClearKey) throws Exception {
-        return buildMediaItemFor(address, options, mediaMime, explicitMediaMime, usingLocalClearKey, null);
+        return buildMediaItemFor(
+                address, options, mediaMime, explicitMediaMime, usingLocalClearKey, null);
     }
 
     private static MediaItem buildMediaItemFor(
@@ -4218,8 +4232,7 @@ public class MoviePlayer {
             for (int i = 0; i < subtitles.length(); i++) {
                 org.json.JSONObject sub = subtitles.optJSONObject(i);
                 if (sub == null || sub.optString("url").isEmpty()) continue;
-                boolean isDefault =
-                        sub.optBoolean("preferSelect", false) || i == lastValid;
+                boolean isDefault = sub.optBoolean("preferSelect", false) || i == lastValid;
                 tracks.add(
                         new MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.optString("url")))
                                 .setMimeType(
@@ -4396,14 +4409,11 @@ public class MoviePlayer {
                         .setTsExtractorFlags(
                                 androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
                                                 .FLAG_ALLOW_NON_IDR_KEYFRAMES
-                                        | androidx.media3.extractor.ts
-                                                .DefaultTsPayloadReaderFactory
+                                        | androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
                                                 .FLAG_DETECT_ACCESS_UNITS
-                                        | androidx.media3.extractor.ts
-                                                .DefaultTsPayloadReaderFactory
+                                        | androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
                                                 .FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS
-                                        | androidx.media3.extractor.ts
-                                                .DefaultTsPayloadReaderFactory
+                                        | androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
                                                 .FLAG_IGNORE_SPLICE_INFO_STREAM);
         androidx.media3.extractor.ExtractorsFactory containers =
                 wrapDisguisedMp3Extractors(extractors, subtitleParsers);
@@ -4448,8 +4458,10 @@ public class MoviePlayer {
                 resolvedMime = MimeTypes.APPLICATION_MPD;
             }
         }
-        if (outResolvedMime != null && outResolvedMime.length > 0) outResolvedMime[0] = resolvedMime;
-        if (outExplicitMime != null && outExplicitMime.length > 0) outExplicitMime[0] = explicitMime;
+        if (outResolvedMime != null && outResolvedMime.length > 0)
+            outResolvedMime[0] = resolvedMime;
+        if (outExplicitMime != null && outExplicitMime.length > 0)
+            outExplicitMime[0] = explicitMime;
 
         MediaItem item =
                 buildMediaItemFor(
@@ -4612,7 +4624,8 @@ public class MoviePlayer {
             boolean[] expHolder = new boolean[1];
             if (uri != null) {
                 buildStandaloneQueuedSource(
-                        "active", uri, headers, options, fHolder, sHolder, dHolder, mHolder, expHolder);
+                        "active", uri, headers, options, fHolder, sHolder, dHolder, mHolder,
+                        expHolder);
                 if (fHolder[0] != null) mediaSourceFactory = fHolder[0];
                 if (sHolder[0] != null) subtitleDataSourceFactory = sHolder[0];
                 directMovieFactory = dHolder[0];
@@ -4642,10 +4655,8 @@ public class MoviePlayer {
         lastRateTimeMs = 0L;
         lastMeasuredBytesPerSec = -1L;
         trackUpstreamProxyBytes = inProcProxy;
-        upstreamProxyBaselineBytes =
-                inProcProxy ? MediaDiskCache.totalUpstreamNetworkBytes() : 0L;
-        transferCounterInstalled =
-                !inProcProxy && !NetworkSpeedMonitor.isLocalMediaUrl(addrStr);
+        upstreamProxyBaselineBytes = inProcProxy ? MediaDiskCache.totalUpstreamNetworkBytes() : 0L;
+        transferCounterInstalled = !inProcProxy && !NetworkSpeedMonitor.isLocalMediaUrl(addrStr);
         contentLengthBytes = uri != null ? resolveLocalContentLength(uri) : -1L;
         selectedSourceVideoFormat = null;
         firstFrameMs = 0L;
@@ -4677,7 +4688,11 @@ public class MoviePlayer {
      *     the queued item was not ready or transition failed.
      */
     int advanceToQueuedMediaSource(final String expectedToken, final int overrideStartPositionMs) {
-        if (exo == null || released || dv5GlToneMap || expectedToken == null || expectedToken.isEmpty()) {
+        if (exo == null
+                || released
+                || dv5GlToneMap
+                || expectedToken == null
+                || expectedToken.isEmpty()) {
             return -1;
         }
         return onMain(

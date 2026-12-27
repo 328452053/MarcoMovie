@@ -70,6 +70,7 @@ public static void start(android.content.Context c,String a,String b,String d)th
                     ROOT / 'shared/java/com/pilipala/emby/CheckedScript.java',
                     ROOT / 'shared/java/com/pilipala/catpaw/CatPawHost.java',
                     *(SRC / name for name in ('Cms.java', 'RequestScope.java', 'SourceEngine.java', 'CspEngine.java',
+                                               'TvSpiderBootGuard.java', 'TvSpiderReaper.java', 'TvTitleNormalizer.java', 'PanSearchSupport.java',
                                                'TvFtyQuarkSession.java', 'TvFtyBaiduStream.java', 'TvCloudShareResolver.java', 'TvUcTvOpenApi.java',
                                                'GuardEngine.java', 'DrpyEngine.java', 'MediaOptions.java', 'ProxyAddress.java',
                                                'Prefs.java', 'AppLog.java')),

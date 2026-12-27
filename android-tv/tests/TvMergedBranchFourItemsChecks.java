@@ -163,10 +163,12 @@ public final class TvMergedBranchFourItemsChecks {
                 "TvWebViewCompat enforces LAYER_TYPE_SOFTWARE on API < 26 only");
 
         check(
-                TvWebViewCompat.isFatalWebViewThrowable(new UnsatisfiedLinkError("libwebviewchromium.so"))
+                TvWebViewCompat.isFatalWebViewThrowable(
+                                new UnsatisfiedLinkError("libwebviewchromium.so"))
                         && TvWebViewCompat.isFatalWebViewThrowable(
                                 new RuntimeException("Failed to load WebView provider"))
-                        && !TvWebViewCompat.isFatalWebViewThrowable(new IOException("read timed out")),
+                        && !TvWebViewCompat.isFatalWebViewThrowable(
+                                new IOException("read timed out")),
                 "TvWebViewCompat distinguishes fatal WebView linkage errors from transient IO errors");
 
         // Refcounted GuardToken safety (overlapping acquires + idempotent close)
@@ -184,7 +186,8 @@ public final class TvMergedBranchFourItemsChecks {
         String fnosDialogSrc = readText(tvJava.resolve("TvFnosConnectDialog.java"));
         check(
                 wvCompatSrc.contains("private static final class Api26WebViewHelper")
-                        && wvCompatSrc.contains("if (ctx != null) {\n            cachedProbe = res;")
+                        && wvCompatSrc.contains(
+                                "if (ctx != null) {\n            cachedProbe = res;")
                         && catPawSettingsSrc.contains("TvWebViewCompat.acquireNativeGuard(")
                         && fnosDialogSrc.contains("TvWebViewCompat.acquireNativeGuard("),
                 "TvWebViewCompat isolates API 26 lookup, avoids null-ctx cache poison, and guards CatPawSettings/TvFnosConnectDialog");
@@ -227,7 +230,8 @@ public final class TvMergedBranchFourItemsChecks {
                 "MoviePlayer expands TS timestamp search window for VOD/Blu-ray while keeping Live light");
 
         check(
-                MoviePlayer.shouldRecoverUnexpectedZeroSnapback(120_000, 0L, 3_600_000L, true, false)
+                MoviePlayer.shouldRecoverUnexpectedZeroSnapback(
+                                120_000, 0L, 3_600_000L, true, false)
                         && MoviePlayer.shouldRecoverUnexpectedZeroSnapback(
                                 120_000, 1_800L, 3_600_000L, true, false)
                         && !MoviePlayer.shouldRecoverUnexpectedZeroSnapback(
@@ -255,14 +259,14 @@ public final class TvMergedBranchFourItemsChecks {
 
         check(
                 MediaDiskCache.parseRequestedRangeStart("bytes=0-524287") == 0L
-                        && MediaDiskCache.parseRequestedRangeStart("bytes=1200000000-") == 1200000000L
+                        && MediaDiskCache.parseRequestedRangeStart("bytes=1200000000-")
+                                == 1200000000L
                         && MediaDiskCache.shouldDowngrade416ToFullStream("bytes=0-524287")
                         && !MediaDiskCache.shouldDowngrade416ToFullStream("bytes=1200000000-")
                         && !MediaDiskCache.shouldDowngrade416ToFullStream("bytes=-50000")
                         && MediaDiskCache.shouldRejectIgnoredNonZeroRange200(
                                 200, "bytes=5000000-5262143")
-                        && !MediaDiskCache.shouldRejectIgnoredNonZeroRange200(
-                                200, "bytes=0-524287")
+                        && !MediaDiskCache.shouldRejectIgnoredNonZeroRange200(200, "bytes=0-524287")
                         && !MediaDiskCache.shouldRejectIgnoredNonZeroRange200(
                                 206, "bytes=5000000-5262143")
                         && !MediaDiskCache.resolveCold200RangeSupported("none", 500_000_000L)
@@ -282,7 +286,8 @@ public final class TvMergedBranchFourItemsChecks {
                     String range = ex.getRequestHeaders().getFirst("Range");
                     if (range == null || range.isEmpty()) {
                         fullByteZeroReqs.incrementAndGet();
-                        byte[] payload = "BYTE_ZERO_BAD_FALLBACK".getBytes(StandardCharsets.US_ASCII);
+                        byte[] payload =
+                                "BYTE_ZERO_BAD_FALLBACK".getBytes(StandardCharsets.US_ASCII);
                         ex.sendResponseHeaders(200, payload.length);
                         try (OutputStream os = ex.getResponseBody()) {
                             os.write(payload);
@@ -341,30 +346,37 @@ public final class TvMergedBranchFourItemsChecks {
         String moviePlayerSrc = readText(tvJava.resolve("MoviePlayer.java"));
         String mpvPlayerSrc = readText(tvJava.resolve("MpvPlayer.java"));
         String controlsSrc = readText(tvJava.resolve("PlaybackControls.java"));
-        int loadfileIdx = mpvPlayerSrc.indexOf("new String[] {\"loadfile\", targetPath, \"replace\"}");
+        int loadfileIdx =
+                mpvPlayerSrc.indexOf("new String[] {\"loadfile\", targetPath, \"replace\"}");
         int afterLoadfileEnd = Math.min(mpvPlayerSrc.length(), loadfileIdx + 220);
         String afterLoadfile =
                 loadfileIdx >= 0 ? mpvPlayerSrc.substring(loadfileIdx, afterLoadfileEnd) : "";
         check(
-                moviePlayerSrc.contains("resolveTsTimestampSearchBytes(liveStream, mountedBlurayStream)")
+                moviePlayerSrc.contains(
+                                "resolveTsTimestampSearchBytes(liveStream, mountedBlurayStream)")
                         && moviePlayerSrc.contains("exoPendingSeekGen != recoveryGen")
                         && moviePlayerSrc.contains("lastRequestedSeekTargetMs = -1;")
-                        && moviePlayerSrc.contains("resumePos > 0L\n                                                                    ? resumePos\n                                                                    : C.TIME_UNSET")
+                        && moviePlayerSrc.contains(
+                                "resumePos > 0L\n                                                                    ? resumePos\n                                                                    : C.TIME_UNSET")
                         && mpvPlayerSrc.contains("initialStartPosMs")
                         && !afterLoadfile.contains("setPropertyString(\"start\", \"none\")")
                         && mpvPlayerSrc.contains("MPVLib.setPropertyString(\"start\", \"none\")")
                         && mpvPlayerSrc.contains("if (pendingStartMs >= 0)")
                         && mpvPlayerSrc.contains("MPVLib.setOptionString(\"config\", \"yes\")")
                         && mpvPlayerSrc.contains("MPVLib.setOptionString(\"config-dir\",")
-                        && controlsSrc.contains("if (seekFramePreview != null || seekPreviewAnchor != null)")
-                        && controlsSrc.contains("void recordUserSeek(int targetMs) {\n        pendingResumeMs = 0;"),
+                        && controlsSrc.contains(
+                                "if (seekFramePreview != null || seekPreviewAnchor != null)")
+                        && controlsSrc.contains(
+                                "void recordUserSeek(int targetMs) {\n        pendingResumeMs = 0;"),
                 "MoviePlayer, MpvPlayer, and PlaybackControls fix start-race, snapback gen-guard, subfont config-dir, and user-seek resume clearing");
 
         // ------------------------------------------------------------------
         // Item 3: TV Module Manager Upgrade + China Mirrors + SHA-256 + Zip-Slip
         // ------------------------------------------------------------------
         List<TvModuleCatalog.ModuleSpec> presets = TvModuleCatalog.presetModules();
-        check(presets.size() == 5, "TvModuleCatalog exposes 5 verified preset downloadable modules");
+        check(
+                presets.size() == 5,
+                "TvModuleCatalog exposes 5 verified preset downloadable modules");
         boolean allHashesValid = true;
         boolean allHttps = true;
         boolean chinaMirrorsFirst = true;
@@ -394,14 +406,16 @@ public final class TvMergedBranchFourItemsChecks {
                 "Every preset module prioritizes China-accessible mirrors (TUNA PyPI / fastly jsDelivr) first");
         check(
                 !TvModuleCatalog.isAllowedDownloadUrl("http://example.com/a.whl", false)
-                        && !TvModuleCatalog.isAllowedDownloadUrl("http://127.0.0.1:8080/a.whl", false)
+                        && !TvModuleCatalog.isAllowedDownloadUrl(
+                                "http://127.0.0.1:8080/a.whl", false)
                         && !TvModuleCatalog.isAllowedDownloadUrl("https://127.0.0.1/a.whl", false)
                         && !TvModuleCatalog.isAllowedDownloadUrl("https://localhost/a.whl", false)
                         && TvModuleCatalog.isPrivateOrLoopbackHost("127.0.0.1")
                         && TvModuleCatalog.isPrivateOrLoopbackHost("10.0.0.1")
                         && TvModuleCatalog.isPrivateOrLoopbackHost("172.16.0.5")
                         && !TvModuleCatalog.isPrivateOrLoopbackHost("172.32.0.5")
-                        && TvModuleCatalog.isAllowedDownloadUrl("http://127.0.0.1:8080/a.whl", true),
+                        && TvModuleCatalog.isAllowedDownloadUrl(
+                                "http://127.0.0.1:8080/a.whl", true),
                 "TvModuleCatalog rejects non-HTTPS and private/loopback SSRF URLs in production");
 
         TvHardwareCapability.Report hiHw = makeHwReport(30, 4096, 3, false);
@@ -432,8 +446,7 @@ public final class TvMergedBranchFourItemsChecks {
                         });
         String goodWhlSha = sha256Hex(goodWhl);
         byte[] badBytes = "CORRUPTED_MIRROR_PAYLOAD".getBytes(StandardCharsets.UTF_8);
-        byte[] slipWhl =
-                buildZipBytes(new String[][] {{"../../escape.txt", "pwned"}});
+        byte[] slipWhl = buildZipBytes(new String[][] {{"../../escape.txt", "pwned"}});
         AtomicInteger mirror1Hits = new AtomicInteger(0);
         AtomicInteger mirror2Hits = new AtomicInteger(0);
         HttpServer modServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -530,11 +543,11 @@ public final class TvMergedBranchFourItemsChecks {
                             Collections.singletonList("demo_pkg/__init__.py"));
             boolean rejectedDowngrade = false;
             try {
-                TvModuleCatalog.downloadAndInstall(modTmp.toFile(), downgradeSpec, null, true, null);
+                TvModuleCatalog.downloadAndInstall(
+                        modTmp.toFile(), downgradeSpec, null, true, null);
             } catch (IOException expected) {
                 rejectedDowngrade =
-                        expected.getMessage() != null
-                                && expected.getMessage().contains("重定向");
+                        expected.getMessage() != null && expected.getMessage().contains("重定向");
             }
             check(
                     rejectedDowngrade,
@@ -565,7 +578,8 @@ public final class TvMergedBranchFourItemsChecks {
             try {
                 TvModuleCatalog.downloadAndInstall(modTmp.toFile(), corruptSpec, null, true, null);
             } catch (IOException expected) {
-                rejectedSha = expected.getMessage() != null && expected.getMessage().contains("SHA-256");
+                rejectedSha =
+                        expected.getMessage() != null && expected.getMessage().contains("SHA-256");
             }
             check(
                     rejectedSha && !TvModuleCatalog.isInstalled(modTmp.toFile(), corruptSpec),
@@ -601,7 +615,8 @@ public final class TvMergedBranchFourItemsChecks {
                         && runnerPy.contains("sys.modules.pop(mod_name, None)")
                         && nativePySrc.contains("private static File appFilesDir(")
                         && mpvPlayerSrc.contains("TvModuleCatalog.installedAnime4kShaders(context)")
-                        && mpvPlayerSrc.contains("TvModuleCatalog.installedSubtitleFontsDir(context)")
+                        && mpvPlayerSrc.contains(
+                                "TvModuleCatalog.installedSubtitleFontsDir(context)")
                         && mpvPlayerSrc.contains("\"sub-fonts-dir\"")
                         && modDialogSrc.contains("TvModuleCatalog.presetModules()")
                         && modDialogSrc.contains("TvModuleCatalog.evaluateCoreSuitability(")
@@ -634,11 +649,16 @@ public final class TvMergedBranchFourItemsChecks {
                         && !homeSrc.contains("0xfcffffff")
                         && glassSelSrc.contains("if (reducedTransparency)")
                         && homeSrc.contains("boolean collapseExpandedFiltersOnBack()")
-                        && homeSrc.contains("void chooseFromInlineFilterCategory(String categoryId)")
-                        && homeSrc.contains("void choose(String category, boolean user, boolean keepFiltersExpanded)")
-                        && homeSrc.contains("panSearchWorkbench.findViewWithTag(\"pan-search-primary\")")
-                        && inlineFiltersSrc.contains("void addCategoryRow(List<Cms.Category> categories)")
-                        && inlineFiltersSrc.contains("CATEGORY_CHIP_TAG_PREFIX = \"home-filter:cat-tab:\"")
+                        && homeSrc.contains(
+                                "void chooseFromInlineFilterCategory(String categoryId)")
+                        && homeSrc.contains(
+                                "void choose(String category, boolean user, boolean keepFiltersExpanded)")
+                        && homeSrc.contains(
+                                "panSearchWorkbench.findViewWithTag(\"pan-search-primary\")")
+                        && inlineFiltersSrc.contains(
+                                "void addCategoryRow(List<Cms.Category> categories)")
+                        && inlineFiltersSrc.contains(
+                                "CATEGORY_CHIP_TAG_PREFIX = \"home-filter:cat-tab:\"")
                         && inlineFiltersSrc.contains("centerChipInViewport(")
                         && inlineFiltersSrc.contains("signature.append(\"C|\")"),
                 "HomeScreen, InlineFilters, and GlassSelection wire Back-to-collapse, non-colliding cat-tab tags, layout-safe centering, pan-search focus, and reduced-transparency glass");

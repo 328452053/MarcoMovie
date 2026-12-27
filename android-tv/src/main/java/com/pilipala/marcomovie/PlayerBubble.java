@@ -179,7 +179,8 @@ final class PlayerBubble {
             panel.setPadding(a.dp(16), a.dp(16), a.dp(16), a.dp(12));
         }
         if (modernTv) {
-            panel.setBackground(TvGlassTier.createLiquidPanel(a, u * 22f, TvGlassTier.currentTier(a)));
+            panel.setBackground(
+                    TvGlassTier.createLiquidPanel(a, u * 22f, TvGlassTier.currentTier(a)));
         } else {
             android.graphics.drawable.GradientDrawable glass =
                     new android.graphics.drawable.GradientDrawable();

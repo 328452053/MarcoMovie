@@ -91,6 +91,7 @@ final class PanSearchHub {
             this.fetchedAtMs = fetchedAtMs;
         }
     }
+
     private static final Map<String, ShareItemRecord> SYNTHETIC_ITEMS =
             Collections.synchronizedMap(
                     new LinkedHashMap<String, ShareItemRecord>(64, 0.75f, true) {
@@ -781,8 +782,7 @@ final class PanSearchHub {
                         .append("&res=merge");
         if (page > 1) getUrl.append("&page=").append(page);
         if (!normalizedCloudTypes.isEmpty()) {
-            getUrl.append("&cloud_types=")
-                    .append(URLEncoder.encode(normalizedCloudTypes, "UTF-8"));
+            getUrl.append("&cloud_types=").append(URLEncoder.encode(normalizedCloudTypes, "UTF-8"));
         }
 
         String raw = null;

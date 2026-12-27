@@ -216,11 +216,7 @@ final class TvGlassTier {
      * white pill on focus.
      */
     static GradientDrawable createFrostedItemBg(
-            MainActivity a,
-            float radiusPx,
-            boolean focused,
-            boolean selected,
-            boolean primary) {
+            MainActivity a, float radiusPx, boolean focused, boolean selected, boolean primary) {
         boolean minimal = currentTier(a) == TIER_MINIMAL;
         int[] colors;
         int stroke;
@@ -230,15 +226,24 @@ final class TvGlassTier {
             stroke = 0xFFFFFFFF;
             strokeDp = 1.2f;
         } else if (primary) {
-            colors = minimal ? new int[] {0xF21E5FC2, 0xF2154794} : new int[] {0x782B7BF6, 0x5E1A5CD8};
+            colors =
+                    minimal
+                            ? new int[] {0xF21E5FC2, 0xF2154794}
+                            : new int[] {0x782B7BF6, 0x5E1A5CD8};
             stroke = minimal ? 0xAA84C5FF : 0x9299CEFF;
             strokeDp = 1.0f;
         } else if (selected) {
-            colors = minimal ? new int[] {0xF0383E4D, 0xF02B303D} : new int[] {0x32FFFFFF, 0x22FFFFFF};
+            colors =
+                    minimal
+                            ? new int[] {0xF0383E4D, 0xF02B303D}
+                            : new int[] {0x32FFFFFF, 0x22FFFFFF};
             stroke = 0x62FFFFFF;
             strokeDp = 0.95f;
         } else {
-            colors = minimal ? new int[] {0xEC2B2F3A, 0xEC232732} : new int[] {0x18FFFFFF, 0x10FFFFFF};
+            colors =
+                    minimal
+                            ? new int[] {0xEC2B2F3A, 0xEC232732}
+                            : new int[] {0x18FFFFFF, 0x10FFFFFF};
             stroke = 0x26FFFFFF;
             strokeDp = 0.8f;
         }

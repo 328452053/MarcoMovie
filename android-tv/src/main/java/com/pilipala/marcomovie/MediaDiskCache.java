@@ -1377,7 +1377,8 @@ public final class MediaDiskCache {
                         saveMeta(entryDir, meta);
                     }
                 } else if (code == 416) {
-                    // Transient 416 on cold probe must not poison persisted rangeSupported metadata.
+                    // Transient 416 on cold probe must not poison persisted rangeSupported
+                    // metadata.
                     meta.rangeSupported = false;
                 }
             }
@@ -1742,7 +1743,8 @@ public final class MediaDiskCache {
             String cr = upstream.response.header("Content-Range");
             long[] parsedCr = cr == null ? null : LocalProxy.parseContentRange(cr);
             // Strictly require a valid 0-based Content-Range with full total length; never fall
-            // back to 206 Content-Length (1 MiB), which would permanently truncate the cached movie.
+            // back to 206 Content-Length (1 MiB), which would permanently truncate the cached
+            // movie.
             if (parsedCr == null
                     || parsedCr[0] != 0L
                     || parsedCr[1] < 0L

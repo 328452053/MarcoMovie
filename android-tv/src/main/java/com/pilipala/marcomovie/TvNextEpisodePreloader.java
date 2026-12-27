@@ -269,8 +269,7 @@ final class TvNextEpisodePreloader {
         return findNextEpisode(line, current, false);
     }
 
-    static Cms.Episode findNextEpisode(
-            Cms.Line line, Cms.Episode current, boolean repeatPlaylist) {
+    static Cms.Episode findNextEpisode(Cms.Line line, Cms.Episode current, boolean repeatPlaylist) {
         if (line == null || line.episodes == null || line.episodes.isEmpty() || current == null) {
             return null;
         }
@@ -278,9 +277,7 @@ final class TvNextEpisodePreloader {
         if (idx < 0) {
             for (int i = 0; i < line.episodes.size(); i++) {
                 Cms.Episode e = line.episodes.get(i);
-                if (e != null
-                        && safeEq(e.name, current.name)
-                        && safeEq(e.url, current.url)) {
+                if (e != null && safeEq(e.name, current.name) && safeEq(e.url, current.url)) {
                     idx = i;
                     break;
                 }

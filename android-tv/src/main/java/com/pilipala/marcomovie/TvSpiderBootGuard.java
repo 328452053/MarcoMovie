@@ -250,7 +250,9 @@ final class TvSpiderBootGuard {
         promotedPreviousCrash = true;
         String rawPending = store.getString(KEY_PENDING_SHA, "");
         String pendingToken = store.getString(KEY_PENDING_TOKEN, "");
-        if (rawPending != null && !rawPending.trim().isEmpty() && !processToken.equals(pendingToken)) {
+        if (rawPending != null
+                && !rawPending.trim().isEmpty()
+                && !processToken.equals(pendingToken)) {
             long pendingAt = store.getLong(KEY_PENDING_AT, nowMs);
             store.remove(KEY_PENDING_SHA);
             store.remove(KEY_PENDING_TOKEN);
@@ -354,9 +356,7 @@ final class TvSpiderBootGuard {
         int fails = store.getInt(KEY_FAIL_PREFIX + sha, 0) + 1;
         store.putInt(KEY_FAIL_PREFIX + sha, fails);
         String cleanReason =
-                reason == null || reason.trim().isEmpty()
-                        ? "爬虫插件初始化连续失败"
-                        : reason.trim();
+                reason == null || reason.trim().isEmpty() ? "爬虫插件初始化连续失败" : reason.trim();
         if (cleanReason.length() > 160) cleanReason = cleanReason.substring(0, 160);
         store.putString(KEY_REASON_PREFIX + sha, cleanReason);
         if (fails >= quarantineThreshold) {

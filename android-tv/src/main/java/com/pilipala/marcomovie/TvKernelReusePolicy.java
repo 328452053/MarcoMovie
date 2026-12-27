@@ -74,7 +74,8 @@ final class TvKernelReusePolicy {
             this.compatibleOutput = compatibleOutput;
             this.softwareFallback = softwareFallback;
             this.audioSoftwareFallback = audioSoftwareFallback;
-            this.drmScheme = drmScheme == null ? "" : drmScheme.trim().toLowerCase(java.util.Locale.ROOT);
+            this.drmScheme =
+                    drmScheme == null ? "" : drmScheme.trim().toLowerCase(java.util.Locale.ROOT);
             this.blurayIso = blurayIso;
             this.playbackPrefsSignature =
                     playbackPrefsSignature == null ? "" : playbackPrefsSignature;

@@ -1315,8 +1315,7 @@ final class TvTmdbArtworkClient {
                             + URLEncoder.encode(query.trim(), "UTF-8")
                             + "&language=zh-CN&include_adult=false"
                             + (bearer ? "" : "&api_key=" + URLEncoder.encode(apiKey, "UTF-8"));
-            ApiJsonResponse res =
-                    httpGetApiJsonDetailed(url, bearer ? apiKey : "", 2600, 3200);
+            ApiJsonResponse res = httpGetApiJsonDetailed(url, bearer ? apiKey : "", 2600, 3200);
             if (!res.isSuccessJson()) return empty;
             return parseTmdbSearchCandidates(res.body, getImageBaseUrl(ctx));
         } catch (Exception ignored) {

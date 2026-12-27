@@ -151,7 +151,9 @@ final class TvSpiderHttpGate {
                     if (remainingNs <= 0L) {
                         throw new IOException("等待来源网络并发槽位超时");
                     }
-                    long waitMs = Math.max(1L, Math.min(250L, TimeUnit.NANOSECONDS.toMillis(remainingNs)));
+                    long waitMs =
+                            Math.max(
+                                    1L, Math.min(250L, TimeUnit.NANOSECONDS.toMillis(remainingNs)));
                     gateLock.wait(waitMs);
                 }
                 if (scope != null && scope.isCancelled()) {
@@ -449,8 +451,7 @@ final class TvSpiderHttpGate {
                     continue;
                 }
                 if (c.secure && !isHttps) continue;
-                boolean hostOk =
-                        c.hostOnly ? host.equals(c.domain) : domainMatches(host, c.domain);
+                boolean hostOk = c.hostOnly ? host.equals(c.domain) : domainMatches(host, c.domain);
                 if (!hostOk) continue;
                 if (!pathMatches(reqPath, c.path)) continue;
                 if (sb.length() > 0) sb.append("; ");

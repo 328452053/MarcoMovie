@@ -3063,10 +3063,7 @@ final class BlurayIsoProxy implements Closeable {
             if (pid == 0x1015) return true;
         }
         for (int i = 0; i + 4 <= limit; i++) {
-            if (buf[i] == 'D'
-                    && buf[i + 1] == 'O'
-                    && buf[i + 2] == 'V'
-                    && buf[i + 3] == 'I') {
+            if (buf[i] == 'D' && buf[i + 1] == 'O' && buf[i + 2] == 'V' && buf[i + 3] == 'I') {
                 return true;
             }
         }

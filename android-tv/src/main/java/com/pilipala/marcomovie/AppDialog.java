@@ -61,7 +61,8 @@ final class AppDialog extends TvRemoteDialog {
     }
 
     private GradientDrawable liquidButtonBg(Button button, boolean focused) {
-        boolean selected = button != null && Boolean.TRUE.equals(button.getTag(TAG_BUTTON_SELECTED));
+        boolean selected =
+                button != null && Boolean.TRUE.equals(button.getTag(TAG_BUTTON_SELECTED));
         boolean primary = button != null && Boolean.TRUE.equals(button.getTag(TAG_BUTTON_PRIMARY));
         return TvGlassTier.createFrostedItemBg(a, a.dp(18), focused, selected, primary);
     }
@@ -641,9 +642,7 @@ final class AppDialog extends TvRemoteDialog {
                     View.MeasureSpec.makeMeasureSpec(innerWidth, View.MeasureSpec.AT_MOST),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
             int titleGapH =
-                    (tv && !spec.live)
-                            ? (a.dp(10) + Math.max(1, a.dp(1)) + a.dp(8))
-                            : a.dp(12);
+                    (tv && !spec.live) ? (a.dp(10) + Math.max(1, a.dp(1)) + a.dp(8)) : a.dp(12);
             chromeHeight += titleView.getMeasuredHeight() + titleGapH;
         }
         if (footer.getChildCount() > 0) {
@@ -651,9 +650,7 @@ final class AppDialog extends TvRemoteDialog {
                     View.MeasureSpec.makeMeasureSpec(innerWidth, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
             int footerGapH =
-                    (tv && !spec.live)
-                            ? (a.dp(8) + Math.max(1, a.dp(1)) + a.dp(6))
-                            : a.dp(14);
+                    (tv && !spec.live) ? (a.dp(8) + Math.max(1, a.dp(1)) + a.dp(6)) : a.dp(14);
             chromeHeight += footer.getMeasuredHeight() + footerGapH;
         }
         int outerMarginY = bounds.outerMarginY;
