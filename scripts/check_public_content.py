@@ -42,10 +42,34 @@ TEST_AUTHORITIES = {
     'android-tv/tests/TvPanSearchAdversarialChecks.java': {
         'h5.cloud.189.cn',
     },
+    'android-tv/tests/TvCatTvArchAndGlassChecks.java': {
+        '10.0.1.10',
+        '192.168.1.10',
+        'a.com.cn',
+        'b.com.cn',
+        'cdn.example.com',
+        'user:pass@127.0.0.1:41351',
+    },
     'android-tv/tests/TvMergedBranchFourItemsChecks.java': {
         'example.com',
         'fastly.jsdelivr.net',
         'pypi.tuna.tsinghua.edu.cn',
+    },
+    'android-tv/tests/TvSevenDeliverablesChecks.java': {
+        'cn-hbwh-fx-01-02.bilivideo.cn',
+        'upos-sz-mirrorcos.bilivideo.com',
+    },
+    'android-tv/tests/TvUserFeedbacks2026Checks.java': {
+        'api.example.com',
+        'c1.example.com',
+        'c2.example.com',
+        'c3.example.com',
+        'cdn.example.com',
+        'duocang.example.com',
+        'example.com',
+        'upos-sz-mirrorali.bilivideo.com',
+        'upos-sz-mirrorcos.bilivideo.com',
+        'vod.example.com',
     },
     'android-tv/tests/TvNetdiskMkvPlaybackChecks.java': {
         'cdn.anxia.com',
@@ -172,6 +196,7 @@ CONFORMANCE_INPUT_SHA256 = {
 
 # Only these reviewed SSRF/LAN boundary unit tests may assert 192.168.x.x matching.
 LAN_IP_TEST_FILES = {
+    'android-tv/tests/TvCatTvArchAndGlassChecks.java',
     'flutter/test/adversarial_f8_test.dart',
     'flutter/test/security_hardening_test.dart',
     'flutter/test/windows_optimization_20261219_test.dart',
