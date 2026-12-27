@@ -720,6 +720,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private let errorOverlaySurface = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 20, isInteractive: true)
     private let errorTitleLabel = UILabel()
+    private let errorReportButton = UIButton(type: .system)
     private let errorDetailLabel = UILabel()
     private let errorAuthActionButton = MarcoPrimaryButton(title: "扫码 / 授权登录", symbolName: "qrcode.viewfinder", appearance: .heroWhite)
     private let errorRetryButton = MarcoPrimaryButton(title: "重试播放", symbolName: "arrow.clockwise", appearance: .heroWhite)
@@ -4066,8 +4067,18 @@ public final class CinemaPlayerViewController: UIViewController,
         errSecondaryActions.spacing = 10
         errSecondaryActions.distribution = .fillEqually
 
+        errorReportButton.setTitle("播放报告", for: .normal)
+        errorReportButton.accessibilityIdentifier = "marco.player.playback_report"
+        errorReportButton.tintColor = .white
+        errorReportButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.playbackSession.presentRouteReport(from: self)
+        }, for: .touchUpInside)
+        errorReportButton.isHidden = true
+        let errorHeader = UIStackView(arrangedSubviews: [errorTitleLabel, errorReportButton])
+        errorHeader.spacing = 8
         let errStack = UIStackView(arrangedSubviews: [
-            errorTitleLabel,
+            errorHeader,
             errorDetailLabel,
             errorAuthActionButton,
             errActions,
@@ -4837,8 +4848,18 @@ public final class CinemaPlayerViewController: UIViewController,
         continuing: Bool = false,
         bypassPrewarmer: Bool = false,
         ensureProxiesHealthy: Bool = false,
-        qualityPreferenceOverride: String? = nil
+        qualityPreferenceOverride: String? = nil,
+        preservingAttempts: Bool = false
     ) {
+        if qualityPreferenceOverride == nil {
+            playbackSession.routeMonitor.begin(
+                site: context.site, depot: context.activeDepotIdentifier, line: currentLine(),
+                index: currentLineIndex, enabled: canShowRouteReport,
+                preservingAttempts: preservingAttempts
+            )
+        } else {
+            playbackSession.routeMonitor.recover()
+        }
         foregroundStallWatchdogWorkItem?.cancel()
         foregroundStallWatchdogWorkItem = nil
         needsFreshReopenOnNextPlay = false
@@ -4852,13 +4873,17 @@ public final class CinemaPlayerViewController: UIViewController,
         playbackSession.prepareSubtitles(for: MarcoSharedPlaybackSession.makeStreamKey(
             site: context.site, lineIndex: currentLineIndex,
             episodeIndex: currentEpisodeIndex, episodeUrl: currentEpisode()?.url ?? context.directStreamURL ?? ""
-        ))
+        ), matchedEpisode: preservingAttempts)
         dismissSkipBanner()
         errorOverlaySurface.isHidden = true
         errorAuthActionButton.isHidden = true
         pendingNetdiskAuthIssue = nil
         pendingNetdiskAuthPriorCredential = ""
+        let hadStream = playbackSession.loadedStreamKey != nil
         playbackSession.beginEpisode(continuing: continuing)
+        if hadStream && !continuing {
+            if activeEngineMode == .avplayer { avEngine.stop() } else { mpvMetalView.stop() }
+        }
         hasSniffedFallbackForCurrentLoad = false
         hasRetriedNetdiskTranscodeForCurrentLoad = (qualityPreferenceOverride?.lowercased() == "transcode")
         hasSeenUnknownFormatForCurrentLoad = false
@@ -4878,6 +4903,7 @@ public final class CinemaPlayerViewController: UIViewController,
         activeFongmiCandidateUrl = nil
         danmakuView.clear()
         currentTrackSpec = MediaTrackSpec()
+        playbackSession.activeTrackSpec = currentTrackSpec
         audioTracks = []
         subtitleTracks = []
         availableExternalSubtitles = []
@@ -4913,6 +4939,9 @@ public final class CinemaPlayerViewController: UIViewController,
         pendingDeferredDanmakuLoad = false
         lastFetchedExternalSubtitleSignature = ""
         currentPositionMs = max(0, startPositionMs)
+        playbackSession.currentLineIndex = currentLineIndex
+        playbackSession.currentEpisodeIndex = currentEpisodeIndex
+        playbackSession.currentPositionMs = currentPositionMs
         currentDurationMs = 0
         currentBufferedMs = 0
 
@@ -5332,6 +5361,7 @@ public final class CinemaPlayerViewController: UIViewController,
             activeHeaderProxySessionId = nil
         }
         let prefs = storage.preferences()
+        let generation = playbackSession.transitionStartedAt
         let adHosts = AppStateStore.shared.config.ads
         if let (sid, proxied) = try? await headerProxy.registerStreamWithId(
             url: rawUrl,
@@ -5341,6 +5371,10 @@ public final class CinemaPlayerViewController: UIViewController,
             adHosts: adHosts,
             allowInvalidCert: allowInvalidCert
         ) {
+            guard !Task.isCancelled, generation == playbackSession.transitionStartedAt, !isDismissing else {
+                headerProxy.revokeSession(sid)
+                return nil
+            }
             activeHeaderProxySessionId = sid
             let proxy = headerProxy
             Task.detached(priority: .userInitiated) {
@@ -5912,6 +5946,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func handleAppWillResignActive() {
+        playbackSession.routeMonitor.interrupt()
         resetTransientInteractionState(keepActiveSpeedRate: false)
         guard !isDismissing, !context.demoPreviewMode, !isAppCurrentlyInBackground else { return }
         if playbackSession.isAnyPipActiveOrStarting { return }
@@ -6626,6 +6661,7 @@ public final class CinemaPlayerViewController: UIViewController,
             return false
         }
 
+        playbackSession.routeMonitor.recover()
         fallbackEscalator = escalator
         activeDecoderTier = step.nextTier
         let carryPosMs = max(currentPositionMs, fromPositionMs)
@@ -6637,10 +6673,12 @@ public final class CinemaPlayerViewController: UIViewController,
         if step.nextTier == .avPlayerProxyWash, let rawUrl = originalUrlObj {
             isEscalatingSilently = true
             let headersCopy = currentResolvedHeaders
+            let generation = playbackSession.transitionStartedAt
             Task { [weak self] in
-                guard let self = self else { return }
+                guard let self = self, generation == self.playbackSession.transitionStartedAt else { return }
                 let proxied = await self.registerFreshProxyWashURL(from: rawUrl, headers: headersCopy)
                 await MainActor.run {
+                    guard generation == self.playbackSession.transitionStartedAt else { return }
                     self.isEscalatingSilently = false
                     guard !self.isDismissing else { return }
                     if let proxied = proxied {
@@ -6744,11 +6782,12 @@ public final class CinemaPlayerViewController: UIViewController,
                    !Self.isLoopbackHost(rawUrl.host)
                 {
                     let headersCopy = currentResolvedHeaders
+                    let generation = playbackSession.transitionStartedAt
                     Task { [weak self] in
-                        guard let self = self else { return }
+                        guard let self = self, generation == self.playbackSession.transitionStartedAt else { return }
                         let proxied = await self.registerFreshProxyWashURL(from: rawUrl, headers: headersCopy)
                         await MainActor.run {
-                            guard !self.isDismissing else { return }
+                            guard !self.isDismissing, generation == self.playbackSession.transitionStartedAt else { return }
                             if let proxied = proxied {
                                 self.currentResolvedURL = proxied
                                 self.updateEngineBadge(animated: true)
@@ -7018,6 +7057,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func pausePlayback() {
+        playbackSession.routeMonitor.interrupt()
         foregroundStallWatchdogWorkItem?.cancel()
         foregroundStallWatchdogWorkItem = nil
         isPlaying = false
@@ -7043,6 +7083,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func seekToPosition(ms targetMs: Int64) {
+        playbackSession.routeMonitor.interrupt()
         dismissSkipBanner()
         guard !context.isLive else { return }
         let clamped = currentDurationMs > 0 ? min(max(0, targetMs), currentDurationMs) : max(0, targetMs)
@@ -7171,7 +7212,10 @@ public final class CinemaPlayerViewController: UIViewController,
     // MARK: - Unified Position, Skip Intro/Outro & Sleep Timer Evaluation
 
     private func handleUnifiedPositionUpdate(positionMs: Int64, durationMs: Int64, bufferedMs: Int64) {
-        if playbackSession.continuingEpisode && playbackSession.loadedStreamKey == nil { return }
+        if !context.demoPreviewMode {
+            guard playbackSession.loadedStreamKey != nil else { return }
+            if !playbackSession.isStreamLoaded && positionMs < currentPositionMs { return }
+        }
         currentPositionMs = max(0, positionMs)
         if durationMs > 0 {
             currentDurationMs = durationMs
@@ -7471,7 +7515,9 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func switchToLine(index: Int) {
-        guard lines.indices.contains(index), index != currentLineIndex else { return }
+        guard lines.indices.contains(index) else { return }
+        playbackSession.routeMonitor.recovery.manual = true
+        guard index != currentLineIndex else { return }
         let carryPos = currentPositionMs
         let recoveringFromError = !errorOverlaySurface.isHidden || isBuffering
         if recoveringFromError && activeEngineMode == .mpv {
@@ -9050,6 +9096,12 @@ public final class CinemaPlayerViewController: UIViewController,
         if !context.isLive {
             children.append(makePlayerClearLogoMenu())
             children.append(makeSkipMenu())
+            if canShowRouteReport {
+                children.append(UIAction(title: "脱敏播放报告", image: UIImage(systemName: "doc.text")) { [weak self] _ in
+                    guard let self else { return }
+                    self.playbackSession.presentRouteReport(from: self)
+                })
+            }
         }
         return UIMenu(title: "更多播放设置", children: children)
     }
@@ -12279,6 +12331,7 @@ public final class CinemaPlayerViewController: UIViewController,
                         initialPresentationMode: self.presentationMode
                     )
                     self.lines = detail.lines
+                    self.playbackSession.routeMonitor.recovery.manual = false
                     self.currentLineIndex = 0
                     self.currentEpisodeIndex = 0
                     self.refreshMetadataLabels()
@@ -13257,6 +13310,7 @@ public final class CinemaPlayerViewController: UIViewController,
             aggregatedSources: selection.aggregatedSources,
             activeDepotIdentifier: selection.depotOptionId
         )
+        playbackSession.routeMonitor.recovery.manual = true
         lines = safeLines
         currentLineIndex = safeLineIdx
         currentEpisodeIndex = safeEpIdx
@@ -14122,6 +14176,40 @@ public final class CinemaPlayerViewController: UIViewController,
         }
     }
 
+    private var canShowRouteReport: Bool {
+        !context.demoPreviewMode && !context.isPrivate && !context.isLive &&
+            context.site?.isEffectivelyPrivate != true && !AppStateStore.shared.isPrivacySpaceUnlocked
+    }
+
+    private func tryNextPlaybackRoute(failure: String) {
+        guard !isDismissing, !isReturningToMiniPortrait else { return }
+        guard !context.demoPreviewMode, !context.isLive,
+              (context.directStreamURL ?? "").isEmpty, let site = context.site,
+              !playbackSession.isAnyPipActiveOrStarting else {
+            presentTerminalPlaybackError(failure)
+            return
+        }
+        let resume = currentPositionMs
+        let original = currentLineIndex
+        let episode = currentEpisodeIndex
+        playbackSession.routeMonitor.match(
+            site: site, depot: context.activeDepotIdentifier, lines: lines, from: original,
+            episode: episode, title: context.video.title,
+            loggedIn: Set(storage.loggedInNetdiskDrives().map { $0.lowercased() })
+        ) { [weak self] target in
+            guard let self, !self.isDismissing, !self.isReturningToMiniPortrait,
+                  original == self.currentLineIndex, episode == self.currentEpisodeIndex else { return }
+            guard let target, !self.playbackSession.isAnyPipActiveOrStarting else {
+                self.presentTerminalPlaybackError(failure)
+                return
+            }
+            self.currentLineIndex = target.line
+            self.currentEpisodeIndex = target.episode
+            self.showToast("已自动切换至同集线路 · " + self.lines[target.line].name)
+            self.openCurrentEpisode(startPositionMs: resume, bypassPrewarmer: true, preservingAttempts: true)
+        }
+    }
+
     private func showPlaybackError(_ detail: String) {
         if let authIssue = MarcoError.inferNetdiskAuthIssue(from: detail) {
             showNetdiskAuthError(authIssue)
@@ -14146,6 +14234,16 @@ public final class CinemaPlayerViewController: UIViewController,
             }
             return detail
         }()
+        if let authIssue = MarcoError.inferNetdiskAuthIssue(from: effectiveDetail) {
+            showNetdiskAuthError(authIssue)
+            return
+        }
+        playbackSession.routeMonitor.fail(resolving: playbackSession.loadedStreamKey == nil, authentication: false)
+        tryNextPlaybackRoute(failure: effectiveDetail)
+    }
+
+    private func presentTerminalPlaybackError(_ effectiveDetail: String) {
+        errorReportButton.isHidden = !canShowRouteReport
         let friendly = MarcoError.friendlyPlaybackDiagnostic(
             effectiveDetail,
             site: context.site,
@@ -14164,6 +14262,8 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func showNetdiskAuthError(_ issue: (driveKey: String, isExpired: Bool, message: String)) {
+        playbackSession.routeMonitor.fail(resolving: false, authentication: true)
+        errorReportButton.isHidden = !canShowRouteReport
         let canonicalKey = NetdiskService.canonicalDriveKey(issue.driveKey)
         pendingNetdiskAuthIssue = (canonicalKey, issue.isExpired, issue.message)
         pendingNetdiskAuthPriorCredential = storage.netdiskCredential(for: canonicalKey)
@@ -14654,6 +14754,8 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onBufferingChanged isBuffering: Bool) {
         guard activeEngineMode == .avplayer else { return }
+        guard playbackSession.loadedStreamKey != nil else { return }
+        playbackSession.routeMonitor.buffering(isBuffering)
         setBufferingOverlay(visible: isBuffering, text: "正在缓冲...")
     }
 
@@ -14691,6 +14793,8 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func avPlayerEngineDidRenderFirstFrame(_ engine: MarcoAvPlayerEngine) {
         guard activeEngineMode == .avplayer else { return }
+        guard playbackSession.loadedStreamKey != nil else { return }
+        playbackSession.routeMonitor.firstFrame()
         playbackSession.isStreamLoaded = true
         avPlayerEngine(engine, onPlaybackStateChanged: engine.state)
         triggerPostFirstFrameNonCriticalLoadsIfNeeded()
@@ -14881,6 +14985,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onFallbackToMpv positionMs: Int64, reason: String) {
         guard activeEngineMode == .avplayer else { return }
+        guard playbackSession.loadedStreamKey != nil, !isEscalatingSilently, errorOverlaySurface.isHidden else { return }
         if interceptBackgroundTransientDisconnectIfNeeded(reason: reason, positionMs: positionMs) {
             return
         }
@@ -14913,7 +15018,11 @@ public final class CinemaPlayerViewController: UIViewController,
         guard !isDismissing, !isReturningToMiniPortrait, activeEngineMode == .mpv,
               view === mpvMetalView, playbackSession.loadedStreamKey != nil,
               let url = currentResolvedURL, errorOverlaySurface.isHidden else { return }
-        let position = context.isLive ? 0 : view.currentPositionMs
+        let position = context.isLive ? 0 : max(currentPositionMs, view.currentPositionMs)
+        if !context.isLive && !playbackSession.routeMonitor.recover(reopeningVideo: true) {
+            mpvMetalView(view, onError: "画面恢复后再次停滞")
+            return
+        }
         view.resetEngineForRecovery()
         startPlayback(on: .mpv, url: url, headers: currentResolvedHeaders, startPositionMs: position)
     }
@@ -14925,6 +15034,8 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func mpvMetalViewDidRenderFirstFrame(_ view: MarcoMpvMetalView) {
         guard activeEngineMode == .mpv else { return }
+        guard playbackSession.loadedStreamKey != nil else { return }
+        playbackSession.routeMonitor.firstFrame()
         playbackSession.isStreamLoaded = true
         if !view.isBuffering && isBuffering {
             setBufferingOverlay(visible: false, text: nil)
@@ -14945,6 +15056,8 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onBufferingChanged isBuffering: Bool) {
         guard activeEngineMode == .mpv else { return }
+        guard playbackSession.loadedStreamKey != nil else { return }
+        playbackSession.routeMonitor.buffering(isBuffering)
         setBufferingOverlay(visible: isBuffering, text: "libmpv 正在缓冲...")
         syncMpvPipPlaybackSnapshot()
     }
@@ -15090,6 +15203,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onError message: String) {
         guard activeEngineMode == .mpv else { return }
+        guard playbackSession.loadedStreamKey != nil, !isEscalatingSilently, errorOverlaySurface.isHidden else { return }
         if interceptBackgroundTransientDisconnectIfNeeded(reason: message, positionMs: currentPositionMs) {
             return
         }

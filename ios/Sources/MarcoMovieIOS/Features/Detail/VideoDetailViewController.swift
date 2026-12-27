@@ -4811,7 +4811,8 @@ public final class VideoDetailViewController: UIViewController,
             historyLineId: hist?.lineId,
             historyLineName: hist?.line,
             preferredLineKeyword: prefs.preferredLine,
-            loggedInDrives: loggedIn
+            loggedInDrives: loggedIn,
+            routeCosts: PlaybackRouteMonitor.costs(site: activeSite, depot: selectedDepotOptionId, lines: video.lines)
         )
         if hasUserExplicitlySelectedLine {
             userSelectedLineSnapshot = SelectedLineSnapshot.capture(from: video.lines, index: selectedLineIndex)
@@ -5413,7 +5414,8 @@ public final class VideoDetailViewController: UIViewController,
             historyLineId: hist?.lineId,
             historyLineName: hist?.line,
             preferredLineKeyword: prefLine,
-            loggedInDrives: loggedIn
+            loggedInDrives: loggedIn,
+            routeCosts: PlaybackRouteMonitor.costs(site: activeSite, depot: selectedDepotOptionId, lines: video.lines)
         )
         if hasUserExplicitlySelectedLine {
             userSelectedLineSnapshot = SelectedLineSnapshot.capture(from: video.lines, index: selectedLineIndex)

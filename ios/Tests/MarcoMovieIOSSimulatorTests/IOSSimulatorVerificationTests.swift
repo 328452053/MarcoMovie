@@ -7585,6 +7585,32 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertEqual(overviewLabel.text, "真实分集剧情简介")
     }
 
+    func testPlaybackReportUsesOnlyKnownFieldsAndRespectsPrivateSessions() throws {
+        let monitor = PlaybackRouteMonitor()
+        let marker = "untrusted-marker"
+        let line = CmsLine(name: marker, episodes: [
+            CmsEpisode(name: marker, url: "https://example.invalid/movie?token=" + marker)
+        ])
+        let spec = MediaTrackSpec(width: 3840, height: 2160, videoCodec: marker, isDolbyVision: true)
+        monitor.begin(site: nil, depot: marker, line: line, index: 0, enabled: true)
+        monitor.firstFrame()
+        monitor.recover(reopeningVideo: true)
+        if !AppStateStore.shared.isPrivacySpaceUnlocked {
+            let text = try XCTUnwrap(monitor.report(tier: .mpvMetalHardware, spec: spec))
+            XCTAssertFalse(text.contains(marker))
+            XCTAssertFalse(text.contains("https://"))
+            XCTAssertTrue(text.contains("3840×2160"))
+            XCTAssertTrue(text.contains("DV"))
+            XCTAssertTrue(text.contains("恢复尝试 1 次"))
+        }
+        monitor.begin(site: nil, depot: marker, line: line, index: 0, enabled: false)
+        XCTAssertNil(monitor.report(tier: .mpvMetalHardware, spec: spec))
+        let site = CmsSite(key: "sample", name: marker, type: 1, api: "https://example.invalid", isPrivate: true)
+        monitor.begin(site: site, depot: marker, line: line, index: 0, enabled: true)
+        XCTAssertNil(monitor.report(tier: .mpvMetalHardware, spec: spec))
+        XCTAssertTrue(PlaybackRouteMonitor.costs(site: site, depot: marker, lines: [line, line]).isEmpty)
+    }
+
     // MARK: - Sim Test 21: V20 Player AI HUD Menu, Modal Dismiss Chain, AI Lab Strict Ed25519 Lock & Anime Cache Keys
 
     func testSim21_V20PlayerAiHudMenuModalDismissChainAiLabStrictLockAndAnimeCacheKeys() async throws {
@@ -10481,6 +10507,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         sharedSession.subtitleChoice = .off
         sharedSession.prepareSubtitles(for: episodeKey)
         if case .off = sharedSession.subtitleChoice {} else { XCTFail("Reload must preserve off") }
+        sharedSession.prepareSubtitles(for: MarcoSharedPlaybackSession.makeStreamKey(
+            site: pipTestContext.site, lineIndex: 2, episodeIndex: 4, episodeUrl: "alternative"
+        ), matchedEpisode: true)
+        if case .off = sharedSession.subtitleChoice {} else { XCTFail("Matched route must preserve off") }
         var otherDepot = try XCTUnwrap(pipTestContext.site)
         otherDepot.api = "https://other.test/vod"
         sharedSession.prepareSubtitles(for: MarcoSharedPlaybackSession.makeStreamKey(

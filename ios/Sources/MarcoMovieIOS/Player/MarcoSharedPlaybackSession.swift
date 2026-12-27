@@ -52,6 +52,7 @@ public final class MarcoSharedPlaybackSession {
 
     // MARK: - Single Active Playback Kernel Instances
 
+    let routeMonitor = PlaybackRouteMonitor()
     public let avEngine = MarcoAvPlayerEngine()
     public let avLayerView = MarcoAvPlayerLayerView()
     public let mpvMetalView = MarcoMpvMetalView()
@@ -292,11 +293,12 @@ public final class MarcoSharedPlaybackSession {
         return tracks.first { mode == activeEngineMode && $0.id == saved.id && $0.language.isEmpty }
     }
 
-    func prepareSubtitles(for streamKey: StreamKey) {
-        if subtitleStreamKey != streamKey {
+    func prepareSubtitles(for streamKey: StreamKey, matchedEpisode: Bool = false) {
+        guard subtitleStreamKey != streamKey else { return }
+        if !matchedEpisode || subtitleStreamKey?.site != streamKey.site {
             subtitleChoice = .automatic
-            subtitleStreamKey = streamKey
         }
+        subtitleStreamKey = streamKey
     }
 
     public var activeHeaderProxySessionId: String?
@@ -559,6 +561,7 @@ public final class MarcoSharedPlaybackSession {
     }
 
     public func pause() {
+        routeMonitor.interrupt()
         isPlaying = false
         if activeEngineMode == .avplayer {
             avEngine.pause()
@@ -636,6 +639,7 @@ public final class MarcoSharedPlaybackSession {
     public func teardown() {
         guard !isTornDown else { return }
         isTornDown = true
+        routeMonitor.cancelMatch()
 
         stopEmbyReporter(positionMs: currentPositionMs)
         avEngine.delegate = nil
