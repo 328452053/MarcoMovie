@@ -1860,7 +1860,19 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         shared_session_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoSharedPlaybackSession.swift"
         ).read_text(encoding="utf-8")
-        self.assertIn("mpvMetalView.requestRender()", shared_session_src)
+        attach_stage = shared_session_src.split("func attachStage(", 1)[1].split("\n    }", 1)[0]
+        self.assertIn("mpvMetalView.restoreInlinePresentation()", attach_stage)
+        metal_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoMpvMetalView.swift"
+        ).read_text(encoding="utf-8")
+        restore = metal_src.split("func restoreInlinePresentation()", 1)[1].split("\n    }", 1)[0]
+        self.assertIn("setRenderingPaused(false)", restore)
+        self.assertIn("requestRender()", restore)
+        resign = metal_src.split("forName: UIApplication.willResignActiveNotification", 1)[1].split(
+            "forName: UIApplication.didEnterBackgroundNotification", 1
+        )[0]
+        self.assertNotIn("canAutoEnterBackgroundPiP", resign)
+        self.assertIn("suspendPresentation()", resign)
 
         range_proxy_src = (
             IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "NetdiskRangeProxyServer.swift"

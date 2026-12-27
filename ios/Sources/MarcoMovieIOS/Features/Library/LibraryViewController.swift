@@ -1319,7 +1319,17 @@ public final class FavoritesCollectionViewController: UIViewController,
         }
     }
 
+    @objc private func openSeriesCalendar() {
+        guard !store.isPrivacySpaceUnlocked, !store.isSimulatorDemoMode else { return }
+        let calendar = SeriesCalendarViewController(store: store) { [weak self] item in
+            self?.openFavorite(item, sourceView: nil)
+        }
+        navigationController?.pushViewController(calendar, animated: true)
+    }
+
     @objc private func reloadFavorites() {
+        navigationItem.rightBarButtonItem = store.isPrivacySpaceUnlocked || store.isSimulatorDemoMode ? nil :
+            UIBarButtonItem(title: "追剧日历", style: .plain, target: self, action: #selector(openSeriesCalendar))
         let items: [FavoriteItem]
         #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {
@@ -4174,7 +4184,8 @@ public final class LibraryViewController: UIViewController,
         case 0:
             return 1
         case 1:
-            return showsRecentWatchRow ? 4 : 3
+            let showReport = !store.isPrivacySpaceUnlocked && !store.isSimulatorDemoMode
+            return (showsRecentWatchRow ? 4 : 3) + (showReport ? 1 : 0)
         case 2:
             return mountedMediaEntries.count + 1
         default:
@@ -4249,6 +4260,15 @@ public final class LibraryViewController: UIViewController,
                     colorStart: UIColor(red: 0.18, green: 0.54, blue: 0.96, alpha: 1.0),
                     colorEnd: UIColor(red: 0.08, green: 0.38, blue: 0.86, alpha: 1.0),
                     accessibilityId: "marco.mine.row.history"
+                )
+            case 3:
+                cell.configure(
+                    title: "观影年度报告",
+                    countText: String(Calendar(identifier: .gregorian).component(.year, from: Date())),
+                    symbol: "chart.bar.fill",
+                    colorStart: UIColor(red: 0.07, green: 0.71, blue: 0.68, alpha: 1),
+                    colorEnd: UIColor(red: 0.05, green: 0.36, blue: 0.58, alpha: 1),
+                    accessibilityId: "marco.mine.row.viewingYear"
                 )
             default:
                 cell.configure(
@@ -4335,6 +4355,9 @@ public final class LibraryViewController: UIViewController,
                 navigationController?.pushViewController(FavoritesCollectionViewController(store: store), animated: true)
             case 1:
                 navigationController?.pushViewController(WatchHistoryListViewController(store: store), animated: true)
+            case 3:
+                guard !store.isPrivacySpaceUnlocked, !store.isSimulatorDemoMode else { return }
+                navigationController?.pushViewController(ViewingYearViewController(store: store), animated: true)
             default:
                 navigationController?.pushViewController(DownloadsManagerViewController(store: store), animated: true)
             }

@@ -2643,6 +2643,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         splitVC.view.setNeedsLayout()
         splitVC.view.layoutIfNeeded()
 
+        let compactFavorite = splitVC.headerFavoriteButtonForTesting
+        XCTAssertGreaterThan(compactFavorite.bounds.height, 0)
+        XCTAssertEqual(compactFavorite.layer.cornerRadius, compactFavorite.bounds.height * 0.5, accuracy: 0.5)
+        XCTAssertTrue(compactFavorite.clipsToBounds)
         let miniStage = splitVC.miniPlayerStageViewForTesting
         let lowerContainer = splitVC.lowerDetailContainerForTesting
         XCTAssertFalse(miniStage.isHidden, "Stage 2 upper mini-player stage must be visible")
@@ -5840,6 +5844,28 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         XCTAssertEqual(titleForeground.alpha, 1.0, accuracy: 0.01)
 
+        // Simulators have no motion sensor. Inject a tilted pose during a swipe and
+        // pull, then verify that settling restores precisely the same scroll transform.
+        titleProbe.applyPlane2Motion(
+            horizontalRelativeOffset: 60, containerWidth: 400, verticalScrollOffset: -24
+        )
+        let beforeTilt = titleProbe.currentPlane2TransformForTesting
+        let beforeAlpha = titleForeground.alpha
+        let beforeShadow = titleForeground.layer.shadowOffset
+        titleProbe.applyTitleTilt(.init(
+            titleOffset: CGPoint(x: 3, y: -1), shadowOffset: CGPoint(x: -1.65, y: 0.55)
+        ))
+        let swaying = titleProbe.currentPlane2TransformForTesting
+        XCTAssertGreaterThan(abs(swaying.m12), 0.002)
+        XCTAssertLessThan(abs(swaying.m12), 0.014)
+        XCTAssertEqual(swaying.m41, beforeTilt.m41 + 3, accuracy: 0.01)
+        XCTAssertEqual(swaying.m42, beforeTilt.m42 - 1, accuracy: 0.01)
+        XCTAssertEqual(titleForeground.alpha, beforeAlpha, accuracy: 0.001)
+        XCTAssertLessThan(titleForeground.layer.shadowOffset.width, 0)
+        titleProbe.applyTitleTilt(.zero)
+        XCTAssertTrue(CATransform3DEqualToTransform(titleProbe.currentPlane2TransformForTesting, beforeTilt))
+        XCTAssertEqual(titleForeground.layer.shadowOffset, beforeShadow)
+
         // Exact progress == 0.75 boundary (300 / 400 = 0.75) must strictly fade foreground alpha to 0.0
         titleProbe.applyPlane2Motion(
             horizontalRelativeOffset: 300,
@@ -7559,6 +7585,32 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertEqual(overviewLabel.text, "真实分集剧情简介")
     }
 
+    func testPlaybackReportUsesOnlyKnownFieldsAndRespectsPrivateSessions() throws {
+        let monitor = PlaybackRouteMonitor()
+        let marker = "untrusted-marker"
+        let line = CmsLine(name: marker, episodes: [
+            CmsEpisode(name: marker, url: "https://example.invalid/movie?token=" + marker)
+        ])
+        let spec = MediaTrackSpec(width: 3840, height: 2160, videoCodec: marker, isDolbyVision: true)
+        monitor.begin(site: nil, depot: marker, line: line, index: 0, enabled: true)
+        monitor.firstFrame()
+        monitor.recover(reopeningVideo: true)
+        if !AppStateStore.shared.isPrivacySpaceUnlocked {
+            let text = try XCTUnwrap(monitor.report(tier: .mpvMetalHardware, spec: spec))
+            XCTAssertFalse(text.contains(marker))
+            XCTAssertFalse(text.contains("https://"))
+            XCTAssertTrue(text.contains("3840×2160"))
+            XCTAssertTrue(text.contains("DV"))
+            XCTAssertTrue(text.contains("恢复尝试 1 次"))
+        }
+        monitor.begin(site: nil, depot: marker, line: line, index: 0, enabled: false)
+        XCTAssertNil(monitor.report(tier: .mpvMetalHardware, spec: spec))
+        let site = CmsSite(key: "sample", name: marker, type: 1, api: "https://example.invalid", isPrivate: true)
+        monitor.begin(site: site, depot: marker, line: line, index: 0, enabled: true)
+        XCTAssertNil(monitor.report(tier: .mpvMetalHardware, spec: spec))
+        XCTAssertTrue(PlaybackRouteMonitor.costs(site: site, depot: marker, lines: [line, line]).isEmpty)
+    }
+
     // MARK: - Sim Test 21: V20 Player AI HUD Menu, Modal Dismiss Chain, AI Lab Strict Ed25519 Lock & Anime Cache Keys
 
     func testSim21_V20PlayerAiHudMenuModalDismissChainAiLabStrictLockAndAnimeCacheKeys() async throws {
@@ -7884,9 +7936,17 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertFalse(pill.isArcFanPresentedForTesting, "Upward card fan overlay must dismiss cleanly")
 
         // Verify scroll-down hides Dynamic Pill into a subtle bottom-edge blur mist + borderless floating official Brand Wordmark,
-        // and scroll-stop blooms upward smoothly back into the full Dynamic Pill
+        // and holds the logo across drag end, idle, inertia and bounce until a reverse drag.
         let fullWidth = pill.outerCapsuleViewForTesting.bounds.width
-        pill.setScrollMinimized(true, animated: false)
+        coordinator.beginHomeDockDrag(at: 0)
+        coordinator.updateHomeScrollOffset(140, isDragging: true)
+        coordinator.settleHomeDockAfterDrag()
+        XCTAssertTrue(pill.isScrollMinimized)
+        coordinator.updateHomeScrollOffset(310, isDragging: false, isDecelerating: true)
+        coordinator.updateHomeScrollOffset(265, isDragging: false, isDecelerating: true)
+        coordinator.settleHomeDockAfterDrag()
+        coordinator.updateHomeScrollOffset(260, isDragging: false)
+        await settle(seconds: 0.75)
         window.layoutIfNeeded()
         XCTAssertTrue(pill.isScrollMinimized)
         XCTAssertLessThan(pill.outerCapsuleViewForTesting.bounds.width, fullWidth - 40.0, "Scrolled shell footprint must contract toward floating logo anchor")
@@ -7896,7 +7956,12 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertFalse(pill.slimBrandButtonForTesting.isHidden, "Borderless official Brand Wordmark must float over bottom mist while scrolling")
         XCTAssertGreaterThan(pill.slimBrandButtonForTesting.alpha, 0.9)
         _ = try await captureWindow(window, filename: "\(env.prefix)_25c_dynamic_pill_bottom_mist.png", settleSeconds: 0.20)
-        pill.setScrollMinimized(false, animated: false)
+        coordinator.beginHomeDockDrag(at: 260)
+        coordinator.updateHomeScrollOffset(257, isDragging: true)
+        XCTAssertTrue(pill.isScrollMinimized)
+        coordinator.updateHomeScrollOffset(251, isDragging: true)
+        coordinator.settleHomeDockAfterDrag()
+        await settle(seconds: 0.75)
         window.layoutIfNeeded()
         XCTAssertFalse(pill.isScrollMinimized)
         XCTAssertGreaterThan(pill.outerCapsuleViewForTesting.alpha, 0.95)
@@ -9479,6 +9544,30 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         compactLongProbe.removeFromSuperview()
 
+        // A late hero should neither jump the viewport nor rebind the poster grid after rapid reversals.
+        do {
+            let works = (0..<180).map { index in
+                ActorFilmographyItem(id: "scroll\(index)", title: "演员长列表回归测试第 \(index) 部",
+                                     popularity: Double(180 - index), mediaType: "tv")
+            }
+            actorVC.injectProfileForTesting(ActorProfileDetail(
+                actorName: syntheticDetail.actorName, heroPhotos: syntheticDetail.heroPhotos, works: works
+            ))
+            let grid = try XCTUnwrap(findView(accessibilityIdentifier: "marco.actor_profile.collection_view",
+                                              in: actorVC.view) as? UICollectionView)
+            for index in [72, 12, 136, 30] { XCTAssertNotNil(actorVC.workPosterCellForTesting(at: index)) }
+            let visible = try XCTUnwrap(actorVC.workPosterCellForTesting(at: 150))
+            let offset = grid.contentOffset
+            XCTAssertFalse(grid.indexPathsForVisibleItems.contains(IndexPath(item: 0, section: 0)))
+            let heroURL = try XCTUnwrap(actorVC.currentHeroPhotoUrlForTesting)
+            let image = try XCTUnwrap(UIImage(systemName: "person.fill"))
+            XCTAssertFalse(actorVC.installHeroPhoto(image, for: "stale"))
+            XCTAssertTrue(actorVC.installHeroPhoto(image, for: heroURL))
+            grid.layoutIfNeeded()
+            XCTAssertEqual(grid.contentOffset, offset)
+            XCTAssertTrue(grid.cellForItem(at: IndexPath(item: 150, section: 1)) === visible)
+        }
+
         // 4. CinemaPlayerViewController: Full 4-CJK Error Button Sizing ("重试播放" & "切换线路", never truncated to "重"/"切")
         //    + Background Switch-Out / Foreground Return Silent Auto-Recovery (no "播放暂时遇到问题 · 无法连接服务器。" popup!)
         let retryProbeBtn = MarcoPrimaryButton(title: "重试播放", symbolName: "arrow.clockwise", appearance: .heroWhite)
@@ -10234,6 +10323,140 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertTrue(splitVC.isMiniPlayerStageAttachedForTesting)
     }
 
+    func testSim33b_OverlayDoesNotSwitchToPiPOrOverridePause() {
+        let site = CmsSite(key: "overlay", name: "Demo", type: 1, api: "https://demo.invalid")
+        let video = CmsVideo(id: "overlay", title: "控制中心")
+        let session = MarcoSharedPlaybackSession(context: CinemaPlayerLaunchContext(
+            video: video, site: site, lines: [], isLive: false, demoPreviewMode: true
+        ))
+        defer { session.teardown() }
+        session.configureActiveEngineVisibility(.mpv)
+        let view = session.mpvMetalView
+        let full = UIView(frame: UIScreen.main.bounds)
+        let mini = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+        var speculativePiPChecks = 0
+        view.canAutoEnterBackgroundPiP = { speculativePiPChecks += 1; return true }
+        view.shouldContinueInBackgroundForPiP = { false }
+        session.attachStage(to: full)
+        view.play()
+        for i in 0..<4 {
+            NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+            XCTAssertTrue(view.isPresentationSuspended)
+            if i == 2 { view.pause() }
+            NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+            XCTAssertFalse(view.isPresentationSuspended)
+            session.attachStage(to: i.isMultiple(of: 2) ? mini : full)
+            XCTAssertFalse(view.isPresentationSuspended)
+            XCTAssertEqual(view.wantsPlayback, i < 2)
+        }
+        XCTAssertEqual(speculativePiPChecks, 0)
+    }
+
+    func testSim33c_SourceSwitchPreservesDetailAndMiniPlayerMetadata() {
+        let store = AppStateStore.shared
+        let original = store.isSimulatorDemoMode
+        store.isSimulatorDemoMode = true
+        defer { store.isSimulatorDemoMode = original }
+        let site = CmsSite(key: "catalogue", name: "首页", type: 1, api: "https://demo.invalid")
+        let card = CmsVideo(
+            id: "work-33c", title: "首页影片测试", year: "2026", area: "美国",
+            description: "首页原始简介", tag: "剧情", tmdbScore: 7.7,
+            lines: [CmsLine(name: "原线路", episodes: [CmsEpisode(name: "正片", url: "demo://base")])]
+        )
+        let detail = VideoDetailViewController(store: store, site: site, video: card)
+        detail.loadViewIfNeeded()
+        let metadata = DetailWorkMetadata(video: card, site: site)
+        let mini = SplitMiniPlayerViewController(store: store, site: site, video: card)
+        mini.shareWorkMetadata(metadata)
+        mini.loadViewIfNeeded()
+        for i in 1...3 {
+            let mirror = CmsSite(key: "mirror-\(i)", name: "网盘", type: 1, api: "https://demo.invalid")
+            let dirty = CmsVideo(
+                id: "cloud-\(i)", title: "4K.HEVC.mkv", year: "1900", area: "未知",
+                description: "[发布者]Basedonthetruestory", tmdbScore: 1.0,
+                lines: [CmsLine(name: "线路\(i)", episodes: [CmsEpisode(name: "正片", url: "demo://mirror\(i)")])]
+            )
+            let ref = WorkSourceRef(site: mirror, video: dirty, identity: WorkAggregationService.extractIdentity(from: dirty))
+            detail.switchToSource(ref, silent: true)
+            mini.switchToSource(ref, silent: true)
+            for display in [detail.effectiveVideoForDisplay, mini.effectiveVideoForDisplay] {
+                XCTAssertEqual(display.id, dirty.id)
+                XCTAssertEqual(display.area, card.area)
+                XCTAssertEqual(display.title, card.title)
+                XCTAssertEqual(display.tmdbScore, card.tmdbScore)
+                XCTAssertEqual(display.year, card.year)
+            }
+            XCTAssertEqual(detail.selectedLineNameForTesting, "线路\(i)")
+            XCTAssertEqual(mini.selectedLineNameForTesting, "线路\(i)")
+            XCTAssertEqual(detail.synopsisLabelForTesting.text, card.description)
+            XCTAssertEqual(mini.synopsisLabelForTesting.text, card.description)
+        }
+        XCTAssertEqual(metadata.catalogueVideo.id, card.id)
+        XCTAssertTrue(metadata.catalogueVideo.lines.isEmpty)
+        let ratings = MediaBadgeRowView(layoutMode: .wrappingFlow)
+        let rated = CmsVideo(id: "rated", title: "测试", tmdbScore: 7.7)
+        ratings.configure(video: rated)
+        XCTAssertFalse(ratings.isHidden)
+        ratings.configure(video: rated, ratingOptions: HeroMetadataDisplayOptions(showTmdbRating: false))
+        XCTAssertTrue(ratings.isHidden)
+        metadata.video.description = "异步补全的简介"
+        metadata.onEnriched?()
+        XCTAssertEqual(mini.synopsisLabelForTesting.text, metadata.video.description)
+    }
+
+    func testSim33d_DriveNamedSourceMenuPreservesItsOwnDialogAndBackStack() async throws {
+        let env = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+        let originalRoot = window.rootViewController
+        let store = AppStateStore.shared
+        let home = UIViewController()
+        let nav = UINavigationController(rootViewController: home)
+        _ = await mountInWindow(nav, window: window, scene: scene, isPad: env.isPad, wantLandscape: env.wantLandscape)
+        defer { window.rootViewController = originalRoot }
+        var site = CmsSite(key: "test-menu", name: "源内配置", type: 3, api: "csp_Config")
+        site.isPrivate = store.isPrivacySpaceUnlocked
+        let command = #"{"type":"msg","title":"源内菜单","msg":"我的夸克配置"}"#
+        let item = CmsVideo(id: command, title: "夸克网盘", tag: "action")
+        func waitForTransition(_ message: String, until ready: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(6)
+            while !ready() && Date() < deadline {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            guard ready() else {
+                XCTFail(message)
+                throw NSError(domain: "SourceMenuTransition", code: 1)
+            }
+        }
+
+        for _ in 0..<2 {
+            SourceConfigCenterDetailViewController.presentOrPush(from: home, store: store, site: site, initialItem: item)
+            let page = try XCTUnwrap(nav.topViewController as? SourceConfigCenterDetailViewController)
+            try await waitForTransition("Source dialog did not finish presenting") {
+                guard let alert = page.presentedViewController as? UIAlertController else { return false }
+                return alert.viewIfLoaded?.window != nil && !alert.isBeingPresented
+                    && alert.transitionCoordinator == nil && nav.transitionCoordinator == nil
+            }
+            let dialog = try XCTUnwrap(page.presentedViewController as? UIAlertController)
+            XCTAssertEqual(dialog.title, "源内菜单")
+            XCTAssertEqual(dialog.message, "我的夸克配置")
+            let presenter = try XCTUnwrap(dialog.presentingViewController)
+            let dismissal = expectation(description: "UIKit dismissed the source dialog")
+            presenter.dismiss(animated: false) { dismissal.fulfill() }
+            await fulfillment(of: [dismissal], timeout: 6)
+            try await waitForTransition("Dialog was reopened or blocked Back") {
+                page.presentedViewController == nil && nav.transitionCoordinator == nil
+            }
+            XCTAssertNil(page.presentedViewController)
+            XCTAssertTrue(nav.popViewController(animated: false) === page)
+            try await waitForTransition("Navigation did not return to the original page") {
+                nav.topViewController === home && home.viewIfLoaded?.window != nil && nav.transitionCoordinator == nil
+            }
+            XCTAssertTrue(nav.topViewController === home)
+            XCTAssertEqual(nav.viewControllers.count, 1)
+        }
+    }
+
     func testSim34_V28UniversalPipLightModeHomeRefreshAndFloatingAiCompanion() async throws {
         let (_, isPad, wantLandscape) = simEnvironment()
         let scene = try activeWindowScene()
@@ -10273,6 +10496,67 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             rangeProxy: store.rangeProxy
         )
         defer { sharedSession.teardown() }
+        let episodeKey = MarcoSharedPlaybackSession.makeStreamKey(
+            site: pipTestContext.site, lineIndex: 0, episodeIndex: 0, episodeUrl: "opaque"
+        )
+        sharedSession.loadedStreamKey = episodeKey
+        sharedSession.isStreamLoaded = true
+        sharedSession.currentDurationMs = 1_200_000
+        sharedSession.introHandled = true
+        sharedSession.outroHandled = true
+        XCTAssertTrue(sharedSession.claimEpisodeCompletion())
+        XCTAssertFalse(sharedSession.claimEpisodeCompletion(), "Duplicate EOF must not advance twice")
+        sharedSession.registerSkip(previous: true, position: 1_110_000)
+        sharedSession.beginEpisode(continuing: true)
+        sharedSession.registerSkip(previous: false, position: 0)
+        XCTAssertEqual(sharedSession.skipUndo?.position, 1_110_000, "Immediate intro must not mask previous credits")
+        XCTAssertNil(sharedSession.loadedStreamKey)
+        XCTAssertFalse(sharedSession.claimEpisodeCompletion(), "Ignore delayed EOF during resolution")
+        XCTAssertEqual(sharedSession.currentDurationMs, 0)
+        XCTAssertFalse(sharedSession.introHandled)
+        XCTAssertFalse(sharedSession.outroHandled)
+        sharedSession.beginEpisode(continuing: false)
+        XCTAssertNil(sharedSession.skipUndo)
+        sharedSession.prepareSubtitles(for: episodeKey)
+        sharedSession.subtitleTiming.shift(by: 1500)
+        let revision = sharedSession.subtitleTimingRevision
+        sharedSession.prepareSubtitles(for: episodeKey)
+        XCTAssertEqual(revision, sharedSession.subtitleTimingRevision)
+        XCTAssertEqual(sharedSession.subtitleTiming.delay, 1500)
+        let originalTrack = MarcoMediaTrack(id: "1", title: "中文", language: "zh")
+        sharedSession.subtitleChoice = .embedded(originalTrack, .mpv)
+        sharedSession.prepareSubtitles(for: episodeKey)
+        XCTAssertNil(sharedSession.matchingSubtitle(in: []))
+        let avTracks = [
+            MarcoMediaTrack(id: "1", title: "English", language: "en"),
+            MarcoMediaTrack(id: "2", title: "中文", language: "zh")
+        ]
+        XCTAssertEqual(sharedSession.matchingSubtitle(in: avTracks)?.id, "2")
+        // The same engine can renumber tracks after a playlist discontinuity.
+        sharedSession.activeEngineMode = .mpv
+        XCTAssertEqual(sharedSession.matchingSubtitle(in: avTracks)?.id, "2")
+        XCTAssertNil(sharedSession.matchingSubtitle(in: [avTracks[0]]))
+        sharedSession.activeEngineMode = .avplayer
+        sharedSession.subtitleChoice = .off
+        sharedSession.prepareSubtitles(for: episodeKey)
+        if case .off = sharedSession.subtitleChoice {} else { XCTFail("Reload must preserve off") }
+        sharedSession.prepareSubtitles(for: MarcoSharedPlaybackSession.makeStreamKey(
+            site: pipTestContext.site, lineIndex: 2, episodeIndex: 4, episodeUrl: "alternative"
+        ), matchedEpisode: true)
+        if case .off = sharedSession.subtitleChoice {} else { XCTFail("Matched route must preserve off") }
+        XCTAssertNotEqual(revision, sharedSession.subtitleTimingRevision, "Reject late alignment from previous file")
+        XCTAssertEqual(sharedSession.subtitleTiming.delay, 0)
+        var otherDepot = try XCTUnwrap(pipTestContext.site)
+        otherDepot.api = "https://other.test/vod"
+        sharedSession.prepareSubtitles(for: MarcoSharedPlaybackSession.makeStreamKey(
+            site: otherDepot, lineIndex: 0, episodeIndex: 0, episodeUrl: "opaque"
+        ))
+        if case .automatic = sharedSession.subtitleChoice {} else { XCTFail("New source must not inherit off") }
+        XCTAssertFalse(MarcoMpvMetalView.detectDolbyVisionProfile5(
+            dolbyVisionProfile: 8, colormatrix: "dolbyvision", trackVideoCodec: "dvhe", videoCodec: "hevc",
+            gamma: "pq", primaries: "bt.2020", probeResult: DolbyVisionProbeResult(
+                isDolbyVision: true, profile: 5, blSignalCompatibilityId: 0, source: .mp4DvcC,
+                rpuDetected: false, rpuDmDataExtracted: false)))
         XCTAssertNotNil(
             sharedSession.mpvPipCoordinator.displayView.sampleBufferLayer.controlTimebase,
             "MarcoMpvPiPCoordinator displayView must configure CMTimebase on AVSampleBufferDisplayLayer"

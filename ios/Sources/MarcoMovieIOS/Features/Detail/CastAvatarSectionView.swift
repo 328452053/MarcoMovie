@@ -277,6 +277,12 @@ public final class CastAvatarSectionView: UIView, UICollectionViewDataSource, UI
     private var collectionView: UICollectionView!
 
     private var members: [CastMember] = []
+    private var publicWork: (title: String, year: String)?
+
+    func publicCredits(for video: CmsVideo) -> [CastMember] {
+        guard let publicWork, !isSitePrivate, publicWork.title == video.title, publicWork.year == video.year else { return [] }
+        return members
+    }
     private var onSelectActor: ((String) -> Void)?
     public var onSelectCastMember: ((CastMember) -> Void)?
     private var allowPortraitNetwork: Bool = true
@@ -385,6 +391,7 @@ public final class CastAvatarSectionView: UIView, UICollectionViewDataSource, UI
     ) {
         self.onSelectActor = onSelectActor
         let effectivePrivate = isPrivacySpaceUnlocked || isSitePrivate
+        publicWork = effectivePrivate ? nil : (video.title, video.year)
         self.allowPortraitNetwork = !effectivePrivate
 
         let signature = "\(video.id)|\(video.title)|\(video.year)|\(video.director)|\(video.actor)|\(effectivePrivate)"

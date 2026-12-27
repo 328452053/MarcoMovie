@@ -276,6 +276,13 @@ public final class AppStateStore {
         // 7. Load merged CMS config (with site overrides applied) & active site without redundant cold-start broadcast.
         reloadConfig(postNotification: false)
 
+        SeriesCalendar.shared.reconcile(self)
+        NotificationCenter.default.addObserver(forName: .marcoStateDidChange, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                if let self { SeriesCalendar.shared.reconcile(self) }
+            }
+        }
+
         // 7b. Refresh cached netdisk count on external state changes (skip when reloadConfig/sync already refreshed it).
         NotificationCenter.default.addObserver(
             forName: .marcoStateDidChange,
@@ -788,10 +795,10 @@ public final class AppStateStore {
     }
 
     public func selectSite(_ site: CmsSite, postStateNotification: Bool = true) {
-        let previousSiteKey = activeSite?.key
+        let previousSite = activeSite
         activeSite = site
-        if !isSimulatorDemoMode, let previousSiteKey, previousSiteKey != site.key {
-            cmsClient.abortInFlightScriptHosts(resetRuntimePools: false)
+        if !isSimulatorDemoMode, let previousSite, previousSite != site {
+            cmsClient.abortScriptHosts(for: previousSite)
         }
         if !isSimulatorDemoMode && (isPrivacySpaceUnlocked || !site.isEffectivelyPrivate) {
             storage.updatePreferences { prefs in
@@ -1572,7 +1579,7 @@ public final class AppStateStore {
 
         let targetCacheKey = Self.depotSwitchCacheKey(subscriptionId: subscription.id, depotUrl: targetDepotUrl)
         if !isSimulatorDemoMode {
-            cmsClient.abortInFlightScriptHosts(resetRuntimePools: false)
+            cmsClient.abortScriptHosts(subscriptionId: subscription.id)
         }
         let resolved: ResolvedSubscriptionInput
         if let cached = cachedDepotSwitchByKey[targetCacheKey] {

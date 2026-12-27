@@ -41,6 +41,7 @@ public protocol MarcoMpvMetalViewDelegate: AnyObject {
     func mpvMetalView(_ view: MarcoMpvMetalView, onTrackSpecUpdated spec: MediaTrackSpec)
     func mpvMetalView(_ view: MarcoMpvMetalView, onSubtitleTextChanged text: String)
     func mpvMetalViewDidLoadFile(_ view: MarcoMpvMetalView)
+    func mpvMetalViewNeedsVideoRecovery(_ view: MarcoMpvMetalView)
     func mpvMetalViewDidRenderFirstFrame(_ view: MarcoMpvMetalView)
     func mpvMetalViewDidComplete(_ view: MarcoMpvMetalView)
     func mpvMetalView(_ view: MarcoMpvMetalView, onError message: String)
@@ -222,7 +223,13 @@ public final class MarcoMpvMetalView: UIView {
     public private(set) var currentPositionMs: Int64 = 0
     public private(set) var currentDurationMs: Int64 = 0
     public private(set) var currentBufferedMs: Int64 = 0
-    public private(set) var isPlaying: Bool = false
+    // Rendering needs to run while starting. Only report playback once the clock
+    // advances and the video output has produced a frame.
+    public private(set) var wantsPlayback = false
+    public var isPlaying: Bool { wantsPlayback && !isBuffering }
+    private var progress = PlaybackProgress(now: 0)
+    private var progressWatchdog: DispatchWorkItem?
+    private var audioOnly = false
     public private(set) var isBuffering: Bool = false
     public private(set) var hasRenderedFirstFrame: Bool = false
     public private(set) var isDolbyVisionProfile5: Bool = false
@@ -298,7 +305,9 @@ public final class MarcoMpvMetalView: UIView {
     private var lastAppliedExplicitMpvTargetPrim: String = ""
     private var lastAppliedExplicitMpvTargetTrc: String = ""
     private var lastAppliedHdrCompositeDecision: HdrCompositeDecision?
+    weak var rangeProxy: NetdiskRangeProxyServer?
     private var currentStreamUrl: URL?
+    private var decodedPixelFormat = ""
     private var currentStreamProbeHeaders: [String: String] = [:]
     private var didAttemptDvRpuEnrichmentForCurrentLoad = false
     private var currentStreamTitleHint: String = ""
@@ -870,6 +879,12 @@ public final class MarcoMpvMetalView: UIView {
 
     private var backgroundPiPGraceWorkItem: DispatchWorkItem?
     private var lockedIsAppInBackground = false
+    private var surfaceRecovery = PlaybackSurfaceRecovery()
+    var isPresentationSuspended: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return isMetalPaused
+    }
 
     private func installLifecycleObservers() {
         let center = NotificationCenter.default
@@ -882,16 +897,16 @@ public final class MarcoMpvMetalView: UIView {
                 guard let self = self else { return }
                 self.backgroundPiPGraceWorkItem?.cancel()
                 self.backgroundPiPGraceWorkItem = nil
-                let wantsBgPiP = (self.shouldContinueInBackgroundForPiP?() == true)
-                    || (self.canAutoEnterBackgroundPiP?() == true && self.isPlaying)
-                if wantsBgPiP {
-                    self.setMetalOnlyPausedForPiP(true)
-                    #if canImport(MarcoNativeBridges)
-                    let allowGL = (UIApplication.shared.applicationState != .background)
-                    self.bridge?.setBackgroundSoftwarePiPMode(true, allowGLContextAccess: allowGL)
-                    #endif
+                // Control Center and Notification Center also resign active.
+                // Only an actual AVKit transition justifies freeing the GL context.
+                if self.shouldContinueInBackgroundForPiP?() == true {
+                    self.enterSoftwarePiPModeIfNeeded(
+                        allowGLContextAccess: UIApplication.shared.applicationState != .background
+                    )
                 } else {
-                    self.setMetalRenderingPaused(true)
+                    // Drain GPU work while still allowed. Keep the drawable, FBOs,
+                    // decoder, playback position and last frame intact.
+                    self.suspendPresentation()
                 }
             }
         )
@@ -908,17 +923,21 @@ public final class MarcoMpvMetalView: UIView {
                 self.backgroundPiPGraceWorkItem?.cancel()
                 self.backgroundPiPGraceWorkItem = nil
                 if self.shouldContinueInBackgroundForPiP?() == true {
-                    self.setMetalOnlyPausedForPiP(true)
+                    self.suspendPresentation(keepSoftwarePiP: true)
                     #if canImport(MarcoNativeBridges)
                     self.bridge?.setBackgroundSoftwarePiPMode(true, allowGLContextAccess: false)
                     #endif
                     return
                 }
+                #if canImport(MarcoNativeBridges)
+                // Block EAGL access even when resign-active was skipped.
+                self.bridge?.setBackgroundSoftwarePiPMode(false, allowGLContextAccess: false)
+                #endif
                 if self.canAutoEnterBackgroundPiP?() == true && self.isPlaying {
                     // Allow a brief 0.30s window for AVKit's automatic inline PiP controller to transition
                     // into `willStartPictureInPicture` right after `didEnterBackground`; if the user has
                     // system auto-PiP disabled, cleanly pause playback & CPU SW rendering.
-                    self.setMetalOnlyPausedForPiP(true)
+                    self.suspendPresentation(keepSoftwarePiP: true)
                     let work = DispatchWorkItem { [weak self] in
                         guard let self = self else { return }
                         self.backgroundPiPGraceWorkItem = nil
@@ -926,14 +945,14 @@ public final class MarcoMpvMetalView: UIView {
                         if self.shouldContinueInBackgroundForPiP?() == true {
                             return
                         }
-                        self.setMetalRenderingPaused(true)
+                        self.suspendPresentation()
                         self.pause()
                     }
                     self.backgroundPiPGraceWorkItem = work
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: work)
                     return
                 }
-                self.setMetalRenderingPaused(true)
+                self.suspendPresentation()
                 self.pause()
             }
         )
@@ -944,17 +963,10 @@ public final class MarcoMpvMetalView: UIView {
                 queue: .main
             ) { [weak self] _ in
                 guard let self = self else { return }
-                self.stateLock.lock()
-                self.lockedIsAppInBackground = false
-                self.stateLock.unlock()
                 self.backgroundPiPGraceWorkItem?.cancel()
                 self.backgroundPiPGraceWorkItem = nil
-                #if canImport(MarcoNativeBridges)
-                // iOS restores GPU command permission upon `willEnterForegroundNotification` even before
-                // `UIApplication.shared.applicationState` transitions out of `.background`.
-                self.bridge?.setBackgroundSoftwarePiPMode(false, allowGLContextAccess: true)
-                #endif
-                self.setMetalRenderingPaused(false)
+                // Keep the GPU gate closed until didBecomeActive. Some scene
+                // transitions still report .background at this point.
             }
         )
         lifecycleObservers.append(
@@ -963,17 +975,15 @@ public final class MarcoMpvMetalView: UIView {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                guard let self = self else { return }
+                guard let self else { return }
                 self.stateLock.lock()
                 self.lockedIsAppInBackground = false
                 self.stateLock.unlock()
                 self.backgroundPiPGraceWorkItem?.cancel()
                 self.backgroundPiPGraceWorkItem = nil
-                #if canImport(MarcoNativeBridges)
-                self.bridge?.setBackgroundSoftwarePiPMode(false, allowGLContextAccess: true)
-                #endif
-                self.setMetalRenderingPaused(false)
-                if self.isPlaying {
+                self.restoreInlinePresentation()
+                if self.wantsPlayback {
+                    self.resetProgressWindow()
                     self.configureAudioSessionForMpv()
                 }
             }
@@ -991,7 +1001,7 @@ public final class MarcoMpvMetalView: UIView {
                 if type == .ended {
                     let rawOpts = notif.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                     let options = AVAudioSession.InterruptionOptions(rawValue: rawOpts)
-                    if self.isPlaying {
+                    if self.wantsPlayback {
                         self.configureAudioSessionForMpv()
                         #if canImport(MarcoNativeBridges)
                         if options.contains(.shouldResume) {
@@ -1083,7 +1093,7 @@ public final class MarcoMpvMetalView: UIView {
             #else
             let hasActiveBridge = false
             #endif
-            let shouldRun = !blocked && hasActiveBridge && self.window != nil && !self.isHidden && self.isPlaying
+            let shouldRun = !blocked && hasActiveBridge && self.window != nil && !self.isHidden && self.wantsPlayback
             let plan = IosMpvProfile.resolveFramePacingPlan(
                 sourceFps: self.resolvedSourceFpsForPacing(),
                 playbackRate: Double(self.isLiveStream ? 1.0 : self.currentRate),
@@ -1280,7 +1290,7 @@ public final class MarcoMpvMetalView: UIView {
 
     /// Switches libmpv into pure-CPU `MPV_RENDER_API_TYPE_SW` mode and pauses `CAMetalLayer` / `CADisplayLink`.
     public func enterSoftwarePiPModeIfNeeded(allowGLContextAccess: Bool) {
-        setMetalOnlyPausedForPiP(true)
+        suspendPresentation(keepSoftwarePiP: true)
         #if canImport(MarcoNativeBridges)
         bridge?.setBackgroundSoftwarePiPMode(true, allowGLContextAccess: allowGLContextAccess)
         #endif
@@ -1289,167 +1299,62 @@ public final class MarcoMpvMetalView: UIView {
     /// Called when the user closes (`X`) the floating iOS PiP window while the app remains in `.background`:
     /// pauses libmpv audio/SW rendering and keeps `CAMetalLayer` paused with zero background GPU calls.
     public func pauseForBackgroundPiPDismissal() {
-        setMetalOnlyPausedForPiP(true)
+        suspendPresentation(keepSoftwarePiP: true)
         #if canImport(MarcoNativeBridges)
         bridge?.setRenderingPaused(true)
         #endif
         pause()
     }
 
-    /// Freezes ONLY `CAMetalLayer` / `MTLCommandQueue` / `CADisplayLink` when `paused == true` while leaving
-    /// `MMMpvNativeBridge`'s pure-CPU `MPV_RENDER_API_TYPE_SW` pipeline active for background PiP;
-    /// when `paused == false`, restores OpenGL ES + Metal rendering and `CADisplayLink` (strictly foreground-only).
-    public func setMetalOnlyPausedForPiP(_ paused: Bool) {
-        if !paused {
-            stateLock.lock()
-            let inBg = lockedIsAppInBackground
-            stateLock.unlock()
-            let uiInBg = Thread.isMainThread ? (UIApplication.shared.applicationState == .background) : inBg
-            if inBg || uiInBg {
-                return
-            }
-        }
-
-        var cachedBuffer: CVPixelBuffer?
-        var activeLinkToPause: CADisplayLink?
-        #if canImport(MarcoNativeBridges)
-        var droppedPending: CVPixelBuffer?
-        var droppedPendingBridge: MMMpvNativeBridge?
-        #endif
-        var stateChanged = false
+    /// Called from activation, PiP teardown and stage reattachment. Cached
+    /// redraws are useful immediately but cannot prove the decoder is alive.
+    func restoreInlinePresentation() {
+        guard UIApplication.shared.applicationState == .active else { return }
         stateLock.lock()
-        stateChanged = (isMetalPaused != paused)
-        isMetalPaused = paused
-        if paused {
-            lockedDisplayLinkActive = false
-            lockedMissedDisplayLinkTick = false
-            activeLinkToPause = presentationDisplayLink
-            #if canImport(MarcoNativeBridges)
-            droppedPending = lockedPendingMetalPixelBuffer
-            droppedPendingBridge = lockedPendingLeaseBridge
-            lockedPendingLeaseBridge = nil
-            #endif
-            lockedPendingMetalPixelBuffer = nil
-        } else {
-            cachedBuffer = latestPixelBuffer
+        guard !isDestroyed, !lockedIsAppInBackground else {
+            stateLock.unlock()
+            return
+        }
+        let wasPaused = isMetalPaused
+        isMetalPaused = false
+        if wasPaused && hasLoadedCurrentFile && hasRenderedFirstFrame && !audioOnly {
+            surfaceRecovery.arm()
         }
         stateLock.unlock()
-
         #if canImport(MarcoNativeBridges)
-        if let dropped = droppedPending {
-            droppedPendingBridge?.setPixelBuffer(dropped, metalInUse: false)
-        }
-        #endif
-
-        if paused {
-            if let link = activeLinkToPause {
-                if Thread.isMainThread {
-                    link.isPaused = true
-                } else {
-                    DispatchQueue.main.async {
-                        link.isPaused = true
-                    }
-                }
-            }
-            if stateChanged {
-                metalRenderQueue.sync {
-                    if let cache = self.textureCache {
-                        CVMetalTextureCacheFlush(cache, 0)
-                    }
-                }
-            } else {
-                flushTextureCache()
-            }
-        } else {
-            #if canImport(MarcoNativeBridges)
+        if wasPaused || bridge?.isBackgroundSoftwarePiPActive == true {
             bridge?.setBackgroundSoftwarePiPMode(false, allowGLContextAccess: true)
             bridge?.setRenderingPaused(false)
-            #endif
-            syncPresentationDisplayLink()
-            if let buffer = cachedBuffer {
-                #if canImport(MarcoNativeBridges)
-                enqueueRender(pixelBuffer: buffer, leaseBridge: bridge)
-                #else
-                enqueueRender(pixelBuffer: buffer)
-                #endif
-            }
-            #if canImport(MarcoNativeBridges)
-            bridge?.renderIfNeeded()
-            #endif
         }
+        #endif
+        syncPresentationDisplayLink()
+        requestRender()
     }
 
-    private func setMetalRenderingPaused(_ paused: Bool) {
-        var cachedBuffer: CVPixelBuffer?
-        var activeLinkToPause: CADisplayLink?
-        #if canImport(MarcoNativeBridges)
-        var droppedPending: CVPixelBuffer?
-        var droppedPendingBridge: MMMpvNativeBridge?
-        #endif
-        var stateChanged = false
+    private func suspendPresentation(keepSoftwarePiP: Bool = false) {
         stateLock.lock()
-        stateChanged = (isMetalPaused != paused)
-        isMetalPaused = paused
-        if paused {
-            lockedDisplayLinkActive = false
-            lockedMissedDisplayLinkTick = false
-            activeLinkToPause = presentationDisplayLink
-            #if canImport(MarcoNativeBridges)
-            droppedPending = lockedPendingMetalPixelBuffer
-            droppedPendingBridge = lockedPendingLeaseBridge
-            lockedPendingLeaseBridge = nil
-            #endif
-            lockedPendingMetalPixelBuffer = nil
-        } else {
-            cachedBuffer = latestPixelBuffer
-        }
-        stateLock.unlock()
-
+        let changed = !isMetalPaused
+        isMetalPaused = true
+        surfaceRecovery.cancel()
+        lockedDisplayLinkActive = false
+        lockedMissedDisplayLinkTick = false
+        let link = presentationDisplayLink
         #if canImport(MarcoNativeBridges)
-        if let dropped = droppedPending {
-            droppedPendingBridge?.setPixelBuffer(dropped, metalInUse: false)
-        }
+        let dropped = lockedPendingMetalPixelBuffer
+        let owner = lockedPendingLeaseBridge
+        lockedPendingLeaseBridge = nil
         #endif
-
-        if paused {
-            if let link = activeLinkToPause {
-                if Thread.isMainThread {
-                    link.isPaused = true
-                } else {
-                    DispatchQueue.main.async {
-                        link.isPaused = true
-                    }
-                }
+        lockedPendingMetalPixelBuffer = nil
+        stateLock.unlock()
+        link?.isPaused = true
+        #if canImport(MarcoNativeBridges)
+        if let dropped { owner?.setPixelBuffer(dropped, metalInUse: false) }
+        if !keepSoftwarePiP { bridge?.setRenderingPaused(true) }
+        #endif
+        if changed {
+            metalRenderQueue.sync {
+                if let cache = self.textureCache { CVMetalTextureCacheFlush(cache, 0) }
             }
-            // Always pause bridge rendering when `setMetalRenderingPaused(true)` is requested
-            // (even if `isMetalPaused` was already set by `setMetalOnlyPausedForPiP(true)`).
-            #if canImport(MarcoNativeBridges)
-            bridge?.setRenderingPaused(true)
-            #endif
-            if stateChanged {
-                metalRenderQueue.sync {
-                    if let cache = self.textureCache {
-                        CVMetalTextureCacheFlush(cache, 0)
-                    }
-                }
-            } else {
-                flushTextureCache()
-            }
-        } else {
-            syncPresentationDisplayLink()
-            #if canImport(MarcoNativeBridges)
-            bridge?.setRenderingPaused(false)
-            #endif
-            if let buffer = cachedBuffer {
-                #if canImport(MarcoNativeBridges)
-                enqueueRender(pixelBuffer: buffer, leaseBridge: bridge)
-                #else
-                enqueueRender(pixelBuffer: buffer)
-                #endif
-            }
-            #if canImport(MarcoNativeBridges)
-            bridge?.renderIfNeeded()
-            #endif
         }
     }
 
@@ -1825,6 +1730,10 @@ public final class MarcoMpvMetalView: UIView {
         stateLock.lock()
         let staleEpoch = frameColorEpoch.map { $0 < lockedMinAcceptedColorEpoch } ?? false
         let blocked = isMetalPaused || isDestroyed || staleEpoch || lockedHoldInitialFrameUntilFileSync
+            || loadToken != currentLoadToken
+        // Native frame callbacks carry the color epoch. requestRender() and
+        // layout re-blits of the cached buffer deliberately do not.
+        let surfaceTicket = frameColorEpoch != nil ? surfaceRecovery.ticket : nil
         let currentAspectMode = lockedAspectMode
         var colorUniforms = lockedColorUniforms
         let layerTransferMode = lockedLayerTransferMode
@@ -1946,6 +1855,17 @@ public final class MarcoMpvMetalView: UIView {
                 _ = pixelBuffer
             }
             #endif
+            if let surfaceTicket, bufWidth >= 64, bufHeight >= 64 {
+                commandBuffer.addCompletedHandler { [weak self] result in
+                    guard result.status == .completed else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.stateLock.lock()
+                        self.surfaceRecovery.didRender(ticket: surfaceTicket)
+                        self.stateLock.unlock()
+                    }
+                }
+            }
             commandBuffer.present(drawable)
             commandBuffer.commit()
             // Flush periodically rather than every single frame so CVMetalTextureCache reuses
@@ -1978,7 +1898,7 @@ public final class MarcoMpvMetalView: UIView {
                     self.stateLock.lock()
                     let stillValid = !self.isDestroyed && self.currentLoadToken == loadToken
                     self.stateLock.unlock()
-                    guard stillValid else { return }
+                    guard stillValid, self.hasLoadedCurrentFile else { return }
                     self.hasRenderedFirstFrame = true
                     if !self.rawPausedForCache {
                         self.updateEffectiveBufferingState(pausedForCache: false, forceImmediateClear: true)
@@ -1986,13 +1906,9 @@ public final class MarcoMpvMetalView: UIView {
                     #if canImport(MarcoNativeBridges)
                     if !self.isLiveStream,
                        self.rawDolbyVisionProfile == 0,
-                       self.probedDolbyVisionResult == nil,
+                       self.probedDolbyVisionResult == nil, self.dvProbeTask == nil,
                        let streamUrl = self.currentStreamUrl,
-                       DolbyVisionStreamProbe.hasDolbyVisionHint(
-                           title: self.currentStreamTitleHint,
-                           originalUrl: self.currentStreamOriginalUrlHint,
-                           remarks: self.currentStreamRemarksHint
-                       )
+                       self.shouldInspectColorProfile
                     {
                         self.startBackgroundDolbyVisionProbe(
                             url: streamUrl,
@@ -2054,9 +1970,6 @@ public final class MarcoMpvMetalView: UIView {
                 let epoch = created?.committedColorEpoch ?? 0
                 self.enqueueRender(pixelBuffer: pixelBuffer, frameColorEpoch: epoch, leaseBridge: created)
             }
-        }
-        created.setOnEvent { [weak self] eventName, payload in
-            self?.handleMpvEvent(name: eventName, payload: payload)
         }
 
         didOverrideMpvColorForDv5 = false
@@ -2342,25 +2255,94 @@ public final class MarcoMpvMetalView: UIView {
         updateDolbyVisionColorPipelineState()
     }
 
+    private func publishBuffering(_ buffering: Bool) {
+        guard isBuffering != buffering else { return }
+        isBuffering = buffering
+        delegate?.mpvMetalView(self, onBufferingChanged: buffering)
+        delegate?.mpvMetalView(self, onPlaybackStateChanged: isPlaying, isBuffering: buffering, rate: currentRate)
+    }
+
+    private var outputReady: Bool {
+        hasLoadedCurrentFile && (hasRenderedFirstFrame || audioOnly)
+    }
+
+    private func syncPlaybackIntent(paused: Bool) {
+        let requested = !paused
+        guard wantsPlayback != requested else { return }
+        wantsPlayback = requested
+        if wantsPlayback {
+            resetProgressWindow()
+        } else {
+            progressWatchdog?.cancel()
+        }
+    }
+
+    private func resetProgressWindow() {
+        // A seek or long manual pause must not consume the redraw timeout.
+        stateLock.lock()
+        _ = surfaceRecovery.check(now: CACurrentMediaTime(), eligible: false)
+        stateLock.unlock()
+        progress = PlaybackProgress(now: CACurrentMediaTime())
+        publishBuffering(true)
+        armProgressWatchdog()
+    }
+
+    private func armProgressWatchdog() {
+        progressWatchdog?.cancel()
+        let token = currentLoadToken
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.currentLoadToken == token, self.wantsPlayback,
+                  !self.isDestroyed, self.currentStreamUrl != nil else { return }
+            let now = CACurrentMediaTime()
+            let visible = UIApplication.shared.applicationState == .active && self.window != nil
+                && !self.isHidden && self.shouldContinueInBackgroundForPiP?() != true
+            self.stateLock.lock()
+            let action = self.surfaceRecovery.check(
+                now: now, eligible: visible && !self.isMetalPaused && !self.rawPausedForCache && !self.audioOnly
+            )
+            self.stateLock.unlock()
+            switch action {
+            case .redraw:
+                _ = self.updateDrawableSizeIfNeeded(forceRebuild: true)
+                self.requestRender()
+            case .reopen:
+                self.delegate?.mpvMetalViewNeedsVideoRecovery(self)
+                guard self.currentLoadToken == token else { return }
+            case .none:
+                break
+            }
+            if !visible {
+                // Do not count suspension, PiP or a detached stage as a decoder stall.
+                self.progress = PlaybackProgress(now: now)
+            } else {
+                switch self.progress.state(now: now, outputReady: self.outputReady) {
+                case .timedOut:
+                    #if canImport(MarcoNativeBridges)
+                    self.emitFatalErrorOnce(self.outputReady ? "播放进度长时间停滞" : "解码器未能输出首帧或推进播放进度")
+                    #endif
+                    return
+                case .waiting:
+                    self.publishBuffering(true)
+                case .playing:
+                    break
+                }
+            }
+            self.armProgressWatchdog()
+        }
+        progressWatchdog = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
+    }
+
     private func updateEffectiveBufferingState(pausedForCache: Bool, forceImmediateClear: Bool = false) {
         if forceImmediateClear || !pausedForCache {
             bufferingDebounceWorkItem?.cancel()
             bufferingDebounceWorkItem = nil
-            if isBuffering {
-                isBuffering = false
-                delegate?.mpvMetalView(self, onBufferingChanged: false)
-                delegate?.mpvMetalView(
-                    self,
-                    onPlaybackStateChanged: isPlaying,
-                    isBuffering: false,
-                    rate: currentRate
-                )
-            }
+            let waiting = wantsPlayback && progress.state(now: CACurrentMediaTime(), outputReady: outputReady) != .playing
+            publishBuffering(waiting)
             return
         }
 
-        // Never surface "正在缓冲..." while user-paused; play()/pause=no re-arms when rawPausedForCache is true.
-        guard isPlaying else { return }
+        guard wantsPlayback else { return }
 
         let delay = IosMpvProfile.bufferingOverlayDebounceSeconds(
             hasRenderedFirstFrame: hasRenderedFirstFrame
@@ -2368,16 +2350,7 @@ public final class MarcoMpvMetalView: UIView {
         if delay <= 0.0 {
             bufferingDebounceWorkItem?.cancel()
             bufferingDebounceWorkItem = nil
-            if !isBuffering {
-                isBuffering = true
-                delegate?.mpvMetalView(self, onBufferingChanged: true)
-                delegate?.mpvMetalView(
-                    self,
-                    onPlaybackStateChanged: isPlaying,
-                    isBuffering: true,
-                    rate: currentRate
-                )
-            }
+            publishBuffering(true)
             return
         }
 
@@ -2393,17 +2366,10 @@ public final class MarcoMpvMetalView: UIView {
             self.stateLock.lock()
             let stillValid = !self.isDestroyed && self.currentLoadToken == expectedToken
             self.stateLock.unlock()
-            guard stillValid, self.rawPausedForCache, self.isPlaying, !self.isBuffering else {
+            guard stillValid, self.rawPausedForCache, self.wantsPlayback, !self.isBuffering else {
                 return
             }
-            self.isBuffering = true
-            self.delegate?.mpvMetalView(self, onBufferingChanged: true)
-            self.delegate?.mpvMetalView(
-                self,
-                onPlaybackStateChanged: self.isPlaying,
-                isBuffering: true,
-                rate: self.currentRate
-            )
+            self.publishBuffering(true)
         }
         bufferingDebounceWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -2551,6 +2517,7 @@ public final class MarcoMpvMetalView: UIView {
         videoSize = .zero
         rawVideoCodec = ""
         rawVideoFormat = ""
+        decodedPixelFormat = ""
         rawVideoPrimaries = ""
         rawVideoGamma = ""
         rawVideoColormatrix = ""
@@ -2575,9 +2542,11 @@ public final class MarcoMpvMetalView: UIView {
         updateDolbyVisionColorPipelineState()
     }
 
+    private var pendingSubtitleId: String?
     private var pendingExternalSubtitles: [ExternalSubtitleTrack] = []
     private var mountedExternalSubtitlePaths: Set<String> = []
     private var hasLoadedCurrentFile = false
+    private(set) var episodeChapters: [EpisodeChapter] = []
     private var hasEmittedCompletionForCurrentLoad = false
 
     private static func normalizedExternalSubtitlePath(_ raw: String) -> String {
@@ -2613,11 +2582,16 @@ public final class MarcoMpvMetalView: UIView {
         dvRpuEnrichmentTask = nil
         bufferingDebounceWorkItem?.cancel()
         bufferingDebounceWorkItem = nil
+        progressWatchdog?.cancel()
+        progressWatchdog = nil
+        wantsPlayback = false
+        audioOnly = false
         rawPausedForCache = false
         activeDirectStreamTuning = nil
         lastProgressPositionForBufferingClearMs = -1
         hasEmittedFatalErrorForCurrentLoad = false
         hasEmittedCompletionForCurrentLoad = false
+        episodeChapters = []
         hasLoadedCurrentFile = false
         hasRenderedFirstFrame = false
         lastPositionDispatchTime = 0
@@ -2627,6 +2601,7 @@ public final class MarcoMpvMetalView: UIView {
         var droppedPendingBridge: MMMpvNativeBridge?
         #endif
         stateLock.lock()
+        surfaceRecovery.cancel()
         currentLoadToken &+= 1
         let activeLoadToken = currentLoadToken
         lockedHasRenderedFirstFrame = false
@@ -2645,6 +2620,7 @@ public final class MarcoMpvMetalView: UIView {
             droppedPendingBridge?.setPixelBuffer(dropped, metalInUse: false)
         }
         #endif
+        pendingSubtitleId = nil
         subtitleDisplayEnabled = true
         lastAppliedMpvSubVisibility = false
         #if canImport(MarcoNativeBridges)
@@ -2674,6 +2650,15 @@ public final class MarcoMpvMetalView: UIView {
             return
         }
 
+        // The bridge dispatches events asynchronously. A previously queued
+        // callback must never modify a replacement stream.
+        target.setPropertyString("sid", value: "auto")
+        target.setOnEvent { [weak self, weak target] name, payload in
+            guard let self, self.currentLoadToken == activeLoadToken, self.bridge === target,
+                  !self.isDestroyed, !self.hasEmittedFatalErrorForCurrentLoad else { return }
+            self.handleMpvEvent(name: name, payload: payload)
+        }
+        lastDemuxerCacheDurationSec = 0
         currentPositionMs = max(0, startPositionMs)
         currentDurationMs = 0
         currentBufferedMs = 0
@@ -2743,7 +2728,9 @@ public final class MarcoMpvMetalView: UIView {
         }
 
         target.setPropertyString("pause", value: "no")
-        isPlaying = true
+        wantsPlayback = true
+        resetProgressWindow()
+        delegate?.mpvMetalView(self, onPlaybackStateChanged: false, isBuffering: true, rate: currentRate)
         target.setPropertyString("speed", value: String(format: "%.2f", isLive ? 1.0 : currentRate))
         syncHighFpsSpeedTuning(force: true)
         syncPresentationDisplayLink()
@@ -2770,7 +2757,7 @@ public final class MarcoMpvMetalView: UIView {
             return
         }
 
-        if let cachedProbe = DolbyVisionStreamProbe.shared.cachedResult(for: url) {
+        if let cachedProbe = DolbyVisionStreamProbe.shared.cachedResult(for: url, headers: probeHeaders) {
             applyProbedDolbyVisionResult(
                 cachedProbe,
                 url: url,
@@ -2795,6 +2782,15 @@ public final class MarcoMpvMetalView: UIView {
     }
 
     #if canImport(MarcoNativeBridges)
+    private var shouldInspectColorProfile: Bool {
+        DolbyVisionStreamProbe.hasDolbyVisionHint(
+            title: currentStreamTitleHint, originalUrl: currentStreamOriginalUrlHint, remarks: currentStreamRemarksHint
+        ) || DolbyVisionStreamProbe.shouldInspectUntaggedHevc(
+            codec: "\(rawVideoCodec) \(rawTrackVideoCodec) \(rawVideoFormat)", pixelFormat: decodedPixelFormat,
+            width: Int(lastVideoWidth), height: Int(lastVideoHeight), gamma: rawVideoGamma, primaries: rawVideoPrimaries
+        )
+    }
+
     private func startBackgroundDolbyVisionProbe(
         url: URL,
         probeHeaders: [String: String],
@@ -2802,10 +2798,13 @@ public final class MarcoMpvMetalView: UIView {
     ) {
         dvProbeTask?.cancel()
         dvProbeTask = Task { [weak self] in
-            let result = await DolbyVisionStreamProbe.shared.probe(
-                url: url,
-                headers: probeHeaders
-            )
+            let result: DolbyVisionProbeResult
+            if LiveCatalogParser.isLoopbackHost(url.host ?? "") {
+                guard let profile = await self?.rangeProxy?.colorProfile(for: url) else { return }
+                result = profile
+            } else {
+                result = await DolbyVisionStreamProbe.shared.probe(url: url, headers: probeHeaders)
+            }
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self = self else { return }
@@ -2830,9 +2829,6 @@ public final class MarcoMpvMetalView: UIView {
         loadToken: Int
     ) {
         probedDolbyVisionResult = result
-        if result.isDolbyVision && result.profile > 0 && rawDolbyVisionProfile == 0 {
-            rawDolbyVisionProfile = result.profile
-        }
         updateDolbyVisionColorPipelineState()
         rebuildAndEmitTrackSpec()
 
@@ -2850,7 +2846,8 @@ public final class MarcoMpvMetalView: UIView {
         probeHeaders: [String: String],
         loadToken: Int
     ) {
-        guard !isLiveStream, !didAttemptDvRpuEnrichmentForCurrentLoad else { return }
+        guard !isLiveStream, !didAttemptDvRpuEnrichmentForCurrentLoad,
+              !LiveCatalogParser.isLoopbackHost(url.host ?? "") else { return }
         didAttemptDvRpuEnrichmentForCurrentLoad = true
         dvRpuEnrichmentTask?.cancel()
         dvRpuEnrichmentTask = Task { [weak self] in
@@ -2926,7 +2923,10 @@ public final class MarcoMpvMetalView: UIView {
     #endif
 
     public func play() {
-        isPlaying = true
+        if !wantsPlayback {
+            wantsPlayback = true
+            resetProgressWindow()
+        }
         #if canImport(MarcoNativeBridges)
         configureAudioSessionForMpv()
         bridge?.setPropertyString("pause", value: "no")
@@ -2947,7 +2947,8 @@ public final class MarcoMpvMetalView: UIView {
     }
 
     public func pause() {
-        isPlaying = false
+        wantsPlayback = false
+        progressWatchdog?.cancel()
         #if canImport(MarcoNativeBridges)
         bridge?.setPropertyString("pause", value: "yes")
         #endif
@@ -2964,6 +2965,7 @@ public final class MarcoMpvMetalView: UIView {
     public func seek(toMs positionMs: Int64) {
         let clampedMs = max(0, positionMs)
         currentPositionMs = clampedMs
+        if wantsPlayback { resetProgressWindow() }
         lastProgressPositionForBufferingClearMs = -1
         hasEmittedCompletionForCurrentLoad = false
         #if canImport(MarcoNativeBridges)
@@ -3091,6 +3093,10 @@ public final class MarcoMpvMetalView: UIView {
         let isOff = (id == nil || id == "off" || id == "no")
         let val = isOff ? "no" : id!
         subtitleDisplayEnabled = !isOff
+        if !hasLoadedCurrentFile {
+            pendingSubtitleId = val
+            return
+        }
         // Apply sub-visibility BEFORE selecting track so selecting a Chinese ASS/SRT text track
         // never triggers even a single wasted libass `ass_render_frame` pass.
         syncEffectiveMpvSubVisibility(explicitTrackId: isOff ? nil : val)
@@ -3177,6 +3183,10 @@ public final class MarcoMpvMetalView: UIView {
         dvRpuEnrichmentTask = nil
         bufferingDebounceWorkItem?.cancel()
         bufferingDebounceWorkItem = nil
+        progressWatchdog?.cancel()
+        progressWatchdog = nil
+        wantsPlayback = false
+        audioOnly = false
         rawPausedForCache = false
         activeDirectStreamTuning = nil
         lastProgressPositionForBufferingClearMs = -1
@@ -3184,14 +3194,15 @@ public final class MarcoMpvMetalView: UIView {
         currentStreamProbeHeaders = [:]
         didAttemptDvRpuEnrichmentForCurrentLoad = false
         hasEmittedCompletionForCurrentLoad = false
+        episodeChapters = []
         hasLoadedCurrentFile = false
         hasRenderedFirstFrame = false
         pendingExternalSubtitles.removeAll()
         mountedExternalSubtitlePaths.removeAll()
         #if canImport(MarcoNativeBridges)
+        bridge?.setOnEvent(nil)
         bridge?.command(["stop"])
         #endif
-        isPlaying = false
         isBuffering = false
         currentPositionMs = 0
         currentDurationMs = 0
@@ -3203,6 +3214,7 @@ public final class MarcoMpvMetalView: UIView {
         var droppedPendingBridge: MMMpvNativeBridge?
         #endif
         stateLock.lock()
+        surfaceRecovery.cancel()
         currentLoadToken &+= 1
         lockedHasRenderedFirstFrame = false
         lockedHoldInitialFrameUntilFileSync = false
@@ -3252,6 +3264,10 @@ public final class MarcoMpvMetalView: UIView {
         dvRpuEnrichmentTask = nil
         bufferingDebounceWorkItem?.cancel()
         bufferingDebounceWorkItem = nil
+        progressWatchdog?.cancel()
+        progressWatchdog = nil
+        wantsPlayback = false
+        audioOnly = false
         rawPausedForCache = false
         activeDirectStreamTuning = nil
         currentStreamUrl = nil
@@ -3263,6 +3279,7 @@ public final class MarcoMpvMetalView: UIView {
         #endif
         stateLock.lock()
         let already = isDestroyed
+        surfaceRecovery.cancel()
         isDestroyed = true
         isMetalPaused = true
         lockedDisplayLinkActive = false
@@ -3361,37 +3378,24 @@ public final class MarcoMpvMetalView: UIView {
         remarks: String = "",
         probeResult: DolbyVisionProbeResult? = nil
     ) -> Bool {
-        if let probe = probeResult, probe.source != .none {
-            if probe.isDolbyVision {
-                if probe.profile == 5 { return true }
-                if probe.profile == 7 || probe.profile == 8 { return false }
-                if probe.isProfile5 { return true }
-            }
-        }
-        if dolbyVisionProfile == 5 {
-            return true
-        }
-        if dolbyVisionProfile == 7 || dolbyVisionProfile == 8 {
-            return false
+        // A decoder profile belongs to the selected video track. It takes
+        // priority over a name hint or an RPU from another track in the file.
+        if dolbyVisionProfile > 0 { return dolbyVisionProfile == 5 }
+        if let probe = probeResult, probe.source != .none, probe.profile > 0 {
+            return probe.isProfile5
         }
         let cmLower = colormatrix.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if cmLower == "dolbyvision" || cmLower.contains("dolbyvision") {
-            return true
-        }
         let codecLower = "\(trackVideoCodec) \(videoCodec)".lowercased()
-        let isDvh1OrDvhe = codecLower.contains("dvh1") || codecLower.contains("dvhe")
-        if isDvh1OrDvhe && dolbyVisionProfile == 0 {
-            let gammaLower = gamma.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let primLower = primaries.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let hasHdrCompatLayer = (gammaLower == "pq"
-                || gammaLower == "hlg"
-                || gammaLower.contains("st2084")
-                || gammaLower.contains("smpte2084")
-                || gammaLower.contains("arib"))
-                || primLower.contains("bt.2020")
-            if !hasHdrCompatLayer {
-                return true
-            }
+        if ["dvhe.08", "dvh1.08", "dvhe.07", "dvh1.07"].contains(where: { codecLower.contains($0) }) {
+            return false
+        }
+        if codecLower.contains("dvhe.05") || codecLower.contains("dvh1.05") { return true }
+        // Generic dvhe/dvh1 and a Dolby Vision matrix do not identify a profile.
+        // A compatible base layer must not be reshaped as IPT-PQ-C2.
+        let hdr = "\(gamma) \(primaries)".lowercased()
+        if cmLower.contains("dolbyvision"),
+           !["pq", "hlg", "2084", "arib", "2020"].contains(where: { hdr.contains($0) }) {
+            return true
         }
         // Heuristic pre-activation before Range probe returns (or on non-Range servers):
         // 10-bit HEVC + VUI unspecified (bt.709) + explicit Dolby Vision title/URL tag without HDR10 BL.
@@ -3422,7 +3426,7 @@ public final class MarcoMpvMetalView: UIView {
             videoCodec: rawVideoCodec,
             gamma: rawVideoGamma,
             primaries: rawVideoPrimaries,
-            videoFormat: rawVideoFormat,
+            videoFormat: "\(rawVideoFormat) \(decodedPixelFormat)",
             title: currentStreamTitleHint,
             originalUrl: currentStreamOriginalUrlHint,
             remarks: currentStreamRemarksHint,
@@ -3744,7 +3748,26 @@ public final class MarcoMpvMetalView: UIView {
         switch name {
         case "file-loaded":
             hasLoadedCurrentFile = true
+            // A resize or a prewarmed GL surface can submit a blank buffer before
+            // the new file is loaded. Wait for a fresh submission for this file.
+            stateLock.lock()
+            lockedHasRenderedFirstFrame = false
+            stateLock.unlock()
+            hasRenderedFirstFrame = false
             if let target = bridge {
+                let duration = target.getPropertyDouble("duration", defaultValue: 0)
+                if duration > 0, duration < 864_000 { currentDurationMs = Int64((duration * 1000).rounded()) }
+                let count = target.getPropertyInt64("chapters", defaultValue: 0)
+                if (1...128).contains(count) {
+                    let chapters = (0..<count).compactMap { index in
+                        EpisodeChapter(
+                            seconds: target.getPropertyDouble("chapter-list/\(index)/time", defaultValue: -1),
+                            title: target.getPropertyString("chapter-list/\(index)/title") ?? ""
+                        )
+                    }
+                    if chapters.count == Int(count) { episodeChapters = chapters }
+                }
+                audioOnly = target.getPropertyString("vid") == "no" && target.getPropertyInt64("aid", defaultValue: 0) > 0
                 rawPausedForCache = target.getPropertyFlag("paused-for-cache", defaultValue: false)
             }
             if !rawPausedForCache {
@@ -3754,14 +3777,13 @@ public final class MarcoMpvMetalView: UIView {
             if !pendingExternalSubtitles.isEmpty {
                 let queued = pendingExternalSubtitles
                 pendingExternalSubtitles.removeAll()
-                var hasSelectedDefault = false
+                let preferredIndex = queued.firstIndex(where: { $0.isDefault }) ?? 0
                 for (idx, sub) in queued.enumerated() {
                     let cleanUrl = sub.url.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !cleanUrl.isEmpty else { continue }
                     let normPath = Self.normalizedExternalSubtitlePath(cleanUrl)
                     guard mountedExternalSubtitlePaths.insert(normPath).inserted else { continue }
-                    let shouldSelect = !hasSelectedDefault && (sub.isDefault || idx == 0)
-                    if shouldSelect { hasSelectedDefault = true }
+                    let shouldSelect = pendingSubtitleId == nil && subtitleDisplayEnabled && idx == preferredIndex
                     let title = sub.title.isEmpty ? "外挂字幕 \(idx + 1)" : sub.title
                     if shouldSelect {
                         subtitleDisplayEnabled = true
@@ -3771,7 +3793,12 @@ public final class MarcoMpvMetalView: UIView {
                     didMountPendingSub = true
                 }
             }
-            refreshTracksSnapshotFromBridge()
+            if let requested = pendingSubtitleId {
+                pendingSubtitleId = nil
+                selectSubtitleTrack(id: requested)
+            } else {
+                refreshTracksSnapshotFromBridge()
+            }
             if didMountPendingSub {
                 stateLock.lock()
                 let loadToken = currentLoadToken
@@ -3786,6 +3813,9 @@ public final class MarcoMpvMetalView: UIView {
                 }
             }
             let didChangeMpvColor = syncTrackSpecPropertiesFromBridge()
+            if !isLiveStream, let url = currentStreamUrl, LiveCatalogParser.isLoopbackHost(url.host ?? "") {
+                startBackgroundDolbyVisionProbe(url: url, probeHeaders: currentStreamProbeHeaders, loadToken: currentLoadToken)
+            }
             stateLock.lock()
             let fileLoadedToken = currentLoadToken
             stateLock.unlock()
@@ -3818,13 +3848,13 @@ public final class MarcoMpvMetalView: UIView {
 
         case "playback-restart":
             if let target = bridge {
-                let paused = target.getPropertyFlag("pause", defaultValue: !isPlaying)
-                isPlaying = !paused
+                let paused = target.getPropertyFlag("pause", defaultValue: !wantsPlayback)
+                syncPlaybackIntent(paused: paused)
                 rawPausedForCache = target.getPropertyFlag("paused-for-cache", defaultValue: false)
             } else {
                 rawPausedForCache = false
             }
-            if isPlaying && rawPausedForCache {
+            if wantsPlayback && rawPausedForCache {
                 updateEffectiveBufferingState(pausedForCache: true)
             } else {
                 updateEffectiveBufferingState(pausedForCache: false, forceImmediateClear: true)
@@ -3877,7 +3907,8 @@ public final class MarcoMpvMetalView: UIView {
         bufferingDebounceWorkItem?.cancel()
         bufferingDebounceWorkItem = nil
         rawPausedForCache = false
-        isPlaying = false
+        wantsPlayback = false
+        progressWatchdog?.cancel()
         isBuffering = false
         syncPresentationDisplayLink()
         delegate?.mpvMetalView(self, onBufferingChanged: false)
@@ -3896,7 +3927,8 @@ public final class MarcoMpvMetalView: UIView {
         bufferingDebounceWorkItem?.cancel()
         bufferingDebounceWorkItem = nil
         rawPausedForCache = false
-        isPlaying = false
+        wantsPlayback = false
+        progressWatchdog?.cancel()
         isBuffering = false
         syncPresentationDisplayLink()
         delegate?.mpvMetalView(self, onBufferingChanged: false)
@@ -3914,11 +3946,14 @@ public final class MarcoMpvMetalView: UIView {
         case "time-pos":
             if let sec = (value as? NSNumber)?.doubleValue, sec.isFinite && sec >= 0 {
                 let nextPosMs = Int64((sec * 1000.0).rounded())
+                if wantsPlayback && hasLoadedCurrentFile {
+                    progress.observe(positionMs: nextPosMs, now: CACurrentMediaTime())
+                }
                 if lastProgressPositionForBufferingClearMs < 0 {
                     lastProgressPositionForBufferingClearMs = nextPosMs
                 } else if abs(nextPosMs - lastProgressPositionForBufferingClearMs) >= 80 {
                     lastProgressPositionForBufferingClearMs = nextPosMs
-                    if isPlaying && (isBuffering || bufferingDebounceWorkItem != nil) {
+                    if wantsPlayback && (isBuffering || bufferingDebounceWorkItem != nil) {
                         var stillCaching = rawPausedForCache
                         #if canImport(MarcoNativeBridges)
                         if let target = bridge {
@@ -3980,8 +4015,10 @@ public final class MarcoMpvMetalView: UIView {
             }
 
         case "pause":
+            // A replaced file may still publish its final pause while loadfile is pending.
+            guard hasLoadedCurrentFile else { return }
             if let paused = (value as? NSNumber)?.boolValue {
-                isPlaying = !paused
+                syncPlaybackIntent(paused: paused)
                 if paused {
                     updateEffectiveBufferingState(pausedForCache: false, forceImmediateClear: true)
                 } else if rawPausedForCache {
@@ -4121,15 +4158,8 @@ public final class MarcoMpvMetalView: UIView {
             currentHwdec = (value as? String) ?? ""
             syncHighFpsSpeedTuning()
 
-        case "track-list":
-            if let json = value as? String, !json.isEmpty {
-                cachedTracksSnapshot = Self.parseTrackListJson(json)
-                syncEffectiveMpvSubVisibility()
-                delegate?.mpvMetalView(self, onTracksUpdated: cachedTracksSnapshot)
-                rebuildAndEmitTrackSpec()
-            }
-
-        case "aid", "sid":
+        case "track-list", "aid", "sid":
+            guard hasLoadedCurrentFile else { return }
             refreshTracksSnapshotFromBridge()
             syncTrackSpecPropertiesFromBridge()
 
@@ -4176,6 +4206,8 @@ public final class MarcoMpvMetalView: UIView {
 
         if let vc = target.getPropertyString("video-codec"), !vc.isEmpty { rawVideoCodec = vc }
         if let vf = target.getPropertyString("video-format"), !vf.isEmpty { rawVideoFormat = vf }
+        let hwFormat = target.getPropertyString("video-params/hw-pixelformat") ?? ""
+        decodedPixelFormat = hwFormat.isEmpty ? (target.getPropertyString("video-params/pixelformat") ?? "") : hwFormat
         if let prim = target.getPropertyString("video-params/primaries"), !prim.isEmpty { rawVideoPrimaries = prim }
         if let gamma = target.getPropertyString("video-params/gamma"), !gamma.isEmpty { rawVideoGamma = gamma }
         if let cm = target.getPropertyString("video-params/colormatrix"), !cm.isEmpty { rawVideoColormatrix = cm }

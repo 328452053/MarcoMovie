@@ -2220,10 +2220,10 @@ public struct SourceConfigCenterStatus: Equatable, Sendable {
 extension NetdiskCredentialSyncBridge {
     /// Returns all detected source-bundled Config Center sites in stable order.
     public static func detectConfigCenterSites(in sites: [CmsSite]) -> [CmsSite] {
-        var seen = Set<String>()
+        var seen = Set<[String]>()
         var result: [CmsSite] = []
         for site in sites where CspBridge.isConfigCenterSite(site) {
-            if seen.insert(site.key).inserted {
+            if seen.insert([site.subscriptionId, site.key, String(site.isEffectivelyPrivate)]).inserted {
                 result.append(site)
             }
         }
