@@ -389,7 +389,8 @@ public final class MobilePostureLayoutChecks {
                                 == MobileRootShell.DOCK_POS_RIGHT,
                 "Automatic dock follows the live shape and lets a supported wide manual choice win");
 
-        // 8b. 1024x768 with 94dp rail -> Home stageW=930dp exact 16:9 = 523dp; Detail two-pane left 16:9
+        // 8b. 1024x768 with 94dp rail -> Home stageW=930dp exact 16:9 = 523dp; Detail two-pane left
+        // 16:9
         Spec p1024 =
                 MobilePostureLayout.compute(
                         snapDp(
@@ -897,8 +898,7 @@ public final class MobilePostureLayoutChecks {
                         && MobileHomePage.resolvePosterColumns(440f, true, 2) == 3
                         && MobileLargeScreenPolicy.curatedWallColumns(440f) == 4
                         && MobileLargeScreenPolicy.detailEpisodeColumns(440f, false, false) == 4
-                        && !MobileBottomSheet.shouldUseCenteredSheetCard(
-                                dp(440, d), dp(707, d), d),
+                        && !MobileBottomSheet.shouldUseCenteredSheetCard(dp(440, d), dp(707, d), d),
                 "Wide foldable (440x707dp) scales poster walls, episode cols, and curated padding");
 
         // 2. Book-style big foldable unfolded (大折叠 e.g. 741x832dp)
@@ -912,8 +912,7 @@ public final class MobilePostureLayoutChecks {
                         && bigFoldShell.contentMaxWidthDp == 880
                         && MobileLargeScreenPolicy.splitDetailContent(700f, 1f)
                         && MobileLargeScreenPolicy.curatedWallColumns(741f) == 5
-                        && MobileBottomSheet.shouldUseCenteredSheetCard(
-                                dp(741, d), dp(832, d), d)
+                        && MobileBottomSheet.shouldUseCenteredSheetCard(dp(741, d), dp(832, d), d)
                         && MobilePostureLayout.deviceFormFactorLabel(
                                         Posture.NEAR_SQUARE_INNER, 741f, 832f)
                                 .contains("大折叠"),
@@ -932,8 +931,7 @@ public final class MobilePostureLayoutChecks {
                 tabPortShell.posture == Posture.TABLET_PORTRAIT
                         && tabPortShell.settingsColumns == 2
                         && tabPortShell.historyColumnsForMode(1) == 5
-                        && MobileBottomSheet.shouldUseCenteredSheetCard(
-                                dp(800, d), dp(1280, d), d)
+                        && MobileBottomSheet.shouldUseCenteredSheetCard(dp(800, d), dp(1280, d), d)
                         && tabLandShell.posture == Posture.TABLET_LANDSCAPE
                         && tabLandShell.settingsColumns == 2
                         && tabLandShell.contentMaxWidthDp == 1160

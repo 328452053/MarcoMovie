@@ -92,9 +92,7 @@ final class SourceGate {
                             break;
                         }
                         long remMs =
-                                Math.max(
-                                        50L,
-                                        (NON_URGENT_PREEMPT_NANOS - waited) / 1_000_000L);
+                                Math.max(50L, (NON_URGENT_PREEMPT_NANOS - waited) / 1_000_000L);
                         wait(Math.min(250L, remMs));
                         continue;
                     }

@@ -57,62 +57,99 @@ public final class PanSearchAdversarialChecks {
                 if (width >= 600) check(!stacked, "wide modes share one row");
             }
         }
-        check(NetdiskCookieSync.isGuardCloudDriveSite("csp_UuSsGuard")
-                && NetdiskCookieSync.isGuardCloudDriveSite("csp_PushGuard")
-                && !NetdiskCookieSync.isGuardCloudDriveSite("csp_UnknownGuard"),
+        check(
+                NetdiskCookieSync.isGuardCloudDriveSite("csp_UuSsGuard")
+                        && NetdiskCookieSync.isGuardCloudDriveSite("csp_PushGuard")
+                        && !NetdiskCookieSync.isGuardCloudDriveSite("csp_UnknownGuard"),
                 "known pan adapters accept scoped cloud config");
         HashMap<String, String> grants = new HashMap<>();
         grants.put("quark", "dummy");
-        check(!NetdiskCookieSync.hasPlaybackGrant(grants, "uc")
-                && !NetdiskCookieSync.hasPlaybackGrant(grants, "baidu"), "other drives do not grant access");
+        check(
+                !NetdiskCookieSync.hasPlaybackGrant(grants, "uc")
+                        && !NetdiskCookieSync.hasPlaybackGrant(grants, "baidu"),
+                "other drives do not grant access");
         grants.put("uc_tv", "dummy");
-        check(NetdiskCookieSync.hasPlaybackGrant(grants, "uc")
-                && !NetdiskCookieSync.hasPlaybackGrant(grants, "baidu"), "UC TV grant is UC only");
-        check(PlaybackController.netdiskLoginRequired(new JSONObject().put("msg", "扫码超时请退出重进"))
-                && !PlaybackController.netdiskLoginRequired(new JSONObject().put("msg", "获取到无效链接")),
+        check(
+                NetdiskCookieSync.hasPlaybackGrant(grants, "uc")
+                        && !NetdiskCookieSync.hasPlaybackGrant(grants, "baidu"),
+                "UC TV grant is UC only");
+        check(
+                PlaybackController.netdiskLoginRequired(new JSONObject().put("msg", "扫码超时请退出重进"))
+                        && !PlaybackController.netdiskLoginRequired(
+                                new JSONObject().put("msg", "获取到无效链接")),
                 "distinguish QR timeout from invalid link");
     }
 
     private static void testResolvedLineOwnership() throws Exception {
         Cms.Site search = makeSite("search", "盘搜", "csp_S_zpsGuard", true);
         Cms.Site push = makeSite("push_agent", "推送", "csp_Push", false);
-        String detail = "{\"list\":[{\"vod_id\":\"id\",\"vod_name\":\"影片\","
-                + "\"vod_play_from\":\"优汐无限1$$$嘟嘟无限3$$$UC无限1$$$阿里云盘\","
-                + "\"vod_play_url\":\"第10集$uc-id$$$第3集$bd-id$$$正片$uc2-id$$$正片$ali-id\"}]}";
+        String detail =
+                "{\"list\":[{\"vod_id\":\"id\",\"vod_name\":\"影片\","
+                        + "\"vod_play_from\":\"优汐无限1$$$嘟嘟无限3$$$UC无限1$$$阿里云盘\","
+                        + "\"vod_play_url\":\"第10集$uc-id$$$第3集$bd-id$$$正片$uc2-id$$$正片$ali-id\"}]}";
         PanSearchSupport.PushExpansionResult expansion =
-                PanSearchSupport.expandTargetsViaPush(search, push,
-                        Collections.singletonList("https://drive.uc.cn/s/abc12345"), (ps,t) -> detail);
+                PanSearchSupport.expandTargetsViaPush(
+                        search,
+                        push,
+                        Collections.singletonList("https://drive.uc.cn/s/abc12345"),
+                        (ps, t) -> detail);
         String mobile = "https://yun.139.com/w/i/demo";
-        check("139".equals(PanSearchHub.detectDriveType(mobile,"")) && Cms.isNetdiskSharePage(mobile)
-                && PanSearchHub.isShareLink(mobile),"139 delegated share");
-        Cms.Video mixed = Cms.listing("{\"list\":[{\"vod_id\":\"v\",\"vod_name\":\"电影\","
-                + "\"vod_play_from\":\"阿里直连$$$移动云盘\",\"vod_play_url\":\"第一集$mmshare:one$$$第二集$push://"
-                + mobile + "\"}]}").videos.get(0);
-        List<String> targets = PanSearchSupport.extractExpandableShareTargets(mixed,"v");
-        check(targets.equals(Collections.singletonList(mobile)), "only mobile subscription link sent for expansion");
-        PanSearchSupport.PushExpansionResult cm = PanSearchSupport.expandTargetsViaPush(search,push,targets,
-                (ps,t) -> "{\"list\":[{\"vod_id\":\"m\",\"vod_name\":\"电影\",\"vod_play_from\":\"移动云盘\","
-                        + "\"vod_play_url\":\"第二集$https://media.fixture.invalid/second.mp4\"}]}");
-        Cms.Video combined = PanSearchSupport.applyPushExpansion(mixed,"v",cm);
-        check(combined.lines.size()==2 && combined.lines.get(0).playbackSite==null
-                && combined.lines.get(0).episodes.get(0).url.equals("mmshare:one")
-                && combined.lines.get(1).playbackSite==push
-                && combined.lines.get(1).episodes.get(0).url.endsWith("second.mp4"),"139 and native share coexist");
+        check(
+                "139".equals(PanSearchHub.detectDriveType(mobile, ""))
+                        && Cms.isNetdiskSharePage(mobile)
+                        && PanSearchHub.isShareLink(mobile),
+                "139 delegated share");
+        Cms.Video mixed =
+                Cms.listing(
+                                "{\"list\":[{\"vod_id\":\"v\",\"vod_name\":\"电影\","
+                                        + "\"vod_play_from\":\"阿里直连$$$移动云盘\",\"vod_play_url\":\"第一集$mmshare:one$$$第二集$push://"
+                                        + mobile
+                                        + "\"}]}")
+                        .videos
+                        .get(0);
+        List<String> targets = PanSearchSupport.extractExpandableShareTargets(mixed, "v");
+        check(
+                targets.equals(Collections.singletonList(mobile)),
+                "only mobile subscription link sent for expansion");
+        PanSearchSupport.PushExpansionResult cm =
+                PanSearchSupport.expandTargetsViaPush(
+                        search,
+                        push,
+                        targets,
+                        (ps, t) ->
+                                "{\"list\":[{\"vod_id\":\"m\",\"vod_name\":\"电影\",\"vod_play_from\":\"移动云盘\","
+                                        + "\"vod_play_url\":\"第二集$https://media.fixture.invalid/second.mp4\"}]}");
+        Cms.Video combined = PanSearchSupport.applyPushExpansion(mixed, "v", cm);
+        check(
+                combined.lines.size() == 2
+                        && combined.lines.get(0).playbackSite == null
+                        && combined.lines.get(0).episodes.get(0).url.equals("mmshare:one")
+                        && combined.lines.get(1).playbackSite == push
+                        && combined.lines.get(1).episodes.get(0).url.endsWith("second.mp4"),
+                "139 and native share coexist");
         Cms.Video video = PanSearchSupport.applyPushExpansion(null, "id", expansion);
-        JSONObject rule = new JSONObject()
-                .put("aliases", new JSONObject().put("嘟嘟无限3", "我的线路"))
-                .put("order", new JSONArray().put("嘟嘟无限3"));
+        JSONObject rule =
+                new JSONObject()
+                        .put("aliases", new JSONObject().put("嘟嘟无限3", "我的线路"))
+                        .put("order", new JSONArray().put("嘟嘟无限3"));
         List<Cms.Line> lines = PlaybackLineRules.applyToLines(video.lines, rule);
         lines = PlaybackLineRules.applyToLines(lines, rule);
         check(lines.size() == 4 && "我的线路".equals(lines.get(0).name), "renamed Baidu first");
         for (Cms.Line line : lines) {
-            check(line.playbackSite == push, "line rules preserve the actual player and account scope");
+            check(
+                    line.playbackSite == push,
+                    "line rules preserve the actual player and account scope");
         }
-        check("bd-id".equals(lines.get(0).episodes.get(0).url)
+        check(
+                "bd-id".equals(lines.get(0).episodes.get(0).url)
                         && "嘟嘟无限3".equals(lines.get(0).rawName()),
                 "Baidu plugin flag and exact episode remain intact");
-        check(PlaybackLineRules.applyToLines(Collections.singletonList(new Cms.Line()), null)
-                        .get(0).playbackSite == null, "ordinary source still uses its own engine");
+        check(
+                PlaybackLineRules.applyToLines(Collections.singletonList(new Cms.Line()), null)
+                                .get(0)
+                                .playbackSite
+                        == null,
+                "ordinary source still uses its own engine");
     }
 
     private static void testConfigSiteClassification() {
@@ -155,9 +192,7 @@ public final class PanSearchAdversarialChecks {
         for (String[] row : configSites) {
             Cms.Site s = makeSite(row[0], row[1], row[2], false);
             check(!PanSearchSupport.isPanSearchSite(s), "config center not pan-search: " + row[2]);
-            check(
-                    SourceController.isDedicatedConfigSite(s),
-                    "config center preserved: " + row[2]);
+            check(SourceController.isDedicatedConfigSite(s), "config center preserved: " + row[2]);
         }
     }
 
@@ -217,9 +252,7 @@ public final class PanSearchAdversarialChecks {
         cfg.sites.add(pushAgent);
 
         Cms.Site picked = PanSearchSupport.findBestPushSiteInList(cfg, cfg.sites, (c, s) -> true);
-        check(
-                picked == pushAgent,
-                "push_agent must win even when csp_PushShare appears earlier");
+        check(picked == pushAgent, "push_agent must win even when csp_PushShare appears earlier");
 
         // Repo with ONLY csp_PushShare must NOT return PushShare
         Cms.Config shareOnly = new Cms.Config();
@@ -240,10 +273,12 @@ public final class PanSearchAdversarialChecks {
     }
 
     private static void testDetailShareExpansionAndAdversarialLoops() throws Exception {
-        Cms.Site t4Site = makeSite("pansoui", "盘搜|集合", "https://search.example.test/wanpan.php", true);
+        Cms.Site t4Site =
+                makeSite("pansoui", "盘搜|集合", "https://search.example.test/wanpan.php", true);
         Cms.Site pushSite = makeSite("push_agent", "推送", "csp_Push", false);
 
-        // Case 1: T4 pan-search returns raw share URL in vod_play_url -> expanded into multi-episode lines
+        // Case 1: T4 pan-search returns raw share URL in vod_play_url -> expanded into
+        // multi-episode lines
         String t4DetailJson =
                 "{\"list\":[{\"vod_ids\":\"ids99\",\"vod_name\":\"测试剧集\",\"vod_pic\":\"https://img.example.test/p.jpg\","
                         + "\"vod_play_from\":\"虎虎搜索\",\"vod_play_url\":\"虎虎搜索$https://pan.quark.cn/s/SampleShare01\"}]}";
@@ -251,7 +286,8 @@ public final class PanSearchAdversarialChecks {
         check("ids99".equals(v.id), "vod_ids fallback parsed");
         List<String> targets = PanSearchSupport.extractExpandableShareTargets(v, "ids99");
         check(
-                targets.size() == 1 && "https://pan.quark.cn/s/SampleShare01".equals(targets.get(0)),
+                targets.size() == 1
+                        && "https://pan.quark.cn/s/SampleShare01".equals(targets.get(0)),
                 "raw share URL extracted for expansion");
 
         String pushDetailJson =
@@ -259,7 +295,8 @@ public final class PanSearchAdversarialChecks {
                         + "\"vod_play_from\":\"夸克原画$$$夸克预览\","
                         + "\"vod_play_url\":\"第1集$tok_ep1#第2集$tok_ep2$$$第1集$pre_ep1#第2集$pre_ep2\"}]}";
         PanSearchSupport.PushExpansionResult res =
-                PanSearchSupport.expandTargetsViaPush(t4Site, pushSite, targets, (ps, t) -> pushDetailJson);
+                PanSearchSupport.expandTargetsViaPush(
+                        t4Site, pushSite, targets, (ps, t) -> pushDetailJson);
         check(res.expanded && res.lines.size() == 2, "expanded into 2 lines");
         check(res.lines.get(0).episodes.size() == 2, "expanded full multi-episode list");
         check(
@@ -270,9 +307,12 @@ public final class PanSearchAdversarialChecks {
         Cms.Video merged = PanSearchSupport.applyPushExpansion(v, "ids99", res);
         check("测试剧集".equals(merged.title), "preserved original video title");
         check("https://img.example.test/p.jpg".equals(merged.poster), "preserved original poster");
-        check(merged.lines.size() == 2 && merged.lines.get(0).episodes.size() == 2, "merged lines applied");
+        check(
+                merged.lines.size() == 2 && merged.lines.get(0).episodes.size() == 2,
+                "merged lines applied");
 
-        // Case 2: Source detail returned placeholder failure ("网盘解析失败" / 127.0.0.1) while vod_id is share URL
+        // Case 2: Source detail returned placeholder failure ("网盘解析失败" / 127.0.0.1) while vod_id is
+        // share URL
         String failDetailJson =
                 "{\"list\":[{\"vod_id\":\"https://pan.baidu.com/s/SampleBd01\",\"vod_name\":\"失效壳\","
                         + "\"vod_play_from\":\"网盘解析失败\",\"vod_play_url\":\"未解析到可播放媒体文件$https://127.0.0.1/\"}]}";
@@ -319,7 +359,8 @@ public final class PanSearchAdversarialChecks {
                         });
         check(!selfCall.expanded, "self-recursion into pushSite blocked");
 
-        // Case 5 (Adversarial): Mixed detail with direct playable stream + share URL must NOT clobber direct stream
+        // Case 5 (Adversarial): Mixed detail with direct playable stream + share URL must NOT
+        // clobber direct stream
         String mixedJson =
                 "{\"list\":[{\"vod_id\":\"m1\",\"vod_name\":\"混合源\",\"vod_play_from\":\"直连$$$网盘\","
                         + "\"vod_play_url\":\"正片$https://cdn.example.test/v.m3u8$$$分享$https://pan.quark.cn/s/Mixed01\"}]}";
@@ -329,7 +370,8 @@ public final class PanSearchAdversarialChecks {
                         .isEmpty(),
                 "mixed detail with existing direct streams does not overwrite lines");
 
-        // Case 6 (Adversarial): Flood of 20 share URLs is strictly capped at MAX_SHARE_TARGETS_PER_DETAIL
+        // Case 6 (Adversarial): Flood of 20 share URLs is strictly capped at
+        // MAX_SHARE_TARGETS_PER_DETAIL
         StringBuilder floodUrls = new StringBuilder();
         for (int i = 0; i < 20; i++) {
             if (i > 0) floodUrls.append("#");
@@ -474,13 +516,15 @@ public final class PanSearchAdversarialChecks {
                 PanSearchSupport.shouldGuardFolderCycle("uc_folder", "uc_folder", 1),
                 "blocks direct self-loop folder");
         check(
-                PanSearchSupport.shouldGuardFolderCycle("f1", "f2", PanSearchSupport.MAX_FOLDER_DEPTH),
+                PanSearchSupport.shouldGuardFolderCycle(
+                        "f1", "f2", PanSearchSupport.MAX_FOLDER_DEPTH),
                 "blocks excessive folder nesting depth");
         check(
                 !PanSearchSupport.shouldGuardFolderCycle("movie_52761", "uc_folder", 2),
                 "allows normal 2-3 level pan-search folders");
 
-        // Verify TvCuratedHome.scoreSourceMatch fixed ListingRoute.isRedirect(tag, action, id) arg order!
+        // Verify TvCuratedHome.scoreSourceMatch fixed ListingRoute.isRedirect(tag, action, id) arg
+        // order!
         Cms.Video target = new Cms.Video();
         target.title = "庆余年";
         Cms.Video folderCandidate = new Cms.Video();

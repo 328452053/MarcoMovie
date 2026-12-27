@@ -357,6 +357,16 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                 .build();
     }
 
+    static boolean hasConvertibleDolbyVisionMetadata(Format format) {
+        if (format == null || isDolbyVisionProfile5(format)) {
+            return false;
+        }
+        if (MimeTypes.VIDEO_DOLBY_VISION.equals(format.sampleMimeType)) {
+            return true;
+        }
+        return extractDolbyVisionProfile(format) > 0;
+    }
+
     static Format toBaseLayerFormat(Format format) {
         if (format == null) return null;
         // Dolby Vision Profile 5 uses proprietary IPT-PQ-C2 without an HEVC YCbCr base layer.
@@ -364,7 +374,7 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
         if (isDolbyVisionProfile5(format)) {
             return ensureDolbyVisionMime(format);
         }
-        if (!MimeTypes.VIDEO_DOLBY_VISION.equals(format.sampleMimeType)) {
+        if (!hasConvertibleDolbyVisionMetadata(format)) {
             return format;
         }
         String codecsLower = format.codecs == null ? "" : format.codecs.toLowerCase(Locale.ROOT);
@@ -407,10 +417,11 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
         if (isDolbyVisionProfile5(format)) {
             return ensureDolbyVisionMime(format);
         }
-        if (!MimeTypes.VIDEO_DOLBY_VISION.equals(format.sampleMimeType)) {
+        if (!hasConvertibleDolbyVisionMetadata(format)) {
             return format;
         }
-        if (hasNativeDolbyVisionDecoder(format)) {
+        if (MimeTypes.VIDEO_DOLBY_VISION.equals(format.sampleMimeType)
+                && hasNativeDolbyVisionDecoder(format)) {
             return format;
         }
         return toBaseLayerFormat(format);
@@ -573,7 +584,8 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                                 && earlyUs < -20_000L) {
                             return true;
                         }
-                        return super.shouldDropOutputBuffer(earlyUs, elapsedRealtimeUs, isLastBuffer);
+                        return super.shouldDropOutputBuffer(
+                                earlyUs, elapsedRealtimeUs, isLastBuffer);
                     }
 
                     @Override

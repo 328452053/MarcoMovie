@@ -170,7 +170,8 @@ final class CrossSourceHistoryMerger {
         String cleanYear = WatchHistory.sanitizeMediaYear(rawYear);
 
         String cleanedTitle =
-                HistoryResumeMatcher.cleanSearchTitle(EpisodeNameCleaner.cleanSearchTitle(rawTitle));
+                HistoryResumeMatcher.cleanSearchTitle(
+                        EpisodeNameCleaner.cleanSearchTitle(rawTitle));
         // Strip trailing bracketed/inline edition modifiers (e.g. 国语版/未删减/蓝光) before season parse.
         String editionCleaned =
                 P_EDITION_TAIL
@@ -205,7 +206,9 @@ final class CrossSourceHistoryMerger {
         }
         String normBase = SeasonParser.normalizeBaseKey(baseTitle);
         boolean eligible =
-                !cleanTmdb.isEmpty() || !cleanDouban.isEmpty() || hasSufficientTitleLength(normBase);
+                !cleanTmdb.isEmpty()
+                        || !cleanDouban.isEmpty()
+                        || hasSufficientTitleLength(normBase);
         return new WorkIdentity(cleanTmdb, cleanDouban, normBase, season, cleanYear, eligible);
     }
 
@@ -506,13 +509,15 @@ final class CrossSourceHistoryMerger {
         if (!mergeAcrossSources || isExcludedSite(curSite.key)) {
             return sameSource == null
                     ? null
-                    : new BookmarkMatchResult(WatchHistory.cloneEntry(sameSource), false, MATCH_NONE);
+                    : new BookmarkMatchResult(
+                            WatchHistory.cloneEntry(sameSource), false, MATCH_NONE);
         }
         WorkIdentity targetId = extractIdentity(curSite, video, tmdbKey, doubanId, fallbackYear);
         if (!targetId.eligible) {
             return sameSource == null
                     ? null
-                    : new BookmarkMatchResult(WatchHistory.cloneEntry(sameSource), false, MATCH_NONE);
+                    : new BookmarkMatchResult(
+                            WatchHistory.cloneEntry(sameSource), false, MATCH_NONE);
         }
         WatchHistory.Entry bestCross = null;
         int bestCrossKind = MATCH_NONE;
@@ -682,7 +687,8 @@ final class CrossSourceHistoryMerger {
                 return MobileDetailRoutePicker.cleanSiteDisplayName(found.name);
             }
         }
-        String stripped = CatalogScreen.stripSiteNamespace(CatalogScreen.stripTvScopedKey(rawSiteKey));
+        String stripped =
+                CatalogScreen.stripSiteNamespace(CatalogScreen.stripTvScopedKey(rawSiteKey));
         return stripped.isEmpty() ? rawSiteKey.trim() : stripped;
     }
 

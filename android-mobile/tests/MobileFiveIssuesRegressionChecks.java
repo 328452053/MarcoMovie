@@ -48,10 +48,7 @@ public final class MobileFiveIssuesRegressionChecks {
         test3_MultiRepoHistoryAndTabPerf(root);
         test4_PlaylistSiteEmptyDetailFallback(root);
         System.out.println(
-                "MobileFiveIssuesRegressionChecks summary: passed="
-                        + passed
-                        + " failed="
-                        + failed);
+                "MobileFiveIssuesRegressionChecks summary: passed=" + passed + " failed=" + failed);
         if (failed > 0) System.exit(1);
     }
 
@@ -99,10 +96,12 @@ public final class MobileFiveIssuesRegressionChecks {
                         "android-mobile/src/main/java/com/pilipala/marcomovie/MobileDetailScreen.java");
         check(
                 detailSrc.contains("static boolean isTabletLandscapeTwoPane(")
-                        && detailSrc.contains("kind == DETAIL_KIND_TWO_PANE\n                    && prevLayoutKind == DETAIL_KIND_TWO_PANE")
+                        && detailSrc.contains(
+                                "kind == DETAIL_KIND_TWO_PANE\n                    && prevLayoutKind == DETAIL_KIND_TWO_PANE")
                         && detailSrc.contains("detail-cast-text")
                         && detailSrc.contains("tabletLandCastVisible ? View.VISIBLE : View.GONE")
-                        && detailSrc.contains("(playingInline || tabletLandTwoPane) ? View.VISIBLE : View.GONE")
+                        && detailSrc.contains(
+                                "(playingInline || tabletLandTwoPane) ? View.VISIBLE : View.GONE")
                         && detailSrc.contains("applyHeroPillsTheme("),
                 "#1 wiring: Tablet landscape two-pane preserves inline player in-place, shows cast & right-column download, and adapts Day/Night title/pill ink");
     }
@@ -175,12 +174,13 @@ public final class MobileFiveIssuesRegressionChecks {
                         && "nonref".equals(mpv120x15Hw.lavcFramedrop),
                 "#2D MPV speed tuning switches to decoder+vo & nonref B-frame drop for high-FPS speed-up and restores at 1x");
 
-        // MPV VideoFreezeWatchdog must not false-trigger VO recycle during accelerated framedropping
+        // MPV VideoFreezeWatchdog must not false-trigger VO recycle during accelerated
+        // framedropping
         MpvPlayer.VideoFreezeWatchdog wd = new MpvPlayer.VideoFreezeWatchdog();
         int a0 =
                 wd.evaluate(
-                        1000L, true, true, false, 10.0, 58.0, true, 0L, false, false, false, 0L,
-                        0L, false, true, 2.0f);
+                        1000L, true, true, false, 10.0, 58.0, true, 0L, false, false, false, 0L, 0L,
+                        false, true, 2.0f);
         int a1 =
                 wd.evaluate(
                         3000L, true, true, false, 14.0, 55.0, true, 40L, false, false, false, 0L,
@@ -269,7 +269,8 @@ public final class MobileFiveIssuesRegressionChecks {
                         + first.size()
                         + ")");
 
-        // Verify SiteLookupIndex resolves exact, stripped namespace, API, and normalized name accurately
+        // Verify SiteLookupIndex resolves exact, stripped namespace, API, and normalized name
+        // accurately
         Cms.Site byExact = CatalogScreen.findSiteForHistory(sites, "repo2::site_135");
         Cms.Site byStripped = CatalogScreen.findSiteForHistory(sites, "site_135");
         Cms.Site byApi =
@@ -300,7 +301,8 @@ public final class MobileFiveIssuesRegressionChecks {
         File tmpDir = Files.createTempDirectory("cfg-lib-cache-check-").toFile();
         try {
             ConfigLibrary lib = new ConfigLibrary(tmpDir);
-            String rawA = "{\"sites\":[{\"key\":\"a\",\"name\":\"A\",\"type\":1,\"api\":\"https://a.example\"}]}";
+            String rawA =
+                    "{\"sites\":[{\"key\":\"a\",\"name\":\"A\",\"type\":1,\"api\":\"https://a.example\"}]}";
             ConfigLibrary.Entry savedA = lib.remember(rawA, "https://a.example/cfg.json", "源A", "");
             List<ConfigLibrary.Entry> e1 = lib.entries();
             List<ConfigLibrary.Entry> cachedPeek = lib.peekCachedEntries();
@@ -340,7 +342,8 @@ public final class MobileFiveIssuesRegressionChecks {
         check(
                 shellSrc.contains("refreshTabHistoryInPlace(")
                         && shellSrc.contains("classicTabSlots")
-                        && !shellSrc.contains("cachedHomeHistoryRev != WatchHistory.revision();\n        }")
+                        && !shellSrc.contains(
+                                "cachedHomeHistoryRev != WatchHistory.revision();\n        }")
                         && homeSrc.contains("refreshHistoryStripIfAttached(")
                         && homeSrc.contains("a.collapsedWatchHistory(")
                         && libSrc.contains("refreshContentIfAttached(")

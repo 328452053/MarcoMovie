@@ -37,8 +37,7 @@ final class MobileOnlineSuggest {
             "https://suggest.video.iqiyi.com/?if=mobile&key=";
     private static final String YOUKU_SUGGEST_URL =
             "https://tip.soku.com/search_tip_1?site=2&query=";
-    private static final String SO360_SUGGEST_URL =
-            "https://api.so.360kan.com/index?kw=";
+    private static final String SO360_SUGGEST_URL = "https://api.so.360kan.com/index?kw=";
     private static final int MIN_SUPPLEMENT_TITLES = 4;
     private static final int CONNECT_TIMEOUT_MS = 1800;
     private static final int READ_TIMEOUT_MS = 2000;
@@ -84,8 +83,7 @@ final class MobileOnlineSuggest {
     private static final Pattern TRAILER_NOISE_PATTERN =
             Pattern.compile("(预告片?|先导片|花絮|片花|幕后|发布会|首映礼|定档|杀青特辑|特辑)$");
     private static final Pattern RECOVERABLE_SUFFIX_PATTERN =
-            Pattern.compile(
-                    "(?:电视剧|完整版|未删减版?|高清版?|超清版?|蓝光版?|普通话版?|国语版?|粤语版?)$");
+            Pattern.compile("(?:电视剧|完整版|未删减版?|高清版?|超清版?|蓝光版?|普通话版?|国语版?|粤语版?)$");
     private static final Pattern GENERIC_CATEGORY_STEM_PATTERN =
             Pattern.compile(
                     "(?:犯罪|动作|喜剧|恐怖|惊悚|悬疑|爱情|科幻|战争|动画|动漫|电影|视频|韩国|美国|日本|国产|香港|台湾|欧美|经典|最新|热门)$");

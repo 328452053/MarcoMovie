@@ -52,9 +52,8 @@ final class FtyQuarkSession {
             File jar,
             String sha,
             String refreshedWebCookie) {
-        if (site == null
-                || site.api == null
-                || !site.api.regionMatches(true, 0, "csp_", 0, 4)) return;
+        if (site == null || site.api == null || !site.api.regionMatches(true, 0, "csp_", 0, 4))
+            return;
         // The credential grant is per imported source. Never infer consent from the adapter name.
         MainActivity activity = MainActivity.activeActivity;
         if (activity == null || activity.privateMode) return;

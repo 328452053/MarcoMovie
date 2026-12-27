@@ -168,6 +168,29 @@ TEST_AUTHORITIES = {
         'user:pass@public.example',
         'user:pass@evil.invalid:8080',
     },
+    'android-mobile/tests/MobileAdversarialRedTeamChecks.java': {
+        'backup.example.com',
+        'cdn.example.com',
+        'edge.example.com',
+        'origin.example.com',
+        'parser.example.com',
+        'sub.adtrack.example.net',
+    },
+    'android-mobile/tests/MobileCrashAndAutoNextChecks.java': {'cdn.example.com'},
+    'android-mobile/tests/MobileFiveDeliverablesChecks.java': {
+        'cn-hbwh-fx-01-02.bilivideo.cn',
+        'upos-sz-mirrorcos.bilivideo.com',
+    },
+    'android-mobile/tests/MobileUserFeedbacks2026Checks.java': {
+        'c1.example.com',
+        'c2.example.com',
+        'c3.example.com',
+        'cdn.example.com',
+        'cn-gdgz-fx-01-01.bilivideo.com',
+        'duocang.example.com',
+        'example.com',
+        'vod.example.com',
+    },
 }
 
 # Exact SHA-256 hashes of reviewed binary/text conformance inputs under shared/conformance/.

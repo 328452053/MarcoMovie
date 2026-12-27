@@ -101,12 +101,7 @@ final class MobileScrapeDialog {
             return;
         }
         if (previous == null) {
-            String[] actions =
-                    new String[] {
-                        "取消本片刮削（恢复原始分集）",
-                        "手动选片绑定",
-                        "自动匹配绑定"
-                    };
+            String[] actions = new String[] {"取消本片刮削（恢复原始分集）", "手动选片绑定", "自动匹配绑定"};
             MobileBottomSheet.showPicker(
                     a,
                     "作品刮削与分集显示",
@@ -130,17 +125,8 @@ final class MobileScrapeDialog {
         final boolean hasEpisodes = previous.has("episodes");
         String[] actions =
                 hasEpisodes
-                        ? new String[] {
-                            "重新选片",
-                            "校正分集偏移",
-                            "清除手动绑定（恢复默认刮削）",
-                            "取消本片刮削（完全禁用并恢复原始分集）"
-                        }
-                        : new String[] {
-                            "重新选片",
-                            "清除手动绑定（恢复默认刮削）",
-                            "取消本片刮削（完全禁用并恢复原始分集）"
-                        };
+                        ? new String[] {"重新选片", "校正分集偏移", "清除手动绑定（恢复默认刮削）", "取消本片刮削（完全禁用并恢复原始分集）"}
+                        : new String[] {"重新选片", "清除手动绑定（恢复默认刮削）", "取消本片刮削（完全禁用并恢复原始分集）"};
         MobileBottomSheet.showPicker(
                 a,
                 "已绑定 · " + label(previous),
@@ -596,7 +582,8 @@ final class MobileScrapeDialog {
                                 java.util.Map<Integer, TmdbService.EpisodeStill> epMap =
                                         fetchKeylessEpisodesSync(
                                                 a,
-                                                c.optString("title", video != null ? video.title : ""),
+                                                c.optString(
+                                                        "title", video != null ? video.title : ""),
                                                 c.optString("year", ""),
                                                 dSeason);
                                 if (!epMap.isEmpty()) {
@@ -616,7 +603,8 @@ final class MobileScrapeDialog {
                                             stills.put(k, es.stillUrl);
                                     }
                                     if (titles.length() > 0) c.put("episodes", titles);
-                                    if (overviews.length() > 0) c.put("episodeOverviews", overviews);
+                                    if (overviews.length() > 0)
+                                        c.put("episodeOverviews", overviews);
                                     if (stills.length() > 0) c.put("episodeStills", stills);
                                 }
                             }
@@ -834,7 +822,8 @@ final class MobileScrapeDialog {
         if (q.equals(c)) return true;
         if (Math.min(q.length(), c.length()) < 3) return false;
         if (c.startsWith(q) || q.startsWith(c)) {
-            String rem = c.length() > q.length() ? c.substring(q.length()) : q.substring(c.length());
+            String rem =
+                    c.length() > q.length() ? c.substring(q.length()) : q.substring(c.length());
             if (hasSequelOrSpinoffMarker(rem)) return false;
             int diff = rem.length();
             return diff <= Math.max(4, Math.min(q.length(), c.length()) / 2);
@@ -863,7 +852,9 @@ final class MobileScrapeDialog {
                 String still = img != null ? Cms.optSafeString(img, "medium", "").trim() : "";
                 if (!still.startsWith("https://") && !still.startsWith("http://")) still = "";
                 if (name.isEmpty() && summary.isEmpty() && still.isEmpty()) continue;
-                out.put(num, new TmdbService.EpisodeStill(num, name, summary, still, airDate, runtime));
+                out.put(
+                        num,
+                        new TmdbService.EpisodeStill(num, name, summary, still, airDate, runtime));
             }
         } catch (Exception ignored) {
         }
@@ -963,11 +954,18 @@ final class MobileScrapeDialog {
         if (!stripped.isEmpty()) cleanTitle = stripped;
         if (cleanTitle.isEmpty()) return empty;
         int season = Math.max(1, targetSeason);
-        String cacheKey = cleanTitle.toLowerCase(Locale.ROOT) + "|" + (year == null ? "" : year) + "|s" + season;
+        String cacheKey =
+                cleanTitle.toLowerCase(Locale.ROOT)
+                        + "|"
+                        + (year == null ? "" : year)
+                        + "|s"
+                        + season;
 
-        java.util.Map<Integer, TmdbService.EpisodeStill> memHit = AUTO_EPISODE_MEM_CACHE.get(cacheKey);
+        java.util.Map<Integer, TmdbService.EpisodeStill> memHit =
+                AUTO_EPISODE_MEM_CACHE.get(cacheKey);
         if (memHit != null) return memHit;
-        java.util.Map<Integer, TmdbService.EpisodeStill> diskHit = readAutoEpisodeDiskCache(a, cacheKey);
+        java.util.Map<Integer, TmdbService.EpisodeStill> diskHit =
+                readAutoEpisodeDiskCache(a, cacheKey);
         if (diskHit != null) {
             AUTO_EPISODE_MEM_CACHE.put(cacheKey, diskHit);
             return diskHit;

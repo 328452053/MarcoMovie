@@ -527,7 +527,8 @@ final class MobileSearchPage {
 
     static String normalizeSearchGroupName(String rawName) {
         if (rawName == null) return "";
-        String collapsed = rawName.replace('\n', ' ').replace('\r', ' ').trim().replaceAll("\\s+", " ");
+        String collapsed =
+                rawName.replace('\n', ' ').replace('\r', ' ').trim().replaceAll("\\s+", " ");
         if (collapsed.length() > 24) {
             collapsed = collapsed.substring(0, 24).trim();
         }
@@ -557,7 +558,9 @@ final class MobileSearchPage {
                     JSONArray sitesArr = gObj.optJSONArray("sites");
                     if (id.isEmpty() || name.isEmpty() || sitesArr == null) continue;
                     List<String> keys = new ArrayList<>();
-                    for (int j = 0; j < sitesArr.length() && keys.size() < MAX_SITES_PER_GROUP; j++) {
+                    for (int j = 0;
+                            j < sitesArr.length() && keys.size() < MAX_SITES_PER_GROUP;
+                            j++) {
                         String sk = sitesArr.optString(j, "").trim();
                         if (!sk.isEmpty()) keys.add(sk);
                     }
@@ -783,7 +786,8 @@ final class MobileSearchPage {
         hydratedPrivateMode = false;
         String prev = a.mobilePrefs().getString(Prefs.MOBILE_SEARCH_GROUPS_JSON, "");
         String encoded =
-                encodeSearchGroupsForScope(prev, scopeKey, ACTIVE_SCOPE_GROUPS, activeSearchGroupId);
+                encodeSearchGroupsForScope(
+                        prev, scopeKey, ACTIVE_SCOPE_GROUPS, activeSearchGroupId);
         if (encoded.isEmpty()) {
             a.mobilePrefs().edit().remove(Prefs.MOBILE_SEARCH_GROUPS_JSON).apply();
         } else {
@@ -833,7 +837,10 @@ final class MobileSearchPage {
             }
             if (trimmed.startsWith("{")) {
                 JSONObject obj = new JSONObject(trimmed);
-                String key = (scopeKey == null || scopeKey.trim().isEmpty()) ? "default" : scopeKey.trim();
+                String key =
+                        (scopeKey == null || scopeKey.trim().isEmpty())
+                                ? "default"
+                                : scopeKey.trim();
                 JSONArray arr = obj.optJSONArray(key);
                 if (arr != null) {
                     for (int i = 0; i < arr.length(); i++) {
@@ -950,10 +957,7 @@ final class MobileSearchPage {
             Set<String> selectedKeys,
             boolean onlySelected) {
         if (scopeSites == null || scopeSites.isEmpty()) return Collections.emptyList();
-        String q =
-                filterQuery == null
-                        ? ""
-                        : filterQuery.trim().toLowerCase(java.util.Locale.ROOT);
+        String q = filterQuery == null ? "" : filterQuery.trim().toLowerCase(java.util.Locale.ROOT);
         List<Cms.Site> out = new ArrayList<>(scopeSites.size());
         for (Cms.Site s : scopeSites) {
             if (s == null) continue;
@@ -963,8 +967,7 @@ final class MobileSearchPage {
             if (!q.isEmpty()) {
                 String name = s.name == null ? "" : s.name.toLowerCase(java.util.Locale.ROOT);
                 String key = s.key == null ? "" : s.key.toLowerCase(java.util.Locale.ROOT);
-                String group =
-                        SourcePicker.siteGroup(s).toLowerCase(java.util.Locale.ROOT);
+                String group = SourcePicker.siteGroup(s).toLowerCase(java.util.Locale.ROOT);
                 if (!name.contains(q) && !key.contains(q) && !group.contains(q)) {
                     continue;
                 }
@@ -974,8 +977,7 @@ final class MobileSearchPage {
         return out;
     }
 
-    private static List<Cms.Site> collectAvailableSearchableSites(
-            MainActivity a, Cms.Config cfg) {
+    private static List<Cms.Site> collectAvailableSearchableSites(MainActivity a, Cms.Config cfg) {
         List<Cms.Site> out = new ArrayList<>();
         if (a == null || cfg == null || cfg.sites == null) return out;
         for (Cms.Site s : cfg.sites) {
@@ -999,7 +1001,8 @@ final class MobileSearchPage {
         }
         String diskScopeKey = configScopeKey(a.configOrigin, a.config);
         String effectiveScopeKey = (a.privateMode ? "priv:" : "pub:") + diskScopeKey;
-        if (a.privateMode == hydratedPrivateMode && effectiveScopeKey.equals(hydratedPinnedScopeKey)) {
+        if (a.privateMode == hydratedPrivateMode
+                && effectiveScopeKey.equals(hydratedPinnedScopeKey)) {
             return;
         }
         hydratedPrivateMode = a.privateMode;
@@ -1170,8 +1173,7 @@ final class MobileSearchPage {
 
     static boolean isNonMediaUtilitySite(Cms.Site s) {
         if (s == null) return true;
-        if (SourceController.isConfigOrNetdiskSite(s)
-                || ConfigCenterBridge.isConfigCenterSite(s)) {
+        if (SourceController.isConfigOrNetdiskSite(s) || ConfigCenterBridge.isConfigCenterSite(s)) {
             return true;
         }
         String api = s.api == null ? "" : s.api.toLowerCase(java.util.Locale.ROOT);
@@ -1826,15 +1828,18 @@ final class MobileSearchPage {
         final Runnable[] abortModeSessionRef = {null};
         // Keep the query pinned. If the keyboard, a short window or large text crowds
         // the page, filters and history scroll without consuming the whole results area.
-        ScrollView filters = new ScrollView(a) {
-            @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                if (MeasureSpec.getMode(heightSpec) == MeasureSpec.AT_MOST) {
-                    int available = MeasureSpec.getSize(heightSpec);
-                    heightSpec = MeasureSpec.makeMeasureSpec(available / 2, MeasureSpec.AT_MOST);
-                }
-                super.onMeasure(widthSpec, heightSpec);
-            }
-        };
+        ScrollView filters =
+                new ScrollView(a) {
+                    @Override
+                    protected void onMeasure(int widthSpec, int heightSpec) {
+                        if (MeasureSpec.getMode(heightSpec) == MeasureSpec.AT_MOST) {
+                            int available = MeasureSpec.getSize(heightSpec);
+                            heightSpec =
+                                    MeasureSpec.makeMeasureSpec(available / 2, MeasureSpec.AT_MOST);
+                        }
+                        super.onMeasure(widthSpec, heightSpec);
+                    }
+                };
         LinearLayout controls = a.vertical();
         filters.addView(controls, new FrameLayout.LayoutParams(-1, -2));
         page.addView(filters, new LinearLayout.LayoutParams(-1, -2));
@@ -1850,23 +1855,26 @@ final class MobileSearchPage {
         final TextView exactPill = searchChoice(a, "精准", "精准匹配，仅显示完整片名一致的结果");
         final LinearLayout channelRow = searchPair(a, vodTabPill, panTabPill);
         final LinearLayout modeRow = searchPair(a, fuzzyPill, exactPill);
-        LinearLayout switches = new LinearLayout(a) {
-            @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                int gap = a.dp(8);
-                int labelWidth = (int) Math.ceil(vodTabPill.getPaint().measureText("订阅源"));
-                boolean stack = stackSearchModes(
-                        MeasureSpec.getSize(widthSpec), a.dp(48), labelWidth, gap);
-                setOrientation(stack ? VERTICAL : HORIZONTAL);
-                for (int i = 0; i < getChildCount(); i++) {
-                    LayoutParams lp = (LayoutParams) getChildAt(i).getLayoutParams();
-                    lp.width = stack ? -1 : 0;
-                    lp.weight = stack ? 0f : 1f;
-                    lp.leftMargin = !stack && i > 0 ? gap : 0;
-                    lp.topMargin = 0;
-                }
-                super.onMeasure(widthSpec, heightSpec);
-            }
-        };
+        LinearLayout switches =
+                new LinearLayout(a) {
+                    @Override
+                    protected void onMeasure(int widthSpec, int heightSpec) {
+                        int gap = a.dp(8);
+                        int labelWidth = (int) Math.ceil(vodTabPill.getPaint().measureText("订阅源"));
+                        boolean stack =
+                                stackSearchModes(
+                                        MeasureSpec.getSize(widthSpec), a.dp(48), labelWidth, gap);
+                        setOrientation(stack ? VERTICAL : HORIZONTAL);
+                        for (int i = 0; i < getChildCount(); i++) {
+                            LayoutParams lp = (LayoutParams) getChildAt(i).getLayoutParams();
+                            lp.width = stack ? -1 : 0;
+                            lp.weight = stack ? 0f : 1f;
+                            lp.leftMargin = !stack && i > 0 ? gap : 0;
+                            lp.topMargin = 0;
+                        }
+                        super.onMeasure(widthSpec, heightSpec);
+                    }
+                };
         switches.setPadding(0, a.dp(2), 0, 0);
         switches.addView(channelRow, new LinearLayout.LayoutParams(0, -2, 1f));
         switches.addView(modeRow, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -1876,7 +1884,8 @@ final class MobileSearchPage {
         panConfigPill.setTag("mobile-search-pan-config");
         panConfigPill.setContentDescription("盘搜配置");
         if (android.os.Build.VERSION.SDK_INT >= 26) panConfigPill.setTooltipText("盘搜配置");
-        panConfigPill.addView(MobileIcons.create(a, MobileIcons.IC_SETTINGS, 20f, p.textSecondary),
+        panConfigPill.addView(
+                MobileIcons.create(a, MobileIcons.IC_SETTINGS, 20f, p.textSecondary),
                 new FrameLayout.LayoutParams(a.dp(20), a.dp(20), Gravity.CENTER));
         MobileMotion.bindPress(panConfigPill, 0.94f);
         LinearLayout.LayoutParams settingsLp = new LinearLayout.LayoutParams(a.dp(48), a.dp(48));
@@ -1896,8 +1905,11 @@ final class MobileSearchPage {
         final boolean hasScope = a.config != null && (!a.config.sites.isEmpty() || hasMultiDepots);
         final TextView multiScopeBtn = searchChoice(a, "指定片源", "选择片源或仓库");
         multiScopeBtn.setTag("search-multi-source-btn");
-        final TextView allDepotsBtn = searchChoice(a, hasMultiDepots ? "全仓搜索" : "全部片源",
-                hasMultiDepots ? "一键搜索全部仓库" : "搜索全部片源");
+        final TextView allDepotsBtn =
+                searchChoice(
+                        a,
+                        hasMultiDepots ? "全仓搜索" : "全部片源",
+                        hasMultiDepots ? "一键搜索全部仓库" : "搜索全部片源");
         allDepotsBtn.setTag("search-all-depots-btn");
         final TextView aiDiscoverPill =
                 AiBetaGate.isUnlocked(a) ? searchChoice(a, "AI 找片", "AI 找片") : null;
@@ -1921,11 +1933,11 @@ final class MobileSearchPage {
                     selectSearchSegment(a, vodTabPill, !pan);
                     selectSearchSegment(a, panTabPill, pan);
                     subscriptionExtras.setVisibility(!pan && hasScope ? View.VISIBLE : View.GONE);
-                    groupSlot.setVisibility(!pan && groupSlot.getChildCount() > 0 ? View.VISIBLE : View.GONE);
+                    groupSlot.setVisibility(
+                            !pan && groupSlot.getChildCount() > 0 ? View.VISIBLE : View.GONE);
                     multiScopeBtn.setVisibility(!pan && hasScope ? View.VISIBLE : View.GONE);
                     allDepotsBtn.setVisibility(!pan && hasScope ? View.VISIBLE : View.GONE);
-                    panConfigPill.setVisibility(
-                            pan && !a.privateMode ? View.VISIBLE : View.GONE);
+                    panConfigPill.setVisibility(pan && !a.privateMode ? View.VISIBLE : View.GONE);
                     input.setHint(pan ? "搜索网盘资源" : "片名、首字母或演员");
                 };
         syncChannelPills.run();
@@ -2010,11 +2022,7 @@ final class MobileSearchPage {
                         multiScopeBtn.setText(
                                 "分组 · " + activeGrp.name + " (" + activeGrpAvailCount + ")");
                         multiScopeBtn.setContentDescription(
-                                "仅搜分组「"
-                                        + activeGrp.name
-                                        + "」的 "
-                                        + activeGrpAvailCount
-                                        + " 个片源");
+                                "仅搜分组「" + activeGrp.name + "」的 " + activeGrpAvailCount + " 个片源");
                     } else if (depCount > 0 && siteCount > 0) {
                         multiScopeBtn.setText("已选 " + depCount + "仓+" + siteCount + "源");
                         multiScopeBtn.setContentDescription("仅搜索已勾选的仓与片源");
@@ -2030,17 +2038,25 @@ final class MobileSearchPage {
                                 hasMultiDepots ? ("当前仓库 · 共" + totalDepots + "子仓") : "当前全部可用片源");
                     }
                     // Issue #214: Mutually exclusive active pill styling matching 模糊/精准模式
-                    multiScopeBtn.setContentDescription(multiScopeBtn.getText() + "，"
-                            + multiScopeBtn.getContentDescription());
+                    multiScopeBtn.setContentDescription(
+                            multiScopeBtn.getText() + "，" + multiScopeBtn.getContentDescription());
                     multiScopeBtn.setSelected(customActive);
                     allDepotsBtn.setSelected(!customActive);
                     multiScopeBtn.setTextColor(customActive ? p.accent : p.textSecondary);
                     multiScopeBtn.setTypeface(null, customActive ? Typeface.BOLD : Typeface.NORMAL);
-                    searchCapsule(a, multiScopeBtn, customActive ? MobileTheme.pillBg(a, true, 11) : null, 7);
+                    searchCapsule(
+                            a,
+                            multiScopeBtn,
+                            customActive ? MobileTheme.pillBg(a, true, 11) : null,
+                            7);
 
                     allDepotsBtn.setTextColor(!customActive ? p.accent : p.textSecondary);
                     allDepotsBtn.setTypeface(null, !customActive ? Typeface.BOLD : Typeface.NORMAL);
-                    searchCapsule(a, allDepotsBtn, !customActive ? MobileTheme.pillBg(a, true, 11) : null, 7);
+                    searchCapsule(
+                            a,
+                            allDepotsBtn,
+                            !customActive ? MobileTheme.pillBg(a, true, 11) : null,
+                            7);
 
                     // Render Quick-Switch Custom Search Groups Strip
                     groupStripRow.removeAllViews();
@@ -2051,8 +2067,7 @@ final class MobileSearchPage {
                         Set<String> availKeys = new LinkedHashSet<>();
                         for (Cms.Site s : availSearchable) availKeys.add(s.key);
                         for (final SearchSourceGroup grp : grpState.groups) {
-                            boolean isThisActive =
-                                    activeGrp != null && activeGrp.id.equals(grp.id);
+                            boolean isThisActive = activeGrp != null && activeGrp.id.equals(grp.id);
                             int grpAvail = 0;
                             for (String sk : grp.siteKeys) {
                                 if (availKeys.contains(sk)) grpAvail++;
@@ -2063,8 +2078,7 @@ final class MobileSearchPage {
                                             11.5f,
                                             isThisActive ? p.accent : p.textSecondary);
                             gChip.setTag("search-group-chip:" + grp.id);
-                            gChip.setTypeface(
-                                    null, isThisActive ? Typeface.BOLD : Typeface.NORMAL);
+                            gChip.setTypeface(null, isThisActive ? Typeface.BOLD : Typeface.NORMAL);
                             gChip.setSingleLine(true);
                             gChip.setPadding(a.dp(11), a.dp(5), a.dp(11), a.dp(5));
                             gChip.setBackground(MobileTheme.pillBg(a, isThisActive, 999));
@@ -2162,10 +2176,13 @@ final class MobileSearchPage {
                             newGrpTv.setTextSize(13);
                             newGrpTv.setEllipsize(TextUtils.TruncateAt.END);
                             groupSlot.addView(newGrpChip, new FrameLayout.LayoutParams(-1, -2));
-                            groupSlot.setVisibility(searchChannelMode[0] == PanSearchHub.MODE_SUBSCRIPTION
-                                    ? View.VISIBLE : View.GONE);
+                            groupSlot.setVisibility(
+                                    searchChannelMode[0] == PanSearchHub.MODE_SUBSCRIPTION
+                                            ? View.VISIBLE
+                                            : View.GONE);
                         } else {
-                            groupStripRow.addView(newGrpChip, new LinearLayout.LayoutParams(-2, -2));
+                            groupStripRow.addView(
+                                    newGrpChip, new LinearLayout.LayoutParams(-2, -2));
                         }
                         if (!grpState.groups.isEmpty()) {
                             TextView manageGrpChip = a.text("管理分组", 11.5f, p.textSecondary);
@@ -2960,7 +2977,8 @@ final class MobileSearchPage {
                             chip.setSingleLine(true);
                             chip.setMaxWidth(a.dp(180));
                             chip.setEllipsize(TextUtils.TruncateAt.END);
-                            chip.setBackground(MobileTheme.insetControl(a, MobileTheme.subtleBg(a, 10), 0, 5));
+                            chip.setBackground(
+                                    MobileTheme.insetControl(a, MobileTheme.subtleBg(a, 10), 0, 5));
                             chip.setPadding(a.dp(11), a.dp(7), a.dp(11), a.dp(7));
                             MobileMotion.bindPress(chip, 0.94f);
                             chip.setOnClickListener(
@@ -3047,8 +3065,7 @@ final class MobileSearchPage {
                     final boolean isPanModeNow =
                             searchChannelMode[0] == PanSearchHub.MODE_PAN_SEARCH;
                     final List<Cms.Site> modePartitioned =
-                            PanSearchHub.partitionSitesForMode(
-                                    a, sites, searchChannelMode[0]);
+                            PanSearchHub.partitionSitesForMode(a, sites, searchChannelMode[0]);
                     SearchSourceGroup activeGroup =
                             isPanModeNow ? null : currentInMemoryGroupState().activeGroup();
                     Set<String> effectivePinned =
@@ -3529,9 +3546,7 @@ final class MobileSearchPage {
                     String metaLabel;
                     if (a.privateMode) {
                         metaLabel =
-                                values.isEmpty()
-                                        ? "离线词库联想"
-                                        : ("离线词库联想 · " + values.size() + " 条");
+                                values.isEmpty() ? "离线词库联想" : ("离线词库联想 · " + values.size() + " 条");
                     } else if (!values.isEmpty()) {
                         metaLabel = "首字母/片名联想 · " + values.size() + " 条";
                     } else {
@@ -3592,7 +3607,8 @@ final class MobileSearchPage {
                                         12.5f,
                                         rankColor);
                         rankTv.setTypeface(null, Typeface.BOLD);
-                        LinearLayout.LayoutParams rkLp = new LinearLayout.LayoutParams(a.dp(24), -2);
+                        LinearLayout.LayoutParams rkLp =
+                                new LinearLayout.LayoutParams(a.dp(24), -2);
                         rkLp.rightMargin = a.dp(8);
                         tile.addView(rankTv, rkLp);
 
@@ -3674,8 +3690,7 @@ final class MobileSearchPage {
                                         () -> {
                                             if (a.phonetic == null) {
                                                 try {
-                                                    a.phoneticReady.await(
-                                                            6, TimeUnit.SECONDS);
+                                                    a.phoneticReady.await(6, TimeUnit.SECONDS);
                                                 } catch (InterruptedException interrupted) {
                                                     Thread.currentThread().interrupt();
                                                     return;
@@ -3687,10 +3702,7 @@ final class MobileSearchPage {
                                                     idx == null
                                                             ? Collections.<String>emptyList()
                                                             : idx.suggestTitles(
-                                                                    clean,
-                                                                    12,
-                                                                    pinyinMode,
-                                                                    recent);
+                                                                    clean, 12, pinyinMode, recent);
                                             final MobileOnlineSuggest.Result cachedOnline =
                                                     isPrivate
                                                             ? MobileOnlineSuggest.Result.EMPTY
@@ -3758,11 +3770,14 @@ final class MobileSearchPage {
                                                                                             .submit(
                                                                                                     () -> {
                                                                                                         if (a.privateMode
-                                                                                                                || Thread.currentThread()
+                                                                                                                || Thread
+                                                                                                                        .currentThread()
                                                                                                                         .isInterrupted()) {
                                                                                                             return;
                                                                                                         }
-                                                                                                        final MobileOnlineSuggest.Result
+                                                                                                        final
+                                                                                                        MobileOnlineSuggest
+                                                                                                                        .Result
                                                                                                                 online =
                                                                                                                         MobileOnlineSuggest
                                                                                                                                 .fetchDetailed(
@@ -3770,13 +3785,17 @@ final class MobileSearchPage {
                                                                                                                                         false,
                                                                                                                                         idx,
                                                                                                                                         12);
-                                                                                                        if (Thread.currentThread()
+                                                                                                        if (Thread
+                                                                                                                .currentThread()
                                                                                                                 .isInterrupted()) {
                                                                                                             return;
                                                                                                         }
-                                                                                                        final List<String>
+                                                                                                        final
+                                                                                                        List<
+                                                                                                                        String>
                                                                                                                 merged =
-                                                                                                                        online.isEmpty()
+                                                                                                                        online
+                                                                                                                                        .isEmpty()
                                                                                                                                 ? localValues
                                                                                                                                 : MobileOnlineSuggest
                                                                                                                                         .mergeDetailedSuggestions(
@@ -3785,7 +3804,8 @@ final class MobileSearchPage {
                                                                                                                                                 clean,
                                                                                                                                                 idx,
                                                                                                                                                 12);
-                                                                                                        final String
+                                                                                                        final
+                                                                                                        String
                                                                                                                 strongMerged =
                                                                                                                         MobileOnlineSuggest
                                                                                                                                 .selectAutoPrediction(
@@ -3793,35 +3813,45 @@ final class MobileSearchPage {
                                                                                                                                         clean,
                                                                                                                                         idx,
                                                                                                                                         numeric,
-                                                                                                                                        !online.isEmpty());
-                                                                                                        a.ui.post(
-                                                                                                                () -> {
-                                                                                                                    if (a.privateMode
-                                                                                                                            || a.isFinishing()
-                                                                                                                            || a.isDestroyed()
-                                                                                                                            || a.switchingPrivacy
-                                                                                                                            || ticket
-                                                                                                                                    != suggestSeq
-                                                                                                                                            .get()
-                                                                                                                            || !clean.equals(
-                                                                                                                                    sanitizeSuggestInput(
-                                                                                                                                            input.getText()
-                                                                                                                                                    .toString()))) {
-                                                                                                                        return;
-                                                                                                                    }
-                                                                                                                    lastSuggestQuery[0] =
-                                                                                                                            clean;
-                                                                                                                    lastSuggestValues[0] =
-                                                                                                                            merged;
-                                                                                                                    lastStrongPrediction[0] =
-                                                                                                                            strongMerged;
-                                                                                                                    renderSuggestPanel
-                                                                                                                            .accept(
-                                                                                                                                    clean,
-                                                                                                                                    false);
-                                                                                                                });
+                                                                                                                                        !online
+                                                                                                                                                .isEmpty());
+                                                                                                        a
+                                                                                                                .ui
+                                                                                                                .post(
+                                                                                                                        () -> {
+                                                                                                                            if (a.privateMode
+                                                                                                                                    || a
+                                                                                                                                            .isFinishing()
+                                                                                                                                    || a
+                                                                                                                                            .isDestroyed()
+                                                                                                                                    || a.switchingPrivacy
+                                                                                                                                    || ticket
+                                                                                                                                            != suggestSeq
+                                                                                                                                                    .get()
+                                                                                                                                    || !clean
+                                                                                                                                            .equals(
+                                                                                                                                                    sanitizeSuggestInput(
+                                                                                                                                                            input.getText()
+                                                                                                                                                                    .toString()))) {
+                                                                                                                                return;
+                                                                                                                            }
+                                                                                                                            lastSuggestQuery[
+                                                                                                                                            0] =
+                                                                                                                                    clean;
+                                                                                                                            lastSuggestValues[
+                                                                                                                                            0] =
+                                                                                                                                    merged;
+                                                                                                                            lastStrongPrediction[
+                                                                                                                                            0] =
+                                                                                                                                    strongMerged;
+                                                                                                                            renderSuggestPanel
+                                                                                                                                    .accept(
+                                                                                                                                            clean,
+                                                                                                                                            false);
+                                                                                                                        });
                                                                                                     });
-                                                                        } catch (Exception ignored) {
+                                                                        } catch (
+                                                                                Exception ignored) {
                                                                             onlineSuggestFuture[0] =
                                                                                     null;
                                                                         }
@@ -3897,7 +3927,9 @@ final class MobileSearchPage {
                     activeSearchGroupId = "";
                     persistPinnedSitesIfAllowed(a);
                     persistSearchGroupsIfAllowed(a);
-                    if (a.config != null && a.config.depots != null && a.config.depots.length() > 1) {
+                    if (a.config != null
+                            && a.config.depots != null
+                            && a.config.depots.length() > 1) {
                         for (int i = 0; i < a.config.depots.length(); i++) {
                             JSONObject dep = a.config.depots.optJSONObject(i);
                             String u = dep == null ? "" : dep.optString("url", "").trim();
@@ -4598,13 +4630,7 @@ final class MobileSearchPage {
 
         handleRef[0] =
                 MobileBottomSheet.showHandle(
-                        a,
-                        "自定义搜索分组",
-                        "点击分组即可启用（仅检索组内片源），再次点击恢复全部片源",
-                        null,
-                        null,
-                        content,
-                        true);
+                        a, "自定义搜索分组", "点击分组即可启用（仅检索组内片源），再次点击恢复全部片源", null, null, content, true);
     }
 
     private static void showSearchGroupEditorSheet(
@@ -4634,7 +4660,8 @@ final class MobileSearchPage {
         nameInput.setHintTextColor(p.textTertiary);
         nameInput.setTextColor(p.textPrimary);
         nameInput.setTextSize(14f);
-        nameInput.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(24)});
+        nameInput.setFilters(
+                new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(24)});
         nameInput.setPadding(a.dp(12), a.dp(9), a.dp(12), a.dp(9));
         nameInput.setBackground(MobileTheme.subtleBg(a, 12));
         if (existing != null) {
@@ -4750,7 +4777,8 @@ final class MobileSearchPage {
                         LinearLayout pager = a.row();
                         pager.setGravity(Gravity.CENTER_VERTICAL);
                         pager.setPadding(0, 0, 0, a.dp(6));
-                        TextView prevB = a.text("上一页", 11.5f, pageIndex[0] > 0 ? p.accent : p.textTertiary);
+                        TextView prevB =
+                                a.text("上一页", 11.5f, pageIndex[0] > 0 ? p.accent : p.textTertiary);
                         prevB.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
                         prevB.setBackground(MobileTheme.pillBg(a, false, 999));
                         if (pageIndex[0] > 0) {
@@ -4762,10 +4790,7 @@ final class MobileSearchPage {
                         }
                         pager.addView(prevB);
                         TextView pgInfo =
-                                a.text(
-                                        (pageIndex[0] + 1) + " / " + pages,
-                                        11.5f,
-                                        p.textSecondary);
+                                a.text((pageIndex[0] + 1) + " / " + pages, 11.5f, p.textSecondary);
                         pgInfo.setGravity(Gravity.CENTER);
                         pager.addView(pgInfo, new LinearLayout.LayoutParams(0, -2, 1f));
                         TextView nextB =
@@ -4902,8 +4927,7 @@ final class MobileSearchPage {
             footer.addView(cancelBtn, clp);
         }
 
-        TextView saveBtn =
-                a.text(existing != null ? "保存分组" : "保存并启用", 12.5f, p.accentOnFill);
+        TextView saveBtn = a.text(existing != null ? "保存分组" : "保存并启用", 12.5f, p.accentOnFill);
         saveBtn.setTypeface(null, Typeface.BOLD);
         saveBtn.setGravity(Gravity.CENTER);
         saveBtn.setBackground(MobileTheme.accentPillBg(a, 999));
@@ -4977,7 +5001,8 @@ final class MobileSearchPage {
 
         final JSONArray depots = a.config.depots;
         final boolean hasDepots = depots != null && depots.length() > 1;
-        // Default directly to individual sites multi-select tab so users can pin fixed sources in 1 tap.
+        // Default directly to individual sites multi-select tab so users can pin fixed sources in 1
+        // tap.
         final int[] activeTab = {
             (hasDepots && SELECTED_SITE_KEYS.isEmpty() && !SELECTED_DEPOT_URLS.isEmpty()) ? 0 : 1
         };
@@ -5036,16 +5061,17 @@ final class MobileSearchPage {
                         selectionStatusTv.setText(
                                 "已固定 " + selDepots + " 个子仓 + " + selSites + " 个片源（搜索时仅检索已选范围）");
                     } else if (selSites > 0) {
-                        selectionStatusTv.setText(
-                                "已固定 " + selSites + " 个片源（后续搜索将仅检索这些源，重启自动记住）");
+                        selectionStatusTv.setText("已固定 " + selSites + " 个片源（后续搜索将仅检索这些源，重启自动记住）");
                     } else if (selDepots > 0) {
                         selectionStatusTv.setText("已勾选 " + selDepots + " 个多仓子库");
                     } else {
-                        selectionStatusTv.setText("当前未限定固定源（将检索全部 " + scopeSites.size() + " 个可用片源）");
+                        selectionStatusTv.setText(
+                                "当前未限定固定源（将检索全部 " + scopeSites.size() + " 个可用片源）");
                     }
                     onlySelChip.setText(selSites > 0 ? ("仅看已选 (" + selSites + ")") : "仅看已选");
                     onlySelChip.setTextColor(onlySelected[0] ? p.accent : p.textSecondary);
-                    onlySelChip.setTypeface(null, onlySelected[0] ? Typeface.BOLD : Typeface.NORMAL);
+                    onlySelChip.setTypeface(
+                            null, onlySelected[0] ? Typeface.BOLD : Typeface.NORMAL);
                     onlySelChip.setBackground(MobileTheme.pillBg(a, onlySelected[0], 999));
 
                     int cols = 2;
@@ -5205,7 +5231,9 @@ final class MobileSearchPage {
             LinearLayout seg =
                     MobileSectionGroup.segmentedControl(
                             a,
-                            new String[] {"多仓子库 (" + depots.length() + ")", "指定片源 (" + scopeSites.size() + ")"},
+                            new String[] {
+                                "多仓子库 (" + depots.length() + ")", "指定片源 (" + scopeSites.size() + ")"
+                            },
                             activeTab[0],
                             idx -> {
                                 activeTab[0] = idx;
@@ -5480,9 +5508,7 @@ final class MobileSearchPage {
         c.jar = src.jar;
         c.originalKey = src.siteId();
         c.originalApi =
-                (src.originalApi != null && !src.originalApi.isEmpty())
-                        ? src.originalApi
-                        : src.api;
+                (src.originalApi != null && !src.originalApi.isEmpty()) ? src.originalApi : src.api;
         c.group = src.group;
         c.sourceOrigin = src.sourceOrigin;
         c.type = src.type;

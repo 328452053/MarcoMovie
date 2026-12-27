@@ -86,7 +86,13 @@ public final class MobilePinyinSuggestChecks {
             List<String> res = cold.suggestTitles(pair[0], 8, true);
             check(
                     !res.isEmpty() && pair[1].equals(res.get(0)),
-                    "cold offline exact first: '" + pair[0] + "' -> " + pair[1] + " (got " + res + ")");
+                    "cold offline exact first: '"
+                            + pair[0]
+                            + "' -> "
+                            + pair[1]
+                            + " (got "
+                            + res
+                            + ")");
         }
 
         // Archaic low-weight single-char readings (戏=hu, 红=gong, 轧=ga) must never pollute 'gh'
@@ -121,11 +127,7 @@ public final class MobilePinyinSuggestChecks {
         // 2. Exact initials strictly beat hot + preferred + history prefixes
         PhoneticSearchIndex hotSession = master.newSession(true);
         hotSession.learnHotTitles(
-                Arrays.asList(
-                        "流浪地球：飞跃特别篇",
-                        "泰坦尼克号：重映版",
-                        "肖申克的救赎幕后纪录片",
-                        "星际迷航：全新热剧测试"));
+                Arrays.asList("流浪地球：飞跃特别篇", "泰坦尼克号：重映版", "肖申克的救赎幕后纪录片", "星际迷航：全新热剧测试"));
         hotSession.prefer("流浪地球：飞跃特别篇");
         hotSession.prefer("泰坦尼克号：重映版");
         List<String> lldqHot =
@@ -134,7 +136,9 @@ public final class MobilePinyinSuggestChecks {
                 !lldqHot.isEmpty()
                         && "流浪地球".equals(lldqHot.get(0))
                         && lldqHot.contains("流浪地球：飞跃特别篇"),
-                "exact 'lldq' strictly outranks hot+preferred+history prefix (got " + lldqHot + ")");
+                "exact 'lldq' strictly outranks hot+preferred+history prefix (got "
+                        + lldqHot
+                        + ")");
         check(
                 "星际迷航：全新热剧测试".equals(hotSession.suggestTitles("xjmhqxrjcs", 8, true).get(0)),
                 "learnHotTitles immediately indexes brand-new trending title");
@@ -244,62 +248,71 @@ public final class MobilePinyinSuggestChecks {
                 "mergeDetailedSuggestions promotes active catalog sequels directly behind exact hit: "
                         + mergedQyn);
 
-        // 5. Auto-prediction safety (protects literal English/numeric, resolves pure Chinese initials)
+        // 5. Auto-prediction safety (protects literal English/numeric, resolves pure Chinese
+        // initials)
         check(
-                "三叉戟".equals(
-                                MobileOnlineSuggest.selectAutoPrediction(
-                                        iqiyi.titles, "scj", cold, false, true))
-                        && "流浪地球".equals(
-                                MobileOnlineSuggest.selectAutoPrediction(
-                                        cold.suggestTitles("lldq", 8, true),
-                                        "lldq",
-                                        cold,
-                                        false,
-                                        false))
-                        && "战狼2".equals(
-                                MobileOnlineSuggest.selectAutoPrediction(
-                                        cold.suggestTitles("zl2", 8, true),
-                                        "zl2",
-                                        cold,
-                                        true,
-                                        false))
-                        && "复仇者联盟4".equals(
-                                MobileOnlineSuggest.selectAutoPrediction(
-                                        Collections.singletonList("复仇者联盟4"),
-                                        "fl4",
-                                        cold,
-                                        true,
-                                        true)),
+                "三叉戟"
+                                .equals(
+                                        MobileOnlineSuggest.selectAutoPrediction(
+                                                iqiyi.titles, "scj", cold, false, true))
+                        && "流浪地球"
+                                .equals(
+                                        MobileOnlineSuggest.selectAutoPrediction(
+                                                cold.suggestTitles("lldq", 8, true),
+                                                "lldq",
+                                                cold,
+                                                false,
+                                                false))
+                        && "战狼2"
+                                .equals(
+                                        MobileOnlineSuggest.selectAutoPrediction(
+                                                cold.suggestTitles("zl2", 8, true),
+                                                "zl2",
+                                                cold,
+                                                true,
+                                                false))
+                        && "复仇者联盟4"
+                                .equals(
+                                        MobileOnlineSuggest.selectAutoPrediction(
+                                                Collections.singletonList("复仇者联盟4"),
+                                                "fl4",
+                                                cold,
+                                                true,
+                                                true)),
                 "selectAutoPrediction resolves strong Chinese initials & sequel initials");
         check(
-                "".equals(
-                                MobileOnlineSuggest.selectAutoPrediction(
-                                        Collections.singletonList("JOJO的奇妙冒险"),
-                                        "jojo",
-                                        cold,
-                                        false,
-                                        true))
-                        && "".equals(
-                                MobileOnlineSuggest.selectAutoPrediction(
-                                        Collections.singletonList("NBA总决赛"),
-                                        "nba",
-                                        cold,
-                                        false,
-                                        true))
-                        && "".equals(
-                                MobileOnlineSuggest.selectAutoPrediction(
-                                        Collections.singletonList("F1狂飙飞车"),
-                                        "f1",
-                                        cold,
-                                        true,
-                                        true))
-                        && "".equals(
-                                MobileOnlineSuggest.selectAutoPrediction(
-                                        Collections.singletonList("Batman Begins"),
-                                        "batman",
-                                        cold,
-                                        false,
-                                        true)),
+                ""
+                                .equals(
+                                        MobileOnlineSuggest.selectAutoPrediction(
+                                                Collections.singletonList("JOJO的奇妙冒险"),
+                                                "jojo",
+                                                cold,
+                                                false,
+                                                true))
+                        && ""
+                                .equals(
+                                        MobileOnlineSuggest.selectAutoPrediction(
+                                                Collections.singletonList("NBA总决赛"),
+                                                "nba",
+                                                cold,
+                                                false,
+                                                true))
+                        && ""
+                                .equals(
+                                        MobileOnlineSuggest.selectAutoPrediction(
+                                                Collections.singletonList("F1狂飙飞车"),
+                                                "f1",
+                                                cold,
+                                                true,
+                                                true))
+                        && ""
+                                .equals(
+                                        MobileOnlineSuggest.selectAutoPrediction(
+                                                Collections.singletonList("Batman Begins"),
+                                                "batman",
+                                                cold,
+                                                false,
+                                                true)),
                 "selectAutoPrediction protects literal English/alphanumeric queries (JOJO/NBA/F1/Batman)");
 
         // 6. Strict private-mode isolation
@@ -318,7 +331,8 @@ public final class MobilePinyinSuggestChecks {
                         && !priv.suggestTitles("xjmhqxrjcs", 8, true).contains("星际迷航：全新热剧测试"),
                 "private PhoneticSearchIndex keeps offline curated suggestions while blocking learning & public hot titles");
 
-        // 7. MobileSearchPage pure-JVM helpers (IME apostrophe normalization, explicit submit, layout)
+        // 7. MobileSearchPage pure-JVM helpers (IME apostrophe normalization, explicit submit,
+        // layout)
         check(
                 "qyn".equals(MobileSearchPage.sanitizeSuggestInput("q'y'n"))
                         && "ll dq".equals(MobileSearchPage.sanitizeSuggestInput(" ll   dq "))
@@ -334,15 +348,30 @@ public final class MobilePinyinSuggestChecks {
                         && !MobileSearchPage.shouldResolveInitialsOnSubmit("a", false),
                 "shouldResolveInitialsOnSubmit gates initials resolution and honors literalOnly bypass");
         check(
-                "庆余年".equals(
-                                MobileSearchPage.resolveExplicitSubmitSync(
-                                        "q'y'n", false, false, cold, Collections.<String>emptyList()))
-                        && "lldq".equals(
-                                MobileSearchPage.resolveExplicitSubmitSync(
-                                        "lldq", true, false, cold, Collections.<String>emptyList()))
-                        && "战狼2".equals(
-                                MobileSearchPage.resolveExplicitSubmitSync(
-                                        "zl2", false, true, priv, Collections.<String>emptyList())),
+                "庆余年"
+                                .equals(
+                                        MobileSearchPage.resolveExplicitSubmitSync(
+                                                "q'y'n",
+                                                false,
+                                                false,
+                                                cold,
+                                                Collections.<String>emptyList()))
+                        && "lldq"
+                                .equals(
+                                        MobileSearchPage.resolveExplicitSubmitSync(
+                                                "lldq",
+                                                true,
+                                                false,
+                                                cold,
+                                                Collections.<String>emptyList()))
+                        && "战狼2"
+                                .equals(
+                                        MobileSearchPage.resolveExplicitSubmitSync(
+                                                "zl2",
+                                                false,
+                                                true,
+                                                priv,
+                                                Collections.<String>emptyList())),
                 "resolveExplicitSubmitSync resolves IME initials & offline private initials while honoring literalOnly");
         check(
                 MobileSearchPage.suggestGridColumns(390f) == 1

@@ -309,7 +309,16 @@ final class MobileCuratedWallScreen {
             final List<Cms.Video> items,
             final boolean hasUserSources,
             final int entranceStyle) {
-        open(a, curatedSite, title, subtitle, accentColor, items, hasUserSources, entranceStyle, null);
+        open(
+                a,
+                curatedSite,
+                title,
+                subtitle,
+                accentColor,
+                items,
+                hasUserSources,
+                entranceStyle,
+                null);
     }
 
     static void open(
@@ -393,8 +402,7 @@ final class MobileCuratedWallScreen {
         final int effectiveWallW = Math.min(screenW, maxWallPx);
         final float effectiveWallDp = effectiveWallW / Math.max(1f, density);
         final int cols = MobileLargeScreenPolicy.curatedWallColumns(effectiveWallDp);
-        final int baseHorizPad =
-                a.dp(MobileLargeScreenPolicy.curatedHorizontalPaddingDp(widthDp));
+        final int baseHorizPad = a.dp(MobileLargeScreenPolicy.curatedHorizontalPaddingDp(widthDp));
         final int extraSide = Math.max(0, (screenW - maxWallPx) / 2);
         final int horizPad = Math.max(baseHorizPad, extraSide);
         final int gapPx = a.dp(widthDp >= 700f ? 14 : 11);
@@ -440,12 +448,8 @@ final class MobileCuratedWallScreen {
             final FrameLayout box = new FrameLayout(a);
             box.setClipToOutline(true);
             int seedColor = SeasonParser.defaultAmbientForTitle(v.title);
-            int topTone =
-                    MobileTheme.blend(
-                            p.bgSubtle, seedColor, p.isDark ? 0.34f : 0.16f);
-            int botTone =
-                    MobileTheme.blend(
-                            p.bgCanvas, seedColor, p.isDark ? 0.18f : 0.08f);
+            int topTone = MobileTheme.blend(p.bgSubtle, seedColor, p.isDark ? 0.34f : 0.16f);
+            int botTone = MobileTheme.blend(p.bgCanvas, seedColor, p.isDark ? 0.18f : 0.08f);
             GradientDrawable boxBg =
                     new GradientDrawable(
                             GradientDrawable.Orientation.TOP_BOTTOM, new int[] {topTone, botTone});
@@ -464,9 +468,7 @@ final class MobileCuratedWallScreen {
             posterFallbackTitle.setMaxLines(3);
             posterFallbackTitle.setEllipsize(TextUtils.TruncateAt.END);
             posterFallbackTitle.setPadding(a.dp(10), a.dp(12), a.dp(10), a.dp(12));
-            box.addView(
-                    posterFallbackTitle,
-                    new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+            box.addView(posterFallbackTitle, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
 
             ImageView img =
                     new ImageView(a) {
@@ -651,9 +653,7 @@ final class MobileCuratedWallScreen {
                     a,
                     moduleId,
                     () -> {
-                        if (a.isFinishing()
-                                || a.generation != wallTicket
-                                || a.root != wallRoot) {
+                        if (a.isFinishing() || a.generation != wallTicket || a.root != wallRoot) {
                             return;
                         }
                         List<Cms.Video> latest = MobileCuratedDiscovery.peekById(moduleId);
@@ -757,10 +757,8 @@ final class MobileCuratedWallScreen {
             FrameLayout card = new FrameLayout(a);
             card.setClipToOutline(true);
             int seedColor = SeasonParser.defaultAmbientForTitle(v.title);
-            int topTone =
-                    MobileTheme.blend(p.bgSubtle, seedColor, p.isDark ? 0.34f : 0.16f);
-            int botTone =
-                    MobileTheme.blend(p.bgCanvas, seedColor, p.isDark ? 0.18f : 0.08f);
+            int topTone = MobileTheme.blend(p.bgSubtle, seedColor, p.isDark ? 0.34f : 0.16f);
+            int botTone = MobileTheme.blend(p.bgCanvas, seedColor, p.isDark ? 0.18f : 0.08f);
             GradientDrawable bg =
                     new GradientDrawable(
                             GradientDrawable.Orientation.TOP_BOTTOM, new int[] {topTone, botTone});
@@ -778,16 +776,13 @@ final class MobileCuratedWallScreen {
             animFallbackTitle.setMaxLines(3);
             animFallbackTitle.setEllipsize(TextUtils.TruncateAt.END);
             animFallbackTitle.setPadding(a.dp(10), a.dp(12), a.dp(10), a.dp(12));
-            card.addView(
-                    animFallbackTitle,
-                    new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+            card.addView(animFallbackTitle, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
             ImageView iv =
                     new ImageView(a) {
                         @Override
                         public void setImageBitmap(android.graphics.Bitmap bm) {
                             super.setImageBitmap(bm);
-                            animFallbackTitle.setVisibility(
-                                    bm != null ? View.GONE : View.VISIBLE);
+                            animFallbackTitle.setVisibility(bm != null ? View.GONE : View.VISIBLE);
                         }
 
                         @Override

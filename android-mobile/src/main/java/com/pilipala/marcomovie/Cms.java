@@ -514,8 +514,10 @@ public final class Cms {
         public String name;
         public String rawName;
         public String lineId;
+
         /** Optional playback-engine override when a share line was expanded via {@code push_agent}. */
         public Cms.Site playbackSite;
+
         public final List<Episode> episodes = new ArrayList<>();
 
         public String rawName() {
@@ -1040,8 +1042,7 @@ public final class Cms {
             return false;
         String cleanOrigin =
                 origin == null ? "" : origin.split("[?#]", 2)[0].toLowerCase(Locale.ROOT);
-        if (text != null
-                && (text.contains("__JS_SPIDER__") || text.contains("__jsEvalReturn"))) {
+        if (text != null && (text.contains("__JS_SPIDER__") || text.contains("__jsEvalReturn"))) {
             return false;
         }
         if (cleanOrigin.endsWith(".py")) return true;
@@ -1237,6 +1238,20 @@ public final class Cms {
     }
 
     public static Config parseConfig(String text, String origin) throws Exception {
+        return parseConfig(text, origin, null);
+    }
+
+    public static Config parseFreshConfig(String text, String origin) throws Exception {
+        return parseConfig(text, origin, Cms::fetchFreshImport);
+    }
+
+    static Config parseConfigWithFetcher(
+            String text, String origin, Warehouse.Reader warehouseReader) throws Exception {
+        return parseConfig(text, origin, warehouseReader);
+    }
+
+    static Config parseConfig(String text, String origin, Warehouse.Reader warehouseReader)
+            throws Exception {
         if (text == null || text.length() > MAX_JSON || utf8ByteLength(text) > MAX_JSON) {
             throw new IOException("配置超过 16 MB 限制");
         }
@@ -1368,14 +1383,16 @@ public final class Cms {
             sites = new JSONArray().put(root);
         }
         if (Warehouse.isCatalog(root)) {
+            final Warehouse.Reader wf =
+                    warehouseReader != null ? warehouseReader : Cms::fetchImport;
             String resolved =
                     Warehouse.resolve(
                             text,
                             origin,
-                            Cms::fetchImport,
+                            wf,
                             raw -> new JSONObject(withoutComments(raw)),
-                            (raw, base) -> parseConfig(raw, base));
-            return parseConfig(resolved, origin);
+                            (raw, base) -> parseConfig(raw, base, wf));
+            return parseConfig(resolved, origin, wf);
         }
         if ((sites == null || sites.length() == 0)
                 && root.optJSONArray("lives") != null
@@ -1632,7 +1649,8 @@ public final class Cms {
             String[] candidates = new String[] {api, extStr};
             for (String cand : candidates) {
                 if (cand.isEmpty()) continue;
-                String[] segs = cand.contains("$$$") ? cand.split("\\$\\$\\$", -1) : new String[] {cand};
+                String[] segs =
+                        cand.contains("$$$") ? cand.split("\\$\\$\\$", -1) : new String[] {cand};
                 for (String seg : segs) {
                     String s = seg.trim();
                     if (!isHttp(s)) continue;
@@ -1695,8 +1713,19 @@ public final class Cms {
             JSONObject extObj = (JSONObject) rawExt;
             for (String field :
                     new String[] {
-                        "json", "url", "rule", "site", "siteUrl", "file", "token", "config",
-                        "commonConfig", "api", "danmaku", "danmu", "ext"
+                        "json",
+                        "url",
+                        "rule",
+                        "site",
+                        "siteUrl",
+                        "file",
+                        "token",
+                        "config",
+                        "commonConfig",
+                        "api",
+                        "danmaku",
+                        "danmu",
+                        "ext"
                     }) {
                 String val = optSafeString(extObj, field, null);
                 if (val == null) continue;
@@ -2742,10 +2771,27 @@ public final class Cms {
     }
 
     public static String fetchImport(String address) throws Exception {
+        return fetchImportInternal(address, false);
+    }
+
+    /**
+     * Fetches a subscription or warehouse manifest bypassing HTTP response caches and instructing
+     * upstream CDNs / proxies to revalidate.
+     */
+    public static String fetchFreshImport(String address) throws Exception {
+        return fetchImportInternal(address, true);
+    }
+
+    private static String fetchImportInternal(String address, boolean bypassCache)
+            throws Exception {
         if (!isHttp(address)) throw new IOException("只支持 HTTP(S) 地址");
         RequestScope.checkCurrent();
         URL initialUrl = new URL(normalizeHttp(address));
         Map<String, String> headers = new LinkedHashMap<>();
+        if (bypassCache) {
+            headers.put("Cache-Control", "no-cache, no-store, max-age=0");
+            headers.put("Pragma", "no-cache");
+        }
         if (initialUrl.getUserInfo() != null) {
             String credentials =
                     URLDecoder.decode(initialUrl.getUserInfo().replace("+", "%2B"), "UTF-8");
@@ -3499,6 +3545,11 @@ public final class Cms {
             c.setRequestProperty("User-Agent", effectiveUa != null ? effectiveUa : USER_AGENT);
             for (Map.Entry<String, String> e : forwarded.entrySet()) {
                 c.setRequestProperty(e.getKey(), e.getValue());
+                if ("Cache-Control".equalsIgnoreCase(e.getKey())
+                        && e.getValue() != null
+                        && e.getValue().toLowerCase(Locale.ROOT).contains("no-cache")) {
+                    c.setUseCaches(false);
+                }
             }
             if (forceUaOverride && effectiveUa != null) {
                 c.setRequestProperty("User-Agent", effectiveUa);

@@ -320,9 +320,11 @@ public final class ReviewFixChecks {
                 "integer settings enforce configured bounds");
         check(
                 Float.valueOf(1.5f).equals(Prefs.sanitizeSetting(Prefs.PLAY_SPEED, 1.5))
-                        && Prefs.sanitizeSetting(Prefs.PLAY_SPEED, 3.0) == null
+                        && Float.valueOf(5.0f).equals(Prefs.sanitizeSetting(Prefs.PLAY_SPEED, 5.0))
+                        && Prefs.sanitizeSetting(Prefs.PLAY_SPEED, 5.5) == null
+                        && Prefs.sanitizeSetting(Prefs.PLAY_SPEED, 0.25) == null
                         && Prefs.sanitizeSetting(Prefs.PLAY_SPEED, Double.NaN) == null,
-                "play_speed validates speed range");
+                "play_speed validates 0.5x..5.0x speed range");
         check(
                 Prefs.clampWallpaperDim(-5) == 0
                         && Prefs.clampWallpaperDim(120) == 100

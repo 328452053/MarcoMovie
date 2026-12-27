@@ -62,14 +62,16 @@ public final class MobileNineIssuesChecks {
         System.out.println("MobileNineIssuesChecks: all " + passed + " checks passed.");
     }
 
-    private static void testIssue1ResolveSupersedeAndSourceGateUnwind(File srcDir) throws Exception {
+    private static void testIssue1ResolveSupersedeAndSourceGateUnwind(File srcDir)
+            throws Exception {
         String pbSrc = readSource(srcDir, "PlaybackController.java");
         String scSrc = readSource(srcDir, "SourceController.java");
         String cspSrc = readSource(srcDir, "CspEngine.java");
 
         check(
                 !pbSrc.contains("if (a.playbackLoading != null) return;")
-                        && !pbSrc.contains("if (!s.supported() && a.playbackLoading != null) return;")
+                        && !pbSrc.contains(
+                                "if (!s.supported() && a.playbackLoading != null) return;")
                         && pbSrc.contains("cancelInFlightPlaybackResolve(a)")
                         && pbSrc.contains("trackPlaybackResolveRequest(a, serial, ticket, request)")
                         && pbSrc.contains("PLAYBACK_RESOLVE_TIMEOUT_MS"),
@@ -104,7 +106,9 @@ public final class MobileNineIssuesChecks {
                         },
                         "test-bg-search");
         bg.start();
-        check(bgInside.await(2, TimeUnit.SECONDS), "Issue 1B: background search entered SourceGate");
+        check(
+                bgInside.await(2, TimeUnit.SECONDS),
+                "Issue 1B: background search entered SourceGate");
         bgScope.cancel();
 
         final AtomicReference<String> fgResult = new AtomicReference<>("");
@@ -129,7 +133,8 @@ public final class MobileNineIssuesChecks {
                 fgError.get() == null && "detail-ok".equals(fgResult.get()),
                 "Issue 1B: foreground urgent detail waits through cancelled background unwind without false wedged failure");
 
-        // Behavioral check: SingleFlight waiter recovers when cancelled leader fails with InterruptedIOException
+        // Behavioral check: SingleFlight waiter recovers when cancelled leader fails with
+        // InterruptedIOException
         final SingleFlight<String> flights = new SingleFlight<>();
         final CountDownLatch leaderStarted = new CountDownLatch(1);
         final CountDownLatch failLeader = new CountDownLatch(1);
@@ -269,7 +274,8 @@ public final class MobileNineIssuesChecks {
         String mainSrc = readSource(srcDir, "MainActivity.java");
         String shellSrc = readSource(srcDir, "MobileRootShell.java");
         int handleBackIdx =
-                mainSrc.indexOf("if (!isTvDevice() && mobileShell != null && mobileShell.handleBack())");
+                mainSrc.indexOf(
+                        "if (!isTvDevice() && mobileShell != null && mobileShell.handleBack())");
         int homeBlockIdx = mainSrc.indexOf("if (current != null && current.home)");
         int popLoopIdx = mainSrc.indexOf("while (!back.isEmpty())", homeBlockIdx);
         check(

@@ -20,6 +20,7 @@ public final class MainActivity extends Activity {
     static final int WHITE = 0xfff5f5f7, MUTED = 0xffa1a1aa, DARK = 0xff101013;
     final Handler ui = new Handler(Looper.getMainLooper());
     int cloudFilePlaySequence;
+
     private static ExecutorService createTimeoutFixedPool(int threads, final String name) {
         ThreadPoolExecutor exec =
                 new ThreadPoolExecutor(
@@ -851,9 +852,11 @@ public final class MainActivity extends Activity {
                             }
                             settled[0] = true;
                             if (copyResult == android.view.PixelCopy.SUCCESS) {
-                                // Commit new theme FIRST (setContentView wipes android.R.id.content),
+                                // Commit new theme FIRST (setContentView wipes
+                                // android.R.id.content),
                                 // then immediately mount the old-theme snapshot on top in the same
-                                // frame before Choreographer draws so it dissolves at locked 120fps!
+                                // frame before Choreographer draws so it dissolves at locked
+                                // 120fps!
                                 commitMobileThemeRender();
                                 ImageView overlay = mountThemeDissolveOverlay(bmp);
                                 if (overlay != null) {
@@ -942,7 +945,10 @@ public final class MainActivity extends Activity {
                     int[] loc = new int[2];
                     target.getLocationOnScreen(loc);
                     return new android.graphics.Rect(
-                            loc[0], loc[1], loc[0] + target.getWidth(), loc[1] + target.getHeight());
+                            loc[0],
+                            loc[1],
+                            loc[0] + target.getWidth(),
+                            loc[1] + target.getHeight());
                 }
             }
             if (current != null
@@ -1000,6 +1006,7 @@ public final class MainActivity extends Activity {
                 || isFinishing()
                 || (android.os.Build.VERSION.SDK_INT >= 17 && isDestroyed());
     }
+
     TextView playStatus, playClock;
     final SeekGesture seekGesture = new SeekGesture();
     String seekStatus = "";
@@ -2250,7 +2257,8 @@ public final class MainActivity extends Activity {
         if (current != null
                 && (current.player
                         || current.mobileDetail
-                        || (current.home && MobileRootShell.activeTab == MobileRootShell.TAB_LIVE))) {
+                        || (current.home
+                                && MobileRootShell.activeTab == MobileRootShell.TAB_LIVE))) {
             syncAutoPip();
         }
     }
@@ -3175,6 +3183,10 @@ public final class MainActivity extends Activity {
         if (RemoteNoticeManager.get(this).handleBackPressed(this)) {
             return;
         }
+        if (MobileWebLivePlayer.isActive()) {
+            leavePlayback();
+            return;
+        }
         if (activeOnboarding != null) {
             activeOnboarding.handleBackPressed();
             return;
@@ -3258,6 +3270,11 @@ public final class MainActivity extends Activity {
             }
             releasePlayer();
             exitApp();
+            return;
+        }
+        if (current != null
+                && "mobile-wallet-page".equals(current.focus)
+                && MobileWalletCardDeck.handleStandaloneBackPressed()) {
             return;
         }
         if (!back.isEmpty()) {
@@ -3645,8 +3662,7 @@ public final class MainActivity extends Activity {
         return SourceController.loadDetail(this, site, id, done);
     }
 
-    Future<?> loadDetail(
-            Cms.Site site, String id, Done<Cms.Video> done, Done<Throwable> onError) {
+    Future<?> loadDetail(Cms.Site site, String id, Done<Cms.Video> done, Done<Throwable> onError) {
         return SourceController.loadDetail(this, site, id, done, onError);
     }
 
@@ -3853,8 +3869,7 @@ public final class MainActivity extends Activity {
                     });
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             startActivityForResult(
-                    Intent.createChooser(intent, "选择媒体徽章包 (.zip / .json)"),
-                    REQ_PICK_BADGE_PACK);
+                    Intent.createChooser(intent, "选择媒体徽章包 (.zip / .json)"), REQ_PICK_BADGE_PACK);
         } catch (Throwable err) {
             pendingBadgePackCallback = null;
             toast("无法打开系统文件选择器，请改用链接导入");
@@ -4571,7 +4586,8 @@ public final class MainActivity extends Activity {
                 && snap.prefsRef == curPrefs
                 && rev == snap.rev
                 && Objects.equals(raw, snap.raw)) {
-            java.util.List<WatchHistory.Entry> copy = new java.util.ArrayList<>(snap.entries.size());
+            java.util.List<WatchHistory.Entry> copy =
+                    new java.util.ArrayList<>(snap.entries.size());
             for (int i = 0; i < snap.entries.size(); i++) {
                 copy.add(WatchHistory.cloneEntry(snap.entries.get(i)));
             }
@@ -4588,7 +4604,8 @@ public final class MainActivity extends Activity {
                                         .apply();
                             }
                         });
-        if (!WatchHistory.historyCorrupted && !curPrefs.getBoolean(WatchHistory.CORRUPTED_PREF, false)) {
+        if (!WatchHistory.historyCorrupted
+                && !curPrefs.getBoolean(WatchHistory.CORRUPTED_PREF, false)) {
             java.util.List<WatchHistory.Entry> stored = new java.util.ArrayList<>(parsed.size());
             for (int i = 0; i < parsed.size(); i++) {
                 stored.add(WatchHistory.cloneEntry(parsed.get(i)));
@@ -5030,9 +5047,7 @@ public final class MainActivity extends Activity {
             if (!active) {
                 active = MobileFloatingMiniPlayer.isActiveForPip(this);
             }
-            if (!active
-                    && current.home
-                    && MobileRootShell.activeTab == MobileRootShell.TAB_LIVE) {
+            if (!active && current.home && MobileRootShell.activeTab == MobileRootShell.TAB_LIVE) {
                 active = MobileLivePage.isActiveForPip(this);
             }
         } catch (IllegalStateException unavailable) {
@@ -5302,6 +5317,12 @@ public final class MainActivity extends Activity {
         AiAuthManager.notifyActivityBackgrounded();
         if (!isTvDevice()) {
             MobileHomePage.clearLoadingSiteOnNormalStop(this);
+        }
+        if (!isChangingConfigurations()) {
+            CspEngine.disarmPluginBootGuardOnCleanStop(this);
+        }
+        if (isFinishing()) {
+            NextEpisodePreloader.resetAll();
         }
         super.onStop();
         // Android keeps an Activity STARTED while a System PiP window is visible; onStop() ONLY

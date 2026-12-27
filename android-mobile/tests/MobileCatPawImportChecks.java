@@ -25,10 +25,8 @@ import org.json.JSONObject;
 public final class MobileCatPawImportChecks {
     private static final String BUNDLE =
             "const catServerFactory = {}; module.exports = { start: () => {} };";
-    private static final String OBFUSCATED_BUNDLE =
-            buildObfuscatedLargeBundle();
-    private static final String OVERSIZED_NON_BUNDLE =
-            buildOversizedNonBundle();
+    private static final String OBFUSCATED_BUNDLE = buildObfuscatedLargeBundle();
+    private static final String OVERSIZED_NON_BUNDLE = buildOversizedNonBundle();
     private static final String RULE = "module.exports = { home: () => ({}) };";
     private static final String HOST = "bundle.test";
     private static final String CDN_HOST = "cdn.test";
@@ -109,8 +107,7 @@ public final class MobileCatPawImportChecks {
                 check(
                         getRequestProperty("Authorization") == null,
                         "no Basic sent to local runtime");
-                String activeHash =
-                        path.equals("/local/" + obfHash + "/t4") ? obfHash : hash;
+                String activeHash = path.equals("/local/" + obfHash + "/t4") ? obfHash : hash;
                 check(
                         path.equals("/local/" + hash + "/t4")
                                 || path.equals("/local/" + obfHash + "/t4"),

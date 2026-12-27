@@ -46,8 +46,8 @@ final class MobileLibraryPage {
     private static final int HISTORY_INITIAL_BATCH = 12;
     private static final int HISTORY_CHUNK_BATCH = 12;
     private static int sHistoryRenderSeq = 0;
-    private static final java.util.WeakHashMap<android.view.ViewGroup, Runnable> CONTENT_REFRESHERS =
-            new java.util.WeakHashMap<>();
+    private static final java.util.WeakHashMap<android.view.ViewGroup, Runnable>
+            CONTENT_REFRESHERS = new java.util.WeakHashMap<>();
 
     /**
      * Incrementally refreshes ONLY the list body inside a warm Library tab container without
@@ -55,6 +55,9 @@ final class MobileLibraryPage {
      */
     static boolean refreshContentIfAttached(android.view.ViewGroup container) {
         if (container == null || !UiCompat.isAttached(container)) return false;
+        if (MobileRootShell.librarySubTab == 3 && MobileDownloads.refreshIfAttached(container)) {
+            return true;
+        }
         Runnable refresher = CONTENT_REFRESHERS.get(container);
         if (refresher == null) return false;
         refresher.run();
@@ -200,7 +203,8 @@ final class MobileLibraryPage {
                     }
                 };
 
-        // Mount unified frosted top-right actions (云盘 | 同步) in persistent Top Bar, OR classic inline row
+        // Mount unified frosted top-right actions (云盘 | 同步) in persistent Top Bar, OR classic
+        // inline row
         if (classicStyle) {
             LinearLayout topRow = a.row();
             topRow.setTag("library-classic-header");
@@ -474,10 +478,7 @@ final class MobileLibraryPage {
             }
             MobileIcons.IconView ic =
                     MobileIcons.create(
-                            a,
-                            HISTORY_LAYOUT_ICONS[mode],
-                            14.5f,
-                            sel ? p.accent : p.textSecondary);
+                            a, HISTORY_LAYOUT_ICONS[mode], 14.5f, sel ? p.accent : p.textSecondary);
             ic.setStrokeWidthUnits(sel ? 2.1f : 1.8f);
             chip.addView(
                     ic, new FrameLayout.LayoutParams(a.dp(14.5f), a.dp(14.5f), Gravity.CENTER));
@@ -498,8 +499,7 @@ final class MobileLibraryPage {
         clearAll.setContentDescription("清空观看历史");
         clearAll.setBackground(MobileTheme.pillBg(a, false, 999));
         MobileIcons.IconView trashIc = MobileIcons.create(a, MobileIcons.IC_TRASH, 14f, p.danger);
-        clearAll.addView(
-                trashIc, new FrameLayout.LayoutParams(a.dp(14), a.dp(14), Gravity.CENTER));
+        clearAll.addView(trashIc, new FrameLayout.LayoutParams(a.dp(14), a.dp(14), Gravity.CENTER));
         MobileMotion.bindPress(clearAll, 0.90f);
         clearAll.setOnClickListener(
                 v ->
@@ -646,8 +646,19 @@ final class MobileLibraryPage {
         final int firstBatchItems = Math.max(cols * 4, HISTORY_INITIAL_BATCH);
         final int firstEnd = Math.min(total, firstBatchItems);
         appendDetailHistoryGridRange(
-                a, p, items, rawItems, availableSites, cols, gapPx, nowMs, reload, cleanMode,
-                parent, 0, firstEnd);
+                a,
+                p,
+                items,
+                rawItems,
+                availableSites,
+                cols,
+                gapPx,
+                nowMs,
+                reload,
+                cleanMode,
+                parent,
+                0,
+                firstEnd);
         if (firstEnd < total) {
             final int[] cursor = {firstEnd};
             final Runnable appendChunk =
@@ -660,10 +671,23 @@ final class MobileLibraryPage {
                                 return;
                             }
                             int start = cursor[0];
-                            int end = Math.min(total, start + Math.max(cols * 4, HISTORY_CHUNK_BATCH));
+                            int end =
+                                    Math.min(
+                                            total, start + Math.max(cols * 4, HISTORY_CHUNK_BATCH));
                             appendDetailHistoryGridRange(
-                                    a, p, items, rawItems, availableSites, cols, gapPx, nowMs,
-                                    reload, cleanMode, parent, start, end);
+                                    a,
+                                    p,
+                                    items,
+                                    rawItems,
+                                    availableSites,
+                                    cols,
+                                    gapPx,
+                                    nowMs,
+                                    reload,
+                                    cleanMode,
+                                    parent,
+                                    start,
+                                    end);
                             cursor[0] = end;
                             if (end < total) {
                                 parent.post(this);
@@ -968,9 +992,11 @@ final class MobileLibraryPage {
                     MobileIcons.IconView playIc =
                             MobileIcons.create(a, MobileIcons.IC_PLAY, 12.5f, Color.WHITE);
                     playOrb.addView(
-                            playIc, new FrameLayout.LayoutParams(a.dp(12.5f), a.dp(12.5f), Gravity.CENTER));
+                            playIc,
+                            new FrameLayout.LayoutParams(a.dp(12.5f), a.dp(12.5f), Gravity.CENTER));
                     FrameLayout.LayoutParams poLp =
-                            new FrameLayout.LayoutParams(a.dp(30), a.dp(30), Gravity.BOTTOM | Gravity.RIGHT);
+                            new FrameLayout.LayoutParams(
+                                    a.dp(30), a.dp(30), Gravity.BOTTOM | Gravity.RIGHT);
                     poLp.setMargins(0, 0, a.dp(8), a.dp(8));
                     artBox.addView(playOrb, poLp);
 
@@ -987,8 +1013,7 @@ final class MobileLibraryPage {
                     LinearLayout subRow = a.row();
                     subRow.setPadding(0, a.dp(3), 0, a.dp(7));
                     String ago = formatRelativeWatchTime(e.updated, nowMs);
-                    TextView agoTv =
-                            a.text(ago.isEmpty() ? "近期观看" : ago, 10.5f, p.textSecondary);
+                    TextView agoTv = a.text(ago.isEmpty() ? "近期观看" : ago, 10.5f, p.textSecondary);
                     agoTv.setSingleLine(true);
                     subRow.addView(agoTv, new LinearLayout.LayoutParams(0, -2, 1f));
                     if (pct > 0) {
@@ -1085,7 +1110,12 @@ final class MobileLibraryPage {
                             LinearLayout card = createGroupedListCard(a, p);
                             card.addView(
                                     buildTimelineHistoryRow(
-                                            a, p, list.get(i + c), rawItems, availableSites, reload),
+                                            a,
+                                            p,
+                                            list.get(i + c),
+                                            rawItems,
+                                            availableSites,
+                                            reload),
                                     new LinearLayout.LayoutParams(-1, -2));
                             row.addView(card, lp);
                         } else {
@@ -1152,8 +1182,7 @@ final class MobileLibraryPage {
         LinearLayout bot = a.row();
         bot.setGravity(Gravity.CENTER_VERTICAL);
         bot.setPadding(0, a.dp(5), 0, 0);
-        String epStr =
-                e.episode != null && !e.episode.trim().isEmpty() ? e.episode.trim() : "继续观看";
+        String epStr = e.episode != null && !e.episode.trim().isEmpty() ? e.episode.trim() : "继续观看";
         TextView epTv = a.text(epStr, 11f, p.textSecondary);
         epTv.setSingleLine(true);
         epTv.setMaxWidth(a.dp(106));

@@ -54,7 +54,7 @@ final class MobileSectionGroup {
         }
 
         LinearLayout card = a.vertical();
-        card.setBackground(MobileTheme.cardBg(a, 16));
+        card.setBackground(MobileTheme.groupedCardBg(a, 18f));
         if (Build.VERSION.SDK_INT >= 21) {
             card.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
             UiCompat.setClipToOutline(card, true);
@@ -62,7 +62,7 @@ final class MobileSectionGroup {
 
         if (rows != null) {
             int hairlinePx = MobileTheme.hairlinePx(a);
-            int insetPx = a.dp(52);
+            int insetPx = a.dp(54);
             boolean addedAny = false;
             for (View row : rows) {
                 if (row == null) continue;
@@ -251,6 +251,7 @@ final class MobileSectionGroup {
         private final TextView[] cells;
         private final PlayerBubble.IntAction onSelect;
         private final Paint thumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint thumbStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint shadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF thumbRect = new RectF();
         private final float thumbRadiusPx;
@@ -281,7 +282,7 @@ final class MobileSectionGroup {
                     this.count == 0 ? 0 : Math.max(0, Math.min(this.count - 1, initialIndex));
             this.thumbPos = this.selectedIndex;
             this.padPx = a.dp(3);
-            this.thumbRadiusPx = a.dp(9.5f);
+            this.thumbRadiusPx = a.dp(10f);
             this.touchSlop = ViewConfiguration.get(a).getScaledTouchSlop();
             this.thumbSpring =
                     new MotionSpring(
@@ -290,14 +291,17 @@ final class MobileSectionGroup {
                             0.004f);
 
             setWillNotDraw(false);
-            setBackground(MobileTheme.subtleBg(a, 12));
+            setBackground(MobileTheme.subtleBg(a, 13));
             setPadding(padPx, padPx, padPx, padPx);
             setMinimumHeight(a.dp(40));
 
             thumbPaint.setStyle(Paint.Style.FILL);
-            thumbPaint.setColor(p.bgCard);
+            thumbPaint.setColor(p.isDark ? 0xFF282D3A : p.bgCard);
+            thumbStrokePaint.setStyle(Paint.Style.STROKE);
+            thumbStrokePaint.setStrokeWidth(MobileTheme.hairlinePx(a));
+            thumbStrokePaint.setColor(p.isDark ? 0x26FFFFFF : 0x140F172A);
             shadowPaint.setStyle(Paint.Style.FILL);
-            shadowPaint.setColor(p.isDark ? 0x26000000 : 0x16000000);
+            shadowPaint.setColor(p.isDark ? 0x30000000 : 0x16000000);
 
             LinearLayout row = a.row();
             row.setGravity(Gravity.CENTER_VERTICAL);
@@ -468,6 +472,7 @@ final class MobileSectionGroup {
 
             thumbRect.set(left, top, right, bottom);
             canvas.drawRoundRect(thumbRect, thumbRadiusPx, thumbRadiusPx, thumbPaint);
+            canvas.drawRoundRect(thumbRect, thumbRadiusPx, thumbRadiusPx, thumbStrokePaint);
         }
 
         @Override
@@ -575,6 +580,11 @@ final class MobileSectionGroup {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setMinimumHeight(a.dp(48));
         bar.setPadding(a.dp(12), 0, a.dp(8), 0);
+        // Prevent Android from auto-focusing the child EditText (and triggering synchronous IME +
+        // AutofillManager Binder IPC) when the host page is mounted during tab switches.
+        bar.setFocusable(true);
+        bar.setFocusableInTouchMode(true);
+        bar.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
 
         MobileIcons.IconView searchIcon =
                 MobileIcons.create(a, MobileIcons.IC_SEARCH, 17f, p.textTertiary);
@@ -586,6 +596,9 @@ final class MobileSectionGroup {
         if (input.getParent() instanceof ViewGroup) {
             ((ViewGroup) input.getParent()).removeView(input);
         }
+        if (Build.VERSION.SDK_INT >= 26) {
+            input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        }
         input.setBackgroundColor(Color.TRANSPARENT);
         input.setHint(hint != null ? hint : "");
         input.setHintTextColor(p.textTertiary);
@@ -595,6 +608,21 @@ final class MobileSectionGroup {
         input.setIncludeFontPadding(false);
         input.setPadding(0, a.dp(8), 0, a.dp(8));
         input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        bar.setOnClickListener(
+                v -> {
+                    bar.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+                    input.requestFocus();
+                    try {
+                        android.view.inputmethod.InputMethodManager imm =
+                                (android.view.inputmethod.InputMethodManager)
+                                        a.getSystemService(
+                                                android.content.Context.INPUT_METHOD_SERVICE);
+                        if (imm != null) {
+                            imm.showSoftInput(input, 0);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                });
         input.setOnFocusChangeListener(
                 (v, hasFocus) -> {
                     if (hasFocus) {
@@ -675,8 +703,9 @@ final class MobileSectionGroup {
         row.setPadding(a.dp(14), a.dp(13), a.dp(14), a.dp(13));
 
         if (icon != 0) {
-            FrameLayout badge = MobileIcons.badge(a, icon, badgeTintColor, 28, 16);
-            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(a.dp(28), a.dp(28));
+            FrameLayout badge = MobileIcons.badge(a, icon, badgeTintColor, 30, 16);
+            badge.setBackground(MobileTheme.iconMedallionBg(a, badgeTintColor, 9f));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(a.dp(30), a.dp(30));
             blp.rightMargin = a.dp(10);
             row.addView(badge, blp);
         }

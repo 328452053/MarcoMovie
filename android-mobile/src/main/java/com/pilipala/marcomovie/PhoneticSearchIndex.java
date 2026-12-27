@@ -900,11 +900,13 @@ public final class PhoneticSearchIndex {
                             boolean chineseX =
                                     !x.isEmpty()
                                             && Character.UnicodeBlock.of(x.charAt(0))
-                                                    == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS;
+                                                    == Character.UnicodeBlock
+                                                            .CJK_UNIFIED_IDEOGRAPHS;
                             boolean chineseY =
                                     !y.isEmpty()
                                             && Character.UnicodeBlock.of(y.charAt(0))
-                                                    == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS;
+                                                    == Character.UnicodeBlock
+                                                            .CJK_UNIFIED_IDEOGRAPHS;
                             if (chineseX != chineseY) return chineseX ? -1 : 1;
                         }
                     }
@@ -925,7 +927,10 @@ public final class PhoneticSearchIndex {
     }
 
     private static boolean isLiteralAsciiStart(String title, String normalizedQuery) {
-        if (title == null || title.isEmpty() || normalizedQuery == null || normalizedQuery.length() < 2) {
+        if (title == null
+                || title.isEmpty()
+                || normalizedQuery == null
+                || normalizedQuery.length() < 2) {
             return false;
         }
         char first = title.charAt(0);

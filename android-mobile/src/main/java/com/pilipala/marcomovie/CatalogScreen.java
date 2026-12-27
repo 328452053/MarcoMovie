@@ -148,7 +148,9 @@ final class CatalogScreen {
                 () -> Cms.categories(a.engine(s).home()),
                 cats -> {
                     if (cats.isEmpty()) {
-                        if (s != null && s.searchable && !SourceController.isConfigOrNetdiskSite(s)) {
+                        if (s != null
+                                && s.searchable
+                                && !SourceController.isConfigOrNetdiskSite(s)) {
                             a.paragraph("该来源为搜索型片源（如网盘搜索），可直接搜索片名观看。");
                             a.gap(a.body, 8);
                             if (!tv) {
@@ -543,8 +545,7 @@ final class CatalogScreen {
         if (a == null || a.config == null || a.config.sites == null) {
             return java.util.Collections.emptyList();
         }
-        boolean quarkReady =
-                MobileDetailRoutePicker.isDriveReadySafe(a, NetdiskStore.DRIVE_QUARK);
+        boolean quarkReady = MobileDetailRoutePicker.isDriveReadySafe(a, NetdiskStore.DRIVE_QUARK);
         List<Cms.Site> directPool = new ArrayList<>();
         List<Cms.Site> netdiskPool = new ArrayList<>();
         for (Cms.Site s : SourcePreferences.prioritized(a, a.config.sites)) {
@@ -572,8 +573,7 @@ final class CatalogScreen {
     private static final Pattern P_TRAILING_DIGITS = Pattern.compile("\\d+");
     private static final Pattern P_TV_SCOPED_HEX8 = Pattern.compile("[0-9a-f]{8}");
     private static final Pattern P_SITE_SYMBOL = Pattern.compile("[\\p{So}\\p{Cs}\\p{Cf}]");
-    private static final Pattern P_SITE_SEP =
-            Pattern.compile("[┃|丨｜·•\\[\\]()（）【】<>《》\\-_/\\\\]+");
+    private static final Pattern P_SITE_SEP = Pattern.compile("[┃|丨｜·•\\[\\]()（）【】<>《》\\-_/\\\\]+");
     private static final Pattern P_SITE_TOKEN =
             Pattern.compile(
                     "(?i)\\b(?:csp|drpy|js|py|t4|4k|hdr|uhd|fhd|hd|sd|vip|app|tv|pan|netdisk)\\b");
@@ -768,7 +768,8 @@ final class CatalogScreen {
 
         String strippedTarget = stripSiteNamespace(target);
         if (!strippedTarget.isEmpty()) {
-            Cms.Site strippedMatch = idx.strippedIdOrKey.get(strippedTarget.toLowerCase(Locale.ROOT));
+            Cms.Site strippedMatch =
+                    idx.strippedIdOrKey.get(strippedTarget.toLowerCase(Locale.ROOT));
             if (strippedMatch != null) return strippedMatch;
 
             // Pass 3: match unique spider api (e.g. TV saved key "csp_Wogg" while phone uses a
