@@ -1225,7 +1225,7 @@ public final class VideoDetailViewController: UIViewController,
     private let heroContainer = UIView()
     private let heroArtworkContainer = UIView()
     private var heroStageHeightConstraint: NSLayoutConstraint?
-    private let heroPosterImageView = UIImageView()
+    private let heroPosterImageView = SpatialPosterImageView()
     private let heroArtworkAlphaMaskLayer = CAGradientLayer()
     private let heroTopVignetteLayer = CAGradientLayer()
     private let heroReadabilityScrimLayer = CAGradientLayer()
@@ -1991,6 +1991,7 @@ public final class VideoDetailViewController: UIViewController,
             if UIAccessibility.isReduceMotionEnabled {
                 self.applyDetailThreePlaneParallax(verticalScrollOffset: self.currentDetailScrollY, tilt: .zero)
             } else if self.currentDetailScrollY <= self.currentHeroStageHeight || tilt == .zero {
+                self.heroPosterImageView.applyDepth(tilt.titleOffset)
                 self.depthTitleView.applyTitleTilt(tilt)
             }
         }
@@ -2003,6 +2004,7 @@ public final class VideoDetailViewController: UIViewController,
             DeviceTiltParallaxDriver.shared.unregister(id: tiltDriverId)
         }
         currentTiltOffset = .zero
+        heroPosterImageView.applyDepth(.zero)
         if let popGesture = navigationController?.interactivePopGestureRecognizer,
            popGesture.delegate === self
         {
@@ -2329,7 +2331,7 @@ public final class VideoDetailViewController: UIViewController,
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        heroPosterImageView.layer.transform = CATransform3DIdentity
+        heroPosterImageView.applyDepth(.zero, over: CATransform3DIdentity)
         mediaBadgeRow.layer.transform = CATransform3DIdentity
         heroMetaLabel.layer.transform = CATransform3DIdentity
         synopsisLabel.layer.transform = CATransform3DIdentity
@@ -2413,7 +2415,7 @@ public final class VideoDetailViewController: UIViewController,
         )
 
         if UIAccessibility.isReduceMotionEnabled || isRotationTransitionInFlight {
-            heroPosterImageView.layer.transform = CATransform3DIdentity
+            heroPosterImageView.applyDepth(.zero, over: CATransform3DIdentity)
             mediaBadgeRow.layer.transform = CATransform3DIdentity
             heroMetaLabel.layer.transform = CATransform3DIdentity
             synopsisLabel.layer.transform = CATransform3DIdentity
@@ -2441,7 +2443,7 @@ public final class VideoDetailViewController: UIViewController,
         }
         let scaleTransform = CATransform3DMakeScale(scale, scale, 1.0)
         let translateTransform = CATransform3DMakeTranslation(0, ty, 0)
-        heroPosterImageView.layer.transform = CATransform3DConcat(scaleTransform, translateTransform)
+        heroPosterImageView.applyDepth(tilt.titleOffset, over: CATransform3DConcat(scaleTransform, translateTransform))
 
         // Plane 1 (midground metadata: mediaBadgeRow, heroMetaLabel, synopsisLabel, synopsisToggleHintLabel, z = +18)
         let midTy: CGFloat = offsetY < 0 ? (-offsetY * 0.06) : (-offsetY * 0.14)

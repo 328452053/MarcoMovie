@@ -9544,6 +9544,30 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         compactLongProbe.removeFromSuperview()
 
+        // A late hero should neither jump the viewport nor rebind the poster grid after rapid reversals.
+        do {
+            let works = (0..<180).map { index in
+                ActorFilmographyItem(id: "scroll\(index)", title: "演员长列表回归测试第 \(index) 部",
+                                     popularity: Double(180 - index), mediaType: "tv")
+            }
+            actorVC.injectProfileForTesting(ActorProfileDetail(
+                actorName: syntheticDetail.actorName, heroPhotos: syntheticDetail.heroPhotos, works: works
+            ))
+            let grid = try XCTUnwrap(findView(accessibilityIdentifier: "marco.actor_profile.collection_view",
+                                              in: actorVC.view) as? UICollectionView)
+            for index in [72, 12, 136, 30] { XCTAssertNotNil(actorVC.workPosterCellForTesting(at: index)) }
+            let visible = try XCTUnwrap(actorVC.workPosterCellForTesting(at: 150))
+            let offset = grid.contentOffset
+            XCTAssertFalse(grid.indexPathsForVisibleItems.contains(IndexPath(item: 0, section: 0)))
+            let heroURL = try XCTUnwrap(actorVC.currentHeroPhotoUrlForTesting)
+            let image = try XCTUnwrap(UIImage(systemName: "person.fill"))
+            XCTAssertFalse(actorVC.installHeroPhoto(image, for: "stale"))
+            XCTAssertTrue(actorVC.installHeroPhoto(image, for: heroURL))
+            grid.layoutIfNeeded()
+            XCTAssertEqual(grid.contentOffset, offset)
+            XCTAssertTrue(grid.cellForItem(at: IndexPath(item: 150, section: 1)) === visible)
+        }
+
         // 4. CinemaPlayerViewController: Full 4-CJK Error Button Sizing ("重试播放" & "切换线路", never truncated to "重"/"切")
         //    + Background Switch-Out / Foreground Return Silent Auto-Recovery (no "播放暂时遇到问题 · 无法连接服务器。" popup!)
         let retryProbeBtn = MarcoPrimaryButton(title: "重试播放", symbolName: "arrow.clockwise", appearance: .heroWhite)

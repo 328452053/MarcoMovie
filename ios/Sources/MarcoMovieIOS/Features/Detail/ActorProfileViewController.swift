@@ -455,22 +455,7 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
             foreignSubtitleLabel.text = isLoading ? "正在同步高清资料与作品库…" : "演职员档案"
         }
 
-        shuffleHeroButton.isHidden = !canShuffleHero
-
-        currentHeroImage = heroImage
-        if let img = heroImage {
-            heroImageView.image = img
-            heroImageView.isHidden = false
-            monogramLabel.isHidden = true
-            applyAdaptiveHeroFraming()
-        } else {
-            heroImageView.image = nil
-            heroImageView.isHidden = true
-            ambientBackdropImageView.image = nil
-            ambientBackdropImageView.isHidden = true
-            ambientBlurView.isHidden = true
-            monogramLabel.isHidden = false
-        }
+        updateHero(heroImage, canShuffleHero: canShuffleHero)
 
         // 1. Rebuild structured full-width metadata rows (身份 / 出生 / 出生地 / 毕业院校)
         for v in metaChipsStack.arrangedSubviews {
@@ -552,6 +537,25 @@ private final class ActorProfileOverviewCell: UICollectionViewCell {
     /// - Vertical portrait inside wide landscape/tablet viewport (`boxAspect > 1.25 && imgAspect < 0.92`) activates
     ///   dual-layer blurred cinema backdrop + sharp centered portrait so faces are never chopped off.
     /// - Matched orientation uses full-bleed `.scaleAspectFill` with top-weighted `contentsRect` headroom bias.
+    func updateHero(_ heroImage: UIImage?, canShuffleHero: Bool) {
+        shuffleHeroButton.isHidden = !canShuffleHero
+
+        currentHeroImage = heroImage
+        if let img = heroImage {
+            heroImageView.image = img
+            heroImageView.isHidden = false
+            monogramLabel.isHidden = true
+            applyAdaptiveHeroFraming()
+        } else {
+            heroImageView.image = nil
+            heroImageView.isHidden = true
+            ambientBackdropImageView.image = nil
+            ambientBackdropImageView.isHidden = true
+            ambientBlurView.isHidden = true
+            monogramLabel.isHidden = false
+        }
+    }
+
     private func applyAdaptiveHeroFraming() {
         guard let img = currentHeroImage else { return }
         let boxW = max(1, heroContainer.bounds.width)
@@ -722,7 +726,7 @@ private final class ActorWorksEmptyStateCell: UICollectionViewCell {
 
 // MARK: - Actor Profile Library View Controller
 
-public final class ActorProfileViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate, UIGestureRecognizerDelegate {
+public final class ActorProfileViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching, UIGestureRecognizerDelegate {
     private let store: AppStateStore
     private let seedMember: CastMember
     private let originSite: CmsSite?
@@ -740,8 +744,15 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
     private let floatingAvatarImageView = UIImageView()
     private let floatingTitleLabel = UILabel()
 
-    private var profileDetail: ActorProfileDetail
-    private var sortedWorks: [ActorFilmographyItem] = []
+    private var measuredOverview: (width: CGFloat, height: CGFloat, expanded: Bool, result: CGFloat)?
+    private var lastBadgeProgress: CGFloat?
+    private var workCards: [Int: PosterCardModel] = [:]
+    private var profileDetail: ActorProfileDetail {
+        didSet { measuredOverview = nil }
+    }
+    private var sortedWorks: [ActorFilmographyItem] = [] {
+        didSet { workCards.removeAll(keepingCapacity: true) }
+    }
     private var sortOrder: ActorWorksSortOrder = .popularity
     private var isBioExpanded: Bool = false
     private var isLoadingProfile: Bool = true
@@ -933,6 +944,8 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
     private func computeOverviewSectionHeight(for containerWidth: CGFloat) -> CGFloat {
         let w = max(320, containerWidth)
         let refH = view.bounds.height > 1 ? view.bounds.height : UIScreen.main.bounds.height
+        if let cached = measuredOverview, cached.width == w, cached.height == refH,
+           cached.expanded == isBioExpanded { return cached.result }
         let heroH = currentHeroViewportSize(for: CGSize(width: w, height: refH)).height
         let margin = currentHorizontalMargin(for: w)
         let bioInnerW = max(140, w - margin * 2 - 32)
@@ -994,7 +1007,9 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         // bioCard = 15 (top) + 21 (title) + 12 (gap) + stackTotalH + 15 (bottom)
         let bioCardH = 15 + 21 + 12 + stackTotalH + 15
         // total = heroH + 10 (bioCard top) + bioCardH + 20 (worksHeader top) + 38 (worksHeader) + 10 (bottom breathing)
-        return heroH + 10 + bioCardH + 20 + 38 + 10
+        let result = heroH + 10 + bioCardH + 20 + 38 + 10
+        measuredOverview = (w, refH, isBioExpanded, result)
+        return result
     }
 
     private func setupCollectionView() {
@@ -1058,6 +1073,7 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         collectionView.contentInsetAdjustmentBehavior = .never
         collectionView.alwaysBounceVertical = true
         collectionView.dataSource = self
+        collectionView.prefetchDataSource = self
         collectionView.delegate = self
         collectionView.accessibilityIdentifier = "marco.actor_profile.collection_view"
         collectionView.register(ActorProfileOverviewCell.self, forCellWithReuseIdentifier: ActorProfileOverviewCell.reuseIdentifier)
@@ -1191,7 +1207,8 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
             if data == nil {
                 data = await ActorProfileService.shared.fetchHdHeroImageBytes(url: clean, storage: storageRef)
             }
-            guard let bytes = data, !Task.isCancelled, let decoded = UIImage(data: bytes) else { return }
+            guard let bytes = data, !Task.isCancelled,
+                  let decoded = await Self.decodePhoto(bytes, maximum: 160), !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self = self else { return }
                 self.loadedBadgeAvatarImage = decoded
@@ -1201,6 +1218,11 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
     }
 
     // MARK: - Profile & Adaptive HD Hero Loading
+
+    private nonisolated static func decodePhoto(_ bytes: Data, maximum: CGFloat) async -> UIImage? {
+        guard !Task.isCancelled else { return nil }
+        return PosterImageLoader.decodeDownsampledImage(from: bytes, maxPixelDimension: maximum)
+    }
 
     private func actorRotationKey() -> String {
         "\(seedMember.name)|\(seedMember.doubanCelebrityId)"
@@ -1222,9 +1244,20 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
                 localCatalogVideos: localVideos,
                 isPrivate: privateFlag
             )
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, let order = self?.sortOrder else { return }
+            let prepared = await Task.detached(priority: .userInitiated) {
+                let works = ActorProfileService.sortWorks(fetched.works, by: order)
+                let models = works.map { Self.card(for: $0, isPrivate: privateFlag) }
+                return (works, models)
+            }.value
+            // Defer the only structural change until the finger and inertial scroll have stopped.
+            while let list = self?.collectionView, list.isDragging || list.isDecelerating {
+                guard !Task.isCancelled else { return }
+                try? await Task.sleep(nanoseconds: 80_000_000)
+            }
             await MainActor.run { [weak self] in
-                guard let self = self else { return }
+                guard let self = self, !Task.isCancelled else { return }
+                let anchor = self.visibleWorkAnchor()
                 self.isLoadingProfile = false
                 self.profileDetail = fetched
                 self.floatingTitleLabel.text = fetched.actorName
@@ -1233,14 +1266,37 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
                 if !fetched.avatarUrl.isEmpty && (self.loadedBadgeAvatarImage == nil || fetched.avatarUrl != normSeedAvatar) {
                     self.loadFloatingBadgeAvatar(from: fetched.avatarUrl)
                 }
-                self.sortedWorks = ActorProfileService.sortWorks(fetched.works, by: self.sortOrder)
+                if self.sortOrder == order {
+                    self.sortedWorks = prepared.0
+                    self.workCards = Dictionary(uniqueKeysWithValues: prepared.1.enumerated().map { ($0.offset, $0.element) })
+                } else {
+                    self.sortedWorks = ActorProfileService.sortWorks(fetched.works, by: self.sortOrder)
+                }
                 self.pickAndLoadAdaptiveHeroPhoto(forceRotate: true)
                 UIView.performWithoutAnimation {
                     self.collectionView.collectionViewLayout.invalidateLayout()
                     self.collectionView.reloadData()
+                    self.restoreWorkAnchor(anchor)
                 }
             }
         }
+    }
+
+    private func visibleWorkAnchor() -> (id: String, offset: CGFloat)? {
+        guard let path = collectionView.indexPathsForVisibleItems.filter({ $0.section == 1 }).min(),
+              sortedWorks.indices.contains(path.item),
+              let frame = collectionView.layoutAttributesForItem(at: path)?.frame,
+              frame.minY <= collectionView.contentOffset.y + 2 else { return nil }
+        return (sortedWorks[path.item].id, collectionView.contentOffset.y - frame.minY)
+    }
+
+    private func restoreWorkAnchor(_ anchor: (id: String, offset: CGFloat)?) {
+        guard let anchor, let index = sortedWorks.firstIndex(where: { $0.id == anchor.id }) else { return }
+        collectionView.layoutIfNeeded()
+        let path = IndexPath(item: index, section: 1)
+        guard let frame = collectionView.layoutAttributesForItem(at: path)?.frame else { return }
+        let limit = max(0, collectionView.contentSize.height - collectionView.bounds.height)
+        collectionView.contentOffset.y = max(0, min(limit, frame.minY + anchor.offset))
     }
 
     private func pickAndLoadAdaptiveHeroPhoto(forceRotate: Bool) {
@@ -1250,6 +1306,7 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
 
         let viewport = currentHeroViewportSize()
         let viewportRatio = Double(viewport.width / max(1, viewport.height))
+        let maxPixels = min(2400, max(960, max(viewport.width, viewport.height) * traitCollection.displayScale))
         let actorKey = actorRotationKey()
         let storageRef = store.storage
 
@@ -1273,7 +1330,7 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
             guard let targetPhoto = chosen, !Task.isCancelled else { return }
 
             await MainActor.run { [weak self] in
-                self?.selectedHeroPhoto = targetPhoto
+                if !Task.isCancelled { self?.selectedHeroPhoto = targetPhoto }
             }
 
             guard let bytes = await ActorProfileService.shared.fetchHdHeroImageBytes(
@@ -1281,10 +1338,10 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
                 storage: storageRef
             ),
                   !Task.isCancelled,
-                  let decoded = UIImage(data: bytes)
+                  let decoded = await Self.decodePhoto(bytes, maximum: maxPixels)
             else {
                 await MainActor.run { [weak self] in
-                    guard let self = self else { return }
+                    guard let self, !Task.isCancelled, self.selectedHeroPhoto?.url == targetPhoto.url else { return }
                     self.failedHeroUrls.insert(targetPhoto.url)
                     if self.failedHeroUrls.count < self.profileDetail.heroPhotos.count {
                         self.pickAndLoadAdaptiveHeroPhoto(forceRotate: false)
@@ -1293,41 +1350,39 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
                 return
             }
 
+            guard !Task.isCancelled, self?.selectedHeroPhoto?.url == targetPhoto.url else { return }
             // Enforce crisp HD visual clarity: skip blurry low-res images (< 520px max edge) whenever
             // higher-resolution candidates remain in `heroPhotos`.
             let pixelMaxEdge = max(decoded.size.width * decoded.scale, decoded.size.height * decoded.scale)
             let remainingAlternatives = eligible.count - 1
             if pixelMaxEdge < 520 && remainingAlternatives > 0 {
                 await MainActor.run { [weak self] in
-                    guard let self = self else { return }
+                    guard let self, !Task.isCancelled, self.selectedHeroPhoto?.url == targetPhoto.url else { return }
                     self.failedHeroUrls.insert(targetPhoto.url)
                     self.pickAndLoadAdaptiveHeroPhoto(forceRotate: false)
                 }
                 return
             }
 
-            await MainActor.run { [weak self] in
-                guard let self = self else { return }
-                self.selectedHeroPhoto = targetPhoto
-                self.loadedHeroImage = decoded
-                if self.loadedBadgeAvatarImage == nil {
-                    self.applyFloatingBadgeAvatarImage(decoded)
-                }
-                self.reloadOverviewSection()
-            }
+            guard let self, !Task.isCancelled else { return }
+            self.installHeroPhoto(decoded, for: targetPhoto.url)
         }
     }
 
+    @discardableResult
+    func installHeroPhoto(_ image: UIImage, for url: String) -> Bool {
+        guard !isPrivateContext, selectedHeroPhoto?.url == url else { return false }
+        loadedHeroImage = image
+        if loadedBadgeAvatarImage == nil { applyFloatingBadgeAvatarImage(image) }
+        reloadOverviewSection()
+        return true
+    }
+
     private func reloadOverviewSection() {
-        guard isViewLoaded else { return }
-        if let cell = collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? ActorProfileOverviewCell {
-            configureOverviewCell(cell)
-        } else {
-            UIView.performWithoutAnimation {
-                collectionView.collectionViewLayout.invalidateLayout()
-                collectionView.reloadData()
-            }
-        }
+        // Off-screen cells read loadedHeroImage at the next bind. Never invalidate the works grid for an image.
+        guard isViewLoaded,
+              let cell = collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? ActorProfileOverviewCell else { return }
+        cell.updateHero(loadedHeroImage, canShuffleHero: profileDetail.heroPhotos.filter { !failedHeroUrls.contains($0.url) }.count > 1)
     }
 
     private func applySortOrder(_ nextOrder: ActorWorksSortOrder) {
@@ -1472,23 +1527,35 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
             withReuseIdentifier: PosterCardCell.reuseIdentifier,
             for: indexPath
         ) as! PosterCardCell
-        let work = sortedWorks[indexPath.item]
-        let ratingText = work.rating > 0 ? String(format: "%.1f", work.rating) : nil
-        let badgeText = !work.year.isEmpty ? work.year : work.workCategory.displayTitle
-        let model = PosterCardModel(
-            id: work.id,
-            title: work.title,
-            subtitle: work.formattedCardSubtitle,
-            badge: badgeText,
-            rating: ratingText,
-            posterURL: work.posterUrl.isEmpty ? nil : work.posterUrl,
-            isPrivate: isPrivateContext,
-            year: work.year.isEmpty ? nil : work.year,
-            lookupTitle: autoLoadOnMount ? work.title : nil,
-            tmdbApiKey: (isPrivateContext || !autoLoadOnMount) ? "" : store.storage.tmdbApiKey()
-        )
-        cell.configure(with: model)
+        cell.configure(with: card(at: indexPath.item))
         return cell
+    }
+
+    private nonisolated static func card(for work: ActorFilmographyItem, isPrivate: Bool) -> PosterCardModel {
+        PosterCardModel(
+            id: work.id, title: work.title, subtitle: work.formattedCardSubtitle,
+            badge: work.year.isEmpty ? work.workCategory.displayTitle : work.year,
+            rating: work.rating > 0 ? String(format: "%.1f", work.rating) : nil,
+            posterURL: work.posterUrl.isEmpty ? nil : work.posterUrl, isPrivate: isPrivate,
+            year: work.year.isEmpty ? nil : work.year
+        )
+    }
+
+    private func card(at index: Int) -> PosterCardModel {
+        if let model = workCards[index] { return model }
+        let model = Self.card(for: sortedWorks[index], isPrivate: isPrivateContext)
+        workCards[index] = model
+        return model
+    }
+
+    public func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        guard autoLoadOnMount, !isPrivateContext, !store.isPrivacySpaceUnlocked,
+              !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+        for path in indexPaths.prefix(9) where path.section == 1 && sortedWorks.indices.contains(path.item) {
+            let model = card(at: path.item)
+            guard let url = model.posterURL else { continue }
+            PosterImageLoader.shared.prefetch(urlString: url, title: model.title, year: model.year, maxPixelDimension: 540)
+        }
     }
 
     public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
@@ -1501,6 +1568,8 @@ public final class ActorProfileViewController: UIViewController, UICollectionVie
         let heroH = currentHeroViewportSize().height
         let threshold = max(110, heroH - 96)
         let progress = max(0, min(1, (offsetY - threshold) / 48.0))
+        guard lastBadgeProgress != progress else { return }
+        lastBadgeProgress = progress
         floatingActorBadgePill.alpha = progress
         if progress <= 0.001 {
             floatingActorBadgePill.transform = CGAffineTransform(translationX: 0, y: 6).scaledBy(x: 0.96, y: 0.96)

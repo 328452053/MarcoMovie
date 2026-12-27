@@ -61,6 +61,7 @@ public final class MarcoSharedPlaybackSession {
     }
     var subtitleReference = SubtitleTiming.Reference()
     let routeMonitor = PlaybackRouteMonitor()
+    let viewing = ViewingTracker()
     public let avEngine = MarcoAvPlayerEngine()
     public let avLayerView = MarcoAvPlayerLayerView()
     public let mpvMetalView = MarcoMpvMetalView()
@@ -93,6 +94,7 @@ public final class MarcoSharedPlaybackSession {
     public var isPlaying: Bool = false {
         didSet {
             if isPlaying != oldValue {
+                if !isPlaying { viewing.interrupt() }
                 syncScreenAwakeState()
             }
         }
@@ -100,6 +102,7 @@ public final class MarcoSharedPlaybackSession {
     public var isBuffering: Bool = false {
         didSet {
             if isBuffering != oldValue {
+                if isBuffering { viewing.interrupt() }
                 syncScreenAwakeState()
             }
         }
@@ -157,6 +160,7 @@ public final class MarcoSharedPlaybackSession {
     private var lastQueueCheckAt: TimeInterval?
 
     func beginEpisode(continuing: Bool) {
+        viewing.finish()
         if !continuing || skipUndo?.previous != true { clearSkipUndo() }
         continuingEpisode = continuing
         transitionStartedAt = CACurrentMediaTime()
@@ -654,6 +658,7 @@ public final class MarcoSharedPlaybackSession {
     public func teardown() {
         guard !isTornDown else { return }
         isTornDown = true
+        viewing.finish()
         routeMonitor.cancelMatch()
 
         stopEmbyReporter(positionMs: currentPositionMs)

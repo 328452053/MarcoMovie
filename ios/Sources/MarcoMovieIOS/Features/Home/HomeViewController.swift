@@ -1324,7 +1324,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     }()
 
     private let artworkContainer = UIView()
-    private let artworkView = UIImageView()
+    private let artworkView = SpatialPosterImageView()
     private let topVignetteLayer = CAGradientLayer()
     private let artworkAlphaMaskLayer = CAGradientLayer()
     private let duoTrailingBackdropContainer = UIView()
@@ -2131,7 +2131,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         artworkView.layer.contentsRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
-        artworkView.layer.transform = CATransform3DIdentity
+        artworkView.applyDepth(.zero, over: CATransform3DIdentity)
         badgeRow.layer.transform = CATransform3DIdentity
         heroRatingRow.layer.transform = CATransform3DIdentity
         heroTaxonomyRow.layer.transform = CATransform3DIdentity
@@ -2568,7 +2568,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        artworkView.layer.transform = CATransform3DIdentity
+        artworkView.applyDepth(.zero, over: CATransform3DIdentity)
         badgeRow.layer.transform = CATransform3DIdentity
         heroRatingRow.layer.transform = CATransform3DIdentity
         heroTaxonomyRow.layer.transform = CATransform3DIdentity
@@ -2628,6 +2628,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 verticalScrollOffset: lastVerticalOffset, tilt: .zero
             )
         } else {
+            artworkView.applyDepth(tilt.titleOffset)
             depthTitleView.applyTitleTilt(tilt)
         }
     }
@@ -2681,7 +2682,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         }
 
         if UIAccessibility.isReduceMotionEnabled || isRotationTransitionInFlight {
-            artworkView.layer.transform = CATransform3DIdentity
+            artworkView.applyDepth(.zero, over: CATransform3DIdentity)
             badgeRow.layer.transform = CATransform3DIdentity
             heroRatingRow.layer.transform = CATransform3DIdentity
             heroTaxonomyRow.layer.transform = CATransform3DIdentity
@@ -2727,7 +2728,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         }
         let scaleTransform = CATransform3DMakeScale(finalScale, finalScale, 1.0)
         let translateTransform = CATransform3DMakeTranslation(tx, ty, 0)
-        artworkView.layer.transform = CATransform3DConcat(scaleTransform, translateTransform)
+        artworkView.applyDepth(tilt.titleOffset, over: CATransform3DConcat(scaleTransform, translateTransform))
 
         // Plane 1 (midground metadata, z = +18)
         let midTx = -boundedRel * (isDualCabin ? 0.10 : 0.18)
@@ -6629,7 +6630,7 @@ public final class HomeViewController: UIViewController,
         DeviceTiltParallaxDriver.shared.register(id: tiltDriverId, in: view) { [weak self] tilt in
             guard let self = self, !self.isRotationTransitionInFlight else { return }
             self.currentHeroTiltOffset = tilt
-            // No preference lookup, poster or metadata layout on sensor frames.
+            // Sensor ticks only change transforms on currently visible slides.
             if self.isDuoSplitStageActive {
                 self.duoSplitHeroSlideView.applyTitleTilt(tilt)
             } else {
@@ -6649,6 +6650,8 @@ public final class HomeViewController: UIViewController,
             DeviceTiltParallaxDriver.shared.unregister(id: tiltDriverId)
         }
         currentHeroTiltOffset = .zero
+        duoSplitHeroSlideView.applyTitleTilt(.zero)
+        for case let cell as HomeHeroSlideCell in collectionView.visibleCells { cell.applyTitleTilt(.zero) }
     }
 
     public override func updateViewConstraints() {

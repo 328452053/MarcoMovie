@@ -3108,6 +3108,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     @objc private func handleTabletopSliderTouchDown() {
+        sharedPlaybackSession.viewing.interrupt()
         isScrubbingTabletopSlider = true
     }
 
@@ -6089,6 +6090,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private func renderCastSection() {
+        sharedPlaybackSession.viewing.castView = castSectionView
         let displayVideo = workMetadata.catalogueVideo
         let isPrivate = store.isPrivacySpaceUnlocked || activeSite.isEffectivelyPrivate
         castSectionView.isSitePrivate = activeSite.isEffectivelyPrivate
@@ -7418,6 +7420,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         updateMiniExternalSubtitle(at: positionMs)
         sharedPlaybackSession.reportEmbyProgress(positionMs: positionMs, isPaused: !isMiniPlaying)
         evaluateMiniContinuity()
+        sharedPlaybackSession.viewing.sample(sharedPlaybackSession, storage: store.storage, isSeeking: isScrubbingTabletopSlider)
         if isDuoTabletopLayoutActive {
             refreshTabletopControlDeckUI()
         }
@@ -7567,6 +7570,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         updateMiniExternalSubtitle(at: positionMs)
         sharedPlaybackSession.reportEmbyProgress(positionMs: positionMs, isPaused: !isMiniPlaying)
         evaluateMiniContinuity()
+        sharedPlaybackSession.viewing.sample(sharedPlaybackSession, storage: store.storage, isSeeking: isScrubbingTabletopSlider)
         if isDuoTabletopLayoutActive {
             refreshTabletopControlDeckUI()
         }

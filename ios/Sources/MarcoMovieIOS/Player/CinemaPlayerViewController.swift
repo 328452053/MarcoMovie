@@ -7088,6 +7088,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func seekToPosition(ms targetMs: Int64) {
+        playbackSession.viewing.interrupt()
         playbackSession.routeMonitor.interrupt()
         dismissSkipBanner()
         guard !context.isLive else { return }
@@ -7244,6 +7245,7 @@ public final class CinemaPlayerViewController: UIViewController,
         renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
         syncFloatingAiWindowTelemetry(force: false)
         persistWatchHistoryIfAllowed(force: false)
+        playbackSession.viewing.sample(playbackSession, storage: storage, isSeeking: isScrubbing)
         onPlaybackStateChanged?(currentLineIndex, currentEpisodeIndex, currentPositionMs, currentDurationMs)
         evaluateSkipIntroOutroIfNeeded()
     }

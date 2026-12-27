@@ -79,3 +79,28 @@ public struct TitleGravityMotion: Sendable {
         return .zero
     }
 }
+
+/// Relative to the same filtered gesture as the title. Leave enough overscan
+/// for both the background and the independently translated subject.
+public struct PosterDepthMotion: Sendable {
+    public let background: CGPoint
+    public let subject: CGPoint
+    public let scale: CGFloat
+
+    public init(tilt: CGPoint, size: CGSize, enabled: Bool) {
+        guard enabled, tilt.x.isFinite, tilt.y.isFinite, size.width.isFinite, size.height.isFinite,
+              size.width >= 120, size.height >= 120 else {
+            background = .zero
+            subject = .zero
+            scale = 1
+            return
+        }
+        let distance = hypot(tilt.x, tilt.y)
+        let gain = distance > 0 ? min(1, CGFloat(TitleGravityMotion.maximumTravel) / distance) : 0
+        let x = tilt.x * gain
+        let y = tilt.y * gain
+        background = CGPoint(x: -0.36 * x, y: -0.36 * y)
+        subject = CGPoint(x: 0.72 * x, y: 0.72 * y)
+        scale = 1 + max(abs(x) / size.width, abs(y) / size.height)
+    }
+}
