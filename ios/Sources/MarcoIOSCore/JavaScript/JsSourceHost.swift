@@ -544,6 +544,13 @@ public final class JsSourceHost: @unchecked Sendable {
         )
     }
 
+    func sourceAction(_ payload: String) async throws -> String {
+        try await initialize()
+        return try await bridge.callGlobalFunctionAsync(
+            "__marcoCallSpider", arguments: ["action", [payload]], timeoutSeconds: 10.0
+        )
+    }
+
     public func proxyContent(params: [String: String]) async throws -> String {
         try await initialize()
         return try await bridge.callGlobalFunctionAsync(
@@ -1125,6 +1132,7 @@ public final class JsSourceHost: @unchecked Sendable {
                 }
             } else {
                 var directFn = sp[methodName];
+                if (methodName === "action" && typeof directFn !== "function") throw new Error("No source action handler");
                 if (typeof directFn !== "function") return JSON.stringify({});
                 out = await directFn.apply(sp, args);
             }

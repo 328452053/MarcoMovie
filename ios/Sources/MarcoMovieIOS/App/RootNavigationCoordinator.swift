@@ -2338,7 +2338,7 @@ public final class RootNavigationCoordinator: UIViewController,
             }
 
         case .openConfigCenter:
-            ConfigCenterViewController.presentSheet(from: self, store: store)
+            SourceConfigCenterDetailViewController.chooseSource(from: self, store: store, includeGlobal: true)
 
         case .settingsSources:
             openSettingsCategory(.sources)
@@ -2602,7 +2602,7 @@ public final class RootNavigationCoordinator: UIViewController,
         case .switchDepot:
             ensureHomeRootForBrandHubAction()?.presentMultiDepotPicker()
         case .openConfigCenter:
-            ConfigCenterViewController.presentSheet(from: self, store: AppStateStore.shared)
+            SourceConfigCenterDetailViewController.chooseSource(from: self, store: .shared, includeGlobal: true)
         case .refreshHome:
             ensureHomeRootForBrandHubAction()?.refreshHomeContent()
         }

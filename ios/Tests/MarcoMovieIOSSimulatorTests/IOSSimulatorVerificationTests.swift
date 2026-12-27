@@ -10332,6 +10332,36 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertEqual(mini.synopsisLabelForTesting.text, metadata.video.description)
     }
 
+    func testSim33d_DriveNamedSourceMenuPreservesItsOwnDialogAndBackStack() async throws {
+        let env = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+        let originalRoot = window.rootViewController
+        let store = AppStateStore.shared
+        let home = UIViewController()
+        let nav = UINavigationController(rootViewController: home)
+        _ = await mountInWindow(nav, window: window, scene: scene, isPad: env.isPad, wantLandscape: env.wantLandscape)
+        defer { window.rootViewController = originalRoot }
+        var site = CmsSite(key: "test-menu", name: "源内配置", type: 3, api: "csp_Config")
+        site.isPrivate = store.isPrivacySpaceUnlocked
+        let command = #"{"type":"msg","title":"源内菜单","msg":"我的夸克配置"}"#
+        let item = CmsVideo(id: command, title: "夸克网盘", tag: "action")
+        for _ in 0..<2 {
+            SourceConfigCenterDetailViewController.presentOrPush(from: home, store: store, site: site, initialItem: item)
+            await settle(seconds: 0.85)
+            let page = try XCTUnwrap(nav.topViewController as? SourceConfigCenterDetailViewController)
+            let dialog = try XCTUnwrap(page.presentedViewController as? UIAlertController)
+            XCTAssertEqual(dialog.title, "源内菜单")
+            XCTAssertEqual(dialog.message, "我的夸克配置")
+            dialog.dismiss(animated: false)
+            await settle(seconds: 0.12)
+            XCTAssertNil(page.presentedViewController)
+            nav.popViewController(animated: false)
+            XCTAssertTrue(nav.topViewController === home)
+            XCTAssertEqual(nav.viewControllers.count, 1)
+        }
+    }
+
     func testSim34_V28UniversalPipLightModeHomeRefreshAndFloatingAiCompanion() async throws {
         let (_, isPad, wantLandscape) = simEnvironment()
         let scene = try activeWindowScene()

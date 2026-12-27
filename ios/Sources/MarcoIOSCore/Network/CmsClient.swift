@@ -2678,6 +2678,25 @@ public final class CmsClient: @unchecked Sendable {
         return error
     }
 
+    /// Submit to the selected script session once. Form data must not go
+    /// through video resolvers, playback retries or unrelated parser services.
+    public func performSourceAction(site rawSite: CmsSite, payload: String, storage: IOSStorageManager) async throws -> String {
+        let site = await materializeEffectiveSite(rawSite, storage: storage)
+        try Task.checkCancellation()
+        if site.isPythonSource {
+            let script = try await loadPythonSource(for: site)
+            let id = try await pythonHost.ensureSession(for: site, scriptSource: script, storage: storage)
+            return try await pythonHost.invoke(sessionId: id, method: "action", arguments: [payload], timeoutMs: 10000)
+        }
+        if site.hasQuickJsAdapter && !site.isCatPaw {
+            switch try await getOrCreateScriptHost(for: site) {
+            case .js(let host): return try await host.sourceAction(payload)
+            case .drpy(let host): return try await host.sourceAction(payload)
+            }
+        }
+        throw MarcoError.unsupportedSite("此源未提供可用的脚本交互接口")
+    }
+
     public func fetchHome(
         site rawSite: CmsSite,
         storage: IOSStorageManager? = nil

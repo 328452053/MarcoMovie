@@ -874,6 +874,10 @@ public final class DrpySourceHost: @unchecked Sendable {
         }
     }
 
+    func sourceAction(_ payload: String) async throws -> String {
+        try await invoke("action", arguments: [payload], timeoutSeconds: 10.0)
+    }
+
     public func homeContent(filter: Bool = true) async throws -> SiteHomePayload {
         try await initialize()
         let startTime = Date()

@@ -7305,7 +7305,7 @@ public final class HomeViewController: UIViewController,
                     accessibilityIdentifier: "marco.home.vertical_dock.config",
                     onTap: { [weak self] in
                         guard let self = self else { return }
-                        ConfigCenterViewController.presentSheet(from: self, store: self.store)
+                        SourceConfigCenterDetailViewController.chooseSource(from: self, store: self.store, includeGlobal: true)
                     }
                 ),
                 MarcoVerticalDockActionItem(
@@ -7339,7 +7339,7 @@ public final class HomeViewController: UIViewController,
                     image: MarcoSymbols.image("slider.horizontal.3", pointSize: 15, weight: .medium)
                 ) { [weak self] _ in
                     guard let self = self else { return }
-                    ConfigCenterViewController.presentSheet(from: self, store: self.store)
+                    SourceConfigCenterDetailViewController.chooseSource(from: self, store: self.store, includeGlobal: true)
                 },
                 UIAction(
                     title: "刷新首页",
@@ -7857,7 +7857,7 @@ public final class HomeViewController: UIViewController,
         configPill.setLabelCompressionResistance(.required)
         configPill.onTap = { [weak self] in
             guard let self = self else { return }
-            ConfigCenterViewController.presentSheet(from: self, store: self.store)
+            SourceConfigCenterDetailViewController.chooseSource(from: self, store: self.store, includeGlobal: true)
         }
         configPill.menuProvider = { [weak self] in self?.makeConfigCenterMenu() }
 
@@ -8502,15 +8502,7 @@ public final class HomeViewController: UIViewController,
                 image: UIImage(systemName: "gearshape.2")
             ) { [weak self] _ in
                 guard let self = self else { return }
-                if configCenters.count == 1, let single = configCenters.first {
-                    SourceConfigCenterDetailViewController.presentOrPush(from: self, store: self.store, site: single)
-                } else {
-                    ConfigCenterViewController.presentSheet(
-                        from: self,
-                        store: self.store,
-                        focusSourceConfigCenters: true
-                    )
-                }
+                SourceConfigCenterDetailViewController.chooseSource(from: self, store: self.store, sites: configCenters)
             }
             return UIMenu(title: "源管理", children: [inlineList, openSourceCenters, openPicker])
         }
@@ -8559,11 +8551,7 @@ public final class HomeViewController: UIViewController,
                         image: UIImage(systemName: "ellipsis.circle")
                     ) { [weak self] _ in
                         guard let self = self else { return }
-                        ConfigCenterViewController.presentSheet(
-                            from: self,
-                            store: self.store,
-                            focusSourceConfigCenters: true
-                        )
+                        SourceConfigCenterDetailViewController.chooseSource(from: self, store: self.store, sites: sourceCenters)
                     }
                 )
             }
@@ -12509,23 +12497,9 @@ public final class HomeViewController: UIViewController,
     private func openDetail(for video: CmsVideo, site explicitSite: CmsSite?, sourceView: UIView?) {
         guard let site = explicitSite ?? resolveActiveSite() else { return }
         if site.isConfigCenterSite || CspBridge.isConfigCenterItem(video, in: site) {
-            if let matchedDrive = NetdiskCredentialSyncBridge.detectDriveProvider(
-                forConfigItemTitle: video.title,
-                id: video.id,
-                description: video.description
-            ), !site.isConfigCenterSite {
-                ConfigCenterViewController.presentSheet(
-                    from: self,
-                    store: store,
-                    initialDriveFilter: matchedDrive
-                )
-            } else {
-                SourceConfigCenterDetailViewController.presentOrPush(
-                    from: self,
-                    store: store,
-                    site: site
-                )
-            }
+            SourceConfigCenterDetailViewController.presentOrPush(
+                from: self, store: store, site: site, initialItem: video
+            )
             return
         }
         if video.isBrowsableFolderItem {
