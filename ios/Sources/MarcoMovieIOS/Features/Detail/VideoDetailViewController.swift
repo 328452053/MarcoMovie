@@ -1984,16 +1984,15 @@ public final class VideoDetailViewController: UIViewController,
             enterStage2MiniPlayer(animated: false)
         }
 
-        let driverId = tiltDriverId
         isRegisteredWithTiltDriver = true
-        DeviceTiltParallaxDriver.shared.register(id: driverId) { @MainActor [weak self] tilt in
-            guard let self = self else { return }
+        DeviceTiltParallaxDriver.shared.register(id: tiltDriverId, in: view) { [weak self] tilt in
+            guard let self = self, !self.isRotationTransitionInFlight else { return }
             self.currentTiltOffset = tilt
-            guard !self.isRotationTransitionInFlight else { return }
-            self.applyDetailThreePlaneParallax(
-                verticalScrollOffset: self.currentDetailScrollY,
-                tilt: tilt
-            )
+            if UIAccessibility.isReduceMotionEnabled {
+                self.applyDetailThreePlaneParallax(verticalScrollOffset: self.currentDetailScrollY, tilt: .zero)
+            } else if self.currentDetailScrollY <= self.currentHeroStageHeight || tilt == .zero {
+                self.depthTitleView.applyTitleTilt(tilt)
+            }
         }
     }
 
@@ -2018,6 +2017,7 @@ public final class VideoDetailViewController: UIViewController,
         super.viewWillTransition(to: size, with: coordinator)
         guard isViewLoaded else { return }
         isRotationTransitionInFlight = true
+        currentTiltOffset = .zero
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self, self.isViewLoaded else { return }
             self.syncHeroHeightForCurrentBounds(targetSize: size)
@@ -2392,7 +2392,7 @@ public final class VideoDetailViewController: UIViewController,
         applyDetailThreePlaneParallax(verticalScrollOffset: offsetY, tilt: currentTiltOffset)
     }
 
-    /// Pure-GPU 120Hz 3-plane CATransform3D vertical parallax + gyro tilt (ZERO Auto Layout mutation).
+    /// Pure-GPU 120Hz 3-plane CATransform3D vertical parallax + gravity (ZERO Auto Layout mutation).
     private func applyDetailThreePlaneParallax(
         verticalScrollOffset offsetY: CGFloat,
         tilt: DeviceTiltParallaxDriver.TiltOffset

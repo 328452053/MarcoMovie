@@ -5844,6 +5844,28 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         XCTAssertEqual(titleForeground.alpha, 1.0, accuracy: 0.01)
 
+        // Simulators have no motion sensor. Inject a tilted pose during a swipe and
+        // pull, then verify that settling restores precisely the same scroll transform.
+        titleProbe.applyPlane2Motion(
+            horizontalRelativeOffset: 60, containerWidth: 400, verticalScrollOffset: -24
+        )
+        let beforeTilt = titleProbe.currentPlane2TransformForTesting
+        let beforeAlpha = titleForeground.alpha
+        let beforeShadow = titleForeground.layer.shadowOffset
+        titleProbe.applyTitleTilt(.init(
+            titleOffset: CGPoint(x: 3, y: -1), shadowOffset: CGPoint(x: -1.65, y: 0.55)
+        ))
+        let swaying = titleProbe.currentPlane2TransformForTesting
+        XCTAssertGreaterThan(abs(swaying.m12), 0.002)
+        XCTAssertLessThan(abs(swaying.m12), 0.014)
+        XCTAssertEqual(swaying.m41, beforeTilt.m41 + 3, accuracy: 0.01)
+        XCTAssertEqual(swaying.m42, beforeTilt.m42 - 1, accuracy: 0.01)
+        XCTAssertEqual(titleForeground.alpha, beforeAlpha, accuracy: 0.001)
+        XCTAssertLessThan(titleForeground.layer.shadowOffset.width, 0)
+        titleProbe.applyTitleTilt(.zero)
+        XCTAssertTrue(CATransform3DEqualToTransform(titleProbe.currentPlane2TransformForTesting, beforeTilt))
+        XCTAssertEqual(titleForeground.layer.shadowOffset, beforeShadow)
+
         // Exact progress == 0.75 boundary (300 / 400 = 0.75) must strictly fade foreground alpha to 0.0
         titleProbe.applyPlane2Motion(
             horizontalRelativeOffset: 300,

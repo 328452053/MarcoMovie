@@ -1097,7 +1097,7 @@ public final class CinemaDepthTitleView: UIView {
         }
     }
 
-    // MARK: - Plane 2 Pure-GPU Motion (Horizontal Lead-Glide, Vertical Detach-Float & Gyroscope Micro-Parallax)
+    // MARK: - Plane 2 Pure-GPU Motion (Horizontal Lead-Glide, Vertical Detach-Float & Gravity Sway)
 
     public var currentPlane2TransformForTesting: CATransform3D {
         foregroundContainer.layer.transform
@@ -1152,6 +1152,17 @@ public final class CinemaDepthTitleView: UIView {
     public func applyClearLogoForTesting(_ image: UIImage) {
         let payload = CinemaDecodedLogoCacheStore.shared.makePayloadSync(from: image)
         applyClearLogoPayload(payload, animated: false)
+    }
+
+    /// Preserve the current swipe, pull and fade when only gravity changes.
+    func applyTitleTilt(_ tilt: DeviceTiltParallaxDriver.TiltOffset) {
+        applyPlane2Motion(
+            horizontalRelativeOffset: lastHorizontalRelativeOffset,
+            containerWidth: lastContainerWidth,
+            verticalScrollOffset: lastVerticalScrollOffset,
+            tiltOffset: tilt.titleOffset,
+            tiltShadowOffset: tilt.shadowOffset
+        )
     }
 
     public func applyPlane2Motion(
@@ -1223,7 +1234,7 @@ public final class CinemaDepthTitleView: UIView {
             shadowOpacity = baseline.opacity
         }
 
-        // 3. Gyroscope micro-parallax composition on single GPU CATransform3D
+        // 3. Rotate only the title around its center. Limit edge travel on wide iPad logos.
         let totalTx: CGFloat = horizTx + tiltOffset.x
         let totalTy: CGFloat = horizTy + vertTy + tiltOffset.y
         let totalScale: CGFloat = horizScale * vertScale
@@ -1232,6 +1243,11 @@ public final class CinemaDepthTitleView: UIView {
         transform.m34 = isSettledCenter ? 0.0 : (-1.0 / 1200.0)
         transform = CATransform3DTranslate(transform, totalTx, totalTy, 0)
         transform = CATransform3DScale(transform, totalScale, totalScale, 1.0)
+        if tiltOffset.x != 0 {
+            let fraction = max(-1, min(1, tiltOffset.x / CGFloat(TitleGravityMotion.maximumTravel)))
+            let angle = min(CGFloat.pi / 240, 6 / max(1, foregroundContainer.bounds.width))
+            transform = CATransform3DRotate(transform, angle * fraction, 0, 0, 1)
+        }
         foregroundContainer.layer.transform = transform
         foregroundContainer.alpha = targetAlpha
         foregroundContainer.layer.shadowColor = baseline.color

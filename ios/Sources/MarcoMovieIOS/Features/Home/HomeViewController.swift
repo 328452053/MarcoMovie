@@ -2619,7 +2619,20 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         isRotationTransitionInFlight = false
     }
 
-    /// Pure-GPU 120Hz 3-plane CATransform3D parallax (Plane 0 poster, Plane 1 metadata, Plane 2 depth title + gyro tilt).
+    func applyTitleTilt(_ tilt: DeviceTiltParallaxDriver.TiltOffset) {
+        lastTilt = tilt
+        guard !isRotationTransitionInFlight else { return }
+        if UIAccessibility.isReduceMotionEnabled {
+            applyThreePlaneParallax(
+                horizontalRelativeOffset: lastHorizontalRel, containerWidth: lastContainerWidth,
+                verticalScrollOffset: lastVerticalOffset, tilt: .zero
+            )
+        } else {
+            depthTitleView.applyTitleTilt(tilt)
+        }
+    }
+
+    /// Pure-GPU 120Hz 3-plane CATransform3D parallax (Plane 0 poster, Plane 1 metadata, Plane 2 depth title + gravity).
     func applyThreePlaneParallax(
         horizontalRelativeOffset clampedRel: CGFloat,
         containerWidth: CGFloat,
@@ -6388,6 +6401,7 @@ public final class HomeViewController: UIViewController,
     private var lastHeroPageWidth: CGFloat = 0
     private var lastPrefetchedHeroSlideIndex: Int?
     private var lastPrefetchedHeroVersion: Int = -1
+    private let tiltDriverId = "home.hero.\(UUID().uuidString)"
     private var isRegisteredWithTiltDriver: Bool = false
     private var isRotationTransitionInFlight: Bool = false
     private var heroAutoScrollTimer: Timer?
@@ -6557,8 +6571,9 @@ public final class HomeViewController: UIViewController,
         }
         studioLogoPrewarmTask?.cancel()
         if isRegisteredWithTiltDriver {
+            let driverId = tiltDriverId
             Task { @MainActor in
-                DeviceTiltParallaxDriver.shared.unregister(id: "home.hero")
+                DeviceTiltParallaxDriver.shared.unregister(id: driverId)
             }
         }
         if let observer = networkObserver {
@@ -6611,11 +6626,17 @@ public final class HomeViewController: UIViewController,
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         isRegisteredWithTiltDriver = true
-        DeviceTiltParallaxDriver.shared.register(id: "home.hero") { @MainActor [weak self] tilt in
-            guard let self = self else { return }
+        DeviceTiltParallaxDriver.shared.register(id: tiltDriverId, in: view) { [weak self] tilt in
+            guard let self = self, !self.isRotationTransitionInFlight else { return }
             self.currentHeroTiltOffset = tilt
-            guard self.hasActiveHero, !self.isRotationTransitionInFlight else { return }
-            self.pushHeroThreePlaneParallaxToVisibleCells()
+            // No preference lookup, poster or metadata layout on sensor frames.
+            if self.isDuoSplitStageActive {
+                self.duoSplitHeroSlideView.applyTitleTilt(tilt)
+            } else {
+                for case let cell as HomeHeroSlideCell in self.collectionView.visibleCells {
+                    cell.applyTitleTilt(tilt)
+                }
+            }
         }
     }
 
@@ -6625,7 +6646,7 @@ public final class HomeViewController: UIViewController,
         stopHeroAutoScrollTimer()
         if isRegisteredWithTiltDriver {
             isRegisteredWithTiltDriver = false
-            DeviceTiltParallaxDriver.shared.unregister(id: "home.hero")
+            DeviceTiltParallaxDriver.shared.unregister(id: tiltDriverId)
         }
         currentHeroTiltOffset = .zero
     }
@@ -6687,6 +6708,7 @@ public final class HomeViewController: UIViewController,
         super.viewWillTransition(to: size, with: coordinator)
         guard isViewLoaded else { return }
         isRotationTransitionInFlight = true
+        currentHeroTiltOffset = .zero
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self, self.isViewLoaded, size.width > 1.0 else { return }
             let targetSnapshot = self.currentHomePostureSnapshot(overrideSize: size)
@@ -7007,6 +7029,7 @@ public final class HomeViewController: UIViewController,
         duoSplitHeroSlideView.onDominantColorResolved = { [weak self] videoId, color in
             self?.handleHeroSlideDominantColor(videoId: videoId, color: color)
         }
+        duoSplitHeroSlideView.applyTitleTilt(currentHeroTiltOffset)
         duoSplitHeroSlideView.refreshForPostureChange()
         duoSplitHeroPageControl.numberOfPages = heroSlides.count
         duoSplitHeroPageControl.currentPage = safeIdx
