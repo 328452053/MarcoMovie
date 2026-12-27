@@ -792,6 +792,7 @@ void main() {
         decoded = await PlayerEnterTransition.decodePosterBytes(
           largePng,
           maxEdgePx: 720,
+          timeout: const Duration(seconds: 2),
         );
       });
       expect(decoded, isNotNull);
