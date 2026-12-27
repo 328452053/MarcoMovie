@@ -115,6 +115,58 @@ void main() {
     expect(bundled.existsSync(), isTrue);
   });
 
+  test('module rename retries transient locks only', () async {
+    var attempts = 0;
+    final result = await WindowsModules.retryFileOperation(() async {
+      if (++attempts < 3) {
+        throw FileSystemException(
+            'locked', '', OSError('sharing', attempts == 1 ? 5 : 32));
+      }
+      return true;
+    });
+    expect(result, isTrue);
+    expect(attempts, 3);
+    await expectLater(WindowsModules.retryFileOperation<void>(() async {
+      attempts++;
+      throw const FileSystemException(
+          'disk full', '', OSError('disk full', 112));
+    }), throwsA(isA<FileSystemException>()));
+    expect(attempts, 4);
+  });
+
+  test('module fallback stays on HTTPS and rejects unverified mirror bytes',
+      () async {
+    final app = await Directory.systemTemp.createTemp('module-fallback-');
+    addTearDown(() => app.delete(recursive: true));
+    final store =
+        WindowsModules(root: Directory('${app.path}/modules'), app: app);
+    for (final m in WindowsModule.values) {
+      for (final pin in m.artifacts) {
+        final urls = WindowsModules.downloadUrls(pin);
+        expect(urls, hasLength(2));
+        expect(urls.first.host, pin.host);
+        expect(urls.last.host, isNot(pin.host));
+        expect(
+            urls.every((u) =>
+                u.scheme == 'https' &&
+                u.pathSegments.last == pin.path.split('/').last),
+            isTrue);
+      }
+    }
+    final hosts = <String>[];
+    await expectLater(
+        store.install(WindowsModule.python, download: (uri, _) async {
+          hosts.add(uri.host);
+          if (hosts.length == 1) throw const SocketException('offline');
+          return Uint8List.fromList([1, 2, 3]);
+        }),
+        throwsFormatException);
+    expect(hosts, ['www.python.org', 'cdn.npmmirror.com']);
+    expect(store.message, contains('SHA-256'));
+    expect(store.downloaded(WindowsModule.python), isFalse);
+    expect(store.root.listSync(), isEmpty);
+  });
+
   testWidgets('module manager shows the sources using each runtime',
       (tester) async {
     final appearance = WindowsAppearance(Directory.systemTemp);

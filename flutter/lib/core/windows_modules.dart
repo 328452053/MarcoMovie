@@ -99,11 +99,25 @@ class WindowsModules extends ChangeNotifier {
     notifyListeners();
   }
 
+  static List<Uri> downloadUrls(WindowsArtifact a) {
+    final upstream = Uri.https(a.host, a.path);
+    final mirror = switch (a.host) {
+      'nodejs.org' => Uri.https('cdn.npmmirror.com',
+          a.path.replaceFirst('/dist/', '/binaries/node/')),
+      'www.python.org' => Uri.https('cdn.npmmirror.com',
+          a.path.replaceFirst('/ftp/python/', '/binaries/python/')),
+      'files.pythonhosted.org' =>
+        Uri.https('mirrors.aliyun.com', '/pypi${a.path}'),
+      _ => null,
+    };
+    return [upstream, if (mirror != null) mirror];
+  }
+
   static Future<Uint8List> _download(
-      WindowsArtifact a, void Function(double) report) async {
+      Uri url, void Function(double) report) async {
     final http = HttpClient()..connectionTimeout = const Duration(seconds: 12);
     try {
-      final req = await http.getUrl(Uri.https(a.host, a.path));
+      final req = await http.getUrl(url);
       req.followRedirects = false;
       final response = await req.close().timeout(const Duration(seconds: 25));
       if (response.statusCode != 200) {
@@ -159,9 +173,45 @@ class WindowsModules extends ChangeNotifier {
     }
   }
 
+  // Keep the notifier, UI listeners and network state out of isolate captures.
+  static Future<void> _extract(
+          String path, WindowsArtifact artifact, Uint8List bytes) =>
+      Isolate.run(() => _unpack(path, artifact, bytes));
+
+  // Windows may briefly retain a handle after the runtime probe exits.
+  static Future<T> retryFileOperation<T>(Future<T> Function() operation) async {
+    for (var attempt = 0;; attempt++) {
+      try {
+        return await operation();
+      } on FileSystemException catch (e) {
+        if (attempt >= 7 || !{5, 32, 33}.contains(e.osError?.errorCode))
+          rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 100 * (attempt + 1)));
+      }
+    }
+  }
+
+  static String describeError(Object e) {
+    if (e is FormatException) return e.message;
+    if (e is TimeoutException) return '下载超时，请检查网络或代理后重试';
+    if (e is TlsException) return '安全连接失败，请检查系统时间、证书或代理';
+    if (e is SocketException) return '无法连接下载站，请检查网络或代理后重试';
+    if (e is HttpException) return '下载失败（${e.message}），请稍后重试';
+    if (e is FileSystemException) {
+      return switch (e.osError?.errorCode) {
+        5 || 32 || 33 => '模块文件被占用或没有写入权限，请关闭使用该模块的程序后重试',
+        112 => '磁盘空间不足，请清理后重试',
+        _ => '模块文件读写失败，请检查磁盘空间和目录权限',
+      };
+    }
+    if (e is ProcessException) return '无法启动模块，请检查系统权限和安全软件拦截记录';
+    return '操作失败，请稍后重试';
+  }
+
   Future<void> install(
     WindowsModule m, {
     Future<Uint8List> Function(WindowsArtifact, void Function(double))? fetch,
+    Future<Uint8List> Function(Uri, void Function(double))? download,
   }) async {
     if (busy != null) throw StateError('已有模块正在安装');
     final python = m.isAddon ? executable(WindowsModule.python) : null;
@@ -173,22 +223,53 @@ class WindowsModules extends ChangeNotifier {
     message = '正在下载 ${m.label}';
     notifyListeners();
     Directory? tmp;
+    String? downloading;
     try {
       await root.create(recursive: true);
       tmp = await root.createTemp('.install-');
-      final path = tmp.path;
+      final staging = tmp;
+      final path = staging.path;
       final files = m.artifacts;
+      final preferred = <String, String>{};
       for (var i = 0; i < files.length; i++) {
         final artifact = files[i];
-        final bytes = await (fetch ?? _download)(artifact, (v) {
+        downloading = artifact.path.split('/').last;
+        void report(double v) {
           final amount = (i + v) / files.length;
           if (amount - progress >= 0.01) {
             progress = amount;
             notifyListeners();
           }
-        });
-        await Isolate.run(() => _unpack(path, artifact, bytes));
+        }
+
+        if (fetch != null) {
+          await _extract(path, artifact, await fetch(artifact, report));
+          continue;
+        }
+        final urls = downloadUrls(artifact);
+        if (preferred[artifact.host] == urls.last.host) {
+          urls.insert(0, urls.removeLast());
+        }
+        for (final url in urls) {
+          message = '正在下载 ${m.label}（${i + 1}/${files.length}）· ${url.host}';
+          progress = i / files.length;
+          notifyListeners();
+          try {
+            final bytes = await (download ?? _download)(url, report);
+            await _extract(path, artifact, bytes);
+            preferred[artifact.host] = url.host;
+            break;
+          } catch (e) {
+            if (url == urls.last ||
+                !(e is TimeoutException ||
+                    e is SocketException ||
+                    e is HttpException ||
+                    e is TlsException ||
+                    e is FormatException)) rethrow;
+          }
+        }
       }
+      downloading = null;
       if (m == WindowsModule.python) {
         await File('$path/python311._pth').writeAsString(
             'python311.zip\n.\nLib\\site-packages\nmarco_host\nimport site\n');
@@ -230,23 +311,38 @@ class WindowsModules extends ChangeNotifier {
       await File('$path/.verified').writeAsString(m.label);
       final dest = directory(m);
       final backup = Directory('$path.old');
-      if (await dest.exists()) await dest.rename(backup.path);
+      if (await dest.exists())
+        await retryFileOperation(() => dest.rename(backup.path));
       try {
-        await tmp.rename(dest.path);
+        await retryFileOperation(() => staging.rename(dest.path));
+        tmp = null;
       } catch (_) {
-        if (await backup.exists()) await backup.rename(dest.path);
+        if (await backup.exists())
+          await retryFileOperation(() => backup.rename(dest.path));
         rethrow;
       }
-      if (await backup.exists()) await backup.delete(recursive: true);
+      await _cleanUp(backup);
       await setEnabled(m, true);
       message = '${m.label} 已安装并通过运行验证';
     } catch (e) {
-      message = e is FormatException ? e.message : '安装未完成，请检查网络、磁盘空间及运行中的模块后重试';
+      message = downloading == null
+          ? describeError(e)
+          : '$downloading · ${describeError(e)}';
       rethrow;
     } finally {
       busy = null;
       notifyListeners();
-      if (tmp != null && await tmp.exists()) await tmp.delete(recursive: true);
+      if (tmp != null) await _cleanUp(tmp);
+    }
+  }
+
+  static Future<void> _cleanUp(Directory dir) async {
+    try {
+      if (await dir.exists()) {
+        await retryFileOperation(() => dir.delete(recursive: true));
+      }
+    } on FileSystemException {
+      // A locked staging folder must not obscure the actual install result.
     }
   }
 

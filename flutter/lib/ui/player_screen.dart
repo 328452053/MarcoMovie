@@ -7594,8 +7594,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       final serverChanged = next.serverUrls != _danmuSettings.serverUrls ||
           next.appId != _danmuSettings.appId ||
           next.appSecret != _danmuSettings.appSecret ||
-          next.authorizedCredentialOrigins !=
-              _danmuSettings.authorizedCredentialOrigins;
+          !setEquals(next.authorizedCredentialOrigins,
+              _danmuSettings.authorizedCredentialOrigins);
+      if (!serverChanged) return;
       setState(() {
         _danmuSettings = next;
       });
@@ -8073,6 +8074,11 @@ class _PlayerScreenState extends State<PlayerScreen>
   void _manualBindDanmuCandidate(DanmuCandidate candidate) {
     final boundId = candidate.boundEpisodeId.trim();
     if (boundId.isEmpty) return;
+    if (widget.debugDanmuProvider == null &&
+        !_danmuSettings.normalizedOrigins.contains(candidate.sourceOrigin)) {
+      _showHud('弹幕源已变更，请重新搜索');
+      return;
+    }
     if (_danmuProvider == null || _danmuCache == null) {
       _rebuildDanmuPipeline();
     }
@@ -8080,12 +8086,19 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (cache == null) return;
     _danmuMatchToken?.cancel();
     final gen = ++_danmuSessionGen;
-    _matchedDanmuCandidate = candidate;
-    _pendingDanmuCandidates = const <DanmuCandidate>[];
+    _danmuBoundForEpisode = false;
+    _matchedDanmuCandidate = null;
     unawaited(() async {
       try {
         await cache.bindSession(boundId);
         if (!mounted || gen != _danmuSessionGen) return;
+        if (cache.currentSession == null) {
+          _showHud('弹幕加载失败，请检查弹幕源后重试');
+          return;
+        }
+        _matchedDanmuCandidate = candidate;
+        _pendingDanmuCandidates = const <DanmuCandidate>[];
+        _rememberDanmuCandidate(candidate, boundId);
         _danmuBoundForEpisode = true;
         final tickMs = _position.inMilliseconds > 0
             ? _position.inMilliseconds
@@ -8096,6 +8109,9 @@ class _PlayerScreenState extends State<PlayerScreen>
         );
       } catch (_) {}
     }());
+  }
+
+  void _rememberDanmuCandidate(DanmuCandidate candidate, String boundId) {
     // Persist BOTH the per-episode manually chosen danmu binding (source +
     // boundEpisodeId) keyed by stable file/item identity AND the series-level
     // anime binding so saving, refreshing, or resuming keeps this exact choice.
@@ -8130,7 +8146,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             ? candidate.sourceOrigin
             : existing.danmuOrigin,
         danmuTitleOverride: candidate.animeTitle.isNotEmpty
-            ? candidate.animeTitle
+            ? DandanplayProvider.workTitle(candidate.animeTitle)
             : existing.danmuTitleOverride,
         episodeCalibrations: nextCalibs,
       );
@@ -8235,6 +8251,7 @@ class _PlayerScreenState extends State<PlayerScreen>
               if (!mounted || gen != _danmuSessionGen || token.isCancelled) {
                 return;
               }
+              if (cache.currentSession == null) return;
               _matchedDanmuCandidate = manualCand;
               _pendingDanmuCandidates = const <DanmuCandidate>[];
               _danmuBoundForEpisode = true;
@@ -8293,6 +8310,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         }
         await cache.bindSession(best.boundEpisodeId);
         if (!mounted || gen != _danmuSessionGen || token.isCancelled) return;
+        if (cache.currentSession == null) return;
         _matchedDanmuCandidate = best;
         _pendingDanmuCandidates = const <DanmuCandidate>[];
         _danmuBoundForEpisode = true;
@@ -8309,7 +8327,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     final prev = _danmuSettings;
     final serverChanged = prev.serverUrls != next.serverUrls ||
         prev.appId != next.appId ||
-        prev.appSecret != next.appSecret;
+        prev.appSecret != next.appSecret ||
+        !setEquals(prev.authorizedCredentialOrigins, next.authorizedCredentialOrigins);
     setState(() {
       _danmuSettings = next;
     });
@@ -8320,19 +8339,24 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     if (serverChanged && widget.debugDanmuProvider == null) {
       _rebuildDanmuPipeline();
-    } else {
-      _danmuCache?.setTimeOffsetMs(next.timeOffsetMs);
-      _danmuCache?.setBlockFilter(next.buildBlockFilter());
     }
+    // The mounted layer updates the offset/filter only when they change.
+    // A style edit must not invalidate windows or restart an in-flight search.
+    if (!serverChanged && prev.enabled == next.enabled) return;
     if (next.effectiveEnabled && !_isLiveStream) {
       if (!_danmuBoundForEpisode || serverChanged) {
-        _bindDanmuForCurrentEpisode();
+        // A manual choice may enable the layer and bind in the same event.
+        final gen = _danmuSessionGen;
+        scheduleMicrotask(() {
+          if (mounted && gen == _danmuSessionGen) _bindDanmuForCurrentEpisode();
+        });
       } else {
         _danmuCache?.onPlaybackTick(_position.inMilliseconds, playing: _playing);
       }
     } else {
       _danmuMatchToken?.cancel();
       _danmuMatchToken = null;
+      _danmuSessionGen++;
       _danmuCache?.cancelPendingRequests();
     }
   }
@@ -8345,7 +8369,13 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     final next = _danmuSettings.copyWith(enabled: !_danmuSettings.enabled);
     _applyDanmuSettings(next, persist: true);
-    _showHud(next.enabled ? '弹幕已开启' : '弹幕已关闭');
+    if (next.enabled && next.normalizedOrigins.isEmpty &&
+        widget.debugDanmuProvider == null && isWindowsDesktopUi) {
+      _handleDanmuSettingsTap();
+      _showHud('请先添加弹幕服务地址');
+    } else {
+      _showHud(next.enabled ? '弹幕已开启' : '弹幕已关闭');
+    }
   }
 
   void _handleDanmuSettingsTap({Rect? anchorRect}) {
@@ -8372,7 +8402,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             initialSettings: _danmuSettings,
             currentMatchSummary: matchSummary,
             episodeOffset: matchCtx?.episodeOffset ?? _activeDanmuEpisodeOffset,
-            initialSearchKeyword: matchCtx?.effectiveTitle ?? _activeVideo.title,
+            initialSearchKeyword: DandanplayProvider.workTitle(matchCtx?.effectiveTitle ?? _activeVideo.title),
             initialEpisodeNumber: matchCtx?.scrapedEpisodeNumber,
             onOpenAiMatch: (!_isLiveStream &&
                     _canUsePlayerAi &&
@@ -8410,9 +8440,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       DanmuSettingsSheet.show(
         context,
         initialSettings: _danmuSettings,
+        initialCandidates: _pendingDanmuCandidates,
         currentMatchSummary: matchSummary,
         episodeOffset: matchCtx?.episodeOffset ?? _activeDanmuEpisodeOffset,
-        initialSearchKeyword: matchCtx?.effectiveTitle ?? _activeVideo.title,
+        initialSearchKeyword: DandanplayProvider.workTitle(matchCtx?.effectiveTitle ?? _activeVideo.title),
         initialEpisodeNumber: matchCtx?.scrapedEpisodeNumber,
         onOpenAiMatch: (!_isLiveStream &&
                 _canUsePlayerAi &&
@@ -12832,6 +12863,13 @@ class _PlayerScreenState extends State<PlayerScreen>
           valueText: danmuEnabled ? '已开启' : '已关闭',
           active: danmuEnabled,
           onTap: () => _handleDanmuToggle(),
+        ),
+      if (!live && !OhosRuntime.isOhos)
+        DesktopMoreMenuRow(
+          icon: CupertinoIcons.slider_horizontal_3,
+          label: '弹幕设置与手动匹配',
+          valueText: '${_danmuSettings.speedMultiplier}×',
+          onTap: () => closeAndRun(_handleDanmuSettingsTap),
         ),
       if (!live && !visibility.showSubtitles)
         DesktopMoreMenuRow(

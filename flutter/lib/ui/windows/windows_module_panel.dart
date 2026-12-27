@@ -48,6 +48,7 @@ class _WindowsModulePanelState extends State<WindowsModulePanel> {
       working = true;
       feedback = '';
     });
+    final previous = store.message;
     try {
       if (m == WindowsModule.node) {
         await CatPawHost.instance.close();
@@ -58,8 +59,9 @@ class _WindowsModulePanelState extends State<WindowsModulePanel> {
       if (mounted) widget.onChanged();
     } catch (e) {
       if (mounted) {
-        setState(() => feedback =
-            e is FormatException ? e.message : '操作失败，请检查网络和磁盘空间，关闭正在运行的源后重试');
+        setState(() => feedback = store.message != previous
+            ? store.message
+            : WindowsModules.describeError(e));
       }
     } finally {
       if (mounted) setState(() => working = false);
@@ -87,8 +89,8 @@ class _WindowsModulePanelState extends State<WindowsModulePanel> {
     final hint = m.isAddon
         ? m.description
         : m == WindowsModule.node
-            ? '猫源服务包 · nodejs.org'
-            : 'Python 脚本与配套依赖 · python.org / PyPI';
+            ? '猫源服务包 · Node.js 官方源 / npmmirror'
+            : 'Python 官方源 / PyPI · 备用 npmmirror / 阿里云';
     final sources = m.isAddon
         ? 'PyPI  ·  import ${m.probe}'
         : used.isEmpty

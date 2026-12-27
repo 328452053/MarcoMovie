@@ -150,6 +150,7 @@ void _applyWinningBootstrapSideEffects(MarcoAppBootstrapResult result) {
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   configureWindowsDataDirOverride(args);
+  configureWindowsPreferencesWorker();
   if (Platform.isWindows) unawaited(WindowsGpuProfile.initialize());
   AppLog.init();
   MarcoLaunchDiagnostics.record('dart_main');

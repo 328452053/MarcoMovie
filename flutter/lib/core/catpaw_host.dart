@@ -89,8 +89,8 @@ class CatPawHost {
   }
 
   void _checkWindowsService() {
-    if (Platform.isWindows && executable == null && bootstrap == null &&
-        _windowsNode() == null) {
+    if (Platform.isWindows && !OhosRuntime.isOhos &&
+        executable == null && bootstrap == null && _windowsNode() == null) {
       throw const FormatException('猫源服务需要 Node.js，请到「设置 → 模块管理」下载或启用后重试');
     }
   }

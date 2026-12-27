@@ -14602,7 +14602,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             '顶部固定弹幕',
             '底部固定弹幕',
           ],
-          content: IosDanmuSettingsSection(onChanged: refresh),
+          content: IosDanmuSettingsSection(onChanged: isWindowsDesktopUi ? null : refresh),
         ),
       if (!OhosRuntime.isOhos)
         SettingsPane(
@@ -15682,7 +15682,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         ),
         if (!OhosRuntime.isOhos) ...[
           const SizedBox(height: 22),
-          IosDanmuSettingsSection(onChanged: refreshBoth),
+          IosDanmuSettingsSection(onChanged: isWindowsDesktopUi ? null : refreshBoth),
           const SizedBox(height: 22),
           IosPlayerHudSettingsSection(onChanged: refreshBoth),
         ],

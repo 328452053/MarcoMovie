@@ -820,7 +820,28 @@ class _DesktopPlayerHudState extends State<DesktopPlayerHud> {
                               widget.onSpeedTap,
                               highlighted: widget.normalSpeed != 1.0,
                             ),
-                          if (visibility.showDanmu)
+                          if (visibility.showDanmu && widget.onDanmuSettingsTap != null) ...[
+                            iconAction(
+                              key: const Key('desktop-danmu-toggle-button'),
+                              tooltip: widget.danmuEnabled ? '关闭弹幕' : '开启弹幕',
+                              icon: widget.danmuEnabled
+                                  ? CupertinoIcons.chat_bubble_text_fill
+                                  : CupertinoIcons.chat_bubble_text,
+                              onPressed: widget.onDanmuToggle!,
+                              highlighted: widget.danmuEnabled,
+                            ),
+                            iconAction(
+                              key: const Key('desktop-danmu-settings-button'),
+                              tooltip: '弹幕设置 · 手动匹配与滚动速度',
+                              icon: CupertinoIcons.slider_horizontal_3,
+                              onPressed: () {
+                                if (_activeQuickMenu != null) {
+                                  setState(() => _activeQuickMenu = null);
+                                }
+                                widget.onDanmuSettingsTap!();
+                              },
+                            ),
+                          ] else if (visibility.showDanmu)
                             barButton(
                               widget.danmuEnabled ? '弹幕开' : '弹幕',
                               widget.danmuEnabled
