@@ -849,6 +849,8 @@ struct MarcoDetailPayload: Codable {
   let video: MarcoVideo
   let isFavorite: Bool
   let history: MarcoHistoryItem?
+  let crossSourceResumeFromSite: String
+  let crossSourceMatchLabel: String
   let skipIntroSec: Int
   let skipOutroSec: Int
   let scrapeOverride: MarcoScrapeOverride?
@@ -861,6 +863,8 @@ struct MarcoDetailPayload: Codable {
     self.video = (try? c.decodeIfPresent(MarcoVideo.self, forKey: .video)) ?? MarcoVideo()
     self.isFavorite = c.decodeBool(.isFavorite)
     self.history = try? c.decodeIfPresent(MarcoHistoryItem.self, forKey: .history)
+    self.crossSourceResumeFromSite = c.decodeString(.crossSourceResumeFromSite)
+    self.crossSourceMatchLabel = c.decodeString(.crossSourceMatchLabel)
     self.skipIntroSec = c.decodeInt(.skipIntroSec)
     self.skipOutroSec = c.decodeInt(.skipOutroSec)
     self.scrapeOverride = try? c.decodeIfPresent(MarcoScrapeOverride.self, forKey: .scrapeOverride)
@@ -2172,6 +2176,7 @@ struct MarcoSettings: Codable, Equatable {
   var singleClickPlayPause: Bool
   var autoMountEmbeddedSubtitles: Bool
   var favoriteUpdateCheckEnabled: Bool
+  var historyCrossSourceMerge: Bool
   var nextEpisodePrebufferEnabled: Bool
   var nextEpisodePrebufferTriggerSec: Int
   var nextEpisodePrebufferMaxMb: Int
@@ -2203,6 +2208,7 @@ struct MarcoSettings: Codable, Equatable {
     singleClickPlayPause: Bool = true,
     autoMountEmbeddedSubtitles: Bool = true,
     favoriteUpdateCheckEnabled: Bool = true,
+    historyCrossSourceMerge: Bool = true,
     nextEpisodePrebufferEnabled: Bool = false,
     nextEpisodePrebufferTriggerSec: Int = 45,
     nextEpisodePrebufferMaxMb: Int = 8,
@@ -2233,6 +2239,7 @@ struct MarcoSettings: Codable, Equatable {
     self.singleClickPlayPause = singleClickPlayPause
     self.autoMountEmbeddedSubtitles = autoMountEmbeddedSubtitles
     self.favoriteUpdateCheckEnabled = favoriteUpdateCheckEnabled
+    self.historyCrossSourceMerge = historyCrossSourceMerge
     self.nextEpisodePrebufferEnabled = nextEpisodePrebufferEnabled
     self.nextEpisodePrebufferTriggerSec = nextEpisodePrebufferTriggerSec
     self.nextEpisodePrebufferMaxMb = nextEpisodePrebufferMaxMb
@@ -2266,6 +2273,7 @@ struct MarcoSettings: Codable, Equatable {
     self.singleClickPlayPause = c.decodeBool(.singleClickPlayPause, default: true)
     self.autoMountEmbeddedSubtitles = c.decodeBool(.autoMountEmbeddedSubtitles, default: true)
     self.favoriteUpdateCheckEnabled = c.decodeBool(.favoriteUpdateCheckEnabled, default: true)
+    self.historyCrossSourceMerge = c.decodeBool(.historyCrossSourceMerge, default: true)
     self.nextEpisodePrebufferEnabled = c.decodeBool(.nextEpisodePrebufferEnabled)
     self.nextEpisodePrebufferTriggerSec = c.decodeInt(.nextEpisodePrebufferTriggerSec, default: 45)
     self.nextEpisodePrebufferMaxMb = c.decodeInt(.nextEpisodePrebufferMaxMb, default: 8)
@@ -2921,5 +2929,291 @@ enum MarcoFormatters {
     if b >= mb { return String(format: "%.1f MB", b / mb) }
     if b >= kb { return String(format: "%.0f KB", b / kb) }
     return "\(bytes) B"
+  }
+}
+
+// MARK: - Online Subtitle Search & Staging Models
+
+struct MarcoOnlineSubtitleConfig: Codable, Equatable, Sendable {
+  var hasAssrtToken: Bool
+  var assrtTokenMasked: String
+  var hasOpenSubtitlesKey: Bool
+  var openSubtitlesKeyMasked: String
+
+  var hasAnyProvider: Bool { hasAssrtToken || hasOpenSubtitlesKey }
+
+  init(
+    hasAssrtToken: Bool = false,
+    assrtTokenMasked: String = "",
+    hasOpenSubtitlesKey: Bool = false,
+    openSubtitlesKeyMasked: String = ""
+  ) {
+    self.hasAssrtToken = hasAssrtToken
+    self.assrtTokenMasked = assrtTokenMasked
+    self.hasOpenSubtitlesKey = hasOpenSubtitlesKey
+    self.openSubtitlesKeyMasked = openSubtitlesKeyMasked
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.hasAssrtToken = c.decodeBool(.hasAssrtToken)
+    self.assrtTokenMasked = c.decodeString(.assrtTokenMasked)
+    self.hasOpenSubtitlesKey = c.decodeBool(.hasOpenSubtitlesKey)
+    self.openSubtitlesKeyMasked = c.decodeString(.openSubtitlesKeyMasked)
+  }
+}
+
+struct MarcoOnlineSubtitleCandidate: Codable, Identifiable, Hashable, Sendable {
+  let provider: String
+  let id: String
+  let title: String
+  let language: String
+  let format: String
+
+  var uniqueId: String { "\(provider):\(id)" }
+  var providerDisplayName: String {
+    switch provider.lowercased() {
+    case "assrt": return "射手 Assrt"
+    case "opensubtitles": return "OpenSubtitles"
+    default: return provider.uppercased()
+    }
+  }
+
+  init(
+    provider: String = "",
+    id: String = "",
+    title: String = "",
+    language: String = "",
+    format: String = "SRT"
+  ) {
+    self.provider = provider
+    self.id = id
+    self.title = title
+    self.language = language
+    self.format = format
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.provider = c.decodeString(.provider)
+    self.id = c.decodeString(.id)
+    self.title = c.decodeString(.title)
+    self.language = c.decodeString(.language)
+    self.format = c.decodeString(.format, default: "SRT")
+  }
+}
+
+struct MarcoOnlineSubtitleSearchResult: Codable, Sendable {
+  let query: String
+  let candidates: [MarcoOnlineSubtitleCandidate]
+  let configuredProviders: [String]
+  let message: String
+
+  init(
+    query: String = "",
+    candidates: [MarcoOnlineSubtitleCandidate] = [],
+    configuredProviders: [String] = [],
+    message: String = ""
+  ) {
+    self.query = query
+    self.candidates = candidates
+    self.configuredProviders = configuredProviders
+    self.message = message
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.query = c.decodeString(.query)
+    self.candidates = (try? c.decodeIfPresent([MarcoOnlineSubtitleCandidate].self, forKey: .candidates)) ?? []
+    self.configuredProviders = (try? c.decodeIfPresent([String].self, forKey: .configuredProviders)) ?? []
+    self.message = c.decodeString(.message)
+  }
+}
+
+struct MarcoStagedOnlineSubtitle: Codable, Sendable {
+  let filePath: String
+  let displayName: String
+  let formatExt: String
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.filePath = c.decodeString(.filePath)
+    self.displayName = c.decodeString(.displayName)
+    self.formatExt = c.decodeString(.formatExt, default: "srt")
+  }
+}
+
+// MARK: - Multi-Platform Ratings & Follow Calendar Models
+
+struct MarcoTrackingConfig: Codable, Equatable, Sendable {
+  var hasMdblistKey: Bool
+  var mdblistKeyMasked: String
+  var bangumiUsername: String
+  var hasBangumiToken: Bool
+  var bangumiTokenMasked: String
+  var hasTraktClientId: Bool
+  var traktClientIdMasked: String
+  var hasTraktToken: Bool
+  var traktTokenMasked: String
+
+  init(
+    hasMdblistKey: Bool = false,
+    mdblistKeyMasked: String = "",
+    bangumiUsername: String = "",
+    hasBangumiToken: Bool = false,
+    bangumiTokenMasked: String = "",
+    hasTraktClientId: Bool = false,
+    traktClientIdMasked: String = "",
+    hasTraktToken: Bool = false,
+    traktTokenMasked: String = ""
+  ) {
+    self.hasMdblistKey = hasMdblistKey
+    self.mdblistKeyMasked = mdblistKeyMasked
+    self.bangumiUsername = bangumiUsername
+    self.hasBangumiToken = hasBangumiToken
+    self.bangumiTokenMasked = bangumiTokenMasked
+    self.hasTraktClientId = hasTraktClientId
+    self.traktClientIdMasked = traktClientIdMasked
+    self.hasTraktToken = hasTraktToken
+    self.traktTokenMasked = traktTokenMasked
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.hasMdblistKey = c.decodeBool(.hasMdblistKey)
+    self.mdblistKeyMasked = c.decodeString(.mdblistKeyMasked)
+    self.bangumiUsername = c.decodeString(.bangumiUsername)
+    self.hasBangumiToken = c.decodeBool(.hasBangumiToken)
+    self.bangumiTokenMasked = c.decodeString(.bangumiTokenMasked)
+    self.hasTraktClientId = c.decodeBool(.hasTraktClientId)
+    self.traktClientIdMasked = c.decodeString(.traktClientIdMasked)
+    self.hasTraktToken = c.decodeBool(.hasTraktToken)
+    self.traktTokenMasked = c.decodeString(.traktTokenMasked)
+  }
+}
+
+struct MarcoMdblistTestResult: Codable, Equatable, Sendable {
+  let ok: Bool
+  let message: String
+  let latencyMs: Int
+
+  init(ok: Bool = false, message: String = "", latencyMs: Int = 0) {
+    self.ok = ok
+    self.message = message
+    self.latencyMs = latencyMs
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.ok = c.decodeBool(.ok)
+    self.message = c.decodeString(.message)
+    self.latencyMs = c.decodeInt(.latencyMs)
+  }
+}
+
+struct MarcoMultiPlatformRating: Codable, Equatable, Sendable {
+  let tmdb: Double
+  let douban: Double
+  let bangumi: Double
+  let imdb: Double
+  let rottenTomatoes: Int
+  let rtAudience: Int
+  let mdblistScore: Int
+  let metacritic: Int
+  let trakt: Double
+  let resolvedTmdbId: Int
+  let imdbId: String
+
+  var hasAnyScore: Bool {
+    tmdb > 0 || douban > 0 || bangumi > 0 || imdb > 0
+      || rottenTomatoes > 0 || rtAudience > 0 || mdblistScore > 0
+      || metacritic > 0 || trakt > 0
+  }
+
+  init(
+    tmdb: Double = 0,
+    douban: Double = 0,
+    bangumi: Double = 0,
+    imdb: Double = 0,
+    rottenTomatoes: Int = 0,
+    rtAudience: Int = 0,
+    mdblistScore: Int = 0,
+    metacritic: Int = 0,
+    trakt: Double = 0,
+    resolvedTmdbId: Int = 0,
+    imdbId: String = ""
+  ) {
+    self.tmdb = tmdb
+    self.douban = douban
+    self.bangumi = bangumi
+    self.imdb = imdb
+    self.rottenTomatoes = rottenTomatoes
+    self.rtAudience = rtAudience
+    self.mdblistScore = mdblistScore
+    self.metacritic = metacritic
+    self.trakt = trakt
+    self.resolvedTmdbId = resolvedTmdbId
+    self.imdbId = imdbId
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.tmdb = c.decodeDouble(.tmdb)
+    self.douban = c.decodeDouble(.douban)
+    self.bangumi = c.decodeDouble(.bangumi)
+    self.imdb = c.decodeDouble(.imdb)
+    self.rottenTomatoes = c.decodeInt(.rottenTomatoes)
+    self.rtAudience = c.decodeInt(.rtAudience)
+    self.mdblistScore = c.decodeInt(.mdblistScore)
+    self.metacritic = c.decodeInt(.metacritic)
+    self.trakt = c.decodeDouble(.trakt)
+    self.resolvedTmdbId = c.decodeInt(.resolvedTmdbId)
+    self.imdbId = c.decodeString(.imdbId)
+  }
+}
+
+struct MarcoFollowCalendarEntry: Codable, Identifiable, Hashable, Sendable {
+  let weekday: Int // 1=Mon .. 7=Sun
+  let title: String
+  let subtitle: String
+  let posterUrl: String
+  let rating: Double
+  let sourceBadge: String
+  let isPersonalFollow: Bool
+  let isFavoriteMatch: Bool
+  let favoriteSiteKey: String
+  let favoriteVideoId: String
+  let hasNewUpdate: Bool
+  let newEpisodeDelta: Int
+  let latestEpisodeLabel: String
+
+  var id: String { "\(weekday)|\(favoriteSiteKey)|\(favoriteVideoId)|\(title)|\(sourceBadge)" }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.weekday = c.decodeInt(.weekday, default: 1)
+    self.title = c.decodeString(.title)
+    self.subtitle = c.decodeString(.subtitle)
+    self.posterUrl = c.decodeString(.posterUrl)
+    self.rating = c.decodeDouble(.rating)
+    self.sourceBadge = c.decodeString(.sourceBadge)
+    self.isPersonalFollow = c.decodeBool(.isPersonalFollow)
+    self.isFavoriteMatch = c.decodeBool(.isFavoriteMatch)
+    self.favoriteSiteKey = c.decodeString(.favoriteSiteKey)
+    self.favoriteVideoId = c.decodeString(.favoriteVideoId)
+    self.hasNewUpdate = c.decodeBool(.hasNewUpdate)
+    self.newEpisodeDelta = c.decodeInt(.newEpisodeDelta)
+    self.latestEpisodeLabel = c.decodeString(.latestEpisodeLabel)
+  }
+}
+
+struct MarcoFollowCalendarResponse: Codable, Sendable {
+  let todayWeekday: Int
+  let entries: [MarcoFollowCalendarEntry]
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.todayWeekday = c.decodeInt(.todayWeekday, default: 1)
+    self.entries = (try? c.decodeIfPresent([MarcoFollowCalendarEntry].self, forKey: .entries)) ?? []
   }
 }

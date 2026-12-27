@@ -39,6 +39,7 @@ struct MarcoDetailView: View {
   @State private var showScrapeSheet: Bool = false
   @State private var singleEpisodeScrapeTarget: MarcoSingleEpisodeScrapeTarget? = nil
   @State private var sortByScrapedEpisode: Bool = true
+  @State private var multiPlatformRating: MarcoMultiPlatformRating? = nil
   @State private var primaryHovered = false
   @State private var heroScrollY: CGFloat = 0
   @State private var heroPointerNorm: CGPoint = .zero
@@ -334,6 +335,26 @@ struct MarcoDetailView: View {
     .onChange(of: selectedLineIndex) { _, _ in
       selectedEpisodeGroupIndex = 0
       highlightedEpisodeOriginalIndex = nil
+    }
+    .task(id: "\(effectiveSiteKey)|\(effectiveVideo.id)|\(effectiveVideo.title)") {
+      multiPlatformRating = nil
+      let title = effectiveVideo.title.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !title.isEmpty else { return }
+      let isLikelyTv = effectiveVideo.lines.contains { $0.episodes.count > 1 }
+        || effectiveVideo.remarks.contains("集")
+        || effectiveVideo.remarks.contains("季")
+      let rating = await store.lookupMultiPlatformRatings(
+        title: title,
+        year: effectiveVideo.year,
+        siteKey: effectiveSiteKey,
+        videoId: effectiveVideo.id,
+        isTv: isLikelyTv,
+        knownDouban: effectiveVideo.doubanScore ?? 0
+      )
+      guard !Task.isCancelled else { return }
+      if let rating, rating.hasAnyScore {
+        multiPlatformRating = rating
+      }
     }
     .sheet(isPresented: $showBatchDownloadSheet) {
       MarcoBatchDownloadSheet(
@@ -709,6 +730,13 @@ struct MarcoDetailView: View {
           )
           .font(.system(size: 10.5, design: .monospaced))
           .foregroundStyle(Color.white.opacity(0.78))
+
+          if let p = payload, !p.crossSourceResumeFromSite.isEmpty {
+            let badge = p.crossSourceMatchLabel.isEmpty ? "跨源" : "跨源·\(p.crossSourceMatchLabel)"
+            Text("已衔接\(badge)进度")
+              .font(.system(size: 10, weight: .semibold))
+              .foregroundStyle(Color.cyan.opacity(0.92))
+          }
         }
         .padding(.leading, 6)
       }
@@ -725,13 +753,34 @@ struct MarcoDetailView: View {
   }
 
   private func metadataPillsRow(video: MarcoVideo) -> some View {
-    ScrollView(.horizontal, showsIndicators: false) {
+    let mp = multiPlatformRating
+    let effectiveDouban = (video.doubanScore ?? 0) > 0 ? (video.doubanScore ?? 0) : (mp?.douban ?? 0)
+    let effectiveRt = (video.rtScore ?? 0) > 0 ? (video.rtScore ?? 0) : (mp?.rottenTomatoes ?? 0)
+    return ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 8) {
-        if let score = video.doubanScore, score > 0 {
-          heroBadge("★ 豆瓣 \(String(format: "%.1f", score))", fill: Color(red: 0.88, green: 0.56, blue: 0.08).opacity(0.88))
+        if effectiveDouban > 0 {
+          heroBadge("★ 豆瓣 \(String(format: "%.1f", effectiveDouban))", fill: Color(red: 0.88, green: 0.56, blue: 0.08).opacity(0.88))
         }
-        if let rt = video.rtScore, rt > 0 {
-          heroBadge("烂番茄 \(rt)%", fill: Color.red.opacity(0.82))
+        if let tmdb = mp?.tmdb, tmdb > 0 {
+          heroBadge("TMDB \(String(format: "%.1f", tmdb))", fill: Color(red: 0.05, green: 0.56, blue: 0.72).opacity(0.86))
+        }
+        if let bgm = mp?.bangumi, bgm > 0 {
+          heroBadge("BGM \(String(format: "%.1f", bgm))", fill: Color(red: 0.88, green: 0.34, blue: 0.52).opacity(0.86))
+        }
+        if let imdb = mp?.imdb, imdb > 0 {
+          heroBadge("IMDb \(String(format: "%.1f", imdb))", fill: Color(red: 0.76, green: 0.58, blue: 0.06).opacity(0.90))
+        }
+        if effectiveRt > 0 {
+          heroBadge("烂番茄 \(effectiveRt)%", fill: Color.red.opacity(0.82))
+        }
+        if let rtAud = mp?.rtAudience, rtAud > 0 {
+          heroBadge("爆米花 \(rtAud)%", fill: Color.orange.opacity(0.80))
+        }
+        if let mc = mp?.metacritic, mc > 0 {
+          heroBadge("MC \(mc)", fill: Color.green.opacity(0.76))
+        }
+        if let trakt = mp?.trakt, trakt > 0 {
+          heroBadge("Trakt \(String(format: "%.1f", trakt))", fill: Color.purple.opacity(0.78))
         }
         if !video.year.isEmpty {
           heroBadge(video.year)

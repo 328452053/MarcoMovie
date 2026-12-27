@@ -29,20 +29,46 @@ private struct MarcoFavoriteUpdatesBannerShelf: View {
     VStack(alignment: .leading, spacing: 14) {
       HStack(spacing: 10) {
         HStack(spacing: 7) {
-          Image(systemName: "bell.badge.fill")
+          Image(systemName: updates.isEmpty ? "calendar.badge.clock" : "bell.badge.fill")
             .font(.system(size: 15, weight: .bold))
-            .foregroundStyle(Color.orange)
-          Text("追更提醒")
+            .foregroundStyle(updates.isEmpty ? Color.cyan : Color.orange)
+          Text(updates.isEmpty ? "追更与追番日历" : "追更提醒")
             .font(.system(size: 20, weight: .bold, design: .rounded))
-          Text("\(updates.count) 部有更新")
-            .font(.system(size: 11.5, weight: .bold, design: .rounded))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 8.5)
-            .padding(.vertical, 3)
-            .background(Color.orange, in: Capsule())
+          if !updates.isEmpty {
+            Text("\(updates.count) 部有更新")
+              .font(.system(size: 11.5, weight: .bold, design: .rounded))
+              .foregroundStyle(.white)
+              .padding(.horizontal, 8.5)
+              .padding(.vertical, 3)
+              .background(Color.orange, in: Capsule())
+          } else if !store.favorites.isEmpty {
+            Text("已追踪 \(store.favorites.count) 部收藏")
+              .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 8.5)
+              .padding(.vertical, 3)
+              .background(Color.primary.opacity(0.08), in: Capsule())
+          }
         }
 
         Spacer()
+
+        Button {
+          store.showFollowCalendarSheet = true
+        } label: {
+          HStack(spacing: 5) {
+            Image(systemName: "calendar")
+              .font(.system(size: 11, weight: .semibold))
+            Text("追番日历")
+              .font(.system(size: 12, weight: .semibold))
+          }
+          .foregroundStyle(Color.cyan)
+          .padding(.horizontal, 11)
+          .padding(.vertical, 5.5)
+          .background(Color.cyan.opacity(isDark ? 0.16 : 0.12), in: Capsule())
+          .overlay(Capsule().strokeBorder(Color.cyan.opacity(0.35), lineWidth: 0.7))
+        }
+        .buttonStyle(.plain)
 
         Button {
           Task { await store.checkFavoriteUpdates(force: true) }
@@ -65,51 +91,358 @@ private struct MarcoFavoriteUpdatesBannerShelf: View {
         .buttonStyle(.plain)
         .disabled(store.isCheckingFavoriteUpdates)
 
-        Button {
-          Task { await store.markAllFavoriteUpdatesRead() }
-        } label: {
-          Text("全部已读")
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 5.5)
-            .background(marcoDiscoverGlassFill(isDark: isDark), in: Capsule())
-            .overlay(Capsule().strokeBorder(marcoDiscoverGlassBorder(isDark: isDark), lineWidth: 0.7))
+        if !updates.isEmpty {
+          Button {
+            Task { await store.markAllFavoriteUpdatesRead() }
+          } label: {
+            Text("全部已读")
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 11)
+              .padding(.vertical, 5.5)
+              .background(marcoDiscoverGlassFill(isDark: isDark), in: Capsule())
+              .overlay(Capsule().strokeBorder(marcoDiscoverGlassBorder(isDark: isDark), lineWidth: 0.7))
+          }
+          .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
       }
       .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
 
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 14) {
-          ForEach(updates) { item in
-            MarcoFavoriteUpdateCard(
-              item: item,
-              onOpen: {
-                let targetVideo = MarcoVideo(
-                  id: item.videoId,
-                  siteKey: item.site,
-                  title: item.title,
-                  poster: item.poster,
-                  remarks: item.latestEpisodeLabel
-                )
-                Task {
-                  await store.markFavoriteUpdateRead(siteKey: item.site, videoId: item.videoId)
+      if !updates.isEmpty {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 14) {
+            ForEach(updates) { item in
+              MarcoFavoriteUpdateCard(
+                item: item,
+                onOpen: {
+                  let targetVideo = MarcoVideo(
+                    id: item.videoId,
+                    siteKey: item.site,
+                    title: item.title,
+                    poster: item.poster,
+                    remarks: item.latestEpisodeLabel
+                  )
+                  Task {
+                    await store.markFavoriteUpdateRead(siteKey: item.site, videoId: item.videoId)
+                  }
+                  store.openDetail(video: targetVideo, resolveCurated: false)
+                },
+                onDismiss: {
+                  Task {
+                    await store.markFavoriteUpdateRead(siteKey: item.site, videoId: item.videoId)
+                  }
                 }
-                store.openDetail(video: targetVideo, resolveCurated: false)
-              },
-              onDismiss: {
-                Task {
-                  await store.markFavoriteUpdateRead(siteKey: item.site, videoId: item.videoId)
-                }
+              )
+            }
+          }
+          .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
+          .padding(.vertical, 4)
+        }
+      }
+    }
+  }
+}
+
+// MARK: - Unified Weekly Follow & Airing Calendar Sheet
+
+@MainActor
+struct MarcoFollowCalendarSheet: View {
+  @ObservedObject var store: MarcoAppStore
+  @Environment(\.dismiss) private var dismiss
+  @Environment(\.colorScheme) private var colorScheme
+
+  @State private var selectedWeekday: Int = 1
+  @State private var onlyPersonalFollows: Bool = false
+  @State private var initializedDay: Bool = false
+
+  private static let weekdayTitles: [(id: Int, short: String)] = [
+    (1, "周一"),
+    (2, "周二"),
+    (3, "周三"),
+    (4, "周四"),
+    (5, "周五"),
+    (6, "周六"),
+    (7, "周日"),
+  ]
+
+  private var dayEntries: [MarcoFollowCalendarEntry] {
+    store.followCalendarEntries.filter { entry in
+      entry.weekday == selectedWeekday && (!onlyPersonalFollows || entry.isPersonalFollow)
+    }
+  }
+
+  private func hasPersonalFollow(on weekday: Int) -> Bool {
+    store.followCalendarEntries.contains { $0.weekday == weekday && $0.isPersonalFollow }
+  }
+
+  private func hasNewUpdate(on weekday: Int) -> Bool {
+    store.followCalendarEntries.contains { $0.weekday == weekday && $0.hasNewUpdate }
+  }
+
+  var body: some View {
+    let isDark = colorScheme == .dark
+    VStack(spacing: 0) {
+      // Header
+      HStack(spacing: 12) {
+        Image(systemName: "calendar.badge.clock")
+          .font(.system(size: 18, weight: .bold))
+          .foregroundStyle(Color.cyan)
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 8) {
+            Text("追番日历与收藏追更")
+              .font(.system(size: 17, weight: .bold, design: .rounded))
+            let unread = store.unreadFavoriteUpdates.count
+            if unread > 0 {
+              Text("\(unread) 部收藏有更新")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7.5)
+                .padding(.vertical, 2)
+                .background(Color.orange, in: Capsule())
+            }
+          }
+          Text("已自动融合本地收藏追更、Bangumi 每日放送与个人在追列表；点击已收藏剧集直达详情，其他番剧一键全网搜源")
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+        }
+        Spacer()
+        Button {
+          Task {
+            await store.checkFavoriteUpdates(force: true)
+            await store.fetchFollowCalendar(forceRefresh: true)
+          }
+        } label: {
+          HStack(spacing: 5) {
+            if store.isLoadingFollowCalendar || store.isCheckingFavoriteUpdates {
+              ProgressView().controlSize(.small)
+            } else {
+              Image(systemName: "arrow.clockwise")
+            }
+            Text("刷新")
+          }
+        }
+        .controlSize(.small)
+        .disabled(store.isLoadingFollowCalendar)
+
+        Button {
+          dismiss()
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .font(.system(size: 18))
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+      }
+      .padding(.horizontal, 20)
+      .padding(.vertical, 14)
+
+      Divider()
+
+      // Weekday bar + filter segmented toggle
+      HStack(spacing: 8) {
+        ForEach(Self.weekdayTitles, id: \.id) { day in
+          let isSelected = selectedWeekday == day.id
+          let isToday = store.followCalendarTodayWeekday == day.id
+          let hasUpdate = hasNewUpdate(on: day.id)
+          let hasFollow = hasPersonalFollow(on: day.id)
+          Button {
+            selectedWeekday = day.id
+          } label: {
+            HStack(spacing: 4) {
+              Text(isToday ? "\(day.short)·今" : day.short)
+                .font(.system(size: 12.5, weight: isSelected ? .bold : .medium))
+              if hasUpdate {
+                Circle().fill(Color.orange).frame(width: 6, height: 6)
+              } else if hasFollow {
+                Circle().fill(Color.cyan).frame(width: 5.5, height: 5.5)
               }
+            }
+            .foregroundStyle(isSelected ? Color.white : Color.primary)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(
+              isSelected
+                ? AnyShapeStyle(Color.accentColor)
+                : AnyShapeStyle(marcoDiscoverGlassFill(isDark: isDark)),
+              in: Capsule()
+            )
+          }
+          .buttonStyle(.plain)
+        }
+
+        Spacer()
+
+        Picker("", selection: $onlyPersonalFollows) {
+          Text("全部放送").tag(false)
+          Text("我的收藏与在追").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 196)
+      }
+      .padding(.horizontal, 20)
+      .padding(.vertical, 12)
+
+      Divider()
+
+      // Content grid
+      Group {
+        if store.isLoadingFollowCalendar && store.followCalendarEntries.isEmpty {
+          VStack(spacing: 10) {
+            ProgressView()
+            Text("正在加载本周放送与收藏追更…")
+              .font(.system(size: 13))
+              .foregroundStyle(.secondary)
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if dayEntries.isEmpty {
+          VStack(spacing: 10) {
+            Image(systemName: onlyPersonalFollows ? "star.slash" : "calendar.badge.exclamationmark")
+              .font(.system(size: 30))
+              .foregroundStyle(.secondary.opacity(0.65))
+            Text(
+              onlyPersonalFollows
+                ? "这一天暂无已收藏或在追的更新剧集，可切换「全部放送」或到设置中绑定 Bangumi / Trakt"
+                : "这一天暂无放送数据，请点击右上角刷新重试"
+            )
+            .font(.system(size: 13))
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 40)
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+          ScrollView {
+            LazyVGrid(
+              columns: [GridItem(.adaptive(minimum: 270, maximum: 360), spacing: 14)],
+              spacing: 14
+            ) {
+              ForEach(dayEntries) { entry in
+                followCalendarCard(entry: entry, isDark: isDark)
+              }
+            }
+            .padding(20)
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    .frame(width: 820, height: 600)
+    .task {
+      if !initializedDay {
+        initializedDay = true
+        selectedWeekday = store.followCalendarTodayWeekday
+      }
+      await store.fetchFollowCalendar(forceRefresh: false)
+      selectedWeekday = store.followCalendarTodayWeekday
+    }
+  }
+
+  private func followCalendarCard(entry: MarcoFollowCalendarEntry, isDark: Bool) -> some View {
+    Button {
+      if entry.isFavoriteMatch && !entry.favoriteSiteKey.isEmpty && !entry.favoriteVideoId.isEmpty {
+        if entry.hasNewUpdate {
+          Task {
+            await store.markFavoriteUpdateRead(
+              siteKey: entry.favoriteSiteKey,
+              videoId: entry.favoriteVideoId
             )
           }
         }
-        .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-        .padding(.vertical, 4)
+        dismiss()
+        let v = MarcoVideo(
+          id: entry.favoriteVideoId,
+          siteKey: entry.favoriteSiteKey,
+          title: entry.title,
+          poster: entry.posterUrl,
+          remarks: entry.latestEpisodeLabel
+        )
+        store.openDetail(video: v, resolveCurated: false)
+      } else {
+        dismiss()
+        store.selectedSection = .search
+        Task { await store.startGlobalSearch(entry.title) }
       }
+    } label: {
+      HStack(spacing: 12) {
+        MarcoPosterImageView(
+          urlString: entry.posterUrl,
+          title: entry.title,
+          videoId: entry.favoriteVideoId,
+          siteKey: entry.favoriteSiteKey,
+          cornerRadius: 8,
+          decodeTier: .card
+        )
+        .frame(width: 56, height: 78)
+
+        VStack(alignment: .leading, spacing: 5) {
+          HStack(spacing: 6) {
+            Text(entry.title)
+              .font(.system(size: 13.5, weight: .bold))
+              .foregroundStyle(.primary)
+              .lineLimit(2)
+              .multilineTextAlignment(.leading)
+            Spacer(minLength: 2)
+          }
+
+          HStack(spacing: 5) {
+            Text(entry.sourceBadge)
+              .font(.system(size: 10, weight: .bold))
+              .foregroundStyle(badgeColor(for: entry))
+              .padding(.horizontal, 6.5)
+              .padding(.vertical, 2)
+              .background(badgeColor(for: entry).opacity(0.15), in: Capsule())
+
+            if entry.newEpisodeDelta > 0 {
+              Text("+\(entry.newEpisodeDelta)")
+                .font(.system(size: 10, weight: .heavy, design: .rounded))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5.5)
+                .padding(.vertical, 1.5)
+                .background(Color.orange, in: Capsule())
+            }
+
+            if entry.rating > 0 {
+              Text("★ \(String(format: "%.1f", entry.rating))")
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Color.yellow)
+            }
+          }
+
+          Text(entry.subtitle.isEmpty ? "每周放送" : entry.subtitle)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+
+          Text(entry.isFavoriteMatch ? "点击直达收藏剧集详情" : "点击全网搜源播放")
+            .font(.system(size: 10.5))
+            .foregroundStyle(entry.isFavoriteMatch ? Color.cyan : Color.secondary.opacity(0.75))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .padding(10)
+      .background(
+        RoundedRectangle(cornerRadius: 13, style: .continuous)
+          .fill(marcoDiscoverGlassFill(isDark: isDark))
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 13, style: .continuous)
+          .strokeBorder(
+            entry.hasNewUpdate
+              ? Color.orange.opacity(0.55)
+              : (entry.isFavoriteMatch ? Color.cyan.opacity(0.38) : marcoDiscoverGlassBorder(isDark: isDark)),
+            lineWidth: entry.hasNewUpdate ? 1.1 : 0.75
+          )
+      )
     }
+    .buttonStyle(.plain)
+  }
+
+  private func badgeColor(for entry: MarcoFollowCalendarEntry) -> Color {
+    if entry.hasNewUpdate { return .orange }
+    if entry.isFavoriteMatch { return .cyan }
+    if entry.sourceBadge.contains("Trakt") { return .purple }
+    if entry.sourceBadge.contains("Bangumi") { return .pink }
+    return .secondary
   }
 }
 
@@ -775,6 +1108,9 @@ struct MarcoDiscoverView: View {
         .sheet(item: $presentedCollection) { collection in
           MarcoCollectionDetailSheet(store: store, collection: collection)
         }
+        .sheet(isPresented: $store.showFollowCalendarSheet) {
+          MarcoFollowCalendarSheet(store: store)
+        }
       }
     }
     .onAppear {
@@ -803,7 +1139,7 @@ struct MarcoDiscoverView: View {
             .frame(height: MarcoCinemaMetrics.topBarClearance)
         }
 
-        if !store.unreadFavoriteUpdates.isEmpty {
+        if !store.privacyStatus.unlocked {
           MarcoFavoriteUpdatesBannerShelf(store: store)
         }
 

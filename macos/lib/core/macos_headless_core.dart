@@ -21,6 +21,7 @@ import 'cast_avatar_service.dart';
 import 'cloud_media_proxy.dart';
 import 'cms_client.dart';
 import 'cms_parser.dart';
+import 'cross_source_history_merger.dart';
 import 'csp_bridge.dart';
 import 'curated_discovery.dart';
 import 'danmu/block_filter.dart';
@@ -39,6 +40,7 @@ import 'media_badges.dart';
 import 'models.dart';
 import 'netdisk_service.dart';
 import 'netdisk_session.dart';
+import 'online_subtitle_service.dart';
 import 'quark_account.dart';
 import 'quark_drive.dart';
 import 'remote_notice.dart';
@@ -51,6 +53,7 @@ import 'stylized_clearlogo_service.dart';
 import 'subscription_refresh_service.dart';
 import 'subtitle_layout.dart';
 import 'tmdb_service.dart';
+import 'tracking_rating_service.dart';
 import '../ui/poster_image.dart' show PosterLoader;
 
 typedef MacosCoreEventSink = void Function(String eventJson);
@@ -788,6 +791,30 @@ class MacosHeadlessCoreBridge {
         return _rpcDanmuSaveSettings(args);
       case 'danmuValidateBlockRule':
         return _rpcDanmuValidateBlockRule(args);
+
+      // 7b. Online Subtitle Search & Staging
+      case 'subtitleOnlineConfigGet':
+        return _rpcSubtitleOnlineConfigGet();
+      case 'subtitleOnlineConfigSave':
+        return _rpcSubtitleOnlineConfigSave(args);
+      case 'subtitleOnlineSearch':
+        return _rpcSubtitleOnlineSearch(args);
+      case 'subtitleOnlineDownload':
+        return _rpcSubtitleOnlineDownload(args);
+
+      // 7c. Multi-Platform Ratings & Weekly Follow Calendar
+      case 'trackingConfigGet':
+        return _rpcTrackingConfigGet();
+      case 'trackingConfigSave':
+        return _rpcTrackingConfigSave(args);
+      case 'trackingTestMdblist':
+        return _rpcTrackingTestMdblist(args);
+      case 'trackingClearMdblistCache':
+        return _rpcTrackingClearMdblistCache();
+      case 'trackingLookupRatings':
+        return _rpcTrackingLookupRatings(args);
+      case 'trackingFetchCalendar':
+        return _rpcTrackingFetchCalendar(args);
 
       // 8. Favorites, History & Downloads
       case 'toggleFavorite':
@@ -3188,13 +3215,6 @@ class MacosHeadlessCoreBridge {
         }
       }());
     }
-    WatchHistoryEntry? historyItem;
-    for (final h in storage.getWatchHistory(forPrivate: isPrivate)) {
-      if (h.site == resolvedSite.key && h.id == detailedVideo.id) {
-        historyItem = h;
-        break;
-      }
-    }
     final skipIntro = storage.getVideoSkipIntroSec(
       resolvedSite.key,
       detailedVideo.id,
@@ -3210,6 +3230,42 @@ class MacosHeadlessCoreBridge {
       detailedVideo.id,
       isPrivate: resolvedSite.isEffectivelyPrivate,
     );
+
+    var detailTmdbKey = '';
+    var detailDoubanId = '';
+    if (scrapeOverride != null) {
+      if (scrapeOverride.source == 'tmdb' &&
+          scrapeOverride.subjectId.trim().isNotEmpty) {
+        final rawSub = scrapeOverride.subjectId.trim().toLowerCase();
+        detailTmdbKey = rawSub.contains(':')
+            ? WatchHistoryEntry.sanitizeTmdbKey(rawSub)
+            : WatchHistoryEntry.sanitizeTmdbKey(
+                '${scrapeOverride.isTv ? 'tv' : 'movie'}:$rawSub',
+              );
+      } else if (scrapeOverride.source == 'douban') {
+        detailDoubanId =
+            WatchHistoryEntry.sanitizeDoubanId(scrapeOverride.subjectId);
+      }
+    }
+    final bookmarkMatch = CrossSourceHistoryMerger.findBestBookmarkForVideo(
+      storage.getWatchHistory(forPrivate: isPrivate),
+      siteKey: resolvedSite.key,
+      videoId: detailedVideo.id,
+      title: detailedVideo.title,
+      tmdbKey: detailTmdbKey,
+      doubanId: detailDoubanId,
+      year: detailedVideo.year,
+      mergeAcrossSources: storage.historyCrossSourceMerge,
+    );
+    final historyItem = bookmarkMatch?.bookmark;
+    final crossSourceFromSite =
+        (bookmarkMatch != null && bookmarkMatch.fromCrossSource)
+            ? bookmarkMatch.bookmark.site
+            : '';
+    final crossSourceMatchLabel =
+        (bookmarkMatch != null && bookmarkMatch.fromCrossSource)
+            ? CrossSourceHistoryMerger.matchBadgeLabel(bookmarkMatch.matchKind)
+            : '';
 
     final serializedVideo = await _serializeVideo(
       detailedVideo,
@@ -3229,6 +3285,8 @@ class MacosHeadlessCoreBridge {
       'video': serializedVideo,
       'isFavorite': isFav,
       'history': historyItem?.toJson(),
+      'crossSourceResumeFromSite': crossSourceFromSite,
+      'crossSourceMatchLabel': crossSourceMatchLabel,
       'skipIntroSec': skipIntro,
       'skipOutroSec': skipOutro,
       'scrapeOverride': scrapeOverride != null
@@ -5304,20 +5362,43 @@ class MacosHeadlessCoreBridge {
 
       var resumePositionMs = 0;
       if (!isLive && !ignoreResume && videoId.isNotEmpty) {
-        for (final h in storage.getWatchHistory(forPrivate: isSitePrivate)) {
-          if (h.site == resolvedSiteKey && h.id == videoId) {
-            if (h.matchesEpisode(
-              candidateLineName: lineName,
-              candidateEpisodeName: episode.name,
-              candidateEpisodeUrl: episode.url,
-              candidateIndex: episodeIndex,
-              candidateEpisodeNumber: episode.sourceEpisodeNumber,
-              candidateSeasonNumber: episode.sourceSeasonNumber,
-            )) {
-              resumePositionMs = h.resumePosition;
-            }
-            break;
+        final ov = storage.getSeriesScrapeOverride(
+          resolvedSiteKey,
+          videoId,
+          isPrivate: isSitePrivate,
+        );
+        var playTmdbKey = '';
+        var playDoubanId = '';
+        if (ov != null) {
+          if (ov.source == 'tmdb' && ov.subjectId.trim().isNotEmpty) {
+            final rawSub = ov.subjectId.trim().toLowerCase();
+            playTmdbKey = rawSub.contains(':')
+                ? WatchHistoryEntry.sanitizeTmdbKey(rawSub)
+                : WatchHistoryEntry.sanitizeTmdbKey(
+                    '${ov.isTv ? 'tv' : 'movie'}:$rawSub',
+                  );
+          } else if (ov.source == 'douban') {
+            playDoubanId = WatchHistoryEntry.sanitizeDoubanId(ov.subjectId);
           }
+        }
+        final epMatch = CrossSourceHistoryMerger.findBestBookmarkForEpisode(
+          storage.getWatchHistory(forPrivate: isSitePrivate),
+          siteKey: resolvedSiteKey,
+          videoId: videoId,
+          title: title,
+          lineName: lineName,
+          episodeName: episode.name,
+          episodeUrl: episode.url,
+          episodeIndex: episodeIndex,
+          episodeNumber: episode.sourceEpisodeNumber,
+          seasonNumber: episode.sourceSeasonNumber,
+          tmdbKey: playTmdbKey,
+          doubanId: playDoubanId,
+          year: ov?.matchedYear ?? '',
+          mergeAcrossSources: storage.historyCrossSourceMerge,
+        );
+        if (epMatch != null) {
+          resumePositionMs = epMatch.resumePositionMs;
         }
       }
 
@@ -6179,7 +6260,19 @@ class MacosHeadlessCoreBridge {
     if (siteKey.isNotEmpty &&
         videoId.isNotEmpty &&
         _isSitePrivate(siteKey) == _privateUnlocked) {
-      await storage.removeWatchHistoryItem(siteKey, videoId);
+      final matching = CrossSourceHistoryMerger.matchingEntriesForRemoval(
+        _activeSpaceWatchHistory(),
+        siteKey: siteKey,
+        videoId: videoId,
+        mergeAcrossSources: storage.historyCrossSourceMerge,
+      );
+      if (matching.isNotEmpty) {
+        for (final entry in matching) {
+          await storage.removeWatchHistoryItem(entry.site, entry.id);
+        }
+      } else {
+        await storage.removeWatchHistoryItem(siteKey, videoId);
+      }
     }
     return <String, dynamic>{'history': _serializeHistory()};
   }
@@ -7073,6 +7166,14 @@ class MacosHeadlessCoreBridge {
         _bool(patch, 'favoriteUpdateCheckEnabled', true),
       );
     }
+    if (patch.containsKey('historyCrossSourceMerge')) {
+      await storage.setHistoryCrossSourceMerge(
+        _bool(patch, 'historyCrossSourceMerge', true),
+      );
+      emitEvent('historyChanged', <String, dynamic>{
+        'history': _serializeHistory(),
+      });
+    }
     if (patch.containsKey('nextEpisodePrebufferEnabled')) {
       await storage.setNextEpisodePrebufferEnabled(
         _bool(patch, 'nextEpisodePrebufferEnabled', false),
@@ -7938,6 +8039,268 @@ class MacosHeadlessCoreBridge {
     return '${trimmed.substring(0, 4)}••••${trimmed.substring(trimmed.length - 4)}';
   }
 
+  // ---------------------------------------------------------------------------
+  // 7b. Online Subtitle Search & Download Staging
+  // ---------------------------------------------------------------------------
+
+  Map<String, dynamic> _serializeOnlineSubtitleConfig() => <String, dynamic>{
+        'hasAssrtToken': storage.assrtToken.isNotEmpty,
+        'assrtTokenMasked': _maskSecret(storage.assrtToken),
+        'hasOpenSubtitlesKey': storage.openSubtitlesApiKey.isNotEmpty,
+        'openSubtitlesKeyMasked': _maskSecret(storage.openSubtitlesApiKey),
+      };
+
+  Future<Map<String, dynamic>> _rpcSubtitleOnlineConfigGet() async {
+    return _serializeOnlineSubtitleConfig();
+  }
+
+  Future<Map<String, dynamic>> _rpcSubtitleOnlineConfigSave(
+    Map<String, dynamic> args,
+  ) async {
+    if (_bool(args, 'clearAssrtToken', false)) {
+      await storage.setAssrtToken('');
+    } else if (args.containsKey('assrtToken')) {
+      final token = _str(args, 'assrtToken').trim();
+      if (token.isNotEmpty) {
+        await storage.setAssrtToken(token);
+      }
+    }
+    if (_bool(args, 'clearOpenSubtitlesKey', false)) {
+      await storage.setOpenSubtitlesApiKey('');
+    } else if (args.containsKey('openSubtitlesApiKey')) {
+      final key = _str(args, 'openSubtitlesApiKey').trim();
+      if (key.isNotEmpty) {
+        await storage.setOpenSubtitlesApiKey(key);
+      }
+    }
+    return _serializeOnlineSubtitleConfig();
+  }
+
+  Future<Map<String, dynamic>> _rpcSubtitleOnlineSearch(
+    Map<String, dynamic> args,
+  ) async {
+    final query = _str(args, 'query');
+    final manualQuery = _bool(args, 'manualQuery', false);
+    final res = await OnlineSubtitleService.search(
+      query: query,
+      manualQuery: manualQuery,
+      assrtToken: storage.assrtToken,
+      openSubtitlesApiKey: storage.openSubtitlesApiKey,
+    );
+    return res.toJson();
+  }
+
+  Future<Map<String, dynamic>> _rpcSubtitleOnlineDownload(
+    Map<String, dynamic> args,
+  ) async {
+    final provider = _str(args, 'provider').trim();
+    final id = _str(args, 'id').trim();
+    final title = _str(args, 'title').trim();
+    final language = _str(args, 'language').trim();
+    final format = _str(args, 'format', 'SRT').trim();
+    if (provider.isEmpty || id.isEmpty) {
+      throw const _RpcException('invalid_args', '缺少在线字幕候选参数');
+    }
+    final cacheDir = await getTemporaryDirectory();
+    final staged = await OnlineSubtitleService.downloadAndStage(
+      candidate: OnlineSubtitleCandidate(
+        provider: provider,
+        id: id,
+        title: title,
+        language: language,
+        format: format,
+      ),
+      cacheDir: cacheDir,
+      assrtToken: storage.assrtToken,
+      openSubtitlesApiKey: storage.openSubtitlesApiKey,
+    );
+    return staged.toJson();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 7c. Multi-Platform Ratings & Weekly Follow Calendar
+  // ---------------------------------------------------------------------------
+
+  Map<String, dynamic> _serializeTrackingConfig() => <String, dynamic>{
+        'hasMdblistKey': storage.mdblistApiKey.isNotEmpty,
+        'mdblistKeyMasked': _maskSecret(storage.mdblistApiKey),
+        'bangumiUsername': storage.bangumiUsername,
+        'hasBangumiToken': storage.bangumiToken.isNotEmpty,
+        'bangumiTokenMasked': _maskSecret(storage.bangumiToken),
+        'hasTraktClientId': storage.traktClientId.isNotEmpty,
+        'traktClientIdMasked': _maskSecret(storage.traktClientId),
+        'hasTraktToken': storage.traktToken.isNotEmpty,
+        'traktTokenMasked': _maskSecret(storage.traktToken),
+      };
+
+  Future<Map<String, dynamic>> _rpcTrackingConfigGet() async {
+    return _serializeTrackingConfig();
+  }
+
+  Future<Map<String, dynamic>> _rpcTrackingConfigSave(
+    Map<String, dynamic> args,
+  ) async {
+    if (_bool(args, 'clearMdblistKey', false)) {
+      await storage.setMdblistApiKey('');
+    } else if (args.containsKey('mdblistApiKey')) {
+      final k = _str(args, 'mdblistApiKey').trim();
+      if (k.isNotEmpty) await storage.setMdblistApiKey(k);
+    }
+    if (args.containsKey('bangumiUsername')) {
+      await storage.setBangumiUsername(_str(args, 'bangumiUsername'));
+    }
+    if (_bool(args, 'clearBangumiToken', false)) {
+      await storage.setBangumiToken('');
+    } else if (args.containsKey('bangumiToken')) {
+      final t = _str(args, 'bangumiToken').trim();
+      if (t.isNotEmpty) await storage.setBangumiToken(t);
+    }
+    if (_bool(args, 'clearTrakt', false)) {
+      await storage.setTraktClientId('');
+      await storage.setTraktToken('');
+    } else {
+      if (args.containsKey('traktClientId')) {
+        final cid = _str(args, 'traktClientId').trim();
+        if (cid.isNotEmpty) await storage.setTraktClientId(cid);
+      }
+      if (args.containsKey('traktToken')) {
+        final tok = _str(args, 'traktToken').trim();
+        if (tok.isNotEmpty) await storage.setTraktToken(tok);
+      }
+    }
+    return _serializeTrackingConfig();
+  }
+
+  Future<Map<String, dynamic>> _rpcTrackingTestMdblist(
+    Map<String, dynamic> args,
+  ) async {
+    final overrideKey = _str(args, 'mdblistApiKey').trim();
+    final key = overrideKey.isNotEmpty ? overrideKey : storage.mdblistApiKey;
+    final res = await TrackingRatingService.testMdblistConnectivity(key);
+    return <String, dynamic>{
+      'ok': res.ok,
+      'message': res.message,
+      'latencyMs': res.latencyMs,
+    };
+  }
+
+  Future<Map<String, dynamic>> _rpcTrackingClearMdblistCache() async {
+    final cacheDir = await getTemporaryDirectory();
+    await TrackingRatingService.clearMdblistCache(cacheDir: cacheDir);
+    return const <String, dynamic>{'success': true};
+  }
+
+  Future<Map<String, dynamic>> _rpcTrackingLookupRatings(
+    Map<String, dynamic> args,
+  ) async {
+    final title = _str(args, 'title').trim();
+    final originalTitle = _str(args, 'originalTitle').trim();
+    final year = _str(args, 'year').trim();
+    final siteKey = _str(args, 'siteKey').trim();
+    final videoId = _str(args, 'videoId').trim();
+    var tmdbId = _int(args, 'tmdbId', 0);
+    var isTv = _bool(args, 'isTv', true);
+    var knownTmdb = _double(args, 'knownTmdb', 0);
+    final knownDouban = _double(args, 'knownDouban', 0);
+
+    // Enrich tmdbId & knownTmdb from saved scrape override or cached TMDB lookup.
+    if (siteKey.isNotEmpty && videoId.isNotEmpty) {
+      final ov = storage.getSeriesScrapeOverride(
+        siteKey,
+        videoId,
+        isPrivate: _isSitePrivate(siteKey),
+      );
+      if (ov != null && ov.source == 'tmdb' && tmdbId <= 0) {
+        final rawId = ov.subjectId.trim().replaceFirst(RegExp(r'^(?:tv|movie):'), '');
+        tmdbId = int.tryParse(rawId) ?? 0;
+        isTv = ov.isTv;
+      }
+    }
+    if ((tmdbId <= 0 || knownTmdb <= 0) && title.isNotEmpty) {
+      var tmdbMatch = TmdbArtworkService.instance.peekCachedArtwork(
+        title: title,
+        year: year,
+        preferTv: isTv,
+      );
+      if (tmdbMatch == null && TmdbArtworkService.currentConfig.isConfigured) {
+        try {
+          tmdbMatch = await TmdbArtworkService.instance
+              .resolveArtwork(
+                title,
+                year: year,
+                preferTv: isTv ? true : null,
+                fetchLandscapePoster: false,
+              )
+              .timeout(const Duration(seconds: 4));
+        } catch (_) {}
+      }
+      if (tmdbMatch != null) {
+        if (tmdbId <= 0 && tmdbMatch.tmdbId > 0) {
+          tmdbId = tmdbMatch.tmdbId;
+          isTv = tmdbMatch.mediaType == 'tv';
+        }
+        final va = tmdbMatch.voteAverage;
+        if (knownTmdb <= 0 && va != null && va > 0) {
+          knownTmdb = va;
+        }
+      }
+    }
+
+    Directory? cacheDir;
+    if (!_privateUnlocked) {
+      try {
+        cacheDir = await getTemporaryDirectory();
+      } catch (_) {}
+    }
+
+    final rating = await TrackingRatingService.lookupRatings(
+      rawTitle: title,
+      originalTitle: originalTitle,
+      year: year,
+      tmdbId: tmdbId,
+      isTv: isTv,
+      knownTmdb: knownTmdb,
+      knownDouban: knownDouban,
+      mdblistApiKey: storage.mdblistApiKey,
+      bangumiToken: storage.bangumiToken,
+      cacheDir: cacheDir,
+    );
+    return rating.toJson();
+  }
+
+  Future<Map<String, dynamic>> _rpcTrackingFetchCalendar(
+    Map<String, dynamic> args,
+  ) async {
+    final forceRefresh = _bool(args, 'forceRefresh', false);
+    final baseEntries = await TrackingRatingService.fetchFollowCalendar(
+      bangumiUsername: storage.bangumiUsername,
+      bangumiToken: storage.bangumiToken,
+      traktClientId: storage.traktClientId,
+      traktToken: storage.traktToken,
+      forceRefresh: forceRefresh,
+    );
+    final merged = _privateUnlocked
+        ? baseEntries
+        : TrackingRatingService.mergeWithFavorites(
+            baseEntries: baseEntries,
+            favorites: storage.getFavorites(forPrivate: false),
+            updateRecords: storage.getFavoriteUpdateRecords(),
+          );
+    return <String, dynamic>{
+      'todayWeekday': DateTime.now().weekday,
+      'entries': [
+        for (final e in merged)
+          <String, dynamic>{
+            ...e.toJson(),
+            'posterUrl': rewriteTmdbImageUrlToActiveMirror(
+              e.posterUrl,
+              preferLandscape: false,
+            ),
+          },
+      ],
+    };
+  }
+
   Map<String, dynamic> _serializeTmdbConfig({bool includeRawKey = false}) {
     return <String, dynamic>{
       'enabled': storage.tmdbEnabled,
@@ -8332,9 +8695,10 @@ class MacosHeadlessCoreBridge {
   }
 
   List<Map<String, dynamic>> _serializeHistory() =>
-      _activeSpaceWatchHistory()
-          .map((h) => _rewritePosterField(h.toJson()))
-          .toList();
+      CrossSourceHistoryMerger.collapseForDisplay(
+        _activeSpaceWatchHistory(),
+        mergeAcrossSources: storage.historyCrossSourceMerge,
+      ).map((h) => _rewritePosterField(h.toJson())).toList();
 
   List<Map<String, dynamic>> _serializeDownloads() => [
         for (final t in downloadService.tasks)
@@ -8512,6 +8876,7 @@ class MacosHeadlessCoreBridge {
       'singleClickPlayPause': storage.singleClickPlayPause,
       'autoMountEmbeddedSubtitles': storage.autoMountEmbeddedSubtitles,
       'favoriteUpdateCheckEnabled': storage.favoriteUpdateCheckEnabled,
+      'historyCrossSourceMerge': storage.historyCrossSourceMerge,
       'nextEpisodePrebufferEnabled': storage.nextEpisodePrebufferEnabled,
       'nextEpisodePrebufferTriggerSec': storage.nextEpisodePrebufferTriggerSec,
       'nextEpisodePrebufferMaxMb': storage.nextEpisodePrebufferMaxMb,

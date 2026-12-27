@@ -4256,6 +4256,23 @@ final class MarcoAppStore: ObservableObject {
   @Published var isTestingTmdb = false
   @Published var lastTmdbTestResult: MarcoTmdbTestResult? = nil
 
+  // Online Subtitle Search & Staging
+  @Published var onlineSubtitleConfig = MarcoOnlineSubtitleConfig()
+  @Published var isSavingOnlineSubtitleConfig = false
+
+  // Multi-Platform Ratings & Weekly Follow Calendar
+  @Published var trackingConfig = MarcoTrackingConfig()
+  @Published var isSavingTrackingConfig = false
+  @Published var isTestingMdblist = false
+  @Published var lastMdblistTestResult: MarcoMdblistTestResult? = nil
+  @Published var followCalendarEntries: [MarcoFollowCalendarEntry] = []
+  @Published var followCalendarTodayWeekday: Int = {
+    let dow = Calendar.current.component(.weekday, from: Date())
+    return dow == 1 ? 7 : (dow - 1)
+  }()
+  @Published var isLoadingFollowCalendar = false
+  @Published var showFollowCalendarSheet = false
+
   // Status Toast
   @Published var toastMessage: String?
   @Published var toastIsError = false
@@ -5167,6 +5184,10 @@ final class MarcoAppStore: ObservableObject {
       }
       Task { @MainActor [weak self] in
         await self?.loadTmdbConfig()
+      }
+      Task { @MainActor [weak self] in
+        await self?.loadOnlineSubtitleConfig()
+        await self?.loadTrackingConfig()
       }
       Task { @MainActor [weak self] in
         await self?.runStartupWebdavSyncIfEnabled()
@@ -7432,6 +7453,201 @@ final class MarcoAppStore: ObservableObject {
       showToast("清除刮削配置失败：\(error.localizedDescription)", isError: true)
     }
   }
+
+  // MARK: - Online Subtitle Search & Staging
+
+  func loadOnlineSubtitleConfig() async {
+    if let cfg: MarcoOnlineSubtitleConfig = try? await bridge.call("subtitleOnlineConfigGet") {
+      onlineSubtitleConfig = cfg
+    }
+  }
+
+  func saveOnlineSubtitleConfig(
+    assrtToken: String? = nil,
+    openSubtitlesApiKey: String? = nil,
+    clearAssrtToken: Bool = false,
+    clearOpenSubtitlesKey: Bool = false
+  ) async {
+    isSavingOnlineSubtitleConfig = true
+    defer { isSavingOnlineSubtitleConfig = false }
+    var params: [String: Any] = [
+      "clearAssrtToken": clearAssrtToken,
+      "clearOpenSubtitlesKey": clearOpenSubtitlesKey,
+    ]
+    if let token = assrtToken, !token.isEmpty {
+      params["assrtToken"] = token
+    }
+    if let key = openSubtitlesApiKey, !key.isEmpty {
+      params["openSubtitlesApiKey"] = key
+    }
+    do {
+      let updated: MarcoOnlineSubtitleConfig = try await bridge.call(
+        "subtitleOnlineConfigSave",
+        params: params
+      )
+      onlineSubtitleConfig = updated
+      showToast("在线字幕凭据已保存")
+    } catch {
+      showToast("保存在线字幕凭据失败：\(error.localizedDescription)", isError: true)
+    }
+  }
+
+  func searchOnlineSubtitles(
+    query: String,
+    manualQuery: Bool
+  ) async -> MarcoOnlineSubtitleSearchResult {
+    do {
+      return try await bridge.call(
+        "subtitleOnlineSearch",
+        params: ["query": query, "manualQuery": manualQuery]
+      )
+    } catch {
+      return MarcoOnlineSubtitleSearchResult(
+        query: query,
+        candidates: [],
+        configuredProviders: [],
+        message: "在线字幕搜索失败：\(error.localizedDescription)"
+      )
+    }
+  }
+
+  func downloadOnlineSubtitle(
+    candidate: MarcoOnlineSubtitleCandidate
+  ) async throws -> MarcoStagedOnlineSubtitle {
+    return try await bridge.call(
+      "subtitleOnlineDownload",
+      params: [
+        "provider": candidate.provider,
+        "id": candidate.id,
+        "title": candidate.title,
+        "language": candidate.language,
+        "format": candidate.format,
+      ]
+    )
+  }
+
+  // MARK: - Multi-Platform Ratings & Weekly Follow Calendar
+
+  func loadTrackingConfig() async {
+    if let cfg: MarcoTrackingConfig = try? await bridge.call("trackingConfigGet") {
+      trackingConfig = cfg
+    }
+  }
+
+  func saveTrackingConfig(
+    mdblistApiKey: String? = nil,
+    clearMdblistKey: Bool = false,
+    bangumiUsername: String? = nil,
+    bangumiToken: String? = nil,
+    clearBangumiToken: Bool = false,
+    traktClientId: String? = nil,
+    traktToken: String? = nil,
+    clearTrakt: Bool = false
+  ) async {
+    isSavingTrackingConfig = true
+    defer { isSavingTrackingConfig = false }
+    var params: [String: Any] = [
+      "clearMdblistKey": clearMdblistKey,
+      "clearBangumiToken": clearBangumiToken,
+      "clearTrakt": clearTrakt,
+    ]
+    if let k = mdblistApiKey, !k.isEmpty { params["mdblistApiKey"] = k }
+    if let u = bangumiUsername { params["bangumiUsername"] = u }
+    if let t = bangumiToken, !t.isEmpty { params["bangumiToken"] = t }
+    if let c = traktClientId, !c.isEmpty { params["traktClientId"] = c }
+    if let tk = traktToken, !tk.isEmpty { params["traktToken"] = tk }
+    do {
+      let updated: MarcoTrackingConfig = try await bridge.call(
+        "trackingConfigSave",
+        params: params
+      )
+      trackingConfig = updated
+      showToast("评分与追番配置已保存")
+    } catch {
+      showToast("保存评分与追番配置失败：\(error.localizedDescription)", isError: true)
+    }
+  }
+
+  func testMdblistConnection(apiKeyOverride: String = "") async {
+    isTestingMdblist = true
+    defer { isTestingMdblist = false }
+    do {
+      let res: MarcoMdblistTestResult = try await bridge.call(
+        "trackingTestMdblist",
+        params: ["mdblistApiKey": apiKeyOverride]
+      )
+      lastMdblistTestResult = res
+      showToast(res.message, isError: !res.ok)
+    } catch {
+      let fail = MarcoMdblistTestResult(
+        ok: false,
+        message: "MDBList 测试失败：\(error.localizedDescription)",
+        latencyMs: 0
+      )
+      lastMdblistTestResult = fail
+      showToast(fail.message, isError: true)
+    }
+  }
+
+  func clearMdblistCache() async {
+    do {
+      try await bridge.callVoid("trackingClearMdblistCache")
+      showToast("已清空 MDBList 评分缓存")
+    } catch {
+      showToast("清空 MDBList 缓存失败：\(error.localizedDescription)", isError: true)
+    }
+  }
+
+  func lookupMultiPlatformRatings(
+    title: String,
+    originalTitle: String = "",
+    year: String = "",
+    siteKey: String = "",
+    videoId: String = "",
+    tmdbId: Int = 0,
+    isTv: Bool = true,
+    knownTmdb: Double = 0,
+    knownDouban: Double = 0
+  ) async -> MarcoMultiPlatformRating? {
+    do {
+      return try await bridge.call(
+        "trackingLookupRatings",
+        params: [
+          "title": title,
+          "originalTitle": originalTitle,
+          "year": year,
+          "siteKey": siteKey,
+          "videoId": videoId,
+          "tmdbId": tmdbId,
+          "isTv": isTv,
+          "knownTmdb": knownTmdb,
+          "knownDouban": knownDouban,
+        ]
+      )
+    } catch {
+      return nil
+    }
+  }
+
+  func fetchFollowCalendar(forceRefresh: Bool = false) async {
+    guard !isLoadingFollowCalendar else { return }
+    isLoadingFollowCalendar = true
+    defer { isLoadingFollowCalendar = false }
+    do {
+      let res: MarcoFollowCalendarResponse = try await bridge.call(
+        "trackingFetchCalendar",
+        params: ["forceRefresh": forceRefresh]
+      )
+      followCalendarEntries = res.entries
+      if res.todayWeekday >= 1 && res.todayWeekday <= 7 {
+        followCalendarTodayWeekday = res.todayWeekday
+      }
+    } catch {
+      if forceRefresh {
+        showToast("刷新追番日历失败：\(error.localizedDescription)", isError: true)
+      }
+    }
+  }
 }
 
 // MARK: - Detail Payload Memberwise Helper
@@ -7443,6 +7659,8 @@ extension MarcoDetailPayload {
     video: MarcoVideo,
     isFavorite: Bool,
     history: MarcoHistoryItem?,
+    crossSourceResumeFromSite: String = "",
+    crossSourceMatchLabel: String = "",
     skipIntroSec: Int,
     skipOutroSec: Int,
     scrapeOverride: MarcoScrapeOverride?,
@@ -7453,6 +7671,8 @@ extension MarcoDetailPayload {
     self.video = video
     self.isFavorite = isFavorite
     self.history = history
+    self.crossSourceResumeFromSite = crossSourceResumeFromSite
+    self.crossSourceMatchLabel = crossSourceMatchLabel
     self.skipIntroSec = skipIntroSec
     self.skipOutroSec = skipOutroSec
     self.scrapeOverride = scrapeOverride

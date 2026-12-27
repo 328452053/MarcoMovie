@@ -233,6 +233,15 @@ class StorageService {
   static const String keyTmdbApiBaseUrl = 'tmdb_api_base_url';
   static const String keyTmdbImageBaseUrl = 'tmdb_image_base_url';
   static const String keyTmdbLanguage = 'tmdb_language';
+  static const String keyHistoryCrossSourceMerge =
+      'history_cross_source_merge';
+  static const String keyAssrtToken = 'online_sub_assrt_token';
+  static const String keyOpenSubtitlesApiKey = 'online_sub_opensubtitles_key';
+  static const String keyMdblistApiKey = 'tracking_mdblist_api_key';
+  static const String keyBangumiUsername = 'tracking_bangumi_username';
+  static const String keyBangumiToken = 'tracking_bangumi_token';
+  static const String keyTraktClientId = 'tracking_trakt_client_id';
+  static const String keyTraktToken = 'tracking_trakt_token';
   static const List<int> allowedDiskCacheMbOptions = <int>[0, 256, 512, 1024, 2048];
   static const int defaultDiskCacheMaxMb = 512;
   static const int maxVideoSkipRecords = 500;
@@ -683,6 +692,12 @@ class StorageService {
       keyPikpakToken,
       keySpiderGatewayToken,
       keyTmdbApiKey,
+      keyAssrtToken,
+      keyOpenSubtitlesApiKey,
+      keyMdblistApiKey,
+      keyBangumiToken,
+      keyTraktClientId,
+      keyTraktToken,
     ]) {
       if (_prefs.containsKey(key)) {
         final plain = _prefs.getString(key) ?? '';
@@ -1144,6 +1159,61 @@ class StorageService {
       _credentialCache[keyTmdbApiKey] ?? _prefs.getString(keyTmdbApiKey) ?? '';
   Future<void> setTmdbApiKey(String value) =>
       _writeSecret(keyTmdbApiKey, value.trim());
+
+  bool get historyCrossSourceMerge =>
+      _prefs.getBool(keyHistoryCrossSourceMerge) ?? true;
+  Future<void> setHistoryCrossSourceMerge(bool value) async {
+    await _prefs.setBool(keyHistoryCrossSourceMerge, value);
+  }
+
+  String get assrtToken =>
+      _credentialCache[keyAssrtToken] ?? _prefs.getString(keyAssrtToken) ?? '';
+  Future<void> setAssrtToken(String value) =>
+      _writeSecret(keyAssrtToken, value.trim());
+
+  String get openSubtitlesApiKey =>
+      _credentialCache[keyOpenSubtitlesApiKey] ??
+      _prefs.getString(keyOpenSubtitlesApiKey) ??
+      '';
+  Future<void> setOpenSubtitlesApiKey(String value) =>
+      _writeSecret(keyOpenSubtitlesApiKey, value.trim());
+
+  String get mdblistApiKey =>
+      _credentialCache[keyMdblistApiKey] ??
+      _prefs.getString(keyMdblistApiKey) ??
+      '';
+  Future<void> setMdblistApiKey(String value) =>
+      _writeSecret(keyMdblistApiKey, value.trim());
+
+  String get bangumiUsername =>
+      (_prefs.getString(keyBangumiUsername) ?? '').trim();
+  Future<void> setBangumiUsername(String value) async {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) {
+      await _prefs.remove(keyBangumiUsername);
+    } else {
+      await _prefs.setString(keyBangumiUsername, trimmed);
+    }
+  }
+
+  String get bangumiToken =>
+      _credentialCache[keyBangumiToken] ??
+      _prefs.getString(keyBangumiToken) ??
+      '';
+  Future<void> setBangumiToken(String value) =>
+      _writeSecret(keyBangumiToken, value.trim());
+
+  String get traktClientId =>
+      _credentialCache[keyTraktClientId] ??
+      _prefs.getString(keyTraktClientId) ??
+      '';
+  Future<void> setTraktClientId(String value) =>
+      _writeSecret(keyTraktClientId, value.trim());
+
+  String get traktToken =>
+      _credentialCache[keyTraktToken] ?? _prefs.getString(keyTraktToken) ?? '';
+  Future<void> setTraktToken(String value) =>
+      _writeSecret(keyTraktToken, value.trim());
 
   bool get tmdbEnabled => _prefs.getBool(keyTmdbEnabled) ?? true;
   Future<void> setTmdbEnabled(bool value) async {

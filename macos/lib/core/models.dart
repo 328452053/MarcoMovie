@@ -1822,6 +1822,28 @@ class WatchHistoryEntry {
     return (season: season, episode: looseFound);
   }
 
+  static String sanitizeTmdbKey(String raw) {
+    final trimmed = raw.trim().toLowerCase();
+    final m = RegExp(r'^(movie|tv):(\d+)$').firstMatch(trimmed);
+    if (m == null) return '';
+    return '${m.group(1)}:${m.group(2)}';
+  }
+
+  static String sanitizeDoubanId(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final m = RegExp(r'(\d{5,12})').firstMatch(trimmed);
+    return m?.group(1) ?? '';
+  }
+
+  static String sanitizeMediaYear(String raw) {
+    final m = RegExp(r'(?<!\d)((?:19|20)\d{2})(?!\d)').firstMatch(raw);
+    return m?.group(1) ?? '';
+  }
+
+  static int? extractEpisodeNumber(String raw) =>
+      extractSeasonAndEpisode(raw).episode;
+
   static bool isGenericEpisodeLabel(String raw) {
     final lower = raw.trim().toLowerCase();
     if (lower.isEmpty) return true;

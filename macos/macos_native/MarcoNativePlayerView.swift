@@ -1675,6 +1675,7 @@ struct MarcoNativePlayerView: View {
   @State private var episodesDescending: Bool = false
   @State private var selectedDanmuCandidateId: String = ""
   @State private var prebufferedEpisodeIndex: Int? = nil
+  @State private var showOnlineSubtitleSheet: Bool = false
 
   @State private var hudAutoHideTask: Task<Void, Never>?
   @State private var pendingSingleClickTask: Task<Void, Never>?
@@ -2083,6 +2084,19 @@ struct MarcoNativePlayerView: View {
       .onDisappear {
         topInsetObserver.detach()
         performFinalTeardown()
+      }
+      .sheet(isPresented: $showOnlineSubtitleSheet) {
+        MarcoOnlineSubtitleSheet(
+          store: store,
+          initialTitle: request.title,
+          episodeHint: currentEpisodeDisplayName,
+          onMountStagedSubtitle: { staged in
+            guard !didTeardown else { return }
+            let url = URL(fileURLWithPath: staged.filePath)
+            controller.addExternalSubtitle(url: url)
+            controller.flashStatusHint("已挂载在线字幕：\(staged.displayName)", durationSeconds: 2.5)
+          }
+        )
       }
       .task(id: playbackTaskKey) {
         await resolveAndOpenCurrentSelection()
@@ -3164,6 +3178,13 @@ struct MarcoNativePlayerView: View {
       }
 
       Divider()
+
+      Button {
+        cancelHudAutoHide()
+        showOnlineSubtitleSheet = true
+      } label: {
+        Label("搜索在线字幕…", systemImage: "magnifyingglass.circle")
+      }
 
       Button {
         openExternalSubtitlePanel()
@@ -4807,5 +4828,227 @@ struct MarcoNativePlayerView: View {
       }
     }
     return nil
+  }
+}
+
+// MARK: - Online Subtitle Search & Mount Sheet
+
+@MainActor
+private struct MarcoOnlineSubtitleSheet: View {
+  @ObservedObject var store: MarcoAppStore
+  let initialTitle: String
+  let episodeHint: String
+  let onMountStagedSubtitle: (MarcoStagedOnlineSubtitle) -> Void
+
+  @Environment(\.dismiss) private var dismiss
+  @State private var queryText: String = ""
+  @State private var isSearching: Bool = false
+  @State private var downloadingCandidateId: String? = nil
+  @State private var candidates: [MarcoOnlineSubtitleCandidate] = []
+  @State private var statusMessage: String = ""
+  @State private var hasSearchedOnce: Bool = false
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 10) {
+        Image(systemName: "captions.bubble.fill")
+          .font(.system(size: 16, weight: .semibold))
+          .foregroundStyle(.cyan)
+        VStack(alignment: .leading, spacing: 2) {
+          Text("搜索在线字幕")
+            .font(.system(size: 16, weight: .bold))
+          Text("支持射手网 (Assrt) 与 OpenSubtitles，自动解压 ZIP 并挂载到当前播放")
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+        }
+        Spacer()
+        Button {
+          dismiss()
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .font(.system(size: 18))
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+      }
+      .padding(.horizontal, 18)
+      .padding(.vertical, 14)
+
+      Divider()
+
+      VStack(spacing: 10) {
+        HStack(spacing: 8) {
+          TextField("输入片名、英文原名或 S01E01 关键词…", text: $queryText)
+            .textFieldStyle(.roundedBorder)
+            .onSubmit {
+              Task { await runSearch(manual: true) }
+            }
+
+          Button {
+            Task { await runSearch(manual: true) }
+          } label: {
+            if isSearching {
+              ProgressView().controlSize(.small)
+                .frame(width: 48)
+            } else {
+              Text("搜索")
+                .frame(width: 48)
+            }
+          }
+          .buttonStyle(.borderedProminent)
+          .disabled(isSearching || queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+
+        if !store.onlineSubtitleConfig.hasAnyProvider {
+          HStack(spacing: 8) {
+            Image(systemName: "key.fill")
+              .foregroundStyle(.orange)
+            Text("尚未配置射手网 (Assrt) Token 或 OpenSubtitles API Key")
+              .font(.system(size: 12))
+              .foregroundStyle(.secondary)
+            Spacer()
+            Button("前往设置配置…") {
+              dismiss()
+              MarcoPreferencesWindowController.shared.show(store: store, pane: .playback)
+            }
+            .controlSize(.small)
+          }
+          .padding(10)
+          .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+      }
+      .padding(.horizontal, 18)
+      .padding(.vertical, 12)
+
+      Divider()
+
+      Group {
+        if isSearching && candidates.isEmpty {
+          VStack(spacing: 10) {
+            ProgressView()
+            Text("正在检索在线字幕…")
+              .font(.system(size: 13))
+              .foregroundStyle(.secondary)
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if candidates.isEmpty {
+          VStack(spacing: 8) {
+            Image(systemName: "text.magnifyingglass")
+              .font(.system(size: 28))
+              .foregroundStyle(.secondary.opacity(0.7))
+            Text(statusMessage.isEmpty ? "输入关键词并点击搜索在线字幕" : statusMessage)
+              .font(.system(size: 13))
+              .foregroundStyle(.secondary)
+              .multilineTextAlignment(.center)
+              .padding(.horizontal, 28)
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+          List {
+            ForEach(candidates, id: \.uniqueId) { cand in
+              HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(cand.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(2)
+                  HStack(spacing: 6) {
+                    Text(cand.providerDisplayName)
+                      .font(.system(size: 10, weight: .bold))
+                      .foregroundStyle(cand.provider == "assrt" ? Color.cyan : Color.indigo)
+                      .padding(.horizontal, 6)
+                      .padding(.vertical, 2)
+                      .background(
+                        (cand.provider == "assrt" ? Color.cyan : Color.indigo).opacity(0.14),
+                        in: Capsule()
+                      )
+                    Text(cand.format)
+                      .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                      .foregroundStyle(.secondary)
+                      .padding(.horizontal, 5)
+                      .padding(.vertical, 1.5)
+                      .background(Color.primary.opacity(0.08), in: Capsule())
+                    if !cand.language.isEmpty {
+                      Text(cand.language)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    }
+                  }
+                }
+                Spacer(minLength: 8)
+                Button {
+                  Task { await downloadAndMount(cand) }
+                } label: {
+                  if downloadingCandidateId == cand.uniqueId {
+                    ProgressView().controlSize(.small)
+                      .frame(width: 68)
+                  } else {
+                    Text("下载挂载")
+                      .frame(width: 68)
+                  }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(downloadingCandidateId != nil)
+              }
+              .padding(.vertical, 4)
+            }
+          }
+          .listStyle(.inset)
+        }
+      }
+      .frame(minHeight: 280)
+
+      if !statusMessage.isEmpty && !candidates.isEmpty {
+        Divider()
+        HStack {
+          Text(statusMessage)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+          Spacer()
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 8)
+      }
+    }
+    .frame(width: 580, height: 470)
+    .task {
+      guard !hasSearchedOnce else { return }
+      hasSearchedOnce = true
+      await store.loadOnlineSubtitleConfig()
+      queryText = initialTitle
+      if store.onlineSubtitleConfig.hasAnyProvider {
+        await runSearch(manual: false)
+      }
+    }
+  }
+
+  private func runSearch(manual: Bool) async {
+    let q = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !q.isEmpty else { return }
+    isSearching = true
+    statusMessage = ""
+    let res = await store.searchOnlineSubtitles(query: q, manualQuery: manual)
+    if !manual && !res.query.isEmpty {
+      queryText = res.query
+    }
+    candidates = res.candidates
+    statusMessage = res.message
+    isSearching = false
+  }
+
+  private func downloadAndMount(_ cand: MarcoOnlineSubtitleCandidate) async {
+    downloadingCandidateId = cand.uniqueId
+    statusMessage = "正在下载并处理字幕：\(cand.title)…"
+    do {
+      let staged = try await store.downloadOnlineSubtitle(candidate: cand)
+      downloadingCandidateId = nil
+      onMountStagedSubtitle(staged)
+      dismiss()
+    } catch {
+      downloadingCandidateId = nil
+      statusMessage = "字幕下载失败：\(error.localizedDescription)"
+    }
   }
 }
