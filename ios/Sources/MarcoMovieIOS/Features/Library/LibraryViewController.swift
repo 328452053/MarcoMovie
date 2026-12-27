@@ -1319,7 +1319,17 @@ public final class FavoritesCollectionViewController: UIViewController,
         }
     }
 
+    @objc private func openSeriesCalendar() {
+        guard !store.isPrivacySpaceUnlocked, !store.isSimulatorDemoMode else { return }
+        let calendar = SeriesCalendarViewController(store: store) { [weak self] item in
+            self?.openFavorite(item, sourceView: nil)
+        }
+        navigationController?.pushViewController(calendar, animated: true)
+    }
+
     @objc private func reloadFavorites() {
+        navigationItem.rightBarButtonItem = store.isPrivacySpaceUnlocked || store.isSimulatorDemoMode ? nil :
+            UIBarButtonItem(title: "追剧日历", style: .plain, target: self, action: #selector(openSeriesCalendar))
         let items: [FavoriteItem]
         #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {

@@ -10482,14 +10482,23 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         sharedSession.outroHandled = true
         XCTAssertTrue(sharedSession.claimEpisodeCompletion())
         XCTAssertFalse(sharedSession.claimEpisodeCompletion(), "Duplicate EOF must not advance twice")
+        sharedSession.registerSkip(previous: true, position: 1_110_000)
         sharedSession.beginEpisode(continuing: true)
+        sharedSession.registerSkip(previous: false, position: 0)
+        XCTAssertEqual(sharedSession.skipUndo?.position, 1_110_000, "Immediate intro must not mask previous credits")
         XCTAssertNil(sharedSession.loadedStreamKey)
         XCTAssertFalse(sharedSession.claimEpisodeCompletion(), "Ignore delayed EOF during resolution")
         XCTAssertEqual(sharedSession.currentDurationMs, 0)
         XCTAssertFalse(sharedSession.introHandled)
         XCTAssertFalse(sharedSession.outroHandled)
         sharedSession.beginEpisode(continuing: false)
+        XCTAssertNil(sharedSession.skipUndo)
         sharedSession.prepareSubtitles(for: episodeKey)
+        sharedSession.subtitleTiming.shift(by: 1500)
+        let revision = sharedSession.subtitleTimingRevision
+        sharedSession.prepareSubtitles(for: episodeKey)
+        XCTAssertEqual(revision, sharedSession.subtitleTimingRevision)
+        XCTAssertEqual(sharedSession.subtitleTiming.delay, 1500)
         let originalTrack = MarcoMediaTrack(id: "1", title: "中文", language: "zh")
         sharedSession.subtitleChoice = .embedded(originalTrack, .mpv)
         sharedSession.prepareSubtitles(for: episodeKey)
@@ -10511,6 +10520,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             site: pipTestContext.site, lineIndex: 2, episodeIndex: 4, episodeUrl: "alternative"
         ), matchedEpisode: true)
         if case .off = sharedSession.subtitleChoice {} else { XCTFail("Matched route must preserve off") }
+        XCTAssertNotEqual(revision, sharedSession.subtitleTimingRevision, "Reject late alignment from previous file")
+        XCTAssertEqual(sharedSession.subtitleTiming.delay, 0)
         var otherDepot = try XCTUnwrap(pipTestContext.site)
         otherDepot.api = "https://other.test/vod"
         sharedSession.prepareSubtitles(for: MarcoSharedPlaybackSession.makeStreamKey(

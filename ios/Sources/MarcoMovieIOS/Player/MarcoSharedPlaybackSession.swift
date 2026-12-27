@@ -52,6 +52,14 @@ public final class MarcoSharedPlaybackSession {
 
     // MARK: - Single Active Playback Kernel Instances
 
+    let seriesAssistant = SeriesPlaybackAssistant()
+    var skipUndo: SkipUndo?
+    weak var undoButton: UIButton?
+    var subtitleTimingRevision = UUID()
+    var subtitleTiming = SubtitleTiming() {
+        didSet { subtitleTimingRevision = UUID() }
+    }
+    var subtitleReference = SubtitleTiming.Reference()
     let routeMonitor = PlaybackRouteMonitor()
     public let avEngine = MarcoAvPlayerEngine()
     public let avLayerView = MarcoAvPlayerLayerView()
@@ -149,6 +157,7 @@ public final class MarcoSharedPlaybackSession {
     private var lastQueueCheckAt: TimeInterval?
 
     func beginEpisode(continuing: Bool) {
+        if !continuing || skipUndo?.previous != true { clearSkipUndo() }
         continuingEpisode = continuing
         transitionStartedAt = CACurrentMediaTime()
         isStreamLoaded = false
@@ -188,9 +197,12 @@ public final class MarcoSharedPlaybackSession {
                               duration: Int64, chapters: [EpisodeChapter]) -> EpisodeContinuity {
         let record = isPrivate ? privateSkipRecord : storage.videoSkipRecord(for: "\(site?.key ?? "direct")\n\(videoId)")
         let prefs = storage.preferences()
+        let useLearning = !isPrivate && record == nil && chapters.isEmpty
+        let intro = record?.intro ?? prefs.skipIntroSec
+        let outro = record?.outro ?? prefs.skipOutroSec
         return EpisodeContinuity(durationMs: duration, chapters: chapters,
-                                 introSeconds: record?.intro ?? prefs.skipIntroSec,
-                                 outroSeconds: record?.outro ?? prefs.skipOutroSec,
+                                 introSeconds: useLearning && intro == 0 ? seriesAssistant.learned(.opening, duration: duration) : intro,
+                                 outroSeconds: useLearning && outro == 0 ? seriesAssistant.learned(.credits, duration: duration) : outro,
                                  useChapters: record == nil)
     }
 
@@ -208,6 +220,7 @@ public final class MarcoSharedPlaybackSession {
                                 chapters: av ? avEngine.episodeChapters : mpvMetalView.episodeChapters)
         guard let target = plan.introTarget(at: 0) else { return }
         introHandled = true
+        registerSkip(previous: false, position: 0)
         if av { avEngine.seek(toMs: target) } else { mpvMetalView.seek(toMs: target) }
     }
 
@@ -295,6 +308,8 @@ public final class MarcoSharedPlaybackSession {
 
     func prepareSubtitles(for streamKey: StreamKey, matchedEpisode: Bool = false) {
         guard subtitleStreamKey != streamKey else { return }
+        subtitleReference = SubtitleTiming.Reference()
+        subtitleTiming = SubtitleTiming()
         if !matchedEpisode || subtitleStreamKey?.site != streamKey.site {
             subtitleChoice = .automatic
         }

@@ -276,6 +276,13 @@ public final class AppStateStore {
         // 7. Load merged CMS config (with site overrides applied) & active site without redundant cold-start broadcast.
         reloadConfig(postNotification: false)
 
+        SeriesCalendar.shared.reconcile(self)
+        NotificationCenter.default.addObserver(forName: .marcoStateDidChange, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                if let self { SeriesCalendar.shared.reconcile(self) }
+            }
+        }
+
         // 7b. Refresh cached netdisk count on external state changes (skip when reloadConfig/sync already refreshed it).
         NotificationCenter.default.addObserver(
             forName: .marcoStateDidChange,

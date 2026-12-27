@@ -4790,6 +4790,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         case .ended, .cancelled, .failed:
             if panAxis == .horizontalSeek {
+                if recognizer.state == .ended { learnOpening(from: panStartPositionMs, to: panTargetPositionMs) }
                 seekToPosition(ms: panTargetPositionMs)
             }
             panAxis = .undecided
@@ -4870,6 +4871,10 @@ public final class CinemaPlayerViewController: UIViewController,
         floatingAiWindowStatusHint = ""
         lastPlaybackErrorSummary = ""
         cleanupExternalSubtitleTempFiles()
+        playbackSession.seriesAssistant.configure(
+            site: context.site, video: context.video, line: currentLine(), index: currentEpisodeIndex,
+            excluded: context.isLive || context.isPrivate || context.demoPreviewMode || context.directStreamURL?.isEmpty == false
+        )
         playbackSession.prepareSubtitles(for: MarcoSharedPlaybackSession.makeStreamKey(
             site: context.site, lineIndex: currentLineIndex,
             episodeIndex: currentEpisodeIndex, episodeUrl: currentEpisode()?.url ?? context.directStreamURL ?? ""
@@ -7285,9 +7290,27 @@ public final class CinemaPlayerViewController: UIViewController,
         }
     }
 
+    private func learnOpening(from: Int64, to: Int64) {
+        guard playbackSession.isStreamLoaded else { return }
+        playbackSession.seriesAssistant.observe(position: from, duration: currentDurationMs, seek: to)
+    }
+
     private func evaluateSkipIntroOutroIfNeeded() {
         guard !context.isLive, !context.demoPreviewMode, isPlaying, !isBuffering, !isScrubbing,
               playbackSession.isStreamLoaded, playbackSession.loadedStreamKey != nil, currentDurationMs > 0 else { return }
+        if !isScreenLocked {
+            playbackSession.showSkipUndo(in: view) { [weak self] undo in
+                guard let self, !self.isDismissing, !self.isReturningToMiniPortrait else { return }
+                self.dismissSkipBanner()
+                if undo.previous {
+                    self.switchToEpisode(index: undo.episode, startPositionMs: undo.position)
+                    self.playbackSession.outroHandled = true
+                } else {
+                    self.playbackSession.introHandled = true
+                    self.seekToPosition(ms: undo.position)
+                }
+            }
+        }
         let timeline = playbackSession.updateEpisodeTimeline(
             site: context.site, videoId: context.video.id, isPrivate: context.isPrivate,
             line: context.directStreamURL?.isEmpty == false ? nil : currentLine(),
@@ -7314,6 +7337,7 @@ public final class CinemaPlayerViewController: UIViewController,
         if !playbackSession.introHandled, let target = timeline.plan.introTarget(at: currentPositionMs) {
             playbackSession.introHandled = true
             if playbackSession.continuingEpisode {
+                playbackSession.registerSkip(previous: false, position: currentPositionMs)
                 seekToPosition(ms: target)
             } else {
                 presentSkipBanner(kind: .intro(targetMs: target), deadline: min(currentPositionMs + 3_000, target - 500))
@@ -7324,6 +7348,7 @@ public final class CinemaPlayerViewController: UIViewController,
            currentPositionMs >= boundary - 3_000 {
             playbackSession.outroHandled = true
             if currentPositionMs >= boundary {
+                playbackSession.registerSkip(previous: true, position: currentPositionMs)
                 advanceToNextEpisode(autoTriggered: true)
             } else {
                 presentSkipBanner(kind: .outro, deadline: boundary)
@@ -7358,9 +7383,10 @@ public final class CinemaPlayerViewController: UIViewController,
         dismissSkipBanner()
         switch kind {
         case .intro(let targetMs):
+            playbackSession.registerSkip(previous: false, position: currentPositionMs)
             seekToPosition(ms: targetMs)
-            showToast("已跳过片头")
         case .outro:
+            playbackSession.registerSkip(previous: true, position: currentPositionMs)
             advanceToNextEpisode(autoTriggered: true)
         }
     }
@@ -7504,6 +7530,9 @@ public final class CinemaPlayerViewController: UIViewController,
             }
             return
         }
+        if playbackSession.isStreamLoaded {
+            playbackSession.seriesAssistant.observe(position: currentPositionMs, duration: currentDurationMs)
+        }
         switchToEpisode(index: currentEpisodeIndex + 1, startPositionMs: 0)
     }
 
@@ -7553,23 +7582,9 @@ public final class CinemaPlayerViewController: UIViewController,
 
         let line = currentLine()
         let ep = currentEpisode()
-        let item = WatchHistoryItem(
-            site: site.key,
-            id: context.video.id,
-            title: context.video.title,
-            poster: context.video.poster,
-            line: line?.name ?? "",
-            lineId: line?.id ?? "",
-            episode: ep?.name ?? "",
-            episodeMediaId: WatchHistoryItem.mediaIdentityForUrl(ep?.url ?? ""),
-            subscriptionId: site.subscriptionId,
-            sourceKey: site.sourceKey,
-            sourceApi: site.sourceApi,
-            index: currentEpisodeIndex,
-            position: Int(min(currentPositionMs, Int64(Int.max))),
-            duration: Int(min(currentDurationMs, Int64(Int.max))),
-            updated: Int64(Date().timeIntervalSince1970 * 1000)
-        )
+        let item = MarcoSharedPlaybackSession.historyItem(site: site, video: context.video, line: line, ep: ep,
+                                                         currentEpisodeIndex: currentEpisodeIndex,
+                                                         currentPositionMs: currentPositionMs, currentDurationMs: currentDurationMs)
         storage.upsertWatchHistory(item)
     }
 
@@ -8583,6 +8598,80 @@ public final class CinemaPlayerViewController: UIViewController,
         )
     }
 
+    private var timedCues: [SubtitleCueItem] {
+        isUsingAiRefinedSubtitle && !aiRefinedSubtitleCues.isEmpty ? aiRefinedSubtitleCues : originalSubtitleCues
+    }
+
+    private func refreshSubtitleTiming() {
+        invalidateSubtitleCueRenderCache()
+        renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
+        scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle, .more])
+    }
+
+    private func makeSubtitleTimingMenu() -> UIMenu {
+        let timing = playbackSession.subtitleTiming
+        let status = String(format: "字幕同步 · %+.2f 秒", Double(timing.delay) / 1000)
+        let stream = playbackSession.loadedStreamKey
+        var actions = [UIAction(title: "对齐刚听到的台词…") { [weak self] _ in
+            guard let self, self.playbackSession.loadedStreamKey == stream else { return }
+            self.chooseSubtitleAnchor()
+        }]
+        for delta: Int64 in [-500, 500, 0] {
+            let label = delta == 0 ? "恢复原时间轴" : (delta > 0 ? "推迟 0.5 秒" : "提前 0.5 秒")
+            actions.append(UIAction(title: label) { [weak self] _ in
+                guard let self, self.playbackSession.loadedStreamKey == stream else { return }
+                if delta == 0 { self.playbackSession.subtitleTiming = SubtitleTiming() }
+                else { self.playbackSession.subtitleTiming.shift(by: delta) }
+                self.refreshSubtitleTiming()
+                self.showToast(String(format: "字幕偏移 %+.2f 秒", Double(self.playbackSession.subtitleTiming.delay) / 1000))
+            })
+        }
+        return UIMenu(title: status, children: actions)
+    }
+
+    private func chooseSubtitleAnchor() {
+        let cues = timedCues
+        guard !cues.isEmpty, presentedViewController == nil else { return }
+        let media = currentPositionMs
+        let revision = playbackSession.subtitleTimingRevision
+        let target = playbackSession.subtitleTiming.cueTime(at: media)
+        let nearest = cues.firstIndex { $0.startMs >= target } ?? cues.count - 1
+        let sheet = UIAlertController(title: "对齐到 \(Self.formatTime(ms: media))",
+                                      message: "选择此时开始的台词。间隔一分钟再校准一次，可修正逐渐变大的偏差。",
+                                      preferredStyle: .actionSheet)
+        for cue in cues[max(0, nearest - 6)..<min(cues.count, nearest + 5)] {
+            let text = SubtitleDocumentCodec.stripMarkup(cue.text).replacingOccurrences(of: "\n", with: " ")
+            sheet.addAction(UIAlertAction(title: "\(Self.formatTime(ms: cue.startMs))  \(text.prefix(36))", style: .default) { [weak self] _ in
+                guard let self, self.playbackSession.subtitleTimingRevision == revision else { return }
+                guard self.playbackSession.subtitleTiming.align(cue: cue.startMs, media: media) else {
+                    self.showToast("偏差过大，请检查字幕版本或先恢复原时间轴")
+                    return
+                }
+                self.refreshSubtitleTiming()
+                self.showToast("已对齐字幕")
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = view
+        sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        present(sheet, animated: true)
+    }
+
+    private func estimateSubtitleDelay(_ cues: [SubtitleCueItem]) {
+        playbackSession.subtitleTiming = SubtitleTiming()
+        let revision = playbackSession.subtitleTimingRevision
+        let reference = playbackSession.subtitleReference
+        Task { [weak self] in
+            let estimate = await Task.detached(priority: .utility) {
+                reference.estimate(in: cues, time: { $0.startMs }, text: { SubtitleDocumentCodec.stripMarkup($0.text) })
+            }.value
+            guard let self, let estimate, self.playbackSession.subtitleTimingRevision == revision else { return }
+            self.playbackSession.subtitleTiming.shift(by: estimate)
+            self.refreshSubtitleTiming()
+            self.showToast(String(format: "已按内嵌台词同步 %+.2f 秒", Double(estimate) / 1000))
+        }
+    }
+
     private func makeSubtitleTrackMenu() -> UIMenu {
         let mergedExternal = resolvedExternalSubtitlesForCurrentEpisode()
         if mergedExternal != availableExternalSubtitles {
@@ -8637,6 +8726,13 @@ public final class CinemaPlayerViewController: UIViewController,
             },
         ]
 
+        if !timedCues.isEmpty { subActions.append(makeSubtitleTimingMenu()) }
+        if let language = playbackSession.seriesAssistant.language {
+            subActions.append(UIAction(title: "清除本季字幕偏好 · \(language)") { [weak self] _ in
+                self?.playbackSession.seriesAssistant.remember(language: nil)
+                self?.scheduleLegacyMenuUpdateIfNeeded([.danmuSubtitle, .more])
+            })
+        }
         for track in visibleEmbeddedTracks {
             let isSelected = isSubtitleVisible
                 && activeExternalSubtitleKey == nil
@@ -8929,7 +9025,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func makeSkipMenu() -> UIMenu {
         let skip = effectiveSkipSeconds()
-        let actions: [UIAction] = [
+        var actions: [UIAction] = [
             UIAction(title: "将当前位置设为片头（当前 \(skip.intro)s）") { [weak self] _ in
                 guard let self = self else { return }
                 let sec = min(600, max(0, Int(self.currentPositionMs / 1000)))
@@ -8961,6 +9057,18 @@ public final class CinemaPlayerViewController: UIViewController,
                 self?.scheduleLegacyMenuUpdateIfNeeded([.skip, .more])
             },
         ]
+        let assistant = playbackSession.seriesAssistant
+        if assistant.canLearn {
+            let opening = assistant.learned(.opening, duration: currentDurationMs)
+            let credits = assistant.learned(.credits, duration: currentDurationMs)
+            let label = opening + credits == 0 ? "自动学习中 · 需 3 集相近操作" : "已学习 · 片头 \(opening)s / 片尾 \(credits)s"
+            actions.append(UIAction(title: label, attributes: .disabled) { _ in })
+            actions.append(UIAction(title: "清除本季学习记录", attributes: .destructive) { [weak self] _ in
+                self?.playbackSession.seriesAssistant.forget()
+                self?.dismissSkipBanner()
+                self?.scheduleLegacyMenuUpdateIfNeeded([.skip, .more])
+            })
+        }
         return UIMenu(
             title: "片头 / 片尾跳过",
             image: MarcoSymbols.image("forward.end.alt.fill", pointSize: 14),
@@ -10540,6 +10648,10 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func restoreEmbeddedTrackIfReady() {
+        if pendingExternalKey == nil, let preferred = playbackSession.preferredEmbedded(in: subtitleTracks) {
+            playbackSession.subtitleChoice = .embedded(preferred, activeEngineMode)
+            pendingEmbeddedRestore = true
+        }
         guard pendingEmbeddedRestore, let track = playbackSession.matchingSubtitle(in: subtitleTracks) else { return }
         pendingEmbeddedRestore = false
         lastSelectedSubtitleTrackId = track.id
@@ -10564,8 +10676,13 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func selectSubtitleTrack(_ id: String?, showBannerToast: Bool = true) {
         cancelPendingSubtitleSelection()
+        playbackSession.subtitleTiming = SubtitleTiming()
+        playbackSession.subtitleReference = SubtitleTiming.Reference()
         if let id, let track = subtitleTracks.first(where: { $0.id == id }) {
             playbackSession.subtitleChoice = .embedded(track, activeEngineMode)
+            if showBannerToast, let tag = SubtitleLanguage.tag(track.language, title: track.title) {
+                playbackSession.seriesAssistant.remember(language: tag)
+            }
         } else if id == nil {
             playbackSession.subtitleChoice = .off
         }
@@ -10688,6 +10805,10 @@ public final class CinemaPlayerViewController: UIViewController,
         showToastMessage: Bool
     ) {
         pendingExternalKey = nil
+        if activeExternalSubtitleKey != key { estimateSubtitleDelay(cues) }
+        if showToastMessage, let tag = SubtitleLanguage.tag(track.language, title: track.title) {
+            playbackSession.seriesAssistant.remember(language: tag)
+        }
         playbackSession.subtitleChoice = .external(track, rawText, cues)
         activeMpvSubText = ""
         invalidateSubtitleCueRenderCache()
@@ -10878,6 +10999,21 @@ public final class CinemaPlayerViewController: UIViewController,
             return (key, raw, cues)
         }
 
+        guard let (decodedText, cues) = await Self.readExternalSubtitle(
+            track: track, fallbackHeaders: fallbackHeaders, cmsClient: cmsClient, storage: storage
+        ) else { return nil }
+
+        // UIKit renders the parsed cues directly. Only imports need a local file.
+        guard !Task.isCancelled else { return nil }
+        parsedExternalCuesByKey[key] = cues
+        rawExternalTextByKey[key] = decodedText
+        return (key, decodedText, cues)
+    }
+
+    nonisolated static func readExternalSubtitle(
+        track: ExternalSubtitleTrack, fallbackHeaders: [String: String],
+        cmsClient: CmsClient, storage: IOSStorageManager
+    ) async -> (String, [SubtitleCueItem])? {
         guard let resolved = await cmsClient.resolveExternalSubtitleTrack(track, storage: storage) else {
             return nil
         }
@@ -10918,11 +11054,7 @@ public final class CinemaPlayerViewController: UIViewController,
         let cues = SubtitleDocumentCodec.parse(decodedText)
         guard !cues.isEmpty else { return nil }
 
-        // UIKit renders the parsed cues directly. Only imports need a local file.
-        guard !Task.isCancelled else { return nil }
-        parsedExternalCuesByKey[key] = cues
-        rawExternalTextByKey[key] = decodedText
-        return (key, decodedText, cues)
+        return (decodedText, cues)
     }
 
     // MARK: - AI Precision Subtitle Refinement & Incomplete-Subtitle Direct Overwrite (AI 精译)
@@ -10979,7 +11111,9 @@ public final class CinemaPlayerViewController: UIViewController,
         let prioritized: [(index: Int, track: ExternalSubtitleTrack)] = {
             let defaults = tracks.enumerated().filter { $0.element.isDefault }.map { (index: $0.offset, track: $0.element) }
             let others = tracks.enumerated().filter { !$0.element.isDefault }.map { (index: $0.offset, track: $0.element) }
-            return defaults + others
+            let sorted = defaults + others
+            let preferred = sorted.filter { playbackSession.seriesAssistant.prefers($0.track) }
+            return preferred.isEmpty ? sorted : preferred + sorted.filter { !playbackSession.seriesAssistant.prefers($0.track) }
         }()
 
         externalSubtitleFetchTask?.cancel()
@@ -10992,13 +11126,14 @@ public final class CinemaPlayerViewController: UIViewController,
                     $0.isSelected && $0.isExternal && $0.externalFilename == item.track.url
                 }) { return }
                 let hasSelectedTrack = self.subtitleTracks.contains(where: { $0.isSelected })
-                guard !hasSelectedTrack || (self.activeEngineMode == .mpv && item.track.isDefault) else { return }
+                let preferred = self.playbackSession.seriesAssistant.prefers(item.track)
+                guard !hasSelectedTrack || preferred || (self.activeEngineMode == .mpv && item.track.isDefault) else { return }
                 guard let loaded = await self.loadAndCacheExternalSubtitle(
                     track: item.track, fallbackHeaders: fallbackHeaders
                 ) else { continue }
                 guard !Task.isCancelled, !self.isDismissing, self.isSubtitleVisible,
                       self.pendingExternalKey == nil, case .automatic = self.playbackSession.subtitleChoice else { return }
-                if self.subtitleTracks.contains(where: { $0.isSelected }),
+                if !preferred, self.subtitleTracks.contains(where: { $0.isSelected }),
                    !(self.activeEngineMode == .mpv && item.track.isDefault) { return }
                 self.activateCachedExternalSubtitle(
                     track: item.track, displayIndex: item.index, key: loaded.key, rawText: loaded.rawText,
@@ -11470,7 +11605,8 @@ public final class CinemaPlayerViewController: UIViewController,
         } else {
             return
         }
-        if let cue = SubtitleDocumentCodec.activeCue(in: activeCues, at: positionMs) {
+        let adjusted = playbackSession.subtitleTiming.cueTime(at: positionMs)
+        if let cue = SubtitleDocumentCodec.activeCue(in: activeCues, at: adjusted) {
             let rawRendered = isUsingAiRefinedSubtitle ? cue.renderedText(style: aiSubtitleDisplayStyle) : cue.text
             let cleaned = SubtitleDocumentCodec.stripMarkup(rawRendered)
             if cachedSubtitleSourceTag == sourceTag
@@ -13679,6 +13815,7 @@ public final class CinemaPlayerViewController: UIViewController,
         remainingTimeLabel.text = showRemainingTime ? "-\(Self.formatTime(ms: remMs))" : Self.formatTime(ms: currentDurationMs)
         updateScrubberVisualTracks()
         MarcoHaptics.selection()
+        learnOpening(from: currentPositionMs, to: targetMs)
         seekToPosition(ms: targetMs)
     }
 
@@ -13747,6 +13884,7 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         guard currentDurationMs > 0 else { return }
         let targetMs = Int64((Double(progressSlider.value) * Double(currentDurationMs)).rounded())
+        learnOpening(from: scrubStartPositionMs, to: targetMs)
         seekToPosition(ms: targetMs)
     }
 
@@ -14828,6 +14966,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onSubtitleCue lines: [String], hasNativeSamples: Bool) {
         guard activeEngineMode == .avplayer else { return }
+        playbackSession.noteEmbeddedText(lines.joined(separator: " "))
         // If active external or full AI-refined cues are driving the overlay, never let embedded cues overwrite or hide them.
         if activeExternalSubtitleKey != nil && !originalSubtitleCues.isEmpty {
             return
@@ -15099,6 +15238,7 @@ public final class CinemaPlayerViewController: UIViewController,
     public func mpvMetalView(_ view: MarcoMpvMetalView, onSubtitleTextChanged text: String) {
         guard activeEngineMode == .mpv else { return }
         let cleaned = SubtitleDocumentCodec.stripMarkup(text)
+        playbackSession.noteEmbeddedText(cleaned)
         let textChanged = (cleaned != activeMpvSubText)
         activeMpvSubText = cleaned
         guard isSubtitleVisible else {
