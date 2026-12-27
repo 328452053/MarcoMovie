@@ -37,9 +37,10 @@ private enum PosterMatte {
                 .applyingGaussianBlur(sigma: radius * 0.6).cropped(to: raw.extent)
         } else {
             // iOS 14 has no pixel-level segmentation. Feather detected human regions only.
-            let request = VNDetectHumanRectanglesRequest()
+            // Read the base request results. The typed human observation requires iOS 15.
+            let request: VNRequest = VNDetectHumanRectanglesRequest()
             guard (try? handler.perform([request])) != nil,
-                  let people = request.results as? [VNHumanObservation], !people.isEmpty else { return nil }
+                  let people = request.results as? [VNDetectedObjectObservation], !people.isEmpty else { return nil }
             let bounds = CGRect(x: 0, y: 0, width: small.width, height: small.height)
             var regions = CIImage(color: CIColor.black).cropped(to: bounds)
             for person in people.prefix(6) where person.confidence > 0.5 {
