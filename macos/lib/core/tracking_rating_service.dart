@@ -841,7 +841,7 @@ class TrackingRatingService {
                       .toString()
                       .trim();
                   if (pic.startsWith('http://')) {
-                    pic = 'https://${pic.substring(7)}';
+                    pic = pic.replaceFirst('http://', 'https://');
                   }
                 }
                 final ratingObj = it['rating'];

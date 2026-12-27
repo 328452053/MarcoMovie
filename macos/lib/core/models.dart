@@ -2096,7 +2096,7 @@ class WatchHistoryEntry {
 
   Map<String, dynamic> toJson() {
     final effLineId = lineId.trim();
-    final effDrive = effectiveDriveKey;
+    final effDrive = sanitizeDriveKey(driveKey);
     final effEpKey = effectiveEpisodeKey;
     final effMediaId = effectiveMediaId;
     final effShare = extractShareUrl(shareUrl);

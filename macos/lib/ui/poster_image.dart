@@ -4972,29 +4972,38 @@ class PosterLoader {
 
   /// Validates that [bytes] is a real poster image rather than a tiny 1x1 GIF
   /// or PNG placeholder (e.g. `gimg0.baidu.com` 52-byte HTTP 200 error GIFs).
-  static bool looksLikeValidPosterBytes(Uint8List? bytes) =>
-      bytes != null && _looksLikeImage(bytes);
+  static bool looksLikeValidPosterBytes(Uint8List? bytes) {
+    if (bytes == null || bytes.length < 256) return false;
+    if (!_looksLikeImage(bytes)) return false;
+    // Reject tiny PNG placeholders (< 32x32 IHDR) even if padded > 256 bytes.
+    if (bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47 &&
+        bytes.length >= 24 &&
+        bytes[12] == 0x49 &&
+        bytes[13] == 0x48 &&
+        bytes[14] == 0x44 &&
+        bytes[15] == 0x52) {
+      final w =
+          (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+      final h =
+          (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+      if (w < 32 || h < 32) return false;
+    }
+    return true;
+  }
 
   static bool _looksLikeImage(Uint8List b) {
-    // Reject tiny placeholder pixels / error stubs (e.g. 52-byte 1x1 GIF from
-    // dead gimg0.baidu.com proxies or 67-byte 1x1 PNG trackers).
-    if (b.length < 256) return false;
+    if (b.length < 12) return false;
     if (b[0] == 0xFF && b[1] == 0xD8) return true; // JPEG
     if (b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) {
-      // PNG: reject tiny IHDR dimensions (< 32x32) even if padded > 256 bytes.
-      if (b.length >= 24 &&
-          b[12] == 0x49 &&
-          b[13] == 0x48 &&
-          b[14] == 0x44 &&
-          b[15] == 0x52) {
-        final w = (b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19];
-        final h = (b[20] << 24) | (b[21] << 16) | (b[22] << 8) | b[23];
-        if (w < 32 || h < 32) return false;
-      }
       return true; // PNG
     }
     if (b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46) {
-      // GIF87a / GIF89a: Logical Screen Width & Height are uint16 LE at [6..9].
+      // Reject 52-byte 1x1 transparent GIF error placeholders (e.g. dead
+      // gimg0.baidu.com image proxy responses) and any < 32x32 GIF stub.
+      if (b.length < 256) return false;
       final w = b[6] | (b[7] << 8);
       final h = b[8] | (b[9] << 8);
       if (w < 32 || h < 32) return false;

@@ -20,6 +20,18 @@ class OnlineSubtitleService {
   static const int _maxZipCandidatesTried = 6;
   static const int maxFilenameUtf8Bytes = 255;
   static const String originalSubtitleCacheDir = 'online_subs_v1';
+  static const String privateSubtitleCacheDir = 'online_subs_private_v1';
+
+  static Future<void> clearPrivateSubtitleCache(Directory cacheDir) async {
+    final dir = Directory(
+      '${cacheDir.path}${Platform.pathSeparator}$privateSubtitleCacheDir',
+    );
+    try {
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+    } catch (_) {}
+  }
 
   static const String _userAgent =
       'MarcoMovie/1.0 (macOS; https://github.com/Pilipala9919/MarcoMovie)';
@@ -253,6 +265,7 @@ class OnlineSubtitleService {
     required Directory cacheDir,
     String assrtToken = '',
     String openSubtitlesApiKey = '',
+    bool privateSession = false,
     http.Client? client,
   }) async {
     final ownedClient = client == null;
@@ -366,6 +379,7 @@ class OnlineSubtitleService {
         rawBytes: bytes,
         fileName: fileName,
         candidate: candidate,
+        privateSession: privateSession,
       );
     } finally {
       if (ownedClient) httpClient.close();
@@ -379,6 +393,7 @@ class OnlineSubtitleService {
     required Uint8List rawBytes,
     required String fileName,
     OnlineSubtitleCandidate? candidate,
+    bool privateSession = false,
   }) async {
     if (rawBytes.isEmpty) {
       throw const FormatException('字幕文件内容为空');
@@ -395,6 +410,7 @@ class OnlineSubtitleService {
         cacheDir: cacheDir,
         zipBytes: rawBytes,
         candidate: candidate,
+        privateSession: privateSession,
       );
     }
     if (_isUnsupportedArchive(rawBytes, hintName)) {
@@ -407,6 +423,7 @@ class OnlineSubtitleService {
       rawBytes: rawBytes,
       rawFileName: hintName,
       candidate: candidate,
+      privateSession: privateSession,
     );
   }
 
@@ -414,6 +431,7 @@ class OnlineSubtitleService {
     required Directory cacheDir,
     required Uint8List zipBytes,
     OnlineSubtitleCandidate? candidate,
+    bool privateSession = false,
   }) async {
     final archive = ZipDecoder().decodeBytes(zipBytes);
     final entries = <({ArchiveFile file, String baseName, int score})>[];
@@ -444,15 +462,13 @@ class OnlineSubtitleService {
     Object? lastError;
     for (final item in entries.take(_maxZipCandidatesTried)) {
       try {
-        final content = item.file.content;
-        final bytes = content is Uint8List
-            ? content
-            : Uint8List.fromList(content as List<int>);
+        final bytes = item.file.content;
         return await _stageSingleSubtitle(
           cacheDir: cacheDir,
           rawBytes: bytes,
           rawFileName: item.baseName,
           candidate: candidate,
+          privateSession: privateSession,
         );
       } catch (e) {
         lastError = e;
@@ -466,6 +482,7 @@ class OnlineSubtitleService {
     required Uint8List rawBytes,
     required String rawFileName,
     OnlineSubtitleCandidate? candidate,
+    bool privateSession = false,
   }) async {
     if (rawBytes.isEmpty || rawBytes.length > maxSubtitleBytes) {
       throw const FormatException('字幕文件大小无效');
@@ -489,15 +506,19 @@ class OnlineSubtitleService {
       }
     }
 
+    final subDirName =
+        privateSession ? privateSubtitleCacheDir : originalSubtitleCacheDir;
     final subDir = Directory(
-      '${cacheDir.path}${Platform.pathSeparator}$originalSubtitleCacheDir',
+      '${cacheDir.path}${Platform.pathSeparator}$subDirName',
     );
     if (!await subDir.exists()) {
       await subDir.create(recursive: true);
     }
 
     final prefix = _buildCandidatePrefix(candidate, rawFileName);
-    final safeName = _buildBoundedFileName(prefix, rawFileName, ext);
+    final safeName = privateSession
+        ? '$prefix.$ext'
+        : _buildBoundedFileName(prefix, rawFileName, ext);
     final outFile = File('${subDir.path}${Platform.pathSeparator}$safeName');
 
     // If decoded cleanly as UTF-8 / UTF-16, write clean UTF-8; if legacy GBK/Big5

@@ -792,7 +792,6 @@ class TmdbArtworkService {
   // ---------------------------------------------------------------------------
 
   static final RegExp _htmlTagRe = RegExp(r'<[^>]+>');
-  static final RegExp _bracketsRe = RegExp(r'[\(（\[【][^\)）\]】]*[\)）\]】]');
   static final RegExp _bookTitleQuotesRe = RegExp(r'[《》]');
   static final RegExp _updateEpisodeRe = RegExp(
     r'(?:更新至|更至|更新到|连载至|连载到)\s*\d+\s*[集期话]?|'

@@ -1079,6 +1079,11 @@ class MacosHeadlessCoreBridge {
     try {
       await CmsClient.closeScriptSessions();
     } catch (_) {}
+
+    try {
+      final tmp = await getTemporaryDirectory();
+      await OnlineSubtitleService.clearPrivateSubtitleCache(tmp);
+    } catch (_) {}
   }
 
   /// Releases all listeners, channel handlers, network leases, and background tasks.
@@ -1140,6 +1145,10 @@ class MacosHeadlessCoreBridge {
     _privateUnlocked = false;
     _selectedPrivateSiteKey = '';
     storage.clearPrivateVideoSkipRecords();
+    try {
+      final tmp = await getTemporaryDirectory();
+      await OnlineSubtitleService.clearPrivateSubtitleCache(tmp);
+    } catch (_) {}
     return _buildAppSnapshot();
   }
 
@@ -3247,8 +3256,14 @@ class MacosHeadlessCoreBridge {
             WatchHistoryEntry.sanitizeDoubanId(scrapeOverride.subjectId);
       }
     }
+    final scopedDetailHistory = isPrivate
+        ? storage
+            .getWatchHistory(forPrivate: true)
+            .where((h) => _isSitePrivate(h.site))
+            .toList(growable: false)
+        : storage.getWatchHistory(forPrivate: false);
     final bookmarkMatch = CrossSourceHistoryMerger.findBestBookmarkForVideo(
-      storage.getWatchHistory(forPrivate: isPrivate),
+      scopedDetailHistory,
       siteKey: resolvedSite.key,
       videoId: detailedVideo.id,
       title: detailedVideo.title,
@@ -5381,8 +5396,14 @@ class MacosHeadlessCoreBridge {
             playDoubanId = WatchHistoryEntry.sanitizeDoubanId(ov.subjectId);
           }
         }
+        final scopedPlayHistory = isSitePrivate
+            ? storage
+                .getWatchHistory(forPrivate: true)
+                .where((h) => _isSitePrivate(h.site))
+                .toList(growable: false)
+            : storage.getWatchHistory(forPrivate: false);
         final epMatch = CrossSourceHistoryMerger.findBestBookmarkForEpisode(
-          storage.getWatchHistory(forPrivate: isSitePrivate),
+          scopedPlayHistory,
           siteKey: resolvedSiteKey,
           videoId: videoId,
           title: title,
@@ -8113,6 +8134,7 @@ class MacosHeadlessCoreBridge {
       cacheDir: cacheDir,
       assrtToken: storage.assrtToken,
       openSubtitlesApiKey: storage.openSubtitlesApiKey,
+      privateSession: _privateUnlocked,
     );
     return staged.toJson();
   }
