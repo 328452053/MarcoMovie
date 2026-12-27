@@ -861,6 +861,7 @@ private struct MarcoQuickDanmuPopoverView: View {
 
   @State private var manualSearchKeyword: String = ""
   @State private var isSearchingCandidates: Bool = false
+  @FocusState private var isSearchFieldFocused: Bool
 
   private let areaOptions: [(label: String, value: Double)] = [
     ("1/4", 0.25),
@@ -889,6 +890,7 @@ private struct MarcoQuickDanmuPopoverView: View {
   private func performManualSearch() {
     let query = manualSearchKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !query.isEmpty, !isSearchingCandidates else { return }
+    isSearchFieldFocused = false
     isSearchingCandidates = true
     Task { @MainActor in
       defer { isSearchingCandidates = false }
@@ -1140,6 +1142,7 @@ private struct MarcoQuickDanmuPopoverView: View {
             .textFieldStyle(.roundedBorder)
             .controlSize(.small)
             .font(.system(size: 11.5))
+            .focused($isSearchFieldFocused)
             .onSubmit {
               performManualSearch()
             }
@@ -1163,54 +1166,83 @@ private struct MarcoQuickDanmuPopoverView: View {
         }
       }
 
-      if !engine.candidates.isEmpty {
-        VStack(alignment: .leading, spacing: 5) {
-          Text("切换匹配番剧 / 影视源（\(engine.candidates.count)）")
-            .font(.system(size: 11.5, weight: .medium))
-          ScrollView {
-            VStack(spacing: 4) {
-              ForEach(engine.candidates) { candidate in
-                let isSelected = !selectedCandidateId.isEmpty
-                  ? (selectedCandidateId == candidate.id)
-                  : (candidate.animeId > 0 && engine.selectedAnimeId == candidate.animeId)
-                Button {
-                  onSelectCandidate(candidate)
-                } label: {
-                  HStack(spacing: 6) {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                      .font(.system(size: 11))
-                      .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                    VStack(alignment: .leading, spacing: 1) {
-                      Text(candidate.animeTitle)
-                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                      if !candidate.episodeTitle.isEmpty || !candidate.typeDescription.isEmpty {
-                        Text(
-                          [candidate.episodeTitle, candidate.typeDescription]
-                            .filter { !$0.isEmpty }
-                            .joined(separator: " · ")
-                        )
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+      // Keep the candidate results region permanently mounted at a fixed height
+      // so NSPopover never resizes vertically after a search (which breaks
+      // AppKit/SwiftUI hit-testing on newly inserted rows until reopened).
+      VStack(alignment: .leading, spacing: 5) {
+        Text(
+          engine.candidates.isEmpty
+            ? "候选弹幕源"
+            : "切换匹配番剧 / 影视源（\(engine.candidates.count)）"
+        )
+        .font(.system(size: 11.5, weight: .medium))
+
+        Group {
+          if isSearchingCandidates && engine.candidates.isEmpty {
+            HStack(spacing: 6) {
+              ProgressView().controlSize(.small)
+              Text("正在搜索弹幕源…")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+          } else if engine.candidates.isEmpty {
+            Text("输入片名点击搜索，可在此直接点击切换弹幕源")
+              .font(.system(size: 11))
+              .foregroundStyle(.secondary)
+              .multilineTextAlignment(.center)
+              .padding(.horizontal, 10)
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
+          } else {
+            ScrollView {
+              VStack(spacing: 4) {
+                ForEach(Array(engine.candidates.enumerated()), id: \.offset) { _, candidate in
+                  let isSelected = !selectedCandidateId.isEmpty
+                    ? (selectedCandidateId == candidate.id)
+                    : (candidate.animeId > 0 && engine.selectedAnimeId == candidate.animeId)
+                  Button {
+                    isSearchFieldFocused = false
+                    onSelectCandidate(candidate)
+                  } label: {
+                    HStack(spacing: 6) {
+                      Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                      VStack(alignment: .leading, spacing: 1) {
+                        Text(candidate.animeTitle)
+                          .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
+                          .foregroundStyle(.primary)
+                          .lineLimit(1)
+                        if !candidate.episodeTitle.isEmpty || !candidate.typeDescription.isEmpty {
+                          Text(
+                            [candidate.episodeTitle, candidate.typeDescription]
+                              .filter { !$0.isEmpty }
+                              .joined(separator: " · ")
+                          )
+                          .font(.system(size: 10))
+                          .foregroundStyle(.secondary)
+                          .lineLimit(1)
+                        }
                       }
+                      Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(
+                      isSelected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.04),
+                      in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                   }
-                  .padding(.horizontal, 8)
-                  .padding(.vertical, 5)
-                  .background(
-                    isSelected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.04),
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                  )
+                  .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
               }
             }
           }
-          .frame(maxHeight: 132)
         }
+        .frame(height: 136)
+        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
       }
 
       Divider()
