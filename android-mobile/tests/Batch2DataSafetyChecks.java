@@ -880,18 +880,28 @@ public final class Batch2DataSafetyChecks {
                 new String(
                         Files.readAllBytes(new File(srcRoot, "MobileLibraryPage.java").toPath()),
                         StandardCharsets.UTF_8);
+        String galleryPage =
+                new String(
+                        Files.readAllBytes(
+                                new File(srcRoot, "MobileHistoryGalleryPage.java").toPath()),
+                        StandardCharsets.UTF_8);
         check(
-                libPage.contains("CloudSyncDialog.clearHistoryWithTombstone(")
-                        && (libPage.contains("CloudSyncDialog.removeHistoryWithTombstone(")
-                                || libPage.contains(
+                galleryPage.contains("CloudSyncDialog.clearHistoryWithTombstone(")
+                        && galleryPage.contains("CloudSyncDialog.clearFavoritesWithTombstone(")
+                        && (galleryPage.contains("CloudSyncDialog.removeHistoryWithTombstone(")
+                                || galleryPage.contains(
                                         "CloudSyncDialog.removeHistoriesWithTombstone("))
+                        && galleryPage.contains("CloudSyncDialog.removeFavoriteWithTombstone(")
+                        && !galleryPage.contains("CloudSyncDialog.toggleFavoriteWithTombstone(")
                         && libPage.contains("CloudSyncDialog.removeFavoriteWithTombstone(")
                         && !libPage.contains("CloudSyncDialog.toggleFavoriteWithTombstone("),
-                "D3/R6 wiring: MobileLibraryPage routes clear, delete, and idempotent unfavorite through atomic CloudSyncDialog");
+                "D3/R6 wiring: MobileHistoryGalleryPage and MobileLibraryPage route clear, delete, and idempotent unfavorite through atomic CloudSyncDialog");
         check(
                 !libPage.contains("putString(Prefs.WATCH_HISTORY")
-                        && !libPage.contains("putString(Prefs.FAVORITES"),
-                "D3 wiring: MobileLibraryPage has zero direct un-tombstoned prefs writes");
+                        && !libPage.contains("putString(Prefs.FAVORITES")
+                        && !galleryPage.contains("putString(Prefs.WATCH_HISTORY")
+                        && !galleryPage.contains("putString(Prefs.FAVORITES"),
+                "D3 wiring: MobileLibraryPage and MobileHistoryGalleryPage have zero direct un-tombstoned prefs writes");
 
         String homePage =
                 new String(

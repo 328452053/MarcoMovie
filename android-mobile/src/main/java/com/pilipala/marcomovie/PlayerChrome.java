@@ -2759,6 +2759,14 @@ final class PlayerChrome {
                 if (filteredBadges.size() >= 3) break;
             }
         }
+        int prefInterpMode =
+                a.mobilePrefs() != null
+                        ? Prefs.clampMotionInterpolationMode(
+                                a.mobilePrefs().getInt(Prefs.MOTION_INTERPOLATION_MODE, 0))
+                        : 0;
+        boolean interpActive =
+                (a.player != null && a.player.isMotionInterpolationActive())
+                        || (a.player instanceof MpvPlayer && prefInterpMode > 0);
         StringBuilder sig = new StringBuilder();
         sig.append(badgesEnabled ? '1' : '0')
                 .append(':')
@@ -2769,6 +2777,7 @@ final class PlayerChrome {
         for (StartSpecBanner.Badge b : filteredBadges) {
             sig.append(b.label).append('|');
         }
+        sig.append("fi:").append(interpActive ? '1' : '0').append('|');
         sig.append("k:").append(kernelLabel);
         String nextSig = sig.toString();
         if (nextSig.equals(lastMobileSpecSignature)) {
@@ -2811,6 +2820,38 @@ final class PlayerChrome {
                 LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(-2, a.dp(18));
                 if (pinnedAdded > 0) pLp.leftMargin = a.dp(4);
                 mobilePinnedBadgeRow.addView(pinnedPlaque, pLp);
+                pinnedAdded++;
+            }
+        }
+        if (interpActive) {
+            View fiPlaque =
+                    MobileMediaBadgePacks.createBadgePlaque(
+                            a,
+                            MobileMediaBadgePacks.BADGE_FRAME_INTERP,
+                            "插帧",
+                            activePackId,
+                            19,
+                            true);
+            fiPlaque.setTag("player-badge-frame-interp");
+            fiPlaque.setContentDescription("视频插帧已启用");
+            LinearLayout.LayoutParams fiLp = new LinearLayout.LayoutParams(-2, a.dp(19));
+            if (added > 0) fiLp.leftMargin = a.dp(4);
+            mobileSpecBadgeRow.addView(fiPlaque, fiLp);
+            added++;
+
+            if (mobilePinnedBadgeRow != null) {
+                View pinnedFiPlaque =
+                        MobileMediaBadgePacks.createBadgePlaque(
+                                a,
+                                MobileMediaBadgePacks.BADGE_FRAME_INTERP,
+                                "插帧",
+                                activePackId,
+                                18,
+                                true);
+                pinnedFiPlaque.setTag("player-pinned-badge-frame-interp");
+                LinearLayout.LayoutParams pFiLp = new LinearLayout.LayoutParams(-2, a.dp(18));
+                if (pinnedAdded > 0) pFiLp.leftMargin = a.dp(4);
+                mobilePinnedBadgeRow.addView(pinnedFiPlaque, pFiLp);
                 pinnedAdded++;
             }
         }

@@ -187,12 +187,11 @@ public final class MobileNineIssuesChecks {
         String detailSrc = readSource(srcDir, "MobileDetailScreen.java");
         String dialogSrc = readSource(srcDir, "MobileScrapeDialog.java");
         check(
-                detailSrc.contains("\"detail-scrape-cancel\"")
-                        && detailSrc.contains("取消刮削")
-                        && detailSrc.contains("恢复刮削")
-                        && detailSrc.contains("MobileSeriesScrape.setScrapeDisabled(")
+                detailSrc.contains("MobileSeriesScrape.isScrapeDisabled(")
+                        && detailSrc.contains("MobileScrapeDialog.show(")
+                        && dialogSrc.contains("恢复自动刮削")
                         && dialogSrc.contains("取消本片刮削（恢复原始分集）"),
-                "Issue 2: Detail page and Scrape dialog expose 1-tap scrape cancellation and raw episode restore");
+                "Issue 2: Single Scrape entry next to 选集 and Scrape dialog expose 1-tap scrape cancellation and raw episode restore");
     }
 
     private static void testIssue3OneTimeCloudTransferPrompt(File srcDir) throws Exception {

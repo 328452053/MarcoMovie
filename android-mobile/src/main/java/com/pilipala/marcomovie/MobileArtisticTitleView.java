@@ -65,6 +65,12 @@ final class MobileArtisticTitleView extends FrameLayout {
     private String displayTitle = "";
     private String genreHint = "";
     private boolean showingClearLogo = false;
+    private boolean pendingAsyncResolve = false;
+    private boolean gravityParallaxEnabled = true;
+    private boolean parallaxRegistered = false;
+    private final float[] parallaxTmp = new float[2];
+    private final MobileGravityParallax.Listener gravityListener =
+            (nx, ny) -> applyGravityTilt(nx, ny);
 
     MobileArtisticTitleView(Context context) {
         super(context);
@@ -142,12 +148,31 @@ final class MobileArtisticTitleView extends FrameLayout {
      * (maxW, maxH)}.
      */
     static int[] computeFittedLogoSize(int bmpW, int bmpH, int maxW, int maxH) {
+        return computeFittedLogoSize(bmpW, bmpH, maxW, maxH, false);
+    }
+
+    /**
+     * Aspect-preserving ClearLogo fit calculator with optional vertical-calligraphy allowance for
+     * tall East Asian poster titles (e.g. {@code 平行と垂直} 172x999) on spacious centered Hero/Detail
+     * stages so vertical typography displays cleanly instead of shrinking into a tiny sliver.
+     */
+    static int[] computeFittedLogoSize(
+            int bmpW, int bmpH, int maxW, int maxH, boolean allowVerticalExpansion) {
         if (bmpW <= 0 || bmpH <= 0 || maxW <= 0 || maxH <= 0) {
             return new int[] {0, 0};
         }
-        float scale = Math.min(maxW / (float) bmpW, maxH / (float) bmpH);
+        int effMaxH = maxH;
+        if (allowVerticalExpansion) {
+            float aspect = bmpW / (float) bmpH;
+            if (aspect < 0.58f) {
+                float boost = Math.max(1.45f, Math.min(2.75f, 1.55f + (0.58f - aspect) * 2.85f));
+                int vertMaxH = Math.min(Math.round(maxH * boost), Math.round(maxW * 0.78f));
+                effMaxH = Math.max(maxH, vertMaxH);
+            }
+        }
+        float scale = Math.min(maxW / (float) bmpW, effMaxH / (float) bmpH);
         int w = Math.max(1, Math.min(maxW, Math.round(bmpW * scale)));
-        int h = Math.max(1, Math.min(maxH, Math.round(bmpH * scale)));
+        int h = Math.max(1, Math.min(effMaxH, Math.round(bmpH * scale)));
         return new int[] {w, h};
     }
 
@@ -199,6 +224,7 @@ final class MobileArtisticTitleView extends FrameLayout {
             calligraphyView.invalidate();
             logoView.invalidate();
         }
+        syncGravityParallaxRegistration();
     }
 
     /**
@@ -253,6 +279,72 @@ final class MobileArtisticTitleView extends FrameLayout {
             calligraphyView.invalidate();
             logoView.invalidate();
         }
+        syncGravityParallaxRegistration();
+    }
+
+    void setGravityParallaxEnabled(boolean enabled) {
+        if (this.gravityParallaxEnabled == enabled) return;
+        this.gravityParallaxEnabled = enabled;
+        syncGravityParallaxRegistration();
+    }
+
+    private boolean shouldRunGravityParallax() {
+        return gravityParallaxEnabled
+                && !reducedMotion
+                && !linearWatermarkSizing
+                && getWindowVisibility() == View.VISIBLE
+                && UiCompat.isAttached(this);
+    }
+
+    private void syncGravityParallaxRegistration() {
+        boolean want = shouldRunGravityParallax();
+        if (want && !parallaxRegistered) {
+            try {
+                MobileGravityParallax.register(getContext(), gravityListener);
+                parallaxRegistered = true;
+            } catch (Throwable ignored) {
+                parallaxRegistered = false;
+            }
+        } else if (!want && parallaxRegistered) {
+            parallaxRegistered = false;
+            try {
+                MobileGravityParallax.unregister(gravityListener);
+            } catch (Throwable ignored) {
+            }
+            resetGravityTilt();
+        }
+    }
+
+    private void applyGravityTilt(float nx, float ny) {
+        if (!shouldRunGravityParallax()) {
+            resetGravityTilt();
+            return;
+        }
+        float density = safeDensity(getContext());
+        MobileGravityParallax.computeParallaxShift(
+                nx, ny, 8.0f * density, 5.2f * density, parallaxTmp);
+        float tx = parallaxTmp[0];
+        float ty = parallaxTmp[1];
+        float rotZ = nx * 1.15f;
+        float rotY = nx * 3.0f;
+        float rotX = -ny * 2.0f;
+        applyTiltToLayer(logoView, tx, ty, rotZ, rotX, rotY);
+        applyTiltToLayer(calligraphyView, tx, ty, rotZ, rotX, rotY);
+    }
+
+    private static void applyTiltToLayer(
+            View v, float tx, float ty, float rotZ, float rotX, float rotY) {
+        if (v == null) return;
+        v.setTranslationX(tx);
+        v.setTranslationY(ty);
+        v.setRotation(rotZ);
+        v.setRotationX(rotX);
+        v.setRotationY(rotY);
+    }
+
+    private void resetGravityTilt() {
+        applyTiltToLayer(logoView, 0f, 0f, 0f, 0f, 0f);
+        applyTiltToLayer(calligraphyView, 0f, 0f, 0f, 0f, 0f);
     }
 
     private static void updateChildGravity(View child, int gravity) {
@@ -272,21 +364,29 @@ final class MobileArtisticTitleView extends FrameLayout {
         final String cleanGenre = genreHint == null ? "" : genreHint.trim();
         final String workKey = req != null ? req.cacheKey() : ("title|" + cleanTitle);
 
-        // Preserve an already-displayed ClearLogo for the exact same work across posture/inline
-        // relayouts so orientation settles never flash back to calligraphy text.
+        // Preserve an already-displayed ClearLogo OR an identical in-flight async resolution so
+        // rapid metadata/layout rebinds on MobileDetailScreen never drop a live ClearLogo fetch.
         if (workKey.equals(this.boundWorkKey)
-                && cleanTitle.equals(this.displayTitle)
-                && cleanGenre.equals(this.genreHint)
-                && showingClearLogo
-                && logoView.getVisibility() == View.VISIBLE) {
+                && ((showingClearLogo && logoView.getVisibility() == View.VISIBLE)
+                        || pendingAsyncResolve)) {
+            this.displayTitle = cleanTitle;
+            this.genreHint = cleanGenre;
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            setContentDescription(cleanTitle);
+            calligraphyView.setTitleAndGenre(cleanTitle, cleanGenre);
             return bindGeneration;
         }
 
+        final boolean sameNormalizedWork =
+                showingClearLogo
+                        && logoView.getVisibility() == View.VISIBLE
+                        && isSameNormalizedTitle(this.displayTitle, cleanTitle);
         final long gen = ++bindGeneration;
 
         this.boundWorkKey = workKey;
         this.displayTitle = cleanTitle;
         this.genreHint = cleanGenre;
+        this.pendingAsyncResolve = false;
         setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         setContentDescription(cleanTitle);
         calligraphyView.setTitleAndGenre(cleanTitle, cleanGenre);
@@ -299,14 +399,45 @@ final class MobileArtisticTitleView extends FrameLayout {
             return gen;
         }
 
-        // Frame 0 immediate artistic typography fallback.
-        switchToFallbackInternal();
+        // Preserve already-visible ClearLogo when the same show merely upgrades metadata
+        // (e.g. listing -> detailContent -> Douban/TMDB enrichment) instead of flashing back to
+        // plain calligraphy text mid-load.
+        if (!sameNormalizedWork) {
+            switchToFallbackInternal();
+        }
 
         if (req != null && a != null) {
+            this.pendingAsyncResolve = true;
             MobileClearLogoResolver.resolveAsync(
-                    a, req, resolved -> applyResolvedLogo(gen, workKey, resolved));
+                    a,
+                    req,
+                    resolved -> {
+                        if (gen == bindGeneration && workKey.equals(boundWorkKey)) {
+                            pendingAsyncResolve = false;
+                            if (resolved == null && sameNormalizedWork && showingClearLogo) {
+                                return;
+                            }
+                            applyResolvedLogo(gen, workKey, resolved);
+                        } else if (resolved != null
+                                && resolved.isValid()
+                                && !showingClearLogo
+                                && isSameNormalizedTitle(this.displayTitle, cleanTitle)) {
+                            // An earlier Frame-0 / pre-enrichment fetch for the exact same show
+                            // succeeded while a later metadata-upgraded key is still in flight or
+                            // missed; display it immediately instead of discarding a valid logo.
+                            pendingAsyncResolve = false;
+                            applyResolvedLogo(bindGeneration, boundWorkKey, resolved);
+                        }
+                    });
         }
         return gen;
+    }
+
+    private static boolean isSameNormalizedTitle(String prevTitle, String nextTitle) {
+        if (prevTitle == null || nextTitle == null) return false;
+        String a = MobileClearLogoAudit.normalizeForStrictCompare(prevTitle);
+        String b = MobileClearLogoAudit.normalizeForStrictCompare(nextTitle);
+        return !a.isEmpty() && a.equals(b);
     }
 
     void applyResolvedLogo(
@@ -317,7 +448,9 @@ final class MobileArtisticTitleView extends FrameLayout {
         setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         setContentDescription(displayTitle);
 
-        if (logo == null || !logo.isValid()) {
+        if (logo == null
+                || !logo.isValid()
+                || (!centered && logo.trimmedAspect > 0f && logo.trimmedAspect < 0.45f)) {
             switchToFallbackInternal();
             return;
         }
@@ -352,6 +485,7 @@ final class MobileArtisticTitleView extends FrameLayout {
         this.boundWorkKey = "fallback|" + cleanTitle;
         this.displayTitle = cleanTitle;
         this.genreHint = cleanGenre;
+        this.pendingAsyncResolve = false;
         setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         setContentDescription(cleanTitle);
         calligraphyView.setTitleAndGenre(cleanTitle, cleanGenre);
@@ -384,7 +518,27 @@ final class MobileArtisticTitleView extends FrameLayout {
     }
 
     @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        syncGravityParallaxRegistration();
+    }
+
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        syncGravityParallaxRegistration();
+    }
+
+    @Override
     protected void onDetachedFromWindow() {
+        if (parallaxRegistered) {
+            parallaxRegistered = false;
+            try {
+                MobileGravityParallax.unregister(gravityListener);
+            } catch (Throwable ignored) {
+            }
+        }
+        resetGravityTilt();
         logoView.animate().cancel();
         calligraphyView.animate().cancel();
         super.onDetachedFromWindow();
@@ -535,7 +689,13 @@ final class MobileArtisticTitleView extends FrameLayout {
             if (availW <= 0) availW = maxWidthPx;
             if (availH <= 0) availH = maxHeightPx;
 
-            int[] fit = computeFittedLogoSize(bmp.getWidth(), bmp.getHeight(), availW, availH);
+            boolean allowVerticalExpansion =
+                    !linearWatermarkSizing
+                            && centered
+                            && maxHeightPx >= Math.round(56f * safeDensity(getContext()));
+            int[] fit =
+                    computeFittedLogoSize(
+                            bmp.getWidth(), bmp.getHeight(), availW, availH, allowVerticalExpansion);
             setMeasuredDimension(fit[0], fit[1]);
         }
 
@@ -775,11 +935,11 @@ final class MobileArtisticTitleView extends FrameLayout {
                                 0f,
                                 0f,
                                 Math.max(1, h),
-                                new int[] {0xFFFFFFFF, 0xFFF5F7FB, 0xFFE3E8F2},
-                                new float[] {0f, 0.62f, 1f},
+                                new int[] {0xFFFFFFFF, 0xFFFAF5EA, 0xFFE5DCC8},
+                                new float[] {0f, 0.58f, 1f},
                                 Shader.TileMode.CLAMP));
-                strokePaint.setColor(0x7A080B12);
-                shadowPaint.setColor(0xA8000000);
+                strokePaint.setColor(0x88080B12);
+                shadowPaint.setColor(0xB8000000);
             } else {
                 fillPaint.setShader(null);
                 fillPaint.setColor(0xFF11141A);

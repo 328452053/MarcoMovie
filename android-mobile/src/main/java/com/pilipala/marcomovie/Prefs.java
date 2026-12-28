@@ -178,6 +178,7 @@ final class Prefs {
     static final String PLAYER_ARTISTIC_WATERMARK_MODE = "player_artistic_watermark_mode";
     static final String PLAYER_ARTISTIC_WATERMARK_POS = "player_artistic_watermark_pos";
     static final String PLAYER_ARTISTIC_WATERMARK_SCALE = "player_artistic_watermark_scale";
+    static final String MINI_PLAYER_ARTISTIC_TITLE_SCALE = "mini_player_artistic_title_scale";
     static final String UPDATE_PREFER_GITHUB = "update_prefer_github";
     static final String MINI_PROGRESS_BAR = "mini_progress_bar";
     static final String BACKGROUND_PLAY = "background_play";
@@ -212,6 +213,12 @@ final class Prefs {
     static final String HISTORY_CROSS_SOURCE_MERGE = "history_cross_source_merge";
     static final String FOLDABLE_TABLETOP_SPLIT_HUD = "foldable_tabletop_split_hud";
     static final String LIBRARY_HISTORY_LAYOUT = "library_history_layout";
+    static final String LIBRARY_FAVORITES_LAYOUT = "library_favorites_layout";
+    static final String FAVORITES_STACK_SPREAD_PERMILLE = "favorites_stack_spread_permille";
+    static final String DETAIL_EPISODE_STYLE = "detail_episode_style";
+    static final String DETAIL_EPISODE_COLUMNS = "detail_episode_columns";
+    static final String DETAIL_EPISODE_FLOW = "detail_episode_flow";
+    static final String DETAIL_EPISODE_ROWS = "detail_episode_rows";
     static final String DYNAMIC_PILL_SWIPE_MODE = "dynamic_pill_swipe_mode";
     static final String WALLET_SPREAD_MODE = "wallet_spread_mode";
     static final String WALLET_SPREAD_PERMILLE = "wallet_spread_permille";
@@ -236,7 +243,11 @@ final class Prefs {
     static final String SECRET_AI_API_KEY = "ai_api_key";
     static final String SECRET_MDBLIST_API_KEY = "mdblist_api_key";
     static final String SECRET_TRAKT_CLIENT_ID = "trakt_client_id";
+    static final String SECRET_TRAKT_CLIENT_SECRET = "trakt_client_secret";
     static final String SECRET_TRAKT_TOKEN = "trakt_access_token";
+    static final String SECRET_TRAKT_REFRESH_TOKEN = "trakt_refresh_token";
+    static final String SECRET_TRAKT_USERNAME = "trakt_username";
+    static final String SECRET_TRAKT_EXPIRES_AT = "trakt_token_expires_at";
     static final String SECRET_BANGUMI_TOKEN = "bangumi_access_token";
     static final String SECRET_BANGUMI_USERNAME = "bangumi_username";
     static final String SECRET_DOUBAN_COOKIE = "douban_cookie";
@@ -370,6 +381,12 @@ final class Prefs {
         HISTORY_CROSS_SOURCE_MERGE,
         FOLDABLE_TABLETOP_SPLIT_HUD,
         LIBRARY_HISTORY_LAYOUT,
+        LIBRARY_FAVORITES_LAYOUT,
+        FAVORITES_STACK_SPREAD_PERMILLE,
+        DETAIL_EPISODE_STYLE,
+        DETAIL_EPISODE_COLUMNS,
+        DETAIL_EPISODE_FLOW,
+        DETAIL_EPISODE_ROWS,
         DYNAMIC_PILL_SWIPE_MODE,
         WALLET_SPREAD_MODE,
         WALLET_SPREAD_PERMILLE,
@@ -551,6 +568,12 @@ final class Prefs {
         mr.put(DANMAKU_OPACITY, new int[] {0, 100});
         mr.put(DANMAKU_SPEED, new int[] {0, 2});
         mr.put(LIBRARY_HISTORY_LAYOUT, new int[] {0, 3});
+        mr.put(LIBRARY_FAVORITES_LAYOUT, new int[] {0, 3});
+        mr.put(FAVORITES_STACK_SPREAD_PERMILLE, new int[] {0, 1000});
+        mr.put(DETAIL_EPISODE_STYLE, new int[] {0, 2});
+        mr.put(DETAIL_EPISODE_COLUMNS, new int[] {0, 6});
+        mr.put(DETAIL_EPISODE_FLOW, new int[] {0, 1});
+        mr.put(DETAIL_EPISODE_ROWS, new int[] {1, 4});
         mr.put(DYNAMIC_PILL_SWIPE_MODE, new int[] {0, 2});
         mr.put(WALLET_SPREAD_MODE, new int[] {0, 2});
         mr.put(WALLET_SPREAD_PERMILLE, new int[] {0, 1000});

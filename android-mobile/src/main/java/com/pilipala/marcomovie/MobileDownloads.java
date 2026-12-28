@@ -322,6 +322,17 @@ final class MobileDownloads {
         }
     }
 
+    /** Opens the download manager inside an expandable bottom sheet that pulls up into a full-screen page. */
+    static void showSheet(final MainActivity a) {
+        if (a == null || a.isFinishing()) return;
+        LinearLayout content = a.vertical();
+        content.setTag("my-downloads");
+        content.setPadding(0, a.dp(4), 0, a.dp(12));
+        render(a, content);
+        MobileBottomSheet.showExpandableHandle(
+                a, "下载管理", "管理已缓存与下载中的离线影片", null, null, content, true);
+    }
+
     /** Renders the download list into the Library tab and keeps it refreshed while visible. */
     static void render(MainActivity a, LinearLayout parent) {
         MobileTheme.Palette p = MobileTheme.of(a);

@@ -44,10 +44,6 @@ final class SubtitleOverlayView extends FrameLayout {
         Color.WHITE
     };
 
-    static String bgStyleLabel(int preset) {
-        return styleName(preset);
-    }
-
     private static final String PREVIEW_LINE_CN = "那晚的星光穿过银幕，落在了故事开始的地方";
     private static final String PREVIEW_LINE_EN = "The starlight fell where the story began.";
 
@@ -132,36 +128,14 @@ final class SubtitleOverlayView extends FrameLayout {
         invalidate();
     }
 
-    void setSubtitleWeight(int weight) {
-        this.currentWeight = Prefs.clampSubtitleWeight(weight);
-        applyStylePreset(this.currentStylePreset, this.currentWeight);
-        invalidate();
-    }
-
     void setHorizontalOffsetPercent(int offsetPercent) {
         this.currentOffsetX = Prefs.clampSubtitleOffsetX(offsetPercent);
         updateDelegateTranslationX(getWidth());
         invalidate();
     }
 
-    int getHorizontalOffsetPercent() {
-        return currentOffsetX;
-    }
-
     int getSubtitleBottomDp() {
         return currentBottomDp;
-    }
-
-    int getSubtitleSizeValue() {
-        return currentSize;
-    }
-
-    int getSubtitleWeight() {
-        return currentWeight;
-    }
-
-    int getStylePreset() {
-        return currentStylePreset;
     }
 
     private void updateWillNotDraw() {

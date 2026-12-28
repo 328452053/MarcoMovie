@@ -335,6 +335,10 @@ public final class MobileFiveIssuesRegressionChecks {
                 readUtf8(
                         root,
                         "android-mobile/src/main/java/com/pilipala/marcomovie/MobileLibraryPage.java");
+        String galSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/MobileHistoryGalleryPage.java");
         String pickerSrc =
                 readUtf8(
                         root,
@@ -348,12 +352,12 @@ public final class MobileFiveIssuesRegressionChecks {
                         && homeSrc.contains("a.collapsedWatchHistory(")
                         && libSrc.contains("refreshContentIfAttached(")
                         && libSrc.contains("a.collapsedWatchHistory(")
-                        && libSrc.contains("HISTORY_INITIAL_BATCH")
+                        && galSrc.contains("a.collapsedWatchHistory(")
                         && !libSrc.contains("MobileHomePage.formatCleanHistorySubtitle(a, e)")
                         && pickerSrc.contains("peekCachedEntries()")
                         && pickerSrc.contains("pendingAsyncDepots")
                         && !pickerSrc.contains("ConfigLibrary.hash(a.config.raw)"),
-                "#3D wiring: Incremental history refresh, Classic tab slot caching, chunked Library list, single Ed25519 snapshot, and async ConfigLibrary depots");
+                "#3D wiring: Incremental history refresh, Classic tab slot caching, live Gallery history cache, single Ed25519 snapshot, and async ConfigLibrary depots");
     }
 
     private static void test4_PlaylistSiteEmptyDetailFallback(Path root) throws Exception {

@@ -161,10 +161,9 @@ public final class MobileSearchTmdbDetailOverhaulChecks {
 
         check(
                 !mobileDetail.contains("AlertDialog.Builder")
-                        && mobileDetail.contains("showSynopsisBottomSheet(")
-                        && mobileDetail.contains("detail-synopsis-sheet-btn")
+                        && !mobileDetail.contains("detail-synopsis-sheet-btn")
                         && mobileDetail.contains("Integer.MAX_VALUE"),
-                "#5 wiring: MobileDetailScreen uses wrapped BottomSheet + unlimited expand instead of raw AlertDialog");
+                "#5 wiring: MobileDetailScreen uses inline unlimited synopsis expand without raw AlertDialog or redundant modal popup button");
         check(
                 appDialog.contains("w.getDecorView().setPadding(0, 0, 0, 0)")
                         && appDialog.contains("scroller.setFillViewport(true)")
@@ -478,7 +477,9 @@ public final class MobileSearchTmdbDetailOverhaulChecks {
                         && (mainAct.contains("details = Executors.newFixedThreadPool(8)")
                                 || mainAct.contains("details = Executors.newFixedThreadPool(12)")
                                 || mainAct.contains(
-                                        "details = createTimeoutFixedPool(12, \"mm-details\")")),
+                                        "details = createTimeoutFixedPool(12, \"mm-details\")")
+                                || mainAct.contains(
+                                        "details = createTimeoutFixedPool(16, \"mm-details\")")),
                 "#3 wiring: inline-playable fast-path, staggered secondary enrichment, and >=8-thread details pool");
     }
 

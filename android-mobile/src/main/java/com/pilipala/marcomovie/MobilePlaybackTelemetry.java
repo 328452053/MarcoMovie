@@ -57,7 +57,7 @@ final class MobilePlaybackTelemetry {
 
     static final class Badge {
         final String label;
-        final int accentTone; // 0=neutral, 1=accent(res/engine), 2=hdr/dv, 3=audio, 4=hw/ok
+        final int accentTone; // 0=neutral, 1=accent(res/engine), 2=hdr/dv, 3=audio, 4=hw/ok, 5=frame-interp
 
         Badge(String label, int accentTone) {
             this.label = label;
@@ -281,6 +281,11 @@ final class MobilePlaybackTelemetry {
         if (!isSystem && !videoDecoder.isEmpty()) {
             badges.add(new Badge(swVideo ? "软解" : "硬解", swVideo ? 0 : 4));
         }
+        boolean motionInterpActive = d.optBoolean("motion_interpolation_active", false);
+        int motionInterpMode = d.optInt("motion_interpolation_mode", 0);
+        if (motionInterpActive || motionInterpMode > 0) {
+            badges.add(new Badge(motionInterpActive ? "插帧 60P" : "插帧", 5));
+        }
 
         // 4 live metric tiles
         List<MetricTile> tiles = new ArrayList<>();
@@ -351,7 +356,13 @@ final class MobilePlaybackTelemetry {
                                                         d.optLong("bandwidth_estimate_bps", -1L))
                                         : "容器未上报")));
         StringBuilder postProc = new StringBuilder();
-        if (d.optBoolean("anime4k", false)) postProc.append("Anime4K CNN x2");
+        if (motionInterpActive || motionInterpMode > 0) {
+            postProc.append(motionInterpActive ? "视频插帧 (60P 生效中)" : "视频插帧 (已开启)");
+        }
+        if (d.optBoolean("anime4k", false)) {
+            if (postProc.length() > 0) postProc.append(" · ");
+            postProc.append("Anime4K CNN x2");
+        }
         if (d.optBoolean("hdr_tone_mapping", false)) {
             if (postProc.length() > 0) postProc.append(" · ");
             postProc.append("libplacebo BT.2390 色调映射");

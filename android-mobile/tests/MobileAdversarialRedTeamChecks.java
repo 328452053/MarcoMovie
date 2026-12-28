@@ -1875,16 +1875,18 @@ public final class MobileAdversarialRedTeamChecks {
         String routePickerSrc = readSource(srcDir, "MobileDetailRoutePicker.java");
         check(
                 detailSrc.contains("ohosDetailTopGlassBg(")
-                        && detailSrc.contains("detail-netdisk-qr")
+                        && !detailSrc.contains("detail-netdisk-qr")
+                        && detailSrc.contains("detail-favorite")
                         && detailSrc.contains("ohos-detail-routes")
-                        && detailSrc.contains("ohos-detail-source-title")
+                        && !detailSrc.contains("ohos-detail-source-title")
+                        && !detailSrc.contains("detail-line-scroll")
                         && detailSrc.contains("buildOhosRouteSelectorCell(")
                         && detailSrc.contains("detail-primary-actions-row")
                         && !detailSrc.contains("topNavRow.addView(sourceTopPill")
                         && !detailSrc.contains("sources.addView(crossBtn")
                         && routePickerSrc.contains("Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM"),
                 "RT-DETAIL-01",
-                "MobileDetailScreen adopts HarmonyOS top smoked-glass controls, unified [仓库 | 片源 | 线路] Route Deck without duplicate overflowing source buttons, and bottom-sheet route drawer");
+                "MobileDetailScreen adopts HarmonyOS top glass controls (icon-only Favorite, legacy cloud shortcut removed), streamlined [仓库 | 片源 | 线路] Route Deck, and bottom-sheet route drawer");
 
         // R3.4 Settings 3D Physical Wallet Card-Pack non-repeating theme engine & 3D stack pose
         // verification.

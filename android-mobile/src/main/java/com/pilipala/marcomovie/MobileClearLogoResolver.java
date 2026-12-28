@@ -62,6 +62,7 @@ final class MobileClearLogoResolver {
         final String preferredLanguage;
         final String areaTag;
         final String directLogoUrl;
+        final String doubanIdHint;
         final boolean isPrivate;
         final int maxWidthPx;
         final int maxHeightPx;
@@ -78,14 +79,47 @@ final class MobileClearLogoResolver {
                 boolean isPrivate,
                 int maxWidthPx,
                 int maxHeightPx) {
+            this(
+                    boundTmdbId,
+                    mediaType,
+                    title,
+                    originalTitle,
+                    year,
+                    preferredLanguage,
+                    areaTag,
+                    directLogoUrl,
+                    "",
+                    isPrivate,
+                    maxWidthPx,
+                    maxHeightPx);
+        }
+
+        LogoRequest(
+                int boundTmdbId,
+                String mediaType,
+                String title,
+                String originalTitle,
+                String year,
+                String preferredLanguage,
+                String areaTag,
+                String directLogoUrl,
+                String doubanIdHint,
+                boolean isPrivate,
+                int maxWidthPx,
+                int maxHeightPx) {
             this.boundTmdbId = Math.max(0, boundTmdbId);
             this.mediaType = MobileClearLogoAudit.normalizeMediaType(mediaType);
             this.title = title == null ? "" : title.trim();
             this.originalTitle = originalTitle == null ? "" : originalTitle.trim();
-            this.year = MobileClearLogoAudit.extractFourDigitYear(year);
+            String parsedYear = MobileClearLogoAudit.extractFourDigitYear(year);
+            if (parsedYear.isEmpty()) {
+                parsedYear = MobileClearLogoAudit.extractFourDigitYear(this.title);
+            }
+            this.year = parsedYear;
             this.preferredLanguage = preferredLanguage == null ? "" : preferredLanguage.trim();
             this.areaTag = areaTag == null ? "" : areaTag.trim();
             this.directLogoUrl = directLogoUrl == null ? "" : directLogoUrl.trim();
+            this.doubanIdHint = doubanIdHint == null ? "" : doubanIdHint.trim();
             this.isPrivate = isPrivate;
             this.maxWidthPx = Math.max(0, maxWidthPx);
             this.maxHeightPx = Math.max(0, maxHeightPx);
@@ -479,64 +513,83 @@ final class MobileClearLogoResolver {
             }
         }
 
-        // 3. TMDB official images API (strictly disabled in private mode!).
-        if (!effectivePrivate && TmdbService.isAllowedForArtwork(a)) {
+        // 3. TMDB official images API + keyless public gallery fallback (strictly disabled in
+        // private mode!). Note: www.themoviedb.org public gallery has its own independent
+        // transport health so api.themoviedb.org DNS poisoning on Mainland 5G never blocks it.
+        if (!effectivePrivate && TmdbService.isPublicGalleryArtworkAllowed(a)) {
             int tmdbId = req.boundTmdbId;
             String mediaType = req.mediaType;
             String origTitle = req.originalTitle;
             String origLang = "";
+            String resolvedYear = req.year;
             List<String> originCountries = Collections.emptyList();
+            final boolean apiAllowed = TmdbService.isAllowedForArtwork(a);
+            final boolean apiUsable = apiAllowed && !TmdbService.isDirectTransportCoolingDown(a);
 
             if (tmdbId <= 0 || mediaType.isEmpty()) {
-                String cleanQuery = cleanTitleForSearch(req.title);
-                if (cleanQuery.isEmpty()) {
-                    return null;
+                if (apiUsable) {
+                    TmdbService.TmdbWorkMatch match =
+                            TmdbService.searchBestWorkMatchSync(
+                                    a,
+                                    req.title,
+                                    req.originalTitle,
+                                    req.year,
+                                    req.mediaType,
+                                    req.doubanIdHint);
+                    if (match != null) {
+                        tmdbId = match.tmdbId;
+                        mediaType = match.mediaType;
+                        if (origTitle.isEmpty()) origTitle = match.originalTitle;
+                        origLang = match.originalLanguage;
+                        originCountries = match.originCountries;
+                        if (resolvedYear.isEmpty()) resolvedYear = match.releaseYear;
+                    }
                 }
-                JSONObject searchJson = TmdbService.searchMultiSync(a, cleanQuery);
-                if (searchJson == null) {
-                    // Transient network / offline error -> never poison negative cache!
-                    return null;
-                }
-                JSONObject matched = pickBestTmdbMatch(searchJson, req);
-                if (matched == null) {
-                    // Retry once with season-stripped base title if distinct.
-                    String stripped = MobileClearLogoAudit.stripSeasonQualifier(cleanQuery);
-                    if (!stripped.isEmpty() && !stripped.equals(cleanQuery)) {
-                        JSONObject altSearch = TmdbService.searchMultiSync(a, stripped);
-                        if (altSearch == null) {
-                            return null;
+                if (tmdbId <= 0 || mediaType.isEmpty()) {
+                    String[] pubHit =
+                            TmdbService.searchPublicWorkMatchSync(
+                                    a,
+                                    req.title,
+                                    origTitle,
+                                    req.year,
+                                    req.mediaType,
+                                    req.doubanIdHint);
+                    if (pubHit != null && pubHit.length >= 2) {
+                        String pubMt = MobileClearLogoAudit.normalizeMediaType(pubHit[0]);
+                        int pubId = 0;
+                        try {
+                            pubId = Integer.parseInt(pubHit[1]);
+                        } catch (NumberFormatException ignored) {
                         }
-                        matched = pickBestTmdbMatch(altSearch, req);
+                        if (pubId > 0 && !pubMt.isEmpty()) {
+                            tmdbId = pubId;
+                            mediaType = pubMt;
+                        }
                     }
                 }
-                if (matched == null) {
-                    if (!hadTransientError) {
-                        recordNegative(key);
-                    }
-                    return null;
-                }
-                mediaType = resolveItemMediaType(matched);
-                tmdbId = matched.optInt("id", 0);
-                if (origTitle.isEmpty()) {
-                    origTitle =
-                            "tv".equals(mediaType)
-                                    ? matched.optString("original_name", "")
-                                    : matched.optString("original_title", "");
-                }
-                origLang = matched.optString("original_language", "");
-                originCountries = parseOriginCountries(matched);
             }
 
             if (tmdbId <= 0 || mediaType.isEmpty()) {
+                ResolvedLogo mainlandFallback =
+                        tryResolveMainlandClearLogoSync(a, req, key, effectivePrivate);
+                if (mainlandFallback != null) {
+                    cacheResolvedUnderAliases(req, key, 0, "", resolvedYear, mainlandFallback);
+                    return mainlandFallback;
+                }
+                if (!hadTransientError
+                        && !TmdbService.isPublicWebCoolingDown()
+                        && (!apiAllowed || !TmdbService.isDirectTransportCoolingDown(a))) {
+                    recordNegative(key);
+                }
                 return null;
             }
 
             boolean isTv = "tv".equals(mediaType);
-            JSONObject imagesJson = TmdbService.fetchImagesJsonSync(a, tmdbId, isTv);
-            if (imagesJson == null) {
-                // Transient network / offline error -> never poison negative cache!
-                return null;
-            }
+            JSONObject imagesJson =
+                    (apiUsable && !TmdbService.isDirectTransportCoolingDown(a))
+                            ? TmdbService.fetchImagesJsonSync(a, tmdbId, isTv, origLang)
+                            : null;
+            JSONArray rawLogos = imagesJson == null ? null : imagesJson.optJSONArray("logos");
 
             boolean expectsChinese =
                     MobileClearLogoAudit.isChineseOriginWork(
@@ -546,9 +599,14 @@ final class MobileClearLogoResolver {
                             ? a.mobilePrefs().getString(Prefs.TMDB_LANGUAGE, "zh-CN")
                             : req.preferredLanguage;
 
-            JSONArray rawLogos = imagesJson.optJSONArray("logos");
             JSONArray effectiveLogos = rawLogos;
-            if (needsChineseRegionDisambiguation(rawLogos, prefLang)) {
+            if (effectiveLogos == null || effectiveLogos.length() == 0) {
+                JSONArray pubLogos =
+                        TmdbService.fetchPublicLogosJsonSync(a, tmdbId, isTv, prefLang);
+                if (pubLogos != null && pubLogos.length() > 0) {
+                    effectiveLogos = pubLogos;
+                }
+            } else if (apiUsable && needsChineseRegionDisambiguation(rawLogos, prefLang)) {
                 JSONArray galleryLogos =
                         TmdbService.fetchPublicLogoLocaleMetadataSync(a, tmdbId, isTv, prefLang);
                 if (galleryLogos != null && galleryLogos.length() > 0) {
@@ -556,8 +614,29 @@ final class MobileClearLogoResolver {
                 }
             }
 
+            if (effectiveLogos == null || effectiveLogos.length() == 0) {
+                ResolvedLogo mainlandFallback =
+                        tryResolveMainlandClearLogoSync(a, req, key, effectivePrivate);
+                if (mainlandFallback != null) {
+                    cacheResolvedUnderAliases(
+                            req, key, tmdbId, mediaType, resolvedYear, mainlandFallback);
+                    return mainlandFallback;
+                }
+                if (!hadTransientError
+                        && !TmdbService.isPublicWebCoolingDown()
+                        && (!apiAllowed || !TmdbService.isDirectTransportCoolingDown(a))) {
+                    recordNegative(key);
+                }
+                return null;
+            }
+
             List<LogoCandidate> ranked = rankTmdbLogos(effectiveLogos, expectsChinese, prefLang);
-            int limit = Math.min(3, ranked.size());
+            // Phase 2 fallback (iOS V25 parity): when a Chinese-origin or co-production work has
+            // zero Chinese logos on TMDB, accept its official English/international ClearLogo.
+            if (ranked.isEmpty() && expectsChinese) {
+                ranked = rankTmdbLogos(effectiveLogos, false, prefLang);
+            }
+            int limit = Math.min(4, ranked.size());
             for (int i = 0; i < limit; i++) {
                 LogoCandidate cand = ranked.get(i);
                 String rawPath = cand.filePath;
@@ -572,14 +651,23 @@ final class MobileClearLogoResolver {
                 NETWORK_FETCH_COUNT.incrementAndGet();
                 try {
                     byte[] bytes =
-                            TmdbService.fetchImageBytesSync(a, url, 4000, 6000, MAX_LOGO_BYTES);
+                            TmdbService.fetchImageBytesSync(a, url, 4500, 7500, MAX_LOGO_BYTES);
+                    if (bytes == null || bytes.length <= 64) {
+                        String altSize = "original".equals(size) ? "w500" : "original";
+                        String fallbackUrl = TmdbService.imageUrl(a, fetchPath, altSize);
+                        if (!fallbackUrl.isEmpty() && !fallbackUrl.equals(url)) {
+                            bytes =
+                                    TmdbService.fetchImageBytesSync(
+                                            a, fallbackUrl, 4500, 7500, MAX_LOGO_BYTES);
+                        }
+                    }
                     if (bytes == null || bytes.length <= 64) continue;
                     Bitmap decoded = decodeArgb8888Bounded(bytes, req.maxWidthPx, req.maxHeightPx);
                     if (decoded == null) continue;
                     ResolvedLogo built =
                             auditAndBuildLogo(decoded, key, "tmdb", false, false, true);
                     if (built != null) {
-                        MEMORY_CACHE.put(key, built, built.estimatedBytes());
+                        cacheResolvedUnderAliases(req, key, tmdbId, mediaType, resolvedYear, built);
                         writeDiskCacheAtomically(a, key, built);
                         NEGATIVE_UNTIL.remove(key);
                         return built;
@@ -589,70 +677,106 @@ final class MobileClearLogoResolver {
                 } catch (Throwable ignored) {
                 }
             }
-            if (!hadTransientError) {
+            ResolvedLogo mainlandFallback =
+                    tryResolveMainlandClearLogoSync(a, req, key, effectivePrivate);
+            if (mainlandFallback != null) {
+                cacheResolvedUnderAliases(
+                        req, key, tmdbId, mediaType, resolvedYear, mainlandFallback);
+                return mainlandFallback;
+            }
+            if (!hadTransientError
+                    && !TmdbService.isPublicWebCoolingDown()
+                    && (!apiAllowed || !TmdbService.isDirectTransportCoolingDown(a))) {
                 recordNegative(key);
             }
         }
         return null;
     }
 
-    private static String cleanTitleForSearch(String rawTitle) {
-        if (rawTitle == null || rawTitle.trim().isEmpty()) return "";
-        SeasonParser.SeasonMeta sm = SeasonParser.parseSeasonMeta(rawTitle);
-        String cleaned = EpisodeNameCleaner.cleanSearchTitle(sm.baseTitle);
-        return cleaned == null ? "" : cleaned.trim();
-    }
-
-    private static JSONObject pickBestTmdbMatch(JSONObject searchJson, LogoRequest req) {
-        JSONArray results = searchJson == null ? null : searchJson.optJSONArray("results");
-        if (results == null || results.length() == 0) return null;
-        JSONObject best = null;
-        int bestScore = MobileClearLogoAudit.MIN_WORK_MATCH_SCORE - 1;
-        int count = Math.min(12, results.length());
-        for (int i = 0; i < count; i++) {
-            JSONObject item = results.optJSONObject(i);
-            if (item == null) continue;
-            String mt = resolveItemMediaType(item);
-            if (mt.isEmpty() || item.optInt("id", 0) <= 0) continue;
-            String candTitle =
-                    "tv".equals(mt) ? item.optString("name", "") : item.optString("title", "");
-            String candOrig =
-                    "tv".equals(mt)
-                            ? item.optString("original_name", "")
-                            : item.optString("original_title", "");
-            String candDate =
-                    "tv".equals(mt)
-                            ? item.optString("first_air_date", "")
-                            : item.optString("release_date", "");
-            String candYear = candDate.length() >= 4 ? candDate.substring(0, 4) : "";
-            int score =
-                    MobileClearLogoAudit.scoreTmdbWorkMatch(
-                            req.title, req.year, req.mediaType, candTitle, candOrig, candYear, mt);
-            if (score > bestScore) {
-                bestScore = score;
-                best = item;
+    /**
+     * Stores a resolved ClearLogo in RAM under both the caller's exact {@code cacheKey} and its
+     * canonical TMDB ID / year-enriched work aliases so Frame 0 listing -> detailContent -> TMDB
+     * enrichment transitions reuse the exact bitmap in 0ms without flashing or re-fetching.
+     */
+    private static void cacheResolvedUnderAliases(
+            LogoRequest req,
+            String primaryKey,
+            int resolvedTmdbId,
+            String resolvedMediaType,
+            String resolvedYear,
+            ResolvedLogo built) {
+        if (built == null) return;
+        int bytes = built.estimatedBytes();
+        MEMORY_CACHE.put(primaryKey, built, bytes);
+        NEGATIVE_UNTIL.remove(primaryKey);
+        if (req == null) return;
+        String scope = req.isPrivate ? "priv" : "pub";
+        String lang =
+                req.preferredLanguage.isEmpty()
+                        ? "zh-cn"
+                        : req.preferredLanguage.toLowerCase(Locale.ROOT);
+        if (resolvedTmdbId > 0 && resolvedMediaType != null && !resolvedMediaType.isEmpty()) {
+            String tmdbKey = scope + "|tmdb:" + resolvedMediaType + ":" + resolvedTmdbId + "|" + lang;
+            if (!tmdbKey.equals(primaryKey)) {
+                MEMORY_CACHE.put(tmdbKey, built, bytes);
+                NEGATIVE_UNTIL.remove(tmdbKey);
             }
         }
-        return best;
-    }
-
-    private static String resolveItemMediaType(JSONObject item) {
-        String mt = MobileClearLogoAudit.normalizeMediaType(item.optString("media_type", ""));
-        if (!mt.isEmpty()) return mt;
-        if (item.has("first_air_date") || item.has("name")) return "tv";
-        if (item.has("release_date") || item.has("title")) return "movie";
-        return "";
-    }
-
-    private static List<String> parseOriginCountries(JSONObject item) {
-        JSONArray arr = item == null ? null : item.optJSONArray("origin_country");
-        if (arr == null || arr.length() == 0) return Collections.emptyList();
-        List<String> list = new ArrayList<>(arr.length());
-        for (int i = 0; i < arr.length(); i++) {
-            String c = arr.optString(i, "").trim().toUpperCase(Locale.ROOT);
-            if (!c.isEmpty() && !"NULL".equals(c)) list.add(c);
+        String normTitle = MobileClearLogoAudit.normalizeForStrictCompare(req.title);
+        if (!normTitle.isEmpty()) {
+            String yr =
+                    (resolvedYear != null && !resolvedYear.isEmpty()) ? resolvedYear : req.year;
+            String mt =
+                    (resolvedMediaType != null && !resolvedMediaType.isEmpty())
+                            ? resolvedMediaType
+                            : req.mediaType;
+            String[] extraKeys = {
+                scope + "|work|" + normTitle + "|" + yr + "|" + mt + "|" + lang,
+                scope + "|work|" + normTitle + "|" + yr + "||" + lang,
+                scope + "|work|" + normTitle + "||" + mt + "|" + lang,
+                scope + "|work|" + normTitle + "|||" + lang
+            };
+            for (String ek : extraKeys) {
+                if (!ek.equals(primaryKey)) {
+                    MEMORY_CACHE.put(ek, built, bytes);
+                    NEGATIVE_UNTIL.remove(ek);
+                }
+            }
         }
-        return list;
+    }
+
+    /**
+     * Mainland-direct ClearLogo fallback (e.g. official Bilibili OGV transparent PNG title logos)
+     * for newly released Chinese dramas/anime missing TMDB logos or when direct TMDB is blocked.
+     */
+    private static ResolvedLogo tryResolveMainlandClearLogoSync(
+            MainActivity a, LogoRequest req, String key, boolean effectivePrivate) {
+        if (effectivePrivate || a == null || req == null || req.title.isEmpty()) return null;
+        if (!MobileClearLogoAudit.containsCjk(req.title)) return null;
+        List<String> urls =
+                TmdbService.fetchMainlandClearLogoUrlsSync(a, req.title, req.year, req.mediaType);
+        if (urls == null || urls.isEmpty()) return null;
+        for (int i = 0; i < Math.min(2, urls.size()); i++) {
+            String url = urls.get(i);
+            if (url == null || url.isEmpty() || !Cms.isHttp(url)) continue;
+            NETWORK_FETCH_COUNT.incrementAndGet();
+            try {
+                byte[] bytes = TmdbService.fetchImageBytesSync(a, url, 3200, 4800, MAX_LOGO_BYTES);
+                if (bytes == null || bytes.length <= 64) continue;
+                Bitmap decoded = decodeArgb8888Bounded(bytes, req.maxWidthPx, req.maxHeightPx);
+                if (decoded == null) continue;
+                ResolvedLogo built =
+                        auditAndBuildLogo(decoded, key, "mainland-ogv", false, false, true);
+                if (built != null) {
+                    MEMORY_CACHE.put(key, built, built.estimatedBytes());
+                    writeDiskCacheAtomically(a, key, built);
+                    NEGATIVE_UNTIL.remove(key);
+                    return built;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
     }
 
     /**
@@ -1098,6 +1222,23 @@ final class MobileClearLogoResolver {
     static void clearAllCaches() {
         MEMORY_CACHE.evictAll();
         NEGATIVE_UNTIL.clear();
+    }
+
+    static void clearDiskCache(MainActivity a) {
+        if (a == null) return;
+        try {
+            File dir = new File(a.getCacheDir(), DISK_DIR_NAME);
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    try {
+                        f.delete();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     static void registerFixtureLogo(String key, Bitmap bmp, String sourceTag) {

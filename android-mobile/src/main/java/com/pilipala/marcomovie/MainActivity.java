@@ -39,7 +39,7 @@ public final class MainActivity extends Activity {
     }
 
     final ExecutorService worker = createTimeoutFixedPool(8, "mm-worker");
-    final ExecutorService details = createTimeoutFixedPool(12, "mm-details");
+    final ExecutorService details = createTimeoutFixedPool(16, "mm-details");
     final ExecutorService raceCoord = createTimeoutFixedPool(4, "mm-race");
     final DetailCache detailCache = new DetailCache();
     final SingleFlight<String> detailFlights = new SingleFlight<>();
@@ -668,14 +668,6 @@ public final class MainActivity extends Activity {
     private Intent pendingQaIntent;
     private final MobileWindowTracker.Listener windowTrackerListener =
             this::onWindowSnapshotChanged;
-
-    boolean isMobileDarkTheme() {
-        return MobileTheme.isDark(this);
-    }
-
-    boolean isDarkTheme() {
-        return isMobileDarkTheme();
-    }
 
     MobileTheme.Palette mobilePalette() {
         return MobileTheme.of(this);
@@ -2069,8 +2061,8 @@ public final class MainActivity extends Activity {
             applyMobileSystemBars(false);
             setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER);
         }
-        MobileRootShell.librarySubTab = 3;
         MobileRootShell.openTab(this, MobileRootShell.TAB_LIBRARY);
+        ui.post(() -> MobileDownloads.showSheet(this));
     }
 
     @Override
@@ -2235,10 +2227,15 @@ public final class MainActivity extends Activity {
         if (w <= 0 || h <= 0) return;
         if (isStalePostPipBounds(w, h)) return;
         boolean orientationFlipped = (w < h) != (usableWidth < usableHeight);
-        if (w != usableWidth || h != usableHeight) {
+        boolean dimsChanged = (w != usableWidth || h != usableHeight);
+        if (dimsChanged) {
             usableWidth = w;
             usableHeight = h;
-            if (windowTracker != null) windowTracker.refreshNow();
+        }
+        if (windowTracker != null) {
+            windowTracker.refreshNow();
+        }
+        if (dimsChanged) {
             if (current != null && current.player) {
                 if (playerChrome != null) playerChrome.relayout();
                 if (playbackControls != null)
@@ -2253,6 +2250,10 @@ public final class MainActivity extends Activity {
             } else if (current != null && orientationFlipped && inlinePlayer == null) {
                 refresh();
             }
+        } else if (current != null && current.home && mobileShell != null) {
+            // Reconcile pre-swapped usableWidth/usableHeight with newly settled WindowSnapshot
+            mobileShell.onPostureSnapshotChanged(
+                    windowTracker != null ? windowTracker.currentSnapshot() : null);
         }
         if (current != null
                 && (current.player
@@ -2661,21 +2662,6 @@ public final class MainActivity extends Activity {
         SourceController.closeEngines(this);
     }
 
-    void capturePendingDetailOrigin(View sourceCard) {
-        if (isTvDevice()
-                || reduced
-                || root == null
-                || sourceCard == null
-                || sourceCard.getWidth() <= 0
-                || sourceCard.getHeight() <= 0) {
-            pendingDetailOrigin = null;
-            return;
-        }
-        Rect rect = new Rect();
-        PlayerTransitionHelper.resolveDescendantRectInRoot(root, sourceCard, rect);
-        pendingDetailOrigin = rect.width() > 0 && rect.height() > 0 ? rect : null;
-    }
-
     Rect consumePendingDetailOrigin() {
         Rect rect = pendingDetailOrigin;
         pendingDetailOrigin = null;
@@ -2833,6 +2819,7 @@ public final class MainActivity extends Activity {
     }
 
     void open(Screen s, boolean history) {
+        MobileActorProfileScreen.dismissImmediately(this);
         dismissOnboarding();
         cancelActiveTransition();
         if (!history && !isTvDevice()) {
@@ -3183,8 +3170,10 @@ public final class MainActivity extends Activity {
         if (RemoteNoticeManager.get(this).handleBackPressed(this)) {
             return;
         }
-        if (MobileWebLivePlayer.isActive()) {
-            leavePlayback();
+        if (MobileWebLivePlayer.handleBack()) {
+            return;
+        }
+        if (MobileActorProfileScreen.handleBackPressed(this)) {
             return;
         }
         if (activeOnboarding != null) {
@@ -3792,17 +3781,6 @@ public final class MainActivity extends Activity {
         MobileShell.show(this);
     }
 
-    void contentHome(Cms.Site site) {
-        if (!isTvDevice()) {
-            back.clear();
-            MobilePosterTransition.clearSavedState(this);
-            if (current != null) current.home = true;
-            MobileShell.show(this);
-            return;
-        }
-        new HomeScreen(this, site).show();
-    }
-
     void chooseSources() {
         SourcePicker.show(this);
     }
@@ -3915,10 +3893,6 @@ public final class MainActivity extends Activity {
         CatalogScreen.categories(this, s);
     }
 
-    void searchDialog(Cms.Site s) {
-        globalSearchDialog();
-    }
-
     void videos(Cms.Site s, String cat, String title, int page, String search) {
         CatalogScreen.videos(this, s, cat, title, page, search);
     }
@@ -4024,13 +3998,6 @@ public final class MainActivity extends Activity {
                         castService = ready;
                     }
                 });
-    }
-
-    synchronized void restartCastService() {
-        castServiceStarting = false;
-        castServiceEpoch++;
-        stopCastService();
-        syncCastService();
     }
 
     synchronized void stopCastService() {
@@ -4327,20 +4294,6 @@ public final class MainActivity extends Activity {
         return reason == EXIT_REASON_SIGNALED && isFatalCrashSignal(status);
     }
 
-    static boolean isKnownBenignExitReason(int reason) {
-        // ApplicationExitInfo: REASON_EXIT_SELF(1), REASON_LOW_MEMORY(3),
-        // REASON_PERMISSION_CHANGE(8), REASON_USER_REQUESTED(10), REASON_USER_STOPPED(11),
-        // REASON_FREEZER(14), REASON_PACKAGE_STATE_CHANGE(15), REASON_PACKAGE_UPDATED(16)
-        return reason == 1
-                || reason == 3
-                || reason == 8
-                || reason == 10
-                || reason == 11
-                || reason == 14
-                || reason == 15
-                || reason == 16;
-    }
-
     /**
      * Determines whether a leftover {@link Prefs#LOADING_SITE} marker has explicit crash evidence
      * from {@code ApplicationExitInfo} (API 30+ {@code REASON_CRASH / CRASH_NATIVE / ANR}, or
@@ -4627,21 +4580,6 @@ public final class MainActivity extends Activity {
         WatchHistory.setCorrupted(false);
         WatchHistory.enqueueClear(
                 historyPersistence(),
-                onUiComplete == null
-                        ? null
-                        : () ->
-                                ui.post(
-                                        () -> {
-                                            if (!isFinishing() && !isDestroyed()) {
-                                                onUiComplete.run();
-                                            }
-                                        }));
-    }
-
-    void removeWatchHistory(final String key, final Runnable onUiComplete) {
-        WatchHistory.enqueueRemove(
-                historyPersistence(),
-                key,
                 onUiComplete == null
                         ? null
                         : () ->
@@ -5370,6 +5308,7 @@ public final class MainActivity extends Activity {
             inlinePlayer = null;
         }
         MobileFloatingMiniPlayer.closeIfActive(this, false);
+        MobileActorProfileScreen.dismissImmediately(this);
         if (!isTvDevice()) {
             MobileLivePage.onPageExit();
             MobileLivePage.releasePendingReturnHandoff();

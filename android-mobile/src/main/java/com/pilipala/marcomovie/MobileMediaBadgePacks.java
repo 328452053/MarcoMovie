@@ -53,7 +53,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -94,6 +93,8 @@ final class MobileMediaBadgePacks {
     static final int GLYPH_CHIP_BOX = 5;
     static final int GLYPH_ATMOS_ARC = 6;
     static final int GLYPH_PLAY_DOT = 7;
+    static final int GLYPH_MOTION_FRAMES = 8;
+    static final String BADGE_FRAME_INTERP = "fi_interp";
 
     static final class BuiltinPackMeta {
         final String id;
@@ -590,6 +591,8 @@ final class MobileMediaBadgePacks {
         if (raw == null) return null;
         String trimmed = raw.trim();
         if (CATALOG_BY_ID.containsKey(trimmed)) return trimmed;
+        String directAlias = ALIAS_MAP.get(trimmed);
+        if (directAlias != null) return directAlias;
         String norm = normalizeBadgeKey(trimmed);
         if (norm.isEmpty()) return null;
         if (CATALOG_BY_ID.containsKey(norm)) return norm;
@@ -1552,7 +1555,9 @@ final class MobileMediaBadgePacks {
                 return;
             }
 
-            if (PACK_IMAX_CELLULOID.equals(packId)) {
+            if (PACK_MONO_PURE.equals(packId)) {
+                drawMonoPureVectorBadge(canvas, w, h);
+            } else if (PACK_IMAX_CELLULOID.equals(packId)) {
                 drawImaxCelluloidBadge(canvas, w, h);
             } else if (PACK_AURORA_GLASS.equals(packId)) {
                 drawAuroraGlassBadge(canvas, w, h);
@@ -1561,6 +1566,40 @@ final class MobileMediaBadgePacks {
             } else {
                 drawCinemaPrismBadge(canvas, w, h);
             }
+        }
+
+        /**
+         * Minimalist pure-white (or deep-slate on light) vector fallback for dynamic runtime badges
+         * (such as {@code fi_interp} frame interpolation) when {@link #PACK_MONO_PURE} is active.
+         */
+        private void drawMonoPureVectorBadge(Canvas canvas, float w, float h) {
+            float r = dp(4.5f);
+            int ink = onDarkSurface ? 0xFFF8FAFC : 0xFF161B26;
+            int subInk = onDarkSurface ? 0xD9E2E8F0 : 0xCC334155;
+            fillPaint.setShader(null);
+            fillPaint.setColor(onDarkSurface ? 0x26FFFFFF : 0x140F172A);
+            canvas.drawRoundRect(boxRect, r, r, fillPaint);
+            strokePaint.setShader(null);
+            strokePaint.setStrokeWidth(dp(1.1f));
+            strokePaint.setColor(onDarkSurface ? 0xCCF8FAFC : 0xB8161B26);
+            canvas.drawRoundRect(boxRect, r, r, strokePaint);
+
+            float padH = dp(heightDp >= 24 ? 7.5f : 5.5f);
+            float contentLeft = padH;
+            if (hasGlyph()) {
+                float gw = dp(heightDp * 0.62f);
+                drawRichGlyph(
+                        canvas,
+                        spec.glyph,
+                        contentLeft + gw * 0.44f,
+                        h * 0.5f,
+                        h * 0.29f,
+                        false,
+                        onDarkSurface);
+                contentLeft += gw;
+            }
+            drawStackedTypography(
+                    canvas, contentLeft, w - padH, boxRect.top + dp(0.6f), boxRect.bottom - dp(0.6f), ink, subInk);
         }
 
         /** Style 1 (Default): Cinema Prism Studio — Split metallic foil blocks, silicon chips & prism bays. */
@@ -2139,6 +2178,62 @@ final class MobileMediaBadgePacks {
                         tri.moveTo(cx - r * 0.45f, cy - r * 0.55f);
                         tri.lineTo(cx + r * 0.68f, cy);
                         tri.lineTo(cx - r * 0.45f, cy + r * 0.55f);
+                        tri.close();
+                        c.drawPath(tri, glyphPaint);
+                        break;
+                    }
+                case GLYPH_MOTION_FRAMES:
+                    {
+                        // 3 cascading temporal interpolation frames + forward motion chevron
+                        int fg =
+                                PACK_MONO_PURE.equals(packId)
+                                        ? (darkSurface ? 0xFFF8FAFC : 0xFF161B26)
+                                        : color;
+                        float fh = r * 1.44f;
+                        float fw = r * 1.24f;
+                        float frontL = cx - fw * 0.24f;
+                        float frontR = frontL + fw;
+                        float top = cy - fh * 0.5f;
+                        float bot = cy + fh * 0.5f;
+
+                        glyphPaint.setStyle(Paint.Style.STROKE);
+                        glyphPaint.setStrokeWidth(dp(1.15f));
+                        // Trailing ghost frame 1 (38% alpha)
+                        glyphPaint.setColor(blendAlpha(fg, 0x62));
+                        float g1x = frontL - r * 0.66f;
+                        Path p1 = new Path();
+                        p1.moveTo(g1x + r * 0.28f, top + fh * 0.08f);
+                        p1.lineTo(g1x, top + fh * 0.08f);
+                        p1.lineTo(g1x, bot - fh * 0.08f);
+                        p1.lineTo(g1x + r * 0.28f, bot - fh * 0.08f);
+                        c.drawPath(p1, glyphPaint);
+
+                        // Middle interpolated frame 2 (70% alpha)
+                        glyphPaint.setColor(blendAlpha(fg, 0xB4));
+                        float g2x = frontL - r * 0.34f;
+                        Path p2 = new Path();
+                        p2.moveTo(g2x + r * 0.28f, top + fh * 0.04f);
+                        p2.lineTo(g2x, top + fh * 0.04f);
+                        p2.lineTo(g2x, bot - fh * 0.04f);
+                        p2.lineTo(g2x + r * 0.28f, bot - fh * 0.04f);
+                        c.drawPath(p2, glyphPaint);
+
+                        // Solid front frame
+                        glyphPaint.setStrokeWidth(dp(1.25f));
+                        glyphPaint.setColor(fg);
+                        c.drawRoundRect(
+                                new RectF(frontL, top, frontR, bot),
+                                dp(1.4f),
+                                dp(1.4f),
+                                glyphPaint);
+
+                        // Crisp forward motion chevron inside front frame
+                        glyphPaint.setStyle(Paint.Style.FILL);
+                        float midX = (frontL + frontR) * 0.5f;
+                        Path tri = new Path();
+                        tri.moveTo(midX - r * 0.24f, cy - r * 0.34f);
+                        tri.lineTo(midX + r * 0.30f, cy);
+                        tri.lineTo(midX - r * 0.24f, cy + r * 0.34f);
                         tri.close();
                         c.drawPath(tri, glyphPaint);
                         break;
@@ -3365,6 +3460,18 @@ final class MobileMediaBadgePacks {
     private static Map<String, BadgeSpec> buildCatalogIndex(List<BadgeSpec> catalog) {
         Map<String, BadgeSpec> m = new HashMap<>();
         for (BadgeSpec s : catalog) m.put(s.id, s);
+        // Dynamic runtime playback-feature vector badge (keeps 46-entry static catalog intact)
+        m.put(
+                BADGE_FRAME_INTERP,
+                new BadgeSpec(
+                        BADGE_FRAME_INTERP,
+                        "Motion",
+                        "插帧",
+                        "60P",
+                        GLYPH_MOTION_FRAMES,
+                        0xFF22D3EE,
+                        false,
+                        false));
         return Collections.unmodifiableMap(m);
     }
 
@@ -3424,6 +3531,18 @@ final class MobileMediaBadgePacks {
         putAliases(m, "plt_dsnp", "dsnp", "disney", "disneyplus");
         putAliases(m, "plt_max", "max", "hbomax");
         putAliases(m, "plt_bili", "bili", "bilibili");
+        putAliases(
+                m,
+                BADGE_FRAME_INTERP,
+                "interp",
+                "interpolation",
+                "motioninterp",
+                "frameinterp",
+                "60p",
+                "插帧",
+                "视频插帧",
+                "60帧",
+                "60帧插帧");
         return Collections.unmodifiableMap(m);
     }
 

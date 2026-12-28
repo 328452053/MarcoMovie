@@ -378,15 +378,18 @@ public final class MobileUiRedesignChecks {
             subPages.add(e.subPage);
         }
         check(
-                subPages.size() == 7
+                subPages.size() == 10
                         && subPages.contains(MobileSettingsIndex.SUB_SOURCES)
                         && subPages.contains(MobileSettingsIndex.SUB_APPEARANCE)
                         && subPages.contains(MobileSettingsIndex.SUB_PLAYBACK)
                         && subPages.contains(MobileSettingsIndex.SUB_SUBTITLE)
                         && subPages.contains(MobileSettingsIndex.SUB_SERVICES)
                         && subPages.contains(MobileSettingsIndex.SUB_SYNC)
-                        && subPages.contains(MobileSettingsIndex.SUB_STORAGE),
-                "Pillar 4: MobileSettingsIndex covers all 7 settings sub-pages");
+                        && subPages.contains(MobileSettingsIndex.SUB_STORAGE)
+                        && subPages.contains(MobileSettingsIndex.SUB_LIVE)
+                        && subPages.contains(MobileSettingsIndex.SUB_AI_LAB)
+                        && subPages.contains(MobileSettingsIndex.SUB_ABOUT),
+                "Pillar 4: MobileSettingsIndex covers all 10 intuitive settings sub-pages");
 
         check(
                 MobileSettingsIndex.search(null).isEmpty()
@@ -445,9 +448,9 @@ public final class MobileUiRedesignChecks {
         check(
                 hasHit(
                         MobileSettingsIndex.search("新手引导"),
-                        MobileSettingsIndex.SUB_STORAGE,
+                        MobileSettingsIndex.SUB_ABOUT,
                         "ms-replay-onboarding"),
-                "Pillar 4: MobileSettingsIndex.search(\"新手引导\") matches replay onboarding in storage sub-page");
+                "Pillar 4: MobileSettingsIndex.search(\"新手引导\") matches replay onboarding in about sub-page");
         check(
                 hasHit(
                         MobileSettingsIndex.search("片源"),
@@ -2174,7 +2177,7 @@ public final class MobileUiRedesignChecks {
         for (String q : socialQueries) {
             if (!hasHit(
                     MobileSettingsIndex.search(q),
-                    MobileSettingsIndex.SUB_STORAGE,
+                    MobileSettingsIndex.SUB_ABOUT,
                     "ms-author-social")) {
                 allSocialHits = false;
             }
@@ -2183,19 +2186,19 @@ public final class MobileUiRedesignChecks {
                 allSocialHits
                         && hasHit(
                                 MobileSettingsIndex.search("交流频道"),
-                                MobileSettingsIndex.SUB_STORAGE,
+                                MobileSettingsIndex.SUB_ABOUT,
                                 "ms-official-channel")
                         && hasHit(
                                 MobileSettingsIndex.search("Marco交流区"),
-                                MobileSettingsIndex.SUB_STORAGE,
+                                MobileSettingsIndex.SUB_ABOUT,
                                 "ms-official-channel")
                         && hasHit(
                                 MobileSettingsIndex.search("捐赠"),
-                                MobileSettingsIndex.SUB_STORAGE,
+                                MobileSettingsIndex.SUB_ABOUT,
                                 "ms-official-donate")
                         && hasHit(
                                 MobileSettingsIndex.search("marcotv.wlj9919.top"),
-                                MobileSettingsIndex.SUB_STORAGE,
+                                MobileSettingsIndex.SUB_ABOUT,
                                 "ms-official-site")
                         && Prefs.KEYS.length == 46,
                 "Pillar 9 settings contact: search index resolves social handles, official channel, donation, and website while preserving Prefs.KEYS=46");
@@ -3703,8 +3706,9 @@ public final class MobileUiRedesignChecks {
                         && settingsSrc.contains("showPlaybackAvSheet(")
                         && settingsSrc.contains("showPlaybackExtraSheet(")
                         && settingsSrc.contains("buildCompactContactGridCard(")
-                        && settingsSrc.contains("\"ms-netdisk-sync-all\""),
-                "Pillar 14: MobileSettingsScreen uses compact status badge, focused playback sheets, 2x2 contact grid & cookie sync row");
+                        && settingsSrc.contains("\"ms-source-config-center\"")
+                        && !settingsSrc.contains("\"ms-netdisk\""),
+                "Pillar 14: MobileSettingsScreen uses compact status badge, focused playback sheets, 2x2 contact grid & universal subscription config center tile");
 
         // 4. Global 4-category curated Hero (decoupled from active CMS site) & dynamic curated
         // topics

@@ -1,1 +1,4 @@
-<resources><item name="focus_motion" type="id" /></resources>
+<resources>
+    <item name="focus_motion" type="id" />
+    <item name="postcard_pose_initialized" type="id" />
+</resources>

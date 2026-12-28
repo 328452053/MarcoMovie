@@ -679,81 +679,480 @@ final class TrackingRatingService {
                 });
     }
 
-    static void lookupRatingsAsync(
+    private static final String TRAKT_API_BASE = "https://api.trakt.tv";
+    private static final String TRAKT_REDIRECT_OOB = "urn:ietf:wg:oauth:2.0:oob";
+    private static final String TRAKT_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36"
+                    + " (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36 MarcoMovie/0.7";
+    private static volatile okhttp3.OkHttpClient sTraktHttpClient;
+
+    static final class TraktDeviceCodeResult {
+        final boolean ok;
+        final String deviceCode;
+        final String userCode;
+        final String verificationUrl;
+        final int expiresInSec;
+        final int intervalSec;
+        final String errorMessage;
+
+        TraktDeviceCodeResult(
+                boolean ok,
+                String deviceCode,
+                String userCode,
+                String verificationUrl,
+                int expiresInSec,
+                int intervalSec,
+                String errorMessage) {
+            this.ok = ok;
+            this.deviceCode = deviceCode == null ? "" : deviceCode;
+            this.userCode = userCode == null ? "" : userCode;
+            this.verificationUrl = verificationUrl == null ? "" : verificationUrl;
+            this.expiresInSec = expiresInSec > 0 ? expiresInSec : 600;
+            this.intervalSec = intervalSec > 0 ? intervalSec : 5;
+            this.errorMessage = errorMessage == null ? "" : errorMessage;
+        }
+    }
+
+    static final class TraktPollResult {
+        static final int STATUS_PENDING = 0;
+        static final int STATUS_AUTHORIZED = 1;
+        static final int STATUS_SLOW_DOWN = 2;
+        static final int STATUS_FAILED = 3;
+
+        final int status;
+        final String username;
+        final String message;
+
+        TraktPollResult(int status, String username, String message) {
+            this.status = status;
+            this.username = username == null ? "" : username;
+            this.message = message == null ? "" : message;
+        }
+    }
+
+    static final class TraktVerifyResult {
+        final boolean ok;
+        final boolean oauthAuthorized;
+        final String username;
+        final String message;
+
+        TraktVerifyResult(boolean ok, boolean oauthAuthorized, String username, String message) {
+            this.ok = ok;
+            this.oauthAuthorized = oauthAuthorized;
+            this.username = username == null ? "" : username;
+            this.message = message == null ? "" : message;
+        }
+    }
+
+    /** Strips accidental whitespace, quotes, or URL wrappers from user-pasted Trakt Client IDs. */
+    static String sanitizeTraktClientId(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().replace("\"", "").replace("'", "");
+        int q = s.indexOf("client_id=");
+        if (q >= 0) {
+            s = s.substring(q + "client_id=".length());
+            int amp = s.indexOf('&');
+            if (amp >= 0) s = s.substring(0, amp);
+        }
+        return s.replaceAll("\\s+", "");
+    }
+
+    /** Strips leading "Bearer ", quotes, and whitespace from Trakt tokens. */
+    static String sanitizeTraktToken(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().replace("\"", "").replace("'", "");
+        if (s.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            s = s.substring(7).trim();
+        }
+        return s.replaceAll("\\s+", "");
+    }
+
+    private static okhttp3.OkHttpClient traktHttpClient() {
+        okhttp3.OkHttpClient existing = sTraktHttpClient;
+        if (existing != null) return existing;
+        synchronized (TrackingRatingService.class) {
+            if (sTraktHttpClient != null) return sTraktHttpClient;
+            try {
+                Cms.ensureApi23RootTrust();
+            } catch (Throwable ignored) {
+            }
+            sTraktHttpClient =
+                    new okhttp3.OkHttpClient.Builder()
+                            .connectTimeout(6000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                            .readTimeout(8000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                            .callTimeout(11000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                            .dns(
+                                    hostname -> {
+                                        try {
+                                            List<java.net.InetAddress> sys =
+                                                    okhttp3.Dns.SYSTEM.lookup(hostname);
+                                            List<java.net.InetAddress> clean =
+                                                    new ArrayList<>(sys.size());
+                                            for (java.net.InetAddress addr : sys) {
+                                                if (addr == null
+                                                        || addr.isAnyLocalAddress()
+                                                        || addr.isLoopbackAddress()
+                                                        || addr.isMulticastAddress()) {
+                                                    continue;
+                                                }
+                                                clean.add(addr);
+                                            }
+                                            if (!clean.isEmpty()) return clean;
+                                        } catch (java.net.UnknownHostException ignored) {
+                                        }
+                                        List<java.net.InetAddress> doh =
+                                                Cms.resolveViaDoh(hostname);
+                                        if (!doh.isEmpty()) return doh;
+                                        throw new java.net.UnknownHostException(hostname);
+                                    })
+                            .build();
+            return sTraktHttpClient;
+        }
+    }
+
+    private static MdblistHttpResponse executeTraktHttp(
+            String method, String path, String jsonBody, String clientId, String bearerToken)
+            throws Exception {
+        String cleanClient = sanitizeTraktClientId(clientId);
+        String cleanToken = sanitizeTraktToken(bearerToken);
+        okhttp3.Request.Builder rb =
+                new okhttp3.Request.Builder()
+                        .url(TRAKT_API_BASE + path)
+                        .header("User-Agent", TRAKT_USER_AGENT)
+                        .header("Accept", "application/json")
+                        .header("Content-Type", "application/json")
+                        .header("trakt-api-version", "2");
+        if (!cleanClient.isEmpty()) {
+            rb.header("trakt-api-key", cleanClient);
+        }
+        if (!cleanToken.isEmpty()) {
+            rb.header("Authorization", "Bearer " + cleanToken);
+        }
+        if ("POST".equalsIgnoreCase(method)) {
+            okhttp3.RequestBody body =
+                    okhttp3.RequestBody.create(
+                            okhttp3.MediaType.parse("application/json; charset=utf-8"),
+                            jsonBody == null ? "{}" : jsonBody);
+            rb.post(body);
+        } else {
+            rb.get();
+        }
+        try (okhttp3.Response resp = traktHttpClient().newCall(rb.build()).execute()) {
+            okhttp3.ResponseBody b = resp.body();
+            return new MdblistHttpResponse(resp.code(), b == null ? "" : b.string());
+        }
+    }
+
+    /** Starts Trakt OAuth 2.0 Device Code binding flow (`POST /oauth/device/code`). */
+    static void requestTraktDeviceCodeAsync(
             final MainActivity a,
-            final String rawTitle,
-            final int tmdbId,
-            final boolean isTv,
-            final double knownTmdb,
-            final double knownDouban,
-            final Callback<MultiRating> callback) {
-        if (a == null || rawTitle == null || callback == null) return;
-        final int ticket = a.generation;
-        final String cleanTitle =
-                EpisodeNameCleaner.cleanSearchTitle(
-                        SeasonParser.parseSeasonMeta(rawTitle).baseTitle);
+            final String rawClientId,
+            final Callback<TraktDeviceCodeResult> cb) {
+        if (a == null || cb == null) return;
+        final String clientId = sanitizeTraktClientId(rawClientId);
+        if (clientId.length() < 16) {
+            cb.onResult(
+                    new TraktDeviceCodeResult(
+                            false, "", "", "", 0, 5, "请先填写有效的 Trakt Client ID（64 位十六进制字符串）"));
+            return;
+        }
         a.worker.execute(
                 () -> {
-                    final MultiRating r = new MultiRating();
-                    r.tmdb = knownTmdb;
-                    r.douban = knownDouban;
-
-                    // 1. Bangumi subject rating lookup (official public API)
+                    TraktDeviceCodeResult res;
                     try {
-                        String bgmUrl =
-                                "https://api.bgm.tv/search/subject/"
-                                        + URLEncoder.encode(cleanTitle, "UTF-8")
-                                        + "?type=2&responseGroup=small&max_results=3";
-                        Map<String, String> headers = new HashMap<>();
-                        String bgmToken =
-                                a.secretsPrefs().getString(Prefs.SECRET_BANGUMI_TOKEN, "").trim();
-                        if (!bgmToken.isEmpty()) {
-                            headers.put("Authorization", "Bearer " + bgmToken);
+                        JSONObject payload = new JSONObject();
+                        payload.put("client_id", clientId);
+                        MdblistHttpResponse http =
+                                executeTraktHttp(
+                                        "POST", "/oauth/device/code", payload.toString(), clientId, "");
+                        if (http.statusCode == 200 && http.body.trim().startsWith("{")) {
+                            JSONObject obj = new JSONObject(http.body);
+                            res =
+                                    new TraktDeviceCodeResult(
+                                            true,
+                                            obj.optString("device_code", ""),
+                                            obj.optString("user_code", ""),
+                                            obj.optString("verification_url", ""),
+                                            obj.optInt("expires_in", 600),
+                                            obj.optInt("interval", 5),
+                                            "");
+                        } else if (http.statusCode == 403 || http.statusCode == 401) {
+                            res =
+                                    new TraktDeviceCodeResult(
+                                            false,
+                                            "",
+                                            "",
+                                            "",
+                                            0,
+                                            5,
+                                            "Trakt 拒绝了该 Client ID（HTTP "
+                                                    + http.statusCode
+                                                    + "），请核对 Trakt 应用的 Client ID 是否填写正确");
+                        } else {
+                            res =
+                                    new TraktDeviceCodeResult(
+                                            false,
+                                            "",
+                                            "",
+                                            "",
+                                            0,
+                                            5,
+                                            "请求 Trakt 授权码失败（HTTP " + http.statusCode + "）");
                         }
-                        String raw = TmdbService.httpGet(bgmUrl, headers);
-                        if (raw != null && raw.startsWith("{")) {
-                            JSONArray list = new JSONObject(raw).optJSONArray("list");
-                            if (list != null && list.length() > 0) {
-                                JSONObject first = list.getJSONObject(0);
-                                JSONObject ratingObj = first.optJSONObject("rating");
-                                if (ratingObj != null) {
-                                    r.bangumi = ratingObj.optDouble("score", 0.0);
-                                }
-                            }
-                        }
-                    } catch (Exception ignored) {
+                    } catch (Exception e) {
+                        res =
+                                new TraktDeviceCodeResult(
+                                        false,
+                                        "",
+                                        "",
+                                        "",
+                                        0,
+                                        5,
+                                        "无法连接 api.trakt.tv，请检查网络后重试");
                     }
-
-                    // 2. MDBList multi-score lookup when user configured SECRET_MDBLIST_API_KEY
-                    String mdbKey =
-                            a.secretsPrefs().getString(Prefs.SECRET_MDBLIST_API_KEY, "").trim();
-                    if (!mdbKey.isEmpty() && tmdbId > 0) {
-                        try {
-                            String url =
-                                    buildMdblistUrl(
-                                            "https://api.mdblist.com", mdbKey, tmdbId, isTv);
-                            String raw = fetchMdblistBodyOk(url);
-                            if (raw == null) {
-                                String altUrl =
-                                        buildMdblistUrl(
-                                                "https://api.mdblist.com", mdbKey, tmdbId, !isTv);
-                                raw = fetchMdblistBodyOk(altUrl);
-                            }
-                            if (raw != null) {
-                                parseMdblistResponse(raw, r);
-                            }
-                        } catch (Exception ignored) {
-                            // Never log URL or exception message that might carry apikey.
-                        }
-                    }
-
+                    final TraktDeviceCodeResult snap = res;
                     a.ui.post(
                             () -> {
-                                if (!a.isFinishing() && ticket == a.generation) {
-                                    callback.onResult(r);
-                                }
+                                if (!a.isFinishing()) cb.onResult(snap);
                             });
                 });
+    }
+
+    /** Single polling step for Trakt Device Code authorization (`POST /oauth/device/token`). */
+    static void pollTraktDeviceTokenStepAsync(
+            final MainActivity a,
+            final String rawClientId,
+            final String rawClientSecret,
+            final String deviceCode,
+            final Callback<TraktPollResult> cb) {
+        if (a == null || cb == null) return;
+        final String clientId = sanitizeTraktClientId(rawClientId);
+        final String clientSecret = sanitizeTraktToken(rawClientSecret);
+        a.worker.execute(
+                () -> {
+                    TraktPollResult out;
+                    try {
+                        JSONObject payload = new JSONObject();
+                        payload.put("code", deviceCode);
+                        payload.put("client_id", clientId);
+                        if (!clientSecret.isEmpty()) {
+                            payload.put("client_secret", clientSecret);
+                        }
+                        MdblistHttpResponse http =
+                                executeTraktHttp(
+                                        "POST",
+                                        "/oauth/device/token",
+                                        payload.toString(),
+                                        clientId,
+                                        "");
+                        if (http.statusCode == 200 && http.body.trim().startsWith("{")) {
+                            JSONObject tok = new JSONObject(http.body);
+                            String accessToken = sanitizeTraktToken(tok.optString("access_token", ""));
+                            String refreshToken =
+                                    sanitizeTraktToken(tok.optString("refresh_token", ""));
+                            long createdAt = tok.optLong("created_at", System.currentTimeMillis() / 1000L);
+                            long expiresIn = tok.optLong("expires_in", 86400L);
+                            long expiresAtSec = createdAt + Math.max(3600L, expiresIn);
+                            String username = fetchTraktUsernameSync(clientId, accessToken);
+
+                            android.content.SharedPreferences.Editor ed = a.secretsPrefs().edit();
+                            ed.putString(Prefs.SECRET_TRAKT_CLIENT_ID, clientId);
+                            if (!clientSecret.isEmpty()) {
+                                ed.putString(Prefs.SECRET_TRAKT_CLIENT_SECRET, clientSecret);
+                            }
+                            ed.putString(Prefs.SECRET_TRAKT_TOKEN, accessToken);
+                            if (!refreshToken.isEmpty()) {
+                                ed.putString(Prefs.SECRET_TRAKT_REFRESH_TOKEN, refreshToken);
+                            }
+                            ed.putLong(Prefs.SECRET_TRAKT_EXPIRES_AT, expiresAtSec);
+                            if (!username.isEmpty()) {
+                                ed.putString(Prefs.SECRET_TRAKT_USERNAME, username);
+                            }
+                            ed.apply();
+                            out =
+                                    new TraktPollResult(
+                                            TraktPollResult.STATUS_AUTHORIZED,
+                                            username,
+                                            username.isEmpty()
+                                                    ? "Trakt 绑定成功"
+                                                    : ("已绑定 Trakt 账号 @" + username));
+                        } else if (http.statusCode == 400) {
+                            out = new TraktPollResult(TraktPollResult.STATUS_PENDING, "", "");
+                        } else if (http.statusCode == 429) {
+                            out = new TraktPollResult(TraktPollResult.STATUS_SLOW_DOWN, "", "");
+                        } else if (http.statusCode == 418) {
+                            out =
+                                    new TraktPollResult(
+                                            TraktPollResult.STATUS_FAILED, "", "网页端已取消授权");
+                        } else if (http.statusCode == 404 || http.statusCode == 410) {
+                            out =
+                                    new TraktPollResult(
+                                            TraktPollResult.STATUS_FAILED,
+                                            "",
+                                            http.statusCode == 404
+                                                    ? "需要在 Trakt 应用中同时填入 Client Secret 后再点授权"
+                                                    : "设备授权码已过期，请重新获取");
+                        } else if (http.statusCode == 409) {
+                            out =
+                                    new TraktPollResult(
+                                            TraktPollResult.STATUS_FAILED, "", "该设备码已被使用，请重新获取");
+                        } else {
+                            out =
+                                    new TraktPollResult(
+                                            TraktPollResult.STATUS_FAILED,
+                                            "",
+                                            "授权兑换失败（HTTP "
+                                                    + http.statusCode
+                                                    + (clientSecret.isEmpty()
+                                                            ? " · 建议一并填写 Client Secret"
+                                                            : "")
+                                                    + "）");
+                        }
+                    } catch (Exception e) {
+                        out = new TraktPollResult(TraktPollResult.STATUS_PENDING, "", "");
+                    }
+                    final TraktPollResult snap = out;
+                    a.ui.post(
+                            () -> {
+                                if (!a.isFinishing()) cb.onResult(snap);
+                            });
+                });
+    }
+
+    /** Verifies current Trakt Client ID (+ optional Access Token) and resolves username. */
+    static void verifyTraktConnectionAsync(
+            final MainActivity a,
+            final String rawClientId,
+            final String rawClientSecret,
+            final String rawAccessToken,
+            final Callback<TraktVerifyResult> cb) {
+        if (a == null || cb == null) return;
+        final String clientId = sanitizeTraktClientId(rawClientId);
+        final String clientSecret = sanitizeTraktToken(rawClientSecret);
+        final String token = sanitizeTraktToken(rawAccessToken);
+        if (clientId.isEmpty()) {
+            cb.onResult(new TraktVerifyResult(false, false, "", "请先填写 Trakt Client ID"));
+            return;
+        }
+        a.worker.execute(
+                () -> {
+                    TraktVerifyResult out;
+                    try {
+                        if (!token.isEmpty()) {
+                            String user = fetchTraktUsernameSync(clientId, token);
+                            if (!user.isEmpty()) {
+                                a.secretsPrefs()
+                                        .edit()
+                                        .putString(Prefs.SECRET_TRAKT_CLIENT_ID, clientId)
+                                        .putString(Prefs.SECRET_TRAKT_CLIENT_SECRET, clientSecret)
+                                        .putString(Prefs.SECRET_TRAKT_TOKEN, token)
+                                        .putString(Prefs.SECRET_TRAKT_USERNAME, user)
+                                        .apply();
+                                out =
+                                        new TraktVerifyResult(
+                                                true,
+                                                true,
+                                                user,
+                                                "Trakt 连接正常 · 已绑定 @" + user);
+                            } else {
+                                out =
+                                        new TraktVerifyResult(
+                                                false,
+                                                false,
+                                                "",
+                                                "Access Token 已失效或未授权，请点击「一键设备码授权绑定」重新授权");
+                            }
+                        } else {
+                            MdblistHttpResponse pub =
+                                    executeTraktHttp(
+                                            "GET", "/shows/trending?limit=1", null, clientId, "");
+                            if (pub.statusCode == 200) {
+                                out =
+                                        new TraktVerifyResult(
+                                                true,
+                                                false,
+                                                "",
+                                                "Client ID 验证通过！点击「一键设备码授权绑定」即可关联个人追剧日历");
+                            } else {
+                                out =
+                                        new TraktVerifyResult(
+                                                false,
+                                                false,
+                                                "",
+                                                "Client ID 无效（HTTP " + pub.statusCode + "）");
+                            }
+                        }
+                    } catch (Exception e) {
+                        out = new TraktVerifyResult(false, false, "", "连接 api.trakt.tv 超时，请检查网络");
+                    }
+                    final TraktVerifyResult snap = out;
+                    a.ui.post(
+                            () -> {
+                                if (!a.isFinishing()) cb.onResult(snap);
+                            });
+                });
+    }
+
+    private static String fetchTraktUsernameSync(String clientId, String accessToken) {
+        if (clientId.isEmpty() || accessToken.isEmpty()) return "";
+        try {
+            MdblistHttpResponse resp =
+                    executeTraktHttp("GET", "/users/settings", null, clientId, accessToken);
+            if (resp.statusCode == 200 && resp.body.trim().startsWith("{")) {
+                JSONObject user = new JSONObject(resp.body).optJSONObject("user");
+                if (user != null) {
+                    return user.optString("username", "").trim();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    private static String ensureValidTraktTokenSync(MainActivity a, String clientId) {
+        android.content.SharedPreferences sec = a.secretsPrefs();
+        String token = sanitizeTraktToken(sec.getString(Prefs.SECRET_TRAKT_TOKEN, ""));
+        String refresh = sanitizeTraktToken(sec.getString(Prefs.SECRET_TRAKT_REFRESH_TOKEN, ""));
+        String secret = sanitizeTraktToken(sec.getString(Prefs.SECRET_TRAKT_CLIENT_SECRET, ""));
+        long expiresAt = sec.getLong(Prefs.SECRET_TRAKT_EXPIRES_AT, 0L);
+        long nowSec = System.currentTimeMillis() / 1000L;
+        if (!token.isEmpty() && (expiresAt <= 0L || nowSec + 600L < expiresAt)) {
+            return token;
+        }
+        if (refresh.isEmpty() || clientId.isEmpty()) {
+            return token;
+        }
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("refresh_token", refresh);
+            payload.put("client_id", clientId);
+            if (!secret.isEmpty()) {
+                payload.put("client_secret", secret);
+            }
+            payload.put("redirect_uri", TRAKT_REDIRECT_OOB);
+            payload.put("grant_type", "refresh_token");
+            MdblistHttpResponse http =
+                    executeTraktHttp("POST", "/oauth/token", payload.toString(), clientId, "");
+            if (http.statusCode == 200 && http.body.trim().startsWith("{")) {
+                JSONObject obj = new JSONObject(http.body);
+                String nextTok = sanitizeTraktToken(obj.optString("access_token", ""));
+                String nextRef = sanitizeTraktToken(obj.optString("refresh_token", ""));
+                long created = obj.optLong("created_at", nowSec);
+                long expIn = obj.optLong("expires_in", 86400L);
+                if (!nextTok.isEmpty()) {
+                    android.content.SharedPreferences.Editor ed = sec.edit();
+                    ed.putString(Prefs.SECRET_TRAKT_TOKEN, nextTok);
+                    if (!nextRef.isEmpty()) {
+                        ed.putString(Prefs.SECRET_TRAKT_REFRESH_TOKEN, nextRef);
+                    }
+                    ed.putLong(Prefs.SECRET_TRAKT_EXPIRES_AT, created + Math.max(3600L, expIn));
+                    ed.apply();
+                    return nextTok;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return token;
     }
 
     /**
@@ -768,26 +1167,42 @@ final class TrackingRatingService {
                 () -> {
                     final List<CalendarEntry> out = new ArrayList<>();
                     Map<Integer, String> watching = new HashMap<>();
-                    // 1. User's personal Trakt watching calendar if configured
-                    String traktToken =
-                            a.secretsPrefs().getString(Prefs.SECRET_TRAKT_TOKEN, "").trim();
+                    // 1. User's personal Trakt watching calendar (or public airing fallback when only Client ID is set)
                     String traktClient =
-                            a.secretsPrefs().getString(Prefs.SECRET_TRAKT_CLIENT_ID, "").trim();
-                    if (!traktToken.isEmpty() && !traktClient.isEmpty()) {
+                            sanitizeTraktClientId(
+                                    a.secretsPrefs().getString(Prefs.SECRET_TRAKT_CLIENT_ID, ""));
+                    String traktToken =
+                            traktClient.isEmpty() ? "" : ensureValidTraktTokenSync(a, traktClient);
+                    if (!traktClient.isEmpty()) {
                         try {
-                            Map<String, String> headers = new HashMap<>();
-                            headers.put("Authorization", "Bearer " + traktToken);
-                            headers.put("trakt-api-version", "2");
-                            headers.put("trakt-api-key", traktClient);
-                            String raw =
-                                    TmdbService.httpGet(
-                                            "https://api.trakt.tv/calendars/my/shows/"
+                            String calPath =
+                                    !traktToken.isEmpty()
+                                            ? ("/calendars/my/shows/"
                                                     + weekStart()
-                                                    + "/7?extended=full",
-                                            headers);
+                                                    + "/7?extended=full")
+                                            : ("/calendars/all/shows/"
+                                                    + weekStart()
+                                                    + "/7?extended=full");
+                            MdblistHttpResponse trResp =
+                                    executeTraktHttp(
+                                            "GET", calPath, null, traktClient, traktToken);
+                            if (trResp.statusCode == 401 && !traktToken.isEmpty()) {
+                                // Token revoked/expired without refresh secret: fallback to public calendar
+                                trResp =
+                                        executeTraktHttp(
+                                                "GET",
+                                                "/calendars/all/shows/"
+                                                        + weekStart()
+                                                        + "/7?extended=full",
+                                                null,
+                                                traktClient,
+                                                "");
+                            }
+                            String raw = trResp.statusCode == 200 ? trResp.body : null;
                             if (raw != null && raw.startsWith("[")) {
                                 JSONArray arr = new JSONArray(raw);
-                                for (int i = 0; i < arr.length(); i++) {
+                                int cap = !traktToken.isEmpty() ? arr.length() : Math.min(28, arr.length());
+                                for (int i = 0; i < cap; i++) {
                                     JSONObject row = arr.getJSONObject(i);
                                     JSONObject show = row.optJSONObject("show");
                                     JSONObject ep = row.optJSONObject("episode");
@@ -813,7 +1228,9 @@ final class TrackingRatingService {
                                                     sub.trim(),
                                                     "",
                                                     show.optDouble("rating", 0.0),
-                                                    "Trakt 追剧"));
+                                                    !traktToken.isEmpty()
+                                                            ? "Trakt 追剧"
+                                                            : "Trakt 排期"));
                                 }
                             }
                         } catch (Exception ignored) {

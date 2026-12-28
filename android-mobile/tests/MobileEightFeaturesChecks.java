@@ -403,7 +403,7 @@ public final class MobileEightFeaturesChecks {
         String detailSrc = readSrc(mobileSrc, "MobileDetailScreen.java");
         check(
                 detailSrc.contains("autoScrapeEpisodesKeylessAsync")
-                        && detailSrc.contains("scrapeBadge"),
+                        && detailSrc.contains("MobileScrapeDialog.show("),
                 "#4 MobileDetailScreen wires automatic keyless episode scraping while keeping manual scrape button");
     }
 

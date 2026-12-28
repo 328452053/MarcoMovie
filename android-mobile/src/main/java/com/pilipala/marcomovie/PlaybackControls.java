@@ -173,10 +173,6 @@ final class PlaybackControls {
         return a.playerChrome != null ? a.playerChrome.firstPlayGestureHintSlot : null;
     }
 
-    void setDanmuMountHook(Runnable hook) {
-        danmuMountHook = hook;
-    }
-
     void updateSafeTop(int safeTopPx) {
         if (sleepWarningPill != null) {
             sleepWarningPill.updateSafeTop(safeTopPx);
@@ -6066,10 +6062,15 @@ final class PlaybackControls {
                     }
                 });
         activeDialog = dlg;
+        Window preWindow = dlg.getWindow();
+        if (preWindow != null) {
+            preWindow.getDecorView().setTag(MobileBottomSheet.DRAWER_TAG);
+        }
         dlg.show();
 
         Window w = dlg.getWindow();
         if (w != null) {
+            w.getDecorView().setTag(MobileBottomSheet.DRAWER_TAG);
             w.getDecorView().setPadding(0, 0, 0, 0);
             w.getDecorView().setMinimumWidth(0);
             w.setBackgroundDrawableResource(android.R.color.transparent);
@@ -6172,6 +6173,9 @@ final class PlaybackControls {
         a.mobilePrefs().edit().putInt(Prefs.MOTION_INTERPOLATION_MODE, nextMode).apply();
         if (a.player instanceof MpvPlayer) {
             ((MpvPlayer) a.player).setMotionInterpolationMode(nextMode);
+            if (a.playerChrome != null) {
+                a.playerChrome.refreshMobileHeaderBadges();
+            }
             a.toast(
                     nextMode == 0
                             ? "已关闭 60 帧视频插帧"
@@ -6794,14 +6798,6 @@ final class PlaybackControls {
     String subtitleStyleLabel() {
         int style = Prefs.clampSubtitleStyle(a.prefs.getInt(Prefs.SUBTITLE_STYLE, 0));
         return SubtitleOverlayView.STYLE_LABELS[style];
-    }
-
-    void subtitleSizeDialog() {
-        showSubtitleAdjuster(a, subtitle, this::applySubtitleStyle);
-    }
-
-    void subtitleBottomDialog() {
-        showSubtitleAdjuster(a, subtitle, this::applySubtitleStyle);
     }
 
     static void showSubtitleStyleDrawer(

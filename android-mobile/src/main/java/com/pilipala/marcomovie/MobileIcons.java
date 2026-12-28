@@ -75,6 +75,7 @@ final class MobileIcons {
     static final int IC_SKIP = 56;
     static final int IC_SHORT_DRAMA = 57;
     static final int IC_EPISODES = 58;
+    static final int IC_FRAME_INTERP = 59;
 
     // Library & Settings categories
     static final int IC_CLOUD_SYNC = 70;
@@ -552,6 +553,9 @@ final class MobileIcons {
                 break;
             case IC_EPISODES:
                 drawEpisodes(c, sp, fp);
+                break;
+            case IC_FRAME_INTERP:
+                drawFrameInterp(c, sp, fp);
                 break;
             case IC_CLOUD_SYNC:
                 drawCloudSync(c, sp);
@@ -1213,6 +1217,32 @@ final class MobileIcons {
             c.drawCircle(5.2f, y, 1.35f, fp);
             c.drawLine(9.0f, y, 19.2f, y, sp);
         }
+    }
+
+    /**
+     * Dedicated Video Frame Interpolation icon: 3 cascading temporal cinema frames stepping forward
+     * in progressive opacity (ghost -> interpolated -> solid) with a crisp motion chevron inside.
+     */
+    private static void drawFrameInterp(Canvas c, Paint sp, Paint fp) {
+        int baseAlpha = sp.getAlpha();
+        Paint ghost1 = new Paint(sp);
+        ghost1.setAlpha(Math.round(baseAlpha * 0.42f));
+        ghost1.setStrokeWidth(sp.getStrokeWidth() * 0.90f);
+        drawPolyline(c, ghost1, 5.8f, 6.2f, 3.0f, 6.2f, 3.0f, 17.8f, 5.8f, 17.8f);
+
+        Paint ghost2 = new Paint(sp);
+        ghost2.setAlpha(Math.round(baseAlpha * 0.72f));
+        ghost2.setStrokeWidth(sp.getStrokeWidth() * 0.94f);
+        drawPolyline(c, ghost2, 8.8f, 5.6f, 6.0f, 5.6f, 6.0f, 18.4f, 8.8f, 18.4f);
+
+        // Foreground solid frame + forward motion chevron
+        c.drawRoundRect(new RectF(9.0f, 5.2f, 21.0f, 18.8f), 2.2f, 2.2f, sp);
+        Path chev = new Path();
+        chev.moveTo(13.2f, 9.0f);
+        chev.lineTo(17.4f, 12.0f);
+        chev.lineTo(13.2f, 15.0f);
+        chev.close();
+        c.drawPath(chev, fp);
     }
 
     private static void drawWarning(Canvas c, Paint sp, Paint fp) {

@@ -40,6 +40,8 @@ final class UpdateManager {
     final ExecutorService worker = Executors.newSingleThreadExecutor();
     private volatile Handler main;
     volatile Release available;
+    volatile String latestFetchedNotes = "";
+    volatile String latestFetchedVersion = "";
     volatile String message = "尚未检查更新";
     volatile boolean busy;
     volatile boolean checking;
@@ -183,6 +185,8 @@ final class UpdateManager {
                     .remove("pending_code")
                     .apply();
         prefs.edit().putInt("installed_code", code).apply();
+        latestFetchedNotes = prefs.getString("latest_notes", "");
+        latestFetchedVersion = prefs.getString("latest_version", "");
         try {
             available =
                     new Release(
@@ -334,26 +338,6 @@ final class UpdateManager {
         changed();
     }
 
-    synchronized boolean setChannel(String value) {
-        if (busy || !Arrays.asList("stable", "preview").contains(value)) return false;
-        prefs.edit()
-                .putString("channel", value)
-                .remove("metadata")
-                .remove("download_sha")
-                .remove("last_attempt")
-                .apply();
-        available = null;
-        apk().delete();
-        new File(folder(), "release.part").delete();
-        prefs.edit().remove("partial_sha").apply();
-        noticedCode = 0;
-        checkState = CHECK_IDLE;
-        lastSuccessfulCheckAtMs = 0L;
-        message = "渠道已切换，请检查更新";
-        changed();
-        return true;
-    }
-
     boolean shouldAutoCheckOnOpen() {
         return shouldAutoCheckOnOpen(System.currentTimeMillis());
     }
@@ -387,6 +371,30 @@ final class UpdateManager {
         checkInternal(false, false);
     }
 
+    String currentOrLatestNotesSummary() {
+        Release offer = available;
+        if (offer != null && offer.notes != null && !offer.notes.trim().isEmpty()) {
+            return offer.notes.trim();
+        }
+        if (latestFetchedNotes != null && !latestFetchedNotes.trim().isEmpty()) {
+            return latestFetchedNotes.trim();
+        }
+        return "- 界面与交互：首页与详情页海报边缘色彩向下自然晕染扩散，随下滑渐变为主题背景；3D 观影历史画廊与收藏明信片多样式二级页、操场形状高清演员铭牌与演员个人详情页、悬浮搜索条向上延伸动效\n"
+                + "- 片源与播放：修复播放器倍速弹窗闪退失效、视频插帧左右边缘雪花线与加载起播卡顿，电视直播小窗 IJK/MPV 兼容秒开与全屏返回自适应竖屏排版\n"
+                + "- 功能与同步：新增 Trakt 设备码一键授权绑定、盘搜源全量识别与符合直觉的设置分类";
+    }
+
+    String currentOrLatestNotesVersion(Context c) {
+        Release offer = available;
+        if (offer != null && offer.version != null && !offer.version.trim().isEmpty()) {
+            return offer.version.trim();
+        }
+        if (latestFetchedVersion != null && !latestFetchedVersion.trim().isEmpty()) {
+            return latestFetchedVersion.trim();
+        }
+        return installedVersion(c);
+    }
+
     private synchronized void checkInternal(boolean manual, final boolean allowAutoDownload) {
         if (busy) return;
         busy = true;
@@ -404,6 +412,14 @@ final class UpdateManager {
                         JSONObject data = readRelease(channel);
                         Release r = new Release(data, channel, mobileEdition());
                         if (cancel) throw new InterruptedIOException();
+                        if (r.notes != null && !r.notes.trim().isEmpty()) {
+                            latestFetchedNotes = r.notes.trim();
+                            latestFetchedVersion = r.version == null ? "" : r.version.trim();
+                            prefs.edit()
+                                    .putString("latest_notes", latestFetchedNotes)
+                                    .putString("latest_version", latestFetchedVersion)
+                                    .apply();
+                        }
                         if (!UpdatePolicy.newer(r.code, packageEnv.installedCode(context))) {
                             clearOffer();
                             recordCheckOutcome(CHECK_UP_TO_DATE, startRouteGen);

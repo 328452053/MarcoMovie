@@ -2,9 +2,7 @@ package com.pilipala.marcomovie;
 
 import android.app.Dialog;
 import android.content.Context;
-import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.net.wifi.WifiManager;
 import android.text.TextUtils;
 import android.view.Gravity;

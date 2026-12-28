@@ -135,6 +135,9 @@ final class MobileInlinePlayer {
     private boolean pendingExpandFullscreen;
     private boolean pendingExpandShortDrama;
     private final FrameLayout centerPlayBtn;
+    private final MobileIcons.IconView centerPlayIcon;
+    private final LinearLayout centerOrbRow;
+    private final TextView specBadgePill;
     private final FrameLayout playPauseBtn;
     private final MobileIcons.IconView playPauseIcon;
     private final FrameLayout nextEpBtn;
@@ -328,13 +331,20 @@ final class MobileInlinePlayer {
                 };
         if (sizeHost != null) sizeHost.addOnLayoutChangeListener(sizeListener);
 
+        int initialInlineEng = activity.prefs.getInt(Prefs.PLAYER_ENGINE, 0);
+        boolean initialInterpNeedsMpv =
+                initialInlineEng == PlaybackController.ENGINE_MEDIA3
+                        && Prefs.clampMotionInterpolationMode(
+                                        activity.mobilePrefs()
+                                                .getInt(Prefs.MOTION_INTERPOLATION_MODE, 0))
+                                > 0;
         boolean initialCompatible =
                 PlaybackController.shouldUseCompatibleVideoOutput(
                         activity.prefs.getInt(Prefs.VIDEO_OUTPUT, 0),
                         activity.prefs.getInt(Prefs.DECODER_MODE, 0) == 2,
                         MpvPlayer.isAvailable()
-                                && activity.prefs.getInt(Prefs.PLAYER_ENGINE, 0)
-                                        == PlaybackController.ENGINE_MPV);
+                                && (initialInlineEng == PlaybackController.ENGINE_MPV
+                                        || initialInterpNeedsMpv));
         surfaceView = new VideoOutput(activity, initialCompatible);
         videoArea.addView(surfaceView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
 
@@ -362,37 +372,47 @@ final class MobileInlinePlayer {
         videoArea.addView(
                 bottomScrim, new FrameLayout.LayoutParams(-1, activity.dp(68), Gravity.BOTTOM));
 
-        // Top bar: [IC_CHEVRON_DOWN] Title [IC_CAST] [IC_VOLUME] [IC_CLOSE]
+        // HarmonyOS Spatial Glass miniStageHud Top Bar:
+        // [Back Orb] Title [Spec Badge] [Floating Mini] [Cast] [Mute] [More/Settings Orb]
         LinearLayout topBar = activity.row();
+        topBar.setTag("inline-ohos-top-bar");
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(activity.dp(10), activity.dp(8), activity.dp(10), activity.dp(6));
 
         FrameLayout collapseBtn =
-                buildInlineIconButton(
-                        activity,
-                        MobileIcons.IC_CHEVRON_DOWN,
-                        17f,
-                        "收起小窗",
-                        0x33000000,
-                        this::closeWithTransition);
+                buildSpatialGlassOrb(
+                        activity, MobileIcons.IC_BACK, 16.5f, "收起小窗", this::closeWithTransition);
         topBar.addView(
-                collapseBtn, new LinearLayout.LayoutParams(activity.dp(32), activity.dp(32)));
+                collapseBtn, new LinearLayout.LayoutParams(activity.dp(34), activity.dp(34)));
 
-        titleLabel = activity.text("", 13f, Color.WHITE);
+        titleLabel = activity.text("", 13.2f, Color.WHITE);
         titleLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         titleLabel.setSingleLine(true);
         titleLabel.setEllipsize(TextUtils.TruncateAt.END);
         titleLabel.setShadowLayer(activity.dp(3), 0, activity.dp(1), 0xAA000000);
-        titleLabel.setPadding(activity.dp(8), 0, activity.dp(8), 0);
+        titleLabel.setPadding(activity.dp(8), 0, activity.dp(6), 0);
         topBar.addView(titleLabel, new LinearLayout.LayoutParams(0, -2, 1f));
 
+        specBadgePill = activity.text("HD", 10f, 0xFFF8FAFC);
+        specBadgePill.setTag("inline-spec-pill");
+        specBadgePill.setTypeface(null, Typeface.BOLD);
+        specBadgePill.setSingleLine(true);
+        specBadgePill.setPadding(
+                activity.dp(7), activity.dp(2.5f), activity.dp(7), activity.dp(2.5f));
+        GradientDrawable spBg = activity.bg(0x4A0E121B, 999);
+        spBg.setStroke(MobileTheme.hairlinePx(activity), 0x3AFFFFFF);
+        specBadgePill.setBackground(spBg);
+        specBadgePill.setVisibility(View.GONE);
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(-2, -2);
+        spLp.rightMargin = activity.dp(6);
+        topBar.addView(specBadgePill, spLp);
+
         FrameLayout miniWinBtn =
-                buildInlineIconButton(
+                buildSpatialGlassOrb(
                         activity,
                         MobileIcons.IC_PIP,
-                        15.5f,
+                        15f,
                         "悬浮小窗",
-                        0x33000000,
                         () -> {
                             if (!shrinkToFloatingMiniPlayer()) {
                                 a.toast("视频画面就绪后即可切换悬浮小窗");
@@ -400,38 +420,16 @@ final class MobileInlinePlayer {
                         });
         miniWinBtn.setTag("inline-mini-window");
         LinearLayout.LayoutParams miniLp =
-                new LinearLayout.LayoutParams(activity.dp(32), activity.dp(32));
+                new LinearLayout.LayoutParams(activity.dp(34), activity.dp(34));
         miniLp.rightMargin = activity.dp(6);
         topBar.addView(miniWinBtn, miniLp);
 
-        FrameLayout extBtn =
-                buildInlineIconButton(
-                        activity,
-                        MobileIcons.IC_EXTERNAL,
-                        15f,
-                        "外部播放",
-                        0x33000000,
-                        () -> {
-                            Cms.Episode target =
-                                    resolvedEpisode != null ? resolvedEpisode : rawEpisode;
-                            PlaybackController.launchExternalPlayer(a, video, target);
-                        });
-        LinearLayout.LayoutParams extLp =
-                new LinearLayout.LayoutParams(activity.dp(32), activity.dp(32));
-        extLp.rightMargin = activity.dp(6);
-        topBar.addView(extBtn, extLp);
-
         FrameLayout castBtn =
-                buildInlineIconButton(
-                        activity,
-                        MobileIcons.IC_CAST,
-                        16f,
-                        "投屏",
-                        0x33000000,
-                        this::castActiveEpisode);
+                buildSpatialGlassOrb(
+                        activity, MobileIcons.IC_CAST, 15.5f, "投屏", this::castActiveEpisode);
         castBtn.setTag("inline-cast");
         LinearLayout.LayoutParams castLp =
-                new LinearLayout.LayoutParams(activity.dp(32), activity.dp(32));
+                new LinearLayout.LayoutParams(activity.dp(34), activity.dp(34));
         castLp.rightMargin = activity.dp(6);
         if (activity.privateMode || activity.isCast()) {
             castBtn.setVisibility(View.GONE);
@@ -440,28 +438,25 @@ final class MobileInlinePlayer {
 
         FrameLayout volBtn = new FrameLayout(activity);
         volBtn.setContentDescription("切换静音");
-        volBtn.setBackground(activity.bg(0x33000000, 999));
-        volumeIcon = MobileIcons.create(activity, MobileIcons.IC_VOLUME, 16f, Color.WHITE);
+        volBtn.setBackground(buildSpatialGlassOrbBg(activity));
+        volumeIcon = MobileIcons.create(activity, MobileIcons.IC_VOLUME, 15.5f, Color.WHITE);
         volumeIcon.setStrokeWidthUnits(2.0f);
         volBtn.addView(
                 volumeIcon,
-                new FrameLayout.LayoutParams(activity.dp(16), activity.dp(16), Gravity.CENTER));
+                new FrameLayout.LayoutParams(
+                        activity.dp(15.5f), activity.dp(15.5f), Gravity.CENTER));
         MobileMotion.bindPress(volBtn, 0.92f);
         volBtn.setOnClickListener(v -> toggleInlineMute());
         LinearLayout.LayoutParams volLp =
-                new LinearLayout.LayoutParams(activity.dp(32), activity.dp(32));
+                new LinearLayout.LayoutParams(activity.dp(34), activity.dp(34));
         volLp.rightMargin = activity.dp(6);
         topBar.addView(volBtn, volLp);
 
-        FrameLayout closeBtn =
-                buildInlineIconButton(
-                        activity,
-                        MobileIcons.IC_CLOSE,
-                        15f,
-                        "关闭小窗",
-                        0x33000000,
-                        this::closeWithTransition);
-        topBar.addView(closeBtn, new LinearLayout.LayoutParams(activity.dp(32), activity.dp(32)));
+        FrameLayout moreBtn =
+                buildSpatialGlassOrb(
+                        activity, MobileIcons.IC_SLIDERS, 15f, "播放设置", this::showInlineMoreSheet);
+        moreBtn.setTag("inline-settings");
+        topBar.addView(moreBtn, new LinearLayout.LayoutParams(activity.dp(34), activity.dp(34)));
 
         videoArea.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
         this.inlineTopBar = topBar;
@@ -511,26 +506,44 @@ final class MobileInlinePlayer {
         loadingCard.setVisibility(View.GONE);
         videoArea.addView(loadingCard, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 
-        // Center frosted Play button (shown when prepared & paused)
+        // Center HarmonyOS Spatial Glass Transport Orbs: [-10s] [▶/⏸] [+10s]
+        centerOrbRow = activity.row();
+        centerOrbRow.setTag("inline-center-orbs");
+        centerOrbRow.setGravity(Gravity.CENTER);
+
+        FrameLayout back10Btn = buildSpatialSeekOrb(activity, "-10s", () -> seekByDeltaMs(-10_000));
+        back10Btn.setTag("inline-seek-back-10");
+        LinearLayout.LayoutParams b10Lp =
+                new LinearLayout.LayoutParams(activity.dp(40), activity.dp(40));
+        b10Lp.rightMargin = activity.dp(22);
+        centerOrbRow.addView(back10Btn, b10Lp);
+
         centerPlayBtn = new FrameLayout(activity);
-        centerPlayBtn.setContentDescription("继续播放");
+        centerPlayBtn.setTag("inline-center-play-orb");
+        centerPlayBtn.setContentDescription("播放或暂停");
         GradientDrawable cpBg =
-                activity.bg(activity.isReducedTransparency() ? 0xDC141720 : 0x94141720, 999);
-        cpBg.setStroke(MobileTheme.hairlinePx(activity), 0x36FFFFFF);
+                activity.bg(activity.isReducedTransparency() ? 0xE2121622 : 0xA6101522, 999);
+        cpBg.setStroke(Math.max(1, activity.dp(1f)), 0x48FFFFFF);
         centerPlayBtn.setBackground(cpBg);
-        MobileIcons.IconView centerPlayIcon =
-                MobileIcons.create(activity, MobileIcons.IC_PLAY, 22f, Color.WHITE);
+        centerPlayIcon = MobileIcons.create(activity, MobileIcons.IC_PLAY, 23f, Color.WHITE);
         centerPlayIcon.setStrokeWidthUnits(2.1f);
         FrameLayout.LayoutParams cpiLp =
-                new FrameLayout.LayoutParams(activity.dp(22), activity.dp(22), Gravity.CENTER);
-        cpiLp.leftMargin = activity.dp(1.5f);
+                new FrameLayout.LayoutParams(activity.dp(23), activity.dp(23), Gravity.CENTER);
         centerPlayBtn.addView(centerPlayIcon, cpiLp);
-        MobileMotion.bindPress(centerPlayBtn, 0.92f);
+        MobileMotion.bindPress(centerPlayBtn, 0.90f);
         centerPlayBtn.setOnClickListener(v -> togglePlayPause());
-        centerPlayBtn.setVisibility(View.GONE);
-        videoArea.addView(
-                centerPlayBtn,
-                new FrameLayout.LayoutParams(activity.dp(48), activity.dp(48), Gravity.CENTER));
+        centerOrbRow.addView(
+                centerPlayBtn, new LinearLayout.LayoutParams(activity.dp(54), activity.dp(54)));
+
+        FrameLayout fwd10Btn = buildSpatialSeekOrb(activity, "+10s", () -> seekByDeltaMs(10_000));
+        fwd10Btn.setTag("inline-seek-fwd-10");
+        LinearLayout.LayoutParams f10Lp =
+                new LinearLayout.LayoutParams(activity.dp(40), activity.dp(40));
+        f10Lp.leftMargin = activity.dp(22);
+        centerOrbRow.addView(fwd10Btn, f10Lp);
+
+        centerOrbRow.setVisibility(View.GONE);
+        videoArea.addView(centerOrbRow, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 
         // Bottom unified vector transport bar: [Play/Pause] [NextEp] [elapsed] [SeekBar] [total]
         // [Fullscreen]
@@ -1011,6 +1024,181 @@ final class MobileInlinePlayer {
         }
     }
 
+    private static GradientDrawable buildSpatialGlassOrbBg(MainActivity activity) {
+        GradientDrawable gd = activity.bg(0x520D111C, 999);
+        gd.setStroke(MobileTheme.hairlinePx(activity), 0x3AFFFFFF);
+        return gd;
+    }
+
+    private static FrameLayout buildSpatialGlassOrb(
+            MainActivity activity, int icon, float sizeDp, String desc, Runnable onClick) {
+        FrameLayout btn = new FrameLayout(activity);
+        btn.setContentDescription(desc);
+        btn.setBackground(buildSpatialGlassOrbBg(activity));
+        MobileIcons.IconView iv = MobileIcons.create(activity, icon, sizeDp, Color.WHITE);
+        iv.setStrokeWidthUnits(2.0f);
+        int px = activity.dp(sizeDp);
+        btn.addView(iv, new FrameLayout.LayoutParams(px, px, Gravity.CENTER));
+        MobileMotion.bindPress(btn, 0.91f);
+        btn.setOnClickListener(
+                v -> {
+                    if (onClick != null) onClick.run();
+                });
+        return btn;
+    }
+
+    private static FrameLayout buildSpatialSeekOrb(
+            MainActivity activity, String label, Runnable onClick) {
+        FrameLayout btn = new FrameLayout(activity);
+        btn.setContentDescription(label);
+        btn.setBackground(buildSpatialGlassOrbBg(activity));
+        TextView tv = activity.text(label, 11f, Color.WHITE);
+        tv.setTypeface(null, Typeface.BOLD);
+        tv.setGravity(Gravity.CENTER);
+        tv.setSingleLine(true);
+        btn.addView(tv, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        MobileMotion.bindPress(btn, 0.90f);
+        btn.setOnClickListener(
+                v -> {
+                    try {
+                        v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+                    } catch (Throwable ignored) {
+                    }
+                    if (onClick != null) onClick.run();
+                });
+        return btn;
+    }
+
+    void seekByDeltaMs(int deltaMs) {
+        if (closed || player == null || !prepared) return;
+        int dur = effectiveDurationMs();
+        if (dur <= 0) return;
+        int cur = lastKnownPosMs;
+        try {
+            cur = player.getCurrentPosition();
+        } catch (Throwable ignored) {
+        }
+        int target = Math.max(0, Math.min(dur, cur + deltaMs));
+        lastKnownPosMs = target;
+        if (seekBar != null) {
+            seekBar.setMax(dur);
+            seekBar.setProgress(target);
+        }
+        updateInlineTimeLabels(target, dur);
+        player.seekToFast(target);
+        if (inlineGesture != null) {
+            inlineGesture.showScrubHud(
+                    (deltaMs >= 0 ? "快进 10 秒 · " : "快退 10 秒 · ")
+                            + PlaybackController.formatTime(target),
+                    target / (float) dur);
+            a.ui.postDelayed(
+                    () -> {
+                        if (!closed && inlineGesture != null) inlineGesture.hideHud();
+                    },
+                    650L);
+        }
+    }
+
+    float currentSpeedValue() {
+        return PlayerSpeedSliderMath.clampAndQuantize(
+                a.prefs.getFloat(Prefs.PLAY_SPEED, PlayerSpeedSliderMath.DEFAULT_SPEED));
+    }
+
+    String currentSpecText() {
+        int vw = inlineVideoWidth;
+        int vh = inlineVideoHeight;
+        if (vw >= 3200 || vh >= 1800) return "4K";
+        if (vw >= 2200 || vh >= 1200) return "2K";
+        if (vw >= 1600 || vh >= 900) return "1080P";
+        if (vw >= 1100 || vh >= 650) return "720P";
+        return "";
+    }
+
+    void showSpeedQuickPicker() {
+        showSpeedQuickPicker(null);
+    }
+
+    void showSpeedQuickPicker(final Runnable onSpeedUpdated) {
+        if (closed) return;
+        final float[] speeds = {0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f};
+        final String[] labels = {"0.75×", "1.0× 正常", "1.25×", "1.5×", "2.0×", "3.0×"};
+        float cur = currentSpeedValue();
+        int sel = 1;
+        for (int i = 0; i < speeds.length; i++) {
+            if (Math.abs(speeds[i] - cur) < 0.06f) sel = i;
+        }
+        MobileBottomSheet.showPicker(
+                a,
+                "播放倍速",
+                null,
+                labels,
+                sel,
+                idx -> {
+                    float chosen = speeds[idx];
+                    a.prefs.edit().putFloat(Prefs.PLAY_SPEED, chosen).apply();
+                    if (player != null) {
+                        try {
+                            player.setSpeed(chosen);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (onSpeedUpdated != null) {
+                        onSpeedUpdated.run();
+                    }
+                    a.toast("播放倍速 " + PlayerSpeedSliderMath.formatSpeed(chosen));
+                });
+    }
+
+    void showSubtitleQuickSheet() {
+        if (closed) return;
+        PlaybackControls.showSubtitleAdjuster(a, null, this::applyInlineSubtitleStyle);
+    }
+
+    void showInlineMoreSheet() {
+        if (closed) return;
+        int curMiniScale =
+                MobileDetailScreen.clampMiniTitleScale(
+                        a.mobilePrefs()
+                                .getInt(
+                                        Prefs.MINI_PLAYER_ARTISTIC_TITLE_SCALE,
+                                        MobileDetailScreen.MINI_TITLE_SCALE_DEFAULT));
+        String[] actions = {
+            "播放倍速 (" + PlayerSpeedSliderMath.formatSpeed(currentSpeedValue()) + ")",
+            "字幕样式与调校",
+            "小窗艺术字大小 (" + MobileDetailScreen.describeMiniTitleScale(curMiniScale) + ")",
+            "画面比例切换",
+            "使用外部播放器打开",
+            "收起小窗播放器"
+        };
+        MobileBottomSheet.showPicker(
+                a,
+                "小窗播放设置",
+                null,
+                actions,
+                -1,
+                idx -> {
+                    if (idx == 0) {
+                        showSpeedQuickPicker();
+                    } else if (idx == 1) {
+                        showSubtitleQuickSheet();
+                    } else if (idx == 2) {
+                        MobileDetailScreen.showMiniTitleSizeSheet(a, null);
+                    } else if (idx == 3) {
+                        int curAsp = VideoAspectPolicy.clampMode(a.prefs.getInt(Prefs.ASPECT, 0));
+                        int nextAsp = (curAsp + 1) % 5;
+                        a.prefs.edit().putInt(Prefs.ASPECT, nextAsp).apply();
+                        applyInlineAspect();
+                        String[] aspNames = {"自适应", "拉伸铺满", "16:9", "4:3", "裁切填充"};
+                        a.toast("画面比例：" + aspNames[nextAsp]);
+                    } else if (idx == 4) {
+                        Cms.Episode target = resolvedEpisode != null ? resolvedEpisode : rawEpisode;
+                        PlaybackController.launchExternalPlayer(a, video, target);
+                    } else if (idx == 5) {
+                        closeWithTransition();
+                    }
+                });
+    }
+
     private static FrameLayout buildInlineIconButton(
             MainActivity activity,
             int icon,
@@ -1106,6 +1294,12 @@ final class MobileInlinePlayer {
         if (inlineTopBar != null) inlineTopBar.setVisibility(vis);
         if (inlineBottomBar != null) inlineBottomBar.setVisibility(vis);
         if (inlineLockBtn != null) inlineLockBtn.setVisibility(vis);
+        boolean playingNow = false;
+        try {
+            playingNow = player != null && prepared && player.isPlaying();
+        } catch (Throwable ignored) {
+        }
+        setCenterPlayVisible(prepared && !loadingCardShown && (show || !playingNow));
     }
 
     private void applyConfiguredBaseSpeedIfNeeded(MoviePlayer mp) {
@@ -1139,22 +1333,22 @@ final class MobileInlinePlayer {
     }
 
     private void setCenterPlayVisible(boolean show) {
-        if (centerPlayBtn == null) return;
+        if (centerOrbRow == null) return;
         if (inSystemPip) {
             centerPlayShown = show;
-            snapInlineVisibility(centerPlayBtn, false);
+            snapInlineVisibility(centerOrbRow, false);
             return;
         }
         if (centerPlayShown == show
-                && centerPlayBtn.getVisibility() == (show ? View.VISIBLE : View.GONE)) {
+                && centerOrbRow.getVisibility() == (show ? View.VISIBLE : View.GONE)) {
             return;
         }
         centerPlayShown = show;
-        if (UiCompat.isAttached(centerPlayBtn)) {
+        if (UiCompat.isAttached(centerOrbRow)) {
             MobileMotion.crossfadeVisibility(
-                    centerPlayBtn, show, 0f, 0.92f, MotionTokens.DURATION_FAST_MS, true);
+                    centerOrbRow, show, 0f, 0.92f, MotionTokens.DURATION_FAST_MS, true);
         } else {
-            snapInlineVisibility(centerPlayBtn, show);
+            snapInlineVisibility(centerOrbRow, show);
         }
     }
 
@@ -1384,19 +1578,25 @@ final class MobileInlinePlayer {
         }
     }
 
-    void expandForPip() {
-        if (isActiveForPip()) setSystemPipMode(true);
-    }
-
     private void syncPlayPauseVisual(boolean playing) {
         if (a != null && a.inlinePlayer == this) a.syncAutoPip();
         if (playPauseIcon != null) {
             playPauseIcon.setIcon(playing ? MobileIcons.IC_PAUSE : MobileIcons.IC_PLAY);
         }
+        if (centerPlayIcon != null) {
+            centerPlayIcon.setIcon(playing ? MobileIcons.IC_PAUSE : MobileIcons.IC_PLAY);
+        }
+        if (specBadgePill != null) {
+            String spec = currentSpecText();
+            if (!spec.isEmpty()) {
+                specBadgePill.setText(spec);
+                specBadgePill.setVisibility(View.VISIBLE);
+            }
+        }
         if (!playing && !inSystemPip && !inlineScreenLocked && !inlineChromeVisible) {
             setInlineChromeVisible(true);
         }
-        boolean showCenter = prepared && !playing && !loadingCardShown;
+        boolean showCenter = prepared && !loadingCardShown && (inlineChromeVisible || !playing);
         setCenterPlayVisible(showCenter);
     }
 
@@ -2199,7 +2399,7 @@ final class MobileInlinePlayer {
         final String lineRawNameSnap = lineSnap != null ? lineSnap.rawName() : "";
         showInlineLoading("正在加载视频…");
 
-        a.worker.execute(
+        PlaybackController.PLAYER_INIT.execute(
                 () -> {
                     try {
                         final Map<String, String> headers =
@@ -3298,7 +3498,7 @@ final class MobileInlinePlayer {
                                 mp.activeEngineShortLabel(),
                                 "");
 
-        a.worker.execute(
+        PlaybackController.PLAYER_INIT.execute(
                 () -> {
                     try {
                         final Map<String, String> headers =
@@ -3559,11 +3759,11 @@ final class MobileInlinePlayer {
         }
     }
 
-    private void expandToShortDramaMode() {
+    void expandToShortDramaMode() {
         expandToFullscreenInternal(true);
     }
 
-    private void expandToFullscreen() {
+    void expandToFullscreen() {
         expandToFullscreenInternal(false);
     }
 

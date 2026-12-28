@@ -13,9 +13,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.ShapeDrawable;
 import android.graphics.drawable.StateListDrawable;
-import android.graphics.drawable.shapes.OvalShape;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -1092,6 +1090,7 @@ final class PluginDialogStyler {
                 || "player-bubble".equals(tag)
                 || "mobile-drawer".equals(tag)
                 || MobileBottomSheet.DRAWER_TAG.equals(tag)
+                || "mobile-speed-adjust-panel".equals(tag)
                 || "account-panel".equals(tag)
                 || "config-action-dialog".equals(tag);
     }
@@ -3716,23 +3715,6 @@ final class PluginDialogStyler {
                 styleListItem(a, vg.getChildAt(i), maxInnerW);
             }
         }
-    }
-
-    static boolean isOvalDrawable(Drawable d) {
-        if (d == null) return false;
-        if (d instanceof ShapeDrawable) {
-            return ((ShapeDrawable) d).getShape() instanceof OvalShape;
-        }
-        if (d instanceof GradientDrawable) {
-            GradientDrawable gd = (GradientDrawable) d;
-            if (Build.VERSION.SDK_INT >= 24) {
-                try {
-                    return gd.getShape() == GradientDrawable.OVAL;
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-        return false;
     }
 
     private static String textOf(TextView tv) {

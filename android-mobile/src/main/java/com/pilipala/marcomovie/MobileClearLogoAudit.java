@@ -173,13 +173,17 @@ final class MobileClearLogoAudit {
         float borderTransparentRatio =
                 borderTotal > 0 ? (borderTransparent / (float) borderTotal) : 0f;
 
+        int transparentCorners = countTransparentCorners(pixels, w, h);
+
         // Detect fake-PNG alternating gray/white checkerboards before border alpha rejection so
-        // callers get the specific "checkerboard" diagnostic reason.
-        if (detectCheckerboardPixels(pixels, w, h)) {
+        // callers get the specific "checkerboard" diagnostic reason. Skip when the perimeter is
+        // genuinely transparent (>= 55% transparent border & >= 3 transparent corners) so metallic
+        // silver/white 3D lettering (e.g. chrome anime ClearLogos) is never false-positived.
+        if ((borderTransparentRatio < 0.55f || transparentCorners < 3)
+                && detectCheckerboardPixels(pixels, w, h)) {
             return AuditResult.rejected("checkerboard", borderTransparentRatio);
         }
 
-        int transparentCorners = countTransparentCorners(pixels, w, h);
         if (transparentCorners == 0) {
             return AuditResult.rejected("all_corners_opaque", borderTransparentRatio);
         }
@@ -253,7 +257,9 @@ final class MobileClearLogoAudit {
                     TREATMENT_STANDARD);
         }
 
-        float minAspect = strict ? 1.35f : 0.65f;
+        boolean validVerticalCalligraphy =
+                !strict && rawW >= 80 && rawH >= 200 && trimmedAspect >= 0.14f;
+        float minAspect = strict ? 1.35f : (validVerticalCalligraphy ? 0.14f : 0.65f);
         float maxAspect = strict ? 7.5f : 10.0f;
         if (trimmedAspect < minAspect || trimmedAspect > maxAspect) {
             return new AuditResult(
@@ -455,7 +461,10 @@ final class MobileClearLogoAudit {
                             && prevRunLen <= 48) {
                         transitions++;
                     }
-                    if (curTone != 0) {
+                    if (tone == 0 && ((argb >>> 24) & 0xff) <= ALPHA_VISIBLE_THRESHOLD) {
+                        prevTone = 0;
+                        prevRunLen = 0;
+                    } else if (curTone != 0) {
                         prevTone = curTone;
                         prevRunLen = curRunLen;
                     } else if (tone == 0) {
@@ -491,7 +500,8 @@ final class MobileClearLogoAudit {
             int transitions = 0;
 
             for (int y = 0; y < h; y++) {
-                int tone = classifyCheckerTone(pixels[y * w + x]);
+                int argb = pixels[y * w + x];
+                int tone = classifyCheckerTone(argb);
                 if (tone == curTone) {
                     curRunLen++;
                 } else {
@@ -504,7 +514,10 @@ final class MobileClearLogoAudit {
                             && prevRunLen <= 48) {
                         transitions++;
                     }
-                    if (curTone != 0) {
+                    if (tone == 0 && ((argb >>> 24) & 0xff) <= ALPHA_VISIBLE_THRESHOLD) {
+                        prevTone = 0;
+                        prevRunLen = 0;
+                    } else if (curTone != 0) {
                         prevTone = curTone;
                         prevRunLen = curRunLen;
                     } else if (tone == 0) {
@@ -718,7 +731,12 @@ final class MobileClearLogoAudit {
 
         if (width > 0 && height > 0) {
             float ar = width / (float) height;
-            float minAr = isZh ? 0.35f : 0.65f;
+            boolean eastAsianOrNeutral =
+                    isZh || "ja".equals(lang) || "ko".equals(lang) || lang.isEmpty();
+            float minAr =
+                    (eastAsianOrNeutral && width >= 80 && height >= 200)
+                            ? 0.14f
+                            : (isZh ? 0.35f : 0.65f);
             if (ar < minAr || ar > 10.0f) {
                 return -1;
             }
@@ -848,9 +866,21 @@ final class MobileClearLogoAudit {
             boolean subCand = matchesQualifiedSubstring(normWant, normCand);
             boolean subOrig = !normOrig.isEmpty() && matchesQualifiedSubstring(normWant, normOrig);
             if (!subCand && !subOrig) {
-                return -1000;
+                int wY = parseYearInt(wantYear);
+                int cY = parseYearInt(candYear);
+                boolean sameReleaseWindow = wY > 0 && cY > 0 && Math.abs(wY - cY) <= 1;
+                if (sameReleaseWindow
+                        && (matchesYearVerifiedShortCjkSubstring(normWant, normCand)
+                                || (!normOrig.isEmpty()
+                                        && matchesYearVerifiedShortCjkSubstring(
+                                                normWant, normOrig)))) {
+                    score += 56;
+                } else {
+                    return -1000;
+                }
+            } else {
+                score += 50;
             }
-            score += 50;
             if (!normWantBase.isEmpty()
                     && !normWantBase.equals(normWant)
                     && (normWantBase.equals(normCand) || normWantBase.equals(normOrig))) {
@@ -892,6 +922,16 @@ final class MobileClearLogoAudit {
         int minLen = Math.min(a.length(), b.length());
         int maxLen = Math.max(a.length(), b.length());
         return minLen >= 4 && (minLen * 100 >= maxLen * 65);
+    }
+
+    /**
+     * Allows exact year-verified Chinese remake prefix matching such as {@code 新聊斋} (2026) vs
+     * {@code 聊斋} (2026) while strictly rejecting arbitrary short partial substrings like
+     * {@code 宝珠} vs {@code 大宝珠传}.
+     */
+    private static boolean matchesYearVerifiedShortCjkSubstring(String a, String b) {
+        if (a == null || b == null || a.length() < 2 || b.length() < 2) return false;
+        return (("新" + b).equals(a) || ("新" + a).equals(b)) && containsCjk(a) && containsCjk(b);
     }
 
     static String normalizeMediaType(String raw) {
@@ -1056,8 +1096,15 @@ final class MobileClearLogoAudit {
 
     static String safeIso(String raw) {
         if (raw == null) return "";
-        String s = raw.trim().toLowerCase(Locale.ROOT);
-        return ("null".equals(s) || "und".equals(s) || "xx".equals(s)) ? "" : s;
+        String s = raw.trim().toLowerCase(Locale.ROOT).replace('_', '-');
+        return (s.isEmpty()
+                        || "null".equals(s)
+                        || "und".equals(s)
+                        || "xx".equals(s)
+                        || s.startsWith("xx-")
+                        || s.startsWith("und-"))
+                ? ""
+                : s;
     }
 
     static String safeRegion(String raw) {

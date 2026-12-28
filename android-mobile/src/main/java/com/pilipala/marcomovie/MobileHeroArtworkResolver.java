@@ -13,7 +13,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -193,6 +192,7 @@ final class MobileHeroArtworkResolver {
         String cacheKey() {
             String scope = isPrivate ? "priv" : "pub";
             String orient = preferLandscape ? "land" : "port";
+            String normTitle = MobileClearLogoAudit.normalizeForStrictCompare(title);
             String idPart;
             if (boundTmdbId > 0 && !mediaType.isEmpty()) {
                 idPart = "tmdb:" + mediaType + ":" + boundTmdbId;
@@ -200,14 +200,20 @@ final class MobileHeroArtworkResolver {
                 if (preferLandscape && !backdropUrl.isEmpty()) idPart += "|bd:" + backdropUrl;
             } else if (preferLandscape && !backdropUrl.isEmpty()) {
                 idPart = "bd:" + backdropUrl;
+            } else if (!normTitle.isEmpty()) {
+                // Canonical work key so Home Hero and Detail share the exact same resolved
+                // textless HD artwork without fetching different posters across slightly different
+                // slot heights!
+                idPart = "t:" + normTitle + ":" + year;
             } else if (!posterUrl.isEmpty()) {
                 idPart = "ps:" + posterUrl;
             } else {
-                idPart = "t:" + MobileClearLogoAudit.normalizeForStrictCompare(title) + ":" + year;
+                idPart = "empty";
             }
-            int bucketW = slotWidthPx > 0 ? ((slotWidthPx + 159) / 160) * 160 : 0;
-            int bucketH = slotHeightPx > 0 ? ((slotHeightPx + 159) / 160) * 160 : 0;
-            return scope + "|" + orient + "|" + idPart + "|" + bucketW + "x" + bucketH;
+            // Coarse resolution tier (standard vs ultra-wide) so Home portrait & Detail portrait
+            // hit the same cache entry while tablets/foldables stay cleanly separated from phones.
+            int tier = Math.max(slotWidthPx, slotHeightPx) >= 1600 ? 2 : 1;
+            return scope + "|" + orient + "|" + idPart + "|t" + tier;
         }
     }
 
@@ -540,31 +546,56 @@ final class MobileHeroArtworkResolver {
                 }
             }
 
-            // 2. TMDB landscape backdrop (w780 / w1280 / original) when allowed & non-private.
-            if (bmp == null && !effectivePrivate && TmdbService.isAllowedForArtwork(a)) {
-                String tmdbBdUrl = resolveTmdbBackdropUrl(a, req);
-                if (!tmdbBdUrl.isEmpty()) {
+            // 2. TMDB textless landscape backdrop (w780 / w1280 / original) via v3 API OR built-in
+            // keyless public gallery when allowed & non-private.
+            if (bmp == null && !effectivePrivate && TmdbService.isPublicGalleryArtworkAllowed(a)) {
+                TmdbArtworkChoice tmdbBdChoice = resolveTmdbBackdropChoice(a, req);
+                if (tmdbBdChoice != null && !tmdbBdChoice.path.isEmpty()) {
                     Bitmap tmdbBd =
-                            downloadAndDecodeSlotBounded(
-                                    a, tmdbBdUrl, req.slotWidthPx, req.slotHeightPx);
+                            downloadTmdbArtworkWithTierFallback(
+                                    a,
+                                    tmdbBdChoice.path,
+                                    true,
+                                    req.slotWidthPx,
+                                    req.slotHeightPx,
+                                    lowRamBudget);
                     if (tmdbBd != null
                             && isCrispLandscapeForSlot(
                                     tmdbBd.getWidth(), tmdbBd.getHeight(), req.slotWidthPx)) {
                         bmp = tmdbBd;
-                        sourceTag = "tmdb_backdrop";
+                        sourceTag =
+                                tmdbBdChoice.pureTextless
+                                        ? "tmdb_backdrop_textless"
+                                        : "tmdb_backdrop";
                     } else if (tmdbBd != null) {
                         tmdbBd.recycle();
                     }
                 }
             }
 
-            // 3. Graceful fallback to complete HD portrait poster -> triggers portrait ambient
-            // extension mode on wide stages instead of stretching or cropping subjects. Never
-            // downgrade a blurry CMS thumbnail over a crisp HD portrait: upgrade via TMDB portrait
-            // whenever the source poster is smaller than HD.
+            // 3. Graceful fallback to complete HD textless portrait poster -> triggers portrait
+            // ambient extension mode on wide stages instead of stretching or cropping subjects.
             if (bmp == null) {
-                Bitmap fallbackPoster = null;
-                if (!req.posterUrl.isEmpty()) {
+                if (!effectivePrivate && TmdbService.isPublicGalleryArtworkAllowed(a)) {
+                    TmdbArtworkChoice tmdbPortraitChoice = resolveTmdbPortraitChoice(a, req);
+                    if (tmdbPortraitChoice != null && !tmdbPortraitChoice.path.isEmpty()) {
+                        Bitmap tmdbPoster =
+                                downloadTmdbArtworkWithTierFallback(
+                                        a,
+                                        tmdbPortraitChoice.path,
+                                        false,
+                                        req.slotWidthPx,
+                                        req.slotHeightPx,
+                                        lowRamBudget);
+                        if (tmdbPoster != null && !isLandscapeBitmap(tmdbPoster)) {
+                            bmp = tmdbPoster;
+                            sourceTag = "tmdb_portrait_fallback";
+                        } else if (tmdbPoster != null) {
+                            tmdbPoster.recycle();
+                        }
+                    }
+                }
+                if (bmp == null && !req.posterUrl.isEmpty()) {
                     String upgraded =
                             upgradeUrlForHeroSlot(
                                     req.posterUrl,
@@ -579,48 +610,39 @@ final class MobileHeroArtworkResolver {
                                     req.slotWidthPx,
                                     req.slotHeightPx);
                     if (cand != null) {
-                        boolean crispPortrait =
-                                !isLandscapeBitmap(cand)
-                                        && cand.getWidth() >= 680
-                                        && cand.getHeight() >= 960;
-                        if (crispPortrait
-                                || effectivePrivate
-                                || !TmdbService.isAllowedForArtwork(a)) {
-                            bmp = cand;
-                            sourceTag = "poster_fallback";
-                        } else {
-                            fallbackPoster = cand;
-                        }
+                        bmp = cand;
+                        sourceTag = "poster_fallback";
                     }
-                }
-                if (bmp == null && !effectivePrivate && TmdbService.isAllowedForArtwork(a)) {
-                    String tmdbPortraitUrl = resolveTmdbPortraitUrl(a, req);
-                    if (!tmdbPortraitUrl.isEmpty()) {
-                        Bitmap tmdbPoster =
-                                downloadAndDecodeSlotBounded(
-                                        a, tmdbPortraitUrl, req.slotWidthPx, req.slotHeightPx);
-                        if (tmdbPoster != null && !isLandscapeBitmap(tmdbPoster)) {
-                            bmp = tmdbPoster;
-                            sourceTag = "tmdb_portrait_fallback";
-                            if (fallbackPoster != null && !fallbackPoster.isRecycled()) {
-                                fallbackPoster.recycle();
-                                fallbackPoster = null;
-                            }
-                        } else if (tmdbPoster != null) {
-                            tmdbPoster.recycle();
-                        }
-                    }
-                }
-                if (bmp == null && fallbackPoster != null && !fallbackPoster.isRecycled()) {
-                    bmp = fallbackPoster;
-                    sourceTag = "poster_fallback";
                 }
             }
         } else {
             // Portrait-preferred stage (phone, wide foldable cover, book/dual-cabin vertical art):
-            // 1. Try slot-upgraded poster first; accept immediately if already crisp HD portrait.
-            Bitmap fallbackPoster = null;
-            if (!req.posterUrl.isEmpty()) {
+            // 1. Prioritize clean HD textless TMDB portrait poster FIRST (both v3 API and built-in
+            // keyless public gallery) so Home & Detail never get stuck with text-heavy CMS posters.
+            if (!effectivePrivate && TmdbService.isPublicGalleryArtworkAllowed(a)) {
+                TmdbArtworkChoice tmdbPortraitChoice = resolveTmdbPortraitChoice(a, req);
+                if (tmdbPortraitChoice != null && !tmdbPortraitChoice.path.isEmpty()) {
+                    Bitmap tmdbPoster =
+                            downloadTmdbArtworkWithTierFallback(
+                                    a,
+                                    tmdbPortraitChoice.path,
+                                    false,
+                                    req.slotWidthPx,
+                                    req.slotHeightPx,
+                                    lowRamBudget);
+                    if (tmdbPoster != null && !isLandscapeBitmap(tmdbPoster)) {
+                        bmp = tmdbPoster;
+                        sourceTag =
+                                tmdbPortraitChoice.pureTextless
+                                        ? "tmdb_portrait_textless"
+                                        : "tmdb_portrait";
+                    } else if (tmdbPoster != null) {
+                        tmdbPoster.recycle();
+                    }
+                }
+            }
+            // 2. Fall back to slot-upgraded CMS poster when TMDB has no matching portrait artwork.
+            if (bmp == null && !req.posterUrl.isEmpty()) {
                 String upgraded =
                         upgradeUrlForHeroSlot(
                                 req.posterUrl,
@@ -635,42 +657,11 @@ final class MobileHeroArtworkResolver {
                                 req.slotWidthPx,
                                 req.slotHeightPx);
                 if (cand != null) {
-                    boolean crispPortrait =
-                            !isLandscapeBitmap(cand)
-                                    && cand.getWidth() >= 680
-                                    && cand.getHeight() >= 960;
-                    if (crispPortrait || effectivePrivate || !TmdbService.isAllowedForArtwork(a)) {
-                        bmp = cand;
-                        sourceTag = "poster";
-                    } else {
-                        fallbackPoster = cand;
-                    }
+                    bmp = cand;
+                    sourceTag = "poster";
                 }
             }
-            // 2. Upgrade blurry/small/landscape source poster via TMDB HD portrait poster.
-            if (bmp == null && !effectivePrivate && TmdbService.isAllowedForArtwork(a)) {
-                String tmdbPortraitUrl = resolveTmdbPortraitUrl(a, req);
-                if (!tmdbPortraitUrl.isEmpty()) {
-                    Bitmap tmdbPoster =
-                            downloadAndDecodeSlotBounded(
-                                    a, tmdbPortraitUrl, req.slotWidthPx, req.slotHeightPx);
-                    if (tmdbPoster != null && !isLandscapeBitmap(tmdbPoster)) {
-                        bmp = tmdbPoster;
-                        sourceTag = "tmdb_portrait";
-                        if (fallbackPoster != null && !fallbackPoster.isRecycled()) {
-                            fallbackPoster.recycle();
-                            fallbackPoster = null;
-                        }
-                    } else if (tmdbPoster != null) {
-                        tmdbPoster.recycle();
-                    }
-                }
-            }
-            // 3. Fall back to decoded source poster or upgraded backdrop if needed.
-            if (bmp == null && fallbackPoster != null && !fallbackPoster.isRecycled()) {
-                bmp = fallbackPoster;
-                sourceTag = "poster";
-            }
+            // 3. Fall back to upgraded backdrop if needed.
             if (bmp == null && !req.backdropUrl.isEmpty()) {
                 String upgradedBd =
                         upgradeUrlForHeroSlot(
@@ -701,17 +692,34 @@ final class MobileHeroArtworkResolver {
                         pm.highKeyFactor,
                         sourceTag,
                         false);
-        MEMORY_CACHE.put(key, art);
+        // Never poison MEMORY_CACHE with a non-TMDB fallback CMS/Douban poster when TMDB API
+        // artwork is active — a transient TMDB blip must retry cleanly on next Hero presentation.
+        boolean isFallbackCmsPoster =
+                "poster".equals(sourceTag) || "poster_fallback".equals(sourceTag);
+        if (!isFallbackCmsPoster || effectivePrivate || !TmdbService.isAllowedForArtwork(a)) {
+            MEMORY_CACHE.put(key, art);
+        }
         return art;
     }
 
     private static final class TmdbWorkIdentity {
         final int tmdbId;
         final String mediaType;
+        final String originalLanguage;
+        final String posterPath;
+        final String backdropPath;
 
-        TmdbWorkIdentity(int tmdbId, String mediaType) {
+        TmdbWorkIdentity(
+                int tmdbId,
+                String mediaType,
+                String originalLanguage,
+                String posterPath,
+                String backdropPath) {
             this.tmdbId = tmdbId;
             this.mediaType = mediaType;
+            this.originalLanguage = originalLanguage == null ? "" : originalLanguage;
+            this.posterPath = posterPath == null ? "" : posterPath;
+            this.backdropPath = backdropPath == null ? "" : backdropPath;
         }
     }
 
@@ -719,155 +727,161 @@ final class MobileHeroArtworkResolver {
         int tmdbId = req.boundTmdbId;
         String mediaType = req.mediaType;
         if (tmdbId > 0 && !mediaType.isEmpty()) {
-            return new TmdbWorkIdentity(tmdbId, mediaType);
+            return new TmdbWorkIdentity(tmdbId, mediaType, "", "", "");
         }
-        SeasonParser.SeasonMeta sm = SeasonParser.parseSeasonMeta(req.title);
-        String cleanQuery = EpisodeNameCleaner.cleanSearchTitle(sm.baseTitle);
-        if (cleanQuery == null || cleanQuery.trim().isEmpty()) return null;
-        JSONObject searchJson = TmdbService.searchMultiSync(a, cleanQuery.trim());
-        if (searchJson == null) return null;
-        JSONArray results = searchJson.optJSONArray("results");
-        if (results == null || results.length() == 0) return null;
-        int bestScore = MobileClearLogoAudit.MIN_WORK_MATCH_SCORE - 1;
-        JSONObject best = null;
-        for (int i = 0; i < Math.min(10, results.length()); i++) {
-            JSONObject item = results.optJSONObject(i);
-            if (item == null) continue;
-            String mt = MobileClearLogoAudit.normalizeMediaType(item.optString("media_type", ""));
-            if (mt.isEmpty()) {
-                if (item.has("first_air_date") || item.has("name")) mt = "tv";
-                else if (item.has("release_date") || item.has("title")) mt = "movie";
-                else continue;
-            }
-            if (item.optInt("id", 0) <= 0) continue;
-            String candTitle =
-                    "tv".equals(mt) ? item.optString("name", "") : item.optString("title", "");
-            String candOrig =
-                    "tv".equals(mt)
-                            ? item.optString("original_name", "")
-                            : item.optString("original_title", "");
-            String candDate =
-                    "tv".equals(mt)
-                            ? item.optString("first_air_date", "")
-                            : item.optString("release_date", "");
-            String candYear = candDate.length() >= 4 ? candDate.substring(0, 4) : "";
-            int score =
-                    MobileClearLogoAudit.scoreTmdbWorkMatch(
-                            req.title, req.year, req.mediaType, candTitle, candOrig, candYear, mt);
-            if (score > bestScore) {
-                bestScore = score;
-                best = item;
-                mediaType = mt;
-            }
-        }
-        if (best == null) return null;
-        tmdbId = best.optInt("id", 0);
-        return (tmdbId > 0 && !mediaType.isEmpty())
-                ? new TmdbWorkIdentity(tmdbId, mediaType)
-                : null;
+        TmdbService.TmdbWorkMatch match =
+                TmdbService.searchBestWorkMatchSync(a, req.title, "", req.year, req.mediaType, "");
+        if (match == null || match.tmdbId <= 0 || match.mediaType.isEmpty()) return null;
+        return new TmdbWorkIdentity(
+                match.tmdbId,
+                match.mediaType,
+                match.originalLanguage,
+                match.posterPath,
+                match.backdropPath);
     }
 
-    private static String resolveTmdbBackdropUrl(MainActivity a, HeroArtRequest req) {
-        TmdbWorkIdentity work = resolveTmdbWorkIdentity(a, req);
-        if (work == null) return "";
-
-        JSONObject images =
-                TmdbService.fetchImagesJsonSync(a, work.tmdbId, "tv".equals(work.mediaType));
-        if (images == null) return "";
-        JSONArray backdrops = images.optJSONArray("backdrops");
-        if (backdrops == null || backdrops.length() == 0) return "";
-
-        String bestPath = "";
-        double bestScore = Double.NEGATIVE_INFINITY;
-        for (int i = 0; i < backdrops.length(); i++) {
-            JSONObject b = backdrops.optJSONObject(i);
-            if (b == null) continue;
-            String fp = Cms.optSafeString(b, "file_path", "").trim();
-            if (fp.isEmpty() || fp.toLowerCase(Locale.ROOT).endsWith(".svg")) continue;
-            int w = b.optInt("width", 0);
-            int h = b.optInt("height", 0);
-            double ar = h > 0 ? ((double) w / h) : b.optDouble("aspect_ratio", 0.0d);
-            if (w > 0 && w < 780) continue;
-            if (ar < 1.45d || ar > 2.45d) continue;
-
-            String lang = MobileClearLogoAudit.safeIso(Cms.optSafeString(b, "iso_639_1", ""));
-            double score = 0.0d;
-            if (lang.isEmpty()) score += 45.0d; // Clean textless backdrop preferred
-            else if ("zh".equals(lang) || "cn".equals(lang) || lang.startsWith("zh-"))
-                score += 32.0d;
-            else if ("en".equals(lang)) score += 18.0d;
-            else score += 5.0d;
-
-            if (w >= 1920) score += 28.0d;
-            else if (w >= 1280) score += 22.0d;
-            else score += 10.0d;
-
-            if (Math.abs(ar - 1.778d) <= 0.10d) score += 15.0d;
-            score += Math.min(20.0d, b.optDouble("vote_average", 0.0d) * 2.0d);
-            score += Math.min(10.0d, b.optInt("vote_count", 0) * 0.5d);
-
-            if (score > bestScore) {
-                bestScore = score;
-                bestPath = fp;
-            }
-        }
-        if (bestPath.isEmpty()) return "";
-        String size = selectTmdbBackdropSize(req.slotWidthPx, lowRamBudget);
-        return TmdbService.imageUrl(a, bestPath, size);
+    static boolean isPureTextlessSourceTag(String sourceTag) {
+        return "tmdb_portrait_textless".equals(sourceTag)
+                || "tmdb_backdrop_textless".equals(sourceTag);
     }
 
-    private static String resolveTmdbPortraitUrl(MainActivity a, HeroArtRequest req) {
-        TmdbWorkIdentity work = resolveTmdbWorkIdentity(a, req);
-        if (work == null) return "";
+    private static final class TmdbArtworkChoice {
+        final String path;
+        final boolean pureTextless;
 
-        JSONObject images =
-                TmdbService.fetchImagesJsonSync(a, work.tmdbId, "tv".equals(work.mediaType));
-        if (images == null) return "";
-        JSONArray posters = images.optJSONArray("posters");
-        if (posters == null || posters.length() == 0) return "";
+        TmdbArtworkChoice(String path, boolean pureTextless) {
+            this.path = path == null ? "" : path;
+            this.pureTextless = pureTextless;
+        }
+    }
 
+    private static TmdbArtworkChoice resolveTmdbBackdropChoice(MainActivity a, HeroArtRequest req) {
         String bestPath = "";
-        double bestScore = Double.NEGATIVE_INFINITY;
-        for (int i = 0; i < posters.length(); i++) {
-            JSONObject p = posters.optJSONObject(i);
-            if (p == null) continue;
-            String fp = Cms.optSafeString(p, "file_path", "").trim();
-            if (fp.isEmpty() || fp.toLowerCase(Locale.ROOT).endsWith(".svg")) continue;
-            int w = p.optInt("width", 0);
-            int h = p.optInt("height", 0);
-            double ar = h > 0 ? ((double) w / h) : p.optDouble("aspect_ratio", 0.0d);
-            if (w > 0 && w < 500) continue;
-            if (ar < 0.54d || ar > 0.78d) continue;
-
-            String lang = MobileClearLogoAudit.safeIso(Cms.optSafeString(p, "iso_639_1", ""));
-            double score = 0.0d;
-            if ("zh".equals(lang) || "cn".equals(lang) || lang.startsWith("zh-")) score += 42.0d;
-            else if (lang.isEmpty()) score += 38.0d;
-            else if ("en".equals(lang)) score += 22.0d;
-            else score += 6.0d;
-
-            if (w >= 1400) score += 28.0d;
-            else if (w >= 1000) score += 22.0d;
-            else score += 10.0d;
-
-            if (Math.abs(ar - 0.667d) <= 0.06d) score += 14.0d;
-            score += Math.min(18.0d, p.optDouble("vote_average", 0.0d) * 2.0d);
-            score += Math.min(10.0d, p.optInt("vote_count", 0) * 0.5d);
-
-            if (score > bestScore) {
-                bestScore = score;
-                bestPath = fp;
+        boolean pureTextless = false;
+        boolean apiUsable =
+                TmdbService.isAllowedForArtwork(a) && !TmdbService.isDirectTransportCoolingDown(a);
+        TmdbWorkIdentity work = apiUsable ? resolveTmdbWorkIdentity(a, req) : null;
+        if (work != null) {
+            JSONObject images =
+                    TmdbService.fetchImagesJsonSync(
+                            a, work.tmdbId, "tv".equals(work.mediaType), work.originalLanguage);
+            bestPath = TmdbService.selectBestTextlessArtworkPath(images, true, true);
+            if (!bestPath.isEmpty()) {
+                pureTextless = true;
+            } else {
+                bestPath = TmdbService.selectBestTextlessArtworkPath(images, true, false);
+            }
+            if (bestPath.isEmpty() && !work.backdropPath.isEmpty()) {
+                bestPath = work.backdropPath;
             }
         }
-        if (bestPath.isEmpty()) return "";
-        String size = selectTmdbPosterSize(req.slotWidthPx, req.slotHeightPx, lowRamBudget);
-        return TmdbService.imageUrl(a, bestPath, size);
+        if (bestPath.isEmpty() || !pureTextless) {
+            JSONObject pubImages =
+                    TmdbService.fetchPublicTextlessImagesJsonSync(
+                            a,
+                            work != null ? work.tmdbId : req.boundTmdbId,
+                            work != null ? work.mediaType : req.mediaType,
+                            req.title,
+                            req.year);
+            String pubTextless = TmdbService.selectBestTextlessArtworkPath(pubImages, true, true);
+            if (!pubTextless.isEmpty()) {
+                return new TmdbArtworkChoice(pubTextless, true);
+            }
+            if (bestPath.isEmpty()) {
+                bestPath = TmdbService.selectBestTextlessArtworkPath(pubImages, true, false);
+            }
+        }
+        return bestPath.isEmpty() ? null : new TmdbArtworkChoice(bestPath, pureTextless);
+    }
+
+    private static TmdbArtworkChoice resolveTmdbPortraitChoice(MainActivity a, HeroArtRequest req) {
+        String bestPath = "";
+        boolean pureTextless = false;
+        boolean apiUsable =
+                TmdbService.isAllowedForArtwork(a) && !TmdbService.isDirectTransportCoolingDown(a);
+        TmdbWorkIdentity work = apiUsable ? resolveTmdbWorkIdentity(a, req) : null;
+        if (work != null) {
+            JSONObject images =
+                    TmdbService.fetchImagesJsonSync(
+                            a, work.tmdbId, "tv".equals(work.mediaType), work.originalLanguage);
+            // Strictly prefer textless posters first (hard-partitioned iOS parity)
+            bestPath = TmdbService.selectBestTextlessArtworkPath(images, false, true);
+            if (!bestPath.isEmpty()) {
+                pureTextless = true;
+            } else {
+                // Before accepting a localized poster from v3 API, try public textless xx gallery
+                JSONObject pubImages =
+                        TmdbService.fetchPublicTextlessImagesJsonSync(
+                                a, work.tmdbId, work.mediaType, req.title, req.year);
+                String pubTextless =
+                        TmdbService.selectBestTextlessArtworkPath(pubImages, false, true);
+                if (!pubTextless.isEmpty()) {
+                    return new TmdbArtworkChoice(pubTextless, true);
+                }
+            }
+            if (bestPath.isEmpty()) {
+                bestPath = TmdbService.selectBestTextlessArtworkPath(images, false, false);
+            }
+            if (bestPath.isEmpty() && !work.posterPath.isEmpty()) {
+                bestPath = work.posterPath;
+            }
+        } else {
+            JSONObject pubImages =
+                    TmdbService.fetchPublicTextlessImagesJsonSync(
+                            a, req.boundTmdbId, req.mediaType, req.title, req.year);
+            bestPath = TmdbService.selectBestTextlessArtworkPath(pubImages, false, true);
+            if (!bestPath.isEmpty()) {
+                pureTextless = true;
+            } else {
+                bestPath = TmdbService.selectBestTextlessArtworkPath(pubImages, false, false);
+            }
+        }
+        return bestPath.isEmpty() ? null : new TmdbArtworkChoice(bestPath, pureTextless);
+    }
+
+    /**
+     * Downloads a TMDB poster/backdrop at the optimal tier for the live slot, stepping down
+     * gracefully ({@code original -> w780 -> w500} or {@code original -> w1280 -> w780}) if a
+     * multi-MB original asset times out on mobile networks instead of falling back to text-heavy
+     * CMS artwork.
+     */
+    private static Bitmap downloadTmdbArtworkWithTierFallback(
+            MainActivity a,
+            String filePath,
+            boolean isBackdrop,
+            int slotWidthPx,
+            int slotHeightPx,
+            boolean lowRam) {
+        if (filePath == null || filePath.isEmpty()) return null;
+        String primary =
+                isBackdrop
+                        ? selectTmdbBackdropSize(slotWidthPx, lowRam)
+                        : selectTmdbPosterSize(slotWidthPx, slotHeightPx, lowRam);
+        String[] tiers;
+        if (isBackdrop) {
+            if ("original".equals(primary)) tiers = new String[] {"original", "w1280", "w780"};
+            else if ("w1280".equals(primary)) tiers = new String[] {"w1280", "w780"};
+            else tiers = new String[] {"w780"};
+        } else {
+            if ("original".equals(primary)) tiers = new String[] {"w780", "original", "w500"};
+            else if ("w780".equals(primary)) tiers = new String[] {"w780", "w500"};
+            else tiers = new String[] {"w500"};
+        }
+        for (String tier : tiers) {
+            String url = TmdbService.imageUrl(a, filePath, tier);
+            if (url.isEmpty()) continue;
+            Bitmap bmp = downloadAndDecodeSlotBounded(a, url, slotWidthPx, slotHeightPx);
+            if (bmp != null && !bmp.isRecycled()) {
+                return bmp;
+            }
+        }
+        return null;
     }
 
     private static Bitmap downloadAndDecodeSlotBounded(
             MainActivity a, String rawUrl, int slotWidthPx, int slotHeightPx) {
         try {
-            byte[] bytes = TmdbService.fetchImageBytesSync(a, rawUrl, 4500, 6500, MAX_IMAGE_BYTES);
+            byte[] bytes = TmdbService.fetchImageBytesSync(a, rawUrl, 4500, 9000, MAX_IMAGE_BYTES);
             if (bytes == null || bytes.length <= 128) return null;
             return decodeRgb565SlotBounded(bytes, slotWidthPx, slotHeightPx);
         } catch (IOException ignored) {

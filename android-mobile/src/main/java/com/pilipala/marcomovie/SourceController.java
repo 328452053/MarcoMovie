@@ -995,11 +995,13 @@ final class SourceController {
                 || api.contains("wexokconfig")
                 || api.contains("pconfig")
                 || api.contains("localconfig")
+                || api.contains("configcenter")
                 || api.equals("csp_pan")
                 || api.equals("csp_panguard")
                 || api.contains("csp_token")
                 || api.contains("csp_aiwex")
                 || api.contains("csp_setting")
+                || api.contains("csp_push")
                 || api.contains("aiwex")
                 || api.contains("wexfnw")
                 || key.contains("mydrive")
@@ -1007,20 +1009,61 @@ final class SourceController {
                 || key.contains("panconfig")
                 || key.contains("wexconfig")
                 || key.contains("pconfig")
+                || key.contains("setting")
                 || key.contains("aiwex")
                 || key.contains("wexfnw")
+                || normName.equals("配置")
+                || normName.endsWith("配置")
                 || normName.contains("配置中心")
                 || normName.contains("设置中心")
+                || normName.contains("配置管理")
+                || normName.contains("推送配置")
                 || normName.contains("账号配置")
+                || normName.contains("账号设置")
+                || normName.contains("账号管理")
                 || normName.contains("玩偶配置")
                 || normName.contains("参数设置")
                 || normName.contains("网盘配置")
                 || normName.contains("云盘配置")
                 || normName.contains("网盘设置")
                 || normName.contains("云盘设置")
+                || normName.contains("网盘管理")
+                || normName.contains("云盘管理")
                 || (normName.contains("云盘") && (normName.contains("配置") || normName.contains("设置")))
                 || (normName.contains("网盘")
                         && (normName.contains("配置") || normName.contains("设置")));
+    }
+
+    /**
+     * Pure-JVM universal discovery of subscription-provided built-in Config Center sites (e.g.
+     * OK/PG/FTY/Wex/DrPy/JS/Python/CatPaw/T4 配置中心, 设置中心, 玩偶配置, 网盘配置), prioritizing
+     * dedicated config sites over generic drive browsers and excluding pan-search sites.
+     */
+    static List<Cms.Site> findSubscriptionConfigSites(List<Cms.Site> sites) {
+        if (sites == null || sites.isEmpty()) return java.util.Collections.emptyList();
+        List<Cms.Site> primary = new ArrayList<>();
+        List<Cms.Site> secondary = new ArrayList<>();
+        for (Cms.Site s : sites) {
+            if (s == null || PanSearchSupport.isPanSearchSite(s)) continue;
+            if (isDedicatedConfigSite(s)) {
+                primary.add(s);
+            } else if (isConfigOrNetdiskSite(s)) {
+                secondary.add(s);
+            }
+        }
+        primary.addAll(secondary);
+        return primary;
+    }
+
+    static List<Cms.Site> findSubscriptionConfigSites(MainActivity a) {
+        if (a == null || a.config == null || a.config.sites == null) {
+            return java.util.Collections.emptyList();
+        }
+        List<Cms.Site> avail = new ArrayList<>();
+        for (Cms.Site s : findSubscriptionConfigSites(a.config.sites)) {
+            if (a.available(s)) avail.add(s);
+        }
+        return avail;
     }
 
     static boolean isConfigOrNetdiskSite(Cms.Site site) {
@@ -1048,10 +1091,7 @@ final class SourceController {
         if ((api.contains("mydrive") || key.contains("mydrive")) && id.startsWith("{")) {
             return false;
         }
-        if (isDedicatedConfigSite(site)
-                && !id.contains("/")
-                && !id.startsWith("http://")
-                && !id.startsWith("https://")) {
+        if (isDedicatedConfigSite(site)) {
             return true;
         }
         String title = v.title == null ? "" : v.title;
@@ -1802,11 +1842,24 @@ final class SourceController {
                         if (!callDetailFirst) {
                             try {
                                 actResp = eng.action(action);
+                                if ((actResp == null || actResp.trim().isEmpty())
+                                        && isConfigOrNetdiskSite(site)
+                                        && !PluginDialogStyler.hasVisiblePluginDialog(a)) {
+                                    try {
+                                        String dResp = eng.detailAction(action);
+                                        if (dResp != null && !dResp.trim().isEmpty()) {
+                                            actResp = dResp;
+                                            detailFallback = true;
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
                             } catch (Throwable actErr) {
                                 String errMsg =
                                         actErr.getMessage() == null ? "" : actErr.getMessage();
                                 if (errMsg.contains("没有提供交互接口")
-                                        || errMsg.contains("Spider API is missing")) {
+                                        || errMsg.contains("Spider API is missing")
+                                        || isConfigOrNetdiskSite(site)) {
                                     actResp = eng.detailAction(action);
                                     detailFallback = true;
                                 } else {
@@ -1814,8 +1867,29 @@ final class SourceController {
                                 }
                             }
                         } else {
-                            actResp = eng.detailAction(action);
-                            detailFallback = true;
+                            try {
+                                actResp = eng.detailAction(action);
+                                detailFallback = true;
+                                if ((actResp == null || actResp.trim().isEmpty())
+                                        && eng.supportsCustomAction()
+                                        && !PluginDialogStyler.hasVisiblePluginDialog(a)) {
+                                    try {
+                                        String aResp = eng.action(action);
+                                        if (aResp != null && !aResp.trim().isEmpty()) {
+                                            actResp = aResp;
+                                            detailFallback = false;
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            } catch (Throwable detErr) {
+                                if (eng.supportsCustomAction()) {
+                                    actResp = eng.action(action);
+                                    detailFallback = false;
+                                } else {
+                                    throw detErr;
+                                }
+                            }
                         }
                         final String response = actResp;
                         final boolean usedDetailFallback = detailFallback;

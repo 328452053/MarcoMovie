@@ -221,15 +221,19 @@ public final class MobilePerfSyncUxChecks {
                         && homeSrc.contains("logo.setSoundEffectsEnabled(false)")
                         && homeSrc.contains("logo.setHapticFeedbackEnabled(false)"),
                 "#3/#4 wiring: Home logo is a pure non-button brand display with silent 5-tap PrivacySpace.logoTap trigger");
+        String shellSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/MobileRootShell.java");
         check(
-                homeSrc.contains("\"home-depot-btn\"")
-                        && homeSrc.contains("\"多仓\"")
-                        && homeSrc.contains("\"source-switcher\"")
-                        && homeSrc.contains("\"换源\"")
-                        && homeSrc.contains("\"home-config-center-btn\"")
+                homeSrc.contains("\"home-config-center-btn\"")
                         && homeSrc.contains("\"配置\"")
+                        && homeSrc.contains("shell::showUnifiedSourceHubSheet")
+                        && shellSrc.contains("\"home-depot-btn\"")
+                        && shellSrc.contains("\"source-switcher\"")
+                        && shellSrc.contains("\"home-config-center-btn\"")
                         && !homeSrc.contains("final TextView srcLabel = a.text(site.name"),
-                "#4 wiring: Home top-right header expands into iOS 3-button cluster (多仓 / 换源 / 配置) without displaying active line name");
+                "#4 wiring: Classic 4+1 Home top-right consolidates 多仓 / 换源 / 配置 into one 配置 button opening the unified Dynamic Pill source hub sheet without displaying active line name");
     }
 
     private static void test4_DownloadsHistoryResumeAndPlaybackStability(Path root)

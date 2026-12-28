@@ -40,7 +40,7 @@ public final class Cms {
             new ConcurrentHashMap<>();
     private static final ExecutorService DOH_EXECUTOR =
             Executors.newFixedThreadPool(
-                    4,
+                    6,
                     r -> {
                         Thread t = new Thread(r, "cms-doh");
                         t.setDaemon(true);
@@ -3856,34 +3856,77 @@ public final class Cms {
         if (cached != null && cached.expireAtMs > now) {
             return cached.addresses;
         }
-        CompletionService<DohQueryResult> race = new ExecutorCompletionService<>(DOH_EXECUTOR);
-        List<Future<DohQueryResult>> futures = new ArrayList<>(GLOBAL_DOH_ENDPOINTS.length);
+        // Race Global DoH (Cloudflare / DNS.SB / Mozilla) AND fast Mainland encrypted DoH
+        // (Tencent 1.12.12.12 / AliDNS 223.5.5.5) concurrently with a bounded merge window:
+        // - Eliminates 4s stalls on Mainland 5G when overseas DoH endpoints are dropped
+        //   (www.themoviedb.org / media.themoviedb.org / image.tmdb.org resolve to clean
+        //   CloudFront / BunnyCDN IPs via domestic DoH in ~40-100ms).
+        // - Merges answers from both tiers (global answers prioritized ahead of domestic) and
+        //   keeps waiting up to 1.8s if domestic answers look GFW-poisoned (e.g. api.themoviedb.org).
+        final int globalCount = GLOBAL_DOH_ENDPOINTS.length;
+        final int totalCount = globalCount + DEFAULT_DOH_ENDPOINTS.length;
+        CompletionService<DohTaggedResult> race = new ExecutorCompletionService<>(DOH_EXECUTOR);
+        List<Future<DohTaggedResult>> futures = new ArrayList<>(totalCount);
         for (final String endpoint : GLOBAL_DOH_ENDPOINTS) {
-            futures.add(race.submit(() -> queryDohEndpoint(endpoint, asciiHost)));
+            futures.add(
+                    race.submit(
+                            () -> new DohTaggedResult(true, queryDohEndpoint(endpoint, asciiHost))));
         }
-        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(4000);
+        for (final String endpoint : DEFAULT_DOH_ENDPOINTS) {
+            futures.add(
+                    race.submit(
+                            () -> new DohTaggedResult(false, queryDohEndpoint(endpoint, asciiHost))));
+        }
+        final long startNs = System.nanoTime();
+        long deadlineNs = startNs + TimeUnit.MILLISECONDS.toNanos(2200);
+        boolean mergeWindowArmed = false;
+        boolean hasGlobalClean = false;
+        LinkedHashMap<String, InetAddress> globalAddrs = new LinkedHashMap<>();
+        LinkedHashMap<String, InetAddress> domesticAddrs = new LinkedHashMap<>();
+        long minTtl = MAX_DOH_TTL_MS / 1000L;
         try {
             for (int i = 0; i < futures.size(); i++) {
                 long remainingNs = deadlineNs - System.nanoTime();
                 if (remainingNs <= 0) break;
-                Future<DohQueryResult> done = race.poll(remainingNs, TimeUnit.NANOSECONDS);
+                Future<DohTaggedResult> done = race.poll(remainingNs, TimeUnit.NANOSECONDS);
                 if (done == null) break;
                 try {
-                    DohQueryResult res = done.get();
-                    if (res != null && !res.addresses.isEmpty()) {
-                        long ttlMs =
-                                Math.max(
-                                        MIN_DOH_TTL_MS,
-                                        Math.min(MAX_DOH_TTL_MS, res.ttlSeconds * 1000L));
-                        if (GLOBAL_DOH_CACHE.size() >= MAX_DOH_CACHE_ENTRIES) {
-                            GLOBAL_DOH_CACHE.clear();
+                    DohTaggedResult tagged = done.get();
+                    if (tagged == null || tagged.result == null || tagged.result.addresses.isEmpty()) {
+                        continue;
+                    }
+                    DohQueryResult res = tagged.result;
+                    if (res.ttlSeconds > 0 && res.ttlSeconds < minTtl) {
+                        minTtl = res.ttlSeconds;
+                    }
+                    boolean anyCleanInRes = false;
+                    LinkedHashMap<String, InetAddress> bucket =
+                            tagged.isGlobal ? globalAddrs : domesticAddrs;
+                    for (InetAddress addr : res.addresses) {
+                        if (addr == null) continue;
+                        String ipKey = addr.getHostAddress();
+                        if (ipKey != null && !bucket.containsKey(ipKey)) {
+                            bucket.put(ipKey, addr);
                         }
-                        List<InetAddress> immutable =
-                                Collections.unmodifiableList(new ArrayList<>(res.addresses));
-                        GLOBAL_DOH_CACHE.put(
-                                asciiHost,
-                                new DohCacheEntry(immutable, System.currentTimeMillis() + ttlMs));
-                        return immutable;
+                        if (!isKnownSinkholeIp(addr)) {
+                            anyCleanInRes = true;
+                        }
+                    }
+                    if (tagged.isGlobal && anyCleanInRes) {
+                        hasGlobalClean = true;
+                        long fastCap = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(180);
+                        if (fastCap < deadlineNs) deadlineNs = fastCap;
+                        mergeWindowArmed = true;
+                    } else if (!mergeWindowArmed && anyCleanInRes) {
+                        // Domestic DoH returned clean unpoisoned IPs (e.g. www.themoviedb.org /
+                        // image.tmdb.org): allow a short 320ms merge window for global DoH peers,
+                        // then return immediately instead of stalling 2-4s.
+                        long domCap = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(320);
+                        if (domCap < deadlineNs) deadlineNs = domCap;
+                        mergeWindowArmed = true;
+                    }
+                    if (hasGlobalClean && globalAddrs.size() >= 2) {
+                        break;
                     }
                 } catch (Exception ignored) {
                 }
@@ -3891,9 +3934,43 @@ public final class Cms {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
-            for (Future<DohQueryResult> f : futures) f.cancel(true);
+            for (Future<DohTaggedResult> f : futures) f.cancel(true);
         }
-        return resolveViaDoh(hostname);
+        LinkedHashMap<String, InetAddress> merged = new LinkedHashMap<>();
+        for (Map.Entry<String, InetAddress> e : globalAddrs.entrySet()) {
+            merged.put(e.getKey(), e.getValue());
+        }
+        for (Map.Entry<String, InetAddress> e : domesticAddrs.entrySet()) {
+            if (!merged.containsKey(e.getKey())) {
+                merged.put(e.getKey(), e.getValue());
+            }
+        }
+        if (!merged.isEmpty()) {
+            long ttlMs =
+                    Math.max(
+                            MIN_DOH_TTL_MS,
+                            Math.min(MAX_DOH_TTL_MS, minTtl * 1000L));
+            if (GLOBAL_DOH_CACHE.size() >= MAX_DOH_CACHE_ENTRIES) {
+                GLOBAL_DOH_CACHE.clear();
+            }
+            List<InetAddress> immutable =
+                    Collections.unmodifiableList(new ArrayList<>(merged.values()));
+            GLOBAL_DOH_CACHE.put(
+                    asciiHost,
+                    new DohCacheEntry(immutable, System.currentTimeMillis() + ttlMs));
+            return immutable;
+        }
+        return Collections.emptyList();
+    }
+
+    private static final class DohTaggedResult {
+        final boolean isGlobal;
+        final DohQueryResult result;
+
+        DohTaggedResult(boolean isGlobal, DohQueryResult result) {
+            this.isGlobal = isGlobal;
+            this.result = result;
+        }
     }
 
     static List<InetAddress> resolveViaDoh(String hostname) {
@@ -4014,6 +4091,74 @@ public final class Cms {
                 && (raw[1] & 0xff) == 255
                 && (raw[2] & 0xff) == 255
                 && (raw[3] & 0xff) == 255;
+    }
+
+    /**
+     * Detects common DNS-poisoned GFW sinkhole IPs (Meta/Facebook, Twitter/X, Dropbox, and known
+     * hijacked singletons such as {@code 174.37.54.20} / {@code 179.60.193.9} / {@code
+     * 157.240.1.9}) so merged DoH and TMDB transport never connect to dead sinkhole endpoints.
+     */
+    static boolean isKnownSinkholeIp(InetAddress addr) {
+        if (addr == null) return true;
+        if (addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isMulticastAddress()) {
+            return true;
+        }
+        byte[] b = addr.getAddress();
+        if (b != null && b.length == 4) {
+            int b0 = b[0] & 0xFF;
+            int b1 = b[1] & 0xFF;
+            int b2 = b[2] & 0xFF;
+            int b3 = b[3] & 0xFF;
+            if (b0 == 0 || b0 == 127 || b0 == 255) return true;
+            // Meta / Facebook sinkhole subnets
+            if (b0 == 31 && b1 == 13) return true;
+            if (b0 == 66 && b1 == 220 && (b2 & 0xF0) == 144) return true;
+            if (b0 == 69 && b1 == 63 && (b2 & 0xF0) == 176) return true;
+            if (b0 == 69 && b1 == 171) return true;
+            if (b0 == 157 && b1 == 240) return true;
+            if (b0 == 179 && b1 == 60 && (b2 & 0xFC) == 192) return true;
+            if (b0 == 185 && b1 == 60 && (b2 & 0xFC) == 216) return true;
+            // Twitter / X sinkhole subnets
+            if (b0 == 104 && b1 == 244 && b2 == 42) return true;
+            if (b0 == 199 && (b1 == 16 || b1 == 59)) return true;
+            // Dropbox sinkhole subnets
+            if (b0 == 108 && b1 == 160) return true;
+            if (b0 == 162 && b1 == 125) return true;
+            // Known single-IP GFW sinkholes
+            int packed = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
+            switch (packed) {
+                case (4 << 24) | (36 << 16) | (66 << 8) | 178:
+                case (8 << 24) | (7 << 16) | (198 << 8) | 45:
+                case (37 << 24) | (61 << 16) | (54 << 8) | 158:
+                case (46 << 24) | (82 << 16) | (174 << 8) | 68:
+                case (59 << 24) | (24 << 16) | (3 << 8) | 173:
+                case (78 << 24) | (16 << 16) | (49 << 8) | 15:
+                case (93 << 24) | (46 << 16) | (8 << 8) | 89:
+                case (128 << 24) | (121 << 16) | (126 << 8) | 139:
+                case (159 << 24) | (106 << 16) | (121 << 8) | 75:
+                case (169 << 24) | (132 << 16) | (13 << 8) | 103:
+                case (174 << 24) | (37 << 16) | (54 << 8) | 20:
+                case (192 << 24) | (67 << 16) | (198 << 8) | 6:
+                case (202 << 24) | (106 << 16) | (1 << 8) | 2:
+                case (202 << 24) | (181 << 16) | (7 << 8) | 85:
+                case (203 << 24) | (98 << 16) | (7 << 8) | 65:
+                case (203 << 24) | (161 << 16) | (230 << 8) | 171:
+                case (207 << 24) | (12 << 16) | (88 << 8) | 98:
+                case (208 << 24) | (56 << 16) | (31 << 8) | 43:
+                case (209 << 24) | (36 << 16) | (73 << 8) | 33:
+                case (209 << 24) | (145 << 16) | (54 << 8) | 50:
+                case (209 << 24) | (220 << 16) | (30 << 8) | 174:
+                case (211 << 24) | (94 << 16) | (66 << 8) | 147:
+                case (213 << 24) | (169 << 16) | (251 << 8) | 35:
+                case (216 << 24) | (221 << 16) | (188 << 8) | 182:
+                case (216 << 24) | (234 << 16) | (179 << 8) | 13:
+                case (243 << 24) | (185 << 16) | (187 << 8) | 39:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+        return false;
     }
 
     private static DohQueryResult queryDohEndpoint(String endpoint, String asciiHost)
@@ -4682,281 +4827,6 @@ public final class Cms {
             return (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
         }
         return (HttpURLConnection) url.openConnection();
-    }
-
-    static final class MediaConnection {
-        final HttpURLConnection conn;
-        final int statusCode;
-        final String finalUrl;
-        final Map<String, String> effectiveHeaders;
-
-        MediaConnection(
-                HttpURLConnection conn,
-                int statusCode,
-                String finalUrl,
-                Map<String, String> effectiveHeaders) {
-            this.conn = conn;
-            this.statusCode = statusCode;
-            this.finalUrl = finalUrl;
-            this.effectiveHeaders = effectiveHeaders;
-        }
-    }
-
-    private static String findHeaderIgnoreCase(Map<String, String> headers, String targetKey) {
-        if (headers == null || targetKey == null) return null;
-        for (Map.Entry<String, String> e : headers.entrySet()) {
-            if (e.getKey() != null && targetKey.equalsIgnoreCase(e.getKey())) {
-                return e.getValue();
-            }
-        }
-        return null;
-    }
-
-    private static boolean hasCrossOriginReferer(Map<String, String> headers, URL targetUrl) {
-        String ref = findHeaderIgnoreCase(headers, "Referer");
-        if (ref == null || ref.trim().isEmpty() || targetUrl == null) return false;
-        try {
-            String refHost = new URL(ref.trim()).getHost();
-            String tgtHost = targetUrl.getHost();
-            return refHost != null && tgtHost != null && !refHost.equalsIgnoreCase(tgtHost);
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    private static MediaConnection openMediaOnce(
-            URL startUrl,
-            Map<String, String> baseHeaders,
-            String rangeHeader,
-            String overrideUa,
-            boolean stripCrossOriginReferer,
-            boolean useDoh,
-            int connectTimeoutMs,
-            int readTimeoutMs)
-            throws IOException {
-        URL cur = startUrl;
-        Map<String, String> forwarded = new LinkedHashMap<>();
-        if (baseHeaders != null) {
-            for (Map.Entry<String, String> e : baseHeaders.entrySet()) {
-                String k = e.getKey();
-                String v = e.getValue();
-                if (k == null
-                        || v == null
-                        || v.isEmpty()
-                        || k.equalsIgnoreCase("Host")
-                        || k.equalsIgnoreCase("Range")) {
-                    continue;
-                }
-                if (stripCrossOriginReferer && k.equalsIgnoreCase("Referer")) {
-                    continue;
-                }
-                forwarded.put(k, v);
-            }
-        }
-        if (overrideUa != null && !overrideUa.isEmpty()) {
-            for (Iterator<String> it = forwarded.keySet().iterator(); it.hasNext(); ) {
-                if ("User-Agent".equalsIgnoreCase(it.next())) it.remove();
-            }
-            forwarded.put("User-Agent", overrideUa);
-        } else {
-            String existingUa = findHeaderIgnoreCase(forwarded, "User-Agent");
-            if (existingUa == null || existingUa.trim().isEmpty()) {
-                forwarded.put("User-Agent", USER_AGENT);
-            }
-        }
-
-        Map<String, RedirectCookie> redirectCookies = new LinkedHashMap<>();
-        boolean forceDirect = false;
-        for (int hop = 0; hop < 6; hop++) {
-            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
-            InetAddress dohOverride = null;
-            if (useDoh) {
-                List<InetAddress> addrs = resolveViaDoh(cur.getHost());
-                if (!addrs.isEmpty()) dohOverride = addrs.get(0);
-            }
-            boolean canFallbackDirect =
-                    !forceDirect && dohOverride == null && hasActiveHttpProxy(cur);
-            HttpURLConnection c = openConnectionWithOverride(cur, dohOverride, forceDirect);
-            c.setConnectTimeout(connectTimeoutMs);
-            c.setReadTimeout(readTimeoutMs);
-            c.setInstanceFollowRedirects(false);
-            for (Map.Entry<String, String> e : forwarded.entrySet()) {
-                c.setRequestProperty(e.getKey(), e.getValue());
-            }
-            if (rangeHeader != null && !rangeHeader.isEmpty()) {
-                c.setRequestProperty("Range", rangeHeader);
-            }
-            RequestScope.attach(c);
-            int status;
-            try {
-                status = c.getResponseCode();
-            } catch (ConnectException | SocketTimeoutException proxyIo) {
-                RequestScope.detach(c);
-                c.disconnect();
-                if (canFallbackDirect) {
-                    forceDirect = true;
-                    hop--;
-                    continue;
-                }
-                throw proxyIo;
-            } catch (IOException ioErr) {
-                RequestScope.detach(c);
-                c.disconnect();
-                throw ioErr;
-            }
-            if (canFallbackDirect && (status == 502 || status == 503 || status == 504)) {
-                RequestScope.detach(c);
-                c.disconnect();
-                forceDirect = true;
-                hop--;
-                continue;
-            }
-            List<String> setCookies = null;
-            for (Map.Entry<String, List<String>> entry : c.getHeaderFields().entrySet()) {
-                if ("set-cookie".equalsIgnoreCase(entry.getKey())) {
-                    setCookies = entry.getValue();
-                    break;
-                }
-            }
-            for (RedirectCookie cookie : parseSetCookies(setCookies, cur)) {
-                redirectCookies.put(
-                        cookie.domain
-                                + "|"
-                                + cookie.hostOnly
-                                + "|"
-                                + cookie.path
-                                + "|"
-                                + cookie.name,
-                        cookie);
-            }
-            if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-                String loc = c.getHeaderField("Location");
-                RequestScope.detach(c);
-                c.disconnect();
-                if (loc == null || loc.trim().isEmpty()) {
-                    throw new IOException("重定向缺少地址");
-                }
-                String resolvedStr =
-                        ProxyAddress.normalizeMediaHttpUrl(new URL(cur, loc.trim()).toString());
-                if (!isHttp(resolvedStr)) {
-                    throw new IOException("不支持此重定向协议");
-                }
-                URL target = new URL(resolvedStr);
-                if (target.getUserInfo() != null) {
-                    throw new IOException("来源重定向不能注入登录凭据");
-                }
-                forwarded = inheritedHeaders(cur.toString(), target.toString(), forwarded);
-                mergeRedirectCookies(forwarded, redirectCookies.values(), target);
-                cur = target;
-                continue;
-            }
-            return new MediaConnection(
-                    c,
-                    status,
-                    cur.toString(),
-                    Collections.unmodifiableMap(new LinkedHashMap<>(forwarded)));
-        }
-        throw new IOException("媒体重定向次数过多");
-    }
-
-    static MediaConnection openMediaConnection(
-            String rawUrl,
-            Map<String, String> headers,
-            String rangeHeader,
-            int connectTimeoutMs,
-            int readTimeoutMs)
-            throws IOException {
-        String normalized = ProxyAddress.normalizeMediaHttpUrl(rawUrl);
-        if (!isHttp(normalized)) {
-            throw new IOException("不支持的媒体地址");
-        }
-        URL startUrl = new URL(normalized);
-        String callerUa = findHeaderIgnoreCase(headers, "User-Agent");
-        boolean defaultUa =
-                callerUa == null
-                        || callerUa.trim().isEmpty()
-                        || callerUa.startsWith("okhttp/")
-                        || callerUa.startsWith("MarcoMovie/");
-        try {
-            MediaConnection mc =
-                    openMediaOnce(
-                            startUrl,
-                            headers,
-                            rangeHeader,
-                            null,
-                            false,
-                            false,
-                            connectTimeoutMs,
-                            readTimeoutMs);
-            if (mc.statusCode == 403
-                    && !(isLoopbackUrlHost(startUrl.getHost())
-                            && startUrl.getPort() == ProxyAddress.port)) {
-                if (defaultUa) {
-                    RequestScope.detach(mc.conn);
-                    mc.conn.disconnect();
-                    mc =
-                            openMediaOnce(
-                                    startUrl,
-                                    headers,
-                                    rangeHeader,
-                                    MOBILE_USER_AGENT,
-                                    false,
-                                    false,
-                                    connectTimeoutMs,
-                                    readTimeoutMs);
-                }
-                if (mc.statusCode == 403 && hasCrossOriginReferer(headers, startUrl)) {
-                    RequestScope.detach(mc.conn);
-                    mc.conn.disconnect();
-                    mc =
-                            openMediaOnce(
-                                    startUrl,
-                                    headers,
-                                    rangeHeader,
-                                    MOBILE_USER_AGENT,
-                                    true,
-                                    false,
-                                    connectTimeoutMs,
-                                    readTimeoutMs);
-                }
-            }
-            return mc;
-        } catch (IOException firstErr) {
-            if (Thread.currentThread().isInterrupted()
-                    || isLoopbackUrlHost(startUrl.getHost())
-                    || shouldBypassDoh(startUrl.getHost())) {
-                throw firstErr;
-            }
-            List<InetAddress> dohAddrs = resolveViaDoh(startUrl.getHost());
-            if (dohAddrs.isEmpty()) {
-                throw firstErr;
-            }
-            MediaConnection dohMc =
-                    openMediaOnce(
-                            startUrl,
-                            headers,
-                            rangeHeader,
-                            null,
-                            false,
-                            true,
-                            connectTimeoutMs,
-                            readTimeoutMs);
-            if (dohMc.statusCode == 403 && defaultUa) {
-                RequestScope.detach(dohMc.conn);
-                dohMc.conn.disconnect();
-                dohMc =
-                        openMediaOnce(
-                                startUrl,
-                                headers,
-                                rangeHeader,
-                                MOBILE_USER_AGENT,
-                                false,
-                                true,
-                                connectTimeoutMs,
-                                readTimeoutMs);
-            }
-            return dohMc;
-        }
     }
 
     public static void assertMedia(String address, Map<String, String> headers) throws Exception {

@@ -7,6 +7,7 @@ import android.os.Build;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -16,10 +17,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.Calendar;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 
 /**
  * Redesigned Mobile Library Page ({@code 片库}, Day/Night {@link MobileTheme} + {@link MobileIcons} +
@@ -34,18 +33,14 @@ final class MobileLibraryPage {
     static final int HISTORY_LAYOUT_CARDS = 2;
     static final int HISTORY_LAYOUT_TIMELINE = 3;
 
-    private static final int[] HISTORY_LAYOUT_ICONS = {
-        MobileIcons.IC_LAYOUT_LIST,
-        MobileIcons.IC_LAYOUT_GRID,
-        MobileIcons.IC_LAYOUT_CARDS,
-        MobileIcons.IC_LAYOUT_TIMELINE
-    };
+    static final int FAVORITES_LAYOUT_LIST = 0;
+    static final int FAVORITES_LAYOUT_STACK = 1;
+    static final int FAVORITES_LAYOUT_GRID = 2;
+    static final int FAVORITES_LAYOUT_ROWS = 3;
+
     private static final String[] HISTORY_LAYOUT_NAMES = {"详情列表", "海报墙", "剧照大卡", "时间轴"};
 
     private static int selectedWeekday = 0;
-    private static final int HISTORY_INITIAL_BATCH = 12;
-    private static final int HISTORY_CHUNK_BATCH = 12;
-    private static int sHistoryRenderSeq = 0;
     private static final java.util.WeakHashMap<android.view.ViewGroup, Runnable>
             CONTENT_REFRESHERS = new java.util.WeakHashMap<>();
 
@@ -74,6 +69,54 @@ final class MobileLibraryPage {
 
     static String historyLayoutLabel(int mode) {
         return HISTORY_LAYOUT_NAMES[clampHistoryLayout(mode)];
+    }
+
+    static int clampFavoritesLayout(int raw) {
+        return raw >= FAVORITES_LAYOUT_LIST && raw <= FAVORITES_LAYOUT_ROWS
+                ? raw
+                : FAVORITES_LAYOUT_LIST;
+    }
+
+    static void openHistoryAndFavoritesPage(MainActivity a, boolean scrollToFavorites) {
+        MobileHistoryGalleryPage.open(a, scrollToFavorites);
+    }
+
+    /**
+     * Pure-JVM stacked-postcard geometry helper: returns {@code [offsetYPx, scale, rotationDeg,
+     * alpha]} for card {@code index} out of {@code count} given {@code activeIndex} and {@code
+     * cardHeightPx}. Ensures every card stays cleanly legible and bounded inside the stack stage.
+     */
+    static float[] computeStackedPostcardPose(
+            int index, int count, int activeIndex, float cardHeightPx) {
+        if (count <= 0) return new float[] {0f, 1f, 0f, 1f};
+        int safeCount = Math.max(1, count);
+        int safeActive = Math.max(0, Math.min(safeCount - 1, activeIndex));
+        float safeH = Math.max(80f, Float.isFinite(cardHeightPx) ? cardHeightPx : 200f);
+        float pitch = Math.max(safeH * 0.24f, Math.min(safeH * 0.34f, 64f));
+
+        if (index == safeActive) {
+            float baseY = index * pitch;
+            float liftY = index < safeCount - 1 ? -safeH * 0.06f : 0f;
+            return new float[] {Math.max(0f, baseY + liftY), 1.0f, 0f, 1.0f};
+        }
+        if (index < safeActive) {
+            int depthAbove = safeActive - index;
+            float y = index * pitch;
+            float scale = Math.max(0.91f, 1.0f - depthAbove * 0.018f);
+            float rot =
+                    ((index % 2 == 0) ? -1.4f : 1.4f) * Math.min(1.25f, 0.55f + depthAbove * 0.22f);
+            float alpha = Math.max(0.76f, 1.0f - depthAbove * 0.05f);
+            return new float[] {y, scale, rot, alpha};
+        }
+        int depthBelow = index - safeActive;
+        // Part cards underneath the focused postcard downward so the focused card's full artwork is
+        // revealed!
+        float revealDrop = safeH * 0.62f;
+        float y = safeActive * pitch + revealDrop + (depthBelow - 1) * (pitch * 0.92f);
+        float scale = Math.max(0.92f, 0.985f - (depthBelow - 1) * 0.014f);
+        float rot = ((index % 2 == 0) ? 1.2f : -1.2f) * Math.min(1.2f, 0.5f + depthBelow * 0.18f);
+        float alpha = Math.max(0.80f, 0.96f - (depthBelow - 1) * 0.04f);
+        return new float[] {y, scale, rot, alpha};
     }
 
     static int computeProgressPercent(long positionMs, long durationMs) {
@@ -115,26 +158,17 @@ final class MobileLibraryPage {
     }
 
     static List<MobileEditorialChrome.TopActionSpec> buildLibraryTopActions(
-            final MainActivity a, final Runnable onSyncDone) {
-        List<MobileEditorialChrome.TopActionSpec> specs = new ArrayList<>(2);
+            final MainActivity a, final MobileRootShell shell) {
+        List<MobileEditorialChrome.TopActionSpec> specs = new ArrayList<>(1);
         specs.add(
                 new MobileEditorialChrome.TopActionSpec(
-                        "library-cloud-drives",
+                        "library-offline-downloads",
                         null,
-                        "云盘中心",
-                        MobileIcons.IC_FOLDER,
-                        "云盘",
+                        "下载管理",
+                        MobileIcons.IC_DOWNLOAD,
+                        "",
                         false,
-                        () -> AccountPanel.show(a)));
-        specs.add(
-                new MobileEditorialChrome.TopActionSpec(
-                        "library-cloud-sync",
-                        null,
-                        "云同步",
-                        MobileIcons.IC_CLOUD_SYNC,
-                        "同步",
-                        true,
-                        () -> CloudSyncDialog.show(a, onSyncDone)));
+                        () -> MobileDownloads.showSheet(a)));
         return specs;
     }
 
@@ -163,48 +197,36 @@ final class MobileLibraryPage {
                 0);
         container.addView(page, new FrameLayout.LayoutParams(-1, -1));
 
-        final String[] subNames = {"观影历史", "我的收藏", "追剧日历", "下载管理"};
-        final String[] subTags = {null, null, null, "my-downloads"};
         final ScrollView sv = new ScrollView(a);
         sv.setVerticalScrollBarEnabled(false);
         sv.setFillViewport(true);
-        final LinearLayout listBody = a.vertical();
-        listBody.setPadding(
+        final LinearLayout scrollContent = a.vertical();
+        scrollContent.setPadding(
                 0,
                 a.dp(2),
                 0,
                 classicStyle
                         ? (shell.getBottomDockClearancePx() + a.dp(24))
                         : (a.navigationBarHeight() + a.dp(116)));
-        sv.addView(listBody, new ScrollView.LayoutParams(-1, -2));
+        sv.addView(scrollContent, new ScrollView.LayoutParams(-1, -2));
 
-        final int[] lastRenderedSub = {-1};
-        final Runnable refreshSubTab =
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        int cur = MobileRootShell.librarySubTab;
-                        int prev = lastRenderedSub[0];
-                        lastRenderedSub[0] = cur;
-                        listBody.removeAllViews();
-                        if (cur == 0) {
-                            renderHistoryList(a, adaptive, effectiveContentW, listBody, this);
-                        } else if (cur == 1) {
-                            renderFavoritesList(a, listBody, this);
-                        } else if (cur == 2) {
-                            renderFollowCalendar(a, listBody);
-                        } else {
-                            MobileDownloads.render(a, listBody);
-                        }
-                        if (prev >= 0 && prev != cur) {
-                            sv.scrollTo(0, 0);
-                            MobileMotion.animatePageSwap(listBody, cur > prev ? 1 : -1, 10f);
-                        }
-                    }
+        MobileProfile.addHeader(a, scrollContent, adaptive.libraryWideHeader);
+
+        final LinearLayout overviewHost = a.vertical();
+        scrollContent.addView(overviewHost, new LinearLayout.LayoutParams(-1, -2));
+
+        final LinearLayout listBody = a.vertical();
+        listBody.setTag("library-follow-calendar-body");
+        final Runnable[] refreshAllRef = {null};
+        refreshAllRef[0] =
+                () -> {
+                    overviewHost.removeAllViews();
+                    renderOverviewHubCards(a, p, adaptive, overviewHost, refreshAllRef[0]);
+                    listBody.removeAllViews();
+                    renderFollowCalendar(a, listBody);
                 };
 
-        // Mount unified frosted top-right actions (云盘 | 同步) in persistent Top Bar, OR classic
-        // inline row
+        // Mount icon-only Cache Manager action in persistent Top Bar, OR classic inline row
         if (classicStyle) {
             LinearLayout topRow = a.row();
             topRow.setTag("library-classic-header");
@@ -213,78 +235,41 @@ final class MobileLibraryPage {
             title.setTypeface(null, Typeface.BOLD);
             topRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
 
-            LinearLayout cloudPill = a.row();
-            cloudPill.setTag("library-cloud-drives");
-            cloudPill.setGravity(Gravity.CENTER_VERTICAL);
-            cloudPill.setPadding(a.dp(11), a.dp(7), a.dp(12), a.dp(7));
-            cloudPill.setBackground(MobileTheme.cardBg(a, 999));
-            if (!p.isDark) UiCompat.setElevation(cloudPill, a.dp(2f));
-            MobileIcons.IconView driveIcon =
-                    MobileIcons.create(a, MobileIcons.IC_FOLDER, 14f, p.textPrimary);
-            LinearLayout.LayoutParams diLp = new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
-            diLp.rightMargin = a.dp(5);
-            cloudPill.addView(driveIcon, diLp);
-            TextView cloudLbl = a.text("云盘中心", 12.5f, p.textPrimary);
-            cloudLbl.setTypeface(null, Typeface.BOLD);
-            cloudPill.addView(cloudLbl);
-            MobileMotion.bindPress(cloudPill, 0.94f);
-            cloudPill.setOnClickListener(v -> AccountPanel.show(a));
-            LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(-2, -2);
-            cpLp.rightMargin = a.dp(8);
-            topRow.addView(cloudPill, cpLp);
-
-            LinearLayout syncPill = a.row();
-            syncPill.setTag("library-cloud-sync");
-            syncPill.setGravity(Gravity.CENTER_VERTICAL);
-            syncPill.setPadding(a.dp(12), a.dp(7), a.dp(13), a.dp(7));
-            syncPill.setBackground(MobileTheme.cardBg(a, 999));
-            if (!p.isDark) UiCompat.setElevation(syncPill, a.dp(2f));
-            MobileIcons.IconView cloudIcon =
-                    MobileIcons.create(a, MobileIcons.IC_CLOUD_SYNC, 15f, p.accent);
-            LinearLayout.LayoutParams ciLp = new LinearLayout.LayoutParams(a.dp(15), a.dp(15));
-            ciLp.rightMargin = a.dp(6);
-            syncPill.addView(cloudIcon, ciLp);
-            TextView syncLbl = a.text("云同步", 12.5f, p.accent);
-            syncLbl.setTypeface(null, Typeface.BOLD);
-            syncPill.addView(syncLbl);
-            MobileMotion.bindPress(syncPill, 0.94f);
-            syncPill.setOnClickListener(v -> CloudSyncDialog.show(a, refreshSubTab));
-            topRow.addView(syncPill);
+            FrameLayout downloadBtn = new FrameLayout(a);
+            downloadBtn.setTag("library-offline-downloads");
+            downloadBtn.setContentDescription("下载管理");
+            downloadBtn.setBackground(
+                    new MobileTheme.SculptedActionDrawable(
+                            p.isDark, false, p.accent, MobileTheme.hairlinePx(a), a.dp(18f)));
+            UiCompat.setElevation(downloadBtn, a.dp(p.isDark ? 1.5f : 3f));
+            MobileIcons.IconView dlIcon =
+                    MobileIcons.create(a, MobileIcons.IC_DOWNLOAD, 16.5f, p.textPrimary);
+            dlIcon.setStrokeWidthUnits(1.9f);
+            downloadBtn.addView(
+                    dlIcon,
+                    new FrameLayout.LayoutParams(a.dp(16.5f), a.dp(16.5f), Gravity.CENTER));
+            MobileMotion.bindTactilePress(downloadBtn, 0.92f);
+            downloadBtn.setOnClickListener(v -> MobileDownloads.showSheet(a));
+            topRow.addView(downloadBtn, new LinearLayout.LayoutParams(a.dp(36), a.dp(36)));
 
             page.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
             a.gap(page, 10);
         } else {
-            shell.setTopBarActions(buildLibraryTopActions(a, refreshSubTab));
+            shell.setTopBarActions(buildLibraryTopActions(a, shell));
         }
 
-        LinearLayout segBar =
-                MobileSectionGroup.segmentedControl(
-                        a,
-                        subNames,
-                        subTags,
-                        MobileRootShell.librarySubTab,
-                        idx -> {
-                            MobileRootShell.librarySubTab = idx;
-                            refreshSubTab.run();
-                        });
-
-        // Adaptive wide header on unfolded foldables & tablets: Airy Welcome + Segmented bar
-        if (adaptive.libraryWideHeader) {
-            LinearLayout wideHeader = a.row();
-            wideHeader.setGravity(Gravity.CENTER_VERTICAL);
-            LinearLayout profileWrap = a.vertical();
-            MobileProfile.addHeader(a, profileWrap, true);
-            LinearLayout.LayoutParams pwLp = new LinearLayout.LayoutParams(0, -2, 1f);
-            pwLp.rightMargin = a.dp(16);
-            wideHeader.addView(profileWrap, pwLp);
-            wideHeader.addView(segBar, new LinearLayout.LayoutParams(0, -2, 1.15f));
-            page.addView(wideHeader, new LinearLayout.LayoutParams(-1, -2));
-            a.gap(page, 14);
-        } else {
-            MobileProfile.addHeader(a, page, false);
-            page.addView(segBar, new LinearLayout.LayoutParams(-1, -2));
-            a.gap(page, 14);
-        }
+        // Bottom section keeps ONLY 追剧日历
+        LinearLayout calHeader = a.row();
+        calHeader.setTag("library-follow-calendar-section");
+        calHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView calTitle = a.text("追剧日历", 16.5f, p.textPrimary);
+        calTitle.setTypeface(null, Typeface.BOLD);
+        calHeader.addView(calTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+        LinearLayout.LayoutParams calHdrLp = new LinearLayout.LayoutParams(-1, -2);
+        calHdrLp.topMargin = a.dp(18);
+        calHdrLp.bottomMargin = a.dp(10);
+        scrollContent.addView(calHeader, calHdrLp);
+        scrollContent.addView(listBody, new LinearLayout.LayoutParams(-1, -2));
 
         FrameLayout scrollArea = new FrameLayout(a);
         scrollArea.addView(sv, new FrameLayout.LayoutParams(-1, -1));
@@ -295,11 +280,284 @@ final class MobileLibraryPage {
         CONTENT_REFRESHERS.put(
                 container,
                 () -> {
-                    if (!UiCompat.isAttached(listBody)) return;
-                    refreshSubTab.run();
+                    if (!UiCompat.isAttached(scrollContent)) return;
+                    refreshAllRef[0].run();
                 });
 
-        refreshSubTab.run();
+        refreshAllRef[0].run();
+    }
+
+    /**
+     * Redesigned {@code 我的} overview dashboard:
+     * <ul>
+     *   <li>Primary sculpted gateway card: <b>历史与收藏</b> (with live watching/favorites counts,
+     *       latest title cue, 1-tap jump pills for 3D CoverFlow History Gallery vs Collectible
+     *       Favorites Postcards, and a 3-card fanned mini-poster collage).
+     *   <li>Clean 2-tile quick Bento row: <b>源与资源卡包</b> | <b>多端云同步</b>.
+     * </ul>
+     */
+    private static void renderOverviewHubCards(
+            final MainActivity a,
+            final MobileTheme.Palette p,
+            final MobilePostureLayout.AdaptiveShellSpec adaptive,
+            final LinearLayout parent,
+            final Runnable reload) {
+        final boolean mergeAcrossSources = CrossSourceHistoryMerger.isEnabled(a);
+        final List<WatchHistory.Entry> hist = a.collapsedWatchHistory(mergeAcrossSources);
+        final List<Favorites.Entry> favs = Favorites.read(a.prefs.getString(Prefs.FAVORITES, "[]"));
+        int unfinishedCount = 0;
+        for (WatchHistory.Entry e : hist) {
+            if (!e.complete()) unfinishedCount++;
+        }
+
+        // 1. Primary Gateway Card: 历史与收藏 (same liquid-ceramic sculpted material as Dock buttons)
+        LinearLayout heroCard = a.row();
+        heroCard.setTag("library-history-favorites-entry");
+        heroCard.setGravity(Gravity.CENTER_VERTICAL);
+        heroCard.setPadding(a.dp(16), a.dp(15), a.dp(14), a.dp(15));
+        heroCard.setBackground(
+                new MobileTheme.SculptedActionDrawable(
+                        p.isDark, false, p.accent, MobileTheme.hairlinePx(a), a.dp(22f)));
+        UiCompat.setElevation(heroCard, a.dp(p.isDark ? 1.5f : 3f));
+
+        LinearLayout leftCol = a.vertical();
+        LinearLayout titleRow = a.row();
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView headTv = a.text("历史与收藏", 18f, p.textPrimary);
+        headTv.setTypeface(null, Typeface.BOLD);
+        titleRow.addView(headTv);
+
+        MobileIcons.IconView chev =
+                MobileIcons.create(a, MobileIcons.IC_CHEVRON_RIGHT, 14f, p.textTertiary);
+        LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
+        chLp.leftMargin = a.dp(4);
+        titleRow.addView(chev, chLp);
+        leftCol.addView(titleRow);
+
+        String summaryText;
+        if (hist.isEmpty() && favs.isEmpty()) {
+            summaryText = "3D 观影历史画廊 · 专属收藏明信片";
+        } else {
+            int watchingShow = unfinishedCount > 0 ? unfinishedCount : hist.size();
+            summaryText =
+                    (hist.isEmpty() ? "暂无历史" : (watchingShow + " 部在看"))
+                            + "  ·  "
+                            + (favs.isEmpty() ? "暂无收藏" : (favs.size() + " 张收藏明信片"));
+        }
+        TextView subTv = a.text(summaryText, 12.5f, p.textSecondary);
+        subTv.setSingleLine(true);
+        subTv.setEllipsize(TextUtils.TruncateAt.END);
+        subTv.setPadding(0, a.dp(6), 0, 0);
+        leftCol.addView(subTv);
+
+        if (!hist.isEmpty()) {
+            WatchHistory.Entry latest = hist.get(0);
+            String latestTitle = resolveHistoryDisplayTitle(latest);
+            TextView recentTv = a.text("最近观看：《" + latestTitle + "》", 11.5f, p.accent);
+            recentTv.setSingleLine(true);
+            recentTv.setEllipsize(TextUtils.TruncateAt.END);
+            recentTv.setPadding(0, a.dp(3), 0, 0);
+            leftCol.addView(recentTv);
+        }
+
+        // Quick-jump chips: 播放历史画廊 | 收藏明信片
+        LinearLayout pillRow = a.row();
+        pillRow.setGravity(Gravity.CENTER_VERTICAL);
+        pillRow.setPadding(0, a.dp(11), 0, 0);
+
+        LinearLayout histJump = a.row();
+        histJump.setTag("library-open-history-gallery");
+        histJump.setGravity(Gravity.CENTER_VERTICAL);
+        histJump.setPadding(a.dp(11), a.dp(6), a.dp(12), a.dp(6));
+        histJump.setBackground(MobileTheme.accentPillBg(a, 999));
+        MobileIcons.IconView playIc =
+                MobileIcons.create(a, MobileIcons.IC_PLAY, 11.5f, p.accentOnFill);
+        playIc.setFilled(true);
+        LinearLayout.LayoutParams piLp = new LinearLayout.LayoutParams(a.dp(11.5f), a.dp(11.5f));
+        piLp.rightMargin = a.dp(4);
+        histJump.addView(playIc, piLp);
+        TextView hjTv = a.text("播放历史", 11.8f, p.accentOnFill);
+        hjTv.setTypeface(null, Typeface.BOLD);
+        histJump.addView(hjTv);
+        MobileMotion.bindPress(histJump, 0.96f);
+        histJump.setOnClickListener(v -> openHistoryAndFavoritesPage(a, false));
+        LinearLayout.LayoutParams hjLp = new LinearLayout.LayoutParams(-2, -2);
+        hjLp.rightMargin = a.dp(8);
+        pillRow.addView(histJump, hjLp);
+
+        LinearLayout favJump = a.row();
+        favJump.setTag("library-open-favorites-postcards");
+        favJump.setGravity(Gravity.CENTER_VERTICAL);
+        favJump.setPadding(a.dp(11), a.dp(6), a.dp(12), a.dp(6));
+        favJump.setBackground(MobileTheme.subtleBg(a, 999));
+        MobileIcons.IconView heartIc =
+                MobileIcons.create(a, MobileIcons.IC_HEART_FILLED, 11.5f, p.danger);
+        LinearLayout.LayoutParams hiLp = new LinearLayout.LayoutParams(a.dp(11.5f), a.dp(11.5f));
+        hiLp.rightMargin = a.dp(4);
+        favJump.addView(heartIc, hiLp);
+        TextView fjTv = a.text("收藏明信片", 11.8f, p.textPrimary);
+        fjTv.setTypeface(null, Typeface.BOLD);
+        favJump.addView(fjTv);
+        MobileMotion.bindPress(favJump, 0.96f);
+        favJump.setOnClickListener(v -> openHistoryAndFavoritesPage(a, true));
+        pillRow.addView(favJump, new LinearLayout.LayoutParams(-2, -2));
+
+        leftCol.addView(pillRow);
+        heroCard.addView(leftCol, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        // Right: fanned 3-poster mini collage (concentric 10dp inner radius inside 12dp inset -> 22dp outer)
+        List<String> previewPosters = new ArrayList<>(3);
+        for (WatchHistory.Entry e : hist) {
+            if (e.poster != null && !e.poster.trim().isEmpty()) {
+                previewPosters.add(e.poster.trim());
+                if (previewPosters.size() >= 2) break;
+            }
+        }
+        for (Favorites.Entry f : favs) {
+            if (previewPosters.size() >= 3) break;
+            if (f.poster != null && !f.poster.trim().isEmpty()
+                    && !previewPosters.contains(f.poster.trim())) {
+                previewPosters.add(f.poster.trim());
+            }
+        }
+        for (WatchHistory.Entry e : hist) {
+            if (previewPosters.size() >= 3) break;
+            if (e.poster != null && !e.poster.trim().isEmpty()
+                    && !previewPosters.contains(e.poster.trim())) {
+                previewPosters.add(e.poster.trim());
+            }
+        }
+
+        FrameLayout fanStage = new FrameLayout(a);
+        fanStage.setClipChildren(false);
+        fanStage.setClipToPadding(false);
+        int miniW = a.dp(54);
+        int miniH = a.dp(74);
+        int outlineColor = p.isDark ? 0x1AFFFFFF : 0x1A000000;
+        if (previewPosters.isEmpty()) {
+            FrameLayout placeholder = new FrameLayout(a);
+            GradientDrawable phBg = a.bg(p.bgSubtle, 12);
+            phBg.setStroke(1, outlineColor);
+            placeholder.setBackground(phBg);
+            MobileIcons.IconView phIc =
+                    MobileIcons.create(a, MobileIcons.IC_HEART_FILLED, 22f, MobileTheme.withAlpha(p.accent, 0xCC));
+            placeholder.addView(phIc, new FrameLayout.LayoutParams(a.dp(22), a.dp(22), Gravity.CENTER));
+            fanStage.addView(placeholder, new FrameLayout.LayoutParams(miniW, miniH, Gravity.CENTER));
+        } else {
+            int n = Math.min(3, previewPosters.size());
+            float[] rots = n == 1 ? new float[] {0f} : (n == 2 ? new float[] {-6f, 5f} : new float[] {-9f, 7f, 0f});
+            int[] dxs = n == 1 ? new int[] {0} : (n == 2 ? new int[] {-a.dp(8), a.dp(7)} : new int[] {-a.dp(13), a.dp(13), 0});
+            int[] dys = n == 1 ? new int[] {0} : (n == 2 ? new int[] {a.dp(3), -a.dp(2)} : new int[] {a.dp(5), a.dp(4), -a.dp(2)});
+            int[] order = n == 3 ? new int[] {2, 1, 0} : (n == 2 ? new int[] {1, 0} : new int[] {0});
+            for (int k = 0; k < n; k++) {
+                int pIdx = order[k];
+                FrameLayout cardFrame = new FrameLayout(a);
+                cardFrame.setBackground(a.bg(p.bgSubtle, 10));
+                if (Build.VERSION.SDK_INT >= 21) {
+                    cardFrame.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+                    UiCompat.setClipToOutline(cardFrame, true);
+                    UiCompat.setElevation(cardFrame, a.dp(k == n - 1 ? 5f : 2f));
+                }
+                ImageView iv = new ImageView(a);
+                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                a.poster(previewPosters.get(pIdx), iv);
+                cardFrame.addView(iv, new FrameLayout.LayoutParams(-1, -1));
+                View rim = new View(a);
+                GradientDrawable rimBg = new GradientDrawable();
+                rimBg.setColor(Color.TRANSPARENT);
+                rimBg.setCornerRadius(a.dp(10f));
+                rimBg.setStroke(1, outlineColor);
+                rim.setBackground(rimBg);
+                cardFrame.addView(rim, new FrameLayout.LayoutParams(-1, -1));
+                cardFrame.setRotation(rots[k]);
+                cardFrame.setTranslationX(dxs[k]);
+                cardFrame.setTranslationY(dys[k]);
+                fanStage.addView(cardFrame, new FrameLayout.LayoutParams(miniW, miniH, Gravity.CENTER));
+            }
+        }
+        LinearLayout.LayoutParams fsLp = new LinearLayout.LayoutParams(a.dp(88), a.dp(88));
+        fsLp.leftMargin = a.dp(10);
+        heroCard.addView(fanStage, fsLp);
+
+        MobileMotion.bindTactilePress(heroCard, 0.97f);
+        heroCard.setOnClickListener(
+                v -> openHistoryAndFavoritesPage(a, hist.isEmpty() && !favs.isEmpty()));
+        parent.addView(heroCard, new LinearLayout.LayoutParams(-1, -2));
+
+        // 2. Quick 2-Tile Bento Row: 源与资源卡包 | 多端云同步
+        a.gap(parent, 10);
+        LinearLayout bentoRow = a.row();
+        int siteCount = (a.config != null && a.config.sites != null) ? a.config.sites.size() : 0;
+        String walletSub = siteCount > 0 ? (siteCount + " 个片源 · 直播与媒体库") : "片源 · 直播 · 媒体库";
+        LinearLayout walletTile =
+                buildCompactHubTile(
+                        a,
+                        p,
+                        "library-wallet-bento",
+                        MobileIcons.IC_FOLDER,
+                        p.accent,
+                        "源与资源卡包",
+                        walletSub,
+                        () -> MobileWalletCardDeck.show(a, MobileWalletCardDeck.TAB_SUBSCRIPTIONS));
+        LinearLayout.LayoutParams wtLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        wtLp.rightMargin = a.dp(10);
+        bentoRow.addView(walletTile, wtLp);
+
+        LinearLayout syncTile =
+                buildCompactHubTile(
+                        a,
+                        p,
+                        "library-sync-bento",
+                        MobileIcons.IC_CLOUD_SYNC,
+                        0xFF10B981,
+                        "多端云同步",
+                        "WebDAV · 局域网互传",
+                        () -> CloudSyncDialog.show(a, reload));
+        bentoRow.addView(syncTile, new LinearLayout.LayoutParams(0, -2, 1f));
+        parent.addView(bentoRow, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private static LinearLayout buildCompactHubTile(
+            MainActivity a,
+            MobileTheme.Palette p,
+            String tag,
+            int iconId,
+            int tint,
+            String title,
+            String subtitle,
+            Runnable onTap) {
+        LinearLayout tile = a.row();
+        tile.setTag(tag);
+        tile.setGravity(Gravity.CENTER_VERTICAL);
+        tile.setPadding(a.dp(13), a.dp(12), a.dp(12), a.dp(12));
+        tile.setBackground(
+                new MobileTheme.SculptedActionDrawable(
+                        p.isDark, false, p.accent, MobileTheme.hairlinePx(a), a.dp(18f)));
+        UiCompat.setElevation(tile, a.dp(p.isDark ? 1.5f : 3f));
+
+        FrameLayout badge = MobileIcons.badge(a, iconId, tint, 34, 17);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(a.dp(34), a.dp(34));
+        bLp.rightMargin = a.dp(10);
+        tile.addView(badge, bLp);
+
+        LinearLayout col = a.vertical();
+        TextView t = a.text(title, 13.8f, p.textPrimary);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(t);
+
+        TextView s = a.text(subtitle, 11.2f, p.textSecondary);
+        s.setSingleLine(true);
+        s.setEllipsize(TextUtils.TruncateAt.END);
+        s.setPadding(0, a.dp(2), 0, 0);
+        col.addView(s);
+        tile.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        MobileMotion.bindPress(tile, 0.96f);
+        tile.setOnClickListener(v -> onTap.run());
+        return tile;
     }
 
     private static LinearLayout createGroupedListCard(MainActivity a, MobileTheme.Palette p) {
@@ -375,857 +633,216 @@ final class MobileLibraryPage {
         return "未命名影片";
     }
 
-    private static Runnable buildHistoryRemoveConfirm(
-            final MainActivity a,
-            final List<WatchHistory.Entry> rawItems,
-            final List<Cms.Site> availableSites,
-            final WatchHistory.Entry e,
-            final Runnable reload) {
-        final String displayTitle = resolveHistoryDisplayTitle(e);
-        return () ->
-                MobileBottomSheet.showConfirm(
-                        a,
-                        "移除观看记录？",
-                        "将从观看历史中移除《" + displayTitle + "》的播放进度。",
-                        "确认移除",
-                        true,
-                        () ->
-                                CloudSyncDialog.removeHistoriesWithTombstone(
-                                        a,
-                                        CrossSourceHistoryMerger.matchingKeysForRemoval(
-                                                rawItems,
-                                                e,
-                                                availableSites,
-                                                CrossSourceHistoryMerger.isEnabled(a)),
-                                        reload));
-    }
-
-    private static View buildSlimProgressBar(
-            MainActivity a, MobileTheme.Palette p, int pct, int heightDp, boolean onDarkArt) {
-        FrameLayout track = new FrameLayout(a);
-        track.setBackground(
-                a.bg(onDarkArt ? 0x45FFFFFF : (p.isDark ? 0x26FFFFFF : 0x1A0F172A), 999));
-        float frac = pct > 0 ? Math.max(0.05f, Math.min(1f, pct / 100f)) : 0.08f;
-        LinearLayout row = a.row();
-        View fill = new View(a);
-        fill.setBackground(a.bg(p.accent, 999));
-        row.addView(fill, new LinearLayout.LayoutParams(0, -1, frac));
-        if (frac < 1f) {
-            row.addView(new View(a), new LinearLayout.LayoutParams(0, -1, 1f - frac));
+    static String resolveFavoriteSiteName(MainActivity a, String siteKey) {
+        if (a != null && a.config != null && siteKey != null) {
+            for (Cms.Site s : a.config.sites) {
+                if (siteKey.equals(s.key) && s.name != null && !s.name.trim().isEmpty()) {
+                    return MobileDetailRoutePicker.cleanSiteDisplayName(s.name);
+                }
+            }
         }
-        track.addView(row, new FrameLayout.LayoutParams(-1, -1));
-        track.setLayoutParams(new LinearLayout.LayoutParams(-1, a.dp(heightDp)));
-        return track;
+        return (siteKey == null || siteKey.trim().isEmpty()) ? "我的收藏" : siteKey.trim();
     }
 
-    private static void renderHistoryList(
-            final MainActivity a,
-            final MobilePostureLayout.AdaptiveShellSpec adaptive,
-            final int effectiveContentW,
-            final LinearLayout parent,
-            final Runnable reload) {
-        final MobileTheme.Palette p = MobileTheme.of(a);
-        final List<Cms.Site> availableSites = a.config != null ? a.config.sites : null;
-        final boolean mergeAcrossSources = CrossSourceHistoryMerger.isEnabled(a);
-        final List<WatchHistory.Entry> items = a.collapsedWatchHistory(mergeAcrossSources);
-        if (items.isEmpty()) {
-            renderEmptyState(
-                    a,
-                    parent,
-                    MobileIcons.IC_HISTORY,
-                    p.accent,
-                    "暂无观看历史",
-                    "播放影片后将自动记录进度，随时接着看",
-                    "去发现影片",
-                    () -> MobileRootShell.openTab(a, MobileRootShell.TAB_HOME));
+    static void openFavoriteDetail(MainActivity a, Favorites.Entry f, View sourceView) {
+        if (PersonalNetdiskBrowser.tryOpenPersonalCloudEntry(a, f.site, f.id)) {
             return;
         }
-        final List<WatchHistory.Entry> rawItems = a.watchHistory();
-
-        final int activeLayout =
-                clampHistoryLayout(
-                        a.mobilePrefs().getInt(Prefs.LIBRARY_HISTORY_LAYOUT, HISTORY_LAYOUT_LIST));
-
-        // Toolbar: count + 4-mode layout switcher (详情列表 / 海报墙 / 剧照大卡 / 时间轴) + clear button
-        LinearLayout bar = a.row();
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(a.dp(2), 0, a.dp(2), a.dp(10));
-
-        TextView countLabel =
-                a.text(
-                        "共 " + items.size() + " 部 · " + historyLayoutLabel(activeLayout),
-                        12f,
-                        p.textSecondary);
-        countLabel.setSingleLine(true);
-        countLabel.setEllipsize(TextUtils.TruncateAt.END);
-        bar.addView(countLabel, new LinearLayout.LayoutParams(0, -2, 1f));
-
-        LinearLayout layoutSwitcher = a.row();
-        layoutSwitcher.setTag("history-layout-switcher");
-        layoutSwitcher.setGravity(Gravity.CENTER_VERTICAL);
-        layoutSwitcher.setPadding(a.dp(2.5f), a.dp(2.5f), a.dp(2.5f), a.dp(2.5f));
-        layoutSwitcher.setBackground(MobileTheme.pillBg(a, false, 999));
-
-        for (int m = 0; m < HISTORY_LAYOUT_ICONS.length; m++) {
-            final int mode = m;
-            boolean sel = (mode == activeLayout);
-            FrameLayout chip = new FrameLayout(a);
-            chip.setTag("history-layout-btn-" + mode);
-            chip.setContentDescription(HISTORY_LAYOUT_NAMES[mode]);
-            if (sel) {
-                chip.setBackground(MobileTheme.cardBg(a, 999));
-                if (!p.isDark) UiCompat.setElevation(chip, a.dp(1.5f));
+        Cms.Site targetSite = null;
+        if (a.config != null) {
+            for (Cms.Site s : a.config.sites) {
+                if (s.key.equals(f.site)) {
+                    targetSite = s;
+                    break;
+                }
             }
-            MobileIcons.IconView ic =
-                    MobileIcons.create(
-                            a, HISTORY_LAYOUT_ICONS[mode], 14.5f, sel ? p.accent : p.textSecondary);
-            ic.setStrokeWidthUnits(sel ? 2.1f : 1.8f);
-            chip.addView(
-                    ic, new FrameLayout.LayoutParams(a.dp(14.5f), a.dp(14.5f), Gravity.CENTER));
-            MobileMotion.bindPress(chip, 0.90f);
-            chip.setOnClickListener(
-                    v -> {
-                        if (mode == activeLayout) return;
-                        a.mobilePrefs().edit().putInt(Prefs.LIBRARY_HISTORY_LAYOUT, mode).apply();
-                        reload.run();
-                    });
-            layoutSwitcher.addView(chip, new LinearLayout.LayoutParams(a.dp(32), a.dp(26)));
         }
-        LinearLayout.LayoutParams lsLp = new LinearLayout.LayoutParams(-2, -2);
-        lsLp.rightMargin = a.dp(8);
-        bar.addView(layoutSwitcher, lsLp);
+        if (targetSite == null) {
+            MobileRootShell.openSearch(a, f.title);
+            return;
+        }
+        MobilePosterTransition.openDetailFromCard(a, targetSite, f.video(), sourceView, 14f, false);
+    }
 
-        FrameLayout clearAll = new FrameLayout(a);
-        clearAll.setContentDescription("清空观看历史");
-        clearAll.setBackground(MobileTheme.pillBg(a, false, 999));
-        MobileIcons.IconView trashIc = MobileIcons.create(a, MobileIcons.IC_TRASH, 14f, p.danger);
-        clearAll.addView(trashIc, new FrameLayout.LayoutParams(a.dp(14), a.dp(14), Gravity.CENTER));
-        MobileMotion.bindPress(clearAll, 0.90f);
-        clearAll.setOnClickListener(
-                v ->
-                        MobileBottomSheet.showConfirm(
-                                a,
-                                "清空观看历史？",
-                                "此操作将移除本机全部观看进度记录（不会影响已收藏影片）。",
-                                "清空全部",
-                                true,
-                                () -> CloudSyncDialog.clearHistoryWithTombstone(a, reload)));
-        bar.addView(clearAll, new LinearLayout.LayoutParams(a.dp(31), a.dp(31)));
-        parent.addView(bar, new LinearLayout.LayoutParams(-1, -2));
-
-        long nowMs = System.currentTimeMillis();
-        switch (activeLayout) {
-            case HISTORY_LAYOUT_GRID:
-                renderHistoryPosterGrid(
-                        a,
-                        p,
-                        items,
-                        rawItems,
-                        availableSites,
-                        adaptive.historyColumnsForMode(HISTORY_LAYOUT_GRID),
-                        effectiveContentW,
-                        parent,
-                        reload);
+    static void renderFavoritesByMode(
+            final MainActivity a,
+            final List<Favorites.Entry> favs,
+            final int rawMode,
+            final int effectiveContentW,
+            final boolean forceDarkStage,
+            final LinearLayout parent,
+            final Runnable reload) {
+        if (favs == null || favs.isEmpty()) return;
+        int mode = clampFavoritesLayout(rawMode);
+        MobileTheme.Palette p = MobileTheme.of(a);
+        MobilePostureLayout.AdaptiveShellSpec adaptive =
+                a.mobileShell != null ? a.mobileShell.currentAdaptiveSpec() : null;
+        switch (mode) {
+            case FAVORITES_LAYOUT_STACK:
+                renderFavoritesPostcardStack(
+                        a, p, favs, effectiveContentW, forceDarkStage, parent, reload);
                 break;
-            case HISTORY_LAYOUT_CARDS:
-                renderHistoryWideCards(
-                        a,
-                        p,
-                        items,
-                        rawItems,
-                        availableSites,
-                        adaptive.historyColumnsForMode(HISTORY_LAYOUT_CARDS),
-                        nowMs,
-                        parent,
-                        reload);
+            case FAVORITES_LAYOUT_GRID:
+                renderFavoritesPosterWall(
+                        a, p, adaptive, favs, effectiveContentW, forceDarkStage, parent, reload);
                 break;
-            case HISTORY_LAYOUT_TIMELINE:
-                renderHistoryTimeline(
-                        a,
-                        p,
-                        items,
-                        rawItems,
-                        availableSites,
-                        adaptive.historyColumnsForMode(HISTORY_LAYOUT_TIMELINE),
-                        nowMs,
-                        parent,
-                        reload);
+            case FAVORITES_LAYOUT_ROWS:
+                renderFavoritesDetailRows(a, p, favs, forceDarkStage, parent, reload);
                 break;
-            case HISTORY_LAYOUT_LIST:
+            case FAVORITES_LAYOUT_LIST:
             default:
-                renderHistoryDetailList(
-                        a,
-                        p,
-                        items,
-                        rawItems,
-                        availableSites,
-                        adaptive.historyColumnsForMode(HISTORY_LAYOUT_LIST),
-                        nowMs,
-                        parent,
-                        reload);
+                renderFavoritesPostcardGrid(a, adaptive, favs, effectiveContentW, parent, reload);
                 break;
         }
     }
 
-    /** Mode 0 · 详情列表 (1 col on phone, 2 cols on unfolded foldable & tablet). */
-    private static void renderHistoryDetailList(
+    private static void renderFavoritesPosterWall(
             final MainActivity a,
             final MobileTheme.Palette p,
-            final List<WatchHistory.Entry> items,
-            final List<WatchHistory.Entry> rawItems,
-            final List<Cms.Site> availableSites,
-            final int cols,
-            final long nowMs,
+            final MobilePostureLayout.AdaptiveShellSpec adaptive,
+            final List<Favorites.Entry> favs,
+            final int effectiveContentW,
+            final boolean forceDarkStage,
             final LinearLayout parent,
             final Runnable reload) {
-        final int renderTicket = ++sHistoryRenderSeq;
-        final int storedCleanMode = a.mobilePrefs().getInt(Prefs.EPISODE_CLEAN_MODE, 1);
-        final int cleanMode =
-                MobileDetailScreen.effectiveEpisodeCleanMode(
-                        storedCleanMode, AiBetaGate.isUnlocked(a));
-        if (cols <= 1) {
-            final LinearLayout groupCard = createGroupedListCard(a, p);
-            parent.addView(groupCard, new LinearLayout.LayoutParams(-1, -2));
-            final int total = items.size();
-            final int firstEnd = Math.min(total, HISTORY_INITIAL_BATCH);
-            for (int i = 0; i < firstEnd; i++) {
-                if (i > 0) addInsetDivider(a, groupCard, p, 76);
-                groupCard.addView(
-                        buildDetailHistoryRow(
-                                a,
-                                p,
-                                items.get(i),
-                                rawItems,
-                                availableSites,
-                                nowMs,
-                                reload,
-                                false,
-                                cleanMode),
-                        new LinearLayout.LayoutParams(-1, -2));
-            }
-            if (firstEnd < total) {
-                final int[] cursor = {firstEnd};
-                final Runnable appendChunk =
-                        new Runnable() {
-                            @Override
-                            public void run() {
-                                if (renderTicket != sHistoryRenderSeq
-                                        || a.isFinishing()
-                                        || !UiCompat.isAttached(groupCard)) {
-                                    return;
-                                }
-                                int start = cursor[0];
-                                int end = Math.min(total, start + HISTORY_CHUNK_BATCH);
-                                for (int i = start; i < end; i++) {
-                                    addInsetDivider(a, groupCard, p, 76);
-                                    groupCard.addView(
-                                            buildDetailHistoryRow(
-                                                    a,
-                                                    p,
-                                                    items.get(i),
-                                                    rawItems,
-                                                    availableSites,
-                                                    nowMs,
-                                                    reload,
-                                                    false,
-                                                    cleanMode),
-                                            new LinearLayout.LayoutParams(-1, -2));
-                                }
-                                cursor[0] = end;
-                                if (end < total) {
-                                    groupCard.post(this);
-                                }
-                            }
-                        };
-                groupCard.post(appendChunk);
-            }
-            return;
-        }
-        final int gapPx = a.dp(10);
-        final int total = items.size();
-        final int firstBatchItems = Math.max(cols * 4, HISTORY_INITIAL_BATCH);
-        final int firstEnd = Math.min(total, firstBatchItems);
-        appendDetailHistoryGridRange(
-                a,
-                p,
-                items,
-                rawItems,
-                availableSites,
-                cols,
-                gapPx,
-                nowMs,
-                reload,
-                cleanMode,
-                parent,
-                0,
-                firstEnd);
-        if (firstEnd < total) {
-            final int[] cursor = {firstEnd};
-            final Runnable appendChunk =
-                    new Runnable() {
-                        @Override
-                        public void run() {
-                            if (renderTicket != sHistoryRenderSeq
-                                    || a.isFinishing()
-                                    || !UiCompat.isAttached(parent)) {
-                                return;
-                            }
-                            int start = cursor[0];
-                            int end =
-                                    Math.min(
-                                            total, start + Math.max(cols * 4, HISTORY_CHUNK_BATCH));
-                            appendDetailHistoryGridRange(
-                                    a,
-                                    p,
-                                    items,
-                                    rawItems,
-                                    availableSites,
-                                    cols,
-                                    gapPx,
-                                    nowMs,
-                                    reload,
-                                    cleanMode,
-                                    parent,
-                                    start,
-                                    end);
-                            cursor[0] = end;
-                            if (end < total) {
-                                parent.post(this);
-                            }
-                        }
-                    };
-            parent.post(appendChunk);
-        }
-    }
+        int cols =
+                adaptive != null
+                        ? Math.max(3, adaptive.historyColumnsForMode(HISTORY_LAYOUT_GRID))
+                        : (effectiveContentW >= a.dp(600) ? 4 : 3);
+        int gapPx = a.dp(10);
+        int cellW = Math.max(a.dp(88), (effectiveContentW - gapPx * (cols - 1)) / cols);
+        int posterH = Math.round(cellW * 1.44f);
+        int titleColor = forceDarkStage ? 0xFFF8FAFC : p.textPrimary;
+        int subColor = forceDarkStage ? 0x99CBD5E1 : p.textSecondary;
+        int cardFill = forceDarkStage ? 0xFF171A24 : p.bgSubtle;
+        int outlineColor = (forceDarkStage || p.isDark) ? 0x1AFFFFFF : 0x1A000000;
 
-    private static void appendDetailHistoryGridRange(
-            MainActivity a,
-            MobileTheme.Palette p,
-            List<WatchHistory.Entry> items,
-            List<WatchHistory.Entry> rawItems,
-            List<Cms.Site> availableSites,
-            int cols,
-            int gapPx,
-            long nowMs,
-            Runnable reload,
-            int cleanMode,
-            LinearLayout parent,
-            int start,
-            int end) {
-        for (int i = start; i < end; i += cols) {
+        LinearLayout wall = a.vertical();
+        wall.setTag("favorites-poster-wall");
+        for (int i = 0; i < favs.size(); i += cols) {
             LinearLayout row = a.row();
-            row.setBaselineAligned(false);
             for (int c = 0; c < cols; c++) {
+                int idx = i + c;
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
-                if (c + 1 < cols) lp.rightMargin = gapPx;
-                if (i + c < end) {
-                    LinearLayout card = createGroupedListCard(a, p);
-                    card.addView(
-                            buildDetailHistoryRow(
-                                    a,
-                                    p,
-                                    items.get(i + c),
-                                    rawItems,
-                                    availableSites,
-                                    nowMs,
-                                    reload,
-                                    true,
-                                    cleanMode),
-                            new LinearLayout.LayoutParams(-1, -2));
-                    row.addView(card, lp);
-                } else {
-                    row.addView(new View(a), lp);
-                }
-            }
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
-            rlp.bottomMargin = gapPx;
-            parent.addView(row, rlp);
-        }
-    }
-
-    private static LinearLayout buildDetailHistoryRow(
-            final MainActivity a,
-            MobileTheme.Palette p,
-            final WatchHistory.Entry e,
-            List<WatchHistory.Entry> rawItems,
-            List<Cms.Site> availableSites,
-            long nowMs,
-            Runnable reload,
-            boolean compactCard,
-            int cleanMode) {
-        final String displayTitle = resolveHistoryDisplayTitle(e);
-        final Runnable confirmRemove =
-                buildHistoryRemoveConfirm(a, rawItems, availableSites, e, reload);
-
-        LinearLayout row = a.row();
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(a.dp(12), a.dp(11), a.dp(12), a.dp(11));
-        MobileSectionGroup.bindPressHighlight(row, p.bgPressed);
-        row.setOnClickListener(v -> a.resumeHistory(e));
-        row.setOnLongClickListener(
-                v -> {
-                    confirmRemove.run();
-                    return true;
-                });
-
-        ImageView pic = new ImageView(a);
-        pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        pic.setBackground(MobileTheme.subtleBg(a, 10));
-        pic.setClipToOutline(true);
-        if (e.poster != null && !e.poster.isEmpty()) a.poster(e.poster, pic);
-        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(a.dp(52), a.dp(74));
-        pLp.rightMargin = a.dp(12);
-        row.addView(pic, pLp);
-
-        LinearLayout info = a.vertical();
-        LinearLayout topLine = a.row();
-        topLine.setGravity(Gravity.CENTER_VERTICAL);
-        TextView t = a.text(displayTitle, 14.5f, p.textPrimary);
-        t.setTypeface(null, Typeface.BOLD);
-        t.setSingleLine(true);
-        t.setEllipsize(TextUtils.TruncateAt.END);
-        topLine.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
-
-        String ago = formatRelativeWatchTime(e.updated, nowMs);
-        if (!ago.isEmpty()) {
-            TextView agoTv = a.text(ago, 10.5f, p.textTertiary);
-            agoTv.setSingleLine(true);
-            LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(-2, -2);
-            aLp.leftMargin = a.dp(6);
-            topLine.addView(agoTv, aLp);
-        }
-        info.addView(topLine, new LinearLayout.LayoutParams(-1, -2));
-
-        String rawSub = a.historyLabel(e);
-        TextView sub =
-                a.text(
-                        MobileHomePage.formatCleanHistoryLabel(
-                                rawSub, e.episode, e.title, e.index, cleanMode),
-                        12f,
-                        p.textSecondary);
-        sub.setSingleLine(true);
-        sub.setEllipsize(TextUtils.TruncateAt.END);
-        sub.setPadding(0, a.dp(4), 0, a.dp(6));
-        info.addView(sub);
-
-        int pct = computeProgressPercent(e.position, e.duration);
-        info.addView(buildSlimProgressBar(a, p, pct, 3, false));
-        row.addView(info, new LinearLayout.LayoutParams(0, -2, 1f));
-
-        if (!compactCard) {
-            FrameLayout delBtn = new FrameLayout(a);
-            delBtn.setBackground(MobileTheme.pillBg(a, false, 999));
-            MobileIcons.IconView delIcon =
-                    MobileIcons.create(a, MobileIcons.IC_TRASH, 15f, p.danger);
-            delBtn.addView(
-                    delIcon, new FrameLayout.LayoutParams(a.dp(15), a.dp(15), Gravity.CENTER));
-            MobileMotion.bindPress(delBtn, 0.90f);
-            delBtn.setOnClickListener(v -> confirmRemove.run());
-            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(a.dp(32), a.dp(32));
-            dLp.leftMargin = a.dp(10);
-            row.addView(delBtn, dLp);
-        }
-        return row;
-    }
-
-    /** Mode 1 · 海报墙 (3 cols on phone, 4 on foldable/tablet portrait, 5 on tablet landscape). */
-    private static void renderHistoryPosterGrid(
-            final MainActivity a,
-            MobileTheme.Palette p,
-            List<WatchHistory.Entry> items,
-            List<WatchHistory.Entry> rawItems,
-            List<Cms.Site> availableSites,
-            int cols,
-            int effectiveContentW,
-            LinearLayout parent,
-            Runnable reload) {
-        int safeCols = Math.max(2, cols);
-        int gapPx = a.dp(10);
-        int availW =
-                effectiveContentW > 0
-                        ? Math.max(a.dp(240), effectiveContentW)
-                        : Math.max(a.dp(240), a.windowWidth() - a.dp(36));
-        int cellW = Math.max(a.dp(82), (availW - gapPx * (safeCols - 1)) / safeCols);
-        int posterH = Math.round(cellW * 1.46f);
-
-        for (int i = 0; i < items.size(); i += safeCols) {
-            LinearLayout row = a.row();
-            row.setBaselineAligned(false);
-            for (int c = 0; c < safeCols; c++) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
-                if (c + 1 < safeCols) lp.rightMargin = gapPx;
-                if (i + c < items.size()) {
-                    final WatchHistory.Entry e = items.get(i + c);
+                if (c > 0) lp.leftMargin = gapPx;
+                if (idx < favs.size()) {
+                    final Favorites.Entry f = favs.get(idx);
+                    final String siteDisplay = resolveFavoriteSiteName(a, f.site);
                     final Runnable confirmRemove =
-                            buildHistoryRemoveConfirm(a, rawItems, availableSites, e, reload);
-                    int pct = computeProgressPercent(e.position, e.duration);
-
-                    LinearLayout cell = a.vertical();
-                    FrameLayout posterFrame = new FrameLayout(a);
-                    posterFrame.setBackground(MobileTheme.subtleBg(a, 12));
-                    if (Build.VERSION.SDK_INT >= 21) {
-                        posterFrame.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
-                        UiCompat.setClipToOutline(posterFrame, true);
-                    }
-                    ImageView pic = new ImageView(a);
-                    pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                    if (e.poster != null && !e.poster.isEmpty()) a.poster(e.poster, pic);
-                    posterFrame.addView(pic, new FrameLayout.LayoutParams(-1, -1));
-
-                    View scrim = new View(a);
-                    scrim.setBackground(
-                            new GradientDrawable(
-                                    GradientDrawable.Orientation.TOP_BOTTOM,
-                                    new int[] {0x00000000, 0x8A000000}));
-                    posterFrame.addView(
-                            scrim, new FrameLayout.LayoutParams(-1, a.dp(42), Gravity.BOTTOM));
-
-                    if (e.episode != null && !e.episode.trim().isEmpty()) {
-                        TextView epBadge = a.text(e.episode.trim(), 9.5f, Color.WHITE);
-                        epBadge.setTypeface(null, Typeface.BOLD);
-                        epBadge.setSingleLine(true);
-                        epBadge.setMaxWidth(cellW - a.dp(14));
-                        epBadge.setEllipsize(TextUtils.TruncateAt.END);
-                        epBadge.setPadding(a.dp(6), a.dp(2.5f), a.dp(6), a.dp(2.5f));
-                        epBadge.setBackground(a.bg(0xA60E1118, 7));
-                        FrameLayout.LayoutParams ebLp =
-                                new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
-                        ebLp.setMargins(a.dp(6), a.dp(6), a.dp(6), 0);
-                        posterFrame.addView(epBadge, ebLp);
-                    }
-
-                    FrameLayout barHolder = new FrameLayout(a);
-                    barHolder.setPadding(a.dp(7), 0, a.dp(7), a.dp(7));
-                    barHolder.addView(
-                            buildSlimProgressBar(a, p, pct, 3, true),
-                            new FrameLayout.LayoutParams(-1, a.dp(3), Gravity.BOTTOM));
-                    posterFrame.addView(
-                            barHolder, new FrameLayout.LayoutParams(-1, a.dp(14), Gravity.BOTTOM));
-
-                    cell.addView(posterFrame, new LinearLayout.LayoutParams(-1, posterH));
-
-                    TextView title = a.text(resolveHistoryDisplayTitle(e), 12.5f, p.textPrimary);
-                    title.setTypeface(null, Typeface.BOLD);
-                    title.setSingleLine(true);
-                    title.setEllipsize(TextUtils.TruncateAt.END);
-                    title.setPadding(a.dp(2), a.dp(6), a.dp(2), 0);
-                    cell.addView(title);
-
-                    TextView sub =
-                            a.text(pct > 0 ? ("已看 " + pct + "%") : "点击续播", 10.5f, p.textSecondary);
-                    sub.setSingleLine(true);
-                    sub.setPadding(a.dp(2), a.dp(1.5f), a.dp(2), 0);
-                    cell.addView(sub);
-
-                    MobileMotion.bindPress(cell, 0.95f);
-                    cell.setOnClickListener(v -> a.resumeHistory(e));
-                    cell.setOnLongClickListener(
-                            v -> {
-                                confirmRemove.run();
-                                return true;
-                            });
-                    row.addView(cell, lp);
-                } else {
-                    row.addView(new View(a), lp);
-                }
-            }
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
-            rlp.bottomMargin = a.dp(12);
-            parent.addView(row, rlp);
-        }
-    }
-
-    /** Mode 2 · 剧照大卡 (2 cols on phone, 3 on foldable/tablet portrait, 4 on tablet landscape). */
-    private static void renderHistoryWideCards(
-            final MainActivity a,
-            MobileTheme.Palette p,
-            List<WatchHistory.Entry> items,
-            List<WatchHistory.Entry> rawItems,
-            List<Cms.Site> availableSites,
-            int cols,
-            long nowMs,
-            LinearLayout parent,
-            Runnable reload) {
-        int safeCols = Math.max(2, cols);
-        int gapPx = a.dp(10);
-        for (int i = 0; i < items.size(); i += safeCols) {
-            LinearLayout row = a.row();
-            row.setBaselineAligned(false);
-            for (int c = 0; c < safeCols; c++) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
-                if (c + 1 < safeCols) lp.rightMargin = gapPx;
-                if (i + c < items.size()) {
-                    final WatchHistory.Entry e = items.get(i + c);
-                    final Runnable confirmRemove =
-                            buildHistoryRemoveConfirm(a, rawItems, availableSites, e, reload);
-                    int pct = computeProgressPercent(e.position, e.duration);
-
-                    LinearLayout card = createGroupedListCard(a, p);
-                    FrameLayout artBox = new FrameLayout(a);
-                    artBox.setBackgroundColor(p.bgSubtle);
-                    ImageView pic = new ImageView(a);
-                    pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                    if (e.poster != null && !e.poster.isEmpty()) a.poster(e.poster, pic);
-                    artBox.addView(pic, new FrameLayout.LayoutParams(-1, -1));
-
-                    View scrim = new View(a);
-                    scrim.setBackground(
-                            new GradientDrawable(
-                                    GradientDrawable.Orientation.TOP_BOTTOM,
-                                    new int[] {0x24000000, 0x9E0A0C12}));
-                    artBox.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
-
-                    if (e.episode != null && !e.episode.trim().isEmpty()) {
-                        TextView ep = a.text(e.episode.trim(), 10f, Color.WHITE);
-                        ep.setTypeface(null, Typeface.BOLD);
-                        ep.setSingleLine(true);
-                        ep.setPadding(a.dp(7), a.dp(3), a.dp(7), a.dp(3));
-                        ep.setBackground(a.bg(0x9E0E1118, 8));
-                        FrameLayout.LayoutParams epLp =
-                                new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
-                        epLp.setMargins(a.dp(8), a.dp(8), a.dp(8), 0);
-                        artBox.addView(ep, epLp);
-                    }
-
-                    FrameLayout playOrb = new FrameLayout(a);
-                    playOrb.setBackground(MobileTheme.unifiedChromeBg(a, true, 999f));
-                    MobileIcons.IconView playIc =
-                            MobileIcons.create(a, MobileIcons.IC_PLAY, 12.5f, Color.WHITE);
-                    playOrb.addView(
-                            playIc,
-                            new FrameLayout.LayoutParams(a.dp(12.5f), a.dp(12.5f), Gravity.CENTER));
-                    FrameLayout.LayoutParams poLp =
-                            new FrameLayout.LayoutParams(
-                                    a.dp(30), a.dp(30), Gravity.BOTTOM | Gravity.RIGHT);
-                    poLp.setMargins(0, 0, a.dp(8), a.dp(8));
-                    artBox.addView(playOrb, poLp);
-
-                    card.addView(artBox, new LinearLayout.LayoutParams(-1, a.dp(106)));
-
-                    LinearLayout meta = a.vertical();
-                    meta.setPadding(a.dp(10), a.dp(9), a.dp(10), a.dp(10));
-                    TextView title = a.text(resolveHistoryDisplayTitle(e), 13.5f, p.textPrimary);
-                    title.setTypeface(null, Typeface.BOLD);
-                    title.setSingleLine(true);
-                    title.setEllipsize(TextUtils.TruncateAt.END);
-                    meta.addView(title);
-
-                    LinearLayout subRow = a.row();
-                    subRow.setPadding(0, a.dp(3), 0, a.dp(7));
-                    String ago = formatRelativeWatchTime(e.updated, nowMs);
-                    TextView agoTv = a.text(ago.isEmpty() ? "近期观看" : ago, 10.5f, p.textSecondary);
-                    agoTv.setSingleLine(true);
-                    subRow.addView(agoTv, new LinearLayout.LayoutParams(0, -2, 1f));
-                    if (pct > 0) {
-                        TextView pctTv = a.text(pct + "%", 10.5f, p.accent);
-                        pctTv.setTypeface(null, Typeface.BOLD);
-                        subRow.addView(pctTv);
-                    }
-                    meta.addView(subRow, new LinearLayout.LayoutParams(-1, -2));
-                    meta.addView(buildSlimProgressBar(a, p, pct, 3, false));
-                    card.addView(meta, new LinearLayout.LayoutParams(-1, -2));
-
-                    MobileMotion.bindPress(card, 0.96f);
-                    card.setOnClickListener(v -> a.resumeHistory(e));
-                    card.setOnLongClickListener(
-                            v -> {
-                                confirmRemove.run();
-                                return true;
-                            });
-                    row.addView(card, lp);
-                } else {
-                    row.addView(new View(a), lp);
-                }
-            }
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
-            rlp.bottomMargin = gapPx;
-            parent.addView(row, rlp);
-        }
-    }
-
-    /** Mode 3 · 分组时间轴 (今天 / 昨天 / 本周 / 更早; 1 col phone, 2 cols foldable/tablet). */
-    private static void renderHistoryTimeline(
-            final MainActivity a,
-            MobileTheme.Palette p,
-            List<WatchHistory.Entry> items,
-            List<WatchHistory.Entry> rawItems,
-            List<Cms.Site> availableSites,
-            int cols,
-            long nowMs,
-            LinearLayout parent,
-            Runnable reload) {
-        Map<String, List<WatchHistory.Entry>> buckets = new LinkedHashMap<>();
-        buckets.put("今天", new ArrayList<>());
-        buckets.put("昨天", new ArrayList<>());
-        buckets.put("本周", new ArrayList<>());
-        buckets.put("更早", new ArrayList<>());
-        for (WatchHistory.Entry e : items) {
-            String key = classifyTimelineBucket(e.updated, nowMs);
-            List<WatchHistory.Entry> list = buckets.get(key);
-            if (list != null) list.add(e);
-        }
-
-        for (Map.Entry<String, List<WatchHistory.Entry>> grp : buckets.entrySet()) {
-            List<WatchHistory.Entry> list = grp.getValue();
-            if (list.isEmpty()) continue;
-
-            LinearLayout header = a.row();
-            header.setGravity(Gravity.CENTER_VERTICAL);
-            header.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(7));
-            View dot = new View(a);
-            dot.setBackground(a.bg(p.accent, 999));
-            LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(a.dp(7), a.dp(7));
-            dotLp.rightMargin = a.dp(8);
-            header.addView(dot, dotLp);
-
-            TextView gTitle = a.text(grp.getKey(), 13f, p.textPrimary);
-            gTitle.setTypeface(null, Typeface.BOLD);
-            header.addView(gTitle);
-
-            TextView gCount = a.text("  " + list.size() + " 部", 11.5f, p.textTertiary);
-            header.addView(gCount);
-            parent.addView(header, new LinearLayout.LayoutParams(-1, -2));
-
-            if (cols <= 1) {
-                LinearLayout card = createGroupedListCard(a, p);
-                for (int i = 0; i < list.size(); i++) {
-                    if (i > 0) addInsetDivider(a, card, p, 58);
-                    card.addView(
-                            buildTimelineHistoryRow(
-                                    a, p, list.get(i), rawItems, availableSites, reload),
-                            new LinearLayout.LayoutParams(-1, -2));
-                }
-                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(-1, -2);
-                cLp.bottomMargin = a.dp(12);
-                parent.addView(card, cLp);
-            } else {
-                int gapPx = a.dp(10);
-                for (int i = 0; i < list.size(); i += cols) {
-                    LinearLayout row = a.row();
-                    row.setBaselineAligned(false);
-                    for (int c = 0; c < cols; c++) {
-                        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
-                        if (c + 1 < cols) lp.rightMargin = gapPx;
-                        if (i + c < list.size()) {
-                            LinearLayout card = createGroupedListCard(a, p);
-                            card.addView(
-                                    buildTimelineHistoryRow(
+                            () ->
+                                    MobileBottomSheet.showConfirm(
                                             a,
-                                            p,
-                                            list.get(i + c),
-                                            rawItems,
-                                            availableSites,
-                                            reload),
-                                    new LinearLayout.LayoutParams(-1, -2));
-                            row.addView(card, lp);
-                        } else {
-                            row.addView(new View(a), lp);
-                        }
+                                            "取消收藏影片？",
+                                            "将把《" + f.title + "》移出收藏列表。",
+                                            "取消收藏",
+                                            true,
+                                            () ->
+                                                    CloudSyncDialog.removeFavoriteWithTombstone(
+                                                            a, f.site, f.id, reload));
+                    LinearLayout itemCol = a.vertical();
+                    final FrameLayout posterBox = new FrameLayout(a);
+                    posterBox.setBackground(a.bg(cardFill, 14));
+                    if (Build.VERSION.SDK_INT >= 21) {
+                        posterBox.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+                        UiCompat.setClipToOutline(posterBox, true);
                     }
-                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
-                    rlp.bottomMargin = a.dp(10);
-                    parent.addView(row, rlp);
+                    ImageView iv = new ImageView(a);
+                    iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    if (f.poster != null && !f.poster.isEmpty()) a.poster(f.poster, iv);
+                    posterBox.addView(iv, new FrameLayout.LayoutParams(-1, -1));
+
+                    View rim = new View(a);
+                    GradientDrawable rimBg = new GradientDrawable();
+                    rimBg.setColor(Color.TRANSPARENT);
+                    rimBg.setCornerRadius(a.dp(14f));
+                    rimBg.setStroke(1, outlineColor);
+                    rim.setBackground(rimBg);
+                    posterBox.addView(rim, new FrameLayout.LayoutParams(-1, -1));
+
+                    FrameLayout heartBtn = new FrameLayout(a);
+                    GradientDrawable hBg = a.bg(0x800B0D14, 999);
+                    hBg.setStroke(1, 0x26FFFFFF);
+                    heartBtn.setBackground(hBg);
+                    MobileIcons.IconView hIc =
+                            MobileIcons.create(a, MobileIcons.IC_HEART_FILLED, 12.5f, 0xFFFF4D6D);
+                    heartBtn.addView(
+                            hIc, new FrameLayout.LayoutParams(a.dp(12.5f), a.dp(12.5f), Gravity.CENTER));
+                    heartBtn.setOnClickListener(v -> confirmRemove.run());
+                    FrameLayout.LayoutParams hbLp =
+                            new FrameLayout.LayoutParams(
+                                    a.dp(26), a.dp(26), Gravity.TOP | Gravity.RIGHT);
+                    hbLp.setMargins(0, a.dp(6), a.dp(6), 0);
+                    posterBox.addView(heartBtn, hbLp);
+
+                    itemCol.addView(posterBox, new LinearLayout.LayoutParams(-1, posterH));
+
+                    TextView tTv = a.text(f.title, 13f, titleColor);
+                    tTv.setTypeface(null, Typeface.BOLD);
+                    tTv.setSingleLine(true);
+                    tTv.setEllipsize(TextUtils.TruncateAt.END);
+                    tTv.setPadding(a.dp(1), a.dp(6), a.dp(1), 0);
+                    itemCol.addView(tTv);
+
+                    TextView sTv = a.text(siteDisplay, 11f, subColor);
+                    sTv.setSingleLine(true);
+                    sTv.setEllipsize(TextUtils.TruncateAt.END);
+                    sTv.setPadding(a.dp(1), a.dp(2), a.dp(1), 0);
+                    itemCol.addView(sTv);
+
+                    MobileMotion.bindPress(itemCol, 0.96f);
+                    itemCol.setOnClickListener(v -> openFavoriteDetail(a, f, posterBox));
+                    itemCol.setOnLongClickListener(
+                            v -> {
+                                confirmRemove.run();
+                                return true;
+                            });
+                    row.addView(itemCol, lp);
+                } else {
+                    row.addView(new View(a), lp);
                 }
             }
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, -2);
+            rLp.bottomMargin = a.dp(14);
+            wall.addView(row, rLp);
         }
+        parent.addView(wall, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    private static LinearLayout buildTimelineHistoryRow(
+    private static void renderFavoritesDetailRows(
             final MainActivity a,
-            MobileTheme.Palette p,
-            final WatchHistory.Entry e,
-            List<WatchHistory.Entry> rawItems,
-            List<Cms.Site> availableSites,
-            Runnable reload) {
-        final Runnable confirmRemove =
-                buildHistoryRemoveConfirm(a, rawItems, availableSites, e, reload);
-        int pct = computeProgressPercent(e.position, e.duration);
-
-        LinearLayout row = a.row();
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(a.dp(12), a.dp(9), a.dp(12), a.dp(9));
-        MobileSectionGroup.bindPressHighlight(row, p.bgPressed);
-        row.setOnClickListener(v -> a.resumeHistory(e));
-        row.setOnLongClickListener(
-                v -> {
-                    confirmRemove.run();
-                    return true;
-                });
-
-        ImageView pic = new ImageView(a);
-        pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        pic.setBackground(MobileTheme.subtleBg(a, 8));
-        pic.setClipToOutline(true);
-        if (e.poster != null && !e.poster.isEmpty()) a.poster(e.poster, pic);
-        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(a.dp(38), a.dp(50));
-        pLp.rightMargin = a.dp(11);
-        row.addView(pic, pLp);
-
-        LinearLayout col = a.vertical();
-        LinearLayout top = a.row();
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = a.text(resolveHistoryDisplayTitle(e), 13.5f, p.textPrimary);
-        title.setTypeface(null, Typeface.BOLD);
-        title.setSingleLine(true);
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        top.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
-
-        if (pct > 0) {
-            TextView pctTv = a.text(pct + "%", 11f, p.accent);
-            pctTv.setTypeface(null, Typeface.BOLD);
-            LinearLayout.LayoutParams pctLp = new LinearLayout.LayoutParams(-2, -2);
-            pctLp.leftMargin = a.dp(8);
-            top.addView(pctTv, pctLp);
+            final MobileTheme.Palette p,
+            final List<Favorites.Entry> favs,
+            final boolean forceDarkStage,
+            final LinearLayout parent,
+            final Runnable reload) {
+        LinearLayout listCard = a.vertical();
+        listCard.setTag("favorites-detail-rows");
+        if (forceDarkStage) {
+            GradientDrawable cBg = a.bg(0xFF141720, 18);
+            cBg.setStroke(MobileTheme.hairlinePx(a), 0x22FFFFFF);
+            listCard.setBackground(cBg);
+        } else {
+            listCard = createGroupedListCard(a, p);
+            listCard.setTag("favorites-detail-rows");
         }
-        col.addView(top, new LinearLayout.LayoutParams(-1, -2));
+        int titleColor = forceDarkStage ? 0xFFF8FAFC : p.textPrimary;
+        int subColor = forceDarkStage ? 0x99CBD5E1 : p.textSecondary;
+        int divColor = forceDarkStage ? 0x1EFFFFFF : p.hairline;
+        int outlineColor = (forceDarkStage || p.isDark) ? 0x1AFFFFFF : 0x1A000000;
 
-        LinearLayout bot = a.row();
-        bot.setGravity(Gravity.CENTER_VERTICAL);
-        bot.setPadding(0, a.dp(5), 0, 0);
-        String epStr = e.episode != null && !e.episode.trim().isEmpty() ? e.episode.trim() : "继续观看";
-        TextView epTv = a.text(epStr, 11f, p.textSecondary);
-        epTv.setSingleLine(true);
-        epTv.setMaxWidth(a.dp(106));
-        epTv.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams epLp = new LinearLayout.LayoutParams(-2, -2);
-        epLp.rightMargin = a.dp(8);
-        bot.addView(epTv, epLp);
-
-        View prog = buildSlimProgressBar(a, p, pct, 3, false);
-        bot.addView(prog, new LinearLayout.LayoutParams(0, a.dp(3), 1f));
-        col.addView(bot, new LinearLayout.LayoutParams(-1, -2));
-
-        row.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
-        return row;
-    }
-
-    private static void renderFavoritesList(
-            final MainActivity a, LinearLayout parent, final Runnable reload) {
-        MobileTheme.Palette p = MobileTheme.of(a);
-        List<Favorites.Entry> favs = Favorites.read(a.prefs.getString(Prefs.FAVORITES, "[]"));
-        if (favs.isEmpty()) {
-            renderEmptyState(
-                    a,
-                    parent,
-                    MobileIcons.IC_HEART,
-                    p.danger,
-                    "暂无收藏影片",
-                    "看到喜欢的影视作品，点一下详情页右上角爱心即可收藏",
-                    "去发现影片",
-                    () -> MobileRootShell.openTab(a, MobileRootShell.TAB_HOME));
-            return;
-        }
-
-        LinearLayout groupCard = createGroupedListCard(a, p);
         for (int i = 0; i < favs.size(); i++) {
+            if (i > 0) {
+                View div = new View(a);
+                div.setBackgroundColor(divColor);
+                LinearLayout.LayoutParams dlp =
+                        new LinearLayout.LayoutParams(-1, MobileTheme.hairlinePx(a));
+                dlp.leftMargin = a.dp(78);
+                listCard.addView(div, dlp);
+            }
             final Favorites.Entry f = favs.get(i);
-            if (i > 0) addInsetDivider(a, groupCard, p, 76);
-
-            LinearLayout row = a.row();
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(a.dp(12), a.dp(11), a.dp(12), a.dp(11));
-            MobileSectionGroup.bindPressHighlight(row, p.bgPressed);
-            Runnable confirmRemoveFavorite =
+            final String siteDisplay = resolveFavoriteSiteName(a, f.site);
+            final int style = MobileFavoritePostcard.styleForFavoriteKey(f.site, f.id, f.title);
+            final Runnable confirmRemove =
                     () ->
                             MobileBottomSheet.showConfirm(
                                     a,
@@ -1236,83 +853,442 @@ final class MobileLibraryPage {
                                     () ->
                                             CloudSyncDialog.removeFavoriteWithTombstone(
                                                     a, f.site, f.id, reload));
-            final ImageView pic = new ImageView(a);
-            pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            pic.setBackground(MobileTheme.subtleBg(a, 10));
-            pic.setClipToOutline(true);
-            if (f.poster != null && !f.poster.isEmpty()) a.poster(f.poster, pic);
 
-            row.setOnClickListener(
+            LinearLayout row = a.row();
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(10));
+
+            final FrameLayout picBox = new FrameLayout(a);
+            picBox.setBackground(a.bg(forceDarkStage ? 0xFF202432 : p.bgSubtle, 10));
+            if (Build.VERSION.SDK_INT >= 21) {
+                picBox.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+                UiCompat.setClipToOutline(picBox, true);
+            }
+            ImageView pic = new ImageView(a);
+            pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            if (f.poster != null && !f.poster.isEmpty()) a.poster(f.poster, pic);
+            picBox.addView(pic, new FrameLayout.LayoutParams(-1, -1));
+            View rim = new View(a);
+            GradientDrawable rimBg = new GradientDrawable();
+            rimBg.setColor(Color.TRANSPARENT);
+            rimBg.setCornerRadius(a.dp(10f));
+            rimBg.setStroke(1, outlineColor);
+            rim.setBackground(rimBg);
+            picBox.addView(rim, new FrameLayout.LayoutParams(-1, -1));
+
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(a.dp(54), a.dp(74));
+            pLp.rightMargin = a.dp(12);
+            row.addView(picBox, pLp);
+
+            LinearLayout info = a.vertical();
+            TextView tTv = a.text(f.title, 14.8f, titleColor);
+            tTv.setTypeface(null, Typeface.BOLD);
+            tTv.setSingleLine(true);
+            tTv.setEllipsize(TextUtils.TruncateAt.END);
+            info.addView(tTv);
+
+            TextView sTv =
+                    a.text(
+                            siteDisplay + " · " + MobileFavoritePostcard.styleName(style),
+                            12f,
+                            subColor);
+            sTv.setSingleLine(true);
+            sTv.setEllipsize(TextUtils.TruncateAt.END);
+            sTv.setPadding(0, a.dp(4), 0, 0);
+            info.addView(sTv);
+            row.addView(info, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            FrameLayout delBtn = new FrameLayout(a);
+            delBtn.setContentDescription("取消收藏");
+            android.graphics.drawable.Drawable dBg =
+                    forceDarkStage
+                            ? a.bg(0x1FFFFFFF, 999)
+                            : MobileTheme.pillBg(a, false, 999);
+            delBtn.setBackground(dBg);
+            MobileIcons.IconView hIc =
+                    MobileIcons.create(a, MobileIcons.IC_HEART_FILLED, 13.5f, 0xFFFF4D6D);
+            delBtn.addView(
+                    hIc, new FrameLayout.LayoutParams(a.dp(13.5f), a.dp(13.5f), Gravity.CENTER));
+            MobileMotion.bindPress(delBtn, 0.90f);
+            delBtn.setOnClickListener(v -> confirmRemove.run());
+            LinearLayout.LayoutParams dbLp = new LinearLayout.LayoutParams(a.dp(32), a.dp(32));
+            dbLp.leftMargin = a.dp(8);
+            row.addView(delBtn, dbLp);
+
+            MobileMotion.bindPress(row, 0.98f);
+            row.setOnClickListener(v -> openFavoriteDetail(a, f, picBox));
+            row.setOnLongClickListener(
                     v -> {
-                        if (PersonalNetdiskBrowser.tryOpenPersonalCloudEntry(a, f.site, f.id)) {
-                            return;
-                        }
-                        Cms.Site targetSite = null;
-                        if (a.config != null) {
-                            for (Cms.Site s : a.config.sites) {
-                                if (s.key.equals(f.site)) {
-                                    targetSite = s;
-                                    break;
+                        confirmRemove.run();
+                        return true;
+                    });
+            listCard.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        }
+        parent.addView(listCard, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private static void renderFavoritesPostcardGrid(
+            final MainActivity a,
+            MobilePostureLayout.AdaptiveShellSpec adaptive,
+            final List<Favorites.Entry> favs,
+            int effectiveContentW,
+            LinearLayout parent,
+            final Runnable reload) {
+        int cols =
+                adaptive != null && adaptive.historyColumnsForMode(HISTORY_LAYOUT_CARDS) >= 2
+                        ? Math.min(2, adaptive.historyColumnsForMode(HISTORY_LAYOUT_CARDS))
+                        : 1;
+        int shadowPadPx = a.dp(10);
+        int colGapPx = a.dp(4);
+        int rawCellW =
+                cols == 1
+                        ? effectiveContentW
+                        : Math.max(a.dp(200), (effectiveContentW - colGapPx * (cols - 1)) / cols);
+        int cardW = Math.max(a.dp(180), rawCellW - shadowPadPx * 2);
+        int cardH = Math.round(cardW / 1.58f);
+
+        LinearLayout gridRoot = a.vertical();
+        gridRoot.setTag("favorites-postcard-grid");
+        gridRoot.setClipChildren(false);
+        gridRoot.setClipToPadding(false);
+
+        for (int i = 0; i < favs.size(); i += cols) {
+            LinearLayout row = a.row();
+            row.setClipChildren(false);
+            row.setClipToPadding(false);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            for (int c = 0; c < cols; c++) {
+                int idx = i + c;
+                LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(0, -2, 1f);
+                if (c > 0) cellLp.leftMargin = colGapPx;
+                if (idx < favs.size()) {
+                    final Favorites.Entry f = favs.get(idx);
+                    final int style =
+                            MobileFavoritePostcard.styleForFavoriteKey(f.site, f.id, f.title);
+                    final String siteDisplay = resolveFavoriteSiteName(a, f.site);
+                    final Runnable confirmRemove =
+                            () ->
+                                    MobileBottomSheet.showConfirm(
+                                            a,
+                                            "取消收藏影片？",
+                                            "将把《" + f.title + "》移出收藏明信片。",
+                                            "取消收藏",
+                                            true,
+                                            () ->
+                                                    CloudSyncDialog.removeFavoriteWithTombstone(
+                                                            a, f.site, f.id, reload));
+                    final FrameLayout[] cardRef = {null};
+                    FrameLayout postcard =
+                            MobileFavoritePostcard.createCollectibleCard(
+                                    a,
+                                    style,
+                                    f.title,
+                                    siteDisplay,
+                                    f.poster,
+                                    cardW,
+                                    cardH,
+                                    shadowPadPx,
+                                    v -> openFavoriteDetail(a, f, cardRef[0]),
+                                    v -> {
+                                        confirmRemove.run();
+                                        return true;
+                                    },
+                                    confirmRemove);
+                    cardRef[0] = postcard;
+                    MobileMotion.bindTactilePress(postcard, 0.97f);
+                    row.addView(postcard, cellLp);
+                } else {
+                    row.addView(new View(a), cellLp);
+                }
+            }
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, -2);
+            rLp.bottomMargin = a.dp(2);
+            gridRoot.addView(row, rLp);
+        }
+        parent.addView(gridRoot, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private static void renderFavoritesPostcardStack(
+            final MainActivity a,
+            final MobileTheme.Palette p,
+            final List<Favorites.Entry> favs,
+            int effectiveContentW,
+            final boolean forceDarkStage,
+            LinearLayout parent,
+            final Runnable reload) {
+        final int count = favs.size();
+        final int shadowPadPx = a.dp(12);
+        final int maxCardW = Math.min(effectiveContentW - shadowPadPx * 2, a.dp(360));
+        final int cardW = Math.max(a.dp(220), maxCardW);
+        final int cardH = Math.round(cardW / 1.56f);
+
+        final int[] activeIdx = {Math.max(0, count - 1)};
+        final Runnable[] applyPoseRef = {null};
+        final int touchSlop = android.view.ViewConfiguration.get(a).getScaledTouchSlop();
+        final float stepPx = Math.max(a.dp(34), cardH * 0.22f);
+
+        final FrameLayout deckStage =
+                new FrameLayout(a) {
+                    private float downX;
+                    private float downY;
+                    private int dragAnchorIndex;
+                    private boolean riffleDragging;
+
+                    @Override
+                    public boolean onInterceptTouchEvent(android.view.MotionEvent ev) {
+                        if (count <= 1) return false;
+                        int act = ev.getActionMasked();
+                        if (act == android.view.MotionEvent.ACTION_DOWN) {
+                            downX = ev.getRawX();
+                            downY = ev.getRawY();
+                            dragAnchorIndex = activeIdx[0];
+                            riffleDragging = false;
+                            return false;
+                        } else if (act == android.view.MotionEvent.ACTION_MOVE) {
+                            float dx = ev.getRawX() - downX;
+                            float dy = ev.getRawY() - downY;
+                            if (Math.abs(dy) > touchSlop * 1.15f && Math.abs(dy) > Math.abs(dx)) {
+                                int deltaStep = Math.round(-dy / stepPx);
+                                int candidate =
+                                        Math.max(0, Math.min(count - 1, dragAnchorIndex + deltaStep));
+                                if (candidate != dragAnchorIndex) {
+                                    riffleDragging = true;
+                                    if (getParent() != null) {
+                                        getParent().requestDisallowInterceptTouchEvent(true);
+                                    }
+                                    return true;
                                 }
                             }
                         }
-                        if (targetSite == null) {
-                            MobileRootShell.openSearch(a, f.title);
-                            return;
-                        }
-                        final Cms.Site resolvedSite = targetSite;
-                        final Cms.Video vid = f.video();
-                        MobilePosterTransition.openDetailFromCard(
-                                a, resolvedSite, vid, pic, 10f, false);
-                    });
-            row.setOnLongClickListener(
-                    v -> {
-                        confirmRemoveFavorite.run();
-                        return true;
-                    });
-
-            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(a.dp(52), a.dp(74));
-            pLp.rightMargin = a.dp(12);
-            row.addView(pic, pLp);
-
-            LinearLayout info = a.vertical();
-            TextView t = a.text(f.title, 14.5f, p.textPrimary);
-            t.setTypeface(null, Typeface.BOLD);
-            t.setSingleLine(true);
-            t.setEllipsize(TextUtils.TruncateAt.END);
-            info.addView(t);
-
-            String siteDisplay = f.site;
-            if (a.config != null) {
-                for (Cms.Site s : a.config.sites) {
-                    if (s.key.equals(f.site)) {
-                        siteDisplay = s.name;
-                        break;
+                        return false;
                     }
-                }
-            }
-            TextView sub = a.text("来源：" + siteDisplay, 12f, p.textSecondary);
-            sub.setSingleLine(true);
-            sub.setEllipsize(TextUtils.TruncateAt.END);
-            sub.setPadding(0, a.dp(4), 0, 0);
-            info.addView(sub);
-            row.addView(info, new LinearLayout.LayoutParams(0, -2, 1f));
 
-            FrameLayout removeBtn = new FrameLayout(a);
-            removeBtn.setBackground(MobileTheme.pillBg(a, false, 999));
-            MobileIcons.IconView heartIcon =
-                    MobileIcons.create(a, MobileIcons.IC_HEART_FILLED, 15f, p.danger);
-            removeBtn.addView(
-                    heartIcon, new FrameLayout.LayoutParams(a.dp(15), a.dp(15), Gravity.CENTER));
-            MobileMotion.bindPress(removeBtn, 0.90f);
-            removeBtn.setOnClickListener(v -> confirmRemoveFavorite.run());
-            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(a.dp(32), a.dp(32));
-            dLp.leftMargin = a.dp(10);
-            row.addView(removeBtn, dLp);
+                    @Override
+                    public boolean onTouchEvent(android.view.MotionEvent ev) {
+                        if (count <= 1) return super.onTouchEvent(ev);
+                        int act = ev.getActionMasked();
+                        if (act == android.view.MotionEvent.ACTION_MOVE) {
+                            float dy = ev.getRawY() - downY;
+                            int next =
+                                    Math.max(
+                                            0,
+                                            Math.min(
+                                                    count - 1,
+                                                    dragAnchorIndex + Math.round(-dy / stepPx)));
+                            if (next != activeIdx[0]) {
+                                activeIdx[0] = next;
+                                performHapticFeedback(
+                                        android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+                                if (applyPoseRef[0] != null) applyPoseRef[0].run();
+                            }
+                            return true;
+                        } else if (act == android.view.MotionEvent.ACTION_UP
+                                || act == android.view.MotionEvent.ACTION_CANCEL) {
+                            if (riffleDragging && getParent() != null) {
+                                getParent().requestDisallowInterceptTouchEvent(false);
+                            }
+                            riffleDragging = false;
+                            return true;
+                        }
+                        return super.onTouchEvent(ev);
+                    }
+                };
+        deckStage.setTag("favorites-postcard-stack");
+        deckStage.setClipChildren(false);
+        deckStage.setClipToPadding(false);
 
-            groupCard.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        final List<FrameLayout> cardViews = new ArrayList<>(count);
+        final TextView activeTitleTv =
+                a.text("", 14.5f, forceDarkStage ? 0xFFF8FAFC : p.textPrimary);
+        activeTitleTv.setTypeface(null, Typeface.BOLD);
+        activeTitleTv.setSingleLine(true);
+        activeTitleTv.setEllipsize(TextUtils.TruncateAt.END);
+        final TextView activeSubTv =
+                a.text("", 11.8f, forceDarkStage ? 0x99CBD5E1 : p.textSecondary);
+        activeSubTv.setSingleLine(true);
+        activeSubTv.setEllipsize(TextUtils.TruncateAt.END);
+        applyPoseRef[0] =
+                () -> {
+                    int focus = activeIdx[0];
+                    float maxBottom = cardH + shadowPadPx * 2;
+                    boolean reduced = MobileMotion.isReduced(a);
+                    for (int i = 0; i < count; i++) {
+                        FrameLayout cv = cardViews.get(i);
+                        float[] pose = computeStackedPostcardPose(i, count, focus, cardH);
+                        float targetY = pose[0];
+                        float targetScale = pose[1];
+                        float targetRot = pose[2];
+                        float targetAlpha = pose[3];
+                        float targetZ = (i == focus) ? a.dp(14f) : a.dp(2f + i * 0.35f);
+                        if (Build.VERSION.SDK_INT >= 21) {
+                            cv.setTranslationZ(targetZ);
+                        }
+                        if (reduced || cv.getTag(R.id.postcard_pose_initialized) == null) {
+                            cv.setTranslationY(targetY);
+                            cv.setScaleX(targetScale);
+                            cv.setScaleY(targetScale);
+                            cv.setRotation(targetRot);
+                            cv.setAlpha(targetAlpha);
+                            cv.setTag(R.id.postcard_pose_initialized, Boolean.TRUE);
+                        } else {
+                            cv.animate().cancel();
+                            cv.animate()
+                                    .translationY(targetY)
+                                    .scaleX(targetScale)
+                                    .scaleY(targetScale)
+                                    .rotation(targetRot)
+                                    .alpha(targetAlpha)
+                                    .setDuration(260L)
+                                    .setInterpolator(MotionTokens.createDecelerateInterpolator())
+                                    .start();
+                        }
+                        float bot = targetY + cardH + shadowPadPx * 2;
+                        if (bot > maxBottom) maxBottom = bot;
+                    }
+                    ViewGroup.LayoutParams stLp = deckStage.getLayoutParams();
+                    int stageH = Math.round(maxBottom) + a.dp(10);
+                    if (stLp != null && stLp.height != stageH) {
+                        stLp.height = stageH;
+                        deckStage.setLayoutParams(stLp);
+                    }
+                    Favorites.Entry cur = favs.get(focus);
+                    activeTitleTv.setText(cur.title);
+                    int st =
+                            MobileFavoritePostcard.styleForFavoriteKey(cur.site, cur.id, cur.title);
+                    activeSubTv.setText(
+                            resolveFavoriteSiteName(a, cur.site)
+                                    + " · "
+                                    + MobileFavoritePostcard.styleName(st)
+                                    + " · "
+                                    + (focus + 1)
+                                    + "/"
+                                    + count);
+                };
+
+        for (int i = 0; i < count; i++) {
+            final int idx = i;
+            final Favorites.Entry f = favs.get(i);
+            final int style = MobileFavoritePostcard.styleForFavoriteKey(f.site, f.id, f.title);
+            final String siteDisplay = resolveFavoriteSiteName(a, f.site);
+            final Runnable confirmRemove =
+                    () ->
+                            MobileBottomSheet.showConfirm(
+                                    a,
+                                    "取消收藏影片？",
+                                    "将把《" + f.title + "》移出收藏明信片。",
+                                    "取消收藏",
+                                    true,
+                                    () ->
+                                            CloudSyncDialog.removeFavoriteWithTombstone(
+                                                    a, f.site, f.id, reload));
+            final FrameLayout[] cardRef = {null};
+            FrameLayout card =
+                    MobileFavoritePostcard.createCollectibleCard(
+                            a,
+                            style,
+                            f.title,
+                            siteDisplay,
+                            f.poster,
+                            cardW,
+                            cardH,
+                            shadowPadPx,
+                            v -> {
+                                if (activeIdx[0] != idx) {
+                                    activeIdx[0] = idx;
+                                    v.performHapticFeedback(
+                                            android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+                                    if (applyPoseRef[0] != null) applyPoseRef[0].run();
+                                } else {
+                                    openFavoriteDetail(a, f, cardRef[0]);
+                                }
+                            },
+                            v -> {
+                                confirmRemove.run();
+                                return true;
+                            },
+                            null);
+            cardRef[0] = card;
+            card.setPivotX((cardW + shadowPadPx * 2) * 0.5f);
+            card.setPivotY((cardH + shadowPadPx * 2) * 0.5f);
+            cardViews.add(card);
+            deckStage.addView(
+                    card,
+                    new FrameLayout.LayoutParams(
+                            cardW + shadowPadPx * 2,
+                            cardH + shadowPadPx * 2,
+                            Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         }
-        parent.addView(groupCard, new LinearLayout.LayoutParams(-1, -2));
+
+        // Compact floating action bar pinned above the deck for the focused postcard
+        LinearLayout focusBar = a.row();
+        focusBar.setTag("favorites-stack-focus-bar");
+        focusBar.setGravity(Gravity.CENTER_VERTICAL);
+        focusBar.setPadding(a.dp(14), a.dp(10), a.dp(12), a.dp(10));
+        if (forceDarkStage) {
+            GradientDrawable fbBg = a.bg(0xFF151822, 16);
+            fbBg.setStroke(MobileTheme.hairlinePx(a), 0x24FFFFFF);
+            focusBar.setBackground(fbBg);
+        } else {
+            focusBar.setBackground(MobileTheme.cardBg(a, 16));
+            if (!p.isDark) UiCompat.setElevation(focusBar, a.dp(1.5f));
+        }
+
+        LinearLayout textCol = a.vertical();
+        textCol.addView(activeTitleTv);
+        activeSubTv.setPadding(0, a.dp(2), 0, 0);
+        textCol.addView(activeSubTv);
+        focusBar.addView(textCol, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView openBtn = a.text("打开详情", 12.2f, p.accentOnFill);
+        openBtn.setTypeface(null, Typeface.BOLD);
+        openBtn.setPadding(a.dp(12), a.dp(7), a.dp(12), a.dp(7));
+        openBtn.setBackground(MobileTheme.accentPillBg(a, 999));
+        MobileMotion.bindPress(openBtn, 0.94f);
+        openBtn.setOnClickListener(
+                v -> {
+                    int fIdx = activeIdx[0];
+                    if (fIdx >= 0 && fIdx < favs.size()) {
+                        openFavoriteDetail(a, favs.get(fIdx), cardViews.get(fIdx));
+                    }
+                });
+        LinearLayout.LayoutParams obLp = new LinearLayout.LayoutParams(-2, -2);
+        obLp.leftMargin = a.dp(8);
+        focusBar.addView(openBtn, obLp);
+
+        FrameLayout delBtn = new FrameLayout(a);
+        delBtn.setContentDescription("取消收藏");
+        delBtn.setBackground(
+                forceDarkStage ? a.bg(0x22FFFFFF, 999) : MobileTheme.pillBg(a, false, 999));
+        MobileIcons.IconView heartIc =
+                MobileIcons.create(a, MobileIcons.IC_HEART_FILLED, 14f, p.danger);
+        delBtn.addView(heartIc, new FrameLayout.LayoutParams(a.dp(14), a.dp(14), Gravity.CENTER));
+        MobileMotion.bindPress(delBtn, 0.90f);
+        delBtn.setOnClickListener(
+                v -> {
+                    int fIdx = activeIdx[0];
+                    if (fIdx >= 0 && fIdx < favs.size()) {
+                        Favorites.Entry target = favs.get(fIdx);
+                        MobileBottomSheet.showConfirm(
+                                a,
+                                "取消收藏影片？",
+                                "将把《" + target.title + "》移出收藏明信片。",
+                                "取消收藏",
+                                true,
+                                () ->
+                                        CloudSyncDialog.removeFavoriteWithTombstone(
+                                                a, target.site, target.id, reload));
+                    }
+                });
+        LinearLayout.LayoutParams dbLp = new LinearLayout.LayoutParams(a.dp(32), a.dp(32));
+        dbLp.leftMargin = a.dp(8);
+        focusBar.addView(delBtn, dbLp);
+
+        LinearLayout.LayoutParams fbLp = new LinearLayout.LayoutParams(-1, -2);
+        fbLp.bottomMargin = a.dp(8);
+        parent.addView(focusBar, fbLp);
+        parent.addView(
+                deckStage, new LinearLayout.LayoutParams(-1, cardH + shadowPadPx * 2 + a.dp(40)));
+        applyPoseRef[0].run();
     }
 
     private static void renderFollowCalendar(final MainActivity a, final LinearLayout parent) {

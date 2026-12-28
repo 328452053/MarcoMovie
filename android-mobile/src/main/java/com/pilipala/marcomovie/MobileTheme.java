@@ -11,12 +11,10 @@ import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
-import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
-import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 
@@ -527,32 +525,10 @@ final class MobileTheme {
         return p.textPrimary;
     }
 
-    /** Secondary muted ink over {@link #unifiedChromeBg(MainActivity, boolean, float)}. */
-    static int unifiedChromeSubInk(Palette p, boolean overDarkHero) {
-        if (overDarkHero) return 0xB8E5EAF5;
-        return p.textSecondary;
-    }
-
     /** Hairline divider inside a fused {@link #unifiedChromeBg(MainActivity, boolean, float)} capsule. */
     static int unifiedChromeDivider(Palette p, boolean overDarkHero) {
         if (overDarkHero) return 0x2BFFFFFF;
         return p.isDark ? 0x24FFFFFF : 0x1A0F172A;
-    }
-
-    /** Inner soft button chip fill inside the bottom Dynamic Pill / top chrome. */
-    static GradientDrawable unifiedChromeInnerChipBg(
-            MainActivity a, boolean active, boolean overDarkHero, float radiusDp) {
-        Palette p = of(a);
-        GradientDrawable d = new GradientDrawable();
-        if (active) {
-            d.setColor(p.accent);
-        } else if (overDarkHero) {
-            d.setColor(0x22FFFFFF);
-        } else {
-            d.setColor(p.isDark ? 0x1AFFFFFF : 0x100F172A);
-        }
-        d.setCornerRadius(a.dp(radiusDp));
-        return d;
     }
 
     /** Persistent top bar backdrop: soft scrim over Hero, seamless transparent at rest, feathered gradient while scrolling. */
@@ -602,19 +578,6 @@ final class MobileTheme {
         return unifiedChromeBg(a, false, radiusDp);
     }
 
-    /** Sculpted active Search FAB surface with subtle vertical accent sheen and luminous rim. */
-    static GradientDrawable dockSearchActiveBg(MainActivity a, float radiusDp) {
-        Palette p = of(a);
-        int top = blend(p.accent, 0xFFFFFFFF, p.isDark ? 0.14f : 0.08f);
-        int bottom = blend(p.accent, 0xFF000000, p.isDark ? 0.14f : 0.08f);
-        GradientDrawable d =
-                new GradientDrawable(
-                        GradientDrawable.Orientation.TOP_BOTTOM, new int[] {top, bottom});
-        d.setCornerRadius(a.dp(radiusDp));
-        d.setStroke(Math.max(1, Math.round(a.dp(0.75f))), 0x40FFFFFF);
-        return d;
-    }
-
     /**
      * Unified Ceramic (陶瓷) control surface matching {@link MobileDynamicPill}'s satin porcelain
      * (Light) and brushed obsidian (Dark) tactile finish: soft 3-stop gradient + top catchlight
@@ -623,12 +586,6 @@ final class MobileTheme {
     static Drawable ceramicControlBg(MainActivity a, float radiusDp) {
         Palette p = of(a);
         return new CeramicChromeDrawable(p.isDark, false, a.dp(radiusDp), Math.max(1f, a.dp(1.0f)));
-    }
-
-    /** Elevated Ceramic popover / bubble card surface for detail route pickers &amp; floating menus. */
-    static Drawable ceramicCardBg(MainActivity a, float radiusDp) {
-        Palette p = of(a);
-        return new CeramicChromeDrawable(p.isDark, true, a.dp(radiusDp), Math.max(1f, a.dp(1.0f)));
     }
 
     static Drawable ceramicChipBg(MainActivity a, boolean selected, float radiusDp) {
@@ -642,14 +599,14 @@ final class MobileTheme {
      */
     static GradientDrawable ohosDetailTopGlassBg(
             MainActivity a, float radiusDp, boolean activeRose) {
-        int topFill = activeRose ? 0x9E4A1828 : 0x8C232734;
-        int botFill = activeRose ? 0xB832101C : 0xA8151822;
-        int rim = activeRose ? 0x7AFF6B86 : 0x42FFFFFF;
+        int topFill = activeRose ? 0x524A1828 : 0x361B1F2B;
+        int botFill = activeRose ? 0x6632101C : 0x45121620;
+        int rim = activeRose ? 0x6EFF6B86 : 0x33FFFFFF;
         GradientDrawable d =
                 new GradientDrawable(
                         GradientDrawable.Orientation.TOP_BOTTOM, new int[] {topFill, botFill});
         d.setCornerRadius(a.dp(radiusDp));
-        d.setStroke(Math.max(1, Math.round(a.dp(0.8f))), rim);
+        d.setStroke(Math.max(1, Math.round(a.dp(0.75f))), rim);
         return d;
     }
 
@@ -695,16 +652,6 @@ final class MobileTheme {
                 new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {top, bot});
         d.setCornerRadius(a.dp(999f));
         d.setStroke(Math.max(1, Math.round(a.dp(0.8f))), 0x3DFFFFFF);
-        return d;
-    }
-
-    /** HarmonyOS Detail secondary stadium Download action beside Primary Play. */
-    static GradientDrawable ohosDetailSecondaryActionBg(MainActivity a) {
-        Palette p = of(a);
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(p.isDark ? 0x22FFFFFF : 0xFFE9EEF6);
-        d.setCornerRadius(a.dp(999f));
-        d.setStroke(Math.max(1, Math.round(a.dp(0.8f))), p.isDark ? 0x34FFFFFF : 0x1E0F172A);
         return d;
     }
 
@@ -972,11 +919,6 @@ final class MobileTheme {
         return (p != null && p.isDark) ? 0xFFB8C0D0 : 0xFF4B5563;
     }
 
-    /** Hairline divider inside a Ceramic dual-action capsule. */
-    static int ceramicControlDivider(Palette p) {
-        return (p != null && p.isDark) ? 0x30FFFFFF : 0x240F172A;
-    }
-
     /** Real HWUI shadow elevation (dp) for floating Ceramic controls. */
     static float ceramicControlElevationDp(Palette p) {
         return (p != null && p.isDark) ? 6f : 4.5f;
@@ -1153,20 +1095,6 @@ final class MobileTheme {
                     attrs.setBlurBehindRadius(radiusPx);
                     window.setAttributes(attrs);
                 }
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    /** Applies or clears API 31+ GPU {@link RenderEffect} blur on a target view safely. */
-    static void applyViewBlurIfSupported(View target, boolean reducedTransparency, float radiusPx) {
-        if (target == null || Build.VERSION.SDK_INT < 31) return;
-        try {
-            if (reducedTransparency || radiusPx <= 0f) {
-                target.setRenderEffect(null);
-            } else {
-                target.setRenderEffect(
-                        RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP));
             }
         } catch (Throwable ignored) {
         }

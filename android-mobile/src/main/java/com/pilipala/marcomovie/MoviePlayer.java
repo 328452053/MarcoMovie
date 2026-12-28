@@ -19,8 +19,6 @@ import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import okhttp3.ConnectionPool;
 import okhttp3.OkHttpClient;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -134,6 +132,16 @@ public class MoviePlayer {
 
     /** Called by {@link VideoOutput} or Activity lifecycle when rendering visibility changes. */
     public void onSurfaceVisibilityChanged(boolean visible) {}
+
+    /** Returns {@code true} when live temporal motion frame interpolation is currently active. */
+    public boolean isMotionInterpolationActive() {
+        return false;
+    }
+
+    /** Returns active configured motion interpolation mode (0 = off). */
+    public int activeMotionInterpolationMode() {
+        return 0;
+    }
 
     private static volatile String sDefaultUserAgent = null;
     private static volatile OkHttpClient sharedMediaHttp;
@@ -1781,6 +1789,12 @@ public class MoviePlayer {
             return false;
         }
         String hostLower = host == null ? "" : host.toLowerCase(Locale.ROOT);
+        // MediaDiskCache (/kcache/) transparently serves rewritten #EXTM3U manifests when an
+        // extensionless URL turns out to be HLS; allow ProgressiveMediaSource -> HlsMediaSource
+        // fallback for /kcache/ while still blocking raw binary netdisk/bluray loopback proxies.
+        if (fullLower.contains("/kcache/")) {
+            return true;
+        }
         if (isCloudDriveOrLocalProxyHost(hostLower, fullLower)) return false;
         return true;
     }

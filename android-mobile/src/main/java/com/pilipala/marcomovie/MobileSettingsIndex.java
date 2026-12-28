@@ -18,6 +18,9 @@ final class MobileSettingsIndex {
     static final int SUB_SERVICES = 5;
     static final int SUB_SYNC = 6;
     static final int SUB_STORAGE = 7;
+    static final int SUB_LIVE = 8;
+    static final int SUB_AI_LAB = 9;
+    static final int SUB_ABOUT = 10;
 
     static final class Entry {
         final int subPage;
@@ -91,6 +94,12 @@ final class MobileSettingsIndex {
                 "片源与直播",
                 "源与资源卡包 (3D 卡包中心)",
                 "卡包 3d卡包 源与网盘中心 订阅源 直播源 网盘 云盘 资源库 媒体库 双指捏合 wallet");
+        add(
+                SUB_SOURCES,
+                "ms-pan-search-hub",
+                "片源与直播",
+                "盘搜与 PanSou 接口配置",
+                "盘搜 pansou 网盘搜索 搜索接口 订阅提取 夸克 百度 阿里 迅雷 UC 115");
         add(SUB_SOURCES, "ms-url-import", "片源与直播", "导入订阅或片源", "粘贴 剪贴板 多仓 zip 本地 文件 订阅源 导入 配置");
         add(SUB_SOURCES, "ms-switch-site", "片源与直播", "默认首页片源", "换源 站点 默认源 片源");
         add(
@@ -111,22 +120,22 @@ final class MobileSettingsIndex {
                 "片源与直播",
                 "模块管理",
                 "模块 模块管理 猫源 catpaw node py python cpython drpy quickjs js jar spider 爬虫 按需 安装 修复 卸载 清理");
-        add(SUB_SOURCES, "ms-sub-auto", "片源与直播", "每日自动更新订阅", "自动更新 刷新 订阅 静默");
-        add(SUB_SOURCES, "ms-sub-refresh-now", "片源与直播", "立即刷新订阅源", "刷新 拉取 更新 订阅");
-        add(SUB_SOURCES, "ms-live-import", "片源与直播", "电视直播源管理", "直播 频道 iptv m3u txt json");
-        add(SUB_SOURCES, "ms-live-epg", "片源与直播", "直播节目单 (EPG)", "epg xmltv 预告 回看 节目表 节目单");
-        add(SUB_SOURCES, "ms-live-hq", "片源与直播", "直播优先高画质与 IPv6", "ipv6 4k 高清 画质 直播");
-        add(SUB_SOURCES, "ms-live-merge", "片源与直播", "同名频道多线路合并", "同名 合并 多线路 聚合 直播");
+        add(SUB_SOURCES, "ms-sub-auto", "点播片源与搜索", "每日自动更新订阅", "自动更新 刷新 订阅 静默");
+        add(SUB_SOURCES, "ms-sub-refresh-now", "点播片源与搜索", "立即刷新订阅源", "刷新 拉取 更新 订阅");
+        add(SUB_LIVE, "ms-live-import", "电视直播", "电视直播源管理", "直播 频道 iptv m3u txt json");
+        add(SUB_LIVE, "ms-live-epg", "电视直播", "直播节目单 (EPG)", "epg xmltv 预告 回看 节目表 节目单");
+        add(SUB_LIVE, "ms-live-hq", "电视直播", "直播优先高画质与 IPv6", "ipv6 4k 高清 画质 直播");
+        add(SUB_LIVE, "ms-live-merge", "电视直播", "同名频道多线路合并", "同名 合并 多线路 聚合 直播");
         add(
-                SUB_SOURCES,
+                SUB_LIVE,
                 "ms-live-stall-timeout",
-                "片源与直播",
+                "电视直播",
                 "直播卡顿自动换源超时",
                 "直播 卡顿 缓冲 超时 自动换源 换线 切换 线路 秒数 自定义");
-        add(SUB_SOURCES, "ms-search-groups", "片源与直播", "搜索片源分组", "搜索分组 自定义分组 多分组 指定源 组合 片源分组");
-        add(SUB_SOURCES, "ms-search-sidebar", "片源与直播", "搜索页左侧片源筛选栏", "侧边栏 顶部 搜索 平台");
-        add(SUB_SOURCES, "ms-search-threads", "片源与直播", "聚合搜索并发片源数", "并发 线程 搜索 速度");
-        add(SUB_SOURCES, "ms-live-udpxy", "片源与直播", "组播转单播 (udpxy)", "udpxy rtp 组播 单播 路由器 代理 高级 调试");
+        add(SUB_SOURCES, "ms-search-groups", "点播片源与搜索", "搜索片源分组", "搜索分组 自定义分组 多分组 指定源 组合 片源分组");
+        add(SUB_SOURCES, "ms-search-sidebar", "点播片源与搜索", "搜索页左侧片源筛选栏", "侧边栏 顶部 搜索 平台");
+        add(SUB_SOURCES, "ms-search-threads", "点播片源与搜索", "聚合搜索并发片源数", "并发 线程 搜索 速度");
+        add(SUB_LIVE, "ms-live-udpxy", "电视直播", "组播转单播 (udpxy)", "udpxy rtp 组播 单播 路由器 代理 高级 调试");
         add(SUB_SOURCES, "ms-ext-csp", "片源与直播", "第三方 JAR 扩展源", "jar csp 插件 扩展 爬虫 高级 调试");
         add(SUB_SOURCES, "ms-ext-js", "片源与直播", "WebView JS 兼容兜底", "js webview 兜底 脚本 引擎 高级 调试");
         add(
@@ -188,6 +197,12 @@ final class MobileSettingsIndex {
                 "播放与触控手势",
                 "播放页透明艺术字",
                 "艺术字 水印 片名 logo 常显 渐隐 不显 左上角 左下角 右下角 大小 滑轨");
+        add(
+                SUB_PLAYBACK,
+                "ms-mini-title-size",
+                "播放与触控手势",
+                "小窗播放页艺术字大小",
+                "小窗艺术字 小窗 播放页 艺术字 标题 大小 尺寸 缩放 logo 调节");
         add(SUB_PLAYBACK, "ms-mini-bar", "播放与触控手势", "隐藏按钮时保留进度线", "迷你进度条 底部 进度线");
         add(SUB_PLAYBACK, "ms-foldable-split", "播放与触控手势", "折叠屏半折分屏", "折叠 折叠屏 悬停 分屏 半折 控制栏 hud");
         add(
@@ -236,13 +251,24 @@ final class MobileSettingsIndex {
         add(SUB_SUBTITLE, "ms-danmaku-src", "字幕与弹幕", "弹幕源管理与测速", "弹弹play dandan logvar 测速 弹幕源");
 
         // Cluster 2: 外观与扩展 — 媒体库、刮削与 AI (subPage = 5)
-        add(SUB_SERVICES, "ms-netdisk", "媒体库、刮削与 AI", "我的云盘", "夸克 阿里 百度 uc 115 网盘 扫码 账号 授权 云盘");
         add(
                 SUB_SERVICES,
-                "ms-netdisk-sync-all",
+                "ms-source-config-center",
                 "媒体库、刮削与 AI",
-                "一键同步网盘 Cookie",
-                "网盘 cookie token 一键同步 多仓 夸克 阿里 百度 uc 115");
+                "订阅源配置中心",
+                "配置中心 设置中心 订阅源 夸克 阿里 百度 uc 115 网盘 扫码 账号 配置");
+        add(
+                SUB_SERVICES,
+                "ms-cloud-transfer-auto",
+                "媒体库、刮削与 AI",
+                "网盘免弹窗自动转存",
+                "网盘 自动转存 免弹窗 转存 夸克 百度 阿里 UC");
+        add(
+                SUB_SERVICES,
+                "ms-cloud-transfer-cleanup",
+                "媒体库、刮削与 AI",
+                "转存播完自动清理",
+                "网盘 转存 自动清理 回收 空间 夸克 百度 阿里");
         add(
                 SUB_SERVICES,
                 "ms-tmdb-enabled",
@@ -282,31 +308,31 @@ final class MobileSettingsIndex {
                 "Bangumi / Trakt 追剧",
                 "追剧 日历 bangumi trakt 豆瓣 douban cookie");
         add(
-                SUB_SERVICES,
+                SUB_AI_LAB,
                 "ms-ai-lab-gate",
-                "媒体库、刮削与 AI",
+                "AI 观影实验室",
                 "AI 观影实验室",
                 "ai 内测 口令 实验室 观影助手 找片 前情提要 双语字幕");
-        addAiOnly(SUB_SERVICES, "ms-ai-enable", "媒体库、刮削与 AI", "启用 AI 观影助手", "ai 智能 开关 大模型");
+        addAiOnly(SUB_AI_LAB, "ms-ai-enable", "AI 观影实验室", "启用 AI 观影助手", "ai 智能 开关 大模型");
         addAiOnly(
-                SUB_SERVICES,
+                SUB_AI_LAB,
                 "ms-ai-cfg",
-                "媒体库、刮削与 AI",
+                "AI 观影实验室",
                 "AI 模型与认证中心",
                 "ai api key oauth openrouter moonshot kimi openai claude anthropic gemini deepseek 通义千问 硅基流动 glm ollama");
         addAiOnly(
-                SUB_SERVICES,
+                SUB_AI_LAB,
                 "ms-ai-discovery",
-                "媒体库、刮削与 AI",
+                "AI 观影实验室",
                 "今晚看什么 · AI 找片",
                 "ai 找片 推荐 选片 今晚看什么 电影 电视剧");
-        addAiOnly(SUB_SERVICES, "ms-ai-clean-search", "媒体库、刮削与 AI", "AI 净化搜索片名", "ai 搜索 净化 片名");
+        addAiOnly(SUB_AI_LAB, "ms-ai-clean-search", "AI 观影实验室", "AI 净化搜索片名", "ai 搜索 净化 片名");
         addAiOnly(
-                SUB_SERVICES, "ms-ai-translate-sub", "媒体库、刮削与 AI", "全片 AI 双语字幕", "ai 字幕 翻译 双语 全片");
+                SUB_AI_LAB, "ms-ai-translate-sub", "AI 观影实验室", "全片 AI 双语字幕", "ai 字幕 翻译 双语 全片");
         addAiOnly(
-                SUB_SERVICES,
+                SUB_AI_LAB,
                 "ms-ai-py-audit",
-                "媒体库、刮削与 AI",
+                "AI 观影实验室",
                 "Python 脚本安全扫描",
                 "ai python 安全 审计 扫描");
 
@@ -337,38 +363,40 @@ final class MobileSettingsIndex {
         add(
                 SUB_STORAGE,
                 "ms-clear-caches",
-                "存储、备份与关于",
+                "存储、备份与诊断",
                 "清理缓存与观看记录",
                 "清理 图片缓存 推荐缓存 ai缓存 搜索历史 观看历史 崩溃 日志");
+        add(SUB_STORAGE, "ms-crash-reports", "存储、备份与诊断", "历史异常退出报告", "闪退 崩溃 crash 报告");
+        add(SUB_STORAGE, "ms-logs", "存储、备份与诊断", "运行诊断日志", "日志 报错 调试 诊断");
+
+        // Cluster 4: 关于与版本更新 (subPage = 10)
+        add(SUB_ABOUT, "ms-updates", "关于与版本更新", "版本更新与更新摘要", "更新 升级 版本 更新摘要 更新日志 android-mobile");
         add(
-                SUB_STORAGE,
+                SUB_ABOUT,
                 "ms-author-social",
-                "存储、备份与关于",
+                "关于与版本更新",
                 "联系作者与社媒",
                 "作者 反馈 联系 社媒 PILIPALA来信 pilipala 小红书 B站 哔哩哔哩 抖音 公众号 视频号");
         add(
-                SUB_STORAGE,
+                SUB_ABOUT,
                 "ms-official-channel",
-                "存储、备份与关于",
+                "关于与版本更新",
                 "官网交流频道",
                 "交流频道 腾讯频道 Marco交流区 交流群 社区 反馈 讨论 官网 频道 pd.qq");
         add(
-                SUB_STORAGE,
+                SUB_ABOUT,
                 "ms-official-site",
-                "存储、备份与关于",
+                "关于与版本更新",
                 "官方网站与下载",
                 "官网 官方 下载 防伪 唯一 更新 免费 受骗 网址 marcotv.wlj9919.top 安全 病毒");
         add(
-                SUB_STORAGE,
+                SUB_ABOUT,
                 "ms-official-donate",
-                "存储、备份与关于",
+                "关于与版本更新",
                 "支持项目捐赠",
                 "捐赠 赞赏 打赏 支持 咖啡 免费 开源 作者 官网 donate sponsor");
-        add(SUB_STORAGE, "ms-updates", "存储、备份与关于", "检查软件更新", "更新 升级 版本 android-mobile");
-        add(SUB_STORAGE, "ms-crash-reports", "存储、备份与关于", "历史异常退出报告", "闪退 崩溃 crash 报告");
-        add(SUB_STORAGE, "ms-logs", "存储、备份与关于", "运行诊断日志", "日志 报错 调试 诊断");
-        add(SUB_STORAGE, "ms-replay-onboarding", "存储、备份与关于", "重新查看新手引导", "新手引导 引导 导览 极光");
-        add(SUB_STORAGE, "ms-licenses", "存储、备份与关于", "开源许可与版本", "开源 gpl 许可 关于 版本");
+        add(SUB_ABOUT, "ms-replay-onboarding", "关于与版本更新", "重新查看新手引导", "新手引导 引导 导览 极光");
+        add(SUB_ABOUT, "ms-licenses", "关于与版本更新", "开源许可与版本", "开源 gpl 许可 关于 版本");
     }
 
     private MobileSettingsIndex() {}

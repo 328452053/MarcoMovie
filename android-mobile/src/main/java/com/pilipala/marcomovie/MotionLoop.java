@@ -65,7 +65,9 @@ final class MotionLoop {
     }
 
     private static void tick(long time) {
-        float dt = last == 0 ? 1f / 60 : Math.min(.05f, (time - last) / 1_000_000_000f);
+        // Use 8.33ms initial step (120Hz native) so frame 1 of springs & lift flights never
+        // double-jumps on 90Hz/120Hz OLED displays while staying silky smooth on 60Hz.
+        float dt = last == 0 ? (1f / 120f) : Math.min(.05f, (time - last) / 1_000_000_000f);
         last = time;
         frame.clear();
         frame.addAll(active);

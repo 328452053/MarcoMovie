@@ -18,12 +18,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * caching.
  */
 final class CuratedSourceRace {
-    static final int MAX_CONCURRENCY = 10;
+    static final int MAX_CONCURRENCY = 14;
     static final int SCORE_IMMEDIATE = 90;
     static final int SCORE_HIGH = 80;
     static final int SCORE_GOOD = 60;
-    static final long GRACE_HIGH_MS = 260L;
-    static final long GRACE_GOOD_MS = 600L;
+    static final long GRACE_HIGH_MS = 220L;
+    static final long GRACE_GOOD_MS = 480L;
 
     private static final long MATCH_CACHE_TTL_MS = 30L * 60L * 1000L;
     private static final int MATCH_CACHE_MAX = 128;
@@ -138,6 +138,76 @@ final class CuratedSourceRace {
         return engineEpoch + "|" + norm;
     }
 
+    /**
+     * Pure-JVM work-identity cache discriminator appending normalized media kind (e.g. {@code
+     * anime} vs {@code drama}) and release year so same-title works such as 2026 anime {@code
+     * 雪中悍刀行} and 2021 live-action drama {@code 雪中悍刀行} never share cached route matches.
+     */
+    static String buildWorkIdentityDiscriminator(Cms.Video target) {
+        if (target == null) return "";
+        String norm = MobileCuratedDiscovery.normalizeMatchKey(target.title);
+        if (norm.isEmpty()) return "";
+        int kind = MobileDetailRoutePicker.classifyWorkMediaKind(target, "");
+        int year = MobileDetailRoutePicker.extractWorkReleaseYear(target);
+        StringBuilder sb = new StringBuilder(norm);
+        if (kind != MobileDetailRoutePicker.WORK_KIND_UNKNOWN) {
+            sb.append("|k=").append(kind);
+        }
+        if (year >= 1900) {
+            sb.append("|y=").append(year);
+        }
+        return sb.toString();
+    }
+
+    private static String workCacheKey(int engineEpoch, Cms.Video target) {
+        String id = buildWorkIdentityDiscriminator(target);
+        return id.isEmpty() ? "" : (engineEpoch + "|" + id);
+    }
+
+    static Match getCached(int engineEpoch, Cms.Video target, Cms.Config config) {
+        if (config == null || config.sites == null || target == null) return null;
+        String key = workCacheKey(engineEpoch, target);
+        if (key.isEmpty()) return null;
+        CachedEntry entry;
+        synchronized (MATCH_CACHE) {
+            entry = MATCH_CACHE.get(key);
+            if (entry == null) return null;
+            if (System.currentTimeMillis() - entry.savedAtMs >= MATCH_CACHE_TTL_MS) {
+                MATCH_CACHE.remove(key);
+                return null;
+            }
+        }
+        if (MobileDetailRoutePicker.hasMediaKindOrYearConflict(
+                target, entry.video, entry.siteKey)) {
+            return null;
+        }
+        for (Cms.Site s : config.sites) {
+            if (s != null && entry.siteKey.equals(s.key)) {
+                return new Match(s, entry.video, entry.score);
+            }
+        }
+        return null;
+    }
+
+    static void putCached(int engineEpoch, Cms.Video target, Match match) {
+        if (match == null || match.site == null || match.video == null || target == null) return;
+        String key = workCacheKey(engineEpoch, target);
+        if (key.isEmpty() || match.site.key == null || match.site.key.isEmpty()) return;
+        synchronized (MATCH_CACHE) {
+            MATCH_CACHE.put(
+                    key,
+                    new CachedEntry(
+                            match.site.key, match.video, match.score, System.currentTimeMillis()));
+            while (MATCH_CACHE.size() > MATCH_CACHE_MAX) {
+                Iterator<String> it = MATCH_CACHE.keySet().iterator();
+                if (!it.hasNext()) break;
+                it.next();
+                it.remove();
+            }
+        }
+        putMultiCached(engineEpoch, "", target, match);
+    }
+
     static Match getCached(int engineEpoch, String title, Cms.Config config) {
         if (config == null || config.sites == null || title == null) return null;
         String key = cacheKey(engineEpoch, title);
@@ -185,6 +255,45 @@ final class CuratedSourceRace {
         return engineEpoch + "|" + dep + "|" + norm;
     }
 
+    private static String multiWorkCacheKey(int engineEpoch, String depotId, Cms.Video target) {
+        String id = buildWorkIdentityDiscriminator(target);
+        if (id.isEmpty()) return "";
+        String dep = depotId == null ? "" : depotId.trim();
+        return engineEpoch + "|" + dep + "|" + id;
+    }
+
+    static List<Match> getAllCached(int engineEpoch, String depotId, Cms.Video target) {
+        String key = multiWorkCacheKey(engineEpoch, depotId, target);
+        if (key.isEmpty()) return Collections.emptyList();
+        synchronized (MATCH_CACHE) {
+            Long savedAt = MULTI_MATCH_SAVED_AT.get(key);
+            if (savedAt == null || System.currentTimeMillis() - savedAt >= MATCH_CACHE_TTL_MS) {
+                MULTI_MATCH_CACHE.remove(key);
+                MULTI_MATCH_SAVED_AT.remove(key);
+                return Collections.emptyList();
+            }
+            List<Match> list = MULTI_MATCH_CACHE.get(key);
+            if (list == null || list.isEmpty()) return Collections.emptyList();
+            List<Match> filtered = new ArrayList<>(list.size());
+            for (Match m : list) {
+                if (m != null
+                        && m.video != null
+                        && !MobileDetailRoutePicker.hasMediaKindOrYearConflict(
+                                target, m.video, m.site == null ? "" : m.site.name)) {
+                    filtered.add(m);
+                }
+            }
+            return filtered;
+        }
+    }
+
+    static void putMultiCached(int engineEpoch, String depotId, Cms.Video target, Match match) {
+        if (match == null || match.site == null || match.video == null || target == null) return;
+        String key = multiWorkCacheKey(engineEpoch, depotId, target);
+        if (key.isEmpty()) return;
+        putMultiCachedByKey(key, match);
+    }
+
     static List<Match> getAllCached(int engineEpoch, String depotId, String title) {
         String key = multiCacheKey(engineEpoch, depotId, title);
         if (key.isEmpty()) return Collections.emptyList();
@@ -205,6 +314,10 @@ final class CuratedSourceRace {
         if (match == null || match.site == null || match.video == null || title == null) return;
         String key = multiCacheKey(engineEpoch, depotId, title);
         if (key.isEmpty()) return;
+        putMultiCachedByKey(key, match);
+    }
+
+    private static void putMultiCachedByKey(String key, Match match) {
         synchronized (MATCH_CACHE) {
             List<Match> existing = MULTI_MATCH_CACHE.get(key);
             if (existing == null) {

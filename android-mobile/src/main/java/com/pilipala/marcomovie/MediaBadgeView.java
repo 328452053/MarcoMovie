@@ -25,10 +25,6 @@ final class MediaBadgeView {
     static final int LINE_PICKER_MAX_BADGES = 3;
     static final int HERO_MAX_BADGES = 5;
 
-    private static final int FOCUSED_FILL_ARGB = 0xfff5f5f7;
-    private static final int FOCUSED_STROKE_ARGB = 0xfff5f5f7;
-    private static final int FOCUSED_TEXT_ARGB = 0xff101013;
-
     private static volatile boolean assetAttempted;
 
     private MediaBadgeView() {}
@@ -267,31 +263,6 @@ final class MediaBadgeView {
         tv.setPadding(padH, padV, padH, padV);
         UiCompat.setBackground(tv, pillDrawable(a, fillColor, strokeColor, radiusDp, strokeDp));
         return tv;
-    }
-
-    static void applyFocusHighlight(
-            MainActivity a,
-            TextView pill,
-            MediaBadges.Badge badge,
-            boolean focused,
-            boolean compact,
-            boolean tvStyle) {
-        if (pill == null || badge == null) return;
-        float radiusDp = compact ? 5f : (tvStyle ? 7f : 6f);
-        if (focused) {
-            pill.setTextColor(FOCUSED_TEXT_ARGB);
-            UiCompat.setBackground(
-                    pill, pillDrawable(a, FOCUSED_FILL_ARGB, FOCUSED_STROKE_ARGB, radiusDp, 2.0f));
-            return;
-        }
-        int[] palette = colorsForStyle(badge.style);
-        boolean reduceTransparency =
-                a.prefs != null && a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
-        int fill = reduceTransparency ? palette[3] : palette[1];
-        int stroke = reduceTransparency ? ensureMinAlpha(palette[2], 0x73) : palette[2];
-        float strokeDp = tvStyle ? 1.5f : 1.0f;
-        pill.setTextColor(palette[0]);
-        UiCompat.setBackground(pill, pillDrawable(a, fill, stroke, radiusDp, strokeDp));
     }
 
     private static GradientDrawable pillDrawable(

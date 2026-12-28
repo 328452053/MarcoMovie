@@ -59,8 +59,8 @@ final class MobileDetailRoutePicker {
     static final int SITE_EMPTY = 3;
 
     private static final String CURRENT_DEPOT_ID = "__current__";
-    private static final long PER_PROBE_TIMEOUT_MS = 6000L;
-    private static final long DEPOT_STREAM_TIMEOUT_MS = 28_000L;
+    private static final long PER_PROBE_TIMEOUT_MS = 4200L;
+    private static final long DEPOT_STREAM_TIMEOUT_MS = 18_000L;
 
     interface SourceApplier {
         void apply(Cms.Site site, Cms.Video video, int preferredLineIndex, boolean userInitiated);
@@ -799,6 +799,152 @@ final class MobileDetailRoutePicker {
         return false;
     }
 
+    static final int WORK_KIND_UNKNOWN = 0;
+    static final int WORK_KIND_ANIME = 1;
+    static final int WORK_KIND_DRAMA = 2;
+    static final int WORK_KIND_MOVIE = 3;
+    static final int WORK_KIND_VARIETY = 4;
+
+    private static final Pattern WORK_ANIME_PATTERN =
+            Pattern.compile(
+                    "(?i)(?:动漫|动画|番剧|国漫|日漫|美漫|新番|里番|国产动漫|日本动漫|欧美动漫|港台动漫|海外动漫|动画片|动画电影|b站热番|次元|animation|anime|donghua|bangumi)");
+    private static final Pattern WORK_VARIETY_PATTERN =
+            Pattern.compile("(?i)(?:综艺|真人秀|脱口秀|晚会|盛典|大陆综艺|港台综艺|日韩综艺|欧美综艺)");
+    private static final Pattern WORK_DRAMA_PATTERN =
+            Pattern.compile(
+                    "(?i)(?:电视剧|国产剧|大陆剧|内地剧|陆剧|韩剧|韩国剧|日剧|日本剧|美剧|欧美剧|英剧|港剧|香港剧|台剧|台湾剧|港台剧|泰剧|海外剧|连续剧|剧集|短剧|真人版|真人剧)");
+    private static final Pattern WORK_MOVIE_PATTERN =
+            Pattern.compile(
+                    "(?i)(?:电影|剧情片|动作片|喜剧片|爱情片|科幻片|恐怖片|战争片|灾难片|悬疑片|武侠片|古装片|犯罪片|奇幻片|冒险片|惊悚片|纪录片|蓝光电影|院线电影)");
+    private static final Pattern FOUR_DIGIT_YEAR_PATTERN = Pattern.compile("\\b((?:19|20)\\d{2})\\b");
+
+    /**
+     * Pure-JVM work media-kind classifier separating Anime, Live-Action TV Drama, Movie, and
+     * Variety so same-title works (e.g. 2026 Anime {@code 雪中悍刀行} vs 2021 Live-Action Drama
+     * {@code 雪中悍刀行}) never cross-contaminate across sources or caches.
+     */
+    static int classifyWorkMediaKind(Cms.Video video, String siteName) {
+        if (video == null) return WORK_KIND_UNKNOWN;
+        String curatedCat = MobileCuratedDiscovery.explicitCuratedCategoryFor(video);
+        if (MobileCuratedDiscovery.CAT_ANIME.equals(curatedCat)) return WORK_KIND_ANIME;
+        if (MobileCuratedDiscovery.CAT_VARIETY.equals(curatedCat)) return WORK_KIND_VARIETY;
+        if (MobileCuratedDiscovery.CAT_DRAMA.equals(curatedCat)) return WORK_KIND_DRAMA;
+        if (MobileCuratedDiscovery.CAT_MOVIE.equals(curatedCat)) return WORK_KIND_MOVIE;
+
+        String metaBlob =
+                (video.tag == null ? "" : video.tag)
+                        + " "
+                        + (video.genre == null ? "" : video.genre)
+                        + " "
+                        + (video.title == null ? "" : video.title)
+                        + " "
+                        + (video.remarks == null ? "" : video.remarks);
+        if (WORK_ANIME_PATTERN.matcher(metaBlob).find()) return WORK_KIND_ANIME;
+        if (WORK_VARIETY_PATTERN.matcher(metaBlob).find()) return WORK_KIND_VARIETY;
+        if (WORK_DRAMA_PATTERN.matcher(metaBlob).find()) return WORK_KIND_DRAMA;
+        if (WORK_MOVIE_PATTERN.matcher(metaBlob).find()) return WORK_KIND_MOVIE;
+
+        if (siteName != null && !siteName.trim().isEmpty()) {
+            if (WORK_ANIME_PATTERN.matcher(siteName).find()) return WORK_KIND_ANIME;
+            if (WORK_VARIETY_PATTERN.matcher(siteName).find()) return WORK_KIND_VARIETY;
+        }
+        return WORK_KIND_UNKNOWN;
+    }
+
+    /** Extracts a normalized 4-digit release year from {@code video.year} or title suffix. */
+    static int extractWorkReleaseYear(Cms.Video video) {
+        if (video == null) return 0;
+        if (video.year != null && !video.year.trim().isEmpty()) {
+            Matcher m = FOUR_DIGIT_YEAR_PATTERN.matcher(video.year);
+            if (m.find()) {
+                try {
+                    return Integer.parseInt(m.group(1));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        String ty = extractIntrinsicTitleYear(video.title);
+        if (!ty.isEmpty()) {
+            try {
+                return Integer.parseInt(ty);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * Pure-JVM Anime vs Live-Action &amp; Release-Year conflict guard preventing same-title works
+     * of incompatible media kinds or eras (such as 2026 Anime {@code 雪中悍刀行} vs 2021
+     * Live-Action TV Drama {@code 雪中悍刀行}) from cross-matching.
+     */
+    static boolean hasMediaKindOrYearConflict(
+            Cms.Video targetVideo, Cms.Video candidate, String siteName) {
+        if (targetVideo == null || candidate == null) return false;
+        int targetKind = classifyWorkMediaKind(targetVideo, "");
+        int candKind = classifyWorkMediaKind(candidate, siteName);
+
+        // 1. Strict Anime <-> Live-Action Drama / Movie / Variety barrier
+        if (targetKind == WORK_KIND_ANIME
+                && (candKind == WORK_KIND_DRAMA
+                        || candKind == WORK_KIND_MOVIE
+                        || candKind == WORK_KIND_VARIETY)) {
+            return true;
+        }
+        if ((targetKind == WORK_KIND_DRAMA || targetKind == WORK_KIND_MOVIE)
+                && candKind == WORK_KIND_ANIME) {
+            return true;
+        }
+        if (targetKind == WORK_KIND_VARIETY
+                && (candKind == WORK_KIND_MOVIE || candKind == WORK_KIND_ANIME)) {
+            return true;
+        }
+        if (targetKind == WORK_KIND_DRAMA && candKind == WORK_KIND_MOVIE) {
+            return true;
+        }
+
+        // 2. Release-year era guard (skip multi-season series where Season 2+ carries later year)
+        int targetYear = extractWorkReleaseYear(targetVideo);
+        int candYear = extractWorkReleaseYear(candidate);
+        if (targetYear >= 1900 && candYear >= 1900) {
+            int diff = Math.abs(targetYear - candYear);
+            boolean multiSeason =
+                    SeasonParser.parseSeasonMeta(targetVideo.title).seasonNumber > 1
+                            || SeasonParser.parseSeasonMeta(candidate.title).seasonNumber > 1;
+            if (!multiSeason) {
+                if (targetKind == WORK_KIND_ANIME && diff >= 2) {
+                    return true;
+                }
+                if (targetKind == WORK_KIND_DRAMA && diff >= 3) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Work-aware post-detail consistency validator checking title consistency PLUS Anime vs
+     * Live-Action media kind and release-year integrity after {@code detail(id)} populates full
+     * CMS metadata ({@code vod_year}, {@code type_name}, {@code vod_class}).
+     */
+    static boolean isDetailConsistentWithTarget(
+            Cms.Video targetVideo, Cms.Video searchHit, Cms.Video detailed, String siteName) {
+        if (targetVideo == null) return detailed != null;
+        if (!isDetailConsistentWithTarget(targetVideo.title, searchHit, detailed, siteName)) {
+            return false;
+        }
+        if (hasMediaKindOrYearConflict(targetVideo, detailed, siteName)) {
+            return false;
+        }
+        // Also check merged metadata from searchHit (some spiders only populate type_name/year on
+        // the search hit rather than detailContent)
+        if (searchHit != null && hasMediaKindOrYearConflict(targetVideo, searchHit, siteName)) {
+            return false;
+        }
+        return true;
+    }
+
     /**
      * Pure-JVM post-detail consistency validator ensuring a spider's {@code detail(id)} payload
      * still represents the requested work (and did not substitute an unrelated song, live room, or
@@ -837,6 +983,33 @@ final class MobileDetailRoutePicker {
             }
         }
         return false;
+    }
+
+    /**
+     * Work-aware detail match scorer (0..145) augmenting title scoring with Anime vs Live-Action
+     * media-kind isolation and release-year alignment so same-title works never cross-match.
+     */
+    static int computeDetailMatchScore(
+            Cms.Video targetVideo, Cms.Video candidate, String siteName) {
+        if (targetVideo == null || candidate == null) return 0;
+        if (hasMediaKindOrYearConflict(targetVideo, candidate, siteName)) {
+            return 0;
+        }
+        int base = computeDetailMatchScore(targetVideo.title, candidate, siteName);
+        if (base < 60) return base;
+        int targetKind = classifyWorkMediaKind(targetVideo, "");
+        int candKind = classifyWorkMediaKind(candidate, siteName);
+        if (targetKind != WORK_KIND_UNKNOWN && candKind == targetKind) {
+            base += 25;
+        }
+        int targetYear = extractWorkReleaseYear(targetVideo);
+        int candYear = extractWorkReleaseYear(candidate);
+        if (targetYear >= 1900 && candYear >= 1900) {
+            int diff = Math.abs(targetYear - candYear);
+            if (diff == 0) base += 20;
+            else if (diff == 1) base += 8;
+        }
+        return base;
     }
 
     /**
@@ -1247,7 +1420,7 @@ final class MobileDetailRoutePicker {
             if (st == null) return;
             List<CuratedSourceRace.Match> cachedMatches =
                     CuratedSourceRace.getAllCached(
-                            context.engineEpoch, st.option.id, targetVideo.title);
+                            context.engineEpoch, st.option.id, targetVideo);
             if (cachedMatches.isEmpty()) return;
             boolean added = false;
             for (CuratedSourceRace.Match cm : cachedMatches) {
@@ -1288,7 +1461,7 @@ final class MobileDetailRoutePicker {
             // Hydrate multi-match cache immediately for 0ms visual feedback
             List<CuratedSourceRace.Match> cachedMatches =
                     CuratedSourceRace.getAllCached(
-                            context.engineEpoch, st.option.id, targetVideo.title);
+                            context.engineEpoch, st.option.id, targetVideo);
             if (!cachedMatches.isEmpty()) {
                 for (CuratedSourceRace.Match cm : cachedMatches) {
                     if (cm == null
@@ -1435,13 +1608,13 @@ final class MobileDetailRoutePicker {
             final List<Cms.Site> toProbe = new ArrayList<>();
             final boolean deferNetdiskFallbackWave;
             if (includeDeferredNetdiskSites) {
-                toProbe.addAll(netdiskSites);
+                toProbe.addAll(CuratedSourceRace.prioritizeHealthy(netdiskSites));
                 deferNetdiskFallbackWave = false;
             } else if (!autoApplyFirst && !anyNetdiskReady) {
                 // Route popover list discovery when user has configured zero netdisks: probe
                 // direct VOD sites automatically; leave netdisk spiders clickable on demand so
                 // background detailContent never spams third-party cookie prompts.
-                toProbe.addAll(directSites);
+                toProbe.addAll(CuratedSourceRace.prioritizeHealthy(directSites));
                 deferNetdiskFallbackWave = false;
             } else if (autoApplyFirst
                     && !quarkReady
@@ -1449,11 +1622,11 @@ final class MobileDetailRoutePicker {
                     && !netdiskSites.isEmpty()) {
                 // Curated card resolution without Quark configured: race direct VOD sources first;
                 // only fall back to netdisk sources if direct sources yield 0 matches.
-                toProbe.addAll(directSites);
+                toProbe.addAll(CuratedSourceRace.prioritizeHealthy(directSites));
                 deferNetdiskFallbackWave = true;
             } else {
-                toProbe.addAll(directSites);
-                toProbe.addAll(netdiskSites);
+                toProbe.addAll(CuratedSourceRace.prioritizeHealthy(directSites));
+                toProbe.addAll(CuratedSourceRace.prioritizeHealthy(netdiskSites));
                 deferNetdiskFallbackWave = false;
             }
 
@@ -1517,7 +1690,7 @@ final class MobileDetailRoutePicker {
                                         CuratedSourceRace.putMultiCached(
                                                 context.engineEpoch,
                                                 st.option.id,
-                                                targetVideo.title,
+                                                targetVideo,
                                                 match);
                                         boolean readyDirectOrAuth =
                                                 isPlayableWithoutUnconfiguredNetdisk(
@@ -1526,12 +1699,12 @@ final class MobileDetailRoutePicker {
                                             if (readyDirectOrAuth
                                                     || CuratedSourceRace.getCached(
                                                                     context.engineEpoch,
-                                                                    targetVideo.title,
+                                                                    targetVideo,
                                                                     a.config)
                                                             == null) {
                                                 CuratedSourceRace.putCached(
                                                         context.engineEpoch,
-                                                        targetVideo.title,
+                                                        targetVideo,
                                                         match);
                                             }
                                         }
@@ -1752,7 +1925,7 @@ final class MobileDetailRoutePicker {
                         if (finalHit != null) {
                             recordMatch(st, finalHit, site.key);
                             CuratedSourceRace.putMultiCached(
-                                    context.engineEpoch, st.option.id, targetVideo.title, finalHit);
+                                    context.engineEpoch, st.option.id, targetVideo, finalHit);
                         } else {
                             synchronized (st) {
                                 st.siteStatus.put(site.key, SITE_EMPTY);
@@ -1786,6 +1959,12 @@ final class MobileDetailRoutePicker {
                     r.run();
                 } catch (Exception ignored) {
                 }
+            }
+        }
+
+        void pauseBackgroundWavesForPlayback() {
+            for (DepotState st : states.values()) {
+                st.cancelActiveWave();
             }
         }
 

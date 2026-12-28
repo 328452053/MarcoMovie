@@ -1698,26 +1698,30 @@ public final class MobileFiveFeedbacksChecks {
                         && shellSrc.contains("requestDisallowInterceptTouchEvent(true)")
                         && shellSrc.contains("captureScrollForTab(activeTab")
                         && shellSrc.contains("!classicChromeStyle")
-                        && shellSrc.contains("tabChrome[resumedPrimaryIdx].overDarkHero"),
-                "MobileRootShell wires Classic dock/side-rail, PiP layout guard, side-rail touch disallow, resume polarity, and quick-menu toggle");
+                        && shellSrc.contains("tabChrome[resumedPrimaryIdx].overDarkHero")
+                        && shellSrc.contains("new MobileTheme.CapsuleShellDrawable(")
+                        && shellSrc.contains("new MobileTheme.SculptedActionDrawable("),
+                "MobileRootShell wires Classic dock/side-rail with Dynamic Pill CapsuleShellDrawable + SculptedActionDrawable material, PiP layout guard, side-rail touch disallow, resume polarity, and quick-menu toggle");
         check(
                 homeSrc.contains("mountClassicFloatingTopBar(")
                         && homeSrc.contains("\"home-classic-floating-topbar\"")
-                        && homeSrc.contains("\"home-depot-btn\"")
-                        && homeSrc.contains("\"source-switcher\"")
                         && homeSrc.contains("\"home-config-center-btn\"")
+                        && homeSrc.contains("shell::showUnifiedSourceHubSheet")
+                        && !homeSrc.contains("\"home-depot-btn\"")
+                        && !homeSrc.contains("\"source-switcher\"")
                         && homeSrc.contains("shell.getTopDockClearancePx() + a.dp(6)")
                         && homeSrc.contains("new LinearLayout.LayoutParams(0, logoH, 1f)"),
-                "MobileHomePage restores responsive classic floating top bar with 多仓/换源/配置 and top-dock clearance");
+                "MobileHomePage merges Classic 4+1 top-right actions into a single 配置 button opening showUnifiedSourceHubSheet with top-dock clearance");
         check(
                 liveSrc.contains("\"live-classic-header\"")
                         && liveSrc.contains("\"live-import-btn\"")
                         && liveSrc.contains("shell.getTopDockClearancePx() + a.dp(8)")
                         && libSrc.contains("\"library-classic-header\"")
-                        && libSrc.contains("\"library-cloud-drives\"")
-                        && libSrc.contains("\"library-cloud-sync\"")
+                        && !libSrc.contains("\"library-cloud-drives\"")
+                        && !libSrc.contains("\"library-cloud-sync\"")
+                        && libSrc.contains("\"library-offline-downloads\"")
                         && libSrc.contains("shell.getTopDockClearancePx() + a.dp(10)"),
-                "MobileLivePage and MobileLibraryPage provide inline classic headers with full top-dock clearance");
+                "MobileLivePage and MobileLibraryPage provide inline classic headers (icon-only offline downloads replaces duplicate sync) with full top-dock clearance");
         check(
                 settingsSrc.contains("\"ms-shell-chrome-style\"")
                         && settingsSrc.contains("shell.applyShellChromeStyle(idx, sv)")

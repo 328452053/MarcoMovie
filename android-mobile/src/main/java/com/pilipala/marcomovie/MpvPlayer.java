@@ -270,6 +270,287 @@ public final class MpvPlayer extends MoviePlayer {
         return true;
     }
 
+    /**
+     * Full runtime guard deciding whether {@code video-sync=display-resample} + {@code
+     * interpolation=yes} may be engaged right now. Requires a valid attached Surface that has
+     * already presented its first real video frame, a non-zero-copy decode pipeline ({@code
+     * mediacodec-copy} or software {@code no}), and an untripped anomaly circuit breaker.
+     */
+    static boolean shouldActivateTemporalInterpolation(
+            int mode,
+            float playbackSpeed,
+            double sourceFps,
+            boolean surfaceFirstFrameReady,
+            boolean circuitBroken,
+            boolean zeroCopyMediaCodecActive) {
+        if (circuitBroken || !surfaceFirstFrameReady || zeroCopyMediaCodecActive) return false;
+        return shouldActivateTemporalInterpolation(mode, playbackSpeed, sourceFps);
+    }
+
+    /**
+     * Normalizes Android display refresh rate (60 / 90 / 120 / 144Hz, etc.) for libmpv {@code
+     * display-fps-override}. Never hardcodes 60Hz on 90/120Hz panels (which causes 1.5x–2x clock
+     * fast-forward under {@code video-sync=display-resample}).
+     */
+    static double resolveTargetDisplayRefreshHz(float reportedRefreshHz) {
+        if (!Float.isNaN(reportedRefreshHz)
+                && !Float.isInfinite(reportedRefreshHz)
+                && reportedRefreshHz >= 24f
+                && reportedRefreshHz <= 240f) {
+            return Math.round(reportedRefreshHz * 100.0) / 100.0;
+        }
+        return 60.0;
+    }
+
+    /**
+     * Returns {@code true} when {@code hwdec} is zero-copy {@code mediacodec} (single-slot {@code
+     * GL_TEXTURE_EXTERNAL_OES} surface texture), which cannot hold the multi-frame GPU texture ring
+     * required by libmpv temporal interpolation.
+     */
+    static boolean isZeroCopyMediaCodecHwdec(String hwdec) {
+        if (hwdec == null) return false;
+        String lower = hwdec.trim().toLowerCase(Locale.ROOT);
+        return "mediacodec".equals(lower) || lower.startsWith("mediacodec,");
+    }
+
+    /**
+     * Pure-JVM health monitor &amp; circuit breaker for libmpv {@code video-sync=display-resample}
+     * temporal interpolation. Detects runaway fast-forward clock drift (e.g. LTPO / OEM VSync
+     * mismatch), severe A/V desync, and spurious rapid {@code eof-reached} false completions so the
+     * player cleanly falls back to {@code video-sync=audio} without skipping to the next episode.
+     */
+    static final class InterpolationHealthGuard {
+        private static final long MIN_SAMPLE_WINDOW_MS = 450L;
+        private static final long MAX_SAMPLE_WINDOW_MS = 6_000L;
+        private static final long SEEK_GRACE_MS = 1_800L;
+        private static final long RECENT_ACTIVE_GRACE_MS = 3_000L;
+
+        private long lastSampleWallMs = -1L;
+        private double lastSamplePosSec = -1.0;
+        private long playbackActiveSinceMs = -1L;
+        private double playbackStartPosSec = 0.0;
+        private double lastHealthyPosSec = 0.0;
+        private long lastSeekWallMs = -1L;
+        private long lastActiveWallMs = -1L;
+        private boolean currentlyActive = false;
+        private int fastForwardStrikes = 0;
+        private int avsyncStrikes = 0;
+        private boolean circuitBroken = false;
+        private String tripReason = "";
+
+        void resetForNewLoad(long nowMs, double initialPosSec) {
+            lastSampleWallMs = -1L;
+            lastSamplePosSec = -1.0;
+            playbackActiveSinceMs = nowMs;
+            playbackStartPosSec = Math.max(0.0, initialPosSec);
+            lastHealthyPosSec = playbackStartPosSec;
+            lastSeekWallMs = -1L;
+            lastActiveWallMs = -1L;
+            currentlyActive = false;
+            fastForwardStrikes = 0;
+            avsyncStrikes = 0;
+            circuitBroken = false;
+            tripReason = "";
+        }
+
+        void resetClockWindow(long nowMs, double currentPosSec) {
+            lastSampleWallMs = nowMs;
+            lastSamplePosSec = Math.max(0.0, currentPosSec);
+            fastForwardStrikes = 0;
+            avsyncStrikes = 0;
+        }
+
+        void markSeek(long nowMs, double targetPosSec) {
+            lastSeekWallMs = nowMs;
+            double safe = Math.max(0.0, targetPosSec);
+            lastHealthyPosSec = safe;
+            playbackActiveSinceMs = nowMs;
+            playbackStartPosSec = safe;
+            lastSampleWallMs = nowMs;
+            lastSamplePosSec = safe;
+            fastForwardStrikes = 0;
+            avsyncStrikes = 0;
+        }
+
+        void markInterpolationState(boolean active, long nowMs, double currentPosSec) {
+            currentlyActive = active;
+            if (active) {
+                lastActiveWallMs = nowMs;
+                if (playbackActiveSinceMs < 0L) {
+                    playbackActiveSinceMs = nowMs;
+                    playbackStartPosSec = Math.max(0.0, currentPosSec);
+                }
+                if (currentPosSec >= 0.0) {
+                    lastHealthyPosSec = currentPosSec;
+                }
+                resetClockWindow(nowMs, Math.max(0.0, currentPosSec));
+            } else if (lastActiveWallMs > 0L) {
+                lastActiveWallMs = nowMs;
+            }
+        }
+
+        boolean isActiveOrRecentlyActive(long nowMs) {
+            if (currentlyActive) return true;
+            return lastActiveWallMs > 0L
+                    && nowMs >= lastActiveWallMs
+                    && (nowMs - lastActiveWallMs) <= RECENT_ACTIVE_GRACE_MS;
+        }
+
+        boolean isCircuitBroken() {
+            return circuitBroken;
+        }
+
+        String getTripReason() {
+            return tripReason;
+        }
+
+        void trip(String reason) {
+            circuitBroken = true;
+            currentlyActive = false;
+            tripReason = reason == null ? "INTERPOLATION_ANOMALY" : reason;
+            fastForwardStrikes = 0;
+            avsyncStrikes = 0;
+        }
+
+        double getSafeFallbackPositionSec(double observedPosSec, double durationSec) {
+            double candidate = lastHealthyPosSec > 0.0 ? lastHealthyPosSec : observedPosSec;
+            if (Double.isNaN(candidate) || candidate < 0.0) candidate = 0.0;
+            if (durationSec > 4.0 && candidate >= durationSec - 2.0) {
+                candidate = Math.max(0.0, Math.min(lastHealthyPosSec, durationSec - 5.0));
+            }
+            return Math.max(0.0, candidate);
+        }
+
+        boolean evaluateTick(
+                long nowMs,
+                boolean interpolationActive,
+                boolean playing,
+                boolean pausedForCache,
+                double posSec,
+                double durationSec,
+                float playbackSpeed,
+                double avsyncSec) {
+            if (circuitBroken) return false;
+            if (!interpolationActive || !playing || pausedForCache || posSec < 0.0) {
+                if (posSec >= 0.0 && !pausedForCache && !interpolationActive) {
+                    lastHealthyPosSec = posSec;
+                }
+                lastSampleWallMs = -1L;
+                lastSamplePosSec = -1.0;
+                fastForwardStrikes = 0;
+                avsyncStrikes = 0;
+                return false;
+            }
+            lastActiveWallMs = nowMs;
+            if (playbackActiveSinceMs < 0L) {
+                playbackActiveSinceMs = nowMs;
+                playbackStartPosSec = posSec;
+            }
+            if (lastSeekWallMs > 0L
+                    && nowMs >= lastSeekWallMs
+                    && (nowMs - lastSeekWallMs) < SEEK_GRACE_MS) {
+                lastSampleWallMs = nowMs;
+                lastSamplePosSec = posSec;
+                lastHealthyPosSec = posSec;
+                fastForwardStrikes = 0;
+                avsyncStrikes = 0;
+                return false;
+            }
+            if (lastSampleWallMs < 0L || lastSamplePosSec < 0.0) {
+                lastSampleWallMs = nowMs;
+                lastSamplePosSec = posSec;
+                lastHealthyPosSec = posSec;
+                return false;
+            }
+            long wallDeltaMs = nowMs - lastSampleWallMs;
+            if (wallDeltaMs < MIN_SAMPLE_WINDOW_MS) {
+                return false;
+            }
+            if (wallDeltaMs > MAX_SAMPLE_WINDOW_MS) {
+                lastSampleWallMs = nowMs;
+                lastSamplePosSec = posSec;
+                fastForwardStrikes = 0;
+                avsyncStrikes = 0;
+                return false;
+            }
+            double safeSpeed =
+                    (!Float.isNaN(playbackSpeed) && playbackSpeed > 0.2f) ? playbackSpeed : 1.0;
+            double expectedDelta = (wallDeltaMs / 1000.0) * safeSpeed;
+            double actualDelta = posSec - lastSamplePosSec;
+            lastSampleWallMs = nowMs;
+            lastSamplePosSec = posSec;
+
+            if (actualDelta >= Math.max(expectedDelta * 2.2 + 1.0, 2.6)) {
+                trip("RUNAWAY_FAST_FORWARD");
+                return true;
+            }
+            if (actualDelta > Math.max(expectedDelta * 1.38 + 0.35, expectedDelta + 0.55)) {
+                fastForwardStrikes++;
+                if (fastForwardStrikes >= 2) {
+                    trip("SUSTAINED_FAST_FORWARD");
+                    return true;
+                }
+            } else {
+                fastForwardStrikes = 0;
+                if (actualDelta >= 0.0 && actualDelta <= expectedDelta * 1.35 + 0.45) {
+                    lastHealthyPosSec = posSec;
+                }
+            }
+
+            if (!Double.isNaN(avsyncSec) && Math.abs(avsyncSec) >= 0.85) {
+                avsyncStrikes++;
+                if (avsyncStrikes >= 2) {
+                    trip("AVSYNC_DRIFT");
+                    return true;
+                }
+            } else {
+                avsyncStrikes = 0;
+            }
+            return false;
+        }
+
+        boolean shouldInterceptSpuriousEof(
+                long nowMs,
+                boolean interpolationActive,
+                double currentPosSec,
+                double durationSec,
+                float playbackSpeed) {
+            if (!interpolationActive && !isActiveOrRecentlyActive(nowMs)) {
+                return false;
+            }
+            if (durationSec <= 0.0 || durationSec < 15.0) {
+                return false;
+            }
+            boolean recentSeekNearTail =
+                    lastSeekWallMs > 0L
+                            && nowMs >= lastSeekWallMs
+                            && (nowMs - lastSeekWallMs) <= 4_500L
+                            && lastHealthyPosSec >= durationSec - 15.0;
+            if (recentSeekNearTail) {
+                return false;
+            }
+            if (currentPosSec >= 0.0 && (durationSec - currentPosSec) > 15.0) {
+                trip("PREMATURE_EOF");
+                return true;
+            }
+            long activeWallMs =
+                    playbackActiveSinceMs > 0L && nowMs >= playbackActiveSinceMs
+                            ? (nowMs - playbackActiveSinceMs)
+                            : 0L;
+            double safeSpeed =
+                    (!Float.isNaN(playbackSpeed) && playbackSpeed > 0.2f) ? playbackSpeed : 1.0;
+            double remainingFromStart = durationSec - Math.max(0.0, playbackStartPosSec);
+            double maxPlausibleAdvance = (activeWallMs / 1000.0) * safeSpeed * 1.45 + 10.0;
+            if (durationSec >= 30.0
+                    && activeWallMs < 20_000L
+                    && remainingFromStart > maxPlausibleAdvance) {
+                trip("RAPID_RUNAWAY_EOF");
+                return true;
+            }
+            return false;
+        }
+    }
+
     static String resolveAndroidHwdecMode(
             int decoderMode,
             boolean anime4k,
@@ -483,8 +764,26 @@ public final class MpvPlayer extends MoviePlayer {
             boolean displaySupportsHdr,
             String unsafeCsv,
             String knownCodec) {
+        return selectHwdecMode(
+                decoderMode,
+                anime4k,
+                hdrToneMapping,
+                displaySupportsHdr,
+                unsafeCsv,
+                knownCodec,
+                false);
+    }
+
+    static String selectHwdecMode(
+            int decoderMode,
+            boolean anime4k,
+            boolean hdrToneMapping,
+            boolean displaySupportsHdr,
+            String unsafeCsv,
+            String knownCodec,
+            boolean motionInterpolation) {
         if (decoderMode == 2) return "no";
-        if (anime4k) return "mediacodec-copy";
+        if (anime4k || motionInterpolation) return "mediacodec-copy";
         if (hdrToneMapping && !displaySupportsHdr) return "mediacodec-copy";
         Set<String> unsafeSet = loadUnsafeCodecs(unsafeCsv);
         if (knownCodec != null && !knownCodec.trim().isEmpty()) {
@@ -503,8 +802,10 @@ public final class MpvPlayer extends MoviePlayer {
      * <p>Plain SDR streams (including offline cached MP4/TS/HLS videos) start on zero-copy {@code
      * mediacodec,mediacodec-copy}, avoiding the heavy per-frame GPU-&gt;CPU-&gt;GLES readback copy
      * overhead and MediaCodec buffer exhaustion crashes of {@code mediacodec-copy}. Anime4K,
-     * preflight HDR/Dolby Vision, blacklisted codecs, or runtime-detected HDR streams still promote
-     * to {@code mediacodec-copy} (or {@code no} for Dolby Vision RPU reshaping).
+     * temporal frame interpolation (which requires multi-frame GPU texture history incompatible
+     * with single-slot OES {@code mediacodec}), preflight HDR/Dolby Vision, blacklisted codecs, or
+     * runtime-detected HDR streams promote to {@code mediacodec-copy} (or {@code no} for Dolby
+     * Vision RPU reshaping).
      */
     static String selectInitialHwdecMode(
             int decoderMode,
@@ -513,8 +814,20 @@ public final class MpvPlayer extends MoviePlayer {
             boolean forceHdrOrDovi,
             String unsafeCsv,
             String knownCodec) {
+        return selectInitialHwdecMode(
+                decoderMode, anime4k, hdrToneMapping, forceHdrOrDovi, unsafeCsv, knownCodec, false);
+    }
+
+    static String selectInitialHwdecMode(
+            int decoderMode,
+            boolean anime4k,
+            boolean hdrToneMapping,
+            boolean forceHdrOrDovi,
+            String unsafeCsv,
+            String knownCodec,
+            boolean motionInterpolation) {
         if (decoderMode == 2) return "no";
-        if (anime4k) return "mediacodec-copy";
+        if (anime4k || motionInterpolation) return "mediacodec-copy";
         if (hdrToneMapping && forceHdrOrDovi) return "mediacodec-copy";
         Set<String> unsafeSet = loadUnsafeCodecs(unsafeCsv);
         if (knownCodec != null && !knownCodec.trim().isEmpty()) {
@@ -1496,6 +1809,17 @@ public final class MpvPlayer extends MoviePlayer {
     private int motionInterpolationMode;
     private boolean motionInterpolationApplied;
     private String lastAppliedTscale = "";
+    private double lastAppliedDisplayRefreshHz = 0.0;
+    private volatile boolean surfaceFirstFrameReady;
+    private volatile long lastInterpHealthCheckMs;
+    private final InterpolationHealthGuard interpolationHealthGuard =
+            new InterpolationHealthGuard();
+    private final Runnable deferredInterpolationEnableTask =
+            () -> {
+                if (!this.released && this.initialized) {
+                    syncMotionInterpolationRuntime();
+                }
+            };
     private boolean hdrToneMappingActive;
     private String anime4kShaderPath = "";
     private String doviP5ShaderPath = "";
@@ -1747,12 +2071,20 @@ public final class MpvPlayer extends MoviePlayer {
                                     pendingSeek.compareAndSet(ps, null);
                                 }
                             }
+                            if (motionInterpolationApplied && prepared && !paused) {
+                                long nowMs = SystemClock.elapsedRealtime();
+                                if (nowMs - lastInterpHealthCheckMs >= 500L) {
+                                    lastInterpHealthCheckMs = nowMs;
+                                    final double snapPos = value;
+                                    main.post(() -> checkInterpolationHealthOnMain(snapPos));
+                                }
+                            }
                         } else if ("estimated-vf-fps".equals(property) && !Double.isNaN(value)) {
                             estimatedVfFps = Math.max(0.0, value);
                             estimatedVfFpsKnown = true;
                         } else if ("container-fps".equals(property) && !Double.isNaN(value)) {
                             containerFps = value;
-                            if (speed > 1.05f) {
+                            if (speed > 1.05f || motionInterpolationMode > INTERPOLATION_OFF) {
                                 main.post(MpvPlayer.this::syncHighFpsSpeedTuning);
                             }
                         } else if ("video-bitrate".equals(property) && !Double.isNaN(value)) {
@@ -1864,6 +2196,9 @@ public final class MpvPlayer extends MoviePlayer {
                         } else if ("hwdec-current".equals(property)) {
                             hwdecCurrent = text;
                             colorRefresh.request();
+                            if (motionInterpolationMode > INTERPOLATION_OFF) {
+                                main.post(MpvPlayer.this::syncMotionInterpolationRuntime);
+                            }
                         } else if ("sub-text".equals(property)) {
                             final SubtitleListener listener = subtitleListener;
                             if (listener != null) {
@@ -2068,7 +2403,13 @@ public final class MpvPlayer extends MoviePlayer {
         }
         configuredHwdec =
                 selectInitialHwdecMode(
-                        decoderMode, anime4kActive, hdrToneMappingActive, false, unsafeCsv, "");
+                        decoderMode,
+                        anime4kActive,
+                        hdrToneMappingActive,
+                        false,
+                        unsafeCsv,
+                        "",
+                        motionInterpolationMode > INTERPOLATION_OFF);
         int bufferSeconds = Math.max(15, Math.min(60, prefs.getInt(Prefs.BUFFER_SECONDS, 30)));
         int maxBytes = mpvBufferBytes(Runtime.getRuntime().maxMemory(), is64Bit);
         int backBytes = Math.min(16 * 1024 * 1024, maxBytes / 4);
@@ -2094,6 +2435,19 @@ public final class MpvPlayer extends MoviePlayer {
             MPVLib.setOptionString("vo", "null");
             MPVLib.setOptionString("gpu-context", "android");
             MPVLib.setOptionString("opengl-es", "yes");
+            // Prevent mobile GLES GL_RGBA16F FBO NaN/denormal ringing speckles ("雪花线条") and
+            // uninitialized mediacodec-copy NV12 DMA stride-padding edge sampling during temporal
+            // interpolation on Adreno/Mali GPUs.
+            MPVLib.setOptionString("fbo-format", "rgba8");
+            MPVLib.setOptionString("vd-lavc-dr", "no");
+            MPVLib.setOptionString("background-color", "#FF000000");
+            MPVLib.setOptionString("dither", "no");
+            MPVLib.setOptionString("scale", "bilinear");
+            MPVLib.setOptionString("cscale", "bilinear");
+            MPVLib.setOptionString("scale-antiring", "1.0");
+            MPVLib.setOptionString("cscale-antiring", "1.0");
+            MPVLib.setOptionString("tscale-clamp", "1.0");
+            MPVLib.setOptionString("tscale-antiring", "1.0");
             MPVLib.setOptionString("ao", "audiotrack,opensles");
             MPVLib.setOptionString("hwdec", configuredHwdec);
             MPVLib.setOptionString("hwdec-codecs", "all");
@@ -2192,24 +2546,20 @@ public final class MpvPlayer extends MoviePlayer {
                 MPVLib.setOptionString("cscale", "bilinear");
                 MPVLib.setOptionString("dscale", "mitchell");
             }
+            // Always boot on video-sync=audio + interpolation=no while vo=null (no Surface yet).
+            // Temporal interpolation engages strictly AFTER the Android Surface renders its first
+            // real video frame, using the device's actual display refresh rate instead of hardcoded
+            // 60Hz (prevents vo=null clock racing, 90/120Hz fast-forward, and spurious EOF loops).
+            MPVLib.setOptionString("video-sync", "audio");
+            MPVLib.setOptionString("interpolation", "no");
             if (motionInterpolationMode > INTERPOLATION_OFF) {
                 String tscale = resolveInterpolationTscale(motionInterpolationMode);
-                MPVLib.setOptionString("video-sync", "display-resample");
-                MPVLib.setOptionString("interpolation", "yes");
                 if (!tscale.isEmpty()) {
                     MPVLib.setOptionString("tscale", tscale);
+                    lastAppliedTscale = tscale;
                 }
-                try {
-                    MPVLib.setOptionString("override-display-fps", "60");
-                } catch (Throwable ignored) {
-                }
-                try {
-                    MPVLib.setOptionString("display-fps-override", "60");
-                } catch (Throwable ignored) {
-                }
-                motionInterpolationApplied = true;
-                lastAppliedTscale = tscale;
             }
+            motionInterpolationApplied = false;
             MPVLib.init();
             initialized = true;
             MPVLib.addObserver(observer);
@@ -2580,6 +2930,11 @@ public final class MpvPlayer extends MoviePlayer {
         if (prepareStarted > 0 && firstFrameMs < 0) {
             firstFrameMs = SystemClock.elapsedRealtime() - prepareStarted;
         }
+        interpolationHealthGuard.resetForNewLoad(
+                SystemClock.elapsedRealtime(), Math.max(0.0, positionSec));
+        if (surfaceFrameCount.get() >= 2 && hasValidAttachedSurface()) {
+            surfaceFirstFrameReady = true;
+        }
         boolean switchedSdr = false;
         if (!sdrTrackCheckedOnLoad) {
             sdrTrackCheckedOnLoad = true;
@@ -2649,6 +3004,10 @@ public final class MpvPlayer extends MoviePlayer {
             if (wantPlay) {
                 MPVLib.setPropertyBoolean("pause", Boolean.FALSE);
                 scheduleFreezeWatchdog();
+                if (surfaceFirstFrameReady && motionInterpolationMode > INTERPOLATION_OFF) {
+                    main.removeCallbacks(deferredInterpolationEnableTask);
+                    main.postDelayed(deferredInterpolationEnableTask, 120L);
+                }
             }
         } catch (Exception error) {
             AppLog.w("MpvPlayer", "post-load setup failed", error);
@@ -2687,6 +3046,16 @@ public final class MpvPlayer extends MoviePlayer {
         if (released || !prepared || repeatOne || gen != loadGeneration || completionDispatched) {
             return;
         }
+        if (interpolationHealthGuard.shouldInterceptSpuriousEof(
+                SystemClock.elapsedRealtime(),
+                motionInterpolationApplied,
+                positionSec,
+                durationSec,
+                speed)) {
+            tripInterpolationCircuitBreaker(
+                    interpolationHealthGuard.getTripReason(), positionSec, durationSec);
+            return;
+        }
         completionDispatched = true;
         pausedForCache = false;
         notifyBufferingChanged(false);
@@ -2702,6 +3071,18 @@ public final class MpvPlayer extends MoviePlayer {
     private void handleEndFile(
             long snapGen, boolean snapEof, double snapPosSec, double snapDurSec) {
         if (released || snapGen != loadGeneration) return;
+        if (prepared
+                && snapEof
+                && interpolationHealthGuard.shouldInterceptSpuriousEof(
+                        SystemClock.elapsedRealtime(),
+                        motionInterpolationApplied,
+                        snapPosSec,
+                        snapDurSec,
+                        speed)) {
+            tripInterpolationCircuitBreaker(
+                    interpolationHealthGuard.getTripReason(), snapPosSec, snapDurSec);
+            return;
+        }
         loadfileDispatched = false;
         pausedForCache = false;
         notifyBufferingChanged(false);
@@ -2776,6 +3157,7 @@ public final class MpvPlayer extends MoviePlayer {
         }
         Surface targetSurface = attachedSurface;
         try {
+            suspendMotionInterpolationForSurfaceDetach();
             MPVLib.setPropertyString("vo", "null");
             MPVLib.detachSurface();
             surfaceAttached = false;
@@ -2823,6 +3205,8 @@ public final class MpvPlayer extends MoviePlayer {
                             return null;
                         }
                         surfaceFrameCount.set(0L);
+                        surfaceFirstFrameReady = false;
+                        suspendMotionInterpolationForSurfaceDetach();
                         freezeWatchdog.resetStallWindow();
                         if (surfaceAttached || nativeSurfaceGlobalRefHeld) {
                             try {
@@ -2873,6 +3257,8 @@ public final class MpvPlayer extends MoviePlayer {
                             attachedSurface = null;
                         }
                     } else if (surfaceAttached || nativeSurfaceGlobalRefHeld) {
+                        surfaceFirstFrameReady = false;
+                        suspendMotionInterpolationForSurfaceDetach();
                         freezeWatchdog.resetStallWindow();
                         try {
                             MPVLib.setPropertyString("vo", "null");
@@ -3314,7 +3700,13 @@ public final class MpvPlayer extends MoviePlayer {
         String unsafeCsv = prefs.getString(Prefs.MPV_UNSAFE_DIRECT_CODECS, "");
         String sdrHwdec =
                 selectInitialHwdecMode(
-                        decoderMode, anime4kActive, hdrToneMappingActive, false, unsafeCsv, "");
+                        decoderMode,
+                        anime4kActive,
+                        hdrToneMappingActive,
+                        false,
+                        unsafeCsv,
+                        "",
+                        isMotionInterpolationWanted());
         if (!sdrHwdec.equalsIgnoreCase(configuredHwdec)) {
             configuredHwdec = sdrHwdec;
             MPVLib.setPropertyString("hwdec", configuredHwdec);
@@ -3541,7 +3933,18 @@ public final class MpvPlayer extends MoviePlayer {
 
     @Override
     public void onSurfaceFramePresented() {
-        surfaceFrameCount.incrementAndGet();
+        long frames = surfaceFrameCount.incrementAndGet();
+        if (!surfaceFirstFrameReady
+                && frames >= 2L
+                && prepared
+                && !paused
+                && hasValidAttachedSurface()) {
+            surfaceFirstFrameReady = true;
+            if (isMotionInterpolationWanted() && !motionInterpolationApplied) {
+                main.removeCallbacks(deferredInterpolationEnableTask);
+                main.postDelayed(deferredInterpolationEnableTask, 120L);
+            }
+        }
     }
 
     @Override
@@ -3594,6 +3997,12 @@ public final class MpvPlayer extends MoviePlayer {
                         hasVideoTrack,
                         speed);
         if (action == VideoFreezeWatchdog.ACTION_NONE) return true;
+        if (motionInterpolationApplied) {
+            tripInterpolationCircuitBreaker(
+                    "VIDEO_FREEZE_UNDER_INTERPOLATION", positionSec, durationSec);
+            freezeWatchdog.reset();
+            return true;
+        }
         if ("mediacodec".equalsIgnoreCase(hwdecCurrent)) {
             // A stalled opaque zero-copy MediaCodec pipeline can block inside native_window /
             // dequeueOutputBuffer if vo=null is called synchronously on the UI thread. Blacklist
@@ -3970,6 +4379,10 @@ public final class MpvPlayer extends MoviePlayer {
                     pausedForCache = false;
                     notifyBufferingChanged(false);
                     surfaceFrameCount.set(0L);
+                    surfaceFirstFrameReady = false;
+                    main.removeCallbacks(deferredInterpolationEnableTask);
+                    suspendMotionInterpolationForSurfaceDetach();
+                    interpolationHealthGuard.resetForNewLoad(SystemClock.elapsedRealtime(), 0.0);
                     loadGeneration++;
                     eofReached = false;
                     eofObservedForLoad = false;
@@ -4086,7 +4499,8 @@ public final class MpvPlayer extends MoviePlayer {
                                             hdrToneMappingActive,
                                             forceHdrOrDovi,
                                             unsafeCsv,
-                                            ""),
+                                            "",
+                                            isMotionInterpolationWanted()),
                                     freezeRetry,
                                     freezeFromHwdec);
                     boolean fdRetry =
@@ -4252,8 +4666,14 @@ public final class MpvPlayer extends MoviePlayer {
                     }
                     MPVLib.setPropertyBoolean("pause", Boolean.FALSE);
                     paused = false;
+                    interpolationHealthGuard.resetClockWindow(
+                            SystemClock.elapsedRealtime(), Math.max(0.0, positionSec));
                     if (prepared) {
                         scheduleFreezeWatchdog();
+                        if (surfaceFirstFrameReady && isMotionInterpolationWanted()) {
+                            main.removeCallbacks(deferredInterpolationEnableTask);
+                            main.postDelayed(deferredInterpolationEnableTask, 120L);
+                        }
                     }
                     return null;
                 });
@@ -4265,7 +4685,10 @@ public final class MpvPlayer extends MoviePlayer {
                 () -> {
                     wantPlay = false;
                     main.removeCallbacks(freezeWatchdogTick);
+                    main.removeCallbacks(deferredInterpolationEnableTask);
                     freezeWatchdog.resetStallWindow();
+                    interpolationHealthGuard.resetClockWindow(
+                            SystemClock.elapsedRealtime(), Math.max(0.0, positionSec));
                     if (!released && initialized) {
                         MPVLib.setPropertyBoolean("pause", Boolean.TRUE);
                         paused = true;
@@ -4285,6 +4708,7 @@ public final class MpvPlayer extends MoviePlayer {
                     freezeWatchdog.resetStallWindow();
                     checkState();
                     double seconds = Math.max(0, ms) / 1000.0;
+                    interpolationHealthGuard.markSeek(SystemClock.elapsedRealtime(), seconds);
                     pendingSeek.set(new PendingSeek(seconds, SystemClock.elapsedRealtime()));
                     MPVLib.command(
                             new String[] {
@@ -4307,6 +4731,7 @@ public final class MpvPlayer extends MoviePlayer {
                     freezeWatchdog.resetStallWindow();
                     checkState();
                     double seconds = Math.max(0, ms) / 1000.0;
+                    interpolationHealthGuard.markSeek(SystemClock.elapsedRealtime(), seconds);
                     pendingSeek.set(new PendingSeek(seconds, SystemClock.elapsedRealtime()));
                     MPVLib.command(
                             new String[] {
@@ -4522,7 +4947,17 @@ public final class MpvPlayer extends MoviePlayer {
         if (motionInterpolationMode > INTERPOLATION_OFF) {
             sb.append("\n视频插帧：")
                     .append(Prefs.motionInterpolationShortLabel(motionInterpolationMode))
-                    .append(motionInterpolationApplied ? "（生效中）" : "（当前帧率/倍速自动旁路省电）");
+                    .append(
+                            interpolationHealthGuard.isCircuitBroken()
+                                    ? "（时钟异常已自动回退常规同步）"
+                                    : (motionInterpolationApplied
+                                            ? String.format(
+                                                    Locale.ROOT,
+                                                    "（生效中 · %.0fHz）",
+                                                    lastAppliedDisplayRefreshHz > 0
+                                                            ? lastAppliedDisplayRefreshHz
+                                                            : 60.0)
+                                            : "（当前帧率/倍速自动旁路省电）"));
         }
         if (!lastError.isEmpty()) sb.append("\n").append(lastError);
         return sb.toString();
@@ -4741,25 +5176,185 @@ public final class MpvPlayer extends MoviePlayer {
         syncMotionInterpolationRuntime();
     }
 
+    private boolean isMotionInterpolationWanted() {
+        return motionInterpolationMode > INTERPOLATION_OFF
+                && !interpolationHealthGuard.isCircuitBroken();
+    }
+
+    private void clearDisplayFpsOverrideLocked() {
+        lastAppliedDisplayRefreshHz = 0.0;
+        try {
+            MPVLib.setPropertyDouble("display-fps-override", 0.0);
+        } catch (Throwable ignored) {
+        }
+        try {
+            MPVLib.setPropertyDouble("override-display-fps", 0.0);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void applyDynamicDisplayFpsOverrideLocked(double displayHz) {
+        if (Math.abs(displayHz - lastAppliedDisplayRefreshHz) < 0.25) return;
+        boolean applied = false;
+        try {
+            MPVLib.setPropertyDouble("display-fps-override", displayHz);
+            applied = true;
+        } catch (Throwable ignored) {
+        }
+        if (!applied) {
+            try {
+                MPVLib.setPropertyDouble("override-display-fps", displayHz);
+                applied = true;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (applied) {
+            lastAppliedDisplayRefreshHz = displayHz;
+        }
+    }
+
+    private void suspendMotionInterpolationForSurfaceDetach() {
+        main.removeCallbacks(deferredInterpolationEnableTask);
+        if (!released && initialized && motionInterpolationApplied) {
+            try {
+                MPVLib.setPropertyString("interpolation", "no");
+                MPVLib.setPropertyString("video-sync", "audio");
+                clearDisplayFpsOverrideLocked();
+            } catch (Throwable ignored) {
+            }
+        }
+        motionInterpolationApplied = false;
+        interpolationHealthGuard.markInterpolationState(
+                false, SystemClock.elapsedRealtime(), Math.max(0.0, positionSec));
+    }
+
+    private void checkInterpolationHealthOnMain(double observedPosSec) {
+        if (released || !initialized || !motionInterpolationApplied) return;
+        boolean tripped =
+                interpolationHealthGuard.evaluateTick(
+                        SystemClock.elapsedRealtime(),
+                        motionInterpolationApplied,
+                        prepared && !paused,
+                        pausedForCache,
+                        observedPosSec,
+                        durationSec,
+                        speed,
+                        avsyncSec);
+        if (tripped) {
+            tripInterpolationCircuitBreaker(
+                    interpolationHealthGuard.getTripReason(), observedPosSec, durationSec);
+        }
+    }
+
+    private void tripInterpolationCircuitBreaker(
+            String reason, double observedPosSec, double observedDurSec) {
+        if (released || !initialized) return;
+        interpolationHealthGuard.trip(reason);
+        main.removeCallbacks(deferredInterpolationEnableTask);
+        motionInterpolationApplied = false;
+        eofReached = false;
+        eofObservedForLoad = false;
+        completionDispatched = false;
+        try {
+            MPVLib.setPropertyString("interpolation", "no");
+            MPVLib.setPropertyString("video-sync", "audio");
+            clearDisplayFpsOverrideLocked();
+        } catch (Throwable ignored) {
+        }
+        double safePos =
+                interpolationHealthGuard.getSafeFallbackPositionSec(observedPosSec, observedDurSec);
+        AppLog.w(
+                "MpvPlayer",
+                "Interpolation circuit breaker tripped ("
+                        + reason
+                        + "); fell back to video-sync=audio at "
+                        + String.format(Locale.ROOT, "%.2fs", safePos));
+        boolean isLive = options != null && options.optBoolean("live", false);
+        if (prepared && !isLive && observedDurSec > 4.0) {
+            try {
+                MPVLib.command(
+                        new String[] {
+                            "seek",
+                            String.format(Locale.ROOT, "%.3f", safePos),
+                            "absolute+keyframes"
+                        });
+                if (wantPlay) {
+                    MPVLib.setPropertyBoolean("pause", Boolean.FALSE);
+                    paused = false;
+                    scheduleFreezeWatchdog();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private void syncMotionInterpolationRuntime() {
         if (released || !initialized) return;
+        String activeHw =
+                (hwdecCurrent != null && !hwdecCurrent.isEmpty()) ? hwdecCurrent : configuredHwdec;
+        boolean zeroCopyHwdec = isZeroCopyMediaCodecHwdec(activeHw);
+
+        // Enforce hwdec=mediacodec-copy whenever interpolation is requested so libmpv never runs
+        // temporal interpolation against single-slot OES zero-copy MediaCodec textures.
+        if (isMotionInterpolationWanted()
+                && shouldActivateTemporalInterpolation(motionInterpolationMode, speed, containerFps)
+                && zeroCopyHwdec
+                && !"no".equalsIgnoreCase(configuredHwdec)) {
+            boolean wasActiveZeroCopy = "mediacodec".equalsIgnoreCase(hwdecCurrent);
+            configuredHwdec = "mediacodec-copy";
+            try {
+                MPVLib.setPropertyString("hwdec", "mediacodec-copy");
+                if (wasActiveZeroCopy && prepared && positionSec >= 0.0) {
+                    boolean isLive = options != null && options.optBoolean("live", false);
+                    if (!isLive) {
+                        MPVLib.command(
+                                new String[] {
+                                    "seek",
+                                    String.format(Locale.ROOT, "%.3f", Math.max(0.0, positionSec)),
+                                    "absolute+keyframes"
+                                });
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            if (wasActiveZeroCopy) {
+                // Wait for hwdec-current observer to confirm mediacodec-copy before activating.
+                if (motionInterpolationApplied) {
+                    suspendMotionInterpolationForSurfaceDetach();
+                }
+                return;
+            }
+            zeroCopyHwdec = false;
+        }
+
+        boolean surfaceReady =
+                surfaceFirstFrameReady && hasValidAttachedSurface() && prepared && !paused;
         boolean wantActive =
-                shouldActivateTemporalInterpolation(motionInterpolationMode, speed, containerFps);
+                shouldActivateTemporalInterpolation(
+                        motionInterpolationMode,
+                        speed,
+                        containerFps,
+                        surfaceReady,
+                        interpolationHealthGuard.isCircuitBroken(),
+                        zeroCopyHwdec);
         String tscale = resolveInterpolationTscale(motionInterpolationMode);
+        double targetRefreshHz =
+                wantActive
+                        ? resolveTargetDisplayRefreshHz(
+                                DecoderRenderersFactory.resolveDisplayRefreshHz(context))
+                        : 0.0;
         if (wantActive == motionInterpolationApplied
-                && (!wantActive || tscale.equals(lastAppliedTscale))) {
+                && (!wantActive
+                        || (tscale.equals(lastAppliedTscale)
+                                && Math.abs(targetRefreshHz - lastAppliedDisplayRefreshHz)
+                                        < 0.25))) {
             return;
         }
         try {
             if (wantActive) {
-                try {
-                    MPVLib.setPropertyDouble("override-display-fps", 60.0);
-                } catch (Throwable ignored) {
-                }
-                try {
-                    MPVLib.setPropertyDouble("display-fps-override", 60.0);
-                } catch (Throwable ignored) {
-                }
+                applyDynamicDisplayFpsOverrideLocked(targetRefreshHz);
+                MPVLib.setPropertyString("tscale-clamp", "1.0");
+                MPVLib.setPropertyString("tscale-antiring", "1.0");
                 if (!tscale.isEmpty() && !tscale.equals(lastAppliedTscale)) {
                     MPVLib.setPropertyString("tscale", tscale);
                     lastAppliedTscale = tscale;
@@ -4767,19 +5362,38 @@ public final class MpvPlayer extends MoviePlayer {
                 MPVLib.setPropertyString("video-sync", "display-resample");
                 MPVLib.setPropertyString("interpolation", "yes");
                 motionInterpolationApplied = true;
+                interpolationHealthGuard.markInterpolationState(
+                        true, SystemClock.elapsedRealtime(), Math.max(0.0, positionSec));
             } else if (motionInterpolationApplied) {
                 MPVLib.setPropertyString("interpolation", "no");
                 MPVLib.setPropertyString("video-sync", "audio");
+                clearDisplayFpsOverrideLocked();
                 motionInterpolationApplied = false;
+                interpolationHealthGuard.markInterpolationState(
+                        false, SystemClock.elapsedRealtime(), Math.max(0.0, positionSec));
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    @Override
+    public boolean isMotionInterpolationActive() {
+        return motionInterpolationApplied;
+    }
+
+    @Override
+    public int activeMotionInterpolationMode() {
+        return motionInterpolationMode;
     }
 
     public void setMotionInterpolationMode(final int nextMode) {
         onMain(
                 () -> {
                     motionInterpolationMode = Prefs.clampMotionInterpolationMode(nextMode);
+                    if (motionInterpolationMode > INTERPOLATION_OFF) {
+                        interpolationHealthGuard.resetForNewLoad(
+                                SystemClock.elapsedRealtime(), Math.max(0.0, positionSec));
+                    }
                     if (!released && initialized) {
                         syncMotionInterpolationRuntime();
                     }
@@ -5229,6 +5843,7 @@ public final class MpvPlayer extends MoviePlayer {
         fdProbeGeneration++;
         fdLeakWatchdog.reset();
         main.removeCallbacks(freezeWatchdogTick);
+        main.removeCallbacks(deferredInterpolationEnableTask);
         if (audio != null && focusHeld) {
             audio.abandonAudioFocus(focusChange);
             focusHeld = false;

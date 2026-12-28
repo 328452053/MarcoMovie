@@ -1,11 +1,15 @@
 package com.pilipala.marcomovie;
 
 import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
@@ -16,6 +20,7 @@ import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.text.TextPaint;
 import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
@@ -105,6 +110,143 @@ final class MobileFavoritePostcard {
             next = (next + 1) % STYLE_COUNT;
         }
         return next;
+    }
+
+    /**
+     * Pure-JVM deterministic collectible postcard style assignment for persisted Favorites so each
+     * item keeps a stable designer card motif across list scrolls and deck re-renders.
+     */
+    static int styleForFavoriteKey(String site, String id, String title) {
+        String key =
+                (site == null ? "" : site.trim())
+                        + "|"
+                        + (id == null ? "" : id.trim())
+                        + "|"
+                        + (title == null ? "" : title.trim());
+        int h = 0x811C9DC5;
+        for (int i = 0; i < key.length(); i++) {
+            h ^= key.charAt(i);
+            h *= 0x01000193;
+        }
+        return Math.floorMod(h, STYLE_COUNT);
+    }
+
+    static String styleName(int style) {
+        switch (Math.floorMod(style, STYLE_COUNT)) {
+            case STYLE_WAVY_POSTAGE_STAMP:
+                return "波浪邮票";
+            case STYLE_CINEMA_TICKET_STUB:
+                return "影院票根";
+            case STYLE_VINTAGE_AIR_MAIL:
+                return "复古航空信";
+            case STYLE_FILM_FRAME_CARD:
+            default:
+                return "35mm 胶片";
+        }
+    }
+
+    /**
+     * Creates a reusable, smoothly anti-aliased collectible postcard card suitable for both the
+     * Favorites gallery grid and the interactive stacked postcard deck.
+     */
+    static FrameLayout createCollectibleCard(
+            final MainActivity a,
+            int style,
+            String title,
+            String stampMeta,
+            String posterUrl,
+            int cardWidthPx,
+            int cardHeightPx,
+            int shadowPadPx,
+            View.OnClickListener onTap,
+            View.OnLongClickListener onLongPress,
+            Runnable onRemoveTap) {
+        FrameLayout wrap = new FrameLayout(a);
+        wrap.setTag("favorite-postcard-card");
+        wrap.setClipChildren(false);
+        wrap.setClipToPadding(false);
+
+        int safeW = Math.max(a.dp(180), cardWidthPx);
+        int safeH = Math.max(a.dp(112), cardHeightPx);
+        int safePad = Math.max(0, shadowPadPx);
+        String stamp =
+                (stampMeta != null && !stampMeta.trim().isEmpty())
+                        ? stampMeta.trim()
+                        : formatTodayStamp();
+
+        final PostcardCanvasView canvasView =
+                new PostcardCanvasView(a, style, title, stamp, null, safePad);
+        canvasView.setTag("favorite-postcard-canvas");
+        wrap.addView(
+                canvasView,
+                new FrameLayout.LayoutParams(
+                        safeW + safePad * 2, safeH + safePad * 2, Gravity.CENTER));
+
+        // Lightweight hidden ImageView hook so ImageLoader caches & resumes posters cleanly
+        if (posterUrl != null && !posterUrl.trim().isEmpty()) {
+            ImageView hook =
+                    new ImageView(a) {
+                        @Override
+                        public void setImageBitmap(Bitmap bm) {
+                            super.setImageBitmap(bm);
+                            if (bm != null && !bm.isRecycled()) {
+                                canvasView.setPosterBitmap(bm);
+                            }
+                        }
+
+                        @Override
+                        public void setImageDrawable(Drawable drawable) {
+                            super.setImageDrawable(drawable);
+                            if (drawable instanceof BitmapDrawable) {
+                                Bitmap b = ((BitmapDrawable) drawable).getBitmap();
+                                if (b != null && !b.isRecycled()) {
+                                    canvasView.setPosterBitmap(b);
+                                }
+                            }
+                        }
+                    };
+            hook.setVisibility(View.INVISIBLE);
+            hook.setAlpha(0f);
+            wrap.addView(hook, new FrameLayout.LayoutParams(1, 1));
+            a.poster(posterUrl, hook);
+        }
+
+        if (onRemoveTap != null) {
+            FrameLayout favBadge = new FrameLayout(a);
+            favBadge.setTag("favorite-postcard-remove");
+            favBadge.setContentDescription("取消收藏");
+            favBadge.setBackground(a.bg(0x9412141A, 999));
+            MobileIcons.IconView heartIc =
+                    MobileIcons.create(a, MobileIcons.IC_HEART_FILLED, 13.5f, 0xFFFF3B5C);
+            favBadge.addView(
+                    heartIc,
+                    new FrameLayout.LayoutParams(a.dp(13.5f), a.dp(13.5f), Gravity.CENTER));
+            MobileMotion.bindPress(favBadge, 0.88f);
+            favBadge.setOnClickListener(v -> onRemoveTap.run());
+            FrameLayout.LayoutParams bLp =
+                    new FrameLayout.LayoutParams(a.dp(28), a.dp(28), Gravity.TOP | Gravity.LEFT);
+            bLp.leftMargin = safePad + a.dp(10);
+            bLp.topMargin = safePad + a.dp(10);
+            wrap.addView(favBadge, bLp);
+        }
+
+        if (onTap != null) {
+            wrap.setOnClickListener(onTap);
+        }
+        if (onLongPress != null) {
+            wrap.setOnLongClickListener(onLongPress);
+        }
+        return wrap;
+    }
+
+    private static String formatTodayStamp() {
+        Calendar cal = Calendar.getInstance();
+        return String.format(
+                Locale.US,
+                "%04d.%02d.%02d",
+                cal.get(Calendar.YEAR),
+                cal.get(Calendar.MONTH) + 1,
+                cal.get(Calendar.DAY_OF_MONTH));
     }
 
     private static float clamp01(float v) {
@@ -546,8 +688,13 @@ final class MobileFavoritePostcard {
         }
     }
 
-    /** Custom-drawn collectible Marco Movie postcard supporting all 4 iOS designer styles. */
-    private static final class PostcardCanvasView extends View {
+    /**
+     * Custom-drawn collectible Marco Movie postcard supporting all 4 iOS designer styles with
+     * smooth 8-bit anti-aliased silhouette masking ({@code PorterDuff.Mode.DST_IN}) and
+     * {@link BitmapShader} rounded-rect photography — completely eliminating {@code clipPath}
+     * jagged edges and aliasing burrs across every corner, stamp scallop, and ticket notch.
+     */
+    static final class PostcardCanvasView extends View {
         private final MainActivity a;
         private final int style;
         private final String title;
@@ -555,13 +702,20 @@ final class MobileFavoritePostcard {
         private final Drawable brandArtwork;
         private final int shadowPad;
         private Bitmap posterBitmap;
+        private BitmapShader cachedPosterShader;
+        private Bitmap cachedShaderSource;
         private float developWash = 0f;
 
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final Paint photoPaint =
+                new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+        private final Paint maskPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        private final Paint rimStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint shadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint softShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint textPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final Matrix shaderMatrix = new Matrix();
         private final Path clipPath = new Path();
-        private final Rect srcRect = new Rect();
         private final RectF dstRect = new RectF();
         private int lastW = -1, lastH = -1;
 
@@ -574,18 +728,41 @@ final class MobileFavoritePostcard {
                 int shadowPad) {
             super(a);
             this.a = a;
-            this.style = style;
-            this.title = title.isEmpty() ? "我的收藏" : title;
-            this.dateStamp = dateStamp;
+            this.style = Math.floorMod(style, STYLE_COUNT);
+            this.title = (title == null || title.trim().isEmpty()) ? "我的收藏" : title.trim();
+            this.dateStamp = dateStamp == null ? "" : dateStamp;
             this.posterBitmap = posterBitmap;
-            brandArtwork = a.getDrawable(R.drawable.brand_horizontal_for_dark);
-            this.shadowPad = shadowPad;
-            shadowPaint.setColor(0xFF141418);
-            shadowPaint.setShadowLayer(a.dp(15f), 0f, a.dp(9f), 0x8C000000);
+            this.brandArtwork = a.getDrawable(R.drawable.brand_horizontal_for_dark);
+            this.shadowPad = Math.max(0, shadowPad);
+
+            maskPaint.setColor(Color.WHITE);
+            maskPaint.setStyle(Paint.Style.FILL);
+            maskPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+
+            rimStrokePaint.setStyle(Paint.Style.STROKE);
+            rimStrokePaint.setStrokeJoin(Paint.Join.ROUND);
+            rimStrokePaint.setStrokeCap(Paint.Cap.ROUND);
+            rimStrokePaint.setStrokeWidth(Math.max(1f, a.dp(0.85f)));
+            if (Build.VERSION.SDK_INT >= 16) {
+                setLayerType(LAYER_TYPE_HARDWARE, null);
+            }
+            boolean darkCard =
+                    this.style == STYLE_CINEMA_TICKET_STUB || this.style == STYLE_FILM_FRAME_CARD;
+            rimStrokePaint.setColor(darkCard ? 0x2EFFFFFF : 0x22000000);
+
+            shadowPaint.setColor(0x01000000);
+            if (this.shadowPad > 0) {
+                float blurR = Math.min(this.shadowPad * 0.85f, a.dp(14f));
+                float dy = Math.min(this.shadowPad * 0.42f, a.dp(7f));
+                shadowPaint.setShadowLayer(blurR, 0f, dy, 0x5C000000);
+            }
+            softShadowPaint.setColor(0x16000000);
         }
 
         void setPosterBitmap(Bitmap bmp) {
             this.posterBitmap = bmp;
+            this.cachedPosterShader = null;
+            this.cachedShaderSource = null;
             invalidate();
         }
 
@@ -598,61 +775,72 @@ final class MobileFavoritePostcard {
 
         private void rebuildPerimeterClip(int w, int h) {
             clipPath.reset();
+            clipPath.setFillType(Path.FillType.WINDING);
             if (style == STYLE_WAVY_POSTAGE_STAMP) {
                 Path outer = new Path();
-                outer.addRoundRect(0f, 0f, w, h, a.dp(6), a.dp(6), Path.Direction.CW);
+                outer.addRoundRect(0f, 0f, w, h, a.dp(8f), a.dp(8f), Path.Direction.CW);
                 Path holes = new Path();
-                float r = a.dp(6.2f);
-                float step = r * 2.55f;
-                for (float x = step * 0.7f; x < w - step * 0.5f; x += step) {
-                    holes.addCircle(x, 0f, r, Path.Direction.CW);
-                    holes.addCircle(x, h, r, Path.Direction.CW);
+                float r = a.dp(5.6f);
+                float step = r * 2.65f;
+                int xCount = Math.max(3, Math.round((w - step) / step));
+                float xSpan = w - step;
+                for (int i = 0; i <= xCount; i++) {
+                    float cx = step * 0.5f + (xSpan * i) / xCount;
+                    holes.addCircle(cx, 0f, r, Path.Direction.CW);
+                    holes.addCircle(cx, h, r, Path.Direction.CW);
                 }
-                for (float y = step * 0.7f; y < h - step * 0.5f; y += step) {
-                    holes.addCircle(0f, y, r, Path.Direction.CW);
-                    holes.addCircle(w, y, r, Path.Direction.CW);
+                int yCount = Math.max(2, Math.round((h - step) / step));
+                float ySpan = h - step;
+                for (int i = 0; i <= yCount; i++) {
+                    float cy = step * 0.5f + (ySpan * i) / yCount;
+                    holes.addCircle(0f, cy, r, Path.Direction.CW);
+                    holes.addCircle(w, cy, r, Path.Direction.CW);
                 }
                 clipPath.op(outer, holes, Path.Op.DIFFERENCE);
             } else if (style == STYLE_CINEMA_TICKET_STUB) {
                 Path outer = new Path();
-                outer.addRoundRect(0f, 0f, w, h, a.dp(14), a.dp(14), Path.Direction.CW);
+                outer.addRoundRect(0f, 0f, w, h, a.dp(15f), a.dp(15f), Path.Direction.CW);
                 Path notches = new Path();
-                float nr = a.dp(10.5f);
+                float nr = a.dp(9.5f);
                 float tearX = w * 0.68f;
                 notches.addCircle(0f, h * 0.5f, nr, Path.Direction.CW);
                 notches.addCircle(w, h * 0.5f, nr, Path.Direction.CW);
-                notches.addCircle(tearX, 0f, a.dp(7f), Path.Direction.CW);
-                notches.addCircle(tearX, h, a.dp(7f), Path.Direction.CW);
+                notches.addCircle(tearX, 0f, a.dp(6.5f), Path.Direction.CW);
+                notches.addCircle(tearX, h, a.dp(6.5f), Path.Direction.CW);
                 clipPath.op(outer, notches, Path.Op.DIFFERENCE);
             } else if (style == STYLE_VINTAGE_AIR_MAIL) {
-                clipPath.addRoundRect(0f, 0f, w, h, a.dp(13), a.dp(13), Path.Direction.CW);
+                clipPath.addRoundRect(0f, 0f, w, h, a.dp(14f), a.dp(14f), Path.Direction.CW);
             } else {
-                clipPath.addRoundRect(0f, 0f, w, h, a.dp(11), a.dp(11), Path.Direction.CW);
+                clipPath.addRoundRect(0f, 0f, w, h, a.dp(13f), a.dp(13f), Path.Direction.CW);
             }
         }
 
         private void drawCenterCropPhoto(Canvas canvas, RectF box, float radiusPx) {
-            int save = canvas.save();
-            Path p = new Path();
-            p.addRoundRect(box, radiusPx, radiusPx, Path.Direction.CW);
-            canvas.clipPath(p);
             if (posterBitmap != null && !posterBitmap.isRecycled()) {
+                if (cachedPosterShader == null || cachedShaderSource != posterBitmap) {
+                    cachedPosterShader =
+                            new BitmapShader(
+                                    posterBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                    cachedShaderSource = posterBitmap;
+                }
                 int bw = posterBitmap.getWidth();
                 int bh = posterBitmap.getHeight();
-                float scale = Math.max(box.width() / bw, box.height() / bh);
-                float cropW = box.width() / scale;
-                float cropH = box.height() / scale;
-                int left = Math.max(0, Math.round((bw - cropW) * 0.5f));
-                int top = Math.max(0, Math.round((bh - cropH) * 0.25f));
-                srcRect.set(
-                        left,
-                        top,
-                        Math.min(bw, left + Math.round(cropW)),
-                        Math.min(bh, top + Math.round(cropH)));
-                paint.reset();
-                paint.setAntiAlias(true);
-                paint.setFilterBitmap(true);
-                canvas.drawBitmap(posterBitmap, srcRect, box, paint);
+                float scale =
+                        Math.max(box.width() / Math.max(1, bw), box.height() / Math.max(1, bh));
+                float dx = box.left + (box.width() - bw * scale) * 0.5f;
+                float dy = box.top + (box.height() - bh * scale) * 0.24f;
+                shaderMatrix.reset();
+                shaderMatrix.setScale(scale, scale);
+                shaderMatrix.postTranslate(dx, dy);
+                cachedPosterShader.setLocalMatrix(shaderMatrix);
+                photoPaint.setShader(cachedPosterShader);
+                photoPaint.setAlpha(255);
+                if (radiusPx > 0.5f) {
+                    canvas.drawRoundRect(box, radiusPx, radiusPx, photoPaint);
+                } else {
+                    canvas.drawRect(box, photoPaint);
+                }
+                photoPaint.setShader(null);
             } else {
                 paint.reset();
                 paint.setAntiAlias(true);
@@ -665,16 +853,32 @@ final class MobileFavoritePostcard {
                                 0xFF2B3242,
                                 0xFF151822,
                                 Shader.TileMode.CLAMP));
-                canvas.drawRect(box, paint);
+                if (radiusPx > 0.5f) {
+                    canvas.drawRoundRect(box, radiusPx, radiusPx, paint);
+                } else {
+                    canvas.drawRect(box, paint);
+                }
                 paint.setShader(null);
             }
             if (developWash > 0.01f) {
                 paint.reset();
+                paint.setAntiAlias(true);
                 paint.setColor(
                         MobileTheme.withAlpha(0xFFFFF8E8, Math.round(255f * clamp01(developWash))));
-                canvas.drawRect(box, paint);
+                if (radiusPx > 0.5f) {
+                    canvas.drawRoundRect(box, radiusPx, radiusPx, paint);
+                } else {
+                    canvas.drawRect(box, paint);
+                }
             }
-            canvas.restoreToCount(save);
+            if (radiusPx > 0.5f) {
+                paint.reset();
+                paint.setAntiAlias(true);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(Math.max(0.8f, a.dp(0.6f)));
+                paint.setColor(0x1E000000);
+                canvas.drawRoundRect(box, radiusPx, radiusPx, paint);
+            }
         }
 
         private void drawBrandStamp(
@@ -752,10 +956,27 @@ final class MobileFavoritePostcard {
 
             int saveOuter = canvas.save();
             canvas.translate(shadowPad, shadowPad);
-            // Silhouette-accurate drop shadow matching stamp perforations & ticket notches
-            canvas.drawPath(clipPath, shadowPaint);
-            int save = canvas.save();
-            canvas.clipPath(clipPath);
+
+            // 1. Soft silhouette-accurate shadow (zero harsh outline bleed)
+            if (shadowPad > 0) {
+                if (Build.VERSION.SDK_INT >= 28) {
+                    canvas.drawPath(clipPath, shadowPaint);
+                } else {
+                    canvas.save();
+                    canvas.translate(0f, a.dp(3.5f));
+                    softShadowPaint.setColor(0x1E000000);
+                    canvas.drawPath(clipPath, softShadowPaint);
+                    canvas.translate(0f, a.dp(2.5f));
+                    softShadowPaint.setColor(0x10000000);
+                    canvas.drawPath(clipPath, softShadowPaint);
+                    canvas.restore();
+                }
+            }
+
+            // 2. Render full postcard inside an offscreen layer and apply 8-bit anti-aliased
+            //    DST_IN silhouette mask so rounded corners, stamp scallops, and ticket notches
+            //    have silky-smooth edges with ZERO clipPath aliasing / burrs.
+            int cardLayer = canvas.saveLayer(0f, 0f, w, h, null);
             if (style == STYLE_WAVY_POSTAGE_STAMP) {
                 drawWavyPostageStamp(canvas, w, h);
             } else if (style == STYLE_CINEMA_TICKET_STUB) {
@@ -765,7 +986,11 @@ final class MobileFavoritePostcard {
             } else {
                 drawFilmFrameCard(canvas, w, h);
             }
-            canvas.restoreToCount(save);
+            canvas.drawPath(clipPath, maskPaint);
+            canvas.restoreToCount(cardLayer);
+
+            // 3. Subtle anti-aliased hairline rim matching card silhouette
+            canvas.drawPath(clipPath, rimStrokePaint);
             canvas.restoreToCount(saveOuter);
         }
 
@@ -1158,32 +1383,35 @@ final class MobileFavoritePostcard {
                             thumbT + pad,
                             thumbL + thumbW - pad,
                             thumbT + thumbH - pad);
-            int save = canvas.save();
-            Path tp = new Path();
-            tp.addRoundRect(innerThumb, a.dp(4), a.dp(4), Path.Direction.CW);
-            canvas.clipPath(tp);
+            float thumbR = a.dp(4.2f);
             if (posterBitmap != null && !posterBitmap.isRecycled()) {
                 int bw = posterBitmap.getWidth(), bh = posterBitmap.getHeight();
-                float sc = Math.max(innerThumb.width() / bw, innerThumb.height() / bh);
-                float cw = innerThumb.width() / sc, ch = innerThumb.height() / sc;
-                int sl = Math.max(0, Math.round((bw - cw) * 0.5f));
-                int st = Math.max(0, Math.round((bh - ch) * 0.25f));
-                srcRect.set(
-                        sl,
-                        st,
-                        Math.min(bw, sl + Math.round(cw)),
-                        Math.min(bh, st + Math.round(ch)));
+                float sc =
+                        Math.max(
+                                innerThumb.width() / Math.max(1, bw),
+                                innerThumb.height() / Math.max(1, bh));
+                Matrix tm = new Matrix();
+                tm.setScale(sc, sc);
+                tm.postTranslate(
+                        innerThumb.left + (innerThumb.width() - bw * sc) * 0.5f,
+                        innerThumb.top + (innerThumb.height() - bh * sc) * 0.25f);
+                BitmapShader sh =
+                        new BitmapShader(
+                                posterBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                sh.setLocalMatrix(tm);
                 paint.reset();
                 paint.setAntiAlias(true);
                 paint.setFilterBitmap(true);
                 paint.setAlpha(a255);
-                canvas.drawBitmap(posterBitmap, srcRect, innerThumb, paint);
+                paint.setShader(sh);
+                canvas.drawRoundRect(innerThumb, thumbR, thumbR, paint);
+                paint.setShader(null);
             } else {
                 paint.reset();
+                paint.setAntiAlias(true);
                 paint.setColor(MobileTheme.withAlpha(0xFF23252C, a255));
-                canvas.drawRect(innerThumb, paint);
+                canvas.drawRoundRect(innerThumb, thumbR, thumbR, paint);
             }
-            canvas.restoreToCount(save);
 
             // Right pink heart circle (28dp)
             float badgeR = a.dp(14);

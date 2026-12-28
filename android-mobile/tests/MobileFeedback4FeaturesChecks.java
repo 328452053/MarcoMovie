@@ -204,8 +204,8 @@ public final class MobileFeedback4FeaturesChecks {
             }
         }
         check(
-                clusters.size() == 3 && totalEntries == 7 && seenSubs.size() == 7,
-                "F2: MobileSettingsScreen root overview has 3 clusters covering all 7 sub-pages with zero duplication");
+                clusters.size() == 4 && totalEntries == 10 && seenSubs.size() == 10,
+                "F2: MobileSettingsScreen root overview has 4 intuitive clusters covering all 10 single-purpose sub-pages with zero duplication");
         check(
                 MobileSettingsIndex.hasUniqueKeys(),
                 "F2: MobileSettingsIndex has globally unique setting keys");
@@ -685,8 +685,10 @@ public final class MobileFeedback4FeaturesChecks {
                         && inlineSrc.contains("已同步跨源进度")
                         && ctrlSrc.contains("lookupSavedBookmarkResult(")
                         && controlsSrc.contains("findMatchingEpisodeForLineSwitch(")
-                        && homeSrc.contains("CrossSourceHistoryMerger.collapseForDisplay(")
-                        && libSrc.contains("CrossSourceHistoryMerger.collapseForDisplay(")
+                        && (homeSrc.contains("CrossSourceHistoryMerger.collapseForDisplay(")
+                                || homeSrc.contains("a.collapsedWatchHistory("))
+                        && (libSrc.contains("CrossSourceHistoryMerger.collapseForDisplay(")
+                                || libSrc.contains("a.collapsedWatchHistory("))
                         && posterSrc.contains("DOUBAN_SUBJECT_ID_CACHE")
                         && syncSrc.contains("\"tmdbKey\""),
                 "F4 wiring: Detail, InlinePlayer, PlaybackController, PlaybackControls, Home, Library, ImmersivePoster, and CloudSync are all connected");

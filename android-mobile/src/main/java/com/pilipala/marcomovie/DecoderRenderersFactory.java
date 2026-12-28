@@ -300,24 +300,6 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
         return false;
     }
 
-    static boolean hasDisplayHdrSupport(Context context) {
-        if (context == null || Build.VERSION.SDK_INT < 24) return false;
-        try {
-            android.hardware.display.DisplayManager dm =
-                    (android.hardware.display.DisplayManager)
-                            context.getSystemService(Context.DISPLAY_SERVICE);
-            if (dm == null) return false;
-            android.view.Display display = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY);
-            if (display == null) return false;
-            android.view.Display.HdrCapabilities caps = display.getHdrCapabilities();
-            if (caps == null) return false;
-            int[] types = caps.getSupportedHdrTypes();
-            return types != null && types.length > 0;
-        } catch (Throwable ignored) {
-        }
-        return false;
-    }
-
     static ColorInfo normalizeBaseLayerColorInfo(
             ColorInfo existing, int dvProfile, int compatibilityId) {
         int defaultSpace = C.COLOR_SPACE_BT2020;

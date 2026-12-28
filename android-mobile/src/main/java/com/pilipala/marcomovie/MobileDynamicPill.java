@@ -62,6 +62,164 @@ final class MobileDynamicPill {
     static final int SWIPE_MODE_UP_NEXT_DOWN_PREV = 1;
     static final int SWIPE_MODE_DOWN_NEXT_UP_PREV = 2;
 
+    static final long ARC_FAN_LONG_PRESS_MS = 310L;
+    static final long ARC_FAN_STAGGER_MS = 58L;
+
+    /**
+     * Pure-JVM geometry descriptor for one card fanned upward along the macOS-Dock / HarmonyOS
+     * {@code Deck.ts} curved arc above the Dynamic Pill.
+     */
+    static final class ArcFanSlot {
+        final int slotIndex;
+        final int order;
+        final float centerX;
+        final float centerY;
+        final float cardWidth;
+        final float cardHeight;
+        final float angleDeg;
+
+        ArcFanSlot(
+                int slotIndex,
+                int order,
+                float centerX,
+                float centerY,
+                float cardWidth,
+                float cardHeight,
+                float angleDeg) {
+            this.slotIndex = slotIndex;
+            this.order = order;
+            this.centerX = centerX;
+            this.centerY = centerY;
+            this.cardWidth = cardWidth;
+            this.cardHeight = cardHeight;
+            this.angleDeg = angleDeg;
+        }
+    }
+
+    /**
+     * Pure-JVM curved arc fan layout aligned with HarmonyOS {@code Deck.ts} and iOS {@code
+     * DynamicPillDeckMath}: fans all non-front cards upward out from behind the bottom pill along
+     * a graceful curved arc with progressive bank angle, strictly clamped inside viewport margins,
+     * with a compact 2-column fallback on ultra-short landscape windows.
+     */
+    static ArcFanSlot[] computeArcFanSlots(
+            int activeFrontSlot,
+            int totalSlots,
+            float stageW,
+            float stageH,
+            float pillCenterX,
+            float pillTopY,
+            float cardW,
+            float cardH,
+            float safeTopPx,
+            float marginPx) {
+        int safeTotal = Math.max(2, totalSlots);
+        int count = safeTotal - 1;
+        float w = Math.max(180f, Float.isFinite(stageW) ? stageW : 1080f);
+        float h = Math.max(240f, Float.isFinite(stageH) ? stageH : 2400f);
+        float margin = Math.max(6f, Float.isFinite(marginPx) ? marginPx : 12f);
+        float safeTop = Math.max(margin, Float.isFinite(safeTopPx) ? safeTopPx : 48f);
+        float cw =
+                Math.max(120f, Math.min(w - margin * 2.4f, Float.isFinite(cardW) ? cardW : 240f));
+        float ch = Math.max(36f, Float.isFinite(cardH) ? cardH : 52f);
+        float anchorX =
+                Float.isFinite(pillCenterX)
+                        ? Math.max(
+                                margin + cw * 0.5f, Math.min(w - margin - cw * 0.5f, pillCenterX))
+                        : w * 0.5f;
+        float anchorTopY =
+                Float.isFinite(pillTopY)
+                        ? Math.max(safeTop + ch * 1.4f, Math.min(h - margin, pillTopY))
+                        : h - ch * 2f;
+
+        ArcFanSlot[] out = new ArcFanSlot[count];
+        float topHintClearance = safeTop + Math.max(ch * 1.15f, 44f);
+        float baseY = anchorTopY - ch * 0.72f - margin * 1.15f;
+        float availSpan = Math.max(0f, baseY - topHintClearance);
+
+        // Compact 2-column curved fan on ultra-short landscape / split-screen windows
+        if (availSpan < ch * 2.15f && w >= cw * 1.95f) {
+            float compactW = Math.min(cw, (w - margin * 3f) * 0.48f);
+            float colGap = Math.max(margin, compactW * 0.08f);
+            int rows = (count + 1) / 2;
+            float rowStep =
+                    Math.max(ch * 1.05f, Math.min(ch * 1.25f, availSpan / Math.max(1, rows)));
+            for (int i = 0; i < count; i++) {
+                int slotIdx = offsetWidgetSlot(activeFrontSlot, i + 1, safeTotal);
+                int col = i % 2;
+                int row = i / 2;
+                float cx =
+                        w * 0.5f
+                                + (col == 0
+                                        ? -(compactW * 0.5f + colGap * 0.5f)
+                                        : (compactW * 0.5f + colGap * 0.5f));
+                float cy = Math.max(topHintClearance, baseY - row * rowStep);
+                float angle = (col == 0 ? -4.5f : 4.5f) * (1f + row * 0.35f);
+                out[i] = new ArcFanSlot(slotIdx, i, cx, cy, compactW, ch, angle);
+            }
+            return out;
+        }
+
+        // Standard single-arc HarmonyOS / iOS upward fan
+        float idealStepY = ch * 1.34f;
+        float stepY = count <= 1 ? 0f : Math.min(idealStepY, availSpan / (count - 1));
+        float bowSign = anchorX > w * 0.54f ? -1f : 1f;
+        float maxBow = Math.max(0f, Math.min(w * 0.14f, (w - cw) * 0.5f - margin));
+
+        for (int i = 0; i < count; i++) {
+            int slotIdx = offsetWidgetSlot(activeFrontSlot, i + 1, safeTotal);
+            float t = count <= 1 ? 0f : (i / (float) (count - 1));
+            float curve = 0.08f + 0.92f * (float) Math.pow(t, 1.32);
+            float rawCx = anchorX + bowSign * maxBow * curve;
+            float angleDeg = bowSign * (3.2f + 11.4f * t);
+            double rad = Math.toRadians(Math.abs(angleDeg));
+            float halfProjW = (float) (cw * 0.5 * Math.cos(rad) + ch * 0.5 * Math.sin(rad));
+            float minCx = margin + halfProjW;
+            float maxCx = Math.max(minCx, w - margin - halfProjW);
+            float cx = Math.max(minCx, Math.min(maxCx, rawCx));
+            float cy = Math.max(topHintClearance, baseY - i * stepY);
+            out[i] = new ArcFanSlot(slotIdx, i, cx, cy, cw, ch, angleDeg);
+        }
+        return out;
+    }
+
+    /**
+     * Pure-JVM rotated bounding-box hit-tester for continuous slide-up thumb scrubbing across the
+     * curved arc fan. Returns index into {@code slots} ({@code 0..slots.length-1}) or {@code -1}.
+     */
+    static int hitTestArcFan(ArcFanSlot[] slots, float fingerX, float fingerY, float hitPadPx) {
+        if (slots == null
+                || slots.length == 0
+                || !Float.isFinite(fingerX)
+                || !Float.isFinite(fingerY)) {
+            return -1;
+        }
+        float pad = Math.max(0f, Float.isFinite(hitPadPx) ? hitPadPx : 12f);
+        int bestIdx = -1;
+        float bestDistSq = Float.MAX_VALUE;
+        for (int i = 0; i < slots.length; i++) {
+            ArcFanSlot s = slots[i];
+            if (s == null) continue;
+            float dx = fingerX - s.centerX;
+            float dy = fingerY - s.centerY;
+            double rad = Math.toRadians(-s.angleDeg);
+            float cos = (float) Math.cos(rad);
+            float sin = (float) Math.sin(rad);
+            float lx = dx * cos - dy * sin;
+            float ly = dx * sin + dy * cos;
+            float halfW = s.cardWidth * 0.5f + pad * 1.4f;
+            float halfH = s.cardHeight * 0.5f + pad;
+            if (Math.abs(lx) <= halfW && Math.abs(ly) <= halfH) {
+                float dSq = dx * dx + dy * dy;
+                if (dSq < bestDistSq) {
+                    bestDistSq = dSq;
+                    bestIdx = i;
+                }
+            }
+        }
+        return bestIdx;
+    }
+
     private static volatile int activeSlot = SLOT_BRAND;
     private static volatile boolean pendingAutoShowResume = false;
 
@@ -86,6 +244,15 @@ final class MobileDynamicPill {
         if (delta == 0) return safe;
         int step = delta > 0 ? 1 : -1;
         return (safe + step + WIDGET_COUNT) % WIDGET_COUNT;
+    }
+
+    /**
+     * Pure-JVM cyclic multi-slot offset helper returning the distinct underlying card at depth
+     * {@code offset} behind {@code currentSlot} (never clamping offsets &gt; 1 to +1).
+     */
+    static int offsetWidgetSlot(int currentSlot, int offset, int totalSlots) {
+        int safeTotal = Math.max(1, totalSlots);
+        return (((currentSlot + offset) % safeTotal) + safeTotal) % safeTotal;
     }
 
     /**
@@ -364,7 +531,7 @@ final class MobileDynamicPill {
             case SLOT_SOURCE:
                 return "快捷换源";
             case SLOT_CLOUD:
-                return "云盘中心";
+                return "配置中心";
             case SLOT_FAVORITES:
                 return "追剧收藏";
             case SLOT_BRAND:
@@ -720,6 +887,7 @@ final class MobileDynamicPill {
         private boolean lastBoundUcTvReady = false;
         private String lastBoundFavoritesRaw = null;
         private List<Favorites.Entry> cachedFavorites = java.util.Collections.emptyList();
+        private ArcFanOverlay arcFanOverlay;
 
         Controller(
                 MobileRootShell shell,
@@ -865,9 +1033,10 @@ final class MobileDynamicPill {
                     });
             collapsedBrandPill.setOnLongClickListener(
                     v -> {
-                        performTickHaptic();
-                        setCollapsed(false, true);
-                        shell.scrollActivePageToTop();
+                        if (collapsed) {
+                            setCollapsed(false, false);
+                        }
+                        openArcFanShowcase(false);
                         return true;
                     });
             collapsedBrandPill.setAlpha(0f);
@@ -1163,7 +1332,7 @@ final class MobileDynamicPill {
                             dark ? 0x1AFFFFFF : 0x2A047857);
             FrameLayout cldBadge =
                     createGlassMedallion(
-                            MobileIcons.IC_NETDISK,
+                            MobileIcons.IC_SLIDERS,
                             dark ? 0xFF6EE7B7 : 0xFF059669,
                             dark ? 0x2E34D399 : 0x1F059669,
                             dark ? 0x586EE7B7 : 0x38059669);
@@ -1172,13 +1341,13 @@ final class MobileDynamicPill {
             cloudCard.addView(cldBadge, cbLp);
 
             LinearLayout cCol = a.vertical();
-            cloudTitleView = a.text("云盘中心", 12.4f, titleInk);
+            cloudTitleView = a.text("配置中心", 12.4f, titleInk);
             cloudTitleView.setTypeface(null, Typeface.BOLD);
             cloudTitleView.setSingleLine(true);
             cloudTitleView.setIncludeFontPadding(false);
             cloudTitleView.setEllipsize(TextUtils.TruncateAt.END);
             cCol.addView(cloudTitleView);
-            cloudSubView = a.text("11 家网盘与个人资源库卡包", 9.6f, dark ? 0xC4C9F6E5 : 0xFF3F6B5D);
+            cloudSubView = a.text("进入订阅源自带配置中心", 9.6f, dark ? 0xC4C9F6E5 : 0xFF3F6B5D);
             cloudSubView.setSingleLine(true);
             cloudSubView.setIncludeFontPadding(false);
             cloudSubView.setEllipsize(TextUtils.TruncateAt.END);
@@ -1188,7 +1357,7 @@ final class MobileDynamicPill {
 
             cloudStatusBadge =
                     createMicroBadge(
-                            "卡包",
+                            "配置",
                             dark ? 0xFFD1FAE5 : 0xFF047857,
                             dark ? 0x2E34D399 : 0x24059669,
                             dark ? 0x586EE7B7 : 0x3C059669);
@@ -1200,9 +1369,7 @@ final class MobileDynamicPill {
             cardTapActions[SLOT_CLOUD] =
                     () ->
                             a.ui.post(
-                                    () ->
-                                            MobileWalletCardDeck.show(
-                                                    a, MobileWalletCardDeck.TAB_NETDISK));
+                                    () -> MobileRootShell.openSubscriptionConfigCenter(a, shell));
 
             // Card 4: Favorites / Watchlist Quick Entry (Light: Amber-Ivory Ceramic / Dark: Warm
             // Bronze)
@@ -1446,16 +1613,19 @@ final class MobileDynamicPill {
                         totalSites > 0 ? String.format(Locale.US, "%d 站", totalSites) : "换源");
             }
 
-            if (drives != lastBoundDriveCount || ucTvReady != lastBoundUcTvReady) {
-                lastBoundDriveCount = drives;
+            List<Cms.Site> cfgSites = SourceController.findSubscriptionConfigSites(a);
+            int cfgCount = cfgSites.size();
+            if (cfgCount != lastBoundDriveCount || ucTvReady != lastBoundUcTvReady) {
+                lastBoundDriveCount = cfgCount;
                 lastBoundUcTvReady = ucTvReady;
-                cloudTitleView.setText("云盘中心");
+                cloudTitleView.setText("配置中心");
                 cloudSubView.setText(
-                        ucTvReady
-                                ? "已开 UC TV 多端加速 · 自动同步"
-                                : (drives > 0 ? "管理网盘 Cookie 与多端加速" : "登录夸克 / UC / 阿里云盘"));
-                cloudStatusBadge.setText(
-                        ucTvReady ? "多端加速" : (drives > 0 ? ("已登 " + drives) : "去登录"));
+                        cfgCount > 0
+                                ? (cfgCount == 1
+                                        ? ("直达 " + cfgSites.get(0).name)
+                                        : ("已识别 " + cfgCount + " 个订阅内置配置站"))
+                                : "进入订阅源内置配置中心");
+                cloudStatusBadge.setText(cfgCount > 0 ? (cfgCount + " 站") : "配置");
             }
 
             if (favRaw != null && !favRaw.equals(lastBoundFavoritesRaw)) {
@@ -1675,6 +1845,50 @@ final class MobileDynamicPill {
             syncActiveTab(MobileRootShell.activeTab);
         }
 
+        boolean isArcFanOpen() {
+            return arcFanOverlay != null && UiCompat.isAttached(arcFanOverlay);
+        }
+
+        boolean dismissArcFan(boolean animate) {
+            if (arcFanOverlay == null) return false;
+            arcFanOverlay.dismiss(animate);
+            return true;
+        }
+
+        private void openArcFanShowcase(boolean heldByLongPress) {
+            if (shell == null || shell.shellRoot == null || a.isFinishing()) return;
+            if (isArcFanOpen()) return;
+            bindLiveCardDataIfChanged();
+            performLongPressHaptic();
+            ArcFanOverlay overlay = new ArcFanOverlay(a, heldByLongPress);
+            arcFanOverlay = overlay;
+            shell.shellRoot.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+            UiCompat.setElevation(overlay, a.dp(34f));
+            overlay.animateOpen();
+        }
+
+        private void selectSlotFromArcFan(int targetSlot) {
+            int safe = ((targetSlot % WIDGET_COUNT) + WIDGET_COUNT) % WIDGET_COUNT;
+            int prev = activeSlot;
+            activeSlot = safe;
+            performTickHaptic();
+            if (prev != safe) {
+                deckView.animateProgrammaticSwitch(prev, safe, 0f, -1f);
+            } else {
+                deckView.layoutIdleStack(safe);
+            }
+            if (safe == SLOT_BRAND) {
+                triggerBrandHintFade();
+            }
+        }
+
+        private void performLongPressHaptic() {
+            try {
+                pillBody.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            } catch (Throwable ignored) {
+            }
+        }
+
         private void performTickHaptic() {
             try {
                 int code = Build.VERSION.SDK_INT >= 34 ? 26 : HapticFeedbackConstants.CLOCK_TICK;
@@ -1696,6 +1910,607 @@ final class MobileDynamicPill {
                 }
             }
             return sb.length() == 0 ? "点击继续观看" : sb.toString();
+        }
+
+        /**
+         * Builds a crisp standalone visual replica of widget card {@code slot} for the curved arc
+         * fan overlay without detaching or flickering the live cards inside the bottom pill.
+         */
+        private LinearLayout buildArcFanCardView(int slot) {
+            MobileTheme.Palette p = MobileTheme.of(a);
+            boolean dark = p.isDark;
+            int titleInk = dark ? 0xFFFFFFFF : 0xFF0F172A;
+
+            switch (slot) {
+                case SLOT_BRAND:
+                    {
+                        LinearLayout card =
+                                createTactileCardShell(
+                                        dark,
+                                        "arc-fan-card-brand",
+                                        dark ? 0xFF2D3346 : 0xFFFFFFFF,
+                                        dark ? 0xFF1B202E : 0xFFF6F8FC,
+                                        dark ? 0xFF11141E : 0xFFE8EEF7,
+                                        dark ? 0x4293C5FD : 0x2660A5FA,
+                                        dark ? 0x5AFFFFFF : 0xFFFFFFFF,
+                                        dark ? 0x1AFFFFFF : 0x260F172A);
+                        card.setGravity(Gravity.CENTER);
+                        ImageView wm = new ImageView(a);
+                        wm.setImageResource(
+                                dark
+                                        ? R.drawable.brand_horizontal_for_dark
+                                        : R.drawable.brand_horizontal_for_light);
+                        wm.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                        wm.setAdjustViewBounds(true);
+                        card.addView(wm, new LinearLayout.LayoutParams(-2, a.dp(24f)));
+                        return card;
+                    }
+                case SLOT_RESUME:
+                    {
+                        LinearLayout card =
+                                createTactileCardShell(
+                                        dark,
+                                        "arc-fan-card-resume",
+                                        dark ? 0xFF422130 : 0xFFFFFDFE,
+                                        dark ? 0xFF271722 : 0xFFFDF1F4,
+                                        dark ? 0xFF16111B : 0xFFF4DFE6,
+                                        dark ? 0x4EFF5A79 : 0x2AFF4D6D,
+                                        dark ? 0x58FFB3C2 : 0xFFFFFFFF,
+                                        dark ? 0x1AFFFFFF : 0x2C9F1239);
+                        if (cachedLatestHistory != null
+                                && cachedLatestHistory.poster != null
+                                && !cachedLatestHistory.poster.trim().isEmpty()) {
+                            FrameLayout artBox = new FrameLayout(a);
+                            GradientDrawable artBg = new GradientDrawable();
+                            artBg.setColor(dark ? 0xFF1D1520 : 0xFFF3E5EA);
+                            artBg.setCornerRadius(a.dp(8f));
+                            artBg.setStroke(
+                                    MobileTheme.hairlinePx(a), dark ? 0x4DFFFFFF : 0x269F1239);
+                            artBox.setBackground(artBg);
+                            if (Build.VERSION.SDK_INT >= 21) {
+                                artBox.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+                                UiCompat.setClipToOutline(artBox, true);
+                            }
+                            ImageView pv = new ImageView(a);
+                            pv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                            artBox.addView(pv, new FrameLayout.LayoutParams(-1, -1));
+                            a.poster(cachedLatestHistory.poster, pv);
+                            LinearLayout.LayoutParams alp =
+                                    new LinearLayout.LayoutParams(a.dp(24), a.dp(30));
+                            alp.rightMargin = a.dp(8);
+                            card.addView(artBox, alp);
+                        } else {
+                            FrameLayout badge =
+                                    createGlassMedallion(
+                                            MobileIcons.IC_PLAY,
+                                            dark ? 0xFFFF8CA2 : 0xFFE11D48,
+                                            dark ? 0x30FF5A79 : 0x1EE11D48,
+                                            dark ? 0x58FF8CA2 : 0x38E11D48);
+                            LinearLayout.LayoutParams blp =
+                                    new LinearLayout.LayoutParams(a.dp(26), a.dp(26));
+                            blp.rightMargin = a.dp(8);
+                            card.addView(badge, blp);
+                        }
+                        LinearLayout col = a.vertical();
+                        TextView tvT =
+                                a.text(
+                                        resumeTitleView != null
+                                                ? String.valueOf(resumeTitleView.getText())
+                                                : "继续观看",
+                                        12.4f,
+                                        titleInk);
+                        tvT.setTypeface(null, Typeface.BOLD);
+                        tvT.setSingleLine(true);
+                        tvT.setEllipsize(TextUtils.TruncateAt.END);
+                        col.addView(tvT);
+                        TextView tvS =
+                                a.text(
+                                        resumeSubView != null
+                                                ? String.valueOf(resumeSubView.getText())
+                                                : "最近播放进度",
+                                        9.8f,
+                                        dark ? 0xD4FFDCE4 : 0xFF7B4A58);
+                        tvS.setSingleLine(true);
+                        tvS.setEllipsize(TextUtils.TruncateAt.END);
+                        col.addView(tvS);
+                        card.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+                        card.addView(
+                                createMicroBadge(
+                                        "续播",
+                                        dark ? 0xFFFFDCE4 : 0xFFBE123C,
+                                        dark ? 0x30FF5A79 : 0x22E11D48,
+                                        dark ? 0x58FF8CA2 : 0x3CE11D48));
+                        return card;
+                    }
+                case SLOT_SOURCE:
+                    {
+                        LinearLayout card =
+                                createTactileCardShell(
+                                        dark,
+                                        "arc-fan-card-source",
+                                        dark ? 0xFF1A3554 : 0xFFFCFEFF,
+                                        dark ? 0xFF13243B : 0xFFEEF6FF,
+                                        dark ? 0xFF0D1827 : 0xFFDCEBFE,
+                                        dark ? 0x4838BDF8 : 0x2E38BDF8,
+                                        dark ? 0x587DD3FC : 0xFFFFFFFF,
+                                        dark ? 0x1AFFFFFF : 0x2A0369A1);
+                        FrameLayout badge =
+                                createGlassMedallion(
+                                        MobileIcons.IC_SWITCH_SOURCE,
+                                        dark ? 0xFF7DD3FC : 0xFF0284C7,
+                                        dark ? 0x2E38BDF8 : 0x1F0284C7,
+                                        dark ? 0x587DD3FC : 0x380284C7);
+                        LinearLayout.LayoutParams blp =
+                                new LinearLayout.LayoutParams(a.dp(26), a.dp(26));
+                        blp.rightMargin = a.dp(8);
+                        card.addView(badge, blp);
+                        LinearLayout col = a.vertical();
+                        TextView tvT =
+                                a.text(
+                                        sourceTitleView != null
+                                                ? String.valueOf(sourceTitleView.getText())
+                                                : "切换片源",
+                                        12.4f,
+                                        titleInk);
+                        tvT.setTypeface(null, Typeface.BOLD);
+                        tvT.setSingleLine(true);
+                        tvT.setEllipsize(TextUtils.TruncateAt.END);
+                        col.addView(tvT);
+                        TextView tvS = a.text("一键切换首页片源", 9.8f, dark ? 0xC4CDE9FE : 0xFF476282);
+                        tvS.setSingleLine(true);
+                        col.addView(tvS);
+                        card.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+                        card.addView(
+                                createMicroBadge(
+                                        sourceCountBadge != null
+                                                ? String.valueOf(sourceCountBadge.getText())
+                                                : "换源",
+                                        dark ? 0xFFE0F2FE : 0xFF0369A1,
+                                        dark ? 0x2E38BDF8 : 0x240284C7,
+                                        dark ? 0x587DD3FC : 0x3C0284C7));
+                        return card;
+                    }
+                case SLOT_CLOUD:
+                    {
+                        LinearLayout card =
+                                createTactileCardShell(
+                                        dark,
+                                        "arc-fan-card-cloud",
+                                        dark ? 0xFF153D36 : 0xFFFAFFFD,
+                                        dark ? 0xFF0F2B26 : 0xFFECFAF4,
+                                        dark ? 0xFF0A1D1B : 0xFFD5F3E6,
+                                        dark ? 0x4834D399 : 0x2C10B981,
+                                        dark ? 0x586EE7B7 : 0xFFFFFFFF,
+                                        dark ? 0x1AFFFFFF : 0x2A047857);
+                        FrameLayout badge =
+                                createGlassMedallion(
+                                        MobileIcons.IC_SLIDERS,
+                                        dark ? 0xFF6EE7B7 : 0xFF059669,
+                                        dark ? 0x2E34D399 : 0x1F059669,
+                                        dark ? 0x586EE7B7 : 0x38059669);
+                        LinearLayout.LayoutParams blp =
+                                new LinearLayout.LayoutParams(a.dp(26), a.dp(26));
+                        blp.rightMargin = a.dp(8);
+                        card.addView(badge, blp);
+                        LinearLayout col = a.vertical();
+                        TextView tvT = a.text("配置中心", 12.4f, titleInk);
+                        tvT.setTypeface(null, Typeface.BOLD);
+                        tvT.setSingleLine(true);
+                        col.addView(tvT);
+                        TextView tvS =
+                                a.text(
+                                        cloudSubView != null
+                                                ? String.valueOf(cloudSubView.getText())
+                                                : "进入订阅源自带配置中心",
+                                        9.8f,
+                                        dark ? 0xC4C9F6E5 : 0xFF3F6B5D);
+                        tvS.setSingleLine(true);
+                        tvS.setEllipsize(TextUtils.TruncateAt.END);
+                        col.addView(tvS);
+                        card.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+                        card.addView(
+                                createMicroBadge(
+                                        cloudStatusBadge != null
+                                                ? String.valueOf(cloudStatusBadge.getText())
+                                                : "配置",
+                                        dark ? 0xFFD1FAE5 : 0xFF047857,
+                                        dark ? 0x2E34D399 : 0x24059669,
+                                        dark ? 0x586EE7B7 : 0x3C059669));
+                        return card;
+                    }
+                case SLOT_FAVORITES:
+                default:
+                    {
+                        LinearLayout card =
+                                createTactileCardShell(
+                                        dark,
+                                        "arc-fan-card-favorites",
+                                        dark ? 0xFF47331B : 0xFFFFFEFA,
+                                        dark ? 0xFF2E2113 : 0xFFFFF5E4,
+                                        dark ? 0xFF1D150D : 0xFFFCE7C6,
+                                        dark ? 0x4CFBBF24 : 0x2CEAB308,
+                                        dark ? 0x58FDE68A : 0xFFFFFFFF,
+                                        dark ? 0x1AFFFFFF : 0x2AB45309);
+                        FrameLayout badge =
+                                createGlassMedallion(
+                                        MobileIcons.IC_HEART,
+                                        dark ? 0xFFFDE68A : 0xFFD97706,
+                                        dark ? 0x30FBBF24 : 0x1FD97706,
+                                        dark ? 0x58FDE68A : 0x38D97706);
+                        LinearLayout.LayoutParams blp =
+                                new LinearLayout.LayoutParams(a.dp(26), a.dp(26));
+                        blp.rightMargin = a.dp(8);
+                        card.addView(badge, blp);
+                        LinearLayout col = a.vertical();
+                        TextView tvT = a.text("追剧收藏", 12.4f, titleInk);
+                        tvT.setTypeface(null, Typeface.BOLD);
+                        tvT.setSingleLine(true);
+                        col.addView(tvT);
+                        TextView tvS =
+                                a.text(
+                                        favSubView != null
+                                                ? String.valueOf(favSubView.getText())
+                                                : "我的明信片收藏",
+                                        9.8f,
+                                        dark ? 0xD0FEF3C7 : 0xFF7A5620);
+                        tvS.setSingleLine(true);
+                        tvS.setEllipsize(TextUtils.TruncateAt.END);
+                        col.addView(tvS);
+                        card.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+                        card.addView(
+                                createMicroBadge(
+                                        favCountBadge != null
+                                                ? String.valueOf(favCountBadge.getText())
+                                                : "收藏",
+                                        dark ? 0xFFFEF3C7 : 0xFFB45309,
+                                        dark ? 0x30FBBF24 : 0x24D97706,
+                                        dark ? 0x58FDE68A : 0x3CD97706));
+                        return card;
+                    }
+            }
+        }
+
+        /**
+         * HarmonyOS {@code DynamicDeck.ets} / iOS {@code MarcoDynamicPillArcFanOverlay} curved
+         * upward arc fan showcase. Emerges smoothly from behind the bottom pill on long-press and
+         * supports continuous hold-and-slide-up thumb scrubbing with hover magnification,
+         * horizontal straightening, neighbor parting, and release-to-switch.
+         */
+        private final class ArcFanOverlay extends FrameLayout {
+            private final View backdrop;
+            private final TextView hintView;
+            private final ArcFanSlot[] slots;
+            private final FrameLayout[] fanCardWraps;
+            private final View[] fanGlowRings;
+            private final float originX;
+            private final float originY;
+            private int hoveredFanIdx = -1;
+            private boolean heldActive;
+            private boolean dismissing = false;
+
+            ArcFanOverlay(MainActivity activity, boolean heldByLongPress) {
+                super(activity);
+                this.heldActive = heldByLongPress;
+                setTag("mobile-dynamic-pill-arc-fan");
+                setClipChildren(false);
+                setClipToPadding(false);
+                setClickable(true);
+
+                MobileTheme.Palette p = MobileTheme.of(activity);
+                int rootW =
+                        shell != null && shell.shellRoot != null && shell.shellRoot.getWidth() > 0
+                                ? shell.shellRoot.getWidth()
+                                : activity.windowWidth();
+                int rootH =
+                        shell != null && shell.shellRoot != null && shell.shellRoot.getHeight() > 0
+                                ? shell.shellRoot.getHeight()
+                                : activity.windowHeight();
+
+                int[] rootLoc = new int[2];
+                int[] deckLoc = new int[2];
+                if (shell != null && shell.shellRoot != null) {
+                    shell.shellRoot.getLocationOnScreen(rootLoc);
+                }
+                deckView.getLocationOnScreen(deckLoc);
+                float pillCx =
+                        deckView.getWidth() > 0
+                                ? (deckLoc[0] - rootLoc[0] + deckView.getWidth() * 0.5f)
+                                : rootW * 0.5f;
+                float pillTop =
+                        deckView.getHeight() > 0
+                                ? (deckLoc[1] - rootLoc[1])
+                                : (rootH - activity.navigationBarHeight() - activity.dp(74));
+                float cardW =
+                        Math.max(
+                                activity.dp(220),
+                                Math.min(activity.dp(264), deckView.getWidth() + activity.dp(24)));
+                float cardH = Math.max(activity.dp(48), deckView.cardH + activity.dp(8));
+
+                this.originX = pillCx;
+                this.originY = pillTop + cardH * 0.45f;
+                this.slots =
+                        computeArcFanSlots(
+                                activeSlot,
+                                WIDGET_COUNT,
+                                rootW,
+                                rootH,
+                                pillCx,
+                                pillTop,
+                                cardW,
+                                cardH,
+                                activity.statusBarHeight() + activity.dp(14),
+                                activity.dp(12));
+
+                backdrop = new View(activity);
+                backdrop.setBackgroundColor(p.isDark ? 0x82060911 : 0x5C0F172A);
+                backdrop.setAlpha(0f);
+                backdrop.setOnClickListener(v -> dismiss(true));
+                addView(backdrop, new FrameLayout.LayoutParams(-1, -1));
+
+                // Borderless floating guidance caption near top of arc
+                hintView = activity.text("向上滑动选择卡片 · 松手快速切换", 13f, Color.WHITE);
+                hintView.setTag("arc-fan-hint");
+                hintView.setTypeface(null, Typeface.BOLD);
+                hintView.setGravity(Gravity.CENTER);
+                hintView.setShadowLayer(activity.dp(8), 0f, activity.dp(2), 0xAA000000);
+                hintView.setAlpha(0f);
+                float topCardY =
+                        slots.length > 0
+                                ? slots[slots.length - 1].centerY - cardH * 0.5f - activity.dp(34)
+                                : activity.statusBarHeight() + activity.dp(42);
+                FrameLayout.LayoutParams hlp =
+                        new FrameLayout.LayoutParams(
+                                -2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+                hlp.topMargin =
+                        Math.round(
+                                Math.max(activity.statusBarHeight() + activity.dp(16), topCardY));
+                addView(hintView, hlp);
+
+                fanCardWraps = new FrameLayout[slots.length];
+                fanGlowRings = new View[slots.length];
+                for (int i = 0; i < slots.length; i++) {
+                    final int fi = i;
+                    final ArcFanSlot s = slots[i];
+                    FrameLayout wrap = new FrameLayout(activity);
+                    wrap.setTag("arc-fan-slot:" + s.slotIndex);
+                    wrap.setClipChildren(false);
+                    wrap.setClipToPadding(false);
+
+                    LinearLayout innerCard = buildArcFanCardView(s.slotIndex);
+                    wrap.addView(innerCard, new FrameLayout.LayoutParams(-1, -1));
+
+                    View glow = new View(activity);
+                    GradientDrawable gd = new GradientDrawable();
+                    gd.setColor(Color.TRANSPARENT);
+                    gd.setCornerRadius(activity.dp(17.5f));
+                    gd.setStroke(activity.dp(1.8f), p.accent);
+                    glow.setBackground(gd);
+                    glow.setAlpha(0f);
+                    wrap.addView(glow, new FrameLayout.LayoutParams(-1, -1));
+                    fanGlowRings[i] = glow;
+
+                    wrap.setPivotX(s.cardWidth * 0.5f);
+                    wrap.setPivotY(s.cardHeight * 0.5f);
+                    wrap.setTranslationX(originX - s.cardWidth * 0.5f);
+                    wrap.setTranslationY(originY - s.cardHeight * 0.24f);
+                    wrap.setScaleX(0.78f);
+                    wrap.setScaleY(0.78f);
+                    wrap.setAlpha(0f);
+                    UiCompat.setElevation(wrap, activity.dp(6f + i * 1.5f));
+
+                    wrap.setOnClickListener(
+                            v -> {
+                                if (!dismissing) {
+                                    commitChoice(fi);
+                                }
+                            });
+
+                    fanCardWraps[i] = wrap;
+                    addView(
+                            wrap,
+                            new FrameLayout.LayoutParams(
+                                    Math.round(s.cardWidth),
+                                    Math.round(s.cardHeight),
+                                    Gravity.TOP | Gravity.LEFT));
+                }
+            }
+
+            void animateOpen() {
+                boolean reduced = MobileMotion.isReduced(a);
+                if (reduced) {
+                    backdrop.setAlpha(1f);
+                    hintView.setAlpha(1f);
+                    applyHoverTransforms(false);
+                    return;
+                }
+                backdrop.animate().alpha(1f).setDuration(190L).start();
+                hintView.animate().alpha(1f).setStartDelay(120L).setDuration(220L).start();
+                android.view.animation.OvershootInterpolator popSpring =
+                        new android.view.animation.OvershootInterpolator(1.06f);
+                // Sequential one-by-one upward cascade from lowest underlying card (i=0) to top
+                // card (i=slots.length-1) so each distinct card pops upward in clear order.
+                for (int i = 0; i < slots.length; i++) {
+                    ArcFanSlot s = slots[i];
+                    FrameLayout w = fanCardWraps[i];
+                    w.animate()
+                            .translationX(s.centerX - s.cardWidth * 0.5f)
+                            .translationY(s.centerY - s.cardHeight * 0.5f)
+                            .rotation(s.angleDeg)
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .alpha(1f)
+                            .setStartDelay(i * ARC_FAN_STAGGER_MS)
+                            .setDuration(300L)
+                            .setInterpolator(popSpring)
+                            .start();
+                }
+            }
+
+            void updateScrubRaw(float rawX, float rawY) {
+                if (dismissing) return;
+                int[] loc = new int[2];
+                getLocationOnScreen(loc);
+                float lx = rawX - loc[0];
+                float ly = rawY - loc[1];
+                int hit = hitTestArcFan(slots, lx, ly, a.dp(14));
+                setHoveredIndex(hit);
+            }
+
+            private void setHoveredIndex(int nextHit) {
+                if (nextHit == hoveredFanIdx) return;
+                hoveredFanIdx = nextHit;
+                if (nextHit >= 0 && nextHit < slots.length) {
+                    performTickHaptic();
+                    hintView.setText("松手切换 · " + slotName(slots[nextHit].slotIndex));
+                } else {
+                    hintView.setText("向上滑动选择卡片 · 松手快速切换");
+                }
+                applyHoverTransforms(!MobileMotion.isReduced(a));
+            }
+
+            private void applyHoverTransforms(boolean animate) {
+                float bowSign =
+                        slots.length > 0 && slots[slots.length - 1].angleDeg < 0f ? -1f : 1f;
+                for (int i = 0; i < slots.length; i++) {
+                    ArcFanSlot s = slots[i];
+                    FrameLayout w = fanCardWraps[i];
+                    View glow = fanGlowRings[i];
+                    float tx = s.centerX - s.cardWidth * 0.5f;
+                    float ty = s.centerY - s.cardHeight * 0.5f;
+                    float rot = s.angleDeg;
+                    float sc = 1.0f;
+                    float alpha = 1.0f;
+                    float elevDp = 6f + i * 1.5f;
+                    float glowA = 0f;
+
+                    if (hoveredFanIdx >= 0) {
+                        if (i == hoveredFanIdx) {
+                            tx += bowSign * a.dp(12f);
+                            rot = s.angleDeg * 0.16f;
+                            sc = 1.075f;
+                            alpha = 1.0f;
+                            elevDp = 22f;
+                            glowA = 1f;
+                        } else {
+                            int diff = i - hoveredFanIdx;
+                            ty += (diff > 0 ? -a.dp(11f) : a.dp(11f));
+                            sc = 0.955f;
+                            alpha = 0.78f;
+                            elevDp = 4f + i * 1.0f;
+                        }
+                    }
+
+                    UiCompat.setElevation(w, a.dp(elevDp));
+                    if (Build.VERSION.SDK_INT >= 21) {
+                        w.setTranslationZ(a.dp(elevDp));
+                    }
+                    if (!animate) {
+                        w.animate().cancel();
+                        w.setTranslationX(tx);
+                        w.setTranslationY(ty);
+                        w.setRotation(rot);
+                        w.setScaleX(sc);
+                        w.setScaleY(sc);
+                        w.setAlpha(alpha);
+                        glow.setAlpha(glowA);
+                    } else {
+                        w.animate().cancel();
+                        w.animate()
+                                .translationX(tx)
+                                .translationY(ty)
+                                .rotation(rot)
+                                .scaleX(sc)
+                                .scaleY(sc)
+                                .alpha(alpha)
+                                .setStartDelay(0L)
+                                .setDuration(175L)
+                                .setInterpolator(MotionTokens.createDecelerateInterpolator())
+                                .start();
+                        glow.animate().alpha(glowA).setDuration(140L).start();
+                    }
+                }
+            }
+
+            void onLongPressReleased(boolean didDrag) {
+                heldActive = false;
+                if (dismissing) return;
+                if (hoveredFanIdx >= 0 && hoveredFanIdx < slots.length) {
+                    commitChoice(hoveredFanIdx);
+                } else if (didDrag) {
+                    dismiss(true);
+                }
+            }
+
+            private void commitChoice(int fanIdx) {
+                if (dismissing || fanIdx < 0 || fanIdx >= slots.length) return;
+                int chosenSlot = slots[fanIdx].slotIndex;
+                dismiss(true);
+                selectSlotFromArcFan(chosenSlot);
+            }
+
+            void dismiss(boolean animate) {
+                if (dismissing) return;
+                dismissing = true;
+                if (arcFanOverlay == this) {
+                    arcFanOverlay = null;
+                }
+                if (!animate || MobileMotion.isReduced(a) || getParent() == null) {
+                    removeSelf();
+                    return;
+                }
+                backdrop.animate().alpha(0f).setDuration(180L).start();
+                hintView.animate().alpha(0f).setDuration(120L).start();
+                long maxDelay = 0L;
+                for (int i = 0; i < slots.length; i++) {
+                    ArcFanSlot s = slots[i];
+                    FrameLayout w = fanCardWraps[i];
+                    long delay = (slots.length - 1 - i) * 24L;
+                    if (delay > maxDelay) maxDelay = delay;
+                    w.animate().cancel();
+                    w.animate()
+                            .translationX(originX - s.cardWidth * 0.5f)
+                            .translationY(originY - s.cardHeight * 0.24f)
+                            .rotation(0f)
+                            .scaleX(0.78f)
+                            .scaleY(0.78f)
+                            .alpha(0f)
+                            .setStartDelay(delay)
+                            .setDuration(175L)
+                            .setInterpolator(MotionTokens.createDecelerateInterpolator())
+                            .start();
+                }
+                postDelayed(this::removeSelf, maxDelay + 185L);
+            }
+
+            private void removeSelf() {
+                if (getParent() instanceof android.view.ViewGroup) {
+                    ((android.view.ViewGroup) getParent()).removeView(this);
+                }
+            }
+
+            @Override
+            public boolean onTouchEvent(MotionEvent ev) {
+                if (heldActive || dismissing) return true;
+                int act = ev.getActionMasked();
+                if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_MOVE) {
+                    updateScrubRaw(ev.getRawX(), ev.getRawY());
+                    return true;
+                }
+                if (act == MotionEvent.ACTION_UP) {
+                    updateScrubRaw(ev.getRawX(), ev.getRawY());
+                    if (hoveredFanIdx >= 0) {
+                        commitChoice(hoveredFanIdx);
+                    } else {
+                        dismiss(true);
+                    }
+                    return true;
+                }
+                if (act == MotionEvent.ACTION_CANCEL) {
+                    dismiss(true);
+                    return true;
+                }
+                return true;
+            }
         }
 
         private String formatClock(long ms) {
@@ -1726,6 +2541,9 @@ final class MobileDynamicPill {
             private float currentDragDx;
             private float currentDragDy;
             private boolean draggingOmni;
+            private boolean arcFanHeld;
+            private boolean arcFanDragged;
+            private Runnable longPressTrigger;
             private VelocityTracker tracker;
             private MotionLoop.Step animStep;
 
@@ -1824,8 +2642,8 @@ final class MobileDynamicPill {
             void layoutIdleStack(int frontIdx) {
                 stopAnim();
                 int safeFront = ((frontIdx % WIDGET_COUNT) + WIDGET_COUNT) % WIDGET_COUNT;
-                int slot1 = stepWidgetSlot(safeFront, 1);
-                int slot2 = stepWidgetSlot(safeFront, 2);
+                int slot1 = offsetWidgetSlot(safeFront, 1, WIDGET_COUNT);
+                int slot2 = offsetWidgetSlot(safeFront, 2, WIDGET_COUNT);
                 for (int i = 0; i < WIDGET_COUNT; i++) {
                     View v = cardViews[i];
                     if (i == safeFront) {
@@ -2206,18 +3024,28 @@ final class MobileDynamicPill {
                 return false;
             }
 
+            private void cancelLongPressTimer() {
+                if (longPressTrigger != null) {
+                    removeCallbacks(longPressTrigger);
+                    longPressTrigger = null;
+                }
+            }
+
             @Override
             public boolean onTouchEvent(MotionEvent ev) {
                 if (collapsed) return false;
                 int act = ev.getActionMasked();
                 if (act == MotionEvent.ACTION_DOWN) {
                     stopAnim();
+                    cancelLongPressTimer();
                     layoutIdleStack(activeSlot);
                     downRawX = ev.getRawX();
                     downRawY = ev.getRawY();
                     currentDragDx = 0f;
                     currentDragDy = 0f;
                     draggingOmni = false;
+                    arcFanHeld = false;
+                    arcFanDragged = false;
                     recycleTracker();
                     tracker = VelocityTracker.obtain();
                     tracker.addMovement(ev);
@@ -2227,6 +3055,15 @@ final class MobileDynamicPill {
                     View front = cardViews[activeSlot];
                     front.setScaleX(0.975f);
                     front.setScaleY(0.975f);
+                    longPressTrigger =
+                            () -> {
+                                longPressTrigger = null;
+                                if (draggingOmni || collapsed || !UiCompat.isAttached(this)) return;
+                                arcFanHeld = true;
+                                arcFanDragged = false;
+                                openArcFanShowcase(true);
+                            };
+                    postDelayed(longPressTrigger, ARC_FAN_LONG_PRESS_MS);
                     return true;
                 }
                 if (tracker == null) tracker = VelocityTracker.obtain();
@@ -2236,7 +3073,15 @@ final class MobileDynamicPill {
                     float dx = ev.getRawX() - downRawX;
                     float dy = ev.getRawY() - downRawY;
                     float dist = (float) Math.hypot(dx, dy);
+                    if (arcFanHeld && arcFanOverlay != null) {
+                        if (dist > touchSlop) {
+                            arcFanDragged = true;
+                        }
+                        arcFanOverlay.updateScrubRaw(ev.getRawX(), ev.getRawY());
+                        return true;
+                    }
                     if (!draggingOmni && dist > touchSlop * 0.6f) {
+                        cancelLongPressTimer();
                         draggingOmni = true;
                     }
                     if (draggingOmni) {
@@ -2248,8 +3093,29 @@ final class MobileDynamicPill {
                     return true;
                 }
                 if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                    cancelLongPressTimer();
                     if (getParent() != null) {
                         getParent().requestDisallowInterceptTouchEvent(false);
+                    }
+                    if (arcFanHeld) {
+                        arcFanHeld = false;
+                        boolean dragged = arcFanDragged;
+                        arcFanDragged = false;
+                        recycleTracker();
+                        View front = cardViews[activeSlot];
+                        front.setScaleX(1f);
+                        front.setScaleY(1f);
+                        if (arcFanOverlay != null) {
+                            if (act == MotionEvent.ACTION_UP) {
+                                if (dragged) {
+                                    arcFanOverlay.updateScrubRaw(ev.getRawX(), ev.getRawY());
+                                }
+                                arcFanOverlay.onLongPressReleased(dragged);
+                            } else {
+                                arcFanOverlay.dismiss(true);
+                            }
+                        }
+                        return true;
                     }
                     float dx = ev.getRawX() - downRawX;
                     float dy = ev.getRawY() - downRawY;
@@ -2301,6 +3167,8 @@ final class MobileDynamicPill {
 
             @Override
             protected void onDetachedFromWindow() {
+                cancelLongPressTimer();
+                dismissArcFan(false);
                 stopAnim();
                 stopBrandHintAnim();
                 stopCollapseSpring();

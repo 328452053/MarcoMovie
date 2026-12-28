@@ -178,6 +178,26 @@ final class MobileRatingBadges {
             final Runnable onOpenTmdbApi,
             final Runnable onOpenMdblistApi,
             final Runnable onSettingsChanged) {
+        renderDetailBar(
+                a,
+                host,
+                video,
+                state,
+                onOpenTmdbApi,
+                onOpenMdblistApi,
+                onSettingsChanged,
+                false);
+    }
+
+    static void renderDetailBar(
+            final MainActivity a,
+            final LinearLayout host,
+            final Cms.Video video,
+            final State state,
+            final Runnable onOpenTmdbApi,
+            final Runnable onOpenMdblistApi,
+            final Runnable onSettingsChanged,
+            final boolean overDarkHero) {
         if (a == null || host == null) return;
         host.removeAllViews();
         final State st = state != null ? state : new State();
@@ -207,6 +227,7 @@ final class MobileRatingBadges {
                                 KIND_DOUBAN,
                                 formatCompactDoubanScore(db),
                                 false,
+                                overDarkHero,
                                 openBreakdown);
                 badge.setTag("detail-douban-rating");
                 badge.setContentDescription(formatDoubanScore(db));
@@ -214,7 +235,7 @@ final class MobileRatingBadges {
             }
         }
 
-        // 2. TMDB 评分 (Requires TMDB API Key, or backfilled via MDBList API)
+        // 2. TMDB 评分 (Only displayed when score is available; unconfigured entries stay hidden)
         if (isTmdbEnabled(a)) {
             if (st.tmdbScore > 0.0 && st.tmdbScore <= 10.0) {
                 View badge =
@@ -224,23 +245,11 @@ final class MobileRatingBadges {
                                 KIND_TMDB,
                                 formatCompactTmdbScore(st.tmdbScore),
                                 false,
+                                overDarkHero,
                                 openBreakdown);
                 badge.setTag("detail-tmdb-rating");
                 badge.setContentDescription(formatTmdbScore(st.tmdbScore));
                 addBadgeWithGap(a, host, badge);
-            } else if (!isTmdbConfigured(a) && !TrackingRatingService.hasMdblistKey(a)) {
-                View guide =
-                        createBadgePill(
-                                a,
-                                p,
-                                KIND_TMDB,
-                                "TMDB·配置",
-                                true,
-                                () -> {
-                                    if (onOpenTmdbApi != null) onOpenTmdbApi.run();
-                                });
-                guide.setTag("detail-tmdb-config-guide");
-                addBadgeWithGap(a, host, guide);
             }
         }
 
@@ -253,13 +262,14 @@ final class MobileRatingBadges {
                             KIND_IMDB,
                             formatCompactImdbScore(st.imdbScore),
                             false,
+                            overDarkHero,
                             openBreakdown);
             badge.setTag("detail-imdb-rating");
             badge.setContentDescription(String.format(Locale.US, "IMDb %.1f", st.imdbScore));
             addBadgeWithGap(a, host, badge);
         }
 
-        // 4. MDBList 评分 (Requires free MDBList API Key)
+        // 4. MDBList 评分 (Only displayed when configured & resolved; unconfigured hidden)
         if (isMdblistEnabled(a)) {
             if (st.mdblistScore >= 1 && st.mdblistScore <= 100) {
                 View badge =
@@ -269,50 +279,31 @@ final class MobileRatingBadges {
                                 KIND_MDBLIST,
                                 formatCompactMdblistScore(st.mdblistScore),
                                 false,
+                                overDarkHero,
                                 openBreakdown);
                 badge.setTag("detail-mdblist-rating");
                 badge.setContentDescription(formatMdblistScore(st.mdblistScore));
                 addBadgeWithGap(a, host, badge);
-            } else if (!TrackingRatingService.hasMdblistKey(a)) {
-                View guide =
-                        createBadgePill(
-                                a,
-                                p,
-                                KIND_MDBLIST,
-                                "MDB·配置",
-                                true,
-                                () -> {
-                                    if (onOpenMdblistApi != null) onOpenMdblistApi.run();
-                                });
-                guide.setTag("detail-mdblist-config-guide");
-                addBadgeWithGap(a, host, guide);
             }
         }
 
-        // 5. 烂番茄指数 (Keyless best-effort + official boost via MDBList API)
+        // 5. 烂番茄指数 (Only displayed when resolved; unconfigured guide hidden)
         if (isRtEnabled(a)) {
             int rt = st.effectiveRtPercent(video);
             if (rt >= 1 && rt <= 100) {
                 int rtKind = rt >= 60 ? KIND_RT_FRESH : KIND_RT_ROTTEN;
                 View badge =
                         createBadgePill(
-                                a, p, rtKind, formatCompactRtScore(rt), false, openBreakdown);
+                                a,
+                                p,
+                                rtKind,
+                                formatCompactRtScore(rt),
+                                false,
+                                overDarkHero,
+                                openBreakdown);
                 badge.setTag("detail-rt-rating");
                 badge.setContentDescription(formatRtScore(rt));
                 addBadgeWithGap(a, host, badge);
-            } else if (!TrackingRatingService.hasMdblistKey(a)) {
-                View guide =
-                        createBadgePill(
-                                a,
-                                p,
-                                KIND_RT_FRESH,
-                                "烂番茄·配置",
-                                true,
-                                () -> {
-                                    if (onOpenMdblistApi != null) onOpenMdblistApi.run();
-                                });
-                guide.setTag("detail-rt-config-guide");
-                addBadgeWithGap(a, host, guide);
             }
         }
     }
@@ -334,6 +325,17 @@ final class MobileRatingBadges {
             String label,
             boolean isGuidePill,
             Runnable onClick) {
+        return createBadgePill(a, p, kind, label, isGuidePill, false, onClick);
+    }
+
+    static LinearLayout createBadgePill(
+            MainActivity a,
+            MobileTheme.Palette p,
+            int kind,
+            String label,
+            boolean isGuidePill,
+            boolean overDarkHero,
+            Runnable onClick) {
         LinearLayout item = a.row();
         item.setGravity(Gravity.CENTER_VERTICAL);
         item.setPadding(a.dp(1), a.dp(4), a.dp(1), a.dp(4));
@@ -349,11 +351,17 @@ final class MobileRatingBadges {
         icLp.rightMargin = a.dp(5);
         item.addView(icon, icLp);
 
-        int inkColor = isGuidePill ? p.textSecondary : p.textPrimary;
+        int inkColor =
+                overDarkHero
+                        ? (isGuidePill ? 0xCCF1F5F9 : 0xFFF8FAFC)
+                        : (isGuidePill ? p.textSecondary : p.textPrimary);
         TextView tv = a.text(label, isGuidePill ? 11.5f : 13.5f, inkColor);
         tv.setTypeface(null, isGuidePill ? Typeface.NORMAL : Typeface.BOLD);
         tv.setSingleLine(true);
         tv.setIncludeFontPadding(false);
+        if (overDarkHero) {
+            tv.setShadowLayer(a.dp(4f), 0f, a.dp(1.5f), 0x99000000);
+        }
         item.addView(tv);
 
         if (isGuidePill) {

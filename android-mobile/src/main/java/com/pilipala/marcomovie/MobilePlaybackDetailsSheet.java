@@ -7,7 +7,6 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
@@ -152,13 +151,29 @@ final class MobilePlaybackDetailsSheet {
         final LinearLayout tilesRow = a.row();
         LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(-1, -2);
         trLp.topMargin = a.dp(10);
-        root.addView(tilesRow, trLp);
+        if (!landscape) {
+            root.addView(tilesRow, trLp);
+        }
 
-        // Scrollable 5 parameter cards container
+        // Scrollable 5 parameter cards container (in landscape, tiles scroll together with cards
+        // so short viewports never clip or block reaching the bottom card)
         ScrollView sv = new ScrollView(a);
-        sv.setVerticalScrollBarEnabled(false);
+        sv.setTag("playback-details-scroll");
+        sv.setVerticalScrollBarEnabled(true);
+        sv.setFillViewport(false);
+        sv.setClipToPadding(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        final LinearLayout scrollBody = a.vertical();
+        int bottomSafePad = Math.max(a.dp(28), a.navigationBarHeight() + a.dp(24));
+        scrollBody.setPadding(0, 0, 0, bottomSafePad);
+        if (landscape) {
+            LinearLayout.LayoutParams landTilesLp = new LinearLayout.LayoutParams(-1, -2);
+            landTilesLp.bottomMargin = a.dp(10);
+            scrollBody.addView(tilesRow, landTilesLp);
+        }
         final LinearLayout cardsContainer = a.vertical();
-        sv.addView(cardsContainer, new FrameLayout.LayoutParams(-1, -2));
+        scrollBody.addView(cardsContainer, new LinearLayout.LayoutParams(-1, -2));
+        sv.addView(scrollBody, new FrameLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(-1, 0, 1f);
         svLp.topMargin = a.dp(10);
         root.addView(sv, svLp);
@@ -260,21 +275,29 @@ final class MobilePlaybackDetailsSheet {
                     if (onDismissExtra != null) onDismissExtra.run();
                 });
 
-        dialog.setContentView(root);
+        // Explicit MATCH_PARENT height ensures weighted ScrollView constrains to the Dialog window
+        // instead of expanding unboundedly (which previously prevented scrolling to bottom cards).
+        dialog.setContentView(
+                root,
+                new ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         Window w = dialog.getWindow();
         if (w != null) {
             w.setBackgroundDrawableResource(android.R.color.transparent);
             DisplayMetrics dm = a.getResources().getDisplayMetrics();
+            int navInset = Math.max(0, a.navigationBarHeight());
+            int statusInset = Math.max(0, a.statusBarHeight());
+            int safeMaxH = Math.max(a.dp(300), dm.heightPixels - statusInset - navInset - a.dp(24));
             WindowManager.LayoutParams lp = w.getAttributes();
             if (landscape) {
                 lp.width = Math.min(dm.widthPixels - a.dp(36), a.dp(740));
-                lp.height = (int) (dm.heightPixels * 0.88f);
+                lp.height = Math.min(safeMaxH, (int) (dm.heightPixels * 0.88f));
                 lp.gravity = Gravity.CENTER;
             } else {
                 lp.width = dm.widthPixels - a.dp(16);
-                lp.height = (int) (dm.heightPixels * 0.82f);
+                lp.height = Math.min(safeMaxH, (int) (dm.heightPixels * 0.80f));
                 lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-                lp.y = a.dp(8);
+                lp.y = Math.max(a.dp(10), navInset + a.dp(8));
             }
             lp.dimAmount = 0.56f;
             w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
@@ -610,21 +633,46 @@ final class MobilePlaybackDetailsSheet {
                     stroke = 0x8038BDF8;
                     fg = 0xFFE0F2FE;
                     break;
+                case 5:
+                    bg = 0x3806B6D4;
+                    stroke = 0x9922D3EE;
+                    fg = 0xFFCFFAFE;
+                    break;
                 default:
                     bg = 0x22FFFFFF;
                     stroke = 0x38FFFFFF;
                     fg = 0xFFE2E8F0;
                     break;
             }
-            TextView chip = a.text(b.label, 11f, fg);
-            chip.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-            chip.setPadding(a.dp(9), a.dp(4), a.dp(9), a.dp(4));
             GradientDrawable gd = a.bg(bg, 999f);
             gd.setStroke(MobileTheme.hairlinePx(a), stroke);
-            chip.setBackground(gd);
+            View chipView;
+            if (b.accentTone == 5) {
+                LinearLayout pill = a.row();
+                pill.setTag("playback-info-badge-interp");
+                pill.setGravity(Gravity.CENTER_VERTICAL);
+                pill.setPadding(a.dp(8), a.dp(3.5f), a.dp(9), a.dp(3.5f));
+                pill.setBackground(gd);
+                MobileIcons.IconView fiIcon =
+                        MobileIcons.create(a, MobileIcons.IC_FRAME_INTERP, 12.5f, 0xFF67E8F9);
+                LinearLayout.LayoutParams icLp =
+                        new LinearLayout.LayoutParams(a.dp(12.5f), a.dp(12.5f));
+                icLp.rightMargin = a.dp(4);
+                pill.addView(fiIcon, icLp);
+                TextView lbl = a.text(b.label, 11f, fg);
+                lbl.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                pill.addView(lbl);
+                chipView = pill;
+            } else {
+                TextView chip = a.text(b.label, 11f, fg);
+                chip.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                chip.setPadding(a.dp(9), a.dp(4), a.dp(9), a.dp(4));
+                chip.setBackground(gd);
+                chipView = chip;
+            }
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
             if (i > 0) lp.leftMargin = a.dp(6);
-            row.addView(chip, lp);
+            row.addView(chipView, lp);
         }
     }
 

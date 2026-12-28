@@ -292,7 +292,7 @@ final class PanSearchHub {
     }
 
     static boolean isIncludeNetdiskVodEnabled(Context ctx) {
-        return ctx != null && prefs(ctx).getBoolean(KEY_INCLUDE_NETDISK_VOD, false);
+        return ctx == null || prefs(ctx).getBoolean(KEY_INCLUDE_NETDISK_VOD, true);
     }
 
     static void setIncludeNetdiskVodEnabled(Context ctx, boolean enabled) {

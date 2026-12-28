@@ -6,7 +6,6 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -805,109 +804,6 @@ public final class MediaDiskCache {
         }
     }
 
-    byte[] getOrFetchBlock(Session session, File entryDir, Meta meta, long blockIndex)
-            throws IOException {
-        long blockStart = blockIndex * (long) BLOCK_SIZE;
-        long blockEnd = Math.min(meta.contentLength - 1L, blockStart + BLOCK_SIZE - 1L);
-        if (blockStart > blockEnd) return new byte[0];
-        int expectedLen = (int) (blockEnd - blockStart + 1L);
-        byte[] cached = readCachedBlock(entryDir, blockIndex);
-        if (cached != null && cached.length >= expectedLen) {
-            return cached;
-        }
-
-        UpstreamCall up;
-        try {
-            up =
-                    openUpstreamCall(
-                            effectiveUrl(session, meta),
-                            effectiveHeaders(session, meta),
-                            "bytes=" + blockStart + "-" + blockEnd);
-        } catch (IOException firstErr) {
-            if (meta.finalUrl != null
-                    && !meta.finalUrl.isEmpty()
-                    && !meta.finalUrl.equals(session.url)) {
-                meta.finalUrl = "";
-                up =
-                        openUpstreamCall(
-                                session.url,
-                                session.headers,
-                                "bytes=" + blockStart + "-" + blockEnd);
-            } else {
-                throw firstErr;
-            }
-        }
-        try {
-            int code = up.response.code();
-            if ((code == 403 || code == 410 || code == 412 || code >= 500)
-                    && meta.finalUrl != null
-                    && !meta.finalUrl.isEmpty()
-                    && !meta.finalUrl.equals(session.url)) {
-                up.close();
-                meta.finalUrl = "";
-                up =
-                        openUpstreamCall(
-                                session.url,
-                                session.headers,
-                                "bytes=" + blockStart + "-" + blockEnd);
-                code = up.response.code();
-            }
-            if (code == 416) {
-                up.close();
-                return fetchBlockWithoutRange(session, meta, blockStart, blockEnd);
-            }
-            if (code != 206 && code != 200) {
-                throw new IOException("Upstream block HTTP " + code);
-            }
-            ResponseBody body = up.response.body();
-            if (body == null) throw new IOException("Upstream empty body");
-            byte[] data;
-            if (code == 206) {
-                long[] cr = LocalProxy.parseContentRange(up.response.header("Content-Range"));
-                if (cr != null && cr[0] != blockStart) {
-                    throw new IOException(
-                            "Upstream Content-Range mismatch: expected "
-                                    + blockStart
-                                    + " got "
-                                    + cr[0]);
-                }
-                data = readExactUpTo(body.byteStream(), (int) (blockEnd - blockStart + 1L));
-            } else {
-                if (blockStart > 2L * 1024L * 1024L) {
-                    throw new IOException("Upstream ignored Range for offset " + blockStart);
-                }
-                data =
-                        readSliceFromFull(
-                                body.byteStream(), blockStart, (int) (blockEnd - blockStart + 1L));
-            }
-            if (maxBytes > 0 && data.length == expectedLen) {
-                enqueueBlockWrite(entryDir, blockIndex, data);
-            }
-            return data;
-        } finally {
-            up.close();
-        }
-    }
-
-    private byte[] fetchBlockWithoutRange(
-            Session session, Meta meta, long blockStart, long blockEnd) throws IOException {
-        if (blockStart > 2L * 1024L * 1024L) {
-            throw new IOException("Upstream rejected Range for tail offset " + blockStart);
-        }
-        try (UpstreamCall retry =
-                openUpstreamCall(
-                        effectiveUrl(session, meta), effectiveHeaders(session, meta), null)) {
-            int code = retry.response.code();
-            if (code < 200 || code >= 300) {
-                throw new IOException("Upstream fallback HTTP " + code);
-            }
-            ResponseBody body = retry.response.body();
-            if (body == null) throw new IOException("Upstream fallback empty body");
-            return readSliceFromFull(
-                    body.byteStream(), blockStart, (int) (blockEnd - blockStart + 1L));
-        }
-    }
-
     private Meta probeUpstream(Session session, File entryDir) throws IOException {
         try (UpstreamCall up =
                 openUpstreamCall(session.url, session.headers, "bytes=0-" + (BLOCK_SIZE - 1))) {
@@ -1559,18 +1455,6 @@ public final class MediaDiskCache {
             }
         }
         return out.toByteArray();
-    }
-
-    private static byte[] readSliceFromFull(InputStream in, long skip, int length)
-            throws IOException {
-        byte[] discard = new byte[16384];
-        long rem = skip;
-        while (rem > 0) {
-            int n = in.read(discard, 0, (int) Math.min(discard.length, rem));
-            if (n < 0) return new byte[0];
-            rem -= n;
-        }
-        return readExactUpTo(in, length);
     }
 
     private static byte[] readFile(File file) throws IOException {

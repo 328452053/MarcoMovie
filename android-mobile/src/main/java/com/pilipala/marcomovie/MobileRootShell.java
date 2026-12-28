@@ -18,6 +18,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -417,22 +418,6 @@ final class MobileRootShell {
         return (windowWidthDp >= 640f && !portrait) ? DOCK_POS_LEFT : DOCK_POS_BOTTOM;
     }
 
-    static String dockPositionLabel(int pref) {
-        switch (pref) {
-            case DOCK_POS_BOTTOM:
-                return "底部";
-            case DOCK_POS_TOP:
-                return "顶部";
-            case DOCK_POS_LEFT:
-                return "左侧";
-            case DOCK_POS_RIGHT:
-                return "右侧";
-            case DOCK_POS_AUTO:
-            default:
-                return "自动适配";
-        }
-    }
-
     static int resolveDockPositionForSnapshot(
             int preference, boolean largeDevice, MobileWindowState.WindowSnapshot snapshot) {
         MobilePostureLayout.Spec layout = MobilePostureLayout.compute(snapshot, 0, 0, 0, 0);
@@ -454,19 +439,42 @@ final class MobileRootShell {
                 : DOCK_POS_BOTTOM;
     }
 
+    private static MobileWindowState.WindowSnapshot reconciledWindowSnapshot(MainActivity a) {
+        if (a == null || a.windowTracker == null) return null;
+        MobileWindowState.WindowSnapshot snap = a.windowTracker.currentSnapshot();
+        if (snap == null || snap.widthPx <= 0 || snap.heightPx <= 0) return null;
+        int uw = a.usableWidth;
+        int uh = a.usableHeight;
+        if (uw > 0
+                && uh > 0
+                && !snap.foldFeature.present
+                && ((uw < uh) != (snap.widthPx < snap.heightPx))) {
+            return new MobileWindowState.WindowSnapshot(
+                    uw,
+                    uh,
+                    snap.density,
+                    snap.fontScale,
+                    snap.systemBars,
+                    snap.displayCutout,
+                    snap.cutoutBounds,
+                    snap.foldFeature,
+                    snap.inMultiWindow,
+                    snap.reducedMotion);
+        }
+        return snap;
+    }
+
     private static int currentEffectiveDockPosition(MainActivity a) {
-        if (a != null && a.windowTracker != null) {
-            MobileWindowState.WindowSnapshot snap = a.windowTracker.currentSnapshot();
-            if (snap != null && snap.widthPx > 0 && snap.heightPx > 0) {
-                float widthDp = snap.widthDp();
-                float heightDp = snap.heightDp();
-                int pref = a.mobilePrefs().getInt(Prefs.TABLET_DOCK_POSITION, DOCK_POS_AUTO);
-                boolean tabletOrFold =
-                        isTabletOrFoldable(a)
-                                || Math.min(widthDp, heightDp) >= 540f
-                                || snap.foldFeature.present;
-                return resolveDockPositionForSnapshot(pref, tabletOrFold, snap);
-            }
+        MobileWindowState.WindowSnapshot snap = reconciledWindowSnapshot(a);
+        if (snap != null) {
+            float widthDp = snap.widthDp();
+            float heightDp = snap.heightDp();
+            int pref = a.mobilePrefs().getInt(Prefs.TABLET_DOCK_POSITION, DOCK_POS_AUTO);
+            boolean tabletOrFold =
+                    isTabletOrFoldable(a)
+                            || Math.min(widthDp, heightDp) >= 540f
+                            || snap.foldFeature.present;
+            return resolveDockPositionForSnapshot(pref, tabletOrFold, snap);
         }
         float density =
                 a.getResources() != null && a.getResources().getDisplayMetrics() != null
@@ -518,11 +526,9 @@ final class MobileRootShell {
     }
 
     MobilePostureLayout.AdaptiveShellSpec currentAdaptiveSpec() {
-        if (a != null && a.windowTracker != null) {
-            MobileWindowState.WindowSnapshot snap = a.windowTracker.currentSnapshot();
-            if (snap != null && snap.widthPx > 0 && snap.heightPx > 0) {
-                return MobilePostureLayout.computeAdaptiveShell(snap);
-            }
+        MobileWindowState.WindowSnapshot snap = reconciledWindowSnapshot(a);
+        if (snap != null) {
+            return MobilePostureLayout.computeAdaptiveShell(snap);
         }
         float density =
                 a != null
@@ -658,6 +664,20 @@ final class MobileRootShell {
     }
 
     void toggleOverlayTab(int overlayTab) {
+        if (overlayTab == TAB_SEARCH) {
+            if (MobileFloatingSearchOverlay.isShowing(this)) {
+                MobileFloatingSearchOverlay.dismissIfShowing(this, true);
+                return;
+            }
+            if (activeTab == TAB_SEARCH) {
+                returnFromOverlayTab();
+                return;
+            }
+            if (pendingSearchKeyword == null || pendingSearchKeyword.trim().isEmpty()) {
+                MobileFloatingSearchOverlay.show(this);
+                return;
+            }
+        }
         if (activeTab == overlayTab) {
             returnFromOverlayTab();
         } else {
@@ -669,6 +689,28 @@ final class MobileRootShell {
             }
             switchTab(overlayTab);
         }
+    }
+
+    /** Promotes the floating search bar into the full Search tab without duplicate slide-in. */
+    void promoteFromFloatingSearchToFullTab() {
+        if (MobileEditorialChrome.indexOfPrimaryTab(activeTab) >= 0) {
+            lastPrimaryTab = activeTab;
+        }
+        switchTab(TAB_SEARCH);
+    }
+
+    /** Mounts the full Search tab underneath the upward-morphing floating search card. */
+    View mountFullSearchForFloatingMorph() {
+        if (MobileEditorialChrome.indexOfPrimaryTab(activeTab) >= 0) {
+            lastPrimaryTab = activeTab;
+        }
+        suppressNextSearchOverlaySwapAnim = true;
+        try {
+            switchTab(TAB_SEARCH);
+        } finally {
+            suppressNextSearchOverlaySwapAnim = false;
+        }
+        return getActivePageContainer();
     }
 
     void returnFromOverlayTab() {
@@ -811,6 +853,8 @@ final class MobileRootShell {
     private MotionSpring dockCollapseSpring;
     private MotionLoop.Step dockCollapseStep;
     private FrameLayout activeQuickMenuOverlay;
+    private LinearLayout activeQuickMenuCard;
+    private int activeQuickMenuDockPos = DOCK_POS_BOTTOM;
 
     /** Pure-JVM descriptor of a floating quick action surfaced on Dock long-press / slide. */
     static final class DockQuickAction {
@@ -837,7 +881,7 @@ final class MobileRootShell {
             case TAB_LIBRARY:
                 out.add(new DockQuickAction("lib_history", "观看历史", MobileIcons.IC_HISTORY));
                 out.add(new DockQuickAction("lib_favorites", "我的收藏", MobileIcons.IC_HEART_FILLED));
-                out.add(new DockQuickAction("lib_downloads", "离线下载", MobileIcons.IC_DOWNLOAD));
+                out.add(new DockQuickAction("lib_downloads", "下载管理", MobileIcons.IC_DOWNLOAD));
                 out.add(new DockQuickAction("lib_sync", "云同步", MobileIcons.IC_CLOUD_SYNC));
                 break;
             case TAB_SETTINGS:
@@ -934,10 +978,13 @@ final class MobileRootShell {
     private MobileIcons.IconView collapsedPillIcon;
     private TextView collapsedPillLabel;
     private MobileIcons.IconView searchBubbleIcon;
+    private View searchBubbleMedallion;
     private MobileIcons.IconView collapsedSearchIcon;
+    private View collapsedSearchMedallion;
     private int renderedHomeSectionsRev = -1;
     private long renderedHistoryRev = -1L;
     private int lastRenderedSettingsSub = 0;
+    private boolean suppressNextSearchOverlaySwapAnim = false;
     private View exitingPageView;
     private Runnable pendingCrossSwapCancel;
 
@@ -1182,6 +1229,16 @@ final class MobileRootShell {
     static void openSearch(MainActivity a, String initialKeyword) {
         if (initialKeyword != null && !initialKeyword.trim().isEmpty()) {
             pendingSearchKeyword = initialKeyword.trim();
+            openTab(a, TAB_SEARCH);
+            return;
+        }
+        if (a != null
+                && a.mobileShell != null
+                && !a.mobileShell.destroyed
+                && a.root == a.mobileShell.shellRoot
+                && activeTab != TAB_SEARCH) {
+            MobileFloatingSearchOverlay.show(a.mobileShell);
+            return;
         }
         openTab(a, TAB_SEARCH);
     }
@@ -1365,7 +1422,13 @@ final class MobileRootShell {
     }
 
     boolean handleBack() {
+        if (MobileFloatingSearchOverlay.dismissIfShowing(this, true)) {
+            return true;
+        }
         if (MobileWalletCardDeck.handleBackPressed(this)) {
+            return true;
+        }
+        if (dynamicPill != null && dynamicPill.dismissArcFan(true)) {
             return true;
         }
         if (dismissQuickMenu(true)) {
@@ -1803,7 +1866,9 @@ final class MobileRootShell {
         collapsedPillIcon = null;
         collapsedPillLabel = null;
         searchBubbleIcon = null;
+        searchBubbleMedallion = null;
         collapsedSearchIcon = null;
+        collapsedSearchMedallion = null;
         for (int i = 0; i < 5; i++) {
             tabItemViews[i] = null;
             tabIconViews[i] = null;
@@ -1826,6 +1891,7 @@ final class MobileRootShell {
                                 || activeDockPosition == DOCK_POS_RIGHT);
         final MobilePostureLayout.AdaptiveShellSpec adaptive = currentAdaptiveSpec();
         lastAdaptiveLayoutSig = adaptiveLayoutSignature(adaptive);
+        final String[] builtAdaptiveSigRef = {lastAdaptiveLayoutSig};
         final boolean builtPortrait = renderedPortrait;
         final int builtDockPosition = activeDockPosition;
         final int[] builtWidthRef = {Math.max(0, a.windowWidth())};
@@ -1843,19 +1909,27 @@ final class MobileRootShell {
                     }
                     a.usableWidth = w;
                     a.usableHeight = h;
+                    if (a.windowTracker != null) {
+                        a.windowTracker.refreshNow();
+                    }
                     if (builtWidthRef[0] <= 0) {
                         builtWidthRef[0] = w;
                     }
                     int nextDockPos = effectiveDockPositionForCurrentStyle(a);
-                    if (shouldRelayoutForResize(
-                            builtPortrait,
-                            builtWidthRef[0],
-                            builtDockPosition,
-                            w,
-                            h,
-                            nextDockPos,
-                            widthRelayoutThreshold)) {
+                    String nextAdaptiveSig = adaptiveLayoutSignature(currentAdaptiveSpec());
+                    boolean adaptiveChanged = !nextAdaptiveSig.equals(builtAdaptiveSigRef[0]);
+                    if (adaptiveChanged
+                            || shouldRelayoutForResize(
+                                    builtPortrait,
+                                    builtWidthRef[0],
+                                    builtDockPosition,
+                                    w,
+                                    h,
+                                    nextDockPos,
+                                    widthRelayoutThreshold)) {
                         builtWidthRef[0] = w;
+                        builtAdaptiveSigRef[0] = nextAdaptiveSig;
+                        lastAdaptiveLayoutSig = nextAdaptiveSig;
                         a.ui.post(
                                 () -> {
                                     if (!a.isFinishing()
@@ -2224,7 +2298,8 @@ final class MobileRootShell {
     }
 
     private FrameLayout buildFloatingHorizontalDock(MobileTheme.Palette p, boolean isTopDock) {
-        float dockElev = a.dp(p.isDark ? 12f : 8f);
+        float dockElev = a.dp(p.isDark ? 16f : 12f);
+        float stroke = MobileTheme.hairlinePx(a);
         int availW = a.windowWidth();
 
         // Fixed-bounds stage (MATCH_PARENT x 58dp) ensures zero requestLayout() jitter while
@@ -2234,8 +2309,8 @@ final class MobileRootShell {
         stage.setClipToPadding(false);
         stage.setTag(isTopDock ? "mobile-top-dock" : "mobile-bottom-dock");
 
-        // Layer A: Expanded Liquid Glass Floating Dock (sleek 58dp capsule + height-matched 58dp
-        // circular Search FAB)
+        // Layer A: Expanded Dynamic-Pill-material Floating Dock (58dp CapsuleShellDrawable tray +
+        // height-matched 58dp circular Search capsule wrapping an inner SculptedActionDrawable)
         expandedDockLayer = a.row();
         expandedDockLayer.setGravity(Gravity.CENTER);
         expandedDockLayer.setClipChildren(false);
@@ -2249,7 +2324,7 @@ final class MobileRootShell {
         SpringNavTrackView navTrack = new SpringNavTrackView(a, false, pillBaseColor, p.isDark);
         navTrack.setGravity(Gravity.CENTER_VERTICAL);
         navTrack.setPadding(a.dp(5), a.dp(4), a.dp(5), a.dp(4));
-        navTrack.setBackground(MobileTheme.dockFrostBg(a, 29f));
+        navTrack.setBackground(new MobileTheme.CapsuleShellDrawable(p.isDark, a.dp(29f), stroke));
         UiCompat.setElevation(navTrack, dockElev);
         mainCapsule = navTrack;
         activeNavTrack = navTrack;
@@ -2293,24 +2368,34 @@ final class MobileRootShell {
         } else {
             expandedDockLayer.addView(mainCapsule, new LinearLayout.LayoutParams(-2, a.dp(58)));
 
-            // Height-matched 58dp Liquid Glass circular Search FAB
+            // Height-matched 58dp circular Search FAB matching Dynamic Pill's two-layer shell +
+            // sculpted medallion material so both halves float in identical depth & finish
             FrameLayout sWrap = new FrameLayout(a);
             sWrap.setTag("mobile-nav-search");
             sWrap.setContentDescription(TAB_NAMES[TAB_SEARCH]);
-            sWrap.setBackground(MobileTheme.dockFrostBg(a, 29f));
+            sWrap.setClipChildren(false);
+            sWrap.setClipToPadding(false);
+            sWrap.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
+            sWrap.setBackground(new MobileTheme.CapsuleShellDrawable(p.isDark, a.dp(29f), stroke));
             UiCompat.setElevation(sWrap, dockElev);
 
-            searchBubbleIcon = MobileIcons.create(a, MobileIcons.IC_SEARCH, 21f, p.textPrimary);
+            FrameLayout sMedallion = new FrameLayout(a);
+            sMedallion.setBackground(
+                    new MobileTheme.SculptedActionDrawable(p.isDark, false, p.accent, stroke));
+            UiCompat.setElevation(sMedallion, a.dp(p.isDark ? 1.5f : 2.5f));
+            searchBubbleIcon = MobileIcons.create(a, MobileIcons.IC_SEARCH, 20f, p.textPrimary);
             searchBubbleIcon.setStrokeWidthUnits(1.9f);
-            sWrap.addView(
+            sMedallion.addView(
                     searchBubbleIcon,
-                    new FrameLayout.LayoutParams(a.dp(21), a.dp(21), Gravity.CENTER));
+                    new FrameLayout.LayoutParams(a.dp(20), a.dp(20), Gravity.CENTER));
+            sWrap.addView(sMedallion, new FrameLayout.LayoutParams(-1, -1));
             bindDockTabQuickGestures(sWrap, TAB_SEARCH);
 
             LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(a.dp(58), a.dp(58));
             sLp.leftMargin = a.dp(10);
             expandedDockLayer.addView(sWrap, sLp);
             searchBubble = sWrap;
+            searchBubbleMedallion = sMedallion;
         }
         stage.addView(
                 expandedDockLayer, new FrameLayout.LayoutParams(-1, a.dp(58), Gravity.CENTER));
@@ -2326,7 +2411,7 @@ final class MobileRootShell {
         LinearLayout miniExpand = a.row();
         miniExpand.setGravity(Gravity.CENTER_VERTICAL);
         miniExpand.setPadding(a.dp(16), 0, a.dp(14), 0);
-        miniExpand.setBackground(MobileTheme.dockFrostBg(a, 23f));
+        miniExpand.setBackground(new MobileTheme.CapsuleShellDrawable(p.isDark, a.dp(23f), stroke));
         UiCompat.setElevation(miniExpand, dockElev);
 
         collapsedPillIcon = MobileIcons.create(a, TAB_ICON_IDS[TAB_HOME], 17.5f, p.accent);
@@ -2355,20 +2440,31 @@ final class MobileRootShell {
         if (!unifiedDock) {
             FrameLayout miniSearch = new FrameLayout(a);
             miniSearch.setContentDescription(TAB_NAMES[TAB_SEARCH]);
-            miniSearch.setBackground(MobileTheme.dockFrostBg(a, 23f));
+            miniSearch.setClipChildren(false);
+            miniSearch.setClipToPadding(false);
+            miniSearch.setPadding(a.dp(3), a.dp(3), a.dp(3), a.dp(3));
+            miniSearch.setBackground(
+                    new MobileTheme.CapsuleShellDrawable(p.isDark, a.dp(23f), stroke));
             UiCompat.setElevation(miniSearch, dockElev);
+
+            FrameLayout miniMedallion = new FrameLayout(a);
+            miniMedallion.setBackground(
+                    new MobileTheme.SculptedActionDrawable(p.isDark, false, p.accent, stroke));
+            UiCompat.setElevation(miniMedallion, a.dp(p.isDark ? 1.5f : 2.5f));
             collapsedSearchIcon =
-                    MobileIcons.create(a, MobileIcons.IC_SEARCH, 18.5f, p.textPrimary);
+                    MobileIcons.create(a, MobileIcons.IC_SEARCH, 18f, p.textPrimary);
             collapsedSearchIcon.setStrokeWidthUnits(1.9f);
-            miniSearch.addView(
+            miniMedallion.addView(
                     collapsedSearchIcon,
-                    new FrameLayout.LayoutParams(a.dp(18.5f), a.dp(18.5f), Gravity.CENTER));
+                    new FrameLayout.LayoutParams(a.dp(18), a.dp(18), Gravity.CENTER));
+            miniSearch.addView(miniMedallion, new FrameLayout.LayoutParams(-1, -1));
             MobileMotion.bindPress(miniSearch, 0.92f);
             miniSearch.setOnClickListener(v -> onDockTabTapped(TAB_SEARCH));
             LinearLayout.LayoutParams msLp = new LinearLayout.LayoutParams(a.dp(46), a.dp(46));
             msLp.leftMargin = a.dp(10);
             collapsedDockLayer.addView(miniSearch, msLp);
             collapsedSearchBubble = miniSearch;
+            collapsedSearchMedallion = miniMedallion;
         }
         stage.addView(
                 collapsedDockLayer, new FrameLayout.LayoutParams(-1, a.dp(58), Gravity.CENTER));
@@ -2384,8 +2480,10 @@ final class MobileRootShell {
         SpringNavTrackView rail = new SpringNavTrackView(a, true, pillBaseColor, p.isDark);
         rail.setGravity(Gravity.CENTER_HORIZONTAL);
         rail.setPadding(a.dp(6), a.dp(10), a.dp(6), a.dp(10));
-        rail.setBackground(MobileTheme.dockFrostBg(a, 28f));
-        UiCompat.setElevation(rail, a.dp(p.isDark ? 12f : 8f));
+        rail.setBackground(
+                new MobileTheme.CapsuleShellDrawable(
+                        p.isDark, a.dp(28f), MobileTheme.hairlinePx(a)));
+        UiCompat.setElevation(rail, a.dp(p.isDark ? 16f : 12f));
         activeNavTrack = rail;
 
         for (int i : dockTabs(hiddenDockTab, true)) {
@@ -2721,6 +2819,7 @@ final class MobileRootShell {
         overlay.setOnClickListener(v -> dismissQuickMenu(true));
 
         final LinearLayout card = a.vertical();
+        card.setTag("dock-quick-menu-card");
         card.setPadding(a.dp(6), a.dp(6), a.dp(6), a.dp(6));
         card.setBackground(MobileTheme.dockFrostBg(a, 18f));
         UiCompat.setElevation(card, a.dp(14f));
@@ -2825,26 +2924,128 @@ final class MobileRootShell {
         overlay.addView(card, clp);
         shellRoot.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
         activeQuickMenuOverlay = overlay;
+        activeQuickMenuCard = card;
+        activeQuickMenuDockPos = activeDockPosition;
 
         if (!MobileMotion.isReduced(a)) {
+            final int dockPos = activeDockPosition;
+            final float anchorCenterXInCard =
+                    Math.max(
+                            a.dp(20),
+                            Math.min(
+                                    layout.width - a.dp(20),
+                                    (ancLeftX + anchor.getWidth() * 0.5f) - layout.left));
+            final float anchorCenterYInCard =
+                    Math.max(
+                            a.dp(20),
+                            Math.min(
+                                    Math.max(a.dp(40), layout.height) - a.dp(20),
+                                    (ancTopY + anchor.getHeight() * 0.5f) - layout.top));
+            final float shiftX =
+                    dockPos == DOCK_POS_LEFT
+                            ? -a.dp(18)
+                            : (dockPos == DOCK_POS_RIGHT ? a.dp(18) : 0f);
+            final float shiftY =
+                    dockPos == DOCK_POS_TOP
+                            ? -a.dp(20)
+                            : (dockPos == DOCK_POS_BOTTOM ? a.dp(22) : 0f);
+            final float initScaleX =
+                    (dockPos == DOCK_POS_LEFT || dockPos == DOCK_POS_RIGHT) ? 0.34f : 0.72f;
+            final float initScaleY =
+                    (dockPos == DOCK_POS_LEFT || dockPos == DOCK_POS_RIGHT) ? 0.78f : 0.28f;
+
             overlay.setAlpha(0f);
-            overlay.animate()
-                    .alpha(1f)
-                    .setDuration(MotionTokens.DURATION_MICRO_MS)
-                    .setInterpolator(MotionTokens.createDecelerateInterpolator())
-                    .start();
             card.setAlpha(0f);
-            card.setScaleX(0.86f);
-            card.setScaleY(0.86f);
-            card.setTranslationY(a.dp(14));
-            card.animate()
-                    .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .translationY(0f)
-                    .setDuration(MotionTokens.DURATION_FAST_MS)
-                    .setInterpolator(MotionTokens.createStandardInterpolator())
-                    .start();
+            card.setScaleX(initScaleX);
+            card.setScaleY(initScaleY);
+            card.setTranslationX(shiftX);
+            card.setTranslationY(shiftY);
+
+            final int rowCount = rowViews.size();
+            final float rowShiftY = dockPos == DOCK_POS_TOP ? -a.dp(8) : a.dp(10);
+            for (int i = 0; i < rowCount; i++) {
+                LinearLayout rv = rowViews.get(i);
+                rv.setAlpha(0f);
+                rv.setTranslationY(rowShiftY);
+            }
+
+            final ViewTreeObserver vto = card.getViewTreeObserver();
+            vto.addOnPreDrawListener(
+                    new ViewTreeObserver.OnPreDrawListener() {
+                        @Override
+                        public boolean onPreDraw() {
+                            ViewTreeObserver curVto = card.getViewTreeObserver();
+                            if (curVto.isAlive()) curVto.removeOnPreDrawListener(this);
+                            if (activeQuickMenuCard != card || !UiCompat.isAttached(card)) {
+                                return true;
+                            }
+                            float cw = Math.max(1f, card.getWidth());
+                            float ch = Math.max(1f, card.getHeight());
+                            if (dockPos == DOCK_POS_TOP) {
+                                card.setPivotX(Math.min(cw - a.dp(16), anchorCenterXInCard));
+                                card.setPivotY(0f);
+                            } else if (dockPos == DOCK_POS_LEFT) {
+                                card.setPivotX(0f);
+                                card.setPivotY(Math.min(ch - a.dp(16), anchorCenterYInCard));
+                            } else if (dockPos == DOCK_POS_RIGHT) {
+                                card.setPivotX(cw);
+                                card.setPivotY(Math.min(ch - a.dp(16), anchorCenterYInCard));
+                            } else {
+                                card.setPivotX(Math.min(cw - a.dp(16), anchorCenterXInCard));
+                                card.setPivotY(ch);
+                            }
+                            UiCompat.postOnAnimation(
+                                    card,
+                                    () -> {
+                                        if (activeQuickMenuCard != card
+                                                || !UiCompat.isAttached(card)) {
+                                            return;
+                                        }
+                                        android.view.animation.Interpolator bloomEase =
+                                                Build.VERSION.SDK_INT >= 21
+                                                        ? new android.view.animation
+                                                                .PathInterpolator(
+                                                                0.18f, 1.0f, 0.28f, 1.0f)
+                                                        : MotionTokens.createStandardInterpolator();
+                                        android.view.animation.Interpolator rowEase =
+                                                Build.VERSION.SDK_INT >= 21
+                                                        ? new android.view.animation
+                                                                .PathInterpolator(
+                                                                0.20f, 1.0f, 0.30f, 1.0f)
+                                                        : MotionTokens
+                                                                .createDecelerateInterpolator();
+                                        overlay.animate()
+                                                .alpha(1f)
+                                                .setDuration(180L)
+                                                .setInterpolator(
+                                                        MotionTokens.createDecelerateInterpolator())
+                                                .start();
+                                        card.animate()
+                                                .alpha(1f)
+                                                .scaleX(1f)
+                                                .scaleY(1f)
+                                                .translationX(0f)
+                                                .translationY(0f)
+                                                .setDuration(300L)
+                                                .setInterpolator(bloomEase)
+                                                .start();
+                                        boolean bottomUp = dockPos != DOCK_POS_TOP;
+                                        for (int i = 0; i < rowCount; i++) {
+                                            LinearLayout rv = rowViews.get(i);
+                                            int order = bottomUp ? (rowCount - 1 - i) : i;
+                                            long delay = Math.min(120L, 24L * order);
+                                            rv.animate()
+                                                    .alpha(1f)
+                                                    .translationY(0f)
+                                                    .setStartDelay(delay)
+                                                    .setDuration(220L)
+                                                    .setInterpolator(rowEase)
+                                                    .start();
+                                        }
+                                    });
+                            return true;
+                        }
+                    });
         }
         return new QuickMenuSession(
                 overlay, card, menuScroll, actions, rowViews, rowIcons, rowLabels);
@@ -2852,9 +3053,13 @@ final class MobileRootShell {
 
     private boolean dismissQuickMenu(boolean animate) {
         final FrameLayout overlay = activeQuickMenuOverlay;
+        final LinearLayout card = activeQuickMenuCard;
+        final int dockPos = activeQuickMenuDockPos;
         if (overlay == null) return false;
         activeQuickMenuOverlay = null;
+        activeQuickMenuCard = null;
         overlay.animate().withEndAction(null).cancel();
+        if (card != null) card.animate().withEndAction(null).cancel();
         if (!animate || MobileMotion.isReduced(a) || !UiCompat.isAttached(overlay)) {
             if (overlay.getParent() instanceof ViewGroup) {
                 ((ViewGroup) overlay.getParent()).removeView(overlay);
@@ -2862,9 +3067,28 @@ final class MobileRootShell {
             return true;
         }
         overlay.setClickable(false);
+        if (card != null && UiCompat.isAttached(card)) {
+            float exitTx =
+                    dockPos == DOCK_POS_LEFT
+                            ? -a.dp(12)
+                            : (dockPos == DOCK_POS_RIGHT ? a.dp(12) : 0f);
+            float exitTy =
+                    dockPos == DOCK_POS_TOP
+                            ? -a.dp(12)
+                            : (dockPos == DOCK_POS_BOTTOM ? a.dp(14) : 0f);
+            card.animate()
+                    .alpha(0f)
+                    .scaleX(0.84f)
+                    .scaleY(0.64f)
+                    .translationX(exitTx)
+                    .translationY(exitTy)
+                    .setDuration(150L)
+                    .setInterpolator(MotionTokens.createAccelerateInterpolator())
+                    .start();
+        }
         overlay.animate()
                 .alpha(0f)
-                .setDuration(110)
+                .setDuration(150L)
                 .setInterpolator(MotionTokens.createAccelerateInterpolator())
                 .withEndAction(
                         () -> {
@@ -2911,16 +3135,13 @@ final class MobileRootShell {
                 switchTab(TAB_LIVE, true);
                 break;
             case "lib_history":
-                librarySubTab = 0;
-                switchTab(TAB_LIBRARY);
+                MobileLibraryPage.openHistoryAndFavoritesPage(a, false);
                 break;
             case "lib_favorites":
-                librarySubTab = 1;
-                switchTab(TAB_LIBRARY);
+                MobileLibraryPage.openHistoryAndFavoritesPage(a, true);
                 break;
             case "lib_downloads":
-                librarySubTab = 3;
-                switchTab(TAB_LIBRARY);
+                MobileDownloads.showSheet(a);
                 break;
             case "lib_sync":
                 CloudSyncDialog.show(a, () -> switchTab(activeTab, true));
@@ -3084,17 +3305,22 @@ final class MobileRootShell {
                         }),
                 withRightMargin(new LinearLayout.LayoutParams(0, -2, 1f), gapPx));
 
+        List<Cms.Site> subConfigSites = SourceController.findSubscriptionConfigSites(a);
         hubRow.addView(
                 buildHubActionTile(
                         p,
                         "home-config-center-btn",
-                        MobileIcons.IC_NETDISK,
-                        driveCount > 0 ? p.success : 0xFF8B5CF6,
-                        "网盘与配置",
-                        driveCount > 0 ? ("已登 " + driveCount + " 盘") : "登录网盘",
+                        MobileIcons.IC_SLIDERS,
+                        !subConfigSites.isEmpty() ? p.success : 0xFF8B5CF6,
+                        "配置中心",
+                        !subConfigSites.isEmpty()
+                                ? (subConfigSites.size() == 1
+                                        ? subConfigSites.get(0).name
+                                        : ("内置 " + subConfigSites.size() + " 个配置站"))
+                                : "订阅内置配置",
                         () -> {
                             if (handleRef[0] != null) handleRef[0].dismiss();
-                            AccountPanel.show(a);
+                            openSubscriptionConfigCenter(a, this);
                         }),
                 new LinearLayout.LayoutParams(0, -2, 1f));
         content.addView(hubRow, new LinearLayout.LayoutParams(-1, -2));
@@ -3506,6 +3732,17 @@ final class MobileRootShell {
     }
 
     private void onDockTabTapped(int index) {
+        if (index == TAB_SEARCH) {
+            if (MobileFloatingSearchOverlay.isShowing(this)) {
+                MobileFloatingSearchOverlay.dismissIfShowing(this, true);
+                return;
+            }
+            if (activeTab != TAB_SEARCH
+                    && (pendingSearchKeyword == null || pendingSearchKeyword.trim().isEmpty())) {
+                MobileFloatingSearchOverlay.show(this);
+                return;
+            }
+        }
         if (index == activeTab
                 && lastRenderedTab == index
                 && contentContainer != null
@@ -3594,11 +3831,6 @@ final class MobileRootShell {
                 }
             }
             if (cachedLibraryHistoryRev == curRev) return true;
-            if (librarySubTab != 0) {
-                cachedLibraryHistoryRev = curRev;
-                renderedHistoryRev = curRev;
-                return true;
-            }
             if (MobileLibraryPage.refreshContentIfAttached(slot)) {
                 cachedLibraryHistoryRev = curRev;
                 renderedHistoryRev = curRev;
@@ -3722,6 +3954,7 @@ final class MobileRootShell {
 
     void switchTab(int index, boolean forceRebuild) {
         dismissQuickMenu(false);
+        MobileFloatingSearchOverlay.dismissIfShowing(this, false);
         PluginDialogStyler.clearInteractivePluginUiLeaseIfNoVisibleDialog(a);
         if (forceRebuild && ambientCanvas != null) {
             ambientCanvas.resetWallpaper();
@@ -3854,7 +4087,9 @@ final class MobileRootShell {
             MobileSearchPage.render(this, searchHost);
             activeOverlayPage = searchHost;
         }
-        boolean animateOverlaySwap = switched || index != TAB_SETTINGS || settingsSubDir != 0;
+        boolean animateOverlaySwap =
+                !suppressNextSearchOverlaySwapAnim
+                        && (switched || index != TAB_SETTINGS || settingsSubDir != 0);
         if (animateOverlaySwap && !MobileMotion.isReduced(a) && activeOverlayPage != null) {
             int dir = settingsSubDir != 0 ? settingsSubDir : 1;
             MobileMotion.animatePageSwap(activeOverlayPage, dir, settingsSubDir != 0 ? 22f : 10f);
@@ -4000,13 +4235,18 @@ final class MobileRootShell {
             collapsedPillLabel.setText(TAB_NAMES[safeIdx]);
         }
 
+        float actionStroke = MobileTheme.hairlinePx(a);
         if (searchBubble instanceof FrameLayout) {
             FrameLayout sb = (FrameLayout) searchBubble;
             boolean sSel = (index == TAB_SEARCH);
-            sb.setBackground(
-                    sSel ? MobileTheme.accentPillBg(a, 18f) : MobileTheme.dockFrostBg(a, 28f));
+            View targetBtn = searchBubbleMedallion != null ? searchBubbleMedallion : sb;
+            targetBtn.setBackground(
+                    new MobileTheme.SculptedActionDrawable(p.isDark, sSel, p.accent, actionStroke));
+            UiCompat.setElevation(
+                    targetBtn, a.dp(sSel ? 4f : (p.isDark ? 1.5f : 2.5f)));
             if (searchBubbleIcon != null) {
                 searchBubbleIcon.setTint(sSel ? p.accentOnFill : p.textPrimary);
+                searchBubbleIcon.setFilled(sSel);
             }
             if (sSel && switched) {
                 MobileMotion.popBounce(sb);
@@ -4015,10 +4255,14 @@ final class MobileRootShell {
         if (collapsedSearchBubble instanceof FrameLayout) {
             FrameLayout csb = (FrameLayout) collapsedSearchBubble;
             boolean sSel = (index == TAB_SEARCH);
-            csb.setBackground(
-                    sSel ? MobileTheme.accentPillBg(a, 15f) : MobileTheme.dockFrostBg(a, 23f));
+            View targetBtn = collapsedSearchMedallion != null ? collapsedSearchMedallion : csb;
+            targetBtn.setBackground(
+                    new MobileTheme.SculptedActionDrawable(p.isDark, sSel, p.accent, actionStroke));
+            UiCompat.setElevation(
+                    targetBtn, a.dp(sSel ? 4f : (p.isDark ? 1.5f : 2.5f)));
             if (collapsedSearchIcon != null) {
                 collapsedSearchIcon.setTint(sSel ? p.accentOnFill : p.textPrimary);
+                collapsedSearchIcon.setFilled(sSel);
             }
         }
 
@@ -4144,7 +4388,7 @@ final class MobileRootShell {
                 break;
         }
 
-        if (switched || settingsSubDir != 0) {
+        if ((switched || settingsSubDir != 0) && !suppressNextSearchOverlaySwapAnim) {
             int dir = switched ? (index > prevTab ? 1 : -1) : settingsSubDir;
             float slideDp = switched ? 12f : 22f;
             if (!MobileMotion.isReduced(a)) {
@@ -4177,6 +4421,7 @@ final class MobileRootShell {
         private int activeIndex = -1;
         private boolean laidOut;
         private android.graphics.LinearGradient cachedPillShader;
+        private android.graphics.LinearGradient cachedRimShader;
         private float shaderTop = Float.NaN;
         private float shaderBottom = Float.NaN;
         private int shaderTopTint;
@@ -4321,12 +4566,14 @@ final class MobileRootShell {
                 float padV = getPaddingTop() + a.dp(0.5f);
                 pillRect.set(startSpring.value, padV, endSpring.value, getHeight() - padV);
             }
-            int origAlpha = (baseFillColor >>> 24) & 0xFF;
             int topTint =
                     MobileTheme.withAlpha(
-                            isDark ? 0xFFFFFFFF : baseFillColor,
-                            Math.round((isDark ? 0x26 : Math.min(0x38, origAlpha + 12)) * aFrac));
-            int botTint = MobileTheme.withAlpha(baseFillColor, Math.round(origAlpha * aFrac));
+                            isDark ? 0xFFFFFFFF : 0xFFFFFFFF,
+                            Math.round((isDark ? 0x30 : 0xFA) * aFrac));
+            int botTint =
+                    MobileTheme.withAlpha(
+                            isDark ? 0xFFE6ECF7 : 0xFFE4EAF4,
+                            Math.round((isDark ? 0x14 : 0xE6) * aFrac));
             if (cachedPillShader == null
                     || Math.abs(pillRect.top - shaderTop) > 0.5f
                     || Math.abs(pillRect.bottom - shaderBottom) > 0.5f
@@ -4345,22 +4592,141 @@ final class MobileRootShell {
                                 topTint,
                                 botTint,
                                 Shader.TileMode.CLAMP);
+                cachedRimShader =
+                        new android.graphics.LinearGradient(
+                                0f,
+                                pillRect.top,
+                                0f,
+                                pillRect.bottom,
+                                MobileTheme.withAlpha(
+                                        0xFFFFFFFF, Math.round((isDark ? 0x46 : 0xFF) * aFrac)),
+                                MobileTheme.withAlpha(
+                                        isDark ? 0xFFFFFFFF : 0xFF0F172A,
+                                        Math.round((isDark ? 0x16 : 0x24) * aFrac)),
+                                Shader.TileMode.CLAMP);
             }
             pillPaint.setShader(cachedPillShader);
             float r = Math.min(pillRect.width(), pillRect.height()) * 0.5f;
             canvas.drawRoundRect(pillRect, r, r, pillPaint);
             pillPaint.setShader(null);
-            rimPaint.setColor(
-                    MobileTheme.withAlpha(
-                            isDark ? 0xFFFFFFFF : 0xFF0F172A,
-                            Math.round((isDark ? 0x26 : 0x16) * aFrac)));
+            rimPaint.setShader(cachedRimShader);
             canvas.drawRoundRect(pillRect, r, r, rimPaint);
+            rimPaint.setShader(null);
         }
 
         @Override
         protected void onDetachedFromWindow() {
             stopSpringLoop();
             super.onDetachedFromWindow();
+        }
+    }
+
+    private static volatile String lastNonConfigSiteKey = "";
+
+    static void rememberLastNonConfigSite(String siteKey) {
+        if (siteKey != null && !siteKey.trim().isEmpty()) {
+            lastNonConfigSiteKey = siteKey.trim();
+        }
+    }
+
+    /**
+     * Universal entry into the active subscription's built-in Config Center site(s) (OK / PG /
+     * FTY / Wex / DrPy / JS / Python / CatPaw / T4). Never hijacks to legacy My Cloud Drive UI.
+     */
+    static void openSubscriptionConfigCenter(MainActivity a, MobileRootShell shell) {
+        if (a == null || a.isFinishing()) return;
+        List<Cms.Site> cfgSites = SourceController.findSubscriptionConfigSites(a);
+        if (cfgSites.isEmpty()) {
+            if (a.config == null || a.config.sites == null || a.config.sites.isEmpty()) {
+                a.toast("尚未导入订阅源，请先添加片源订阅");
+                UiWidgets.showMobileImportDialog(a);
+            } else {
+                a.toast("当前订阅未内置配置中心站点，可在订阅源列表中直接切换");
+            }
+            return;
+        }
+        if (cfgSites.size() == 1) {
+            openSubscriptionConfigCenterSite(a, shell, cfgSites.get(0));
+            return;
+        }
+        String[] labels = new String[cfgSites.size()];
+        for (int i = 0; i < cfgSites.size(); i++) {
+            Cms.Site cs = cfgSites.get(i);
+            labels[i] =
+                    (cs.name == null || cs.name.trim().isEmpty()) ? cs.key : cs.name.trim();
+        }
+        MobileBottomSheet.showPicker(
+                a,
+                "订阅源配置中心",
+                "选择当前订阅内置的配置中心站点",
+                labels,
+                0,
+                idx -> {
+                    if (idx >= 0 && idx < cfgSites.size()) {
+                        openSubscriptionConfigCenterSite(a, shell, cfgSites.get(idx));
+                    }
+                });
+    }
+
+    static void openSubscriptionConfigCenterSite(
+            MainActivity a, MobileRootShell shell, Cms.Site cfgSite) {
+        if (a == null || a.isFinishing() || cfgSite == null) return;
+        if (shell != null
+                && shell.activeSite != null
+                && !SourceController.isConfigOrNetdiskSite(shell.activeSite)
+                && shell.activeSite.key != null
+                && !shell.activeSite.key.isEmpty()) {
+            lastNonConfigSiteKey = shell.activeSite.key;
+        }
+        a.prefs.edit().putString(Prefs.SELECTED_SITE, cfgSite.key).apply();
+        a.homeData.remove(cfgSite.key);
+        if (shell != null && shell.shellRoot != null && UiCompat.isAttached(shell.shellRoot)) {
+            shell.activeSite = cfgSite;
+            shell.switchTab(TAB_HOME, true);
+        } else {
+            a.home();
+        }
+    }
+
+    static void returnFromConfigCenter(MainActivity a, MobileRootShell shell) {
+        if (a == null || a.isFinishing()) return;
+        Cms.Site target = null;
+        if (a.config != null && a.config.sites != null) {
+            if (!lastNonConfigSiteKey.isEmpty()) {
+                for (Cms.Site s : a.config.sites) {
+                    if (s != null
+                            && lastNonConfigSiteKey.equals(s.key)
+                            && a.available(s)
+                            && !SourceController.isConfigOrNetdiskSite(s)) {
+                        target = s;
+                        break;
+                    }
+                }
+            }
+            if (target == null) {
+                for (Cms.Site s : a.config.sites) {
+                    if (s != null
+                            && a.available(s)
+                            && !SourceController.isConfigOrNetdiskSite(s)
+                            && !PanSearchSupport.isPanSearchSite(s)) {
+                        target = s;
+                        break;
+                    }
+                }
+            }
+        }
+        if (target != null) {
+            a.prefs.edit().putString(Prefs.SELECTED_SITE, target.key).apply();
+            if (shell != null
+                    && shell.shellRoot != null
+                    && UiCompat.isAttached(shell.shellRoot)) {
+                shell.activeSite = target;
+                shell.switchTab(TAB_HOME, true);
+            } else {
+                a.home();
+            }
+        } else if (shell != null) {
+            shell.showQuickSourceAndModeSheet();
         }
     }
 

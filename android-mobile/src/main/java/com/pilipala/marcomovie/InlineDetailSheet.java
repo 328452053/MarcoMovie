@@ -2,8 +2,6 @@ package com.pilipala.marcomovie;
 
 import android.animation.ValueAnimator;
 import android.graphics.Outline;
-import android.graphics.drawable.GradientDrawable;
-import android.os.Bundle;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
@@ -11,7 +9,6 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
-import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -20,12 +17,14 @@ import android.widget.TextView;
 
 /** The player owns the space above this overlay. The poster beneath it stays stationary. */
 final class InlineDetailSheet extends ViewGroup {
+    static final long ENTRANCE_MORPH_DURATION_MS = 560L;
     private static final int OPEN = 0, HALF = 1, DOCK = 2;
     private final MainActivity activity;
     private final TextView title;
     private final FrameLayout titleHeader;
     private final MobileArtisticTitleView artisticTitle;
     private final LinearLayout panel;
+    private final FrameLayout companionHeaderHost;
     private final FrameLayout grip;
     final ScrollView contentScroll;
     private final int touchSlop;
@@ -34,6 +33,7 @@ final class InlineDetailSheet extends ViewGroup {
     private float top;
     private int dockInset, dockBottom, dockClearance;
     private int postureBottomInsetPx = -1;
+    private float entranceOriginYPx = Float.NaN;
     private boolean entering, animateNextEnter, dragging, fromGrip, tracking, horizontal;
     private float downX, downY, lastY;
     private ValueAnimator animation;
@@ -49,7 +49,7 @@ final class InlineDetailSheet extends ViewGroup {
 
         panel = a.vertical();
         panel.setTag("detail-inline-panel");
-        panel.setBackgroundColor(colors.bgCanvas);
+        panel.setBackgroundColor(0xFF0E1118);
         panel.setOutlineProvider(
                 new ViewOutlineProvider() {
                     @Override
@@ -61,50 +61,24 @@ final class InlineDetailSheet extends ViewGroup {
                                 0,
                                 v.getWidth() - dockInset,
                                 Math.max(1, bottom),
-                                a.dp(24));
+                                a.dp(0));
                     }
                 });
         panel.setClipToOutline(true);
         addView(panel);
 
+        // Pull-down collapse is intentionally disabled: lower companion deck stays permanently
+        // pinned directly beneath the inline mini-player for rock-solid scrolling & zero accidental
+        // tucking. Keep hidden grip view only for structural compatibility.
         grip = new FrameLayout(a);
-        grip.setFocusable(true);
+        grip.setFocusable(false);
         grip.setTag("detail-inline-grip");
-        grip.setOnClickListener(v -> settle(stop == OPEN ? HALF : stop - 1, true));
-        grip.setAccessibilityDelegate(
-                new View.AccessibilityDelegate() {
-                    @Override
-                    public void onInitializeAccessibilityNodeInfo(
-                            View host, AccessibilityNodeInfo info) {
-                        super.onInitializeAccessibilityNodeInfo(host, info);
-                        info.setClassName("android.widget.Button");
-                        if (stop > OPEN)
-                            info.addAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
-                        if (stop < DOCK)
-                            info.addAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
-                    }
+        grip.setVisibility(View.GONE);
+        panel.addView(grip, new LinearLayout.LayoutParams(-1, 0));
 
-                    @Override
-                    public boolean performAccessibilityAction(View host, int action, Bundle args) {
-                        if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD && stop > OPEN) {
-                            settle(stop - 1, true);
-                            return true;
-                        }
-                        if (action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD && stop < DOCK) {
-                            settle(stop + 1, true);
-                            return true;
-                        }
-                        return super.performAccessibilityAction(host, action, args);
-                    }
-                });
-        panel.addView(grip, new LinearLayout.LayoutParams(-1, a.dp(36)));
-        View line = new View(a);
-        GradientDrawable bar = new GradientDrawable();
-        bar.setCornerRadius(a.dp(4));
-        bar.setColor(colors.textSecondary);
-        line.setAlpha(0.65f);
-        line.setBackground(bar);
-        grip.addView(line, new FrameLayout.LayoutParams(a.dp(36), a.dp(4), Gravity.CENTER));
+        companionHeaderHost = new FrameLayout(a);
+        companionHeaderHost.setTag("detail-inline-companion-host");
+        panel.addView(companionHeaderHost, new LinearLayout.LayoutParams(-1, -2));
 
         contentScroll = new ScrollView(a);
         contentScroll.setFillViewport(true);
@@ -116,34 +90,52 @@ final class InlineDetailSheet extends ViewGroup {
         }
         panel.addView(contentScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
-        // Draw the compact artistic title header last and reserve its measured height at OPEN.
+        // Compact header kept hidden in seamless HarmonyOS Companion Mode (title lives in
+        // companionHeaderHost)
         titleHeader = new FrameLayout(a);
         titleHeader.setTag("detail-inline-title-header");
-        titleHeader.setPadding(a.dp(16), a.dp(8), a.dp(16), a.dp(8));
-        // Keep the artwork continuous while the sheet moves. Only the glyphs cast a shadow.
+        titleHeader.setVisibility(View.GONE);
         artisticTitle = new MobileArtisticTitleView(a);
         artisticTitle.setTag("detail-inline-artistic-title");
-        artisticTitle.configureLayout(
-                Math.min(a.dp(260), Math.max(a.dp(160), a.windowWidth() - a.dp(48))),
-                a.dp(42),
-                true,
-                true,
-                colors.isDark,
-                1.0f,
-                MobileMotion.isReduced(a));
         artisticTitle.setVisibility(View.GONE);
         titleHeader.addView(artisticTitle, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 
-        title.setPadding(0, a.dp(2), 0, a.dp(2));
         title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         title.setContentDescription(title.getText());
-        title.setShadowLayer(a.dp(4), 0, a.dp(1), 0xE6000000);
         title.setBackground(null);
         if (title.getParent() instanceof ViewGroup) {
             ((ViewGroup) title.getParent()).removeView(title);
         }
         titleHeader.addView(title, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
         addView(titleHeader);
+    }
+
+    /**
+     * Configures the vertical emergence origin (in sheet-local coordinates, e.g. the Play button's
+     * pre-transition top edge) so the lower companion panel blooms smoothly out of the Play button
+     * on 120Hz GPU transforms.
+     */
+    void setEntranceOriginY(float originYPx) {
+        this.entranceOriginYPx = originYPx;
+    }
+
+    /** Updates the companion panel surface color to match the active poster's extended floor tone. */
+    void setSurfaceColor(int color) {
+        if (panel != null) {
+            panel.setBackgroundColor(color | 0xFF000000);
+        }
+    }
+
+    /** Mounts the HarmonyOS Editorial Companion Header + 4-Slot Spatial Control Bar above the episode list. */
+    void setCompanionHeader(View headerView) {
+        companionHeaderHost.removeAllViews();
+        if (headerView != null) {
+            if (headerView.getParent() instanceof ViewGroup) {
+                ((ViewGroup) headerView.getParent()).removeView(headerView);
+            }
+            companionHeaderHost.addView(headerView, new FrameLayout.LayoutParams(-1, -2));
+        }
+        requestLayout();
     }
 
     /**
@@ -236,13 +228,13 @@ final class InlineDetailSheet extends ViewGroup {
         int h = Math.max(0, MeasureSpec.getSize(heightSpec));
         setMeasuredDimension(w, h);
         int width = MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY);
-        titleHeader.measure(
-                width,
-                MeasureSpec.makeMeasureSpec(Math.max(0, h - activity.dp(48)), MeasureSpec.AT_MOST));
+        int headerH =
+                titleHeader.getVisibility() == View.VISIBLE ? Math.max(0, h - activity.dp(48)) : 0;
+        titleHeader.measure(width, MeasureSpec.makeMeasureSpec(headerH, MeasureSpec.AT_MOST));
+        int reserved =
+                titleHeader.getVisibility() == View.VISIBLE ? titleHeader.getMeasuredHeight() : 0;
         panel.measure(
-                width,
-                MeasureSpec.makeMeasureSpec(
-                        Math.max(0, h - titleHeader.getMeasuredHeight()), MeasureSpec.EXACTLY));
+                width, MeasureSpec.makeMeasureSpec(Math.max(0, h - reserved), MeasureSpec.EXACTLY));
     }
 
     @Override
@@ -252,7 +244,10 @@ final class InlineDetailSheet extends ViewGroup {
         if (w <= 0 || h <= 0) {
             return;
         }
-        int titleH = Math.max(0, Math.min(h, titleHeader.getMeasuredHeight()));
+        int titleH =
+                titleHeader.getVisibility() == View.VISIBLE
+                        ? Math.max(0, Math.min(h, titleHeader.getMeasuredHeight()))
+                        : 0;
         int panelH = Math.max(0, panel.getMeasuredHeight());
         panel.layout(0, 0, w, panelH);
         titleHeader.layout(0, 0, w, titleH);
@@ -269,67 +264,97 @@ final class InlineDetailSheet extends ViewGroup {
             entering = false;
             boolean shouldAnimate = animateNextEnter && !MobileMotion.isReduced(activity);
             animateNextEnter = false;
-            grip.setContentDescription("收起详情");
+            float requestedOriginY = entranceOriginYPx;
+            entranceOriginYPx = Float.NaN;
             if (shouldAnimate) {
-                final float startY = Math.min(stops[DOCK], stops[OPEN] + activity.dp(68));
                 final float endY = stops[OPEN];
-                position(startY);
-                panel.setAlpha(0.84f);
-                titleHeader.setAlpha(0f);
+                final float startY =
+                        !Float.isNaN(requestedOriginY)
+                                ? Math.max(
+                                        endY + activity.dp(72),
+                                        Math.min(h * 0.68f, requestedOriginY))
+                                : Math.min(stops[DOCK], endY + activity.dp(128));
+                top = endY;
+                dockInset = 0;
+                dockBottom = 0;
+                contentScroll.setAlpha(1f);
+                panel.setPivotX(w * 0.5f);
+                panel.setPivotY(0f);
+                panel.setTranslationY(startY);
+                panel.setScaleX(0.93f);
+                panel.setScaleY(0.88f);
+                panel.setAlpha(0.38f);
+                panel.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                titleHeader.setAlpha(1f);
                 cancelMotion();
-                animation = ValueAnimator.ofFloat(0f, 1f);
-                animation.setDuration(320L);
-                animation.setInterpolator(MotionTokens.createDecelerateInterpolator());
-                animation.addUpdateListener(
+                final ValueAnimator enterAnim = ValueAnimator.ofFloat(0f, 1f);
+                enterAnim.setDuration(ENTRANCE_MORPH_DURATION_MS);
+                enterAnim.setStartDelay(28L);
+                enterAnim.setInterpolator(
+                        new android.view.animation.PathInterpolator(0.20f, 1.0f, 0.32f, 1.0f));
+                enterAnim.addUpdateListener(
                         v -> {
                             float frac = (Float) v.getAnimatedValue();
-                            position(startY + (endY - startY) * frac);
-                            panel.setAlpha(0.84f + 0.16f * frac);
-                            titleHeader.setAlpha(Math.min(1f, frac * 1.28f));
+                            panel.setTranslationY(startY + (endY - startY) * frac);
+                            panel.setScaleX(0.93f + 0.07f * frac);
+                            panel.setScaleY(0.88f + 0.12f * frac);
+                            panel.setAlpha(0.38f + 0.62f * frac);
                         });
-                animation.addListener(
+                enterAnim.addListener(
                         new android.animation.AnimatorListenerAdapter() {
                             @Override
                             public void onAnimationEnd(android.animation.Animator anim) {
+                                panel.setTranslationY(endY);
+                                panel.setScaleX(1f);
+                                panel.setScaleY(1f);
                                 panel.setAlpha(1f);
-                                titleHeader.setAlpha(1f);
+                                panel.setLayerType(View.LAYER_TYPE_NONE, null);
+                                panel.invalidateOutline();
                             }
 
                             @Override
                             public void onAnimationCancel(android.animation.Animator anim) {
+                                panel.setTranslationY(endY);
+                                panel.setScaleX(1f);
+                                panel.setScaleY(1f);
                                 panel.setAlpha(1f);
-                                titleHeader.setAlpha(1f);
+                                panel.setLayerType(View.LAYER_TYPE_NONE, null);
+                                panel.invalidateOutline();
                             }
                         });
-                animation.start();
+                animation = enterAnim;
+                // Anchor clock to the first committed UI frame so player surface init never eats
+                // the opening half of the bloom choreography.
+                UiCompat.postOnAnimation(
+                        panel,
+                        () -> {
+                            if (animation == enterAnim && UiCompat.isAttached(InlineDetailSheet.this)) {
+                                enterAnim.start();
+                            }
+                        });
             } else {
+                panel.setScaleX(1f);
+                panel.setScaleY(1f);
                 panel.setAlpha(1f);
                 titleHeader.setAlpha(1f);
                 position(stops[OPEN]);
             }
-        } else if (resized) {
-            cancelMotion();
-            int safeStop = Math.max(OPEN, Math.min(DOCK, stop));
-            position(stops[safeStop]);
         } else {
-            position(top);
+            cancelMotion();
+            stop = OPEN;
+            position(stops[OPEN]);
         }
     }
 
     private void position(float y) {
-        top = Math.max(stops[OPEN], Math.min(stops[DOCK], y));
+        top = stops[OPEN];
         panel.setTranslationY(top);
         titleHeader.setTranslationY(top - titleHeader.getMeasuredHeight());
-        float range = Math.min(activity.dp(100), stops[DOCK] - stops[HALF]);
-        float folded = range <= 0 ? 0 : Math.max(0f, 1f - (stops[DOCK] - top) / range);
-        dockInset = Math.round(folded * Math.max(0, (getWidth() - activity.dp(140)) / 2f));
-        dockBottom = Math.round(folded * dockClearance);
+        dockInset = 0;
+        dockBottom = 0;
         panel.invalidateOutline();
-        contentScroll.setAlpha(1f - folded);
-        contentScroll.setImportantForAccessibility(
-                folded >= 1f
-                        ? IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                        : IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        contentScroll.setAlpha(1f);
+        contentScroll.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_AUTO);
     }
 
     private void settle(int target, boolean animate) {
@@ -373,86 +398,8 @@ final class InlineDetailSheet extends ViewGroup {
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
-        int action = e.getActionMasked();
-        float x = e.getX(), y = e.getY();
-        if (action == MotionEvent.ACTION_DOWN) {
-            releaseTouch();
-            if (y < top
-                    || y >= getHeight() - dockBottom
-                    || x < dockInset
-                    || x >= getWidth() - dockInset) return false;
-            cancelMotion();
-            tracking = true;
-            horizontal = false;
-            fromGrip = y < top + grip.getHeight();
-            downX = x;
-            lastY = downY = y;
-            velocity = VelocityTracker.obtain();
-        }
-        if (!tracking) return super.dispatchTouchEvent(e);
-        velocity.addMovement(e);
-        float dy = y - lastY;
-        if (action == MotionEvent.ACTION_POINTER_UP && e.getActionIndex() == 0) {
-            // Rebase the drag to the remaining finger without introducing a jump or a fling.
-            downX = e.getX(1);
-            lastY = downY = e.getY(1);
-            velocity.clear();
-            if (!dragging) super.dispatchTouchEvent(e);
-            return true;
-        }
-        if (action == MotionEvent.ACTION_MOVE) {
-            float dx = Math.abs(x - downX), travel = Math.abs(y - downY);
-            if (!dragging && dx > touchSlop && dx > travel) horizontal = true;
-            if (!dragging
-                    && !horizontal
-                    && travel > touchSlop
-                    && travel > dx
-                    && (fromGrip
-                            || top > stops[OPEN] + 1
-                            || (dy > 0 && !contentScroll.canScrollVertically(-1)))) {
-                MotionEvent cancel = MotionEvent.obtain(e);
-                cancel.setAction(MotionEvent.ACTION_CANCEL);
-                super.dispatchTouchEvent(cancel);
-                cancel.recycle();
-                dragging = true;
-            }
-            if (dragging) {
-                // A swipe that reaches the upper stop may continue into the episode list.
-                if (!fromGrip && dy > 0 && contentScroll.getScrollY() > 0) {
-                    int consumed = Math.min(contentScroll.getScrollY(), Math.round(dy));
-                    contentScroll.scrollBy(0, -consumed);
-                    dy -= consumed;
-                }
-                float next = top + dy;
-                position(next);
-                if (!fromGrip && next < stops[OPEN])
-                    contentScroll.scrollBy(0, Math.round(stops[OPEN] - next));
-            }
-        }
-        lastY = y;
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            boolean wasDragging = dragging;
-            if (wasDragging) {
-                velocity.computeCurrentVelocity(1000);
-                float speed = action == MotionEvent.ACTION_UP ? velocity.getYVelocity() : 0;
-                int nearest = OPEN;
-                for (int i = HALF; i <= DOCK; i++)
-                    if (Math.abs(stops[i] - top) < Math.abs(stops[nearest] - top)) nearest = i;
-                if (Math.abs(speed) > activity.dp(550)
-                        && Math.abs(stops[nearest] - top) > touchSlop) {
-                    if (speed > 0 && stops[nearest] < top) nearest++;
-                    if (speed < 0 && stops[nearest] > top) nearest--;
-                }
-                settle(nearest, true);
-            } else {
-                super.dispatchTouchEvent(e);
-                // A tap can interrupt the entrance animation without selecting the handle.
-                if (animation == null && Math.abs(top - stops[stop]) > 1) settle(stop, true);
-            }
-            releaseTouch();
-            return true;
-        }
-        if (!dragging) super.dispatchTouchEvent(e);
-        return true;
+        // Lower deck stays permanently pinned below the inline mini-player; never intercept
+        // vertical pulls to collapse or dock the sheet.
+        return super.dispatchTouchEvent(e);
     }
 }

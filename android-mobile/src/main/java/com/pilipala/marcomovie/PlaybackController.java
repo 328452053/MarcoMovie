@@ -1026,14 +1026,12 @@ final class PlaybackController {
             return false;
         }
         long nowElapsed = SystemClock.elapsedRealtime();
-        Long primaryCached = FastStreamRacer.peekFreshLatencyMs(rewrittenPrimaryUrl, nowElapsed);
-        if (primaryCached != null && primaryCached <= 600L) {
-            return false;
-        }
+        boolean primaryInDeadCooldown =
+                FastStreamRacer.isInDeadCooldown(rewrittenPrimaryUrl, nowElapsed);
         int cachedBest = FastStreamRacer.selectInstantBestCandidateIndex(raceCands, 0, nowElapsed);
         if (cachedBest > 0
                 && cachedBest < candLines.size()
-                && (FastStreamRacer.isInDeadCooldown(rewrittenPrimaryUrl, nowElapsed)
+                && (primaryInDeadCooldown
                         || FastStreamRacer.peekFreshLatencyMs(
                                         raceCands.get(cachedBest).url, nowElapsed)
                                 != null)) {
@@ -1045,6 +1043,12 @@ final class PlaybackController {
             MobileDetailScreen.syncActiveEpisodeHighlight(a, winLine, winEp);
             openPlayer(a, s, v, winEp);
             return true;
+        }
+        // Only run the blocking multi-line pre-flight race if the primary URL was recently marked
+        // dead; otherwise start the player in 0ms without burning a double TLS handshake + 420ms
+        // gate before byte 0.
+        if (!primaryInDeadCooldown) {
+            return false;
         }
         final int ticket = a.generation;
         final int serial = ++a.playbackResolveSerial;
@@ -1177,6 +1181,7 @@ final class PlaybackController {
                     || (!effectivePrimarySite.requiresParser
                             && Cms.isMedia(rewrittenEpUrl)
                             && !looksLikeWebPage)) {
+                MobileDetailScreen.pauseBackgroundRouteWavesForPlayback();
                 if (tryRaceDirectVodSiblingLines(a, s, v, line, ep, rewrittenEpUrl)) {
                     return;
                 }
@@ -1989,9 +1994,9 @@ final class PlaybackController {
                     a,
                     "需要配置" + NetdiskStore.displayName(drive),
                     reason,
-                    "前往云盘中心配置",
+                    "前往订阅配置中心",
                     false,
-                    () -> AccountPanel.show(a));
+                    () -> MobileRootShell.openSubscriptionConfigCenter(a, a.mobileShell));
             return;
         }
         MobileBottomSheet.showConfirm(
@@ -3015,7 +3020,7 @@ final class PlaybackController {
         }
     }
 
-    private static void writePreFullscreenPortrait(MainActivity a, boolean portrait) {
+    static void writePreFullscreenPortrait(MainActivity a, boolean portrait) {
         if (a == null) return;
         PRE_FULLSCREEN_PORTRAIT.put(a, portrait);
         try {
@@ -4115,6 +4120,9 @@ final class PlaybackController {
                                 a.activeLine != null ? a.activeLine.name : "",
                                 v != null ? v.title : "",
                                 v != null ? v.remarks : "");
+        int initialMotionInterp =
+                Prefs.clampMotionInterpolationMode(
+                        a.mobilePrefs().getInt(Prefs.MOTION_INTERPOLATION_MODE, 0));
         boolean mpvPlanned =
                 isMpvPlannedForVideoOutput(
                         initialEngPref,
@@ -4123,7 +4131,8 @@ final class PlaybackController {
                         MpvPlayer.isAvailable(),
                         proactiveDoviMpv,
                         BlurayIsoProxy.isIsoTarget(ep.url, ep)
-                                || requiresMpvForBlurayOrM2ts(ep.url, null, ep));
+                                || requiresMpvForBlurayOrM2ts(ep.url, null, ep),
+                        initialMotionInterp);
         VideoOutput.RetainedSurface adoptedSurface =
                 liveHandoff != null ? liveHandoff.retainedSurface : null;
         boolean useCompatibleOutput =
@@ -4392,6 +4401,9 @@ final class PlaybackController {
                                 a.activeLine != null ? a.activeLine.name : "",
                                 v != null ? v.title : "",
                                 v != null ? v.remarks : "");
+        int swapMotionInterp =
+                Prefs.clampMotionInterpolationMode(
+                        a.mobilePrefs().getInt(Prefs.MOTION_INTERPOLATION_MODE, 0));
         boolean mpvPlanned =
                 isMpvPlannedForVideoOutput(
                         swapEngPref,
@@ -4400,7 +4412,8 @@ final class PlaybackController {
                         MpvPlayer.isAvailable(),
                         proactiveDoviMpv,
                         BlurayIsoProxy.isIsoTarget(ep.url, ep)
-                                || requiresMpvForBlurayOrM2ts(ep.url, null, ep));
+                                || requiresMpvForBlurayOrM2ts(ep.url, null, ep),
+                        swapMotionInterp);
         boolean useCompatibleOutput =
                 shouldUseCompatibleVideoOutput(
                         a.prefs.getInt(Prefs.VIDEO_OUTPUT, 0), softwareVideoActive, mpvPlanned);
@@ -6688,6 +6701,18 @@ final class PlaybackController {
             boolean mpvAvailable,
             boolean proactiveDoviMpv,
             boolean isoTarget) {
+        return isMpvPlannedForVideoOutput(
+                engPref, media, rawUrl, mpvAvailable, proactiveDoviMpv, isoTarget, 0);
+    }
+
+    static boolean isMpvPlannedForVideoOutput(
+            int engPref,
+            JSONObject media,
+            String rawUrl,
+            boolean mpvAvailable,
+            boolean proactiveDoviMpv,
+            boolean isoTarget,
+            int motionInterpolationMode) {
         if (!mpvAvailable) return false;
         JSONObject m = media == null ? new JSONObject() : media;
         if (requiresMedia3ForMpvIncompatibleDash(rawUrl, m)) {
@@ -6714,7 +6739,8 @@ final class PlaybackController {
             return m.optBoolean(MEDIA_KEY_PROACTIVE_DOVI_MPV)
                     || m.optBoolean(MEDIA_KEY_PROACTIVE_BLURAY_MPV)
                     || proactiveDoviMpv
-                    || isoTarget;
+                    || isoTarget
+                    || Prefs.clampMotionInterpolationMode(motionInterpolationMode) > 0;
         }
         return false;
     }

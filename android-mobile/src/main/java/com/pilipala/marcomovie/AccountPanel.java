@@ -1,6 +1,5 @@
 package com.pilipala.marcomovie;
 
-import android.app.Dialog;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -15,9 +14,6 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.Window;
-import android.view.WindowManager;
-import android.view.animation.DecelerateInterpolator;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -303,11 +299,6 @@ final class AccountPanel {
             if (obs >= 0) return obs == 1;
         }
         return hasNonEmptyCookieFile(a, driveKey, 0L);
-    }
-
-    static boolean isDriveEnabled(MainActivity a, String driveKey) {
-        if (a == null || a.prefs == null || driveKey == null) return false;
-        return a.prefs.getInt(PREF_ENABLED_PREFIX + configScopePrefix(a) + driveKey, 0) == 1;
     }
 
     private static volatile int sCachedDriveCount = -1;

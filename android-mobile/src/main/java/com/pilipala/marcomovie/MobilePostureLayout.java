@@ -1025,9 +1025,9 @@ public final class MobilePostureLayout {
             int detailHeroH =
                     capToSafeHeight(
                             clampSafe(
-                                    Math.round(h * 0.50f),
-                                    dpToPx(340f, density),
-                                    dpToPx(460f, density)),
+                                    Math.round(h * 0.57f),
+                                    dpToPx(380f, density),
+                                    dpToPx(528f, density)),
                             safeRect.height(),
                             density);
             int titleMaxW =
@@ -1102,9 +1102,9 @@ public final class MobilePostureLayout {
         int detailHeroH =
                 capToSafeHeight(
                         clampSafe(
-                                Math.round(h * 0.54f),
-                                dpToPx(340f, density),
-                                dpToPx(480f, density)),
+                                Math.round(h * 0.61f),
+                                dpToPx(390f, density),
+                                dpToPx(556f, density)),
                         safeRect.height(),
                         density);
         int titleMaxW =

@@ -49,6 +49,97 @@ final class MobilePosterTransition {
     private static final float EXIT_NORM = 1f - (1f + EXIT_OMEGA) * (float) Math.exp(-EXIT_OMEGA);
     private static final int MAX_SAVED_DEPTH = 3;
 
+    /**
+     * Exact resolved poster bitmap &amp; extracted palette handed directly from the tapped Home
+     * Hero/Card into {@link MobileDetailScreen} so Detail starts on Frame 0 with the exact same
+     * bitmap shown on Home (zero re-fetch mismatch or jump-back flicker on return).
+     */
+    static final class PosterHandoff {
+        final String videoKey;
+        final Bitmap bitmap;
+        final boolean isLandscape;
+        final boolean fromImmersiveHero;
+        final int dominantColor;
+        final int secondaryColor;
+        final int bottomEdgeColor;
+        final float highKeyFactor;
+        final long createdUptimeMs;
+
+        PosterHandoff(
+                String videoKey,
+                Bitmap bitmap,
+                boolean isLandscape,
+                int dominantColor,
+                int secondaryColor,
+                int bottomEdgeColor,
+                float highKeyFactor) {
+            this(
+                    videoKey,
+                    bitmap,
+                    isLandscape,
+                    false,
+                    dominantColor,
+                    secondaryColor,
+                    bottomEdgeColor,
+                    highKeyFactor);
+        }
+
+        PosterHandoff(
+                String videoKey,
+                Bitmap bitmap,
+                boolean isLandscape,
+                boolean fromImmersiveHero,
+                int dominantColor,
+                int secondaryColor,
+                int bottomEdgeColor,
+                float highKeyFactor) {
+            this.videoKey = videoKey == null ? "" : videoKey;
+            this.bitmap = bitmap;
+            this.isLandscape = isLandscape;
+            this.fromImmersiveHero = fromImmersiveHero;
+            this.dominantColor = dominantColor;
+            this.secondaryColor = secondaryColor;
+            this.bottomEdgeColor = bottomEdgeColor;
+            this.highKeyFactor = highKeyFactor;
+            this.createdUptimeMs = android.os.SystemClock.uptimeMillis();
+        }
+    }
+
+    private static volatile PosterHandoff sPendingHandoff;
+
+    private static String handoffKeyFor(Cms.Video v) {
+        if (v == null) return "";
+        String id = v.id == null ? "" : v.id.trim();
+        String title = v.title == null ? "" : v.title.trim();
+        return id + "|" + title;
+    }
+
+    static PosterHandoff consumePendingHandoff(Cms.Video v) {
+        PosterHandoff h = sPendingHandoff;
+        sPendingHandoff = null;
+        if (h == null || h.bitmap == null || h.bitmap.isRecycled()) return null;
+        if (android.os.SystemClock.uptimeMillis() - h.createdUptimeMs > 4000L) return null;
+        String want = handoffKeyFor(v);
+        if (!want.isEmpty() && !h.videoKey.isEmpty() && !want.equals(h.videoKey)) return null;
+        return h;
+    }
+
+    private static MobileImmersiveBackdropView findLargestBackdropView(View view) {
+        if (view == null || view.getVisibility() != View.VISIBLE) return null;
+        if (view instanceof MobileImmersiveBackdropView) {
+            MobileImmersiveBackdropView bv = (MobileImmersiveBackdropView) view;
+            if (bv.getCurrentBitmap() != null) return bv;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) view;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                MobileImmersiveBackdropView found = findLargestBackdropView(vg.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
     private static final ArrayDeque<SavedReturnEntry> RETURN_STACK = new ArrayDeque<>();
     private static ActiveRun activeRun;
 
@@ -513,6 +604,32 @@ final class MobilePosterTransition {
                 hasDock ? Math.min(a.dp(32), dockRect.height() * 0.5f) : a.dp(24);
 
         final Bitmap posterBitmap = extractPosterBitmap(a, sourcePosterView, video);
+        final MobileImmersiveBackdropView srcBackdrop = findLargestBackdropView(sourcePosterView);
+        if (posterBitmap != null && !posterBitmap.isRecycled()) {
+            boolean isLand =
+                    srcBackdrop != null
+                            ? srcBackdrop.isCurrentLandscape()
+                            : (posterBitmap.getWidth() > posterBitmap.getHeight() * 1.15f);
+            int dom =
+                    srcBackdrop != null
+                            ? srcBackdrop.getDominantColor()
+                            : MobileDetailScreen.defaultAmbientForTitle(video.title);
+            int sec = srcBackdrop != null ? srcBackdrop.getSecondaryColor() : dom;
+            int bot = srcBackdrop != null ? srcBackdrop.getBottomEdgeColor() : dom;
+            float hk = srcBackdrop != null ? srcBackdrop.getHighKeyFactor() : 0.25f;
+            sPendingHandoff =
+                    new PosterHandoff(
+                            handoffKeyFor(video),
+                            posterBitmap,
+                            isLand,
+                            srcBackdrop != null,
+                            dom,
+                            sec,
+                            bot,
+                            hk);
+        } else {
+            sPendingHandoff = null;
+        }
         final float sourceRadiusPx = Math.max(0f, a.dp(sourceRadiusDp));
         final int ambientColor = MobileDetailScreen.defaultAmbientForTitle(video.title);
         final boolean prevPortrait = a.isPortrait();
@@ -1084,7 +1201,12 @@ final class MobilePosterTransition {
                 }
             } else if (MobileRootShell.activeTab == MobileRootShell.TAB_HOME
                     && WatchHistory.revision() != entry.historyRevBefore) {
-                entry.prevScreen.mobileHome.switchTab(MobileRootShell.TAB_HOME);
+                // Refresh only Continue Watching in-place so the Hero billboard keeps its exact
+                // resolved poster & scroll position with ZERO reload flicker on Back!
+                if (!MobileHomePage.refreshHistoryStripIfAttached(
+                        entry.prevScreen.mobileHome.contentContainer)) {
+                    entry.prevScreen.mobileHome.switchTab(MobileRootShell.TAB_HOME);
+                }
             }
         }
         a.restore(entry.prevScreen);
@@ -1163,9 +1285,17 @@ final class MobilePosterTransition {
     private static Bitmap resolveReturnBitmap(FrameLayout detailRoot, SavedReturnEntry entry) {
         Bitmap detailBmp = null;
         if (detailRoot != null) {
-            detailBmp =
-                    MainActivity.extractDetailPosterBitmap(
-                            detailRoot.findViewWithTag("detail-backdrop"));
+            // 1. Prefer the live MobileImmersiveBackdropView (holds the exact HD TMDB textless
+            // artwork actually rendered on Detail across phones, foldables, and tablets!)
+            View imm = detailRoot.findViewWithTag("detail-immersive-backdrop");
+            if (imm instanceof MobileImmersiveBackdropView) {
+                detailBmp = ((MobileImmersiveBackdropView) imm).getCurrentBitmap();
+            }
+            if (detailBmp == null) {
+                detailBmp =
+                        MainActivity.extractDetailPosterBitmap(
+                                detailRoot.findViewWithTag("detail-backdrop"));
+            }
             if (detailBmp == null) {
                 detailBmp =
                         MainActivity.extractDetailPosterBitmap(
@@ -1195,7 +1325,13 @@ final class MobilePosterTransition {
         if (view == null || view.getVisibility() != View.VISIBLE) return null;
         Bitmap best = null;
         long bestArea = -1L;
-        if (view instanceof ImageView) {
+        if (view instanceof MobileImmersiveBackdropView) {
+            Bitmap bmp = ((MobileImmersiveBackdropView) view).getCurrentBitmap();
+            if (bmp != null) {
+                best = bmp;
+                bestArea = (long) Math.max(1, view.getWidth()) * Math.max(1, view.getHeight());
+            }
+        } else if (view instanceof ImageView) {
             Bitmap bmp = extractImageBitmap((ImageView) view);
             if (bmp != null) {
                 best = bmp;
@@ -1366,7 +1502,10 @@ final class MobilePosterTransition {
                         float sc = Math.max(posterRect.width() / bw, posterRect.height() / bh);
                         float cropW = posterRect.width() / sc;
                         float cropH = posterRect.height() / sc;
-                        float yAnchor = interpolatePosterCropAnchorY(f.progress);
+                        float yAnchor =
+                                isFullBleedHero
+                                        ? lerp(0.22f, 0.24f, clamp01(f.progress))
+                                        : interpolatePosterCropAnchorY(f.progress);
                         int sl = Math.max(0, Math.round((bw - cropW) * 0.5f));
                         int st = Math.max(0, Math.round((bh - cropH) * yAnchor));
                         srcRect.set(

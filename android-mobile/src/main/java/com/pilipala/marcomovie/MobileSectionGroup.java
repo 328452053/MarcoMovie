@@ -216,33 +216,6 @@ final class MobileSectionGroup {
         return wrapper;
     }
 
-    /** Retrieves the individual segment label view inside a control returned by {@link #segmentedControl}. */
-    static View getSegmentCell(View segmented, int index) {
-        SegmentedTrackView track = findSegmentedTrack(segmented);
-        if (track != null) {
-            return track.cellAt(index);
-        }
-        if (segmented instanceof ViewGroup) {
-            ViewGroup vg = (ViewGroup) segmented;
-            if (index >= 0 && index < vg.getChildCount()) {
-                return vg.getChildAt(index);
-            }
-        }
-        return null;
-    }
-
-    private static SegmentedTrackView findSegmentedTrack(View root) {
-        if (root instanceof SegmentedTrackView) return (SegmentedTrackView) root;
-        if (root instanceof ViewGroup) {
-            ViewGroup vg = (ViewGroup) root;
-            for (int i = 0; i < vg.getChildCount(); i++) {
-                View child = vg.getChildAt(i);
-                if (child instanceof SegmentedTrackView) return (SegmentedTrackView) child;
-            }
-        }
-        return null;
-    }
-
     /** Continuous sliding-thumb segmented track with spring settle and horizontal scrub support. */
     static final class SegmentedTrackView extends FrameLayout {
         private final MainActivity a;

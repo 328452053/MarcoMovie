@@ -160,6 +160,7 @@ final class MobileCuratedDiscovery {
     private static final Map<String, String> BACKDROP_BY_ID = new ConcurrentHashMap<>();
     private static final Map<String, String> GENRE_BY_ID = new ConcurrentHashMap<>();
     private static final Map<String, String> CATEGORY_BY_ID = new ConcurrentHashMap<>();
+    private static final Map<String, String> ORIGINAL_TITLE_BY_KEY = new ConcurrentHashMap<>();
     private static final Object DISK_LOCK = new Object();
     private static final String SESSION_DOUBAN_BID = generateDoubanBid();
     private static final String SESSION_BILI_COOKIE = generateBiliSessionCookie();
@@ -412,6 +413,32 @@ final class MobileCuratedDiscovery {
         return video.genre == null ? "" : video.genre;
     }
 
+    /**
+     * Returns the explicit curated category ({@link #CAT_ANIME}, {@link #CAT_DRAMA}, {@link
+     * #CAT_MOVIE}, {@link #CAT_VARIETY}) ONLY for curated-discovery items (never guessing {@link
+     * #CAT_MOVIE} for unrelated third-party CMS items!).
+     */
+    static String explicitCuratedCategoryFor(Cms.Video video) {
+        if (video == null || video.id == null || video.id.isEmpty()) return "";
+        String mapped = CATEGORY_BY_ID.get(video.id);
+        if (mapped != null && !mapped.isEmpty()) return mapped;
+        String lid = video.id.toLowerCase(Locale.ROOT);
+        if (!lid.startsWith("curated:")) return "";
+        if (lid.contains("hot_anime") || lid.contains(":an:") || lid.contains("bili")) {
+            return CAT_ANIME;
+        }
+        if (lid.contains("variety") || lid.contains(":vr:")) {
+            return CAT_VARIETY;
+        }
+        if (lid.contains("cn_hot") || lid.contains(":cn:")) {
+            return CAT_DRAMA;
+        }
+        if (lid.contains("weekly_trending") || lid.contains(":tr:")) {
+            return CAT_MOVIE;
+        }
+        return "";
+    }
+
     static String categoryLabelFor(Cms.Video video) {
         if (video == null) return CAT_MOVIE;
         if (video.id != null) {
@@ -469,19 +496,6 @@ final class MobileCuratedDiscovery {
 
     static List<Cms.Video> peekById(String id) {
         return peekModule(moduleById(id));
-    }
-
-    static boolean hasLivePostersForHero() {
-        String[] heroIds = {ID_WEEKLY_TRENDING, ID_CN_HOT, ID_HOT_ANIME, ID_CN_VARIETY};
-        for (String id : heroIds) {
-            List<Cms.Video> list = peekById(id);
-            for (Cms.Video v : list) {
-                if (v != null && v.poster != null && !v.poster.trim().isEmpty()) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     /**
@@ -650,8 +664,17 @@ final class MobileCuratedDiscovery {
         }
     }
 
-    static boolean isStudioModule(String id) {
-        return studioCompanies(id) != null;
+    static String peekOriginalTitle(String rawTitle, String doubanId) {
+        if (doubanId != null && !doubanId.trim().isEmpty()) {
+            String byId = ORIGINAL_TITLE_BY_KEY.get("db:" + doubanId.trim());
+            if (byId != null && !byId.isEmpty()) return byId;
+        }
+        String norm = normalizeMatchKey(rawTitle);
+        if (!norm.isEmpty()) {
+            String byTitle = ORIGINAL_TITLE_BY_KEY.get("t:" + norm);
+            if (byTitle != null && !byTitle.isEmpty()) return byTitle;
+        }
+        return "";
     }
 
     static String peekResolvedPoster(String videoId) {
@@ -933,6 +956,9 @@ final class MobileCuratedDiscovery {
                                     for (Cms.Video v : parsed) {
                                         if (v != null && v.id != null && !v.id.isEmpty()) {
                                             CATEGORY_BY_ID.put(v.id, ep.categoryTag);
+                                            if (v.tag == null || v.tag.trim().isEmpty()) {
+                                                v.tag = ep.categoryTag;
+                                            }
                                         }
                                     }
                                 }
@@ -1174,6 +1200,18 @@ final class MobileCuratedDiscovery {
                         !id.isEmpty()
                                 ? ("curated:" + moduleId + ":" + id)
                                 : ("curated:" + moduleId + ":" + out.size());
+                String origTitle = raw.optString("original_title", "").trim();
+                if (origTitle.isEmpty()) {
+                    JSONArray aka = raw.optJSONArray("aka");
+                    if (aka != null && aka.length() > 0) {
+                        origTitle = aka.optString(0, "").trim();
+                    }
+                }
+                if (!origTitle.isEmpty() && !origTitle.equalsIgnoreCase(title)) {
+                    if (!id.isEmpty()) ORIGINAL_TITLE_BY_KEY.put("db:" + id, origTitle);
+                    String tk = normalizeMatchKey(title);
+                    if (!tk.isEmpty()) ORIGINAL_TITLE_BY_KEY.put("t:" + tk, origTitle);
+                }
                 if (!backdrop.isEmpty()) {
                     BACKDROP_BY_ID.put(videoId, backdrop);
                 }
@@ -1183,6 +1221,7 @@ final class MobileCuratedDiscovery {
 
                 Cms.Video v = new Cms.Video();
                 v.id = videoId;
+                v.doubanId = WatchHistory.sanitizeDoubanId(id);
                 v.title = title;
                 v.poster = poster;
                 v.remarks = remarks;
@@ -1265,6 +1304,7 @@ final class MobileCuratedDiscovery {
                 v.title = title;
                 v.poster = poster;
                 v.remarks = remarks;
+                v.tag = CAT_ANIME;
                 v.genre = "动漫";
                 v.description = epShow;
                 out.add(v);

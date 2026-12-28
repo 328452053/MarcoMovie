@@ -1,16 +1,19 @@
 package com.pilipala.marcomovie;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Outline;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -69,9 +72,10 @@ import org.json.JSONObject;
 final class MobileWalletCardDeck {
     static final int TAB_SUBSCRIPTIONS = 0;
     static final int TAB_LIVE = 1;
-    static final int TAB_NETDISK = 2;
-    static final int TAB_MEDIA_LIBRARY = 3;
-    static final int TAB_COUNT = 4;
+    static final int TAB_MEDIA_LIBRARY = 2;
+    static final int TAB_COUNT = 3;
+    /** Legacy alias retained for callers after removing the standalone Netdisk tab. */
+    static final int TAB_NETDISK = TAB_SUBSCRIPTIONS;
 
     static final int SPREAD_COMPACT = 0;
     static final int SPREAD_LAYERED = 1;
@@ -81,7 +85,19 @@ final class MobileWalletCardDeck {
     static final String STATUS_GREEN = "green";
     static final String STATUS_NEUTRAL = "neutral";
 
-    private static final String[] WALLET_TAB_NAMES = {"订阅源", "直播源", "网盘", "资源库"};
+    static final int CARD_FINISH_POSTER = 0;
+    static final int CARD_FINISH_BRAND = 1;
+
+    private static final int MAX_ART_CACHE_SIZE = 96;
+    private static final LinkedHashMap<String, Bitmap> WALLET_ART_CACHE =
+            new LinkedHashMap<String, Bitmap>(MAX_ART_CACHE_SIZE + 4, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Bitmap> eldest) {
+                    return size() > MAX_ART_CACHE_SIZE;
+                }
+            };
+
+    private static final String[] WALLET_TAB_NAMES = {"订阅源", "直播源", "资源库"};
     private static volatile int activeWalletTab = TAB_SUBSCRIPTIONS;
     private static WalletHubController activeOverlayController;
     private static WalletHubController activeStandaloneController;
@@ -385,9 +401,27 @@ final class MobileWalletCardDeck {
             this.tolerance = Math.max(1e-4f, tolerance);
         }
 
+        /**
+         * Creates a Material 3 Expressive spatial/effects spring parameterized by stiffness
+         * {@code k} and damping ratio {@code zeta} ({@code c = 2 * zeta * sqrt(k)}).
+         */
+        static ElasticSpring materialSpatial(
+                float initial, float stiffness, float dampingRatio, float tolerance) {
+            float safeK = Math.max(20f, stiffness);
+            float safeZeta = Math.max(0.45f, Math.min(1.4f, dampingRatio));
+            float damping = (float) (2.0 * safeZeta * Math.sqrt(safeK));
+            return new ElasticSpring(initial, safeK, damping, tolerance);
+        }
+
         void target(float next) {
             if (Float.isFinite(next)) {
                 this.target = next;
+            }
+        }
+
+        void setVelocity(float nextVelocity) {
+            if (Float.isFinite(nextVelocity)) {
+                this.velocity = nextVelocity;
             }
         }
 
@@ -422,6 +456,53 @@ final class MobileWalletCardDeck {
         boolean isMoving() {
             return Math.abs(value - target) > tolerance || Math.abs(velocity) > tolerance * 8f;
         }
+    }
+
+    /**
+     * Pure-JVM card finish classifier matching iOS {@code WalletCardFinish}: editorial studio
+     * print posters for subscriptions &amp; live sources, sleek brand cards for Netdisk &amp;
+     * Media Libraries.
+     */
+    static int resolveCardFinishMode(WalletCardArtSpec theme) {
+        if (theme == null) return CARD_FINISH_POSTER;
+        return theme.paletteId >= 100 ? CARD_FINISH_BRAND : CARD_FINISH_POSTER;
+    }
+
+    /**
+     * Pure-JVM smooth exponential velocity-to-accordion-stretch filter (WWDC Fluid Interfaces +
+     * iOS {@code MarcoPhysicalDeckPhysics}) eliminating choppy stop-start scroll jitter.
+     */
+    static float computeScrollVelocityStretchPx(
+            float currentStretchPx,
+            float scrollVelocityPxPerSec,
+            float maxStretchPx,
+            float dtSeconds) {
+        if (!Float.isFinite(currentStretchPx)) currentStretchPx = 0f;
+        if (!Float.isFinite(scrollVelocityPxPerSec)) scrollVelocityPxPerSec = 0f;
+        float cap = Math.max(1f, Float.isFinite(maxStretchPx) ? maxStretchPx : 12f);
+        float dt =
+                Math.max(0.001f, Math.min(0.064f, Float.isFinite(dtSeconds) ? dtSeconds : 0.016f));
+        float norm = scrollVelocityPxPerSec / 2600f;
+        float compressed = (float) Math.tanh(norm) * cap;
+        float rate = Math.abs(compressed) > Math.abs(currentStretchPx) ? 14f : 9f;
+        float blend = 1f - (float) Math.exp(-dt * rate);
+        float next = currentStretchPx + (compressed - currentStretchPx) * blend;
+        return Math.max(-cap, Math.min(cap, next));
+    }
+
+    /** Pure-JVM header typography scale matching iOS {@code MarcoWalletCardView.fitHeader}. */
+    static float computeExposedHeaderScale(float exposedRatio) {
+        float r = Float.isFinite(exposedRatio) ? Math.max(0.22f, Math.min(1f, exposedRatio)) : 1f;
+        return 0.86f + 0.14f * Math.min(1f, Math.max(0f, (r - 0.24f) / 0.44f));
+    }
+
+    /** Pure-JVM compact iOS-proportioned bottom tab bar sizing tokens. */
+    static int resolveCompactBottomBarHeightDp() {
+        return 44;
+    }
+
+    static int resolveCompactBottomBarWidthDp(int windowWidthDp) {
+        return Math.min(286, Math.max(240, windowWidthDp - 48));
     }
 
     /** Pure-JVM unsigned 32-bit FNV-1a hash matching {@code WalletCardTheme.ts}. */
@@ -894,6 +975,39 @@ final class MobileWalletCardDeck {
         return Math.max(0f, raw);
     }
 
+    /**
+     * Pure-JVM focal-bounded card slot Y coordinate (matching iOS {@code MarcoPhysicalDeckPhysics}):
+     * caps accordion stretch relative to {@code focalIndex} within a 6-card window so deep stacks
+     * (25–50 cards) never accumulate hundreds of pixels of runaway offset or rebound at fling end.
+     */
+    static float computeFocalCardSlotY(
+            int stackPos,
+            int totalCount,
+            float focalIndex,
+            int currentPitchPx,
+            float scrollStretchPx,
+            float fanEntranceProgress) {
+        if (stackPos <= 0) return 0f;
+        float safeStretch = Float.isFinite(scrollStretchPx) ? scrollStretchPx : 0f;
+        float safeFan =
+                Float.isFinite(fanEntranceProgress)
+                        ? Math.max(0.15f, Math.min(1.15f, fanEntranceProgress))
+                        : 1f;
+        float safeFocal = Float.isFinite(focalIndex) ? Math.max(0f, focalIndex) : 0f;
+        float stretchTerm;
+        if (safeStretch >= 0f) {
+            float rel = Math.min(6f, Math.max(0f, stackPos - safeFocal));
+            stretchTerm = rel * safeStretch * 0.42f;
+        } else {
+            int tailBase = Math.max(0, totalCount - 1);
+            float distFromBottom = Math.min(6f, Math.max(0f, tailBase - stackPos));
+            float compressFactor = Math.max(0f, 6f - distFromBottom);
+            stretchTerm = compressFactor * safeStretch * 0.36f;
+        }
+        float raw = (stackPos * currentPitchPx + stretchTerm) * safeFan;
+        return Math.max(0f, raw);
+    }
+
     static String continuousSpreadLabel(float spread) {
         float s = clampContinuousSpread(spread);
         if (s < 0.20f) return "紧凑";
@@ -1254,10 +1368,16 @@ final class MobileWalletCardDeck {
     }
 
     /**
-     * Custom GPU-friendly 3D Physical Wallet Pass Card View rendering the 136° 3-stop anodized
-     * metallic gradient, 118° diagonal glass sheen, top/bottom bevel rims, 12 procedural 3D
-     * geometric card-face motifs, metallic holo-chip, embossed serial code, raised squircle brand
-     * emblem, and oversized bottom-right sculpted monogram.
+     * iOS-aligned physical Wallet Pass Card View ({@code MarcoWalletCardStackView} finish):
+     * <ul>
+     *   <li><b>Editorial Poster Cards</b> (Subscriptions &amp; Live): crisp pre-rendered studio
+     *       risograph/print geometric artwork cached into a bounded Bitmap LRU so 120fps scrolling
+     *       issues a single textured draw with zero per-frame Canvas path work.
+     *   <li><b>Sleek Brand Cards</b> (Netdisk &amp; Media Libraries): clean brand gradient,
+     *       subtle giant watermark glyph, raised glossy squircle emblem stamp, and gentle broad
+     *       top-to-bottom lighting gradient — completely removing fake EMV chips, serial noise,
+     *       and harsh bevel bars.
+     * </ul>
      */
     static final class WalletPassCardView extends FrameLayout {
         private final MainActivity a;
@@ -1265,31 +1385,37 @@ final class MobileWalletCardDeck {
         private float exposedRatio;
         private final boolean heroMode;
         private final float radiusPx;
+        private final int finishMode;
 
-        private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint bitmapPaint =
+                new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final Paint sheenPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint topBevelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint botBevelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint motifPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint watermarkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint chipFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint chipLinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint emblemFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint emblemStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint emblemTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF cardRect = new RectF();
         private final RectF insetRect = new RectF();
-        private final RectF tmpRect = new RectF();
-        private final RectF chipRect = new RectF();
         private final RectF emblemRect = new RectF();
+        private Bitmap cachedSurfaceBmp;
+        private float cachedEmblemBaselineOffset = 0f;
 
-        private View middleSerialRow;
+        private TextView titleView;
+        private TextView subtitleView;
         private View footerBlock;
         float baseSlotY = 0f;
         float baseTiltXDeg = 0f;
         float baseScaleX = 1f;
         float pressOffset = 0f;
+        boolean cameraConfigured = false;
+        float lastAppliedTransY = Float.NaN;
+        float lastAppliedRotX = Float.NaN;
+        float lastAppliedScaleX = Float.NaN;
+        float lastAppliedScaleY = Float.NaN;
+        float lastAppliedElevPx = Float.NaN;
+        private float lastTitleScale = Float.NaN;
+        private float lastSubAlpha = Float.NaN;
+        private float lastFootAlpha = Float.NaN;
 
         WalletPassCardView(
                 MainActivity activity,
@@ -1303,6 +1429,7 @@ final class MobileWalletCardDeck {
             this.exposedRatio = Math.max(0.22f, Math.min(1.0f, exposedRatio));
             this.heroMode = heroMode;
             this.radiusPx = activity.dp(radiusDp);
+            this.finishMode = resolveCardFinishMode(item.theme);
             setWillNotDraw(false);
             setClipChildren(true);
             setClipToPadding(true);
@@ -1323,24 +1450,15 @@ final class MobileWalletCardDeck {
 
             borderPaint.setStyle(Paint.Style.STROKE);
             borderPaint.setStrokeWidth(
-                    STATUS_GOLD.equals(item.statusKind) ? a.dp(1.5f) : a.dp(1.0f));
+                    STATUS_GOLD.equals(item.statusKind) ? a.dp(1.35f) : Math.max(1f, a.dp(0.85f)));
             borderPaint.setColor(
                     STATUS_GOLD.equals(item.statusKind)
-                            ? 0xDDFAAD14
-                            : (item.theme.lightInk ? 0x4AFFFFFF : 0x260F172A));
-
-            botBevelPaint.setColor(0x38000000);
-            watermarkPaint.setTypeface(Typeface.create("sans-serif-black", Typeface.BOLD));
-            watermarkPaint.setColor(
-                    MobileTheme.withAlpha(item.theme.ink, item.theme.lightInk ? 0x1D : 0x15));
-
-            chipLinePaint.setStyle(Paint.Style.STROKE);
-            chipLinePaint.setStrokeWidth(Math.max(1f, a.dp(0.75f)));
-            chipLinePaint.setColor(0x58000000);
+                            ? 0xE0FACC15
+                            : (item.theme.lightInk ? 0x36FFFFFF : 0x1E0F172A));
 
             emblemStrokePaint.setStyle(Paint.Style.STROKE);
-            emblemStrokePaint.setStrokeWidth(a.dp(1.0f));
-            emblemStrokePaint.setColor(0x78FFFFFF);
+            emblemStrokePaint.setStrokeWidth(Math.max(1f, a.dp(0.85f)));
+            emblemStrokePaint.setColor(item.theme.lightInk ? 0x62FFFFFF : 0x260F172A);
             emblemTextPaint.setTypeface(Typeface.create("sans-serif-black", Typeface.BOLD));
             emblemTextPaint.setColor(item.theme.ink);
             emblemTextPaint.setTextAlign(Paint.Align.CENTER);
@@ -1349,11 +1467,17 @@ final class MobileWalletCardDeck {
         }
 
         void setExposedRatio(float nextRatio) {
+            if (heroMode) {
+                this.exposedRatio = 1.0f;
+                return;
+            }
             float clamped = Math.max(0.22f, Math.min(1.0f, nextRatio));
             if (Math.abs(this.exposedRatio - clamped) < 0.008f) return;
             this.exposedRatio = clamped;
             syncExposureVisibility();
-            invalidate();
+            if (finishMode == CARD_FINISH_BRAND && !item.emblemText.isEmpty()) {
+                invalidate();
+            }
         }
 
         float getExposedRatio() {
@@ -1361,46 +1485,62 @@ final class MobileWalletCardDeck {
         }
 
         private void syncExposureVisibility() {
-            if (middleSerialRow != null) {
-                boolean showMid = heroMode || exposedRatio >= 0.44f;
-                middleSerialRow.setVisibility(showMid ? View.VISIBLE : View.INVISIBLE);
-                middleSerialRow.setAlpha(
-                        heroMode ? 1f : Math.min(1f, Math.max(0f, (exposedRatio - 0.42f) / 0.24f)));
+            if (titleView != null) {
+                float sc = heroMode ? 1f : computeExposedHeaderScale(exposedRatio);
+                if (Float.isNaN(lastTitleScale) || Math.abs(lastTitleScale - sc) > 0.004f) {
+                    lastTitleScale = sc;
+                    titleView.setPivotX(0f);
+                    titleView.setPivotY(titleView.getHeight() * 0.5f);
+                    titleView.setScaleX(sc);
+                    titleView.setScaleY(sc);
+                }
+            }
+            if (subtitleView != null) {
+                float subAlpha =
+                        heroMode
+                                ? 0.92f
+                                : Math.min(0.92f, Math.max(0f, (exposedRatio - 0.34f) / 0.24f));
+                if (Float.isNaN(lastSubAlpha) || Math.abs(lastSubAlpha - subAlpha) > 0.006f) {
+                    lastSubAlpha = subAlpha;
+                    subtitleView.setAlpha(subAlpha);
+                }
             }
             if (footerBlock != null) {
-                boolean showFoot = heroMode || exposedRatio >= 0.54f;
-                footerBlock.setVisibility(showFoot ? View.VISIBLE : View.INVISIBLE);
-                footerBlock.setAlpha(
-                        heroMode ? 1f : Math.min(1f, Math.max(0f, (exposedRatio - 0.50f) / 0.28f)));
+                float footAlpha =
+                        heroMode ? 1f : Math.min(1f, Math.max(0f, (exposedRatio - 0.54f) / 0.26f));
+                if (Float.isNaN(lastFootAlpha) || Math.abs(lastFootAlpha - footAlpha) > 0.006f) {
+                    lastFootAlpha = footAlpha;
+                    footerBlock.setAlpha(footAlpha);
+                }
             }
         }
 
         private void buildForegroundContent() {
             LinearLayout root = a.vertical();
-            root.setPadding(a.dp(18), a.dp(14), a.dp(16), a.dp(14));
+            root.setPadding(a.dp(18), a.dp(15), a.dp(16), a.dp(14));
 
             LinearLayout topRow = a.row();
             topRow.setGravity(Gravity.TOP);
 
             LinearLayout titleCol = a.vertical();
-            TextView titleTv = a.text(item.title, 18.5f, item.theme.ink);
-            titleTv.setTypeface(null, Typeface.BOLD);
-            titleTv.setSingleLine(true);
-            titleTv.setEllipsize(TextUtils.TruncateAt.END);
-            titleCol.addView(titleTv, new LinearLayout.LayoutParams(-1, -2));
+            titleView = a.text(item.title, 17.5f, item.theme.ink);
+            titleView.setTypeface(null, Typeface.BOLD);
+            titleView.setSingleLine(true);
+            titleView.setEllipsize(TextUtils.TruncateAt.END);
+            if (Build.VERSION.SDK_INT >= 21) {
+                titleView.setLetterSpacing(-0.015f);
+            }
+            titleCol.addView(titleView, new LinearLayout.LayoutParams(-1, -2));
 
             if (!item.subtitle.isEmpty()) {
-                TextView subTv = a.text(item.subtitle, 11.5f, item.theme.subInk);
-                subTv.setSingleLine(true);
-                subTv.setEllipsize(TextUtils.TruncateAt.END);
-                subTv.setPadding(0, a.dp(2f), 0, 0);
-                titleCol.addView(subTv, new LinearLayout.LayoutParams(-1, -2));
+                subtitleView = a.text(item.subtitle, 11.4f, item.theme.subInk);
+                subtitleView.setSingleLine(true);
+                subtitleView.setEllipsize(TextUtils.TruncateAt.END);
+                subtitleView.setPadding(0, a.dp(3f), 0, 0);
+                titleCol.addView(subtitleView, new LinearLayout.LayoutParams(-1, -2));
             }
             LinearLayout.LayoutParams tcLp = new LinearLayout.LayoutParams(0, -2, 1f);
-            tcLp.rightMargin = a.dp(8);
-            if (heroMode) {
-                tcLp.rightMargin = a.dp(42);
-            }
+            tcLp.rightMargin = heroMode ? a.dp(42) : a.dp(10);
             topRow.addView(titleCol, tcLp);
 
             if (!item.statusText.isEmpty() && !heroMode) {
@@ -1408,35 +1548,19 @@ final class MobileWalletCardDeck {
             }
             root.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
 
-            LinearLayout midRow = a.row();
-            midRow.setGravity(Gravity.CENTER_VERTICAL);
-            View chipPlaceholder = new View(a);
-            LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(a.dp(29), a.dp(21));
-            cpLp.rightMargin = a.dp(9);
-            midRow.addView(chipPlaceholder, cpLp);
-
-            TextView serialTv = a.text(item.theme.serialCode, 10.2f, item.theme.subInk);
-            serialTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            if (Build.VERSION.SDK_INT >= 21) {
-                serialTv.setLetterSpacing(0.09f);
-            }
-            serialTv.setSingleLine(true);
-            midRow.addView(serialTv, new LinearLayout.LayoutParams(-2, -2));
-            if (heroMode && !item.statusText.isEmpty()) {
-                View spc = new View(a);
-                midRow.addView(spc, new LinearLayout.LayoutParams(0, 1, 1f));
-                midRow.addView(buildStatusPill(), new LinearLayout.LayoutParams(-2, -2));
-            }
-            LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(-1, -2);
-            mrLp.topMargin = a.dp(11);
-            root.addView(midRow, mrLp);
-            this.middleSerialRow = midRow;
-
             View flexSpacer = new View(a);
             root.addView(flexSpacer, new LinearLayout.LayoutParams(-1, 0, 1f));
 
             LinearLayout footCol = a.vertical();
-            if (!item.noteText.isEmpty()) {
+            if (heroMode && !item.statusText.isEmpty()) {
+                LinearLayout heroStatusRow = a.row();
+                heroStatusRow.setGravity(Gravity.CENTER_VERTICAL);
+                heroStatusRow.addView(buildStatusPill(), new LinearLayout.LayoutParams(-2, -2));
+                LinearLayout.LayoutParams hsLp = new LinearLayout.LayoutParams(-1, -2);
+                hsLp.bottomMargin = a.dp(7);
+                footCol.addView(heroStatusRow, hsLp);
+            }
+            if (!item.noteText.isEmpty() && heroMode) {
                 TextView noteTv = a.text(item.noteText, 11.2f, item.theme.subInk);
                 noteTv.setSingleLine(true);
                 noteTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -1458,7 +1582,7 @@ final class MobileWalletCardDeck {
             View tagSpacer = new View(a);
             tagRow.addView(tagSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
             if (!heroMode && !item.actionHint.isEmpty()) {
-                TextView actTv = a.text(item.actionHint, 11.5f, item.theme.ink);
+                TextView actTv = a.text("↗", 13.5f, MobileTheme.withAlpha(item.theme.ink, 0xCC));
                 actTv.setTypeface(null, Typeface.BOLD);
                 actTv.setSingleLine(true);
                 tagRow.addView(actTv, new LinearLayout.LayoutParams(-2, -2));
@@ -1474,43 +1598,43 @@ final class MobileWalletCardDeck {
         private View buildStatusPill() {
             LinearLayout pill = a.row();
             pill.setGravity(Gravity.CENTER_VERTICAL);
-            pill.setPadding(a.dp(9), a.dp(4), a.dp(9), a.dp(4));
+            pill.setPadding(a.dp(8.5f), a.dp(3.5f), a.dp(8.5f), a.dp(3.5f));
             GradientDrawable bg = new GradientDrawable();
             bg.setCornerRadius(a.dp(999f));
             if (STATUS_GOLD.equals(item.statusKind)) {
-                bg.setColor(0xD810131C);
-                bg.setStroke(Math.max(1, a.dp(0.85f)), 0xAAFACE15);
+                bg.setColor(0xD80D1018);
+                bg.setStroke(Math.max(1, a.dp(0.8f)), 0xB8FACC15);
                 MobileIcons.IconView star =
-                        MobileIcons.create(a, MobileIcons.IC_STAR, 10.5f, 0xFFFDE047);
+                        MobileIcons.create(a, MobileIcons.IC_STAR, 10f, 0xFFFDE047);
                 star.setFilled(true);
-                LinearLayout.LayoutParams slp =
-                        new LinearLayout.LayoutParams(a.dp(10.5f), a.dp(10.5f));
-                slp.rightMargin = a.dp(4);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(a.dp(10), a.dp(10));
+                slp.rightMargin = a.dp(3.5f);
                 pill.addView(star, slp);
-                TextView tv = a.text(item.statusText, 11f, 0xFFFEF08A);
+                TextView tv = a.text(item.statusText, 10.6f, 0xFFFEF08A);
                 tv.setTypeface(null, Typeface.BOLD);
                 tv.setSingleLine(true);
                 pill.addView(tv);
             } else if (STATUS_GREEN.equals(item.statusKind)) {
-                bg.setColor(0xC4064E3B);
-                bg.setStroke(Math.max(1, a.dp(0.8f)), 0x886EE7B7);
+                bg.setColor(0xC2064E3B);
+                bg.setStroke(Math.max(1, a.dp(0.75f)), 0x806EE7B7);
                 View dot = new View(a);
                 GradientDrawable dotBg = new GradientDrawable();
                 dotBg.setShape(GradientDrawable.OVAL);
                 dotBg.setColor(0xFF4ADE80);
                 dot.setBackground(dotBg);
-                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(a.dp(6), a.dp(6));
-                dlp.rightMargin = a.dp(5);
+                LinearLayout.LayoutParams dlp =
+                        new LinearLayout.LayoutParams(a.dp(5.5f), a.dp(5.5f));
+                dlp.rightMargin = a.dp(4.5f);
                 pill.addView(dot, dlp);
-                TextView tv = a.text(item.statusText, 11f, 0xFFECFDF5);
+                TextView tv = a.text(item.statusText, 10.6f, 0xFFECFDF5);
                 tv.setTypeface(null, Typeface.BOLD);
                 tv.setSingleLine(true);
                 pill.addView(tv);
             } else {
-                bg.setColor(item.theme.lightInk ? 0x33000000 : 0x180F172A);
+                bg.setColor(item.theme.lightInk ? 0x2A000000 : 0x140F172A);
                 bg.setStroke(
-                        Math.max(1, a.dp(0.7f)), item.theme.lightInk ? 0x42FFFFFF : 0x240F172A);
-                TextView tv = a.text(item.statusText, 10.8f, item.theme.ink);
+                        Math.max(1, a.dp(0.65f)), item.theme.lightInk ? 0x36FFFFFF : 0x1E0F172A);
+                TextView tv = a.text(item.statusText, 10.4f, item.theme.ink);
                 tv.setTypeface(null, Typeface.BOLD);
                 tv.setSingleLine(true);
                 pill.addView(tv);
@@ -1523,18 +1647,240 @@ final class MobileWalletCardDeck {
             TextView tv = a.text(text, 10f, item.theme.ink);
             tv.setTypeface(null, primary ? Typeface.BOLD : Typeface.NORMAL);
             tv.setSingleLine(true);
-            tv.setPadding(a.dp(8.5f), a.dp(3.5f), a.dp(8.5f), a.dp(3.5f));
+            tv.setPadding(a.dp(8), a.dp(3), a.dp(8), a.dp(3));
             GradientDrawable bg = new GradientDrawable();
-            bg.setCornerRadius(a.dp(8.5f));
+            bg.setCornerRadius(a.dp(999f));
             if (primary) {
-                bg.setColor(item.theme.lightInk ? 0x2C000000 : 0x160F172A);
+                bg.setColor(item.theme.lightInk ? 0x26000000 : 0x120F172A);
                 bg.setStroke(
-                        Math.max(1, a.dp(0.65f)), item.theme.lightInk ? 0x3DFFFFFF : 0x220F172A);
+                        Math.max(1, a.dp(0.6f)), item.theme.lightInk ? 0x33FFFFFF : 0x1A0F172A);
             } else {
-                bg.setColor(item.theme.lightInk ? 0x22FFFFFF : 0x100F172A);
+                bg.setColor(item.theme.lightInk ? 0x1FFFFFFF : 0x0E0F172A);
             }
             tv.setBackground(bg);
             return tv;
+        }
+
+        private Bitmap obtainCachedSurfaceBitmap(int w, int h) {
+            String key =
+                    finishMode
+                            + ":"
+                            + item.theme.paletteId
+                            + ":"
+                            + item.theme.motifKind
+                            + ":"
+                            + item.theme.monogram
+                            + ":"
+                            + w
+                            + "x"
+                            + h;
+            Bitmap cached = WALLET_ART_CACHE.get(key);
+            if (cached != null && !cached.isRecycled()) {
+                return cached;
+            }
+            int bw = Math.max(1, Math.min(w, 720));
+            int bh = Math.max(1, Math.round(bw * (h / (float) Math.max(1, w))));
+            Bitmap bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(bmp);
+            float sx = bw / (float) Math.max(1, w);
+            float sy = bh / (float) Math.max(1, h);
+            c.scale(sx, sy);
+            renderSurfaceArtwork(c, w, h);
+            WALLET_ART_CACHE.put(key, bmp);
+            return bmp;
+        }
+
+        private void renderSurfaceArtwork(Canvas c, float w, float h) {
+            Paint pArt = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+            // Smooth iOS base gradient
+            pArt.setShader(
+                    new LinearGradient(
+                            0f,
+                            0f,
+                            w * 0.92f,
+                            h,
+                            finishMode == CARD_FINISH_POSTER
+                                    ? new int[] {item.theme.bgStart, item.theme.bgMid}
+                                    : new int[] {
+                                        item.theme.bgStart, item.theme.bgMid, item.theme.bgEnd
+                                    },
+                            finishMode == CARD_FINISH_POSTER
+                                    ? new float[] {0f, 1f}
+                                    : new float[] {0f, 0.55f, 1f},
+                            Shader.TileMode.CLAMP));
+            c.drawRect(0f, 0f, w, h, pArt);
+            pArt.setShader(null);
+
+            if (finishMode == CARD_FINISH_POSTER) {
+                drawEditorialStudioPattern(c, w, h);
+            } else {
+                // Sleek Brand Card: quiet giant bottom-right glyph watermark (iOS 0.115 alpha)
+                Paint wm = new Paint(Paint.ANTI_ALIAS_FLAG);
+                wm.setTypeface(Typeface.create("sans-serif-black", Typeface.BOLD));
+                wm.setColor(
+                        MobileTheme.withAlpha(item.theme.ink, item.theme.lightInk ? 0x1D : 0x14));
+                String mono = item.theme.monogram;
+                wm.setTextSize(h * (mono.length() >= 3 ? 0.44f : 0.54f));
+                float monoX = w * (mono.length() >= 3 ? 0.52f : 0.62f);
+                c.drawText(mono, monoX, h * 0.90f, wm);
+
+                // Subtle soft radial halo behind the brand stamp
+                pArt.setColor(MobileTheme.withAlpha(item.theme.accentA, 0x26));
+                c.drawCircle(w * 0.84f, h * 0.56f, h * 0.42f, pArt);
+            }
+        }
+
+        /**
+         * 11 iOS-inspired Editorial Print / Risograph Studio Patterns (matching {@code
+         * MarcoWalletPosterPattern}: bold graphic Swiss geometry, clean negative space, zero cheap
+         * credit-card clutter).
+         */
+        private void drawEditorialStudioPattern(Canvas canvas, float w, float h) {
+            Paint mp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            RectF tr = new RectF();
+            int pattern = Math.floorMod(item.theme.motifKind, 11);
+            int accA = item.theme.accentA;
+            int accB = item.theme.accentB;
+            int inkSoft = MobileTheme.withAlpha(item.theme.ink, item.theme.lightInk ? 0x20 : 0x16);
+
+            switch (pattern) {
+                case 0: // Editorial Giant Monogram
+                    mp.setTypeface(Typeface.create("sans-serif-black", Typeface.BOLD));
+                    mp.setColor(inkSoft);
+                    mp.setTextSize(h * 0.72f);
+                    canvas.drawText(item.theme.monogram, w * 0.54f, h * 0.92f, mp);
+                    mp.setColor(MobileTheme.withAlpha(accA, 0x44));
+                    canvas.drawCircle(w * 0.88f, h * 0.24f, h * 0.14f, mp);
+                    break;
+                case 1: // Diagonal Studio Ribbon
+                    canvas.save();
+                    canvas.rotate(-24f, w * 0.72f, h * 0.55f);
+                    mp.setColor(MobileTheme.withAlpha(accA, 0x42));
+                    tr.set(w * 0.28f, h * 0.36f, w * 1.15f, h * 0.64f);
+                    canvas.drawRoundRect(tr, a.dp(16f), a.dp(16f), mp);
+                    mp.setColor(MobileTheme.withAlpha(accB, 0x36));
+                    tr.set(w * 0.36f, h * 0.70f, w * 1.18f, h * 0.86f);
+                    canvas.drawRoundRect(tr, a.dp(12f), a.dp(12f), mp);
+                    canvas.restore();
+                    break;
+                case 2: // Studio Concentric Circles
+                    mp.setColor(MobileTheme.withAlpha(accA, 0x3E));
+                    canvas.drawCircle(w * 0.82f, h * 0.68f, h * 0.54f, mp);
+                    mp.setColor(MobileTheme.withAlpha(accB, 0x38));
+                    canvas.drawCircle(w * 0.66f, h * 0.82f, h * 0.34f, mp);
+                    mp.setColor(inkSoft);
+                    canvas.drawCircle(w * 0.84f, h * 0.66f, h * 0.18f, mp);
+                    break;
+                case 3: // Swiss Minimal Grid
+                    mp.setStyle(Paint.Style.STROKE);
+                    mp.setStrokeWidth(a.dp(1.2f));
+                    mp.setColor(inkSoft);
+                    for (int i = 1; i <= 4; i++) {
+                        float gx = w * (0.48f + i * 0.12f);
+                        canvas.drawLine(gx, 0f, gx, h, mp);
+                    }
+                    for (int j = 1; j <= 3; j++) {
+                        float gy = h * (j * 0.28f);
+                        canvas.drawLine(w * 0.48f, gy, w, gy, mp);
+                    }
+                    mp.setStyle(Paint.Style.FILL);
+                    mp.setColor(MobileTheme.withAlpha(accA, 0x4C));
+                    canvas.drawCircle(w * 0.72f, h * 0.56f, h * 0.22f, mp);
+                    break;
+                case 4: // Planetary Orbit
+                    mp.setStyle(Paint.Style.STROKE);
+                    mp.setStrokeWidth(a.dp(1.6f));
+                    mp.setColor(MobileTheme.withAlpha(accA, 0x56));
+                    canvas.drawCircle(w * 0.78f, h * 0.66f, h * 0.52f, mp);
+                    mp.setColor(MobileTheme.withAlpha(accB, 0x4A));
+                    canvas.drawCircle(w * 0.78f, h * 0.66f, h * 0.34f, mp);
+                    mp.setStyle(Paint.Style.FILL);
+                    mp.setColor(MobileTheme.withAlpha(item.theme.chipTint, 0xD0));
+                    canvas.drawCircle(w * 0.59f, h * 0.46f, a.dp(7f), mp);
+                    break;
+                case 5: // Silk Waves
+                    mp.setStyle(Paint.Style.STROKE);
+                    mp.setStrokeWidth(a.dp(9f));
+                    mp.setStrokeCap(Paint.Cap.ROUND);
+                    for (int k = 0; k < 3; k++) {
+                        Path wp = new Path();
+                        float baseY = h * (0.44f + k * 0.20f);
+                        wp.moveTo(w * 0.36f, baseY + a.dp(10f));
+                        wp.cubicTo(
+                                w * 0.54f,
+                                baseY - a.dp(18f),
+                                w * 0.76f,
+                                baseY + a.dp(20f),
+                                w * 1.04f,
+                                baseY - a.dp(8f));
+                        mp.setColor(MobileTheme.withAlpha(k % 2 == 0 ? accA : accB, 0x38 - k * 8));
+                        canvas.drawPath(wp, mp);
+                    }
+                    break;
+                case 6: // Soft Studio Arches
+                    mp.setColor(MobileTheme.withAlpha(accA, 0x3C));
+                    tr.set(w * 0.54f, h * 0.34f, w * 0.84f, h * 1.15f);
+                    canvas.drawRoundRect(tr, w * 0.15f, w * 0.15f, mp);
+                    mp.setColor(MobileTheme.withAlpha(accB, 0x36));
+                    tr.set(w * 0.74f, h * 0.48f, w * 1.04f, h * 1.15f);
+                    canvas.drawRoundRect(tr, w * 0.15f, w * 0.15f, mp);
+                    break;
+                case 7: // Organic Pebbles
+                    mp.setColor(MobileTheme.withAlpha(accA, 0x3C));
+                    canvas.save();
+                    canvas.rotate(-14f, w * 0.74f, h * 0.62f);
+                    tr.set(w * 0.52f, h * 0.36f, w * 0.96f, h * 0.88f);
+                    canvas.drawOval(tr, mp);
+                    canvas.restore();
+                    mp.setColor(MobileTheme.withAlpha(accB, 0x42));
+                    canvas.drawCircle(w * 0.84f, h * 0.42f, h * 0.16f, mp);
+                    break;
+                case 8: // Bauhaus Burst
+                    mp.setColor(MobileTheme.withAlpha(accA, 0x36));
+                    float cx = w * 0.82f;
+                    float cy = h * 0.66f;
+                    for (int ray = 0; ray < 6; ray++) {
+                        canvas.save();
+                        canvas.rotate(ray * 30f, cx, cy);
+                        tr.set(cx - h * 0.52f, cy - a.dp(6f), cx + h * 0.52f, cy + a.dp(6f));
+                        canvas.drawRoundRect(tr, a.dp(6f), a.dp(6f), mp);
+                        canvas.restore();
+                    }
+                    break;
+                case 9: // Paper Folds
+                    Path fold1 = new Path();
+                    fold1.moveTo(w * 0.52f, h);
+                    fold1.lineTo(w * 0.78f, h * 0.22f);
+                    fold1.lineTo(w, h);
+                    fold1.close();
+                    mp.setColor(MobileTheme.withAlpha(accA, 0x38));
+                    canvas.drawPath(fold1, mp);
+                    Path fold2 = new Path();
+                    fold2.moveTo(w * 0.68f, h);
+                    fold2.lineTo(w * 0.94f, h * 0.36f);
+                    fold2.lineTo(w * 1.1f, h);
+                    fold2.close();
+                    mp.setColor(MobileTheme.withAlpha(accB, 0x3E));
+                    canvas.drawPath(fold2, mp);
+                    break;
+                case 10: // Layered Studio Squares
+                default:
+                    float sq1 = h * 0.32f;
+                    canvas.save();
+                    canvas.rotate(14f, w * 0.68f, h * 0.62f);
+                    mp.setColor(MobileTheme.withAlpha(accA, 0x40));
+                    tr.set(w * 0.68f - sq1, h * 0.62f - sq1, w * 0.68f + sq1, h * 0.62f + sq1);
+                    canvas.drawRoundRect(tr, a.dp(20f), a.dp(20f), mp);
+                    canvas.restore();
+                    float sq2 = h * 0.26f;
+                    canvas.save();
+                    canvas.rotate(-10f, w * 0.82f, h * 0.68f);
+                    mp.setColor(MobileTheme.withAlpha(accB, 0x44));
+                    tr.set(w * 0.82f - sq2, h * 0.68f - sq2, w * 0.82f + sq2, h * 0.68f + sq2);
+                    canvas.drawRoundRect(tr, a.dp(18f), a.dp(18f), mp);
+                    canvas.restore();
+                    break;
+            }
         }
 
         @Override
@@ -1544,58 +1890,27 @@ final class MobileWalletCardDeck {
             cardRect.set(0f, 0f, w, h);
             float half = borderPaint.getStrokeWidth() * 0.5f;
             insetRect.set(half, half, w - half, h - half);
+            cachedSurfaceBmp = obtainCachedSurfaceBitmap(w, h);
 
-            bgPaint.setShader(
-                    new LinearGradient(
-                            0f,
-                            0f,
-                            w,
-                            h,
-                            new int[] {item.theme.bgStart, item.theme.bgMid, item.theme.bgEnd},
-                            new float[] {0f, 0.52f, 1f},
-                            Shader.TileMode.CLAMP));
-
+            // Broad gentle iOS top-to-bottom lighting gradient (zero harsh bevel bars)
             sheenPaint.setShader(
                     new LinearGradient(
                             0f,
                             0f,
-                            w * 0.85f,
+                            0f,
                             h,
                             new int[] {
-                                item.theme.lightInk ? 0x36FFFFFF : 0x72FFFFFF,
-                                0x10FFFFFF,
-                                0x00FFFFFF,
-                                0x24000000
+                                item.theme.lightInk ? 0x24FFFFFF : 0x44FFFFFF,
+                                0x06FFFFFF,
+                                0x00000000,
+                                0x1A000000
                             },
-                            new float[] {0f, 0.34f, 0.62f, 1f},
+                            new float[] {0f, 0.28f, 0.65f, 1f},
                             Shader.TileMode.CLAMP));
 
-            topBevelPaint.setShader(
-                    new LinearGradient(
-                            0f,
-                            0f,
-                            w,
-                            0f,
-                            new int[] {0x20FFFFFF, 0xB8FFFFFF, 0x70FFFFFF, 0x18FFFFFF},
-                            new float[] {0f, 0.35f, 0.75f, 1f},
-                            Shader.TileMode.CLAMP));
-
-            float chipLeft = a.dp(18f);
-            float chipTop = a.dp(62f);
-            chipRect.set(chipLeft, chipTop, chipLeft + a.dp(29f), chipTop + a.dp(21f));
-            chipFillPaint.setShader(
-                    new LinearGradient(
-                            chipRect.left,
-                            chipRect.top,
-                            chipRect.right,
-                            chipRect.bottom,
-                            new int[] {0xFFFFFBEB, item.theme.chipTint, 0xFFCA8A04},
-                            new float[] {0f, 0.48f, 1f},
-                            Shader.TileMode.CLAMP));
-
-            float embSize = a.dp(46f);
+            float embSize = a.dp(44f);
             emblemRect.set(
-                    w - a.dp(64f), h - a.dp(92f), w - a.dp(64f) + embSize, h - a.dp(92f) + embSize);
+                    w - a.dp(60f), h - a.dp(82f), w - a.dp(60f) + embSize, h - a.dp(82f) + embSize);
             emblemFillPaint.setShader(
                     new LinearGradient(
                             emblemRect.left,
@@ -1603,299 +1918,41 @@ final class MobileWalletCardDeck {
                             emblemRect.right,
                             emblemRect.bottom,
                             item.theme.lightInk
-                                    ? new int[] {0x48FFFFFF, 0x1AFFFFFF}
-                                    : new int[] {0xCCFFFFFF, 0x66FFFFFF},
+                                    ? new int[] {0x44FFFFFF, 0x16FFFFFF}
+                                    : new int[] {0xD4FFFFFF, 0x7AFFFFFF},
                             null,
                             Shader.TileMode.CLAMP));
-            emblemTextPaint.setTextSize(a.dp(item.emblemText.length() > 2 ? 12.5f : 15f));
-
-            int monoLen = item.theme.monogram.length();
-            watermarkPaint.setTextSize(h * (monoLen >= 3 ? 0.38f : 0.48f));
+            emblemTextPaint.setTextSize(a.dp(item.emblemText.length() > 2 ? 12f : 14.5f));
+            Paint.FontMetrics fm = emblemTextPaint.getFontMetrics();
+            cachedEmblemBaselineOffset = -(fm.ascent + fm.descent) * 0.5f;
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
             if (cardRect.isEmpty()) return;
-            float w = cardRect.width();
-            float h = cardRect.height();
 
-            canvas.drawRoundRect(cardRect, radiusPx, radiusPx, bgPaint);
-            canvas.drawRoundRect(cardRect, radiusPx, radiusPx, sheenPaint);
-            drawProceduralMotif(canvas, w, h);
-
-            String mono = item.theme.monogram;
-            float monoX = w * (mono.length() >= 3 ? 0.54f : 0.64f);
-            float monoY = h * 0.86f;
-            canvas.drawText(mono, monoX, monoY, watermarkPaint);
-
-            if (heroMode || exposedRatio >= 0.44f) {
-                float alphaFrac =
-                        heroMode ? 1f : Math.min(1f, Math.max(0f, (exposedRatio - 0.42f) / 0.24f));
-                int alphaInt = Math.round(255 * alphaFrac);
-                chipFillPaint.setAlpha(alphaInt);
-                chipLinePaint.setAlpha(Math.round(92 * alphaFrac));
-                float cr = a.dp(5.5f);
-                canvas.drawRoundRect(chipRect, cr, cr, chipFillPaint);
-                canvas.drawLine(
-                        chipRect.left,
-                        chipRect.centerY(),
-                        chipRect.right,
-                        chipRect.centerY(),
-                        chipLinePaint);
-                canvas.drawLine(
-                        chipRect.centerX(),
-                        chipRect.top,
-                        chipRect.centerX(),
-                        chipRect.bottom,
-                        chipLinePaint);
-                tmpRect.set(
-                        chipRect.centerX() - a.dp(6f),
-                        chipRect.centerY() - a.dp(4.5f),
-                        chipRect.centerX() + a.dp(6f),
-                        chipRect.centerY() + a.dp(4.5f));
-                canvas.drawRoundRect(tmpRect, a.dp(2.5f), a.dp(2.5f), chipLinePaint);
+            if (cachedSurfaceBmp != null && !cachedSurfaceBmp.isRecycled()) {
+                canvas.drawBitmap(cachedSurfaceBmp, null, cardRect, bitmapPaint);
             }
+            canvas.drawRoundRect(cardRect, radiusPx, radiusPx, sheenPaint);
 
-            if (!item.emblemText.isEmpty() && (heroMode || exposedRatio >= 0.50f)) {
+            // Raised glossy squircle brand stamp ONLY on Netdisk & Media Library Brand cards
+            if (finishMode == CARD_FINISH_BRAND
+                    && !item.emblemText.isEmpty()
+                    && (heroMode || exposedRatio >= 0.52f)) {
                 float eFrac =
-                        heroMode ? 1f : Math.min(1f, Math.max(0f, (exposedRatio - 0.46f) / 0.28f));
+                        heroMode ? 1f : Math.min(1f, Math.max(0f, (exposedRatio - 0.50f) / 0.26f));
                 emblemFillPaint.setAlpha(Math.round(255 * eFrac));
-                emblemStrokePaint.setAlpha(Math.round(130 * eFrac));
-                emblemTextPaint.setAlpha(Math.round(240 * eFrac));
-                float er = a.dp(14f);
+                emblemStrokePaint.setAlpha(Math.round(145 * eFrac));
+                emblemTextPaint.setAlpha(Math.round(245 * eFrac));
+                float er = a.dp(13.5f);
                 canvas.drawRoundRect(emblemRect, er, er, emblemFillPaint);
                 canvas.drawRoundRect(emblemRect, er, er, emblemStrokePaint);
-                Paint.FontMetrics fm = emblemTextPaint.getFontMetrics();
-                float baseline = emblemRect.centerY() - (fm.ascent + fm.descent) * 0.5f;
+                float baseline = emblemRect.centerY() + cachedEmblemBaselineOffset;
                 canvas.drawText(item.emblemText, emblemRect.centerX(), baseline, emblemTextPaint);
             }
 
-            canvas.drawRect(0f, 0f, w, a.dp(1.5f), topBevelPaint);
-            canvas.drawRect(0f, h - a.dp(1.8f), w, h, botBevelPaint);
             canvas.drawRoundRect(insetRect, radiusPx, radiusPx, borderPaint);
-        }
-
-        private void drawProceduralMotif(Canvas canvas, float w, float h) {
-            int kind = item.theme.motifKind;
-            int accA = item.theme.accentA;
-            int accB = item.theme.accentB;
-            int chip = item.theme.chipTint;
-            motifPaint.setShader(null);
-            switch (kind) {
-                case 0:
-                    {
-                        canvas.save();
-                        canvas.rotate(-22f, w * 0.70f, h * 0.62f);
-                        motifPaint.setStyle(Paint.Style.FILL);
-                        motifPaint.setColor(MobileTheme.withAlpha(accA, 0x3D));
-                        tmpRect.set(w * 0.36f, h * 0.42f, w * 1.08f, h * 0.76f);
-                        canvas.drawRoundRect(tmpRect, a.dp(10f), a.dp(10f), motifPaint);
-                        motifPaint.setColor(MobileTheme.withAlpha(item.theme.bgEnd, 0x99));
-                        float step = a.dp(16f);
-                        for (float sx = tmpRect.left + a.dp(10f);
-                                sx < tmpRect.right - a.dp(12f);
-                                sx += step) {
-                            canvas.drawRoundRect(
-                                    sx,
-                                    tmpRect.top + a.dp(5f),
-                                    sx + a.dp(7.5f),
-                                    tmpRect.top + a.dp(10.5f),
-                                    a.dp(2f),
-                                    a.dp(2f),
-                                    motifPaint);
-                            canvas.drawRoundRect(
-                                    sx,
-                                    tmpRect.bottom - a.dp(10.5f),
-                                    sx + a.dp(7.5f),
-                                    tmpRect.bottom - a.dp(5f),
-                                    a.dp(2f),
-                                    a.dp(2f),
-                                    motifPaint);
-                        }
-                        canvas.restore();
-                        break;
-                    }
-                case 1:
-                    {
-                        motifPaint.setStyle(Paint.Style.STROKE);
-                        motifPaint.setStrokeWidth(a.dp(1.6f));
-                        motifPaint.setColor(MobileTheme.withAlpha(accA, 0x58));
-                        canvas.drawCircle(w * 0.76f, h * 0.68f, h * 0.56f, motifPaint);
-                        motifPaint.setStrokeWidth(a.dp(1.4f));
-                        motifPaint.setColor(MobileTheme.withAlpha(accB, 0x52));
-                        canvas.drawCircle(w * 0.80f, h * 0.70f, h * 0.38f, motifPaint);
-                        motifPaint.setStyle(Paint.Style.FILL);
-                        motifPaint.setColor(MobileTheme.withAlpha(chip, 0xCC));
-                        canvas.drawCircle(w * 0.59f, h * 0.52f, a.dp(6.5f), motifPaint);
-                        break;
-                    }
-                case 2:
-                    {
-                        motifPaint.setStyle(Paint.Style.FILL);
-                        int[] colors = {
-                            MobileTheme.withAlpha(accA, 0x58),
-                            MobileTheme.withAlpha(accB, 0x4A),
-                            MobileTheme.withAlpha(chip, 0x3D)
-                        };
-                        for (int k = 0; k < 3; k++) {
-                            canvas.save();
-                            float cx = w * (0.64f + k * 0.08f);
-                            float cy = h * (0.52f + k * 0.16f);
-                            canvas.rotate(-28f, cx, cy);
-                            motifPaint.setColor(colors[k]);
-                            tmpRect.set(
-                                    cx - w * 0.32f, cy - a.dp(9f), cx + w * 0.32f, cy + a.dp(9f));
-                            canvas.drawRoundRect(tmpRect, a.dp(9f), a.dp(9f), motifPaint);
-                            canvas.restore();
-                        }
-                        break;
-                    }
-                case 3:
-                    {
-                        motifPaint.setStyle(Paint.Style.STROKE);
-                        motifPaint.setStrokeWidth(a.dp(10f));
-                        motifPaint.setColor(MobileTheme.withAlpha(accA, 0x30));
-                        canvas.drawCircle(w * 0.78f, h * 0.72f, h * 0.50f, motifPaint);
-                        motifPaint.setStrokeWidth(a.dp(1.5f));
-                        motifPaint.setColor(MobileTheme.withAlpha(accB, 0x58));
-                        canvas.drawCircle(w * 0.78f, h * 0.72f, h * 0.33f, motifPaint);
-                        motifPaint.setStyle(Paint.Style.FILL);
-                        motifPaint.setColor(MobileTheme.withAlpha(chip, 0x58));
-                        canvas.drawCircle(w * 0.78f, h * 0.72f, a.dp(12f), motifPaint);
-                        break;
-                    }
-                case 4:
-                    {
-                        motifPaint.setStyle(Paint.Style.STROKE);
-                        motifPaint.setStrokeWidth(a.dp(1.5f));
-                        float sz = h * 0.36f;
-                        float cx = w * 0.76f;
-                        float cy = h * 0.64f;
-                        for (int k = 0; k < 2; k++) {
-                            canvas.save();
-                            canvas.rotate(k == 0 ? 45f : 22.5f, cx, cy);
-                            motifPaint.setColor(
-                                    MobileTheme.withAlpha(
-                                            k == 0 ? accA : accB, k == 0 ? 0x58 : 0x46));
-                            tmpRect.set(cx - sz, cy - sz, cx + sz, cy + sz);
-                            canvas.drawRoundRect(tmpRect, a.dp(18f), a.dp(18f), motifPaint);
-                            canvas.restore();
-                        }
-                        break;
-                    }
-                case 5:
-                    {
-                        motifPaint.setStyle(Paint.Style.STROKE);
-                        motifPaint.setStrokeWidth(a.dp(1.4f));
-                        motifPaint.setColor(MobileTheme.withAlpha(accA, 0x38));
-                        canvas.drawLine(w * 0.62f, 0f, w * 0.62f, h, motifPaint);
-                        canvas.drawLine(w * 0.80f, 0f, w * 0.80f, h, motifPaint);
-                        motifPaint.setColor(MobileTheme.withAlpha(accB, 0x38));
-                        canvas.drawLine(w * 0.45f, h * 0.56f, w, h * 0.56f, motifPaint);
-                        motifPaint.setStyle(Paint.Style.FILL);
-                        motifPaint.setColor(MobileTheme.withAlpha(accA, 0x42));
-                        canvas.drawCircle(w * 0.76f, h * 0.64f, h * 0.21f, motifPaint);
-                        break;
-                    }
-                case 6:
-                    {
-                        motifPaint.setStyle(Paint.Style.FILL);
-                        motifPaint.setColor(MobileTheme.withAlpha(accA, 0x33));
-                        canvas.drawCircle(w * 0.68f, h * 0.92f, w * 0.36f, motifPaint);
-                        motifPaint.setColor(MobileTheme.withAlpha(accB, 0x38));
-                        canvas.drawCircle(w * 0.82f, h * 0.96f, w * 0.26f, motifPaint);
-                        break;
-                    }
-                case 7:
-                    {
-                        canvas.save();
-                        canvas.rotate(-18f, w * 0.68f, h * 0.56f);
-                        motifPaint.setStyle(Paint.Style.FILL);
-                        motifPaint.setColor(MobileTheme.withAlpha(accA, 0x38));
-                        tmpRect.set(w * 0.42f, h * 0.36f, w * 1.06f, h * 0.82f);
-                        canvas.drawRoundRect(tmpRect, a.dp(24f), a.dp(24f), motifPaint);
-                        canvas.restore();
-                        motifPaint.setColor(MobileTheme.withAlpha(chip, 0x38));
-                        canvas.drawCircle(w * 0.78f, h * 0.62f, a.dp(22f), motifPaint);
-                        break;
-                    }
-                case 8:
-                    {
-                        motifPaint.setStyle(Paint.Style.FILL);
-                        motifPaint.setColor(MobileTheme.withAlpha(accA, 0x38));
-                        canvas.drawCircle(w * 0.66f, h * 0.68f, a.dp(46f), motifPaint);
-                        motifPaint.setColor(MobileTheme.withAlpha(accB, 0x33));
-                        canvas.drawCircle(w * 0.82f, h * 0.60f, a.dp(56f), motifPaint);
-                        break;
-                    }
-                case 9:
-                    {
-                        motifPaint.setStyle(Paint.Style.FILL);
-                        for (int k = 0; k < 3; k++) {
-                            canvas.save();
-                            float cx = w * 0.62f + k * a.dp(32f);
-                            float cy = h * 0.64f;
-                            canvas.rotate(-36f, cx, cy);
-                            motifPaint.setColor(
-                                    MobileTheme.withAlpha(
-                                            k % 2 == 0 ? accA : chip, 0x4D - k * 0x0C));
-                            tmpRect.set(
-                                    cx - a.dp(40f),
-                                    cy - a.dp(7.5f),
-                                    cx + a.dp(40f),
-                                    cy + a.dp(7.5f));
-                            canvas.drawRoundRect(tmpRect, a.dp(7.5f), a.dp(7.5f), motifPaint);
-                            canvas.restore();
-                        }
-                        break;
-                    }
-                case 10:
-                    {
-                        float left = w * 0.58f;
-                        float top = h * 0.40f;
-                        for (int slot = 0; slot < 3; slot++) {
-                            float sy = top + slot * a.dp(22f);
-                            tmpRect.set(left, sy, left + a.dp(106f), sy + a.dp(17f));
-                            motifPaint.setStyle(Paint.Style.FILL);
-                            motifPaint.setColor(0x28000000);
-                            canvas.drawRoundRect(tmpRect, a.dp(7f), a.dp(7f), motifPaint);
-                            motifPaint.setColor(MobileTheme.withAlpha(chip, 0xCC));
-                            canvas.drawCircle(
-                                    left + a.dp(10f), tmpRect.centerY(), a.dp(2.8f), motifPaint);
-                            motifPaint.setColor(MobileTheme.withAlpha(accA, 0x72));
-                            canvas.drawRoundRect(
-                                    left + a.dp(19f),
-                                    tmpRect.centerY() - a.dp(3f),
-                                    left + a.dp(92f),
-                                    tmpRect.centerY() + a.dp(3f),
-                                    a.dp(3f),
-                                    a.dp(3f),
-                                    motifPaint);
-                        }
-                        break;
-                    }
-                case 11:
-                default:
-                    {
-                        motifPaint.setStyle(Paint.Style.FILL);
-                        float s1 = h * 0.30f;
-                        canvas.save();
-                        canvas.rotate(16f, w * 0.68f, h * 0.62f);
-                        motifPaint.setColor(MobileTheme.withAlpha(accA, 0x3E));
-                        tmpRect.set(w * 0.68f - s1, h * 0.62f - s1, w * 0.68f + s1, h * 0.62f + s1);
-                        canvas.drawRoundRect(tmpRect, a.dp(18f), a.dp(18f), motifPaint);
-                        canvas.restore();
-
-                        float s2 = h * 0.26f;
-                        canvas.save();
-                        canvas.rotate(-12f, w * 0.80f, h * 0.68f);
-                        motifPaint.setColor(MobileTheme.withAlpha(accB, 0x44));
-                        tmpRect.set(w * 0.80f - s2, h * 0.68f - s2, w * 0.80f + s2, h * 0.68f + s2);
-                        canvas.drawRoundRect(tmpRect, a.dp(16f), a.dp(16f), motifPaint);
-                        canvas.restore();
-                        break;
-                    }
-            }
         }
     }
 
@@ -1917,7 +1974,8 @@ final class MobileWalletCardDeck {
         private final FrameLayout deckStackFrame;
         private final TextView headerTitleTv;
         private final TextView headerSubTv;
-        private final TextView headerSpreadPill;
+        private final FrameLayout headerSpreadPill;
+        private final MobileIcons.IconView headerSpreadIcon;
         private final LinearLayout headerRightDynamic;
         private LinearLayout hudPill;
         private final TextView hudModeTv;
@@ -1925,8 +1983,10 @@ final class MobileWalletCardDeck {
         private final LinearLayout scrubRail;
         private final FrameLayout bottomPillBar;
         private final View slidingLensView;
-        private final TextView[] bottomTabLabels = new TextView[TAB_COUNT];
+        private final MobileIcons.IconView[] bottomTabIcons = new MobileIcons.IconView[TAB_COUNT];
         private final FrameLayout popupStage;
+        private boolean deckHardwareLayersActive = false;
+        private int activePopupPanelW = 0;
 
         private final int cardW;
         private final int cardH;
@@ -1957,7 +2017,11 @@ final class MobileWalletCardDeck {
         private int lastPinchBucket = -1;
         private int lastScrubRailIdx = -1;
         private final Runnable hideHudRunnable;
-        private final Runnable settleStretchRunnable;
+        private float scrollVelocityPxPerSec = 0f;
+        private long lastScrollSampleMs = 0L;
+        private int renderedEngineEpoch = -1;
+        private int renderedLoggedInDrives = -1;
+        private int lastAppliedContainerHeight = -1;
 
         // Lifted Hero Card In-Place Flight & Pocket-Tuck Return State (1:1 SourceWallet.ets)
         private WalletPassCardView liftedDeckCardView;
@@ -1971,9 +2035,10 @@ final class MobileWalletCardDeck {
         private LinearLayout popupDetailPanel;
         private FrameLayout popupFlyingHeroWrap;
         private WalletPassCardView popupFlyingHeroCard;
-        private final ElasticSpring popupFlightSpring = new ElasticSpring(0f, 275f, 24.5f, 0.0015f);
+        private final ElasticSpring popupFlightSpring =
+                ElasticSpring.materialSpatial(0f, 340f, 0.86f, 0.0012f);
         private final ElasticSpring pocketReturnSpring =
-                new ElasticSpring(0f, 290f, 25.5f, 0.0015f);
+                ElasticSpring.materialSpatial(0f, 360f, 0.88f, 0.0012f);
         private float returningStartOffsetY = 0f;
         private float returningStartScale = 1f;
         private Runnable pendingAfterClose;
@@ -2005,27 +2070,27 @@ final class MobileWalletCardDeck {
             this.maxPitchPx = cardH + a.dp(14f);
             this.topSafePx = Math.max(a.dp(14), a.statusBarHeight());
             this.botSafePx = Math.max(a.dp(8), a.navigationBarHeight());
-            this.pillBarWidthPx = Math.min(a.dp(336), winW - a.dp(28));
-            this.pillSegmentWidthPx = (pillBarWidthPx - a.dp(8)) / (float) TAB_COUNT;
+            float winWDp = winW / Math.max(1f, a.getResources().getDisplayMetrics().density);
+            this.pillBarWidthPx = a.dp(resolveCompactBottomBarWidthDp(Math.round(winWDp)));
+            this.pillSegmentWidthPx = (pillBarWidthPx - a.dp(7)) / (float) TAB_COUNT;
 
             float initialSpread = readPersistedSpread(a);
             this.lastPinchBucket = spreadToModeBucket(initialSpread);
-            this.spreadSpring = new ElasticSpring(initialSpread, 285f, 24.5f, 0.0012f);
-            this.stretchSpring = new ElasticSpring(0f, 245f, 18.0f, 0.08f);
-            this.fanSpring = new ElasticSpring(1f, 235f, 20.5f, 0.002f);
+            // Material 3 Expressive & WWDC Fluid Interfaces spring calibration:
+            // Critically damped stretchSpring (zeta = 1.0, tight 0.004px tolerance) guarantees
+            // zero terminal snap and zero backward rubber rebound at the end of a fling.
+            this.spreadSpring = ElasticSpring.materialSpatial(initialSpread, 320f, 0.88f, 0.0012f);
+            this.stretchSpring = ElasticSpring.materialSpatial(0f, 300f, 1.0f, 0.004f);
+            this.fanSpring = ElasticSpring.materialSpatial(1f, 260f, 0.88f, 0.0018f);
             this.lensSpring =
-                    new ElasticSpring(initialSection * pillSegmentWidthPx, 330f, 27.5f, 0.25f);
+                    ElasticSpring.materialSpatial(
+                            initialSection * pillSegmentWidthPx, 420f, 0.86f, 0.20f);
 
             this.hideHudRunnable =
                     () -> {
                         if (hudPill != null) {
                             hudPill.animate().alpha(0f).setDuration(180L).start();
                         }
-                    };
-            this.settleStretchRunnable =
-                    () -> {
-                        stretchSpring.target(0f);
-                        ensurePhysicsLoop();
                     };
 
             final int canvasColor = p.isDark ? 0xFF0A0C12 : 0xFFF2F4F9;
@@ -2035,7 +2100,12 @@ final class MobileWalletCardDeck {
                         public void onWindowFocusChanged(boolean hasWindowFocus) {
                             super.onWindowFocusChanged(hasWindowFocus);
                             if (hasWindowFocus && !popupOpen && !closingOverlay) {
-                                rebuildDeck(false);
+                                int curEpoch = a.engineEpoch;
+                                int curDrives = NetdiskStore.loggedInCount(a);
+                                if (curEpoch != renderedEngineEpoch
+                                        || curDrives != renderedLoggedInDrives) {
+                                    rebuildDeck(false);
+                                }
                             }
                         }
 
@@ -2044,7 +2114,6 @@ final class MobileWalletCardDeck {
                             super.onDetachedFromWindow();
                             stopPhysicsLoop();
                             a.ui.removeCallbacks(hideHudRunnable);
-                            a.ui.removeCallbacks(settleStretchRunnable);
                             if (activeOverlayController == WalletHubController.this) {
                                 activeOverlayController = null;
                             }
@@ -2070,7 +2139,7 @@ final class MobileWalletCardDeck {
             scrollCol.setGravity(Gravity.CENTER_HORIZONTAL);
             scrollCol.setClipChildren(false);
             scrollCol.setClipToPadding(false);
-            scrollCol.setPadding(0, topSafePx + a.dp(74), 0, botSafePx + a.dp(106));
+            scrollCol.setPadding(0, topSafePx + a.dp(66), 0, botSafePx + a.dp(84));
 
             groupChipScroll = new HorizontalScrollView(a);
             groupChipScroll.setHorizontalScrollBarEnabled(false);
@@ -2109,54 +2178,54 @@ final class MobileWalletCardDeck {
             FrameLayout backBtn = new FrameLayout(a);
             backBtn.setTag("wallet-hub-back");
             backBtn.setContentDescription("返回");
-            backBtn.setBackground(buildGlassCircleDrawable(p.isDark, a.dp(19f)));
-            UiCompat.setElevation(backBtn, a.dp(3f));
+            backBtn.setBackground(buildGlassCircleDrawable(p.isDark, a.dp(17f)));
+            UiCompat.setElevation(backBtn, a.dp(2f));
             MobileIcons.IconView backIc =
-                    MobileIcons.create(a, MobileIcons.IC_BACK, 18f, p.textPrimary);
+                    MobileIcons.create(a, MobileIcons.IC_BACK, 16.5f, p.textPrimary);
             backIc.setStrokeWidthUnits(2.1f);
             backBtn.addView(
-                    backIc, new FrameLayout.LayoutParams(a.dp(18), a.dp(18), Gravity.CENTER));
+                    backIc, new FrameLayout.LayoutParams(a.dp(16.5f), a.dp(16.5f), Gravity.CENTER));
             MobileMotion.bindTactilePress(backBtn, 0.94f);
             backBtn.setOnClickListener(
                     v -> {
                         tickHaptic(v);
                         closeWalletHub();
                     });
-            LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(a.dp(38), a.dp(38));
-            bkLp.rightMargin = a.dp(11);
+            LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(a.dp(34), a.dp(34));
+            bkLp.rightMargin = a.dp(10);
             hdrRow.addView(backBtn, bkLp);
 
             LinearLayout titleCol = a.vertical();
-            headerTitleTv = a.text(WALLET_TAB_NAMES[section], 21f, p.textPrimary);
+            headerTitleTv = a.text(WALLET_TAB_NAMES[section], 22f, p.textPrimary);
             headerTitleTv.setTypeface(null, Typeface.BOLD);
             headerTitleTv.setSingleLine(true);
             titleCol.addView(headerTitleTv);
 
-            headerSubTv = a.text("", 11.5f, p.textSecondary);
+            // Keep subtitle detached/hidden for clean gallery header (bold title only)
+            headerSubTv = a.text("", 11f, p.textSecondary);
             headerSubTv.setTag("wallet-pack-subtitle");
-            headerSubTv.setSingleLine(true);
-            headerSubTv.setEllipsize(TextUtils.TruncateAt.END);
-            headerSubTv.setPadding(0, a.dp(1.5f), 0, 0);
-            titleCol.addView(headerSubTv);
+            headerSubTv.setVisibility(View.GONE);
             hdrRow.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
-            // Interactive Spacing Preset Capsule (updates live during two-finger pinch & cycles on
-            // tap!)
-            headerSpreadPill = a.text("", 11.2f, p.textPrimary);
+            // Right spacing toggle: clean vector icon button (zero overflowing text)
+            headerSpreadPill = new FrameLayout(a);
             headerSpreadPill.setTag("wallet-spread-toggle");
-            headerSpreadPill.setTypeface(null, Typeface.BOLD);
-            headerSpreadPill.setSingleLine(true);
-            headerSpreadPill.setPadding(a.dp(10), a.dp(6.5f), a.dp(10), a.dp(6.5f));
-            headerSpreadPill.setBackground(buildGlassCapsuleDrawable(p.isDark));
-            MobileMotion.bindTactilePress(headerSpreadPill, 0.96f);
+            headerSpreadPill.setBackground(buildGlassCircleDrawable(p.isDark, a.dp(17f)));
+            headerSpreadIcon =
+                    MobileIcons.create(a, MobileIcons.IC_LAYOUT_CARDS, 15.5f, p.textPrimary);
+            headerSpreadIcon.setStrokeWidthUnits(2.0f);
+            headerSpreadPill.addView(
+                    headerSpreadIcon,
+                    new FrameLayout.LayoutParams(a.dp(15.5f), a.dp(15.5f), Gravity.CENTER));
+            MobileMotion.bindTactilePress(headerSpreadPill, 0.94f);
             headerSpreadPill.setOnClickListener(
                     v -> {
                         tickHaptic(v);
                         cycleSpreadWithSpring();
                     });
-            LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(-2, -2);
+            LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(a.dp(34), a.dp(34));
             spLp.leftMargin = a.dp(6);
-            spLp.rightMargin = a.dp(7);
+            spLp.rightMargin = a.dp(6);
             hdrRow.addView(headerSpreadPill, spLp);
 
             headerRightDynamic = a.row();
@@ -2241,7 +2310,7 @@ final class MobileWalletCardDeck {
             railLp.rightMargin = a.dp(4);
             stageRoot.addView(scrubRail, railLp);
 
-            // ==================== Layer 5: Bottom Feather Mist + 4-Way Sliding Liquid-Glass Pill
+            // ==================== Layer 5: Compact iOS-Proportioned Floating Tab Capsule
             // ====================
             View bottomMist = new View(a);
             bottomMist.setClickable(false);
@@ -2249,21 +2318,25 @@ final class MobileWalletCardDeck {
                     new GradientDrawable(
                             GradientDrawable.Orientation.BOTTOM_TOP,
                             p.isDark
-                                    ? new int[] {0xF20A0C12, 0xBA0A0C12, 0x000A0C12}
-                                    : new int[] {0xF8F2F4F9, 0xC4F2F4F9, 0x00F2F4F9}));
+                                    ? new int[] {0xEA0A0C12, 0x990A0C12, 0x000A0C12}
+                                    : new int[] {0xF2F2F4F9, 0xA8F2F4F9, 0x00F2F4F9}));
             stageRoot.addView(
                     bottomMist,
-                    new FrameLayout.LayoutParams(-1, botSafePx + a.dp(88), Gravity.BOTTOM));
+                    new FrameLayout.LayoutParams(-1, botSafePx + a.dp(70), Gravity.BOTTOM));
+
+            int barHeightPx = a.dp(resolveCompactBottomBarHeightDp());
+            int barPadPx = a.dp(3.5f);
+            int lensHeightPx = barHeightPx - barPadPx * 2;
 
             bottomPillBar = new FrameLayout(a);
             bottomPillBar.setTag("wallet-tab-bar");
-            bottomPillBar.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
+            bottomPillBar.setPadding(barPadPx, barPadPx, barPadPx, barPadPx);
             GradientDrawable pillBg = new GradientDrawable();
-            pillBg.setColor(p.isDark ? 0xEB111520 : 0xEDE2E8F2);
-            pillBg.setCornerRadius(a.dp(26f));
-            pillBg.setStroke(Math.max(1, a.dp(0.85f)), p.isDark ? 0x3DFFFFFF : 0x240F172A);
+            pillBg.setColor(p.isDark ? 0xEB141925 : 0xF0FFFFFF);
+            pillBg.setCornerRadius(barHeightPx * 0.5f);
+            pillBg.setStroke(Math.max(1, a.dp(0.75f)), p.isDark ? 0x33FFFFFF : 0x1E0F172A);
             bottomPillBar.setBackground(pillBg);
-            UiCompat.setElevation(bottomPillBar, a.dp(12f));
+            UiCompat.setElevation(bottomPillBar, a.dp(9f));
 
             slidingLensView = new View(a);
             styleSlidingLens(false);
@@ -2271,34 +2344,45 @@ final class MobileWalletCardDeck {
                     slidingLensView,
                     new FrameLayout.LayoutParams(
                             Math.round(pillSegmentWidthPx),
-                            a.dp(44),
+                            lensHeightPx,
                             Gravity.START | Gravity.CENTER_VERTICAL));
             slidingLensView.setTranslationX(lensSpring.value);
 
             LinearLayout segLabelsRow = a.row();
             segLabelsRow.setGravity(Gravity.CENTER_VERTICAL);
-            // Keep tab text strictly ABOVE slidingLensView in HWUI Z-order so the lens NEVER
-            // occludes labels!
+            // Keep tab icons strictly ABOVE slidingLensView in HWUI Z-order so the lens NEVER
+            // occludes icons!
             UiCompat.setElevation(segLabelsRow, a.dp(3f));
             if (Build.VERSION.SDK_INT >= 21) {
                 segLabelsRow.setTranslationZ(a.dp(3f));
             }
+            int[] tabIconIds = {
+                MobileIcons.IC_SWITCH_SOURCE,
+                MobileIcons.IC_LIVE,
+                MobileIcons.IC_FOLDER
+            };
             for (int i = 0; i < TAB_COUNT; i++) {
-                TextView tv = a.text(WALLET_TAB_NAMES[i], 14.2f, p.textSecondary);
-                tv.setTag("wallet-tab:" + i);
-                tv.setGravity(Gravity.CENTER);
-                tv.setSingleLine(true);
-                bottomTabLabels[i] = tv;
-                segLabelsRow.addView(tv, new LinearLayout.LayoutParams(0, a.dp(44), 1f));
+                FrameLayout tabSlot = new FrameLayout(a);
+                tabSlot.setTag("wallet-tab:" + i);
+                tabSlot.setContentDescription(WALLET_TAB_NAMES[i]);
+                MobileIcons.IconView ic =
+                        MobileIcons.create(a, tabIconIds[i], 19f, p.textSecondary);
+                ic.setStrokeWidthUnits(2.0f);
+                tabSlot.addView(
+                        ic, new FrameLayout.LayoutParams(a.dp(19f), a.dp(19f), Gravity.CENTER));
+                bottomTabIcons[i] = ic;
+                segLabelsRow.addView(tabSlot, new LinearLayout.LayoutParams(0, lensHeightPx, 1f));
             }
-            bottomPillBar.addView(segLabelsRow, new FrameLayout.LayoutParams(-1, a.dp(44)));
+            bottomPillBar.addView(segLabelsRow, new FrameLayout.LayoutParams(-1, lensHeightPx));
             syncBottomPillTextColors();
             bindBottomPillTouch();
 
             FrameLayout.LayoutParams bpLp =
                     new FrameLayout.LayoutParams(
-                            pillBarWidthPx, a.dp(52), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-            bpLp.bottomMargin = botSafePx + a.dp(12);
+                            pillBarWidthPx,
+                            barHeightPx,
+                            Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            bpLp.bottomMargin = botSafePx + a.dp(10);
             stageRoot.addView(bottomPillBar, bpLp);
 
             // ==================== Layer 6: Lifted In-Place Hero Card & Concentric Detail Popup
@@ -2419,14 +2503,14 @@ final class MobileWalletCardDeck {
             GradientDrawable gd = new GradientDrawable();
             gd.setColor(
                     dragging
-                            ? (p.isDark ? 0xF5374B70 : 0xFFFFFFFF)
-                            : (p.isDark ? 0xF22D3A54 : 0xFFFFFFFF));
-            gd.setCornerRadius(a.dp(22f));
+                            ? (p.isDark ? 0xF533415C : 0xFFEFF4FC)
+                            : (p.isDark ? 0xF0283349 : 0xFFF1F5F9));
+            gd.setCornerRadius(a.dp(18.5f));
             gd.setStroke(
-                    Math.max(1, a.dp(dragging ? 1.15f : 0.85f)),
+                    Math.max(1, a.dp(dragging ? 1.0f : 0.7f)),
                     dragging
-                            ? (p.isDark ? 0xB87DD3FC : 0x882563EB)
-                            : (p.isDark ? 0x6693C5FD : 0x382563EB));
+                            ? (p.isDark ? 0x9993C5FD : 0x662563EB)
+                            : (p.isDark ? 0x45FFFFFF : 0x1F0F172A));
             slidingLensView.setBackground(gd);
             // Zero elevation on lens so it strictly renders behind segLabelsRow!
             UiCompat.setElevation(slidingLensView, 0f);
@@ -2437,14 +2521,17 @@ final class MobileWalletCardDeck {
 
         private void syncBottomPillTextColors() {
             int highlight = pillDragging ? pillHoverIdx : section;
-            int activeColor = p.isDark ? 0xFFFFFFFF : 0xFF0F172A;
+            int activeColor = p.isDark ? 0xFFFFFFFF : p.accent;
             int idleColor = p.isDark ? 0xFF94A3B8 : 0xFF64748B;
             for (int i = 0; i < TAB_COUNT; i++) {
                 boolean sel = (i == highlight);
-                TextView tv = bottomTabLabels[i];
-                if (tv == null) continue;
-                tv.setTextColor(sel ? activeColor : idleColor);
-                tv.setTypeface(null, sel ? Typeface.BOLD : Typeface.NORMAL);
+                MobileIcons.IconView ic = bottomTabIcons[i];
+                if (ic == null) continue;
+                ic.setTint(sel ? activeColor : idleColor);
+                ic.setStrokeWidthUnits(sel ? 2.25f : 1.9f);
+                float sc = sel ? 1.08f : 1.0f;
+                ic.setScaleX(sc);
+                ic.setScaleY(sc);
             }
         }
 
@@ -2542,86 +2629,50 @@ final class MobileWalletCardDeck {
 
         private void rebuildHeaderActions() {
             headerRightDynamic.removeAllViews();
-            if (section == TAB_NETDISK) {
-                FrameLayout searchCircle = new FrameLayout(a);
-                searchCircle.setTag("wallet-netdisk-search");
-                searchCircle.setContentDescription("聚合盘搜");
-                searchCircle.setBackground(buildGlassCircleDrawable(p.isDark, a.dp(18f)));
-                MobileIcons.IconView sIc =
-                        MobileIcons.create(a, MobileIcons.IC_SEARCH, 16f, p.textPrimary);
-                searchCircle.addView(
-                        sIc, new FrameLayout.LayoutParams(a.dp(16), a.dp(16), Gravity.CENTER));
-                MobileMotion.bindTactilePress(searchCircle, 0.94f);
-                searchCircle.setOnClickListener(
-                        v -> {
-                            tickHaptic(v);
-                            closeWalletHub();
-                            MobileRootShell.openSearch(a, "");
-                        });
-                LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(a.dp(36), a.dp(36));
-                scLp.rightMargin = a.dp(7);
-                headerRightDynamic.addView(searchCircle, scLp);
-
-                LinearLayout syncCap = a.row();
-                syncCap.setTag("wallet-netdisk-sync");
-                syncCap.setGravity(Gravity.CENTER_VERTICAL);
-                syncCap.setPadding(a.dp(11), a.dp(8), a.dp(12), a.dp(8));
-                GradientDrawable sb = new GradientDrawable();
-                sb.setColor(0xFF2563EB);
-                sb.setCornerRadius(a.dp(999f));
-                syncCap.setBackground(sb);
-                UiCompat.setElevation(syncCap, a.dp(4f));
-                MobileIcons.IconView rIc =
-                        MobileIcons.create(a, MobileIcons.IC_REFRESH, 13f, Color.WHITE);
-                LinearLayout.LayoutParams riLp = new LinearLayout.LayoutParams(a.dp(13), a.dp(13));
-                riLp.rightMargin = a.dp(4);
-                syncCap.addView(rIc, riLp);
-                TextView stv = a.text("同步", 12.2f, Color.WHITE);
-                stv.setTypeface(null, Typeface.BOLD);
-                syncCap.addView(stv);
-                MobileMotion.bindTactilePress(syncCap, 0.95f);
-                syncCap.setOnClickListener(
-                        v -> {
-                            tickHaptic(v);
-                            syncAllNetdiskCookies(a, () -> rebuildDeck(false));
-                        });
-                headerRightDynamic.addView(syncCap, new LinearLayout.LayoutParams(-2, a.dp(36)));
-            } else {
-                FrameLayout addCircle = new FrameLayout(a);
-                addCircle.setTag("wallet-quick-add");
-                addCircle.setContentDescription("添加卡片");
-                GradientDrawable ab = new GradientDrawable();
-                ab.setColor(0xFFFF5225);
-                ab.setCornerRadius(a.dp(18f));
-                addCircle.setBackground(ab);
-                UiCompat.setElevation(addCircle, a.dp(5f));
-                MobileIcons.IconView pIc =
-                        MobileIcons.create(a, MobileIcons.IC_PLUS, 17f, Color.WHITE);
-                pIc.setStrokeWidthUnits(2.3f);
-                addCircle.addView(
-                        pIc, new FrameLayout.LayoutParams(a.dp(17), a.dp(17), Gravity.CENTER));
-                MobileMotion.bindTactilePress(addCircle, 0.94f);
-                addCircle.setOnClickListener(
-                        v -> {
-                            tickHaptic(v);
-                            if (section == TAB_SUBSCRIPTIONS) {
-                                UiWidgets.showMobileImportDialog(a);
-                            } else if (section == TAB_LIVE) {
-                                SourceController.showLiveImportDialog(a);
-                            } else {
-                                showAddMediaLibrarySheet(a, () -> rebuildDeck(false));
-                            }
-                        });
-                headerRightDynamic.addView(
-                        addCircle, new LinearLayout.LayoutParams(a.dp(36), a.dp(36)));
-            }
+            FrameLayout addCircle = new FrameLayout(a);
+            addCircle.setTag("wallet-quick-add");
+            addCircle.setContentDescription("添加卡片");
+            GradientDrawable ab = new GradientDrawable();
+            ab.setColor(p.accent);
+            ab.setCornerRadius(a.dp(17f));
+            addCircle.setBackground(ab);
+            UiCompat.setElevation(addCircle, a.dp(3f));
+            MobileIcons.IconView pIc =
+                    MobileIcons.create(a, MobileIcons.IC_PLUS, 16f, p.accentOnFill);
+            pIc.setStrokeWidthUnits(2.2f);
+            addCircle.addView(
+                    pIc, new FrameLayout.LayoutParams(a.dp(16), a.dp(16), Gravity.CENTER));
+            MobileMotion.bindTactilePress(addCircle, 0.94f);
+            addCircle.setOnClickListener(
+                    v -> {
+                        tickHaptic(v);
+                        if (section == TAB_SUBSCRIPTIONS) {
+                            UiWidgets.showMobileImportDialog(a);
+                        } else if (section == TAB_LIVE) {
+                            SourceController.showLiveImportDialog(a);
+                        } else {
+                            showAddMediaLibrarySheet(a, () -> rebuildDeck(false));
+                        }
+                    });
+            headerRightDynamic.addView(
+                    addCircle, new LinearLayout.LayoutParams(a.dp(34), a.dp(34)));
         }
 
         private void syncSpreadPillText(float spreadVal) {
             int pct = Math.round(clampContinuousSpread(spreadVal) * 100f);
             String mode = continuousSpreadLabel(spreadVal);
+            int bucket = spreadToModeBucket(spreadVal);
+            if (headerSpreadIcon != null) {
+                int iconId =
+                        bucket == SPREAD_COMPACT
+                                ? MobileIcons.IC_FOLDER
+                                : (bucket == SPREAD_EXPANDED
+                                        ? MobileIcons.IC_LAYOUT_LIST
+                                        : MobileIcons.IC_LAYOUT_CARDS);
+                headerSpreadIcon.setIcon(iconId);
+            }
             if (headerSpreadPill != null) {
-                headerSpreadPill.setText(mode + " · " + pct + "%");
+                headerSpreadPill.setContentDescription("卡片排列：" + mode + " (" + pct + "%)");
             }
             if (hudModeTv != null) hudModeTv.setText(mode);
             if (hudPctTv != null) hudPctTv.setText(pct + "%");
@@ -2648,14 +2699,55 @@ final class MobileWalletCardDeck {
             }
         }
 
+        private void setActiveDeckHardwareLayers(boolean enabled) {
+            if (deckHardwareLayersActive == enabled) return;
+            deckHardwareLayersActive = enabled;
+            int layer = enabled ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE;
+            for (int i = 0; i < mountedCards.size(); i++) {
+                WalletPassCardView cv = mountedCards.get(i);
+                if (cv == null) continue;
+                if (enabled && cv.getVisibility() != View.VISIBLE) continue;
+                if (cv.getLayerType() != layer) {
+                    cv.setLayerType(layer, null);
+                }
+            }
+        }
+
         private void ensurePhysicsLoop() {
             if (physicsStep != null) return;
+            setActiveDeckHardwareLayers(true);
             physicsStep =
                     dt -> {
                         if (!UiCompat.isAttached(stageRoot)) {
+                            setActiveDeckHardwareLayers(false);
                             physicsStep = null;
                             return false;
                         }
+                        if (!deckScroll.isPullingOverscroll()) {
+                            if (deckScroll.isFingerDragging()
+                                    && Math.abs(scrollVelocityPxPerSec) > 1f) {
+                                long sinceScroll = SystemClock.uptimeMillis() - lastScrollSampleMs;
+                                if (sinceScroll > 36L) {
+                                    scrollVelocityPxPerSec *= (float) Math.exp(-dt * 20f);
+                                    if (Math.abs(scrollVelocityPxPerSec) < 10f) {
+                                        scrollVelocityPxPerSec = 0f;
+                                    }
+                                }
+                                float smoothed =
+                                        computeScrollVelocityStretchPx(
+                                                Math.max(0f, stretchSpring.target),
+                                                Math.abs(scrollVelocityPxPerSec),
+                                                a.dp(7.5f),
+                                                dt);
+                                stretchSpring.target(smoothed);
+                            } else {
+                                scrollVelocityPxPerSec = 0f;
+                                if (Math.abs(stretchSpring.target) > 0.002f) {
+                                    stretchSpring.target(0f);
+                                }
+                            }
+                        }
+
                         boolean mSpread = spreadSpring.step(dt);
                         boolean mStretch = stretchSpring.step(dt);
                         boolean mFan = fanSpring.step(dt);
@@ -2669,8 +2761,13 @@ final class MobileWalletCardDeck {
                         if (mLens) {
                             slidingLensView.setTranslationX(lensSpring.value);
                         }
-                        if (mSpread || mStretch || mFan || mReturn) {
-                            applyLiveDeckTransforms(mSpread);
+                        if (mReturn && !mSpread && !mStretch && !mFan) {
+                            // O(1) fast path during pocket-return: update ONLY the returning card!
+                            applySingleReturningCardTransform();
+                        } else if (mSpread || mStretch || mFan || mReturn) {
+                            // Never force requestLayout() per frame during smooth spring motion;
+                            // update container height only on threshold or settle.
+                            applyLiveDeckTransforms(false);
                         }
                         if (mPopup) {
                             applyLivePopupTransforms();
@@ -2682,6 +2779,8 @@ final class MobileWalletCardDeck {
                         boolean keepAlive =
                                 spreadSpring.isMoving()
                                         || stretchSpring.isMoving()
+                                        || (deckScroll.isFingerDragging()
+                                                && Math.abs(scrollVelocityPxPerSec) > 1f)
                                         || fanSpring.isMoving()
                                         || lensSpring.isMoving()
                                         || (popupOpen
@@ -2689,10 +2788,34 @@ final class MobileWalletCardDeck {
                                                 && popupFlightSpring.isMoving())
                                         || (popupClosing && pocketReturnSpring.isMoving());
                         if (!keepAlive) {
-                            applyLiveDeckTransforms(true);
+                            boolean needHeightSync =
+                                    Math.abs(
+                                                    lastAppliedContainerHeight
+                                                            - (cardH
+                                                                    + Math.max(
+                                                                                    0,
+                                                                                    mountedCards
+                                                                                                    .size()
+                                                                                            - 1)
+                                                                            * computeWalletPitchPx(
+                                                                                    minPitchPx,
+                                                                                    maxPitchPx,
+                                                                                    clampContinuousSpread(
+                                                                                            spreadSpring
+                                                                                                    .value))
+                                                                    + a.dp(24)))
+                                            >= a.dp(4);
+                            applyLiveDeckTransforms(needHeightSync);
                             if (popupOpen && !popupClosing) {
                                 applyLivePopupTransforms();
+                                if (popupFlyingHeroWrap != null) {
+                                    popupFlyingHeroWrap.setLayerType(View.LAYER_TYPE_NONE, null);
+                                }
+                                if (popupDetailPanel != null) {
+                                    popupDetailPanel.setLayerType(View.LAYER_TYPE_NONE, null);
+                                }
                             }
+                            setActiveDeckHardwareLayers(false);
                             physicsStep = null;
                         }
                         return keepAlive;
@@ -2705,6 +2828,23 @@ final class MobileWalletCardDeck {
                 MotionLoop.remove(physicsStep);
                 physicsStep = null;
             }
+            setActiveDeckHardwareLayers(false);
+        }
+
+        private void applySingleReturningCardTransform() {
+            WalletPassCardView cv = liftedDeckCardView;
+            if (cv == null) return;
+            float retT = pocketReturnSpring.value;
+            float targetTy = cv.baseSlotY + returningStartOffsetY * retT;
+            float liveSc = 1f + (returningStartScale - 1f) * retT;
+            float targetSx = cv.baseScaleX + (liveSc - cv.baseScaleX) * retT;
+            float targetSy = 1f + (liveSc - 1f) * retT;
+            cv.lastAppliedTransY = targetTy;
+            cv.setTranslationY(targetTy);
+            cv.lastAppliedScaleX = targetSx;
+            cv.setScaleX(targetSx);
+            cv.lastAppliedScaleY = targetSy;
+            cv.setScaleY(targetSy);
         }
 
         private void applyLiveDeckTransforms(boolean updateContainerHeight) {
@@ -2716,66 +2856,160 @@ final class MobileWalletCardDeck {
             float stretchPx = stretchSpring.value;
             float fanProg = fanSpring.value;
             float density = a.getResources().getDisplayMetrics().density;
-            float stretchTilt =
-                    Math.max(-2.6f, Math.min(2.6f, -(stretchPx / Math.max(1f, a.dp(14f))) * 1.8f));
+
+            int scrollY = deckScroll != null ? deckScroll.getScrollY() : 0;
+            int scrollH =
+                    (deckScroll != null && deckScroll.getHeight() > 0)
+                            ? deckScroll.getHeight()
+                            : a.windowHeight();
+            int deckTop =
+                    (deckStackFrame != null && deckStackFrame.getTop() > 0)
+                            ? deckStackFrame.getTop()
+                            : (topSafePx + a.dp(66));
+            float localScrollTop = Math.max(0f, scrollY - deckTop);
+            float focalIndex = pitchPx > 0 ? (localScrollTop / (float) pitchPx) : 0f;
+            float cullBuffer = cardH + a.dp(96);
+            float visMinY = (scrollY - deckTop) - cullBuffer;
+            float visMaxY = (scrollY - deckTop) + scrollH + cullBuffer;
+            float compactFactor = Math.max(0f, 1.0f - sp);
 
             for (int pos = 0; pos < n; pos++) {
                 WalletPassCardView cv = mountedCards.get(pos);
                 boolean isFront = (pos == n - 1);
+                boolean isLifted = (cv == liftedDeckCardView);
+
+                // Inline zero-allocation stack pose math (zero GC pressure at 120Hz!)
+                int depthFromFront = Math.max(0, (n - 1) - pos);
+                float depthClamped = Math.min(6f, depthFromFront);
+                float poseScaleX =
+                        Math.max(0.955f, 1.0f - depthClamped * (0.0045f + 0.003f * compactFactor));
+                float poseShadowY = Math.max(4f, 8f - depthClamped * 0.55f);
+
+                float slotY =
+                        computeFocalCardSlotY(pos, n, focalIndex, pitchPx, stretchPx, fanProg);
+                cv.baseSlotY = slotY;
+                cv.baseTiltXDeg = 0f;
+                cv.baseScaleX = poseScaleX;
+
+                boolean inViewport =
+                        isLifted || ((slotY + cardH) >= visMinY && slotY <= visMaxY);
+                if (!inViewport) {
+                    if (cv.getVisibility() == View.VISIBLE) {
+                        cv.setVisibility(View.INVISIBLE);
+                    }
+                    continue;
+                }
+                if (!popupOpen || !isLifted) {
+                    if (cv.getVisibility() != View.VISIBLE) {
+                        cv.setVisibility(View.VISIBLE);
+                    }
+                }
+                if (deckHardwareLayersActive && cv.getLayerType() != View.LAYER_TYPE_HARDWARE) {
+                    cv.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                }
+
                 cv.setExposedRatio(isFront ? 1.0f : ratio);
 
-                Stack3DPose pose = computeWalletStack3DPose(pos, n, sp, false);
-                float slotY = computeCardSlotY(pos, pitchPx, stretchPx, fanProg);
-                cv.baseSlotY = slotY;
-                cv.baseTiltXDeg = pose.tiltXDeg;
-                cv.baseScaleX = pose.scaleX;
+                if (!cv.cameraConfigured) {
+                    cv.cameraConfigured = true;
+                    cv.setCameraDistance(1150f * density * density);
+                    cv.setPivotX(cardW * 0.5f);
+                    cv.setPivotY(0f);
+                }
 
-                cv.setCameraDistance(1150f * density * density);
-                cv.setPivotX(cardW * 0.5f);
-                cv.setPivotY(0f);
-
-                if (popupClosing && cv == liftedDeckCardView) {
-                    float retT = pocketReturnSpring.value; // 1.0 -> 0.0
-                    cv.setTranslationY(slotY + returningStartOffsetY * retT);
+                float targetTy;
+                float targetSx;
+                float targetSy;
+                if (popupClosing && isLifted) {
+                    float retT = pocketReturnSpring.value;
+                    targetTy = slotY + returningStartOffsetY * retT;
                     float liveSc = 1f + (returningStartScale - 1f) * retT;
-                    cv.setScaleX(pose.scaleX + (liveSc - pose.scaleX) * retT);
-                    cv.setScaleY(1f + (liveSc - 1f) * retT);
-                    cv.setRotationX(pose.tiltXDeg * (1f - retT));
-                    UiCompat.setElevation(cv, a.dp(pose.shadowOffsetYDp + pos * 0.55f));
+                    targetSx = poseScaleX + (liveSc - poseScaleX) * retT;
+                    targetSy = 1f + (liveSc - 1f) * retT;
                 } else {
-                    float pressSc = 1f - 0.026f * cv.pressOffset;
-                    cv.setTranslationY(slotY + a.dp(2.5f) * cv.pressOffset);
-                    cv.setRotationX(
-                            pose.tiltXDeg + (isFront ? 0f : stretchTilt) - 2.2f * cv.pressOffset);
-                    cv.setScaleX(pose.scaleX * pressSc);
-                    cv.setScaleY(pressSc);
-                    UiCompat.setElevation(cv, a.dp(pose.shadowOffsetYDp + pos * 0.55f));
+                    float pressSc = 1f - 0.010f * cv.pressOffset;
+                    targetTy = slotY;
+                    targetSx = poseScaleX * pressSc;
+                    targetSy = pressSc;
+                }
+
+                if (Float.isNaN(cv.lastAppliedTransY)
+                        || Math.abs(cv.lastAppliedTransY - targetTy) > 0.05f) {
+                    cv.lastAppliedTransY = targetTy;
+                    cv.setTranslationY(targetTy);
+                }
+                if (Float.isNaN(cv.lastAppliedScaleX)
+                        || Math.abs(cv.lastAppliedScaleX - targetSx) > 0.0008f) {
+                    cv.lastAppliedScaleX = targetSx;
+                    cv.setScaleX(targetSx);
+                }
+                if (Float.isNaN(cv.lastAppliedScaleY)
+                        || Math.abs(cv.lastAppliedScaleY - targetSy) > 0.0008f) {
+                    cv.lastAppliedScaleY = targetSy;
+                    cv.setScaleY(targetSy);
+                }
+                float targetElev = a.dp(Math.min(14f, poseShadowY + Math.min(12, pos) * 0.35f));
+                if (Float.isNaN(cv.lastAppliedElevPx)
+                        || Math.abs(cv.lastAppliedElevPx - targetElev) > 0.25f) {
+                    cv.lastAppliedElevPx = targetElev;
+                    UiCompat.setElevation(cv, targetElev);
                 }
             }
 
             if (updateContainerHeight) {
-                int desiredH = cardH + Math.max(0, n - 1) * pitchPx + a.dp(18);
-                ViewGroup.LayoutParams lp = deckStackFrame.getLayoutParams();
-                if (lp != null && Math.abs(lp.height - desiredH) >= 2) {
-                    lp.height = desiredH;
-                    deckStackFrame.setLayoutParams(lp);
+                int desiredH = cardH + Math.max(0, n - 1) * pitchPx + a.dp(24);
+                if (desiredH != lastAppliedContainerHeight) {
+                    ViewGroup.LayoutParams lp = deckStackFrame.getLayoutParams();
+                    if (lp != null && Math.abs(lp.height - desiredH) >= 2) {
+                        lastAppliedContainerHeight = desiredH;
+                        lp.height = desiredH;
+                        deckStackFrame.setLayoutParams(lp);
+                    }
                 }
             }
         }
 
-        private void onDeckScrollDelta(float dyPx) {
-            if (Math.abs(dyPx) > 0.4f && !MobileMotion.isReduced(a)) {
-                float maxUp = a.dp(15f);
-                float maxDown = -a.dp(13f);
-                float next =
-                        Math.max(
-                                maxDown,
-                                Math.min(maxUp, stretchSpring.value * 0.58f + dyPx * 0.25f));
-                stretchSpring.snap(next);
-                applyLiveDeckTransforms(false);
+        private void syncDeckViewportCullingOnly() {
+            int n = mountedCards.size();
+            if (n == 0 || deckScroll == null) return;
+            int scrollY = deckScroll.getScrollY();
+            int scrollH = deckScroll.getHeight() > 0 ? deckScroll.getHeight() : a.windowHeight();
+            int deckTop =
+                    (deckStackFrame != null && deckStackFrame.getTop() > 0)
+                            ? deckStackFrame.getTop()
+                            : (topSafePx + a.dp(66));
+            float cullBuffer = cardH + a.dp(96);
+            float visMinY = (scrollY - deckTop) - cullBuffer;
+            float visMaxY = (scrollY - deckTop) + scrollH + cullBuffer;
+            for (int pos = 0; pos < n; pos++) {
+                WalletPassCardView cv = mountedCards.get(pos);
+                if (cv == liftedDeckCardView) continue;
+                boolean vis = (cv.baseSlotY + cardH) >= visMinY && cv.baseSlotY <= visMaxY;
+                int want = vis ? View.VISIBLE : View.INVISIBLE;
+                if (cv.getVisibility() != want) {
+                    cv.setVisibility(want);
+                }
             }
-            a.ui.removeCallbacks(settleStretchRunnable);
-            a.ui.postDelayed(settleStretchRunnable, 68L);
+        }
+
+        private void onFingerDragVelocity(float vyPxPerSec) {
+            if (MobileMotion.isReduced(a)) return;
+            long nowMs = SystemClock.uptimeMillis();
+            long dtMs =
+                    lastScrollSampleMs > 0L
+                            ? Math.max(4L, Math.min(40L, nowMs - lastScrollSampleMs))
+                            : 8L;
+            lastScrollSampleMs = nowMs;
+            float absVy = Math.min(6500f, Math.abs(vyPxPerSec));
+            scrollVelocityPxPerSec = scrollVelocityPxPerSec * 0.52f + absVy * 0.48f;
+            float targetStretch =
+                    computeScrollVelocityStretchPx(
+                            Math.max(0f, stretchSpring.target),
+                            scrollVelocityPxPerSec,
+                            a.dp(7.5f),
+                            dtMs / 1000f);
+            stretchSpring.target(targetStretch);
+            ensurePhysicsLoop();
         }
 
         private void loadSavedSubscriptionsAsync() {
@@ -2826,9 +3060,6 @@ final class MobileWalletCardDeck {
                 case TAB_LIVE:
                     items = buildLiveDeckItems(refreshCallback);
                     break;
-                case TAB_NETDISK:
-                    items = buildNetdiskDeckItems(refreshCallback);
-                    break;
                 case TAB_MEDIA_LIBRARY:
                     items = buildMediaLibraryDeckItems(refreshCallback);
                     break;
@@ -2842,6 +3073,9 @@ final class MobileWalletCardDeck {
             mountedCards.clear();
             mountedItems.clear();
             mountedItems.addAll(items);
+            renderedEngineEpoch = a.engineEpoch;
+            renderedLoggedInDrives = NetdiskStore.loggedInCount(a);
+            lastAppliedContainerHeight = -1;
 
             int n = items.size();
             float sp = clampContinuousSpread(spreadSpring.value);
@@ -2943,7 +3177,7 @@ final class MobileWalletCardDeck {
         private void rebuildScrubRail(List<WalletPassItem> items) {
             scrubRail.removeAllViews();
             int n = items.size();
-            if (n < 4) {
+            if (n < 10) {
                 scrubRail.setVisibility(View.GONE);
                 return;
             }
@@ -2967,13 +3201,29 @@ final class MobileWalletCardDeck {
             final int slop = ViewConfiguration.get(a).getScaledTouchSlop();
             final float[] downXY = new float[2];
             final boolean[] cancelled = {false};
+            final boolean[] highlighted = {false};
+            final Runnable armSubtleHighlight =
+                    () -> {
+                        if (cancelled[0] || deckScroll.isPinching() || popupOpen) return;
+                        highlighted[0] = true;
+                        cv.animate().cancel();
+                        cv.animate()
+                                .scaleX(cv.baseScaleX * 0.99f)
+                                .scaleY(0.99f)
+                                .setDuration(95L)
+                                .setInterpolator(MotionTokens.createDecelerateInterpolator())
+                                .start();
+                    };
             cv.setClickable(true);
             cv.setOnTouchListener(
                     (v, ev) -> {
                         if (deckScroll.isPinching() || popupOpen) {
-                            if (cv.pressOffset != 0f) {
-                                cv.pressOffset = 0f;
-                                applyLiveDeckTransforms(false);
+                            a.ui.removeCallbacks(armSubtleHighlight);
+                            if (highlighted[0]) {
+                                highlighted[0] = false;
+                                cv.animate().cancel();
+                                cv.setScaleX(cv.baseScaleX);
+                                cv.setScaleY(1f);
                             }
                             return false;
                         }
@@ -2982,8 +3232,14 @@ final class MobileWalletCardDeck {
                             downXY[0] = ev.getRawX();
                             downXY[1] = ev.getRawY();
                             cancelled[0] = false;
-                            cv.pressOffset = 1f;
-                            applyLiveDeckTransforms(false);
+                            highlighted[0] = false;
+                            // Zero immediate transform jump on touch-down (matches iOS Wallet):
+                            // wait 65ms before subtle 0.99 inner highlight so scrolling never
+                            // jitters.
+                            a.ui.removeCallbacks(armSubtleHighlight);
+                            if (!MobileMotion.isReduced(a)) {
+                                a.ui.postDelayed(armSubtleHighlight, 65L);
+                            }
                             return true;
                         }
                         if (act == MotionEvent.ACTION_MOVE) {
@@ -2993,18 +3249,34 @@ final class MobileWalletCardDeck {
                                                     ev.getRawY() - downXY[1])
                                             > slop) {
                                 cancelled[0] = true;
-                                cv.pressOffset = 0f;
-                                applyLiveDeckTransforms(false);
+                                a.ui.removeCallbacks(armSubtleHighlight);
+                                if (highlighted[0]) {
+                                    highlighted[0] = false;
+                                    cv.animate().cancel();
+                                    cv.animate()
+                                            .scaleX(cv.baseScaleX)
+                                            .scaleY(1f)
+                                            .setDuration(110L)
+                                            .start();
+                                }
                             }
                             return true;
                         }
                         if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                            a.ui.removeCallbacks(armSubtleHighlight);
                             boolean fireTap =
                                     act == MotionEvent.ACTION_UP
                                             && !cancelled[0]
                                             && !deckScroll.isPinching();
-                            cv.pressOffset = 0f;
-                            applyLiveDeckTransforms(false);
+                            if (highlighted[0]) {
+                                highlighted[0] = false;
+                                cv.animate().cancel();
+                                cv.animate()
+                                        .scaleX(cv.baseScaleX)
+                                        .scaleY(1f)
+                                        .setDuration(120L)
+                                        .start();
+                            }
                             if (fireTap) {
                                 tickHaptic(cv);
                                 if (pass.directTapOverride != null) {
@@ -3071,6 +3343,7 @@ final class MobileWalletCardDeck {
                                     ? stageRoot.getWidth() - a.dp(12)
                                     : cardW + a.dp(24),
                             cardW + a.dp(24));
+            this.activePopupPanelW = panelW;
             popupDetailPanel = a.vertical();
             popupDetailPanel.setGravity(Gravity.CENTER_HORIZONTAL);
             popupDetailPanel.setPadding(a.dp(12), a.dp(8), a.dp(12), a.dp(14));
@@ -3198,6 +3471,8 @@ final class MobileWalletCardDeck {
                 popupFlightSpring.snap(1f);
                 applyLivePopupTransforms();
             } else {
+                popupFlyingHeroWrap.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                popupDetailPanel.setLayerType(View.LAYER_TYPE_HARDWARE, null);
                 popupFlightSpring.snap(0f);
                 applyLivePopupTransforms();
                 popupFlightSpring.target(1f);
@@ -3207,29 +3482,24 @@ final class MobileWalletCardDeck {
 
         private View buildQuickActionTile(final QuickTileSpec qt) {
             LinearLayout tile = a.vertical();
-            tile.setGravity(Gravity.CENTER_HORIZONTAL);
-            tile.setPadding(a.dp(4), a.dp(10), a.dp(4), a.dp(10));
+            tile.setGravity(Gravity.CENTER);
+            tile.setPadding(a.dp(4), a.dp(9), a.dp(4), a.dp(9));
+            tile.setMinimumHeight(a.dp(62));
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(p.isDark ? 0xFF1D2231 : 0xFFFFFFFF);
-            bg.setCornerRadius(a.dp(18f));
-            bg.setStroke(MobileTheme.hairlinePx(a), p.isDark ? 0x26FFFFFF : 0x140F172A);
+            bg.setCornerRadius(a.dp(16f));
+            bg.setStroke(MobileTheme.hairlinePx(a), p.isDark ? 0x24FFFFFF : 0x120F172A);
             tile.setBackground(bg);
-            UiCompat.setElevation(tile, a.dp(2f));
 
-            FrameLayout medal = new FrameLayout(a);
-            GradientDrawable mBg = new GradientDrawable();
-            mBg.setColor(p.isDark ? 0x26FFFFFF : 0x120F172A);
-            mBg.setCornerRadius(a.dp(12f));
-            medal.setBackground(mBg);
-            MobileIcons.IconView ic = MobileIcons.create(a, qt.iconId, 17f, qt.tintColor);
+            MobileIcons.IconView ic = MobileIcons.create(a, qt.iconId, 18.5f, qt.tintColor);
             ic.setStrokeWidthUnits(2.0f);
-            medal.addView(ic, new FrameLayout.LayoutParams(a.dp(17), a.dp(17), Gravity.CENTER));
-            LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(a.dp(36), a.dp(36));
-            mLp.bottomMargin = a.dp(6);
-            tile.addView(medal, mLp);
+            LinearLayout.LayoutParams icLp =
+                    new LinearLayout.LayoutParams(a.dp(18.5f), a.dp(18.5f));
+            icLp.bottomMargin = a.dp(5);
+            tile.addView(ic, icLp);
 
             int lblColor = qt.tintColor == 0xFFE11D48 ? 0xFFE11D48 : p.textPrimary;
-            TextView lbl = a.text(qt.label, 11.2f, lblColor);
+            TextView lbl = a.text(qt.label, 11f, lblColor);
             lbl.setTypeface(null, Typeface.BOLD);
             lbl.setSingleLine(true);
             lbl.setEllipsize(TextUtils.TruncateAt.END);
@@ -3327,7 +3597,7 @@ final class MobileWalletCardDeck {
 
         private void finishInteractivePopupDrag(float velocityYPx) {
             if (dragOffsetY > a.dp(60) || velocityYPx > a.dp(420)) {
-                closeLiftedCardPopup(null);
+                closeLiftedCardPopup(null, velocityYPx);
             } else if (dragOffsetY > 0f) {
                 android.animation.ValueAnimator snapBack =
                         android.animation.ValueAnimator.ofFloat(dragOffsetY, 0f);
@@ -3347,7 +3617,10 @@ final class MobileWalletCardDeck {
             float prog = popupFlightSpring.value;
             float clampedProg = Math.max(0f, Math.min(1f, prog));
             float startOffsetY = liftedOriginY - heroTargetYPx();
-            float dampedDrag = Math.min(a.dp(96f), Math.max(0f, dragOffsetY) * 0.52f);
+            float dampedDrag =
+                    dragOffsetY <= 0f
+                            ? 0f
+                            : MobileMotion.rubberBand(dragOffsetY * 0.72f, a.dp(150f));
             float dragScale =
                     1f - Math.min(0.08f, Math.max(0f, dragOffsetY) / Math.max(1f, a.dp(900f)));
 
@@ -3355,10 +3628,6 @@ final class MobileWalletCardDeck {
             popupFlyingHeroWrap.setTranslationY(heroTransY);
             popupFlyingHeroWrap.setScaleX(dragScale);
             popupFlyingHeroWrap.setScaleY(dragScale);
-            if (popupFlyingHeroCard != null) {
-                popupFlyingHeroCard.setExposedRatio(
-                        liftedStartExposure + (1f - liftedStartExposure) * clampedProg);
-            }
 
             float dragFadeBackdrop =
                     1f - Math.min(0.32f, Math.max(0f, dragOffsetY) / Math.max(1f, a.dp(340f)));
@@ -3368,7 +3637,11 @@ final class MobileWalletCardDeck {
 
             float panelTransY = (1f - prog) * (startOffsetY * 0.78f) + dampedDrag;
             float panelScale = (0.94f + 0.06f * clampedProg) * dragScale;
-            popupDetailPanel.setPivotX(popupDetailPanel.getWidth() * 0.5f);
+            float panelPivotX =
+                    popupDetailPanel.getWidth() > 0
+                            ? popupDetailPanel.getWidth() * 0.5f
+                            : (activePopupPanelW > 0 ? activePopupPanelW * 0.5f : cardW * 0.5f);
+            popupDetailPanel.setPivotX(panelPivotX);
             popupDetailPanel.setPivotY(cardH * 0.5f);
             popupDetailPanel.setTranslationY(panelTransY);
             popupDetailPanel.setScaleX(panelScale);
@@ -3377,6 +3650,10 @@ final class MobileWalletCardDeck {
         }
 
         void closeLiftedCardPopup(Runnable after) {
+            closeLiftedCardPopup(after, 0f);
+        }
+
+        void closeLiftedCardPopup(Runnable after, float releaseVelocityYPx) {
             if (!popupOpen || popupClosing) return;
             popupClosing = true;
             pendingAfterClose = after;
@@ -3386,35 +3663,44 @@ final class MobileWalletCardDeck {
                 return;
             }
 
-            // Authentic Z-ordered pocket handoff (1:1 SourceWallet.ets closeCardPopup!):
-            // Arm the REAL in-deck card at its authentic stack z-order at the exact live Hero Y
-            // so it glides behind foreground cards (pos+1..N-1) and in front of rear cards
-            // (0..pos-1)!
+            // Measure exact live screen Y of BOTH the flying hero card AND deckStackFrame so the
+            // Z-ordered pocket handoff has ZERO 8dp jump!
+            int[] stageLoc = new int[2];
+            int[] deckLoc = new int[2];
+            stageRoot.getLocationOnScreen(stageLoc);
+            deckStackFrame.getLocationOnScreen(deckLoc);
             float liveHeroScreenY = heroTargetYPx() + popupFlyingHeroWrap.getTranslationY();
             float currentDeckCardScreenY =
-                    topSafePx + a.dp(74) + liftedDeckCardView.baseSlotY - deckScroll.getScrollY();
-            if (groupChipScroll.getVisibility() == View.VISIBLE) {
-                currentDeckCardScreenY += groupChipScroll.getHeight() + a.dp(14);
-            }
+                    (deckLoc[1] - stageLoc[1]) + liftedDeckCardView.baseSlotY;
             this.returningStartOffsetY = liveHeroScreenY - currentDeckCardScreenY;
             this.returningStartScale = popupFlyingHeroWrap.getScaleX();
 
             liftedDeckCardView.setVisibility(View.VISIBLE);
             liftedDeckCardView.setAlpha(1f);
+            liftedDeckCardView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
             popupFlyingHeroWrap.setVisibility(View.INVISIBLE);
 
             popupBackdropView.animate().alpha(0f).setDuration(150L).start();
+            popupDetailPanel.setLayerType(View.LAYER_TYPE_HARDWARE, null);
             popupDetailPanel
                     .animate()
                     .alpha(0f)
-                    .scaleY(0.72f)
+                    .scaleY(0.76f)
                     .translationY(
-                            popupDetailPanel.getTranslationY() + returningStartOffsetY * 0.45f)
-                    .setDuration(155L)
+                            popupDetailPanel.getTranslationY() + returningStartOffsetY * 0.42f)
+                    .setDuration(165L)
                     .start();
 
             pocketReturnSpring.snap(1f);
-            applyLiveDeckTransforms(false);
+            if (Math.abs(returningStartOffsetY) > a.dp(12) && releaseVelocityYPx > 0f) {
+                // Hand off finger swipe-down velocity into pocket spring for uninterrupted flicks
+                float normalizedVel =
+                        Math.max(
+                                -8.5f,
+                                Math.min(0f, -releaseVelocityYPx / Math.abs(returningStartOffsetY)));
+                pocketReturnSpring.setVelocity(normalizedVel);
+            }
+            applySingleReturningCardTransform();
             pocketReturnSpring.target(0f);
             ensurePhysicsLoop();
         }
@@ -3459,8 +3745,18 @@ final class MobileWalletCardDeck {
             private float lastRawY = 0f;
             private boolean touchBaselineReady = false;
             private boolean pullingOverscroll = false;
+            private boolean fingerDragging = false;
             private int overscrollSide = 0; // +1 top pull-down, -1 bottom pull-up
             private float overscrollPullPx = 0f;
+            private VelocityTracker overscrollVt;
+
+            boolean isPullingOverscroll() {
+                return pullingOverscroll;
+            }
+
+            boolean isFingerDragging() {
+                return fingerDragging && !pinching && !suppressScrollUntilAllUp;
+            }
 
             WalletDeckScrollView(Context ctx) {
                 super(ctx);
@@ -3523,10 +3819,12 @@ final class MobileWalletCardDeck {
                     lastPinchBucket = bucket;
                     tickHaptic(this);
                 }
-                applyLiveDeckTransforms(true);
                 int n = mountedCards.size();
+                int pitch = computeWalletPitchPx(minPitchPx, maxPitchPx, nextSpread);
+                int desiredH = cardH + Math.max(0, n - 1) * pitch + a.dp(24);
+                boolean largeHeightDelta = Math.abs(desiredH - lastAppliedContainerHeight) >= a.dp(48);
+                applyLiveDeckTransforms(largeHeightDelta);
                 if (n > 1) {
-                    int pitch = computeWalletPitchPx(minPitchPx, maxPitchPx, nextSpread);
                     int newDeckH = cardH + (n - 1) * pitch + a.dp(18);
                     float deckTop = deckStackFrame.getTop();
                     int targetScroll =
@@ -3541,6 +3839,7 @@ final class MobileWalletCardDeck {
             private void finishPinchGesture() {
                 if (!pinching) return;
                 pinching = false;
+                applyLiveDeckTransforms(true);
                 persistContinuousSpread(a, spreadSpring.value);
                 flashSpreadHud(spreadSpring.value);
             }
@@ -3574,6 +3873,7 @@ final class MobileWalletCardDeck {
                 int act = ev.getActionMasked();
 
                 if (ev.getPointerCount() >= 2 || pinching) {
+                    fingerDragging = false;
                     scaleDetector.onTouchEvent(ev);
                     if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
                         finishPinchGesture();
@@ -3584,6 +3884,7 @@ final class MobileWalletCardDeck {
                 }
 
                 if (suppressScrollUntilAllUp) {
+                    fingerDragging = false;
                     if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
                         suppressScrollUntilAllUp = false;
                         touchBaselineReady = false;
@@ -3595,10 +3896,21 @@ final class MobileWalletCardDeck {
                     touchDownRawY = ev.getRawY();
                     lastRawY = ev.getRawY();
                     touchBaselineReady = true;
+                    fingerDragging = true;
                     pullingOverscroll = false;
                     overscrollSide = 0;
                     overscrollPullPx = 0f;
+                    if (overscrollVt != null) overscrollVt.recycle();
+                    overscrollVt = VelocityTracker.obtain();
+                    overscrollVt.addMovement(ev);
                 } else if (act == MotionEvent.ACTION_MOVE && mountedCards.size() > 1) {
+                    fingerDragging = true;
+                    // Lazily create VelocityTracker on first intercepted ACTION_MOVE (since child
+                    // cards claim ACTION_DOWN!) so finger-drag stretch feels 1:1 silky and alive.
+                    if (overscrollVt == null) {
+                        overscrollVt = VelocityTracker.obtain();
+                    }
+                    overscrollVt.addMovement(ev);
                     if (!touchBaselineReady) {
                         touchDownRawY = ev.getRawY();
                         lastRawY = ev.getRawY();
@@ -3618,10 +3930,10 @@ final class MobileWalletCardDeck {
                             pullingOverscroll = false;
                             overscrollSide = 0;
                             overscrollPullPx = 0f;
-                            stretchSpring.snap(0f);
-                            applyLiveDeckTransforms(false);
+                            stretchSpring.target(0f);
+                            ensurePhysicsLoop();
                         } else {
-                            float cap = a.dp(overscrollSide > 0 ? 24f : 20f);
+                            float cap = a.dp(overscrollSide > 0 ? 18f : 15f);
                             stretchSpring.snap(MobileMotion.rubberBand(overscrollPullPx, cap));
                             applyLiveDeckTransforms(false);
                             return true;
@@ -3632,7 +3944,7 @@ final class MobileWalletCardDeck {
                         pullingOverscroll = true;
                         overscrollSide = 1;
                         overscrollPullPx = stepDy;
-                        stretchSpring.snap(MobileMotion.rubberBand(overscrollPullPx, a.dp(24f)));
+                        stretchSpring.snap(MobileMotion.rubberBand(overscrollPullPx, a.dp(18f)));
                         applyLiveDeckTransforms(false);
                         return true;
                     } else if (maxScroll > 0
@@ -3642,16 +3954,33 @@ final class MobileWalletCardDeck {
                         pullingOverscroll = true;
                         overscrollSide = -1;
                         overscrollPullPx = stepDy;
-                        stretchSpring.snap(MobileMotion.rubberBand(overscrollPullPx, a.dp(20f)));
+                        stretchSpring.snap(MobileMotion.rubberBand(overscrollPullPx, a.dp(15f)));
                         applyLiveDeckTransforms(false);
                         return true;
+                    } else if (overscrollVt != null) {
+                        overscrollVt.computeCurrentVelocity(1000, 6500f);
+                        onFingerDragVelocity(overscrollVt.getYVelocity());
                     }
                 } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                    fingerDragging = false;
+                    float releaseVy = 0f;
+                    if (overscrollVt != null) {
+                        overscrollVt.computeCurrentVelocity(1000, 4000f);
+                        releaseVy = overscrollVt.getYVelocity();
+                        overscrollVt.recycle();
+                        overscrollVt = null;
+                    }
                     touchBaselineReady = false;
+                    scrollVelocityPxPerSec = 0f;
                     if (pullingOverscroll) {
                         pullingOverscroll = false;
                         overscrollSide = 0;
                         overscrollPullPx = 0f;
+                        stretchSpring.setVelocity(releaseVy * 0.12f);
+                        stretchSpring.target(0f);
+                        ensurePhysicsLoop();
+                    } else if (Math.abs(stretchSpring.value) > 0.004f
+                            || Math.abs(stretchSpring.target) > 0.004f) {
                         stretchSpring.target(0f);
                         ensurePhysicsLoop();
                     }
@@ -3663,8 +3992,12 @@ final class MobileWalletCardDeck {
             @Override
             protected void onScrollChanged(int l, int t, int oldl, int oldt) {
                 super.onScrollChanged(l, t, oldl, oldt);
-                if (!pinching && !pullingOverscroll) {
-                    onDeckScrollDelta(t - oldt);
+                // Let MotionLoop be the single transform writer while physicsStep is running to
+                // prevent double O(N) transform passes per frame!
+                if (physicsStep == null && (stretchSpring.isMoving() || spreadSpring.isMoving())) {
+                    applyLiveDeckTransforms(false);
+                } else {
+                    syncDeckViewportCullingOnly();
                 }
             }
         }
@@ -3677,6 +4010,7 @@ final class MobileWalletCardDeck {
             }
 
             private final int maxHeightPx;
+            private final int slopPx;
             PullDownCallback pullDownCallback;
             private float startRawY = 0f;
             private boolean pullingSheet = false;
@@ -3685,12 +4019,38 @@ final class MobileWalletCardDeck {
             PopupDetailScrollView(Context ctx, int maxHeightPx) {
                 super(ctx);
                 this.maxHeightPx = maxHeightPx;
+                this.slopPx = ViewConfiguration.get(ctx).getScaledTouchSlop();
             }
 
             @Override
             protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
                 int cappedH = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST);
                 super.onMeasure(widthMeasureSpec, cappedH);
+            }
+
+            @Override
+            public boolean onInterceptTouchEvent(MotionEvent ev) {
+                int act = ev.getActionMasked();
+                if (act == MotionEvent.ACTION_DOWN) {
+                    startRawY = ev.getRawY();
+                    pullingSheet = false;
+                    if (tracker != null) tracker.recycle();
+                    tracker = VelocityTracker.obtain();
+                    tracker.addMovement(ev);
+                } else if (act == MotionEvent.ACTION_MOVE) {
+                    if (tracker != null) tracker.addMovement(ev);
+                    float dy = ev.getRawY() - startRawY;
+                    if (getScrollY() <= 1 && dy > slopPx) {
+                        pullingSheet = true;
+                        return true;
+                    }
+                } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                    if (!pullingSheet && tracker != null) {
+                        tracker.recycle();
+                        tracker = null;
+                    }
+                }
+                return super.onInterceptTouchEvent(ev);
             }
 
             @Override
@@ -3703,9 +4063,10 @@ final class MobileWalletCardDeck {
                     tracker = VelocityTracker.obtain();
                     tracker.addMovement(ev);
                 } else if (act == MotionEvent.ACTION_MOVE) {
-                    if (tracker != null) tracker.addMovement(ev);
+                    if (tracker == null) tracker = VelocityTracker.obtain();
+                    tracker.addMovement(ev);
                     float dy = ev.getRawY() - startRawY;
-                    if ((getScrollY() <= 1 && dy > 8f) || pullingSheet) {
+                    if ((getScrollY() <= 1 && dy > slopPx) || pullingSheet) {
                         pullingSheet = true;
                         if (pullDownCallback != null) {
                             pullDownCallback.onPull(Math.max(0f, dy));
@@ -4023,7 +4384,9 @@ final class MobileWalletCardDeck {
                                 false,
                                 () -> {
                                     if (isCfgCenter) {
-                                        AccountPanel.show(a, null);
+                                        closeWalletHub();
+                                        MobileRootShell.openSubscriptionConfigCenterSite(
+                                                a, a.mobileShell, st);
                                     } else {
                                         SourcePicker.showMobileFullSourceSheet(a, "全部");
                                     }

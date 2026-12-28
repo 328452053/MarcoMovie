@@ -1,7 +1,6 @@
 package com.pilipala.marcomovie;
 
 import android.content.Context;
-import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.provider.Settings;

@@ -16,7 +16,6 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import com.pilipala.source.WebdavBindCrypto;
 import java.io.ByteArrayOutputStream;
@@ -25,7 +24,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
-import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
@@ -445,6 +443,70 @@ final class CloudSyncDialog {
                 });
     }
 
+    /**
+     * Atomically clears all local favorites and records {@code fav:} delete tombstones for every
+     * removed item in one {@link WatchHistory#STORAGE_EXECUTOR} step so cloud sync never
+     * resurrects cleared favorites.
+     */
+    static int clearFavoritesWithTombstoneSync(
+            SharedPreferences prefs, boolean privateMode, long clearedAt) {
+        if (prefs == null) return 0;
+        List<Favorites.Entry> previous = Favorites.read(prefs.getString(Prefs.FAVORITES, "[]"));
+        SharedPreferences.Editor ed = prefs.edit().putString(Prefs.FAVORITES, "[]");
+        if (!privateMode && !previous.isEmpty()) {
+            String tombs = prefs.getString(Prefs.SYNC_TOMBSTONES, "");
+            for (Favorites.Entry entry : previous) {
+                if (entry == null
+                        || entry.site == null
+                        || entry.site.isEmpty()
+                        || entry.id == null
+                        || entry.id.isEmpty()) {
+                    continue;
+                }
+                String itemKey = entry.site + "\n" + entry.id;
+                tombs =
+                        CloudSync.Tombstones.recordFavoriteToggle(
+                                tombs, itemKey, false, clearedAt);
+            }
+            ed.putString(Prefs.SYNC_TOMBSTONES, tombs);
+        }
+        ed.commit();
+        return previous.size();
+    }
+
+    static void clearFavoritesWithTombstone(final MainActivity a, final Runnable onUiComplete) {
+        if (a == null || a.prefs == null) {
+            if (onUiComplete != null) mainHandler().post(onUiComplete);
+            return;
+        }
+        final SharedPreferences prefs = a.prefs;
+        final boolean isPrivate = a.privateMode;
+        final long clearedAt = System.currentTimeMillis();
+        WatchHistory.STORAGE_EXECUTOR.execute(
+                () -> {
+                    int clearedCount = 0;
+                    try {
+                        clearedCount =
+                                clearFavoritesWithTombstoneSync(prefs, isPrivate, clearedAt);
+                    } catch (Exception e) {
+                        AppLog.w("CloudSync", "Atomic favorites clear with tombstones failed", e);
+                    }
+                    final boolean shouldPush = !isPrivate && clearedCount > 0;
+                    mainHandler()
+                            .post(
+                                    () -> {
+                                        if (onUiComplete != null
+                                                && !a.isFinishing()
+                                                && !a.isDestroyed()) {
+                                            onUiComplete.run();
+                                        }
+                                        if (shouldPush) {
+                                            scheduleAutoPush(a, true);
+                                        }
+                                    });
+                });
+    }
+
     static void toggleFavoriteWithTombstone(
             final MainActivity a,
             final String siteKey,
@@ -485,28 +547,6 @@ final class CloudSyncDialog {
                                             scheduleAutoPush(a, true);
                                         }
                                     });
-                });
-    }
-
-    /** Records a local watch-history deletion tombstone and schedules an auto-push. */
-    static void onHistoryDeleted(final MainActivity a, final String itemKey) {
-        if (a == null || a.privateMode || a.prefs == null || itemKey == null || itemKey.isEmpty())
-            return;
-        final SharedPreferences prefs = a.prefs;
-        final long deletedAt = System.currentTimeMillis();
-        WatchHistory.STORAGE_EXECUTOR.execute(
-                () -> {
-                    try {
-                        String next =
-                                CloudSync.Tombstones.recordHistoryDelete(
-                                        prefs.getString(Prefs.SYNC_TOMBSTONES, ""),
-                                        itemKey,
-                                        deletedAt);
-                        prefs.edit().putString(Prefs.SYNC_TOMBSTONES, next).apply();
-                    } catch (Exception e) {
-                        AppLog.w("CloudSync", "Failed to persist history deletion tombstone", e);
-                    }
-                    mainHandler().post(() -> scheduleAutoPush(a, true));
                 });
     }
 

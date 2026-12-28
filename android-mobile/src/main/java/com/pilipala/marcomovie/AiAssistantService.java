@@ -5,7 +5,6 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -118,13 +117,6 @@ final class AiAssistantService {
         String url = custom.isEmpty() ? defaultBaseUrl(provider) : custom;
         while (url.endsWith("/")) url = url.substring(0, url.length() - 1);
         return url;
-    }
-
-    static String resolveModel(MainActivity a) {
-        SharedPreferences mp = a.mobilePrefs();
-        String provider = mp.getString(Prefs.AI_PROVIDER, "deepseek");
-        String m = mp.getString(Prefs.AI_MODEL, "").trim();
-        return m.isEmpty() ? defaultModel(provider) : m;
     }
 
     /** Fast local heuristic security scan before running user-imported Python spiders. */

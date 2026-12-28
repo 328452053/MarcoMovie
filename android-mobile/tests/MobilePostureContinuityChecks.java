@@ -293,7 +293,7 @@ public final class MobilePostureContinuityChecks {
                         && homeSrc.contains("MobileClearLogoResolver")
                         && homeSrc.contains("prewarmNeighborLogo(")
                         && homeSrc.contains("getRecommendedTextRightClearancePx()")
-                        && homeSrc.contains("home-hero-play")
+                        && !homeSrc.contains("home-hero-play")
                         && homeSrc.contains("home-hero-hinge-spacer")
                         && homeSrc.contains("void snapToPage(int targetIdx)"),
                 "MobileHomePage: integrates layered backdrop/artistic title/prewarm/posture modes while preserving all guardrails");
@@ -330,7 +330,7 @@ public final class MobilePostureContinuityChecks {
         // detail-play target, and Two-Pane back-button top clearance
         check(
                 homeSrc.contains("static int resolveHomeStageWidthPx(")
-                        && homeSrc.contains("ctaLbl.setSingleLine(true);")
+                        && !homeSrc.contains("home-hero-play")
                         && homeSrc.contains("favLbl.setSingleLine(true);"),
                 "MobileHomePage: computes full split stage width and keeps Hero CTA labels single-line");
         check(

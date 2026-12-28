@@ -273,25 +273,14 @@ final class BackupManager {
                                 uploadBackupToNetdisk(a, driveKey, label);
                             }));
         }
-        if (netdiskRows.isEmpty()) {
-            netdiskRows.add(
-                    MobileSectionGroup.navRow(
-                            a,
-                            MobileIcons.IC_NETDISK,
-                            TINT_VIOLET,
-                            "暂未登录个人网盘",
-                            "前往登录",
-                            () -> {
-                                dismissHandle(handleRef[0]);
-                                AccountPanel.show(a, null);
-                            }));
+        if (!netdiskRows.isEmpty()) {
+            addSheetGroup(
+                    a,
+                    body,
+                    "已登录网盘",
+                    netdiskRows,
+                    "支持直接备份到已登录的夸克、UC、百度或阿里云盘，自动保存在 MarcoMovieBackups 目录");
         }
-        addSheetGroup(
-                a,
-                body,
-                "已登录网盘",
-                netdiskRows,
-                "支持直接备份到已登录的夸克、UC、百度或阿里云盘，自动保存在 MarcoMovieBackups 目录");
 
         // Group 3: Mounted AList servers (when present)
         List<AlistEngine.MountConfig> alistMounts = AlistAccounts.list(a);
@@ -402,20 +391,9 @@ final class BackupManager {
                                 browseAndRestoreFromNetdisk(a, driveKey, label);
                             }));
         }
-        if (netdiskRows.isEmpty()) {
-            netdiskRows.add(
-                    MobileSectionGroup.navRow(
-                            a,
-                            MobileIcons.IC_NETDISK,
-                            TINT_VIOLET,
-                            "登录网盘以读取云盘备份",
-                            "前往我的云盘",
-                            () -> {
-                                dismissHandle(handleRef[0]);
-                                AccountPanel.show(a, null);
-                            }));
+        if (!netdiskRows.isEmpty()) {
+            addSheetGroup(a, body, "已登录网盘", netdiskRows, "可直接从已登录网盘的 MarcoMovieBackups 目录读取历史备份文件");
         }
-        addSheetGroup(a, body, "已登录网盘", netdiskRows, "可直接从已登录网盘的 MarcoMovieBackups 目录读取历史备份文件");
 
         // Group 3: Mounted AList servers
         List<AlistEngine.MountConfig> alistMounts = AlistAccounts.list(a);
