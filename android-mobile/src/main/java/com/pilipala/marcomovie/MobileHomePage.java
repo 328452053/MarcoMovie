@@ -61,6 +61,21 @@ final class MobileHomePage {
 
     private static final java.util.WeakHashMap<ViewGroup, Runnable> HISTORY_REFRESHERS =
             new java.util.WeakHashMap<>();
+    private static Runnable sActiveHomeGridReflower = null;
+
+    private static int resolveHomeHorizontalPadPx(MainActivity a, MobileRootShell shell) {
+        if (a == null) return 32;
+        float density =
+                a.getResources() != null && a.getResources().getDisplayMetrics() != null
+                        ? Math.max(1f, a.getResources().getDisplayMetrics().density)
+                        : 1f;
+        int stageW =
+                shell != null && shell.getContentStageWidthPx() > 0
+                        ? shell.getContentStageWidthPx()
+                        : a.windowWidth();
+        float stageDp = Math.max(300f, stageW / density);
+        return a.dp(MobileLargeScreenPolicy.curatedHorizontalPaddingDp(stageDp));
+    }
 
     /**
      * Incrementally refreshes ONLY the Continue Watching strip inside a warm Home tab container
@@ -418,6 +433,10 @@ final class MobileHomePage {
                     }
                 }
             }
+        }
+        Runnable gridReflower = sActiveHomeGridReflower;
+        if (gridReflower != null) {
+            gridReflower.run();
         }
     }
 
@@ -1917,7 +1936,7 @@ final class MobileHomePage {
         // Continue watching horizontal strip (shown on "推荐" tab when history exists)
         final LinearLayout historyWrap = a.vertical();
         body.addView(historyWrap, new LinearLayout.LayoutParams(-1, -2));
-        renderContinueWatchingStrip(a, historyWrap);
+        renderContinueWatchingStrip(a, shell, historyWrap);
         HISTORY_REFRESHERS.put(
                 container,
                 () -> {
@@ -1928,7 +1947,7 @@ final class MobileHomePage {
                         historyWrap.setVisibility(View.GONE);
                         return;
                     }
-                    renderContinueWatchingStrip(a, historyWrap);
+                    renderContinueWatchingStrip(a, shell, historyWrap);
                     Object liveAtmoObj = heroHolder.getTag();
                     if (heroHolder.getChildCount() > 0 && liveAtmoObj instanceof Integer) {
                         boolean lightInk = useLightInkForHeroAtmo((Integer) liveAtmoObj, p.isDark);
@@ -1951,12 +1970,14 @@ final class MobileHomePage {
             MobileRootShell.rememberLastNonConfigSite(site.key);
         }
 
+        final int initHomeHorizPadPx = resolveHomeHorizontalPadPx(a, shell);
         // Source Catalog section header ("片源片单" or "配置中心" + site badge on left, right action)
         final LinearLayout sourceCatalogHeader = a.row();
         sourceCatalogHeader.setTag(
                 isConfigSiteOnEntry ? "source-config-center-header" : "source-catalog-header");
         sourceCatalogHeader.setGravity(Gravity.CENTER_VERTICAL);
-        sourceCatalogHeader.setPadding(a.dp(16), a.dp(18), a.dp(16), a.dp(6));
+        sourceCatalogHeader.setPadding(
+                initHomeHorizPadPx, a.dp(18), initHomeHorizPadPx, a.dp(6));
 
         final LinearLayout sourceTitleGroup = a.row();
         sourceTitleGroup.setGravity(Gravity.CENTER_VERTICAL);
@@ -2035,9 +2056,10 @@ final class MobileHomePage {
         body.addView(sourceCatalogHeader, new LinearLayout.LayoutParams(-1, -2));
 
         // Full-width Horizontal Category Chips Row directly below "片源片单" header
-        LinearLayout categoryBarWrap = a.row();
+        final LinearLayout categoryBarWrap = a.row();
         categoryBarWrap.setGravity(Gravity.CENTER_VERTICAL);
-        categoryBarWrap.setPadding(a.dp(16), a.dp(2), a.dp(16), a.dp(8));
+        categoryBarWrap.setPadding(
+                initHomeHorizPadPx, a.dp(2), initHomeHorizPadPx, a.dp(8));
 
         HorizontalScrollView catScroll = new HorizontalScrollView(a);
         catScroll.setHorizontalScrollBarEnabled(false);
@@ -2200,7 +2222,8 @@ final class MobileHomePage {
         body.addView(recoverSwitchBtn, recLp);
 
         final LinearLayout panSearchHost = a.vertical();
-        panSearchHost.setPadding(a.dp(16), a.dp(10), a.dp(16), a.dp(16));
+        panSearchHost.setPadding(
+                initHomeHorizPadPx, a.dp(10), initHomeHorizPadPx, a.dp(16));
         panSearchHost.setVisibility(View.GONE);
         body.addView(panSearchHost, new LinearLayout.LayoutParams(-1, -2));
 
@@ -2214,7 +2237,7 @@ final class MobileHomePage {
                 };
 
         final LinearLayout gridWrap = a.vertical();
-        gridWrap.setPadding(a.dp(16), a.dp(2), a.dp(16), 0);
+        gridWrap.setPadding(initHomeHorizPadPx, a.dp(2), initHomeHorizPadPx, 0);
         body.addView(gridWrap, new LinearLayout.LayoutParams(-1, -2));
 
         // Automatic infinite-scroll footer: no manual "Load More" button; stays hidden while idle,
@@ -2532,6 +2555,54 @@ final class MobileHomePage {
                     a.ui.postDelayed(debouncedCuratedRefresh, 160L);
                 };
 
+        final int[] lastGridColsRef = {-1};
+        sActiveHomeGridReflower =
+                () -> {
+                    if (a.isFinishing()
+                            || !UiCompat.isAttached(page)
+                            || page.getParent() != container) {
+                        return;
+                    }
+                    int livePad = resolveHomeHorizontalPadPx(a, shell);
+                    sourceCatalogHeader.setPadding(livePad, a.dp(14), livePad, a.dp(6));
+                    categoryBarWrap.setPadding(livePad, a.dp(2), livePad, a.dp(8));
+                    panSearchHost.setPadding(livePad, a.dp(10), livePad, a.dp(16));
+                    gridWrap.setPadding(livePad, a.dp(2), livePad, 0);
+                    if (historyWrap.getVisibility() == View.VISIBLE) {
+                        renderContinueWatchingStrip(a, shell, historyWrap);
+                    }
+                    if (!currentVideos.isEmpty() && gridWrap.getVisibility() == View.VISIBLE) {
+                        MobilePostureLayout.Spec gSpec = computeHomePostureSpec(shell);
+                        int cPx = resolveHomeStageWidthPx(shell, gSpec);
+                        float cDp =
+                                cPx
+                                        / Math.max(
+                                                1f, a.getResources().getDisplayMetrics().density);
+                        int newCols =
+                                resolvePosterColumns(
+                                        cDp,
+                                        a.isPortrait(),
+                                        a.prefs.getInt(Prefs.MOBILE_POSTER_DENSITY, 1));
+                        if (newCols != lastGridColsRef[0]) {
+                            lastGridColsRef[0] = newCols;
+                            ImageLoader.detachImageViews(gridWrap);
+                            gridWrap.removeAllViews();
+                            presentVideos(
+                                    shell,
+                                    site,
+                                    new ArrayList<>(currentVideos),
+                                    heroHolder,
+                                    heroAtmosphereView,
+                                    historyWrap,
+                                    curatedWrap,
+                                    gridWrap,
+                                    false,
+                                    heroHeightRef[0],
+                                    applyHeroLayoutMode[0]);
+                        }
+                    }
+                };
+
         // Recovery card when the user turns off every single Home section
         final LinearLayout allHiddenRecovery = buildAllSectionsHiddenCard(shell);
         allHiddenRecovery.setVisibility(View.GONE);
@@ -2561,7 +2632,7 @@ final class MobileHomePage {
                             && (historyWrap.getChildCount() == 0
                                     || !Long.valueOf(WatchHistory.revision())
                                             .equals(historyWrap.getTag()))) {
-                        renderContinueWatchingStrip(a, historyWrap);
+                        renderContinueWatchingStrip(a, shell, historyWrap);
                     }
                     historyWrap.setVisibility(showHistory ? View.VISIBLE : View.GONE);
                     List<String> enabledCurated = MobileHomeSections.visibleCuratedIds(a);
@@ -2573,7 +2644,10 @@ final class MobileHomePage {
                                     || !catId.isEmpty()
                                     || MobileHomeSections.isVisible(
                                             a, MobileHomeSections.ID_SOURCE_UPDATES);
-                    sourceCatalogHeader.setPadding(a.dp(16), a.dp(14), a.dp(16), a.dp(6));
+                    int livePadH = resolveHomeHorizontalPadPx(a, shell);
+                    sourceCatalogHeader.setPadding(livePadH, a.dp(14), livePadH, a.dp(6));
+                    categoryBarWrap.setPadding(livePadH, a.dp(2), livePadH, a.dp(8));
+                    gridWrap.setPadding(livePadH, a.dp(2), livePadH, 0);
                     sourceCatalogHeader.setVisibility(showSourceCatalog ? View.VISIBLE : View.GONE);
                     categoryBarWrap.setVisibility(showSourceCatalog ? View.VISIBLE : View.GONE);
                     gridWrap.setVisibility(showSourceCatalog ? View.VISIBLE : View.GONE);
@@ -3252,7 +3326,8 @@ final class MobileHomePage {
         row.addView(chip, lp);
     }
 
-    private static void renderContinueWatchingStrip(MainActivity a, LinearLayout parent) {
+    private static void renderContinueWatchingStrip(
+            MainActivity a, MobileRootShell shell, LinearLayout parent) {
         parent.removeAllViews();
         parent.setTag(WatchHistory.revision());
         if (!a.prefs.getBoolean(Prefs.MOBILE_SHOW_HISTORY, true)) {
@@ -3269,10 +3344,13 @@ final class MobileHomePage {
         List<WatchHistory.Entry> rawItems = a.watchHistory();
         parent.setVisibility(View.VISIBLE);
 
+        final int padHPx = resolveHomeHorizontalPadPx(a, shell);
+        final boolean largeStage =
+                (shell != null ? shell.getContentStageWidthPx() : a.windowWidth()) >= a.dp(600);
         MobileTheme.Palette p = MobileTheme.of(a);
         LinearLayout header = a.row();
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(a.dp(16), a.dp(4), a.dp(16), a.dp(8));
+        header.setPadding(padHPx, a.dp(4), padHPx, a.dp(8));
         TextView title = a.text("继续观看", 15.5f, p.textPrimary);
         title.setTag("continue-watching-title");
         title.setTypeface(null, Typeface.BOLD);
@@ -3297,7 +3375,7 @@ final class MobileHomePage {
 
         HorizontalScrollView hsv = new HorizontalScrollView(a);
         hsv.setHorizontalScrollBarEnabled(false);
-        hsv.setPadding(a.dp(16), 0, a.dp(16), a.dp(6));
+        hsv.setPadding(padHPx, 0, padHPx, a.dp(6));
         hsv.setClipToPadding(false);
         LinearLayout row = a.row();
         hsv.addView(row);
@@ -3340,7 +3418,9 @@ final class MobileHomePage {
                                                         e,
                                                         availableSites,
                                                         mergeAcrossSources),
-                                                () -> renderContinueWatchingStrip(a, parent)));
+                                                () ->
+                                                        renderContinueWatchingStrip(
+                                                                a, shell, parent)));
                         return true;
                     });
 
@@ -3349,12 +3429,14 @@ final class MobileHomePage {
             pic.setBackground(MobileTheme.subtleBg(a, 10));
             pic.setClipToOutline(true);
             if (e.poster != null && !e.poster.isEmpty()) a.poster(e.poster, pic);
-            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(a.dp(44), a.dp(60));
-            pLp.rightMargin = a.dp(10);
+            LinearLayout.LayoutParams pLp =
+                    new LinearLayout.LayoutParams(
+                            a.dp(largeStage ? 50 : 44), a.dp(largeStage ? 68 : 60));
+            pLp.rightMargin = a.dp(11);
             card.addView(pic, pLp);
 
             LinearLayout col = a.vertical();
-            TextView t = a.text(displayTitle, 13.5f, p.textPrimary);
+            TextView t = a.text(displayTitle, largeStage ? 14f : 13.5f, p.textPrimary);
             t.setTypeface(null, Typeface.BOLD);
             t.setSingleLine(true);
             t.setEllipsize(TextUtils.TruncateAt.END);
@@ -3376,15 +3458,15 @@ final class MobileHomePage {
                     e.duration > 0
                             ? Math.max(0.05f, Math.min(1f, e.position / (float) e.duration))
                             : 0.2f;
+            int barWidthPx = a.dp(largeStage ? 162 : 136);
             FrameLayout barTrack = new FrameLayout(a);
             barTrack.setBackground(MobileTheme.subtleBg(a, 999));
             View barFill = new View(a);
             barFill.setBackground(a.bg(p.accent, 999));
-            barTrack.addView(
-                    barFill, new FrameLayout.LayoutParams(Math.round(a.dp(136) * frac), -1));
-            col.addView(barTrack, new LinearLayout.LayoutParams(a.dp(136), a.dp(3.5f)));
+            barTrack.addView(barFill, new FrameLayout.LayoutParams(Math.round(barWidthPx * frac), -1));
+            col.addView(barTrack, new LinearLayout.LayoutParams(barWidthPx, a.dp(3.5f)));
 
-            card.addView(col, new LinearLayout.LayoutParams(a.dp(144), -2));
+            card.addView(col, new LinearLayout.LayoutParams(a.dp(largeStage ? 170 : 144), -2));
             LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(-2, -2);
             cLp.rightMargin = a.dp(10);
             row.addView(card, cLp);
@@ -4915,8 +4997,18 @@ final class MobileHomePage {
                         (!titleCentered && p.isDark)
                                 ? MobileImmersiveBackdropView.SCRIM_LEFT_NARRATIVE
                                 : MobileImmersiveBackdropView.SCRIM_NONE;
-                baseLeftPad = horizMarginPx + safeInsetL;
-                baseRightPad = horizMarginPx + safeInsetR;
+                int stageEdgePad =
+                        a.dp(
+                                MobileLargeScreenPolicy.curatedHorizontalPaddingDp(
+                                        effectiveHeroW
+                                                / Math.max(
+                                                        1f,
+                                                        a.getResources()
+                                                                .getDisplayMetrics()
+                                                                .density)));
+                int alignedHorizPad = Math.max(horizMarginPx, stageEdgePad);
+                baseLeftPad = alignedHorizPad + safeInsetL;
+                baseRightPad = alignedHorizPad + safeInsetR;
                 activeTitleMaxW[0] =
                         Math.min(
                                 activeTitleMaxW[0],
@@ -4982,7 +5074,8 @@ final class MobileHomePage {
                                         | (titleCentered
                                                 ? Gravity.CENTER_HORIZONTAL
                                                 : Gravity.LEFT));
-                copyLp.bottomMargin = a.dp(count > 1 ? 18 : 8);
+                copyLp.bottomMargin =
+                        a.dp(count > 1 ? (!titleCentered ? 26 : 18) : (!titleCentered ? 14 : 8));
                 slide.addView(copy, copyLp);
             }
 
@@ -5097,6 +5190,16 @@ final class MobileHomePage {
 
             final long artGen = backdropView.nextBindGeneration();
             final boolean hasHttpPoster = isHttpUrl(featured.poster);
+            final String curatedBd =
+                    (MobileCuratedDiscovery.isCuratedSite(site)
+                                    || (featured.id != null
+                                            && featured.id.startsWith("curated:")))
+                            ? safeStr(MobileCuratedDiscovery.backdropFor(featured))
+                            : "";
+            final String directBackdropUrl =
+                    (isHttpUrl(curatedBd) && !curatedBd.equals(safeStr(featured.poster)))
+                            ? curatedBd
+                            : "";
             final boolean slidePreferLandscape =
                     MobileHeroArtworkResolver.shouldPreferLandscapeForSlot(
                             preferLandscapeArt, artSlotW, artSlotH);
@@ -5107,17 +5210,27 @@ final class MobileHomePage {
                             safeStr(featured.title),
                             safeStr(featured.year),
                             safeStr(featured.poster),
-                            "",
+                            directBackdropUrl,
                             slidePreferLandscape,
                             effectivePrivateArt,
                             artSlotW,
                             artSlotH);
             final boolean[] hdSlotResolved = {false};
+            final Cms.Video fallbackArtVideo;
+            if (slidePreferLandscape && !directBackdropUrl.isEmpty()) {
+                fallbackArtVideo = new Cms.Video();
+                fallbackArtVideo.id = featured.id;
+                fallbackArtVideo.title = featured.title;
+                fallbackArtVideo.year = featured.year;
+                fallbackArtVideo.poster = directBackdropUrl;
+            } else {
+                fallbackArtVideo = featured;
+            }
             final Runnable loadPortraitFallback =
                     () ->
                             ImageLoader.loadHeroHdPoster(
                                     a,
-                                    featured,
+                                    fallbackArtVideo,
                                     posterProxy,
                                     isPrivateSite,
                                     slideIdx == initialIdx,
@@ -5137,6 +5250,10 @@ final class MobileHomePage {
                                             nextMode =
                                                     MobileImmersiveBackdropView
                                                             .MODE_WIDE_PORTRAIT_AMBIENT_EXTENSION;
+                                        } else if (isLand && artSlotW > artSlotH) {
+                                            nextMode =
+                                                    MobileImmersiveBackdropView
+                                                            .MODE_WIDE_LANDSCAPE_16_9;
                                         }
                                         backdropView.configureAppearance(
                                                 nextMode,
@@ -5153,11 +5270,38 @@ final class MobileHomePage {
                                         applyLiveAtmo.run();
                                     });
 
-            // Paint warm cached artwork immediately when present; otherwise paint CMS portrait
-            // ONLY if TMDB textless artwork isn't already warm in memory (zero CMS->TMDB flash!).
+            // Paint warm cached artwork immediately on Frame 0 when present; otherwise load fast
+            // curated backdrop / HD poster immediately on BOTH phones and tablets so slides never
+            // sit blank while TMDB high-res artwork resolves in the background!
             MobileHeroArtworkResolver.ResolvedHeroArt warmArt =
                     MobileHeroArtworkResolver.peekMemory(artReq);
-            if (!slidePreferLandscape && hasHttpPoster && !isFixture && warmArt == null) {
+            if (warmArt != null && warmArt.isValid()) {
+                hdSlotResolved[0] = true;
+                int warmMode = initDisplayMode;
+                if (slidePreferLandscape
+                        && !warmArt.isLandscape
+                        && !isSplitMode
+                        && !isTabletopMode) {
+                    warmMode = MobileImmersiveBackdropView.MODE_WIDE_PORTRAIT_AMBIENT_EXTENSION;
+                } else if (warmArt.isLandscape && artSlotW > artSlotH) {
+                    warmMode = MobileImmersiveBackdropView.MODE_WIDE_LANDSCAPE_16_9;
+                } else if (!warmArt.isLandscape && !slidePreferLandscape) {
+                    warmMode = MobileImmersiveBackdropView.MODE_FULL_BLEED_PORTRAIT;
+                }
+                backdropView.configureAppearance(
+                        warmMode, initScrimMode, p.isDark, liveAtmoRef[0], reducedMotion);
+                backdropView.setArtwork(
+                        artGen,
+                        warmArt.bitmap,
+                        warmArt.isLandscape,
+                        warmArt.dominantColor,
+                        warmArt.secondaryColor,
+                        warmArt.bottomEdgeColor,
+                        warmArt.highKeyFactor);
+                syncAmbientRightClearance.run();
+                slideAtmos[slideIdx] =
+                        resolveHeroEdgeDiffusionColor(warmArt.bottomEdgeColor, p.isDark);
+            } else if ((hasHttpPoster || !directBackdropUrl.isEmpty()) && !isFixture) {
                 loadPortraitFallback.run();
             }
             MobileHeroArtworkResolver.resolveAsync(
@@ -5380,8 +5524,9 @@ final class MobileHomePage {
                 contentPx / Math.max(1f, a.getResources().getDisplayMetrics().density);
         int densityPref = a.prefs.getInt(Prefs.MOBILE_POSTER_DENSITY, 1);
         int cols = resolvePosterColumns(contentWidthDp, a.isPortrait(), densityPref);
-        int gapPx = a.dp(10);
-        int availW = Math.max(a.dp(220), contentPx - a.dp(32) - gapPx * (cols - 1));
+        int gapPx = a.dp(contentWidthDp >= 700f ? 12 : 10);
+        int sidePadPx = resolveHomeHorizontalPadPx(a, shell);
+        int availW = Math.max(a.dp(220), contentPx - sidePadPx * 2 - gapPx * (cols - 1));
         int cardW = availW / cols;
         int posterH = Math.round(cardW * 1.5f);
 
@@ -5614,7 +5759,7 @@ final class MobileHomePage {
         final LinearLayout historyWrap = a.vertical();
         body.addView(historyWrap, new LinearLayout.LayoutParams(-1, -2));
         if (showHistorySection) {
-            renderContinueWatchingStrip(a, historyWrap);
+            renderContinueWatchingStrip(a, shell, historyWrap);
         } else {
             historyWrap.setVisibility(View.GONE);
         }
@@ -5626,7 +5771,7 @@ final class MobileHomePage {
                         historyWrap.setVisibility(View.GONE);
                         return;
                     }
-                    renderContinueWatchingStrip(a, historyWrap);
+                    renderContinueWatchingStrip(a, shell, historyWrap);
                     Object liveAtmoObj = heroHolder.getTag();
                     if (heroHolder.getChildCount() > 0 && liveAtmoObj instanceof Integer) {
                         boolean lightInk = useLightInkForHeroAtmo((Integer) liveAtmoObj, p.isDark);

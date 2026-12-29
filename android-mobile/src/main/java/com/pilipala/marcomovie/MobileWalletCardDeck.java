@@ -72,10 +72,9 @@ import org.json.JSONObject;
 final class MobileWalletCardDeck {
     static final int TAB_SUBSCRIPTIONS = 0;
     static final int TAB_LIVE = 1;
-    static final int TAB_MEDIA_LIBRARY = 2;
-    static final int TAB_COUNT = 3;
-    /** Legacy alias retained for callers after removing the standalone Netdisk tab. */
-    static final int TAB_NETDISK = TAB_SUBSCRIPTIONS;
+    static final int TAB_NETDISK = 2;
+    static final int TAB_MEDIA_LIBRARY = 3;
+    static final int TAB_COUNT = 4;
 
     static final int SPREAD_COMPACT = 0;
     static final int SPREAD_LAYERED = 1;
@@ -97,7 +96,7 @@ final class MobileWalletCardDeck {
                 }
             };
 
-    private static final String[] WALLET_TAB_NAMES = {"订阅源", "直播源", "资源库"};
+    private static final String[] WALLET_TAB_NAMES = {"订阅源", "直播源", "网盘", "资源库"};
     private static volatile int activeWalletTab = TAB_SUBSCRIPTIONS;
     private static WalletHubController activeOverlayController;
     private static WalletHubController activeStandaloneController;
@@ -1276,6 +1275,29 @@ final class MobileWalletCardDeck {
         return false;
     }
 
+    static boolean isOverlayActive() {
+        return activeOverlayController != null && activeOverlayController.isAttached();
+    }
+
+    static void remountOverlayForShellRebuild(MainActivity a) {
+        if (a == null
+                || a.isFinishing()
+                || a.mobileShell == null
+                || a.mobileShell.shellRoot == null
+                || activeOverlayController == null) {
+            return;
+        }
+        int savedSection = activeOverlayController.section;
+        Runnable savedCallback = activeOverlayController.onExternalMutated;
+        activeOverlayController.stopPhysicsLoop();
+        activeOverlayController = null;
+        WalletHubController rebuilt =
+                new WalletHubController(a, a.mobileShell, savedSection, true, savedCallback);
+        activeOverlayController = rebuilt;
+        a.mobileShell.shellRoot.addView(rebuilt.stageRoot, new FrameLayout.LayoutParams(-1, -1));
+        UiCompat.setElevation(rebuilt.stageRoot, a.dp(40f));
+    }
+
     static boolean handleStandaloneBackPressed() {
         if (activeStandaloneController != null && activeStandaloneController.isAttached()) {
             if (activeStandaloneController.hasOpenPopup()) {
@@ -2359,6 +2381,7 @@ final class MobileWalletCardDeck {
             int[] tabIconIds = {
                 MobileIcons.IC_SWITCH_SOURCE,
                 MobileIcons.IC_LIVE,
+                MobileIcons.IC_NETDISK,
                 MobileIcons.IC_FOLDER
             };
             for (int i = 0; i < TAB_COUNT; i++) {
@@ -2629,16 +2652,41 @@ final class MobileWalletCardDeck {
 
         private void rebuildHeaderActions() {
             headerRightDynamic.removeAllViews();
+            if (section == TAB_NETDISK) {
+                FrameLayout searchCircle = new FrameLayout(a);
+                searchCircle.setTag("wallet-netdisk-search");
+                searchCircle.setContentDescription("聚合盘搜");
+                searchCircle.setBackground(buildGlassCircleDrawable(p.isDark, a.dp(17f)));
+                MobileIcons.IconView sIc =
+                        MobileIcons.create(a, MobileIcons.IC_SEARCH, 15.5f, p.textPrimary);
+                sIc.setStrokeWidthUnits(2.0f);
+                searchCircle.addView(
+                        sIc, new FrameLayout.LayoutParams(a.dp(15.5f), a.dp(15.5f), Gravity.CENTER));
+                MobileMotion.bindTactilePress(searchCircle, 0.94f);
+                searchCircle.setOnClickListener(
+                        v -> {
+                            tickHaptic(v);
+                            closeWalletHub();
+                            MobileRootShell.openSearch(a, "");
+                        });
+                LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(a.dp(34), a.dp(34));
+                scLp.rightMargin = a.dp(6);
+                headerRightDynamic.addView(searchCircle, scLp);
+            }
             FrameLayout addCircle = new FrameLayout(a);
             addCircle.setTag("wallet-quick-add");
-            addCircle.setContentDescription("添加卡片");
+            addCircle.setContentDescription(section == TAB_NETDISK ? "一键同步网盘凭据" : "添加卡片");
             GradientDrawable ab = new GradientDrawable();
             ab.setColor(p.accent);
             ab.setCornerRadius(a.dp(17f));
             addCircle.setBackground(ab);
             UiCompat.setElevation(addCircle, a.dp(3f));
             MobileIcons.IconView pIc =
-                    MobileIcons.create(a, MobileIcons.IC_PLUS, 16f, p.accentOnFill);
+                    MobileIcons.create(
+                            a,
+                            section == TAB_NETDISK ? MobileIcons.IC_REFRESH : MobileIcons.IC_PLUS,
+                            16f,
+                            p.accentOnFill);
             pIc.setStrokeWidthUnits(2.2f);
             addCircle.addView(
                     pIc, new FrameLayout.LayoutParams(a.dp(16), a.dp(16), Gravity.CENTER));
@@ -2650,6 +2698,8 @@ final class MobileWalletCardDeck {
                             UiWidgets.showMobileImportDialog(a);
                         } else if (section == TAB_LIVE) {
                             SourceController.showLiveImportDialog(a);
+                        } else if (section == TAB_NETDISK) {
+                            syncAllNetdiskCookies(a, () -> rebuildDeck(false));
                         } else {
                             showAddMediaLibrarySheet(a, () -> rebuildDeck(false));
                         }
@@ -3059,6 +3109,9 @@ final class MobileWalletCardDeck {
             switch (section) {
                 case TAB_LIVE:
                     items = buildLiveDeckItems(refreshCallback);
+                    break;
+                case TAB_NETDISK:
+                    items = buildNetdiskDeckItems(refreshCallback);
                     break;
                 case TAB_MEDIA_LIBRARY:
                     items = buildMediaLibraryDeckItems(refreshCallback);

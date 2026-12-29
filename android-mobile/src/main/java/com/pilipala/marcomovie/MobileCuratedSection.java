@@ -195,20 +195,18 @@ final class MobileCuratedSection {
                         edCount > 0
                                 && MobileLargeScreenPolicy.shouldStretchCuratedShelfToFill(
                                         stageWidthDp, padHDp, edCardWDp, 14, edCount);
+                boolean twoRowEditorial =
+                        !stretchEditorial
+                                && MobileLargeScreenPolicy.shouldUseTwoRowCuratedGrid(
+                                        stageWidthDp, padHDp, edCardWDp, 14, edCount);
+                boolean fillEd = stretchEditorial || twoRowEditorial;
                 int effEdWDp =
                         MobileLargeScreenPolicy.resolveAdaptiveShelfCardWidthDp(
                                 stageWidthDp, padHDp, edCardWDp, 14, edCount);
-                LinearLayout edRow = a.row();
-                edRow.setGravity(Gravity.TOP);
-                edRow.setBaselineAligned(false);
-                if (stretchEditorial) {
-                    edRow.setClipToPadding(false);
-                    edRow.setClipChildren(false);
-                    edRow.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(6));
-                }
+                LinearLayout edCollector = a.row();
                 addEditorialCollectionCard(
                         a,
-                        edRow,
+                        edCollector,
                         curatedSite,
                         "近期热追 · 全球剧集",
                         cnHotSpec,
@@ -218,10 +216,10 @@ final class MobileCuratedSection {
                         hasUserSources,
                         MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
                         effEdWDp,
-                        stretchEditorial);
+                        fillEd);
                 addEditorialCollectionCard(
                         a,
-                        edRow,
+                        edCollector,
                         curatedSite,
                         "近期热番 · 人气动漫",
                         animeSpec,
@@ -231,10 +229,10 @@ final class MobileCuratedSection {
                         hasUserSources,
                         MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
                         effEdWDp,
-                        stretchEditorial);
+                        fillEd);
                 addEditorialCollectionCard(
                         a,
-                        edRow,
+                        edCollector,
                         curatedSite,
                         "近期欢笑 · 热门综艺",
                         varietySpec,
@@ -244,10 +242,10 @@ final class MobileCuratedSection {
                         hasUserSources,
                         MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
                         effEdWDp,
-                        stretchEditorial);
+                        fillEd);
                 addEditorialCollectionCard(
                         a,
-                        edRow,
+                        edCollector,
                         curatedSite,
                         "口碑风向 · 全球严选",
                         rtSpec,
@@ -257,18 +255,9 @@ final class MobileCuratedSection {
                         hasUserSources,
                         MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
                         effEdWDp,
-                        stretchEditorial);
-                if (stretchEditorial) {
-                    trimLastChildRightMargin(edRow);
-                    host.addView(edRow, new LinearLayout.LayoutParams(-1, -2));
-                } else {
-                    HorizontalScrollView edHsv = new HorizontalScrollView(a);
-                    edHsv.setHorizontalScrollBarEnabled(false);
-                    edHsv.setClipToPadding(false);
-                    edHsv.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(4));
-                    edHsv.addView(edRow);
-                    host.addView(edHsv, new LinearLayout.LayoutParams(-1, -2));
-                }
+                        fillEd);
+                mountAdaptiveCuratedCards(
+                        a, host, edCollector, padHDp, 14, stretchEditorial, twoRowEditorial);
                 firstRendered = false;
             } else if (MobileHomeSections.ID_HOT_STREAM.equals(modId)) {
                 addRankedPortraitShelf(
@@ -288,84 +277,74 @@ final class MobileCuratedSection {
                 boolean stretchMood =
                         MobileLargeScreenPolicy.shouldStretchCuratedShelfToFill(
                                 stageWidthDp, padHDp, moodMinDp, 10, 6);
-                LinearLayout moodRow = a.row();
-                moodRow.setGravity(Gravity.CENTER_VERTICAL);
-                if (stretchMood) {
-                    moodRow.setClipToPadding(false);
-                    moodRow.setClipChildren(false);
-                    moodRow.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(6));
-                }
+                boolean twoRowMood =
+                        !stretchMood
+                                && MobileLargeScreenPolicy.shouldUseTwoRowCuratedGrid(
+                                        stageWidthDp, padHDp, moodMinDp, 10, 6);
+                boolean fillMood = stretchMood || twoRowMood;
+                LinearLayout moodCollector = a.row();
                 addMoodCapsule(
                         a,
-                        moodRow,
+                        moodCollector,
                         curatedSite,
                         "近期电影",
                         trendingSpec,
                         trendingItems,
                         hasUserSources,
                         MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
-                        stretchMood);
+                        fillMood);
                 addMoodCapsule(
                         a,
-                        moodRow,
+                        moodCollector,
                         curatedSite,
                         "全球热剧",
                         cnHotSpec,
                         cnHotItems,
                         hasUserSources,
                         MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
-                        stretchMood);
+                        fillMood);
                 addMoodCapsule(
                         a,
-                        moodRow,
+                        moodCollector,
                         curatedSite,
                         "热门动漫",
                         animeSpec,
                         animeItems,
                         hasUserSources,
                         MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
-                        stretchMood);
+                        fillMood);
                 addMoodCapsule(
                         a,
-                        moodRow,
+                        moodCollector,
                         curatedSite,
                         "热门综艺",
                         varietySpec,
                         varietyItems,
                         hasUserSources,
                         MobileCuratedWallScreen.STYLE_GRAVITY_STACK,
-                        stretchMood);
+                        fillMood);
                 addMoodCapsule(
                         a,
-                        moodRow,
+                        moodCollector,
                         curatedSite,
                         "实时热议",
                         rtSpec,
                         rtItems,
                         hasUserSources,
                         MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
-                        stretchMood);
+                        fillMood);
                 addMoodCapsule(
                         a,
-                        moodRow,
+                        moodCollector,
                         curatedSite,
                         "口碑高分",
                         doubanSpec,
                         doubanItems,
                         hasUserSources,
                         MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
-                        stretchMood);
-                if (stretchMood) {
-                    trimLastChildRightMargin(moodRow);
-                    host.addView(moodRow, new LinearLayout.LayoutParams(-1, -2));
-                } else {
-                    HorizontalScrollView moodHsv = new HorizontalScrollView(a);
-                    moodHsv.setHorizontalScrollBarEnabled(false);
-                    moodHsv.setClipToPadding(false);
-                    moodHsv.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(4));
-                    moodHsv.addView(moodRow);
-                    host.addView(moodHsv, new LinearLayout.LayoutParams(-1, -2));
-                }
+                        fillMood);
+                mountAdaptiveCuratedCards(
+                        a, host, moodCollector, padHDp, 10, stretchMood, twoRowMood);
                 firstRendered = false;
             } else if (MobileHomeSections.ID_STUDIO_GALLERIES.equals(modId)) {
                 addSectionHeader(
@@ -437,24 +416,22 @@ final class MobileCuratedSection {
                 firstRendered = false;
             } else if (MobileHomeSections.ID_POSTER_MOSAICS.equals(modId)) {
                 addSectionHeader(a, host, "口碑典藏馆", null, null, markFirst, padHDp);
-                int baseMosaicActualWDp = Math.max(234, Math.round(mosaicCardWDp * 0.82f));
+                int baseMosaicActualWDp = Math.max(216, Math.round(mosaicCardWDp * 0.82f));
                 boolean stretchMosaic =
                         MobileLargeScreenPolicy.shouldStretchCuratedShelfToFill(
                                 stageWidthDp, padHDp, baseMosaicActualWDp, 14, 4);
+                boolean twoRowMosaic =
+                        !stretchMosaic
+                                && MobileLargeScreenPolicy.shouldUseTwoRowCuratedGrid(
+                                        stageWidthDp, padHDp, baseMosaicActualWDp, 14, 4);
+                boolean fillMosaic = stretchMosaic || twoRowMosaic;
                 int effMosaicActualWDp =
                         MobileLargeScreenPolicy.resolveAdaptiveShelfCardWidthDp(
                                 stageWidthDp, padHDp, baseMosaicActualWDp, 14, 4);
-                LinearLayout mosaicRow = a.row();
-                mosaicRow.setGravity(Gravity.TOP);
-                mosaicRow.setBaselineAligned(false);
-                if (stretchMosaic) {
-                    mosaicRow.setClipToPadding(false);
-                    mosaicRow.setClipChildren(false);
-                    mosaicRow.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(6));
-                }
+                LinearLayout mosaicCollector = a.row();
                 addMosaicCard(
                         a,
-                        mosaicRow,
+                        mosaicCollector,
                         curatedSite,
                         "近期高分殿堂",
                         "近期口碑高分随榜更新",
@@ -464,10 +441,10 @@ final class MobileCuratedSection {
                         doubanItems,
                         MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
                         effMosaicActualWDp,
-                        stretchMosaic);
+                        fillMosaic);
                 addMosaicCard(
                         a,
-                        mosaicRow,
+                        mosaicCollector,
                         curatedSite,
                         "实时热议新片",
                         "全球热榜新鲜直击",
@@ -477,10 +454,10 @@ final class MobileCuratedSection {
                         rtItems,
                         MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
                         effMosaicActualWDp,
-                        stretchMosaic);
+                        fillMosaic);
                 addMosaicCard(
                         a,
-                        mosaicRow,
+                        mosaicCollector,
                         curatedSite,
                         "人气动漫巡礼",
                         "近期热门番剧与国创",
@@ -490,7 +467,7 @@ final class MobileCuratedSection {
                         animeItems,
                         MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
                         effMosaicActualWDp,
-                        stretchMosaic);
+                        fillMosaic);
                 List<Cms.Video> heroUniverse = new ArrayList<>();
                 for (int i = 0; i < Math.min(6, marvelItems.size()); i++)
                     heroUniverse.add(marvelItems.get(i));
@@ -500,7 +477,7 @@ final class MobileCuratedSection {
                 heroUniverseAll.addAll(dcItems);
                 addMosaicCard(
                         a,
-                        mosaicRow,
+                        mosaicCollector,
                         curatedSite,
                         "英雄宇宙",
                         "漫威 · DC 近期热映与经典",
@@ -510,20 +487,72 @@ final class MobileCuratedSection {
                         heroUniverseAll,
                         MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
                         effMosaicActualWDp,
-                        stretchMosaic);
-                if (stretchMosaic) {
-                    trimLastChildRightMargin(mosaicRow);
-                    host.addView(mosaicRow, new LinearLayout.LayoutParams(-1, -2));
-                } else {
-                    HorizontalScrollView mosaicHsv = new HorizontalScrollView(a);
-                    mosaicHsv.setHorizontalScrollBarEnabled(false);
-                    mosaicHsv.setClipToPadding(false);
-                    mosaicHsv.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(4));
-                    mosaicHsv.addView(mosaicRow);
-                    host.addView(mosaicHsv, new LinearLayout.LayoutParams(-1, -2));
-                }
+                        fillMosaic);
+                mountAdaptiveCuratedCards(
+                        a, host, mosaicCollector, padHDp, 14, stretchMosaic, twoRowMosaic);
                 firstRendered = false;
             }
+        }
+    }
+
+    private static void mountAdaptiveCuratedCards(
+            MainActivity a,
+            LinearLayout host,
+            LinearLayout collector,
+            int padHDp,
+            int gapDp,
+            boolean stretchSingleRow,
+            boolean twoRowGrid) {
+        int count = collector.getChildCount();
+        if (count <= 0) return;
+        if (twoRowGrid && count >= 4 && count % 2 == 0) {
+            List<View> extracted = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) extracted.add(collector.getChildAt(i));
+            collector.removeAllViews();
+            int cols = count / 2;
+            LinearLayout grid = a.vertical();
+            grid.setClipToPadding(false);
+            grid.setClipChildren(false);
+            grid.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(6));
+            for (int r = 0; r < 2; r++) {
+                LinearLayout row = a.row();
+                row.setGravity(Gravity.TOP);
+                row.setBaselineAligned(false);
+                row.setClipToPadding(false);
+                row.setClipChildren(false);
+                for (int c = 0; c < cols; c++) {
+                    View child = extracted.get(r * cols + c);
+                    LinearLayout.LayoutParams lp =
+                            (child.getLayoutParams() instanceof LinearLayout.LayoutParams)
+                                    ? (LinearLayout.LayoutParams) child.getLayoutParams()
+                                    : new LinearLayout.LayoutParams(0, -2, 1f);
+                    lp.width = 0;
+                    lp.weight = 1f;
+                    lp.rightMargin = (c + 1 < cols) ? a.dp(gapDp) : 0;
+                    row.addView(child, lp);
+                }
+                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, -2);
+                if (r > 0) rLp.topMargin = a.dp(Math.min(12, gapDp));
+                grid.addView(row, rLp);
+            }
+            host.addView(grid, new LinearLayout.LayoutParams(-1, -2));
+            return;
+        }
+        collector.setGravity(Gravity.TOP);
+        collector.setBaselineAligned(false);
+        if (stretchSingleRow) {
+            collector.setClipToPadding(false);
+            collector.setClipChildren(false);
+            collector.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(6));
+            trimLastChildRightMargin(collector);
+            host.addView(collector, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            HorizontalScrollView hsv = new HorizontalScrollView(a);
+            hsv.setHorizontalScrollBarEnabled(false);
+            hsv.setClipToPadding(false);
+            hsv.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(4));
+            hsv.addView(collector);
+            host.addView(hsv, new LinearLayout.LayoutParams(-1, -2));
         }
     }
 

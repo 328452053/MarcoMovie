@@ -683,6 +683,11 @@ final class MobileCuratedDiscovery {
         return url == null ? "" : url;
     }
 
+    static void evictResolvedPoster(String videoId) {
+        if (videoId == null || videoId.isEmpty()) return;
+        RESOLVED_POSTERS_BY_ID.remove(videoId);
+    }
+
     static void onPosterResolved(MainActivity a, String videoId, String posterUrl) {
         if (videoId == null || videoId.isEmpty() || posterUrl == null || !Cms.isHttp(posterUrl)) {
             return;
@@ -822,6 +827,15 @@ final class MobileCuratedDiscovery {
             MainActivity a, int ticket, ModuleSpec spec, CacheEntry hit) {
         List<Cms.Video> previous = hit != null ? hit.items : spec.seedItems;
         if (!TmdbService.isAllowedForArtwork(a)) return previous;
+        Map<String, Cms.Video> seedByKey = new java.util.HashMap<>();
+        for (Cms.Video s : spec.seedItems) {
+            if (s != null && s.title != null) {
+                String sk = normalizeMatchKey(s.title);
+                if (!sk.isEmpty() && !seedByKey.containsKey(sk)) {
+                    seedByKey.put(sk, s);
+                }
+            }
+        }
         List<Cms.Video> found = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         try {
@@ -887,18 +901,35 @@ final class MobileCuratedDiscovery {
                         }
                     }
                 }
+                Cms.Video matchedSeed = seedByKey.get(normalizeMatchKey(title));
+                double voteAvg = detail.optDouble("vote_average", 0.0);
+                String remarkBadge =
+                        (matchedSeed != null
+                                        && matchedSeed.remarks != null
+                                        && !matchedSeed.remarks.isEmpty())
+                                ? matchedSeed.remarks
+                                : (voteAvg > 0.05
+                                        ? String.format(Locale.US, "TMDB %.1f", voteAvg)
+                                        : spec.badgeText);
                 Cms.Video v =
                         seed(
                                 "curated:" + spec.id + ":tmdb:movie:" + filmId,
                                 title,
                                 date.substring(0, 4),
                                 areaLocalized,
-                                spec.badgeText,
-                                "",
+                                remarkBadge,
+                                matchedSeed != null ? matchedSeed.actor : "",
                                 CAT_MOVIE);
                 v.genre = genreSb.toString();
                 if (!v.genre.isEmpty()) GENRE_BY_ID.put(v.id, v.genre);
-                v.poster = TmdbService.imageUrl(a, detail.optString("poster_path", ""), "w500");
+                String tmdbPosterPath = detail.optString("poster_path", "");
+                v.poster = TmdbService.imageUrl(a, tmdbPosterPath, "w500");
+                if ((v.poster == null || v.poster.isEmpty()) && matchedSeed != null) {
+                    v.poster =
+                            (matchedSeed.poster != null && !matchedSeed.poster.isEmpty())
+                                    ? matchedSeed.poster
+                                    : peekResolvedPoster(matchedSeed.id);
+                }
                 v.description = detail.optString("overview", "");
                 found.add(v);
             }

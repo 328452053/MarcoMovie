@@ -2226,7 +2226,9 @@ public final class MainActivity extends Activity {
         int w = root.getWidth(), h = root.getHeight();
         if (w <= 0 || h <= 0) return;
         if (isStalePostPipBounds(w, h)) return;
+        int prevW = usableWidth;
         boolean orientationFlipped = (w < h) != (usableWidth < usableHeight);
+        boolean majorWidthShift = prevW > 0 && Math.abs(w - prevW) >= dp(48);
         boolean dimsChanged = (w != usableWidth || h != usableHeight);
         if (dimsChanged) {
             usableWidth = w;
@@ -2247,7 +2249,11 @@ public final class MainActivity extends Activity {
                 MobileHomePage.captureHeroStateForRelayout();
                 mobileShell.onPostureSnapshotChanged(
                         windowTracker != null ? windowTracker.currentSnapshot() : null);
-            } else if (current != null && orientationFlipped && inlinePlayer == null) {
+            } else if (current != null
+                    && (orientationFlipped || majorWidthShift)
+                    && inlinePlayer == null
+                    && !MobileHistoryGalleryPage.TAG_PAGE_ROOT.equals(root.getTag())
+                    && !"curated-wall-root".equals(root.getTag())) {
                 refresh();
             }
         } else if (current != null && current.home && mobileShell != null) {

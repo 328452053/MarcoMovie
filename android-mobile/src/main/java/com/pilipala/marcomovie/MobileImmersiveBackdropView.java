@@ -373,12 +373,13 @@ final class MobileImmersiveBackdropView extends View {
             return 0;
         }
         float ar = hasBitmap ? Math.max(0.50f, Math.min(0.95f, bmpW / (float) bmpH)) : 0.67f;
-        float targetH = viewHeightPx * 0.96f;
-        float targetW = Math.min(viewWidthPx * 0.46f, targetH * ar);
-        float rightMargin = viewWidthPx * 0.035f;
-        float safeBuffer = viewWidthPx * 0.03f;
+        boolean compactWide = (viewWidthPx / (float) Math.max(1, viewHeightPx)) < 1.55f;
+        float maxW = viewWidthPx * (compactWide ? 0.54f : 0.46f);
+        float targetW = Math.min(maxW, viewHeightPx * ar);
+        float rightMargin = viewWidthPx * (compactWide ? 0.02f : 0.035f);
+        float safeBuffer = viewWidthPx * 0.025f;
         int clearance = Math.round(targetW + rightMargin + safeBuffer);
-        return Math.min(Math.round(viewWidthPx * 0.54f), Math.max(0, clearance));
+        return Math.min(Math.round(viewWidthPx * 0.56f), Math.max(0, clearance));
     }
 
     private void recomputeLayoutMetrics() {
@@ -486,7 +487,7 @@ final class MobileImmersiveBackdropView extends View {
             computePortraitPlacementRect(
                     w, h, currentBitmap, displayMode == MODE_TABLETOP_TOP_MEDIA, posterRect);
             float pW = Math.max(1f, posterRect.width());
-            float leftBand = Math.max(12f, pW * 0.30f);
+            float leftBand = Math.max(14f, pW * 0.36f);
             float rightBand = Math.max(10f, pW * 0.18f);
             leftFeatherRect.set(
                     posterRect.left - 2f,
@@ -629,19 +630,21 @@ final class MobileImmersiveBackdropView extends View {
         if (bmp != null && !bmp.isRecycled() && bmp.getWidth() > 0 && bmp.getHeight() > 0) {
             ar = Math.max(0.45f, Math.min(1.05f, bmp.getWidth() / (float) bmp.getHeight()));
         }
-        float maxW = centerHorizontally ? (w * 0.62f) : (w * 0.46f);
-        float pH = h * 0.96f;
+        boolean compactWide = !centerHorizontally && (w / (float) Math.max(1, h)) < 1.55f;
+        float maxW = centerHorizontally ? (w * 0.62f) : (w * (compactWide ? 0.54f : 0.46f));
+        float pH = h;
         float pW = pH * ar;
+        float top = 0f;
         if (pW > maxW) {
             pW = maxW;
             pH = pW / ar;
+            top = Math.max(0f, (h - pH) * 0.35f);
         }
-        float top = Math.max(0f, (h - pH) * 0.5f);
         float left;
         if (centerHorizontally) {
             left = (w - pW) * 0.5f;
         } else {
-            float rightMargin = w * 0.035f;
+            float rightMargin = w * (compactWide ? 0.02f : 0.035f);
             left = Math.max(0f, w - rightMargin - pW);
         }
         out.set(left, top, left + pW, top + pH);

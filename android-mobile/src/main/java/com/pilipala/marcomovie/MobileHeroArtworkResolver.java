@@ -536,6 +536,11 @@ final class MobileHeroArtworkResolver {
                 Bitmap directBd =
                         downloadAndDecodeSlotBounded(
                                 a, upgradedBd, req.slotWidthPx, req.slotHeightPx);
+                if (directBd == null && !upgradedBd.equals(req.backdropUrl)) {
+                    directBd =
+                            downloadAndDecodeSlotBounded(
+                                    a, req.backdropUrl, req.slotWidthPx, req.slotHeightPx);
+                }
                 if (directBd != null
                         && isCrispLandscapeForSlot(
                                 directBd.getWidth(), directBd.getHeight(), req.slotWidthPx)) {
@@ -603,12 +608,15 @@ final class MobileHeroArtworkResolver {
                                     req.slotWidthPx,
                                     req.slotHeightPx,
                                     lowRamBudget);
+                    String primaryUrl = upgraded.isEmpty() ? req.posterUrl : upgraded;
                     Bitmap cand =
                             downloadAndDecodeSlotBounded(
-                                    a,
-                                    upgraded.isEmpty() ? req.posterUrl : upgraded,
-                                    req.slotWidthPx,
-                                    req.slotHeightPx);
+                                    a, primaryUrl, req.slotWidthPx, req.slotHeightPx);
+                    if (cand == null && !primaryUrl.equals(req.posterUrl)) {
+                        cand =
+                                downloadAndDecodeSlotBounded(
+                                        a, req.posterUrl, req.slotWidthPx, req.slotHeightPx);
+                    }
                     if (cand != null) {
                         bmp = cand;
                         sourceTag = "poster_fallback";
@@ -650,12 +658,15 @@ final class MobileHeroArtworkResolver {
                                 req.slotWidthPx,
                                 req.slotHeightPx,
                                 lowRamBudget);
+                String primaryUrl = upgraded.isEmpty() ? req.posterUrl : upgraded;
                 Bitmap cand =
                         downloadAndDecodeSlotBounded(
-                                a,
-                                upgraded.isEmpty() ? req.posterUrl : upgraded,
-                                req.slotWidthPx,
-                                req.slotHeightPx);
+                                a, primaryUrl, req.slotWidthPx, req.slotHeightPx);
+                if (cand == null && !primaryUrl.equals(req.posterUrl)) {
+                    cand =
+                            downloadAndDecodeSlotBounded(
+                                    a, req.posterUrl, req.slotWidthPx, req.slotHeightPx);
+                }
                 if (cand != null) {
                     bmp = cand;
                     sourceTag = "poster";

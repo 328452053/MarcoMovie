@@ -4276,7 +4276,7 @@ final class TmdbService {
         }
     }
 
-    private static boolean shouldUseDohForHost(String host) {
+    static boolean shouldUseDohForHost(String host) {
         if (host == null || host.isEmpty()) return false;
         String lower = host.toLowerCase(Locale.ROOT);
         return lower.equals("api.themoviedb.org")

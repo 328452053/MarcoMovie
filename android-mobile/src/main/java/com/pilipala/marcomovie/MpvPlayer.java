@@ -2435,15 +2435,20 @@ public final class MpvPlayer extends MoviePlayer {
             MPVLib.setOptionString("vo", "null");
             MPVLib.setOptionString("gpu-context", "android");
             MPVLib.setOptionString("opengl-es", "yes");
-            // Prevent mobile GLES GL_RGBA16F FBO NaN/denormal ringing speckles ("雪花线条") and
-            // uninitialized mediacodec-copy NV12 DMA stride-padding edge sampling during temporal
-            // interpolation on Adreno/Mali GPUs.
-            MPVLib.setOptionString("fbo-format", "rgba8");
+            // Use 16-bit half-float FBOs (GL_RGBA16F, mandatory in GLES 3.0+) so paused-frame VO
+            // redraw caches, temporal interpolation frame rings, and Dolby Vision / HDR10 linear
+            // light passes preserve full dynamic range & shadow precision without 8-bit solarized
+            // quantization, while clamping negative filter weights + disabling direct DMA rendering
+            // to prevent NaN/stride-padding speckles on Adreno/Mali GPUs.
+            MPVLib.setOptionString("fbo-format", "rgba16f");
             MPVLib.setOptionString("vd-lavc-dr", "no");
             MPVLib.setOptionString("background-color", "#FF000000");
             MPVLib.setOptionString("dither", "no");
             MPVLib.setOptionString("scale", "bilinear");
             MPVLib.setOptionString("cscale", "bilinear");
+            MPVLib.setOptionString("scale-clamp", "1.0");
+            MPVLib.setOptionString("cscale-clamp", "1.0");
+            MPVLib.setOptionString("dscale-clamp", "1.0");
             MPVLib.setOptionString("scale-antiring", "1.0");
             MPVLib.setOptionString("cscale-antiring", "1.0");
             MPVLib.setOptionString("tscale-clamp", "1.0");

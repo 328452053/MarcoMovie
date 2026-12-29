@@ -827,10 +827,11 @@ final class MobileRootShell {
         boolean postureTierChanged =
                 !lastAdaptiveLayoutSig.isEmpty() && !lastAdaptiveLayoutSig.equals(nextSig);
         lastAdaptiveLayoutSig = nextSig;
-        if (nextDockPos != activeDockPosition || (postureTierChanged && activeTab != TAB_HOME)) {
+        if (nextDockPos != activeDockPosition || postureTierChanged) {
             if (pendingPostureRebuild) return;
             pendingPostureRebuild = true;
             MobileHomePage.captureHeroStateForRelayout();
+            final boolean walletOverlayWasOpen = MobileWalletCardDeck.isOverlayActive();
             a.ui.post(
                     () -> {
                         pendingPostureRebuild = false;
@@ -840,6 +841,9 @@ final class MobileRootShell {
                                 && a.current != null
                                 && a.current.home) {
                             show(a);
+                            if (walletOverlayWasOpen) {
+                                MobileWalletCardDeck.remountOverlayForShellRebuild(a);
+                            }
                         }
                     });
             return;

@@ -944,6 +944,74 @@ public final class MobilePostureLayoutChecks {
                         && MobileLargeScreenPolicy.curatedWidescreenCardWidthDp(741f)
                                 > MobileLargeScreenPolicy.curatedWidescreenCardWidthDp(390f),
                 "Tablet portrait & landscape scale history grids, curated cards, episode columns, and centered sheets");
+
+        // 4. Medium landscape tablets (960x600dp / 1024x640dp) with floating Home chrome clearances
+        //    must stay TABLET_LANDSCAPE (16:9 stage) and never get hijacked into LOW_HEIGHT_LANDSCAPE,
+        //    while phone landscape (844x390dp) stays LOW_HEIGHT_LANDSCAPE.
+        Spec tab960x600 =
+                MobilePostureLayout.compute(
+                        snapDp(960, 600, d, 1f, stdBars, InsetsPx.EMPTY, FoldFeatureInfo.NONE, false),
+                        dp(94, d),
+                        dp(80, d),
+                        0,
+                        dp(106, d));
+        Spec tab1024x640 =
+                MobilePostureLayout.compute(
+                        snapDp(1024, 640, d, 1f, stdBars, InsetsPx.EMPTY, FoldFeatureInfo.NONE, false),
+                        dp(94, d),
+                        dp(80, d),
+                        0,
+                        dp(106, d));
+        Spec phoneLand844x390 =
+                MobilePostureLayout.compute(
+                        snapDp(844, 390, d, 1f, stdBars, InsetsPx.EMPTY, FoldFeatureInfo.NONE, false),
+                        0,
+                        dp(68, d),
+                        0,
+                        dp(84, d));
+        check(
+                tab960x600.posture == Posture.TABLET_LANDSCAPE
+                        && tab960x600.homeMode == HeroLayoutMode.TABLET_LANDSCAPE_STAGE_16_9
+                        && tab1024x640.posture == Posture.TABLET_LANDSCAPE
+                        && tab1024x640.homeMode == HeroLayoutMode.TABLET_LANDSCAPE_STAGE_16_9
+                        && phoneLand844x390.posture == Posture.LOW_HEIGHT_LANDSCAPE,
+                "10-12 inch landscape tablets (960x600dp / 1024x640dp) with floating top/bottom chrome stay TABLET_LANDSCAPE");
+
+        // 5. Large-screen adaptive curated shelves: 2-row full-width grids on Tablet Portrait and
+        //    full-width single-row stretch on Tablet Landscape without clipped trailing cards.
+        check(
+                !MobileLargeScreenPolicy.shouldUseTwoRowCuratedGrid(390f, 16, 312, 12, 4)
+                        && MobileLargeScreenPolicy.shouldUseTwoRowCuratedGrid(800f, 24, 312, 12, 4)
+                        && MobileLargeScreenPolicy.shouldUseTwoRowCuratedGrid(800f, 24, 140, 10, 6)
+                        && MobileLargeScreenPolicy.shouldStretchCuratedShelfToFill(
+                                800f,
+                                24,
+                                MobileLargeScreenPolicy.curatedStudioCardWidthDp(800f),
+                                12,
+                                3)
+                        && MobileLargeScreenPolicy.shouldStretchCuratedShelfToFill(
+                                1186f,
+                                28,
+                                MobileLargeScreenPolicy.curatedMosaicCardWidthDp(1186f),
+                                12,
+                                4)
+                        && MobileLargeScreenPolicy.curatedWallColumns(960f) == 6,
+                "Curated shelves adapt to 2x2/2x3 full-width grids on Tablet Portrait and full-width rows on Tablet Landscape");
+
+        // 6. 1:1 compact square folded outer cover screens (e.g. Pura X / flip 380x380dp..392x400dp)
+        //    use WIDE_COVER_SINGLE with compact hero height revealing shelves below.
+        Spec sqCover380 =
+                MobilePostureLayout.compute(
+                        snapDp(380, 392, d, 1f, InsetsPx.EMPTY, InsetsPx.EMPTY, FoldFeatureInfo.NONE, false),
+                        0,
+                        0,
+                        0,
+                        dp(72, d));
+        check(
+                sqCover380.posture == Posture.WIDE_COVER_SINGLE
+                        && sqCover380.homeHeroHeightPx <= dp(300, d)
+                        && sqCover380.detailHeroHeightPx <= dp(300, d),
+                "1:1 square folded outer cover screen (380x392dp) resolves to compact WIDE_COVER_SINGLE revealing shelves below");
     }
 
     public static void main(String[] args) throws Exception {

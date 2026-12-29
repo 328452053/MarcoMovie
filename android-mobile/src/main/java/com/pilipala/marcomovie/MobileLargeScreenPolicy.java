@@ -28,7 +28,7 @@ final class MobileLargeScreenPolicy {
 
     /** Adaptive curated poster-wall column count across phone / wide-fold / big-fold / tablet. */
     static int curatedWallColumns(float stageWidthDp) {
-        if (stageWidthDp >= 1040f) return 6;
+        if (stageWidthDp >= 920f) return 6;
         if (stageWidthDp >= 700f) return 5;
         if (stageWidthDp >= 430f) return 4;
         return 3;
@@ -37,7 +37,7 @@ final class MobileLargeScreenPolicy {
     /** Adaptive horizontal padding for Home curated & grid modules aligned with shell margins. */
     static int curatedHorizontalPaddingDp(float stageWidthDp) {
         if (stageWidthDp >= 840f) return 28;
-        if (stageWidthDp >= 600f) return 22;
+        if (stageWidthDp >= 600f) return 24;
         if (stageWidthDp >= 430f) return 18;
         return 16;
     }
@@ -65,13 +65,14 @@ final class MobileLargeScreenPolicy {
 
     static int curatedStudioCardWidthDp(float stageWidthDp) {
         if (stageWidthDp >= 960f) return 268;
-        if (stageWidthDp >= 640f) return 244;
+        if (stageWidthDp >= 600f) return 212;
         if (stageWidthDp >= 430f) return 228;
         return 218;
     }
 
     static int curatedMosaicCardWidthDp(float stageWidthDp) {
-        if (stageWidthDp >= 960f) return 336;
+        if (stageWidthDp >= 1380f) return 320;
+        if (stageWidthDp >= 920f) return 268;
         if (stageWidthDp >= 640f) return 308;
         return 286;
     }
@@ -110,12 +111,38 @@ final class MobileLargeScreenPolicy {
      */
     static int resolveAdaptiveShelfCardWidthDp(
             float stageWidthDp, int padHDp, int baseCardWDp, int gapDp, int itemCount) {
+        if (shouldUseTwoRowCuratedGrid(stageWidthDp, padHDp, baseCardWDp, gapDp, itemCount)) {
+            int cols = Math.max(2, itemCount / 2);
+            float innerDp = stageWidthDp - Math.max(0, padHDp) * 2f;
+            float totalGapsDp = (cols - 1) * (float) Math.max(0, gapDp);
+            return Math.max(200, Math.round((innerDp - totalGapsDp) / cols));
+        }
         if (!shouldStretchCuratedShelfToFill(stageWidthDp, padHDp, baseCardWDp, gapDp, itemCount)) {
             return baseCardWDp;
         }
         float innerDp = stageWidthDp - Math.max(0, padHDp) * 2f;
         float totalGapsDp = Math.max(0, itemCount - 1) * (float) Math.max(0, gapDp);
         return Math.max(baseCardWDp, Math.round((innerDp - totalGapsDp) / itemCount));
+    }
+
+    /**
+     * Returns {@code true} on large-screen viewports ({@code >= 600dp}, such as Tablet Portrait or
+     * medium tablets) when a 4-card or 6-capsule curated showcase cannot fit cleanly into a single
+     * full-width row, arranging it as a balanced 2-row full-width grid ({@code 2x2} or {@code 2x3})
+     * instead of clipping trailing cards off the right edge.
+     */
+    static boolean shouldUseTwoRowCuratedGrid(
+            float stageWidthDp, int padHDp, int baseCardWDp, int gapDp, int itemCount) {
+        if (stageWidthDp < 600f || (itemCount != 4 && itemCount != 6) || baseCardWDp <= 0) {
+            return false;
+        }
+        if (shouldStretchCuratedShelfToFill(stageWidthDp, padHDp, baseCardWDp, gapDp, itemCount)) {
+            return false;
+        }
+        int cols = itemCount / 2;
+        float innerDp = stageWidthDp - Math.max(0, padHDp) * 2f;
+        float perColDp = (innerDp - (cols - 1) * Math.max(0, gapDp)) / cols;
+        return perColDp >= baseCardWDp * 0.78f;
     }
 
     static int searchColumns(float paneDp, float fontScale) {

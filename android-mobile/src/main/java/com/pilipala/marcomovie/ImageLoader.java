@@ -85,12 +85,19 @@ final class ImageLoader {
         final boolean compact;
         final int maxWidthPx;
         final int maxHeightPx;
+        volatile boolean retriedByTitle;
 
-        PendingTitleSpec(Cms.Video video, boolean compact, int maxWidthPx, int maxHeightPx) {
+        PendingTitleSpec(
+                Cms.Video video,
+                boolean compact,
+                int maxWidthPx,
+                int maxHeightPx,
+                boolean retriedByTitle) {
             this.video = video;
             this.compact = compact;
             this.maxWidthPx = maxWidthPx;
             this.maxHeightPx = maxHeightPx;
+            this.retriedByTitle = retriedByTitle;
         }
     }
 
@@ -122,15 +129,25 @@ final class ImageLoader {
 
     private static final java.util.Map<String, java.util.List<HeroWaiter>> HERO_IN_FLIGHT =
             new java.util.HashMap<>();
-    private static final String DOUBAN_BID = "M9kL2pQ7xR4";
+    private static final String DOUBAN_BID = generateSessionDoubanBid();
     private static final java.util.concurrent.ExecutorService TITLE_POSTER_POOL =
             java.util.concurrent.Executors.newFixedThreadPool(
-                    6,
+                    8,
                     r -> {
                         Thread t = new Thread(r, "marco-title-poster");
                         t.setDaemon(true);
                         return t;
                     });
+
+    private static String generateSessionDoubanBid() {
+        final String chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        java.util.Random rnd = new java.util.Random();
+        StringBuilder sb = new StringBuilder(11);
+        for (int i = 0; i < 11; i++) {
+            sb.append(chars.charAt(rnd.nextInt(chars.length())));
+        }
+        return sb.toString();
+    }
     private static final java.util.Map<String, java.util.List<TitlePosterWaiter>>
             TITLE_POSTER_WAITERS = new java.util.HashMap<>();
 
@@ -1024,13 +1041,29 @@ final class ImageLoader {
             final boolean compact,
             final int maxWidthPx,
             final int maxHeightPx) {
+        posterWithTitleFallbackInternal(a, video, image, compact, maxWidthPx, maxHeightPx, false);
+    }
+
+    private static void posterWithTitleFallbackInternal(
+            final MainActivity a,
+            final Cms.Video video,
+            final ImageView image,
+            final boolean compact,
+            final int maxWidthPx,
+            final int maxHeightPx,
+            final boolean skipCurrentDirectUrl) {
         if (a == null
                 || video == null
                 || image == null
                 || a.isTerminating()
                 || a.artwork.isShutdown()) return;
-        String current = video.poster == null ? "" : video.poster.trim();
+        String current = skipCurrentDirectUrl || video.poster == null ? "" : video.poster.trim();
         if (Cms.isHttp(current) || current.startsWith("catpaw://")) {
+            synchronized (PENDING_TITLE_VIEWS) {
+                PENDING_TITLE_VIEWS.put(
+                        image,
+                        new PendingTitleSpec(video, compact, maxWidthPx, maxHeightPx, false));
+            }
             if (compact) {
                 posterCompact(a, current, image, maxWidthPx, maxHeightPx);
             } else {
@@ -1047,12 +1080,23 @@ final class ImageLoader {
         }
         final String year = video.year == null ? "" : video.year.trim();
         final String cacheKey = "title:" + cleanTitle + "|" + year;
-        String cachedUrl = HERO_HD_URL_CACHE.get(cacheKey);
-        if (cachedUrl == null && video.id != null) {
+        if (skipCurrentDirectUrl) {
+            HERO_HD_URL_CACHE.remove(cacheKey);
+            if (video.id != null) {
+                MobileCuratedDiscovery.evictResolvedPoster(video.id);
+            }
+        }
+        String cachedUrl = skipCurrentDirectUrl ? null : HERO_HD_URL_CACHE.get(cacheKey);
+        if (cachedUrl == null && !skipCurrentDirectUrl && video.id != null) {
             cachedUrl = MobileCuratedDiscovery.peekResolvedPoster(video.id);
         }
         if (cachedUrl != null && Cms.isHttp(cachedUrl)) {
             video.poster = cachedUrl;
+            synchronized (PENDING_TITLE_VIEWS) {
+                PENDING_TITLE_VIEWS.put(
+                        image,
+                        new PendingTitleSpec(video, compact, maxWidthPx, maxHeightPx, false));
+            }
             if (compact) {
                 posterCompact(a, cachedUrl, image, maxWidthPx, maxHeightPx);
             } else {
@@ -1063,7 +1107,9 @@ final class ImageLoader {
         final String pendingTag = "pending-title:" + cacheKey;
         synchronized (PENDING_TITLE_VIEWS) {
             PENDING_TITLE_VIEWS.put(
-                    image, new PendingTitleSpec(video, compact, maxWidthPx, maxHeightPx));
+                    image,
+                    new PendingTitleSpec(
+                            video, compact, maxWidthPx, maxHeightPx, skipCurrentDirectUrl));
         }
         image.setTag(pendingTag);
         image.setImageDrawable(null);
@@ -1092,13 +1138,28 @@ final class ImageLoader {
         try {
             TITLE_POSTER_POOL.execute(
                     () -> {
-                        String resolved = HERO_HD_URL_CACHE.get(cacheKey);
+                        String resolved =
+                                skipCurrentDirectUrl ? null : HERO_HD_URL_CACHE.get(cacheKey);
                         try {
                             if (resolved == null || resolved.isEmpty()) {
                                 MainActivity leadAct = waiter.activityRef.get();
-                                // Prefer TMDB first when configured (fast & unthrottled via Global
-                                // DoH)
-                                if (leadAct != null && TmdbService.isAllowedForArtwork(leadAct)) {
+                                // 1. Fast Mainland-direct Douban poster lookup first (100-200ms,
+                                //    zero GFW/CDN hurdle for Chinese titles in Studio/Topic walls)
+                                resolved = queryDoubanRexxarPosterUrl(cleanTitle, year);
+                                if ((resolved == null || resolved.isEmpty())
+                                        && rawTitleSnap != null
+                                        && !cleanTitle.equals(rawTitleSnap.trim())) {
+                                    resolved =
+                                            queryDoubanRexxarPosterUrl(rawTitleSnap.trim(), year);
+                                }
+                                if (resolved == null || resolved.isEmpty()) {
+                                    resolved = queryDoubanHdPosterUrl(cleanTitle, year);
+                                }
+                                // 2. TMDB v3 API + Public Gallery fallback (served via Dual-Stack
+                                //    DoH in fetchPosterBytesWithFallback)
+                                if ((resolved == null || resolved.isEmpty())
+                                        && leadAct != null
+                                        && TmdbService.isAllowedForArtwork(leadAct)) {
                                     resolved = queryTmdbHdPosterUrl(leadAct, cleanTitle);
                                     if ((resolved == null || resolved.isEmpty())
                                             && !baseTitleSnap.isEmpty()
@@ -1112,18 +1173,14 @@ final class ImageLoader {
                                                 queryTmdbHdPosterUrl(leadAct, rawTitleSnap.trim());
                                     }
                                 }
-                                if (resolved == null || resolved.isEmpty()) {
-                                    resolved = queryDoubanRexxarPosterUrl(cleanTitle, year);
-                                }
                                 if ((resolved == null || resolved.isEmpty())
-                                        && rawTitleSnap != null
-                                        && !cleanTitle.equals(rawTitleSnap.trim())) {
+                                        && leadAct != null
+                                        && TmdbService.isPublicGalleryArtworkAllowed(leadAct)) {
                                     resolved =
-                                            queryDoubanRexxarPosterUrl(rawTitleSnap.trim(), year);
+                                            TmdbService.resolveBestTextlessPosterUrlSync(
+                                                    leadAct, 0, "", cleanTitle, year, "w500");
                                 }
-                                if (resolved == null || resolved.isEmpty()) {
-                                    resolved = queryDoubanHdPosterUrl(cleanTitle, year);
-                                }
+                                // 3. Bangumi & Baike OpenAPI fallbacks
                                 if (resolved == null || resolved.isEmpty()) {
                                     resolved = queryBangumiHdPosterUrl(cleanTitle);
                                 }
@@ -1167,6 +1224,16 @@ final class ImageLoader {
                                                         || uiImg == null
                                                         || !w.pendingTag.equals(uiImg.getTag())) {
                                                     return;
+                                                }
+                                                synchronized (PENDING_TITLE_VIEWS) {
+                                                    PENDING_TITLE_VIEWS.put(
+                                                            uiImg,
+                                                            new PendingTitleSpec(
+                                                                    w.video,
+                                                                    w.compact,
+                                                                    w.maxWidthPx,
+                                                                    w.maxHeightPx,
+                                                                    true));
                                                 }
                                                 if (w.compact) {
                                                     posterCompact(
@@ -1337,6 +1404,7 @@ final class ImageLoader {
                                 }
                                 return;
                             }
+                            boolean delivered = false;
                             HttpURLConnection connection = null;
                             try {
                                 Cms.ImageRequest source = Cms.imageRequest(address);
@@ -1377,6 +1445,7 @@ final class ImageLoader {
                                         bitmap.recycle();
                                         return;
                                     }
+                                    delivered = true;
                                     a.images.put(key, bitmap);
                                     final java.util.List<ImageView> targets;
                                     synchronized (IN_FLIGHT) {
@@ -1432,13 +1501,56 @@ final class ImageLoader {
                                     AppLog.w("ImageLoader", "poster load failed", error);
                                 }
                             } finally {
+                                java.util.List<ImageView> failedTargets = null;
                                 synchronized (IN_FLIGHT) {
-                                    if (IN_FLIGHT.get(flightKey) == owned)
+                                    if (IN_FLIGHT.get(flightKey) == owned) {
                                         IN_FLIGHT.remove(flightKey);
+                                        if (!delivered) {
+                                            failedTargets = new java.util.ArrayList<>(owned.waiters);
+                                        }
+                                    }
                                 }
                                 if (connection != null) {
                                     RequestScope.detach(connection);
                                     connection.disconnect();
+                                }
+                                if (!delivered
+                                        && failedTargets != null
+                                        && !failedTargets.isEmpty()
+                                        && ticket == a.generation
+                                        && !Thread.currentThread().isInterrupted()
+                                        && !a.isFinishing()
+                                        && !a.privateMode) {
+                                    final java.util.List<ImageView> retryViews = failedTargets;
+                                    a.ui.post(
+                                            () -> {
+                                                if (ticket != a.generation || a.isFinishing()) {
+                                                    return;
+                                                }
+                                                for (ImageView target : retryViews) {
+                                                    if (target == null
+                                                            || !address.equals(target.getTag())) {
+                                                        continue;
+                                                    }
+                                                    PendingTitleSpec spec;
+                                                    synchronized (PENDING_TITLE_VIEWS) {
+                                                        spec = PENDING_TITLE_VIEWS.get(target);
+                                                    }
+                                                    if (spec != null
+                                                            && !spec.retriedByTitle
+                                                            && spec.video != null) {
+                                                        spec.retriedByTitle = true;
+                                                        posterWithTitleFallbackInternal(
+                                                                a,
+                                                                spec.video,
+                                                                target,
+                                                                spec.compact,
+                                                                spec.maxWidthPx,
+                                                                spec.maxHeightPx,
+                                                                true);
+                                                    }
+                                                }
+                                            });
                                 }
                             }
                         });
@@ -1589,7 +1701,7 @@ final class ImageLoader {
         String rewrittenResolved = TmdbService.rewriteImageUrl(a, resolvedUrl);
         java.util.List<String> candidateList = new java.util.ArrayList<>(6);
         candidateList.add(rewrittenTarget);
-        if (detail && rewrittenTarget != null && rewrittenTarget.contains("doubanio.com")) {
+        if (rewrittenTarget != null && rewrittenTarget.contains("doubanio.com")) {
             if (rewrittenTarget.endsWith(".jpg")) {
                 candidateList.add(
                         rewrittenTarget.substring(0, rewrittenTarget.length() - 4) + ".webp");
@@ -1625,14 +1737,24 @@ final class ImageLoader {
             } catch (Exception ignored) {
             }
             if (!candHost.isEmpty() && deadHosts.contains(candHost)) continue;
-            if (candidate.contains("image.tmdb.org/")) {
-                byte[] dohBytes =
-                        TmdbService.fetchImageBytesWithDoh(
-                                candidate, source.headers, (detail ? 8 : 3) * 1024 * 1024);
-                if (dohBytes != null && dohBytes.length > 128) {
-                    writeDiskCachedPoster(a, candidate, dohBytes);
-                    return dohBytes;
+            if (TmdbService.shouldUseDohForHost(candHost)) {
+                try {
+                    byte[] tmdbBytes =
+                            TmdbService.fetchImageBytesSync(
+                                    a,
+                                    candidate,
+                                    3500,
+                                    6500,
+                                    (detail ? 8 : 3) * 1024 * 1024);
+                    if (tmdbBytes != null && tmdbBytes.length > 128) {
+                        writeDiskCachedPoster(a, candidate, tmdbBytes);
+                        return tmdbBytes;
+                    }
+                } catch (Exception e) {
+                    lastError = e;
+                    if (!candHost.isEmpty()) deadHosts.add(candHost);
                 }
+                continue;
             }
             for (String ua : userAgents) {
                 HttpURLConnection connection = null;

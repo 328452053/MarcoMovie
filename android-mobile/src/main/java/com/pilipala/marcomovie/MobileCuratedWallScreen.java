@@ -358,7 +358,8 @@ final class MobileCuratedWallScreen {
                                     entranceStyle,
                                     runPhysics,
                                     moduleId,
-                                    0);
+                                    0,
+                                    false);
                         }),
                 true);
     }
@@ -374,19 +375,22 @@ final class MobileCuratedWallScreen {
             final int entranceStyle,
             final boolean playPhysicsEntrance,
             final String moduleId,
-            final int restoreScrollY) {
-        a.clearPlaybackLoading();
-        a.cancelArtwork();
-        a.cancelPageRequests();
-        if (a.current != null) a.current.home = false;
-        a.stopWeb();
-        a.stopMagnet();
-        a.releasePlayer();
-        a.generation++;
+            final int restoreScrollY,
+            final boolean inPlaceRefresh) {
+        if (!inPlaceRefresh) {
+            a.clearPlaybackLoading();
+            a.cancelArtwork();
+            a.cancelPageRequests();
+            if (a.current != null) a.current.home = false;
+            a.stopWeb();
+            a.stopMagnet();
+            a.releasePlayer();
+            a.generation++;
 
-        if (a.inlinePlayer != null) {
-            a.inlinePlayer.detach();
-            a.inlinePlayer = null;
+            if (a.inlinePlayer != null) {
+                a.inlinePlayer.detach();
+                a.inlinePlayer = null;
+            }
         }
 
         a.applyMobileSystemBars(false, false);
@@ -567,6 +571,8 @@ final class MobileCuratedWallScreen {
                     gridTopPad,
                     cellW,
                     posterH);
+        } else if (inPlaceRefresh) {
+            sv.setAlpha(1f);
         } else {
             sv.setAlpha(0f);
             sv.animate()
@@ -642,11 +648,40 @@ final class MobileCuratedWallScreen {
                         }
                     });
         }
+        // Reflow columns seamlessly when rotating a tablet or resizing multi-window split-screen
+        final boolean[] pendingResizeReflow = {false};
+        wallRoot.addOnLayoutChangeListener(
+                (v, l, t, r, b, ol, ot, or, ob) -> {
+                    int liveW = r - l;
+                    if (liveW > a.dp(240)
+                            && Math.abs(liveW - screenW) >= a.dp(48)
+                            && !pendingResizeReflow[0]) {
+                        pendingResizeReflow[0] = true;
+                        wallRoot.post(
+                                () -> {
+                                    if (!a.isFinishing() && a.root == wallRoot) {
+                                        show(
+                                                a,
+                                                curatedSite,
+                                                title,
+                                                subtitle,
+                                                accentColor,
+                                                items,
+                                                hasUserSources,
+                                                entranceStyle,
+                                                false,
+                                                moduleId,
+                                                sv.getScrollY(),
+                                                true);
+                                    }
+                                });
+                    }
+                });
         if (hasUserSources && !a.privateMode && !items.isEmpty()) {
             PluginDialogStyler.clearInteractivePluginUiLeaseIfNoVisibleDialog(a);
             MobileDetailScreen.prefetchCuratedItems(a, items, 4);
         }
-        if (moduleId != null && !moduleId.isEmpty() && !a.privateMode) {
+        if (moduleId != null && !moduleId.isEmpty() && !a.privateMode && !inPlaceRefresh) {
             final int wallTicket = a.generation;
             final int initialCount = items.size();
             MobileCuratedDiscovery.fetchModuleByIdAsync(
@@ -669,7 +704,8 @@ final class MobileCuratedWallScreen {
                                     entranceStyle,
                                     false,
                                     moduleId,
-                                    sv.getScrollY());
+                                    sv.getScrollY(),
+                                    true);
                         }
                     });
         }

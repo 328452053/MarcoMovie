@@ -80,27 +80,44 @@ final class MobileHistoryGalleryPage {
     }
 
     /**
+     * Pure-JVM responsive column count for the unified poster wall in History &amp; Favorites
+     * across narrow folded cover screens, wide cover screens, unfolded foldables, and tablets.
+     */
+    static int resolveGalleryPosterWallColumns(float effectiveWidthDp) {
+        if (effectiveWidthDp >= 1120f) return 7;
+        if (effectiveWidthDp >= 860f) return 6;
+        if (effectiveWidthDp >= 600f) return 5;
+        if (effectiveWidthDp >= 420f) return 4;
+        return 3;
+    }
+
+    /**
      * Pure-JVM 3D CoverFlow pose calculator for a card at {@code delta = cardIndex - fractionalPage}.
      *
      * @return {@code [translationXPx, translationYPx, scale, rotationYDeg, dimAlpha, reflectionAlpha, zPriority]}
      */
     static float[] computeCoverFlowCardPose(float delta, int cardWidthPx, float dpUnit) {
+        return computeCoverFlowCardPose(delta, cardWidthPx, dpUnit, false);
+    }
+
+    static float[] computeCoverFlowCardPose(
+            float delta, int cardWidthPx, float dpUnit, boolean wideStage) {
         float d = Float.isFinite(delta) ? delta : 0f;
         float absD = Math.abs(d);
-        float sideStep = cardWidthPx * 0.63f;
-        float compress = 1f - 0.12f * Math.min(1f, absD);
+        float sideStep = cardWidthPx * (wideStage ? 0.72f : 0.63f);
+        float compress = 1f - (wideStage ? 0.08f : 0.12f) * Math.min(1f, absD);
         float tx = d * sideStep * compress;
-        float ty = Math.min(1.5f, absD) * (7.5f * dpUnit);
+        float ty = Math.min(2.0f, absD) * (7.0f * dpUnit);
         float scale =
                 Math.max(
-                        0.72f,
+                        wideStage ? 0.68f : 0.72f,
                         1.0f
-                                - 0.185f * Math.min(1f, absD)
+                                - (wideStage ? 0.155f : 0.185f) * Math.min(1f, absD)
                                 - 0.065f * Math.max(0f, absD - 1f));
-        float rotY = Math.max(-19f, Math.min(19f, -d * 13.5f));
-        float dimAlpha = Math.min(0.56f, absD * 0.38f);
-        float reflAlpha = Math.max(0f, 1f - absD * 0.88f);
-        float zOrder = (3.5f - Math.min(3.5f, absD)) * (10f * dpUnit);
+        float rotY = Math.max(-19f, Math.min(19f, -d * (wideStage ? 11.5f : 13.5f)));
+        float dimAlpha = Math.min(0.58f, absD * (wideStage ? 0.28f : 0.38f));
+        float reflAlpha = Math.max(0f, 1f - absD * (wideStage ? 0.72f : 0.88f));
+        float zOrder = (4.0f - Math.min(4.0f, absD)) * (10f * dpUnit);
         return new float[] {tx, ty, scale, rotY, dimAlpha, reflAlpha, zOrder};
     }
 
@@ -213,17 +230,11 @@ final class MobileHistoryGalleryPage {
 
         final FrameLayout scrollStage = new FrameLayout(a);
         final GalleryAmbientView ambientView = new GalleryAmbientView(a);
-        scrollStage.addView(ambientView, new FrameLayout.LayoutParams(-1, a.dp(580), Gravity.TOP));
+        scrollStage.addView(ambientView, new FrameLayout.LayoutParams(-1, a.dp(760), Gravity.TOP));
 
         final LinearLayout contentCol = a.vertical();
         int topSafe = Math.max(a.dp(14), a.statusBarHeight());
         int botSafe = Math.max(a.dp(20), a.navigationBarHeight());
-
-        float winWDp =
-                a.windowWidth() / Math.max(1f, a.getResources().getDisplayMetrics().density);
-        int maxContentW = winWDp >= 700f ? a.dp(720) : a.windowWidth();
-        int horizPad = Math.max(a.dp(16), (a.windowWidth() - maxContentW) / 2 + a.dp(16));
-        int effectiveW = Math.max(a.dp(260), a.windowWidth() - horizPad * 2);
 
         contentCol.setPadding(0, topSafe + a.dp(8), 0, botSafe + a.dp(36));
         scrollStage.addView(contentCol, new FrameLayout.LayoutParams(-1, -2));
@@ -238,11 +249,35 @@ final class MobileHistoryGalleryPage {
         final int[] activeTab = {openFavoritesTab ? TAB_FAVORITES : TAB_HISTORY};
         final int[] focusedHistoryIdx = {0};
         final int[] focusedFavIdx = {0};
+        final int[] lastBuiltWinW = {0};
 
         final Runnable[] rebuildBodyRef = {null};
         rebuildBodyRef[0] =
                 () -> {
                     if (a.isFinishing()) return;
+                    final int liveWinW =
+                            root.getWidth() > 0 ? root.getWidth() : Math.max(1, a.windowWidth());
+                    lastBuiltWinW[0] = liveWinW;
+                    final float density =
+                            Math.max(1f, a.getResources().getDisplayMetrics().density);
+                    final float winWDp = liveWinW / density;
+                    final int baseSidePad =
+                            a.dp(winWDp >= 840f ? 28 : (winWDp >= 600f ? 24 : (winWDp >= 430f ? 18 : 16)));
+                    final int maxContentW =
+                            winWDp >= 1200f
+                                    ? a.dp(1320)
+                                    : (winWDp >= 960f
+                                            ? a.dp(1160)
+                                            : (winWDp >= 600f ? a.dp(880) : liveWinW));
+                    final int horizPad =
+                            Math.max(baseSidePad, (liveWinW - maxContentW) / 2 + baseSidePad);
+                    final int effectiveW = Math.max(a.dp(240), liveWinW - horizPad * 2);
+                    contentCol.setPadding(
+                            0,
+                            Math.max(a.dp(14), a.statusBarHeight()) + a.dp(8),
+                            0,
+                            Math.max(a.dp(20), a.navigationBarHeight()) + a.dp(36));
+
                     final int savedScroll = sv.getScrollY();
                     contentCol.removeAllViews();
 
@@ -420,6 +455,20 @@ final class MobileHistoryGalleryPage {
                 };
 
         rebuildBodyRef[0].run();
+        root.addOnLayoutChangeListener(
+                (v, l, t, r, b, ol, ot, or, ob) -> {
+                    int nextW = r - l;
+                    if (nextW > 0 && Math.abs(nextW - lastBuiltWinW[0]) >= a.dp(24)) {
+                        lastBuiltWinW[0] = nextW;
+                        v.post(
+                                () -> {
+                                    if (!a.isFinishing() && a.root == root) {
+                                        rebuildBodyRef[0].run();
+                                    }
+                                });
+                    }
+                });
+        a.watchRootLayout(root);
         a.setContentView(root);
         a.root = root;
         if (!MobileMotion.isReduced(a)) {
@@ -647,10 +696,18 @@ final class MobileHistoryGalleryPage {
                     }
                 };
 
-        boolean wideScreen = effectiveW >= a.dp(520);
-        int cardW = a.dp(wideScreen ? 202 : 176);
+        float density = Math.max(1f, a.getResources().getDisplayMetrics().density);
+        float effWDp = effectiveW / density;
+        boolean wideStage = effWDp >= 720f;
+        int cardW =
+                a.dp(
+                        effWDp >= 920f
+                                ? 224
+                                : (effWDp >= 560f
+                                        ? 206
+                                        : (effWDp >= 410f ? 186 : (effWDp < 330f ? 156 : 176))));
         int cardH = Math.round(cardW * 1.42f);
-        int reflH = a.dp(44);
+        int reflH = a.dp(wideStage ? 48 : 44);
 
         CoverFlowGalleryView gallery =
                 new CoverFlowGalleryView(
@@ -659,6 +716,7 @@ final class MobileHistoryGalleryPage {
                         cardW,
                         cardH,
                         reflH,
+                        wideStage,
                         initFocus,
                         new CoverFlowGalleryView.GalleryListener() {
                             @Override
@@ -713,7 +771,10 @@ final class MobileHistoryGalleryPage {
         infoCol.addView(focusMetaTv, new LinearLayout.LayoutParams(-1, -2));
         a.gap(infoCol, 12);
 
-        int maxCtlW = Math.min(effectiveW, a.dp(336));
+        int maxCtlW =
+                Math.min(
+                        effectiveW,
+                        a.dp(effWDp >= 920f ? 420 : (effWDp >= 560f ? 376 : 336)));
         progRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(0, a.dp(5.5f), 1f);
         trLp.rightMargin = a.dp(10);
@@ -923,6 +984,50 @@ final class MobileHistoryGalleryPage {
                         a.mobilePrefs().getInt(Prefs.EPISODE_CLEAN_MODE, 1),
                         AiBetaGate.isUnlocked(a));
         final long nowMs = System.currentTimeMillis();
+        final boolean twoColCinema = effectiveW >= a.dp(620);
+        if (twoColCinema) {
+            int gapPx = a.dp(12);
+            int cellW = Math.max(a.dp(240), (effectiveW - gapPx) / 2);
+            for (int i = 0; i < items.size(); i += 2) {
+                LinearLayout row = a.row();
+                for (int c = 0; c < 2; c++) {
+                    int idx = i + c;
+                    LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(0, -2, 1f);
+                    if (c > 0) cellLp.leftMargin = gapPx;
+                    if (idx < items.size()) {
+                        final GalleryItem item = items.get(idx);
+                        final WatchHistory.Entry h = item.history;
+                        if (h != null) {
+                            row.addView(
+                                    buildHistoryCinemaCard(
+                                            a,
+                                            item,
+                                            availSites,
+                                            cleanMode,
+                                            nowMs,
+                                            cellW,
+                                            () -> a.resumeHistory(h),
+                                            () ->
+                                                    confirmRemoveHistory(
+                                                            a,
+                                                            rawHistory,
+                                                            availSites,
+                                                            h,
+                                                            reloadAll)),
+                                    cellLp);
+                        } else {
+                            row.addView(new View(a), cellLp);
+                        }
+                    } else {
+                        row.addView(new View(a), cellLp);
+                    }
+                }
+                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, -2);
+                if (i + 2 < items.size()) rLp.bottomMargin = gapPx;
+                parent.addView(row, rLp);
+            }
+            return;
+        }
         for (int i = 0; i < items.size(); i++) {
             final GalleryItem item = items.get(i);
             final WatchHistory.Entry h = item.history;
@@ -1074,8 +1179,10 @@ final class MobileHistoryGalleryPage {
             final List<Cms.Site> availSites,
             int effectiveW,
             final Runnable reloadAll) {
-        int cols = effectiveW >= a.dp(600) ? 4 : 3;
-        int gapPx = a.dp(10);
+        float effWDp =
+                effectiveW / Math.max(1f, a.getResources().getDisplayMetrics().density);
+        int cols = resolveGalleryPosterWallColumns(effWDp);
+        int gapPx = a.dp(cols >= 6 ? 12 : 10);
         int cellW = Math.max(a.dp(88), (effectiveW - gapPx * (cols - 1)) / cols);
         int posterH = Math.round(cellW * 1.44f);
         final int cleanMode =
@@ -2077,6 +2184,7 @@ final class MobileHistoryGalleryPage {
 
     private static final class GalleryAmbientView extends View {
         private final Paint radialPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        private final Paint bottomFadePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
         private int activeColor = 0xFF432818;
         private int shaderW = -1;
         private int shaderH = -1;
@@ -2111,8 +2219,8 @@ final class MobileHistoryGalleryPage {
                 radialPaint.setShader(
                         new RadialGradient(
                                 w * 0.5f,
-                                h * 0.36f,
-                                Math.max(w * 0.78f, h * 0.66f),
+                                h * 0.30f,
+                                Math.max(w * 0.68f, h * 0.68f),
                                 new int[] {
                                     MobileTheme.withAlpha(base, 0x92),
                                     MobileTheme.withAlpha(base, 0x4A),
@@ -2121,8 +2229,18 @@ final class MobileHistoryGalleryPage {
                                 },
                                 new float[] {0f, 0.44f, 0.76f, 1f},
                                 Shader.TileMode.CLAMP));
+                bottomFadePaint.setShader(
+                        new LinearGradient(
+                                0f,
+                                h * 0.48f,
+                                0f,
+                                h,
+                                new int[] {0x000A0B0F, 0x5E0A0B0F, 0xC80A0B0F, 0xFF0A0B0F},
+                                new float[] {0f, 0.38f, 0.72f, 1f},
+                                Shader.TileMode.CLAMP));
             }
             canvas.drawRect(0f, 0f, w, h, radialPaint);
+            canvas.drawRect(0f, h * 0.48f, w, h, bottomFadePaint);
         }
     }
 
@@ -2233,7 +2351,7 @@ final class MobileHistoryGalleryPage {
             void onCenterCardTapped(GalleryItem entry, View sourceView);
         }
 
-        private static final int POOL_SIZE = 5;
+        private static final int POOL_SIZE = 7;
 
         private final MainActivity a;
         private final List<GalleryItem> items;
@@ -2241,6 +2359,7 @@ final class MobileHistoryGalleryPage {
         private final int cardW;
         private final int cardH;
         private final int reflH;
+        private final boolean wideStage;
         private final float dpUnit;
         private final int touchSlop;
         private final GalleryListener listener;
@@ -2403,12 +2522,25 @@ final class MobileHistoryGalleryPage {
                 int reflH,
                 int initialFocus,
                 GalleryListener listener) {
+            this(a, items, cardW, cardH, reflH, false, initialFocus, listener);
+        }
+
+        CoverFlowGalleryView(
+                MainActivity a,
+                List<GalleryItem> items,
+                int cardW,
+                int cardH,
+                int reflH,
+                boolean wideStage,
+                int initialFocus,
+                GalleryListener listener) {
             super(a);
             this.a = a;
             this.items = items;
             this.cardW = cardW;
             this.cardH = cardH;
             this.reflH = reflH;
+            this.wideStage = wideStage;
             this.dpUnit = Math.max(1f, a.getResources().getDisplayMetrics().density);
             this.touchSlop = ViewConfiguration.get(a).getScaledTouchSlop();
             this.listener = listener;
@@ -2465,8 +2597,10 @@ final class MobileHistoryGalleryPage {
             }
 
             boolean reduced = MobileMotion.isReduced(a);
-            int minVis = centerIdx - 2;
-            int maxVis = centerIdx + 2;
+            int radius = wideStage ? 3 : 2;
+            int minVis = centerIdx - radius;
+            int maxVis = centerIdx + radius;
+            float fadeStart = wideStage ? 2.15f : 1.35f;
 
             boolean[] usedSlot = new boolean[POOL_SIZE];
             for (int idx = minVis; idx <= maxVis; idx++) {
@@ -2477,10 +2611,10 @@ final class MobileHistoryGalleryPage {
                 slot.bindItem(idx);
 
                 float delta = idx - scrollPage;
-                float[] pose = computeCoverFlowCardPose(delta, cardW, dpUnit);
+                float[] pose = computeCoverFlowCardPose(delta, cardW, dpUnit, wideStage);
                 float absD = Math.abs(delta);
                 float cardAlpha =
-                        Math.max(0f, Math.min(1f, 1f - Math.max(0f, absD - 1.35f) * 0.95f));
+                        Math.max(0f, Math.min(1f, 1f - Math.max(0f, absD - fadeStart) * 0.95f));
                 if (cardAlpha <= 0.02f) {
                     slot.container.setVisibility(View.INVISIBLE);
                     continue;

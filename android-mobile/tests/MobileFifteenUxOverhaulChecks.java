@@ -346,14 +346,18 @@ public final class MobileFifteenUxOverhaulChecks {
                                 .contains("w.getDecorView().setTag(MobileBottomSheet.DRAWER_TAG);"),
                 "Round2 #3A: Speed slider dialog is tagged and exempted from PluginDialogStyler instant dismissal");
 
-        // 3B. MPV frame interpolation edge snowflake elimination
+        // 3B. MPV 16-bit half-float FBO precision + negative-lobe clamping for HDR/DV pause & interpolation
         String mpvSrc = readUtf8(new File(srcRoot, "MpvPlayer.java"));
         check(
-                mpvSrc.contains("\"fbo-format\", \"rgba8\"")
+                mpvSrc.contains("\"fbo-format\", \"rgba16f\"")
+                        && !mpvSrc.contains("\"fbo-format\", \"rgba8\"")
+                        && mpvSrc.contains("\"scale-clamp\", \"1.0\"")
+                        && mpvSrc.contains("\"cscale-clamp\", \"1.0\"")
+                        && mpvSrc.contains("\"dscale-clamp\", \"1.0\"")
                         && mpvSrc.contains("\"tscale-clamp\", \"1.0\"")
                         && mpvSrc.contains("\"tscale-antiring\", \"1.0\"")
                         && mpvSrc.contains("\"vd-lavc-dr\", \"no\""),
-                "Round2 #3B: MpvPlayer sets rgba8 FBO, tscale-clamp/antiring=1.0, bilinear scalers, and vd-lavc-dr=no");
+                "Round2 #3B: MpvPlayer uses rgba16f FBO for HDR/DV pause & interpolation fidelity with full negative-lobe clamping and vd-lavc-dr=no");
 
         // 3C. Playback loading stutter elimination (1 KiB fast HLS probe + background wave pause)
         String hlsProxySrc = readUtf8(new File(srcRoot, "HlsStreamProxy.java"));
@@ -763,7 +767,9 @@ public final class MobileFifteenUxOverhaulChecks {
                         && !pillSrc.contains("AccountPanel.show(")
                         && !pbSrc.contains("AccountPanel.show(")
                         && !bkSrc.contains("AccountPanel.show(")
-                        && MobileWalletCardDeck.TAB_COUNT == 3
+                        && MobileWalletCardDeck.TAB_COUNT == 4
+                        && MobileWalletCardDeck.TAB_NETDISK == 2
+                        && MobileWalletCardDeck.TAB_MEDIA_LIBRARY == 3
                         && "配置中心".equals(MobileDynamicPill.slotName(MobileDynamicPill.SLOT_CLOUD))
                         && shellSrc.contains("openSubscriptionConfigCenter(")
                         && shellSrc.contains("returnFromConfigCenter(")
@@ -771,7 +777,7 @@ public final class MobileFifteenUxOverhaulChecks {
                         && homeSrc.contains("\"config-center-return-media\"")
                         && homeSrc.contains("!isConfigSiteFinal")
                         && scSrc.contains("String aResp = eng.action(action);"),
-                "Round5 #4: All My Cloud Drive entries removed; universal Subscription Config Center opens cleanly with bidirectional action/detailAction fallback");
+                "Round5 #4: Legacy AccountPanel entries removed while Wallet keeps 4 tabs incl. Netdisk, and Subscription Config Center opens cleanly");
 
         // Round5 #5: Icon-only circular Favorite button (hollow -> red heart) & remove 弹窗全文
         check(
@@ -1430,5 +1436,68 @@ public final class MobileFifteenUxOverhaulChecks {
                         && galSrc.contains("boolean compactCard")
                         && galSrc.contains("bgIv.setImageBitmap(bmp)"),
                 "Round11 #3: History & Favorites posters load rapidly via SingleFlight coalescing, compact 360x540 cards, non-blocking Stage-2 pool, and dead-host fast-fail");
+
+        testFollowUpRound12TabletHeroPostersAndWalletNetdisk(srcRoot);
+    }
+
+    private static void testFollowUpRound12TabletHeroPostersAndWalletNetdisk(File srcRoot)
+            throws Exception {
+        String walletSrc = readUtf8(new File(srcRoot, "MobileWalletCardDeck.java"));
+        String imgSrc = readUtf8(new File(srcRoot, "ImageLoader.java"));
+        String curatedWallSrc = readUtf8(new File(srcRoot, "MobileCuratedWallScreen.java"));
+        String homeSrc = readUtf8(new File(srcRoot, "MobileHomePage.java"));
+        String heroBackdropSrc = readUtf8(new File(srcRoot, "MobileImmersiveBackdropView.java"));
+
+        check(
+                MobileWalletCardDeck.TAB_COUNT == 4
+                        && MobileWalletCardDeck.TAB_SUBSCRIPTIONS == 0
+                        && MobileWalletCardDeck.TAB_LIVE == 1
+                        && MobileWalletCardDeck.TAB_NETDISK == 2
+                        && MobileWalletCardDeck.TAB_MEDIA_LIBRARY == 3
+                        && walletSrc.contains("case TAB_NETDISK:")
+                        && walletSrc.contains("buildNetdiskDeckItems(")
+                        && walletSrc.contains("\"wallet-netdisk-search\"")
+                        && walletSrc.contains("remountOverlayForShellRebuild("),
+                "Round12 #1: Card Wallet restores Netdisk tab (all 11 drives + pan search + cookie sync) and survives tablet posture shell rebuilds");
+
+        check(
+                TmdbService.shouldUseDohForHost("media.themoviedb.org")
+                        && TmdbService.shouldUseDohForHost("image.tmdb.org")
+                        && !TmdbService.shouldUseDohForHost("img9.doubanio.com")
+                        && imgSrc.contains("TmdbService.shouldUseDohForHost(candHost)")
+                        && imgSrc.contains("MobileCuratedDiscovery.evictResolvedPoster(")
+                        && curatedWallSrc.contains("boolean inPlaceRefresh")
+                        && curatedWallSrc.contains("if (!inPlaceRefresh)"),
+                "Round12 #2: Topic & card posters route media.themoviedb.org through Dual-Stack DoH and preserve in-flight loads across curated wall refreshes");
+
+        check(
+                homeSrc.contains("MobileCuratedDiscovery.backdropFor(featured)")
+                        && homeSrc.contains("loadPortraitFallback.run()")
+                        && heroBackdropSrc.contains("computePortraitPlacementRect(")
+                        && heroBackdropSrc.contains("float pH = h;"),
+                "Round12 #3: Tablet Home Hero passes curated backdrop URL, paints immediate fallback artwork before TMDB resolves, and frames portrait ambient backdrops cleanly");
+
+        String detailSrc = readUtf8(new File(srcRoot, "MobileDetailScreen.java"));
+        String galSrc = readUtf8(new File(srcRoot, "MobileHistoryGalleryPage.java"));
+        check(
+                detailSrc.contains("void syncCinemaBackdropSurfaces()")
+                        && detailSrc.contains("void syncHorizontalStripsBleed()")
+                        && detailSrc.contains("applyHorizontalStripBleed(")
+                        && detailSrc.contains("\"detail-episodes-still-scroll\"")
+                        && detailSrc.contains("\"detail-episodes-group-scroll\""),
+                "Round12 #4: Detail unifies poster-diffused dark cinema canvas across foldable/tablet Light & Dark modes and bleeds horizontal episode/cast strips edge-to-edge");
+
+        float[] phonePose2 = MobileHistoryGalleryPage.computeCoverFlowCardPose(2f, 400, 2f, false);
+        float[] widePose2 = MobileHistoryGalleryPage.computeCoverFlowCardPose(2f, 400, 2f, true);
+        check(
+                MobileHistoryGalleryPage.resolveGalleryPosterWallColumns(360f) == 3
+                        && MobileHistoryGalleryPage.resolveGalleryPosterWallColumns(440f) == 4
+                        && MobileHistoryGalleryPage.resolveGalleryPosterWallColumns(720f) == 5
+                        && MobileHistoryGalleryPage.resolveGalleryPosterWallColumns(960f) == 6
+                        && MobileHistoryGalleryPage.resolveGalleryPosterWallColumns(1200f) == 7
+                        && widePose2[0] > phonePose2[0]
+                        && galSrc.contains("bottomFadePaint")
+                        && galSrc.contains("POOL_SIZE = 7"),
+                "Round12 #5: History & Favorites scales 3..7 poster columns across folded/unfolded foldables & tablets, widens 7-card CoverFlow, and fades ambient glow seamlessly");
     }
 }

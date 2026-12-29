@@ -489,7 +489,8 @@ final class MobileLibraryPage {
         a.gap(parent, 10);
         LinearLayout bentoRow = a.row();
         int siteCount = (a.config != null && a.config.sites != null) ? a.config.sites.size() : 0;
-        String walletSub = siteCount > 0 ? (siteCount + " 个片源 · 直播与媒体库") : "片源 · 直播 · 媒体库";
+        String walletSub =
+                siteCount > 0 ? (siteCount + " 个片源 · 直播 · 网盘与媒体库") : "片源 · 直播 · 网盘 · 媒体库";
         LinearLayout walletTile =
                 buildCompactHubTile(
                         a,

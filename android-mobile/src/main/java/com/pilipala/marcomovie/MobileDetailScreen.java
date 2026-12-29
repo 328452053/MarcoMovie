@@ -310,6 +310,24 @@ final class MobileDetailScreen {
         }
     }
 
+    private static void applyHorizontalStripBleed(View candidate, int bleedL, int bleedR) {
+        if (!(candidate instanceof HorizontalScrollView)) return;
+        HorizontalScrollView hsv = (HorizontalScrollView) candidate;
+        int safeL = Math.max(0, bleedL);
+        int safeR = Math.max(0, bleedR);
+        disableClippingCompat(hsv);
+        hsv.setPadding(safeL, hsv.getPaddingTop(), safeR, hsv.getPaddingBottom());
+        ViewGroup.LayoutParams rawLp = hsv.getLayoutParams();
+        if (rawLp instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) rawLp;
+            if (mlp.leftMargin != -safeL || mlp.rightMargin != -safeR) {
+                mlp.leftMargin = -safeL;
+                mlp.rightMargin = -safeR;
+                hsv.setLayoutParams(mlp);
+            }
+        }
+    }
+
     static int computeEpisodePillBouncePadPx(int pillHeightPx, float density) {
         float safeDensity = density > 0f ? density : 1f;
         int minPad = Math.round(8f * safeDensity);
@@ -657,6 +675,10 @@ final class MobileDetailScreen {
         int lastHeroStageHeightPx = 0;
         int lastHeroCopyBaseLeftPad = 0;
         int lastHeroCopyBaseRightPad = 0;
+        int episodeBleedLeftPx = 0;
+        int episodeBleedRightPx = 0;
+        int castBleedLeftPx = 0;
+        int castBleedRightPx = 0;
         boolean lastHeroCentered = true;
         boolean lastHeroDarkBackdrop = true;
         boolean lastPortraitAmbientActive = false;
@@ -753,6 +775,80 @@ final class MobileDetailScreen {
                 return DETAIL_KIND_TABLET_PORTRAIT;
             }
             return DETAIL_KIND_SINGLE_PORTRAIT;
+        }
+
+        void syncHorizontalStripsBleed() {
+            if (detailsBody != null) {
+                applyHorizontalStripBleed(
+                        detailsBody.findViewWithTag("detail-media-badges"),
+                        episodeBleedLeftPx,
+                        episodeBleedRightPx);
+                applyHorizontalStripBleed(
+                        detailsBody.findViewWithTag("detail-episodes-compact-grid"),
+                        episodeBleedLeftPx,
+                        episodeBleedRightPx);
+                applyHorizontalStripBleed(
+                        detailsBody.findViewWithTag("detail-episodes-detail-list"),
+                        episodeBleedLeftPx,
+                        episodeBleedRightPx);
+                applyHorizontalStripBleed(
+                        detailsBody.findViewWithTag("detail-episodes-still-scroll"),
+                        episodeBleedLeftPx,
+                        episodeBleedRightPx);
+                applyHorizontalStripBleed(
+                        detailsBody.findViewWithTag("detail-episodes-group-scroll"),
+                        episodeBleedLeftPx,
+                        episodeBleedRightPx);
+            }
+            if (synopsisWrap != null) {
+                applyHorizontalStripBleed(
+                        synopsisWrap.findViewWithTag("detail-cast-avatars-row"),
+                        castBleedLeftPx,
+                        castBleedRightPx);
+            }
+        }
+
+        void syncCinemaBackdropSurfaces() {
+            if (inSystemPip || portraitBackdrop == null) return;
+            DetailDiffusionPalette diff = portraitBackdrop.currentDiffusionPalette();
+            boolean playingInline =
+                    inlineSlot.getVisibility() == View.VISIBLE
+                            || (a.inlinePlayer != null && !isInlinePlayerClosed(a.inlinePlayer));
+            if (inlineSheetRef != null && inlineSheetRef[0] != null) {
+                inlineSheetRef[0].setSurfaceColor(diff.softMistColor);
+            }
+            if (immersiveBackdrop != null) {
+                immersiveBackdrop.setCanvasColor(diff.seamColor);
+            }
+            if (currentLayoutKind == DETAIL_KIND_TWO_PANE
+                    || currentLayoutKind == DETAIL_KIND_TABLETOP) {
+                root.setBackground(
+                        new GradientDrawable(
+                                GradientDrawable.Orientation.TOP_BOTTOM,
+                                new int[] {
+                                    diff.seamColor, diff.midDiffusionColor, diff.softMistColor
+                                }));
+                lowerBody.setBackgroundColor(Color.TRANSPARENT);
+            } else if (currentLayoutKind == DETAIL_KIND_TABLET_PORTRAIT
+                    || currentLayoutKind == DETAIL_KIND_TABLET_LANDSCAPE) {
+                root.setBackgroundColor(diff.softMistColor);
+                stageFrame.setBackgroundColor(diff.softMistColor);
+                if (playingInline) {
+                    lowerBody.setBackgroundColor(diff.softMistColor);
+                } else {
+                    lowerBody.setBackground(
+                            new GradientDrawable(
+                                    GradientDrawable.Orientation.TOP_BOTTOM,
+                                    new int[] {
+                                        diff.seamColor, diff.midDiffusionColor, diff.softMistColor
+                                    }));
+                }
+            } else {
+                root.setBackgroundColor(diff.softMistColor);
+                stageFrame.setBackgroundColor(diff.softMistColor);
+                lowerBody.setBackgroundColor(
+                        playingInline ? diff.softMistColor : Color.TRANSPARENT);
+            }
         }
 
         void syncAmbientRightClearance() {
@@ -999,6 +1095,11 @@ final class MobileDetailScreen {
                                         Math.round(targetInlineW * 9f / 16f) + safeT));
                 rebindLiveInlinePlayer(a, inlineSlot, targetInlineW, targetInlineH, safeT);
                 lowerBody.setPadding(padL, 0, padR, safeB + a.dp(40));
+                episodeBleedLeftPx = padL;
+                episodeBleedRightPx = padR;
+                castBleedLeftPx = padL;
+                castBleedRightPx = padR;
+                syncHorizontalStripsBleed();
                 if (inlineSheetRef[0] != null) {
                     applyInlineSheetPosture(inlineSheetRef[0], spec);
                 }
@@ -1195,7 +1296,7 @@ final class MobileDetailScreen {
                                     MobileImmersiveBackdropView.MODE_WIDE_LANDSCAPE_16_9,
                                     MobileImmersiveBackdropView.SCRIM_NONE,
                                     p.isDark,
-                                    p.bgCanvas,
+                                    portraitBackdrop.currentEffectiveAtmosphereColor(),
                                     reduced);
                             heroStage.addView(
                                     immersiveBackdrop, new FrameLayout.LayoutParams(-1, -1));
@@ -1218,7 +1319,7 @@ final class MobileDetailScreen {
                                             : MobileImmersiveBackdropView.MODE_FULL_BLEED_PORTRAIT,
                                     MobileImmersiveBackdropView.SCRIM_BOTTOM_CENTER,
                                     p.isDark,
-                                    p.bgCanvas,
+                                    portraitBackdrop.currentEffectiveAtmosphereColor(),
                                     reduced);
                             heroStage.addView(
                                     immersiveBackdrop, new FrameLayout.LayoutParams(-1, -1));
@@ -1237,6 +1338,7 @@ final class MobileDetailScreen {
                     }
 
                     LinearLayout leftMetaCol = a.vertical();
+                    disableClippingCompat(leftMetaCol);
                     leftMetaCol.setPadding(leftPadL, a.dp(10), leftPadR, safeB + a.dp(28));
                     if (ratingScroll.getLayoutParams() instanceof LinearLayout.LayoutParams) {
                         ((LinearLayout.LayoutParams) ratingScroll.getLayoutParams()).gravity =
@@ -1262,7 +1364,7 @@ final class MobileDetailScreen {
                     hingeSpacer.setFocusable(false);
                     if (tabletLandTwoPane && !hasPhysicalHinge) {
                         View dividerLine = new View(a);
-                        dividerLine.setBackgroundColor(p.hairline);
+                        dividerLine.setBackgroundColor(0x24FFFFFF);
                         FrameLayout.LayoutParams dlp =
                                 new FrameLayout.LayoutParams(
                                         MobileTheme.hairlinePx(a), -1, Gravity.CENTER_HORIZONTAL);
@@ -1274,14 +1376,18 @@ final class MobileDetailScreen {
 
                     // Right Pane: Scrollable Routes, Episodes & Download (`detail-episodes`)
                     FrameLayout rightPane = new FrameLayout(a);
-                    lowerBody.setBackgroundColor(p.bgCanvas);
+                    disableClippingCompat(lowerBody);
+                    lowerBody.setBackgroundColor(Color.TRANSPARENT);
                     int rightTopPad =
                             playingInline ? (safeT + a.dp(14)) : (safeT + minTouch + a.dp(14));
-                    lowerBody.setPadding(
-                            a.dp(tabletLandTwoPane ? 8 : 12),
-                            rightTopPad,
-                            Math.max(hMargin, safeR + a.dp(tabletLandTwoPane ? 18 : 12)),
-                            safeB + a.dp(32));
+                    int rightPadL = a.dp(tabletLandTwoPane ? 8 : 12);
+                    int rightPadR =
+                            Math.max(hMargin, safeR + a.dp(tabletLandTwoPane ? 18 : 12));
+                    lowerBody.setPadding(rightPadL, rightTopPad, rightPadR, safeB + a.dp(32));
+                    episodeBleedLeftPx = rightPadL;
+                    episodeBleedRightPx = rightPadR;
+                    castBleedLeftPx = leftPadL;
+                    castBleedRightPx = leftPadR;
                     if (!loadingDetached[0]) {
                         lowerBody.addView(loadingState, new LinearLayout.LayoutParams(-1, -2));
                     }
@@ -1311,10 +1417,8 @@ final class MobileDetailScreen {
                     lastHeroCopyBaseLeftPad = leftPadL;
                     lastHeroCopyBaseRightPad = leftPadR;
                     lastHeroCentered = false;
-                    // On tablet landscape (and when playing inline), heroCopyCol sits on bgCanvas
-                    // rather than overlaid on dark hero artwork, so title ink follows theme.
-                    boolean titleOverDarkArtwork = !playingInline && !tabletLandTwoPane;
-                    lastHeroDarkBackdrop = titleOverDarkArtwork || p.isDark;
+                    // All two-pane detail postures share the dark poster-diffused cinema surface.
+                    lastHeroDarkBackdrop = true;
                     int twoPaneTitleMaxH =
                             (playingInline || tabletLandTwoPane)
                                     ? spec.detailHeroTitleMaxHeightPx
@@ -1361,7 +1465,7 @@ final class MobileDetailScreen {
                                     MobileImmersiveBackdropView.MODE_TABLETOP_TOP_MEDIA,
                                     MobileImmersiveBackdropView.SCRIM_NONE,
                                     p.isDark,
-                                    p.bgCanvas,
+                                    portraitBackdrop.currentEffectiveAtmosphereColor(),
                                     reduced);
                             heroStage.addView(
                                     immersiveBackdrop, new FrameLayout.LayoutParams(-1, -1));
@@ -1395,8 +1499,13 @@ final class MobileDetailScreen {
                     FrameLayout bottomPane = new FrameLayout(a);
                     int botPadL = Math.max(hMargin, safeL + a.dp(12));
                     int botPadR = Math.max(hMargin, safeR + a.dp(12));
-                    lowerBody.setBackgroundColor(p.bgCanvas);
+                    disableClippingCompat(lowerBody);
+                    lowerBody.setBackgroundColor(Color.TRANSPARENT);
                     lowerBody.setPadding(botPadL, a.dp(14), botPadR, safeB + a.dp(28));
+                    episodeBleedLeftPx = botPadL;
+                    episodeBleedRightPx = botPadR;
+                    castBleedLeftPx = botPadL;
+                    castBleedRightPx = botPadR;
 
                     heroCopyCol.setGravity(
                             spec.detailHeroTitleCentered
@@ -1439,14 +1548,14 @@ final class MobileDetailScreen {
                     lastHeroCopyBaseLeftPad = botPadL;
                     lastHeroCopyBaseRightPad = botPadR;
                     lastHeroCentered = spec.detailHeroTitleCentered;
-                    lastHeroDarkBackdrop = p.isDark;
+                    lastHeroDarkBackdrop = true;
                     configureDetailTitle(
                             Math.min(
                                     spec.detailHeroTitleMaxWidthPx,
                                     Math.max(a.dp(140), spec.windowWidthPx - botPadL - botPadR)),
                             spec.detailHeroTitleMaxHeightPx,
                             spec.detailHeroTitleCentered,
-                            p.isDark,
+                            true,
                             p.isDark,
                             spec.fontScale,
                             reduced);
@@ -1468,7 +1577,7 @@ final class MobileDetailScreen {
                     // heroStage owns the full sharp hero backdrop; keep PortraitBackdropView
                     // GONE (still attached for return-transition tag lookup) so its 84x126
                     // box-blurred layer never peeks behind or wastes GPU work.
-                    stageFrame.setBackgroundColor(p.bgCanvas);
+                    stageFrame.setBackgroundColor(portraitBackdrop.currentDeepFloorColor());
                     portraitBackdrop.setVisibility(
                             wideTablet && immersiveBackdrop != null ? View.GONE : View.VISIBLE);
                     stageFrame.addView(portraitBackdrop, new FrameLayout.LayoutParams(-1, -1));
@@ -1482,7 +1591,11 @@ final class MobileDetailScreen {
                                         ? MobileImmersiveBackdropView.SCRIM_BOTTOM_CENTER
                                         : MobileImmersiveBackdropView.SCRIM_LEFT_NARRATIVE;
                         immersiveBackdrop.configureAppearance(
-                                initDisp, initScrim, p.isDark, p.bgCanvas, reduced);
+                                initDisp,
+                                initScrim,
+                                p.isDark,
+                                portraitBackdrop.currentEffectiveAtmosphereColor(),
+                                reduced);
                         if (wideTablet) {
                             immersiveBackdrop.setVisibility(View.VISIBLE);
                             heroStage.addView(
@@ -1564,8 +1677,11 @@ final class MobileDetailScreen {
                         bodyLanes.setTag("detail-tablet-content-columns");
                         bodyLanes.setBaselineAligned(false);
                         bodyLanes.setGravity(Gravity.TOP);
+                        disableClippingCompat(bodyLanes);
                         detailMeta = a.vertical();
                         detailEpisodes = a.vertical();
+                        disableClippingCompat(detailMeta);
+                        disableClippingCompat(detailEpisodes);
                         LinearLayout.LayoutParams metaLp =
                                 new LinearLayout.LayoutParams(0, -2, 0.36f);
                         metaLp.rightMargin = a.dp(28);
@@ -1594,6 +1710,17 @@ final class MobileDetailScreen {
                             playingInline ? a.dp(4) : a.dp(10),
                             bodyRight,
                             safeB + a.dp(40));
+                    if (splitBody) {
+                        castBleedLeftPx = bodyLeft;
+                        castBleedRightPx = 0;
+                        episodeBleedLeftPx = 0;
+                        episodeBleedRightPx = bodyRight;
+                    } else {
+                        castBleedLeftPx = bodyLeft;
+                        castBleedRightPx = bodyRight;
+                        episodeBleedLeftPx = bodyLeft;
+                        episodeBleedRightPx = bodyRight;
+                    }
 
                     if (!embedPlayInHero) {
                         playBtnWrap.setVisibility(playingInline ? View.GONE : View.VISIBLE);
@@ -1777,6 +1904,8 @@ final class MobileDetailScreen {
             if (rebindArtworkAndLogo != null) {
                 rebindArtworkAndLogo.run();
             }
+            syncCinemaBackdropSurfaces();
+            syncHorizontalStripsBleed();
 
             // Deliberate, tactile Detail <-> Inline Mini-Player 120Hz GPU choreography:
             // anchored via OnPreDrawListener + postOnAnimation so player surface attachment never
@@ -2486,8 +2615,15 @@ final class MobileDetailScreen {
                 if (cardV != null) {
                     cardScroll.post(
                             () -> {
-                                int targetX =
-                                        Math.max(0, cardV.getLeft() - cardScroll.getPaddingLeft());
+                                int xInRow = 0;
+                                View cur = cardV;
+                                while (cur != null
+                                        && cur.getParent() != cardScroll
+                                        && cur.getParent() instanceof View) {
+                                    xInRow += cur.getLeft();
+                                    cur = (View) cur.getParent();
+                                }
+                                int targetX = Math.max(0, xInRow);
                                 if (smooth) cardScroll.smoothScrollTo(targetX, 0);
                                 else cardScroll.scrollTo(targetX, 0);
                             });
@@ -3688,6 +3824,15 @@ final class MobileDetailScreen {
             return computeDetailScrollDiffusion(seed, p.bgCanvas, p.isDark, 0f).softMistColor;
         }
 
+        DetailDiffusionPalette currentDiffusionPalette() {
+            MobileTheme.Palette p = MobileTheme.of(a);
+            int seed = lowerEdgeColor != 0 ? lowerEdgeColor : ambientColor;
+            float scrollMix =
+                    MobileHomePage.computeScrollBackgroundTransition(
+                            scrollOffsetPx, Math.max(1, posterWindowHeight));
+            return computeDetailScrollDiffusion(seed, p.bgCanvas, p.isDark, scrollMix);
+        }
+
         private boolean parallaxRegistered = false;
         private float depthNormX = 0f;
         private float depthNormY = 0f;
@@ -4600,6 +4745,9 @@ final class MobileDetailScreen {
                         a,
                         backdropView,
                         () -> {
+                            if (hostRef[0] != null) {
+                                hostRef[0].syncCinemaBackdropSurfaces();
+                            }
                             if (feedPortraitToImmersive[0] != null) {
                                 feedPortraitToImmersive[0].run();
                             }
@@ -4998,6 +5146,9 @@ final class MobileDetailScreen {
                                                     MobileImmersiveBackdropView.SCRIM_BOTTOM_CENTER;
                                         }
                                         backdropView.setLowerEdgeSeedColor(art.bottomEdgeColor);
+                                        if (liveH != null) {
+                                            liveH.syncCinemaBackdropSurfaces();
+                                        }
                                         int liveDetailAtmo =
                                                 backdropView.currentEffectiveAtmosphereColor();
                                         immersiveBackdrop.configureAppearance(
@@ -5433,6 +5584,7 @@ final class MobileDetailScreen {
         final LinearLayout playBtnWrap = a.vertical();
 
         final LinearLayout synopsisWrap = a.vertical();
+        disableClippingCompat(synopsisWrap);
 
         final TextView loadingState =
                 a.text(
@@ -5440,7 +5592,7 @@ final class MobileDetailScreen {
                                 ? "正在您已添加的订阅源中匹配播放资源…"
                                 : "正在加载剧集资源…",
                         13.5f,
-                        p.textSecondary);
+                        DETAIL_INK_SECONDARY);
         loadingState.setTag("detail-loading");
         loadingState.setGravity(Gravity.CENTER);
         loadingState.setPadding(a.dp(4), a.dp(24), a.dp(4), a.dp(16));
@@ -5582,6 +5734,7 @@ final class MobileDetailScreen {
                 lockedHomeHandoffArt[0] = true;
             }
             backdropView.setLowerEdgeSeedColor(posterHandoff.bottomEdgeColor);
+            host.syncCinemaBackdropSurfaces();
             posterHook.applyPosterBitmap(
                     hb, handoffAlreadyHd, handoffAlreadyHd && posterHandoff.fromImmersiveHero);
             if (immersiveBackdrop != null) {
@@ -6379,6 +6532,9 @@ final class MobileDetailScreen {
                                         new LinearLayout.LayoutParams(-1, -2);
                                 csLp.topMargin = a.dp(12);
                                 synopsisWrap.addView(castScroll, csLp);
+                                if (hostRef[0] != null) {
+                                    hostRef[0].syncHorizontalStripsBleed();
+                                }
                                 refreshCastStrip.run();
                             };
                     refreshSynopsisFromTmdb[0] =
@@ -6430,7 +6586,7 @@ final class MobileDetailScreen {
                             return;
                         }
                         sourceTopBtn.setText(curSite.name);
-                        TextView empty = a.text("暂未获取到可播放的剧集资源", 14, p.textSecondary);
+                        TextView empty = a.text("暂未获取到可播放的剧集资源", 14, DETAIL_INK_SECONDARY);
                         empty.setGravity(Gravity.CENTER);
                         empty.setPadding(a.dp(4), a.dp(20), a.dp(4), a.dp(20));
                         detailsBody.addView(empty, new LinearLayout.LayoutParams(-1, -2));
@@ -6710,7 +6866,7 @@ final class MobileDetailScreen {
                                 bmSummary = bmSummary + "（原线路或集数已变更，请在下方重选）";
                             }
                         }
-                        TextView bmInfo = a.text(bmSummary, 12, p.textSecondary);
+                        TextView bmInfo = a.text(bmSummary, 12, DETAIL_INK_SECONDARY);
                         bmInfo.setTag("detail-history-summary");
                         bmInfo.setSingleLine(true);
                         bmInfo.setEllipsize(TextUtils.TruncateAt.MIDDLE);
@@ -6830,7 +6986,7 @@ final class MobileDetailScreen {
                                                                 ? ""
                                                                 : (" · 来源：" + originName));
                                 if (bmInfoRef[0] == null) {
-                                    TextView bmInfo = a.text(lateSummary, 12, p.textSecondary);
+                                    TextView bmInfo = a.text(lateSummary, 12, DETAIL_INK_SECONDARY);
                                     bmInfo.setTag("detail-history-summary");
                                     bmInfo.setSingleLine(true);
                                     bmInfo.setEllipsize(TextUtils.TruncateAt.MIDDLE);
@@ -6884,6 +7040,7 @@ final class MobileDetailScreen {
 
                     LinearLayout episodePanel = a.vertical();
                     episodePanel.setTag("detail-episodes");
+                    disableClippingCompat(episodePanel);
                     detailsBody.addView(episodePanel, new LinearLayout.LayoutParams(-1, -2));
 
                     final Map<Integer, Cms.Video> discoveredSeasons = new TreeMap<>();
@@ -9753,6 +9910,7 @@ final class MobileDetailScreen {
                 bodyHost.addView(verticalGrid, new LinearLayout.LayoutParams(-1, -2));
             } else {
                 cardScroll = new HorizontalScrollView(a);
+                cardScroll.setTag("detail-episodes-still-scroll");
                 cardScroll.setHorizontalScrollBarEnabled(false);
                 disableClippingCompat(cardScroll);
                 selectionState.setCardScroll(cardScroll);
@@ -10066,6 +10224,7 @@ final class MobileDetailScreen {
         if (groupCount > 1) {
             a.gap(bodyHost, 10);
             HorizontalScrollView groupScroll = new HorizontalScrollView(a);
+            groupScroll.setTag("detail-episodes-group-scroll");
             groupScroll.setHorizontalScrollBarEnabled(false);
             disableClippingCompat(groupScroll);
             groupScroll.setPadding(a.dp(2), a.dp(4), a.dp(2), a.dp(4));
@@ -10081,13 +10240,17 @@ final class MobileDetailScreen {
                         descending
                                 ? (total - g * 50) + " · " + Math.max(1, total - gEnd + 1)
                                 : gStart + " · " + gEnd;
-                TextView tab = a.text(label, 12.5f, selectedGroup ? p.accentOnFill : p.textPrimary);
+                TextView tab =
+                        a.text(
+                                label,
+                                12.5f,
+                                selectedGroup ? p.accentOnFill : DETAIL_INK_PRIMARY);
                 tab.setTypeface(null, Typeface.BOLD);
                 tab.setPadding(a.dp(15), a.dp(6), a.dp(15), a.dp(6));
                 tab.setBackground(
                         selectedGroup
-                                ? MobileTheme.accentPillBg(a, 999)
-                                : MobileTheme.subtleBg(a, 999));
+                                ? MobileTheme.accentPillBg(a, 999f)
+                                : detailPosterChipBg(a, false, 999f));
                 MobileMotion.bindPress(tab, 0.94f);
                 tab.setOnClickListener(
                         v ->
@@ -10106,6 +10269,11 @@ final class MobileDetailScreen {
                 groupRow.addView(tab, lp);
             }
             bodyHost.addView(groupScroll, new LinearLayout.LayoutParams(-1, -2));
+        }
+
+        DetailPostureHost activeDetailHost = sActiveHost.get();
+        if (activeDetailHost != null && activeDetailHost.a == a) {
+            activeDetailHost.syncHorizontalStripsBleed();
         }
 
         if (activeEpIdx >= 0 && (activeEpIdx > 0 || lineMatchesBookmark)) {

@@ -466,8 +466,10 @@ public final class MobilePostureLayout {
                     w >= h);
         }
 
-        // Priority 3: Low-height landscape (safeH < 480dp && w > h) with explicit capacity check.
-        if (usableHDp < 480f && w > h) {
+        // Priority 3: Low-height landscape (window h < 480dp && w > h) with explicit capacity
+        // check. Full-screen tablets (hDp >= 480dp, e.g. 960x600dp / 1024x640dp) must NEVER be
+        // demoted into phone low-height landscape when floating top/bottom overlay bars are passed.
+        if (hDp < 480f && w > h) {
             final float gapDp = 16f;
             final float availWDp = Math.max(0f, usableWDp - gapDp);
             final float leftColDp = availWDp * 0.44f;
@@ -1012,22 +1014,28 @@ public final class MobilePostureLayout {
                     false);
         }
 
-        // Priority 8: Wide foldable cover screen (e.g. 466x880dp) — compact single-column.
-        if (wDp >= 430f && wDp < 600f && aspect >= 0.50f && aspect < 0.96f) {
+        // Priority 8: Wide foldable cover screen (e.g. 466x880dp, 440x707dp) & 1:1 compact square
+        // outer cover screens (e.g. Pura X / flip 380x380dp..392x410dp) — compact single-column.
+        boolean compactSquareCover = wDp < 600f && hDp < 540f && aspect >= 0.72f;
+        if ((wDp >= 430f && wDp < 600f && aspect >= 0.50f && aspect < 0.96f)
+                || compactSquareCover) {
+            float minHeroDp = compactSquareCover ? 210f : 380f;
+            float maxHeroDp = compactSquareCover ? 300f : 520f;
+            float maxDetailHeroDp = compactSquareCover ? 300f : 528f;
             int homeHeroH =
                     capToSafeHeight(
                             clampSafe(
                                     Math.round(h * 0.56f),
-                                    dpToPx(380f, density),
-                                    dpToPx(520f, density)),
+                                    dpToPx(minHeroDp, density),
+                                    dpToPx(maxHeroDp, density)),
                             safeRect.height(),
                             density);
             int detailHeroH =
                     capToSafeHeight(
                             clampSafe(
                                     Math.round(h * 0.57f),
-                                    dpToPx(380f, density),
-                                    dpToPx(528f, density)),
+                                    dpToPx(minHeroDp, density),
+                                    dpToPx(maxDetailHeroDp, density)),
                             safeRect.height(),
                             density);
             int titleMaxW =
