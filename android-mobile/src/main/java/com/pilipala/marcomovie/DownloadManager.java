@@ -1549,13 +1549,52 @@ final class DownloadManager {
     // ---------------------------------------------------------------------
 
     private static final Pattern CONTENT_RANGE =
-            Pattern.compile("(?i)bytes +([0-9]+)-([0-9]+)/([0-9]+)");
+            Pattern.compile("(?i)bytes[ =]+([0-9]+)-([0-9]+)/([0-9]+|\\*)");
 
     /** Require an exact slice of a known representation, not merely an HTTP 206. */
     private static boolean validSlice(
             HttpURLConnection c, long start, long length, long expectedTotal) throws IOException {
         if (length <= 0) return false;
         return parseValidSliceLength(c, start, expectedTotal) == length;
+    }
+
+    /**
+     * Parses and validates a {@code Content-Range} header starting at {@code expectedStart}.
+     * Returns {@code long[] { start, end, total, sliceLength }} (where {@code total == -1L} only
+     * when {@code /*} is reported on a fresh {@code expectedStart == 0} stream), or {@code null} if
+     * missing, misaligned, or mismatched against {@code Content-Length}.
+     */
+    static long[] parseValidatedContentRange(
+            String contentRangeHeader,
+            String contentLengthHeader,
+            long expectedStart,
+            long expectedTotal,
+            boolean allowUnknownTotalAtZero) {
+        if (expectedStart < 0) return null;
+        Matcher m = CONTENT_RANGE.matcher(text(contentRangeHeader).trim());
+        if (!m.matches()) return null;
+        long start = number(m.group(1));
+        long end = number(m.group(2));
+        String totalToken = m.group(3);
+        if (start != expectedStart || end < start) return null;
+        long total;
+        if ("*".equals(totalToken)) {
+            if (!allowUnknownTotalAtZero || expectedStart != 0L || expectedTotal >= 0L) {
+                return null;
+            }
+            total = -1L;
+        } else {
+            total = number(totalToken);
+            if (total <= 0 || end >= total) return null;
+            if (expectedTotal >= 0 && total != expectedTotal) return null;
+        }
+        long sliceLength = (end - start) + 1L;
+        if (sliceLength <= 0) return null;
+        if (contentLengthHeader != null && !contentLengthHeader.trim().isEmpty()) {
+            long declared = number(contentLengthHeader);
+            if (declared != sliceLength) return null;
+        }
+        return new long[] {start, end, total, sliceLength};
     }
 
     /**
@@ -1568,18 +1607,14 @@ final class DownloadManager {
     private static long parseValidSliceLength(
             HttpURLConnection c, long expectedStart, long expectedTotal) throws IOException {
         if (c.getResponseCode() != 206 || expectedStart < 0) return -1L;
-        Matcher m = CONTENT_RANGE.matcher(text(c.getHeaderField("Content-Range")));
-        if (!m.matches()) return -1L;
-        long start = number(m.group(1));
-        long end = number(m.group(2));
-        long total = number(m.group(3));
-        if (start != expectedStart || total <= 0 || end < start || end >= total) return -1L;
-        if (expectedTotal >= 0 && total != expectedTotal) return -1L;
-        long sliceLength = (end - start) + 1L;
-        if (sliceLength <= 0) return -1L;
-        String declared = c.getHeaderField("Content-Length");
-        if (declared != null && number(declared) != sliceLength) return -1L;
-        return sliceLength;
+        long[] parsed =
+                parseValidatedContentRange(
+                        c.getHeaderField("Content-Range"),
+                        c.getHeaderField("Content-Length"),
+                        expectedStart,
+                        expectedTotal,
+                        expectedStart == 0L && expectedTotal < 0L);
+        return parsed == null ? -1L : parsed[3];
     }
 
     private static boolean matchesValidatorHeaders(
@@ -1587,8 +1622,12 @@ final class DownloadManager {
         if (validator == null || !validator.matches(c.getURL(), entryAddress)) return false;
         String respTag = text(c.getHeaderField("ETag"));
         if (!validator.tag.isEmpty()) {
-            if (!validator.tag.equals(c.getHeaderField("ETag"))) return false;
-        } else if (!respTag.isEmpty()) {
+            if (strongTag(validator.tag)) {
+                if (!validator.tag.equals(respTag)) return false;
+            } else if (!respTag.isEmpty() && strongTag(respTag) && !validator.tag.equals(respTag)) {
+                return false;
+            }
+        } else if (!respTag.isEmpty() && strongTag(respTag)) {
             return false;
         }
         String respLm = text(c.getHeaderField("Last-Modified"));
@@ -1729,6 +1768,12 @@ final class DownloadManager {
                 offset = 0;
                 try {
                     c = open(run, address, null);
+                    // Some CatVod / GoProxy spider adapters expect Range: bytes=0- to populate
+                    // Content-Range and return bare 206 without Content-Range when Range is absent.
+                    if (c.getResponseCode() == 206 && c.getHeaderField("Content-Range") == null) {
+                        release(run, c);
+                        c = open(run, address, "bytes=0-");
+                    }
                 } catch (HttpStatusException e) {
                     if (!shouldRetryWithZeroRange(run, address, e.status)) throw e;
                     try {
@@ -1844,26 +1889,35 @@ final class DownloadManager {
             }
         } else {
             start = 0;
-            if (status == 200 && c.getHeaderField("Content-Range") == null) {
+            String rawCr = c.getHeaderField("Content-Range");
+            if (status == 200 && rawCr == null) {
                 total = number(c.getHeaderField("Content-Length"));
                 if (total == 0 || (total < 0 && c.getHeaderField("Content-Length") != null)) {
                     throw new DownloadException("视频长度无效");
                 }
                 expectedSliceBytes = total;
-            } else if (status == 206) {
-                long sliceLen = parseValidSliceLength(c, 0L, -1L);
-                if (sliceLen <= 0) {
+            } else if ((status == 206 || status == 200) && rawCr != null) {
+                // Accept 0-based Content-Range on both 206 and spider/CDN 200 responses while
+                // strictly rejecting any unsolicited non-zero byte offset.
+                long[] parsedCr =
+                        parseValidatedContentRange(
+                                rawCr, c.getHeaderField("Content-Length"), 0L, -1L, true);
+                if (parsedCr == null) {
                     throw new DownloadException("服务器未返回完整视频");
                 }
-                Matcher m = CONTENT_RANGE.matcher(text(c.getHeaderField("Content-Range")));
-                if (!m.matches()) {
-                    throw new DownloadException("服务器未返回完整视频");
-                }
-                total = number(m.group(3));
-                if (total <= 0) {
+                total = parsedCr[2];
+                if (total == 0L) {
                     throw new DownloadException("视频长度无效");
                 }
-                expectedSliceBytes = sliceLen;
+                expectedSliceBytes = parsedCr[3];
+            } else if (status == 206) {
+                // 3-element CatVod Spider Proxy tuple (new Object[]{206, mime, stream}) that omits
+                // Content-Range even on Range: bytes=0- starts at byte 0 of the stream.
+                total = number(c.getHeaderField("Content-Length"));
+                if (total == 0 || (total < 0 && c.getHeaderField("Content-Length") != null)) {
+                    throw new DownloadException("视频长度无效");
+                }
+                expectedSliceBytes = total;
             } else {
                 throw new DownloadException("服务器未返回完整视频");
             }

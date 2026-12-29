@@ -1015,7 +1015,21 @@ public final class LocalProxy implements Closeable {
                 return false;
             }
             if (isJs && code == 206 && method.equals("HEAD")) contentLength = cr[1] - cr[0] + 1;
-            if (isJs && code == 200) extraHeaders.remove("Content-Range");
+            if (isJs && code == 200) {
+                extraHeaders.remove("Content-Range");
+            } else if (!isJs && code == 200 && cr != null) {
+                if (cr[0] == 0L && cr[2] > 0L && cr[1] == cr[2] - 1L) {
+                    // Full-representation 0..(total-1)/total wrapped in HTTP 200 by a JAR spider:
+                    // drop Content-Range so standard HTTP 200 clients see clean full-body headers.
+                    extraHeaders.remove("Content-Range");
+                    cr = null;
+                    contentRange = null;
+                } else if (cr[0] == 0L && cr[2] > 0L && cr[1] < cr[2] - 1L) {
+                    // Partial chunk 0..chunkEnd/total wrapped in HTTP 200 by a JAR spider: promote
+                    // to 206 Partial Content so chunk chaining / Range continuation completes!
+                    code = 206;
+                }
+            }
 
             long[] reqRange = parseClientRangeSpec(headers.get("range"));
             boolean isSuffixReq = reqRange != null && reqRange[2] == 1L;

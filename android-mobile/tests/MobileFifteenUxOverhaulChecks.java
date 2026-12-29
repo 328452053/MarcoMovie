@@ -1773,5 +1773,62 @@ public final class MobileFifteenUxOverhaulChecks {
                         && moduleSheetSrc.contains("mm-go-silent")
                         && cspSrc.contains("GO_DAEMON_SHAS"),
                 "Round12 #9: Go Service Managed Module pins daemon JARs, mirrors/restores ELF binaries across cache sweeps, silences loading Toast spam, bridges CatVod Runtime/proxyUrl, and exposes Module Manager controls");
+
+        // Round13 #1: Inline Mini-Player deduplicated upper HUD + icon-only lower companion bar
+        String latestInlineSrc = readUtf8(new File(srcRoot, "MobileInlinePlayer.java"));
+        String latestDetailSrc = readUtf8(new File(srcRoot, "MobileDetailScreen.java"));
+        check(
+                !latestInlineSrc.contains("miniWinBtn.setTag(\"inline-mini-window\")")
+                        && !latestInlineSrc.contains("moreBtn.setTag(\"inline-settings\")")
+                        && !latestDetailSrc.contains("mini-companion-fullscreen")
+                        && !latestDetailSrc.contains("dmOn[0] ? \"弹幕 开\" : \"弹幕 关\"")
+                        && latestDetailSrc.contains("mini-companion-danmaku")
+                        && latestDetailSrc.contains("mini-companion-speed")
+                        && latestDetailSrc.contains("mini-companion-subtitle")
+                        && latestDetailSrc.contains("mini-companion-short")
+                        && latestDetailSrc.contains("mini-companion-pip")
+                        && latestDetailSrc.contains("mini-companion-cast")
+                        && latestDetailSrc.contains("mini-companion-more"),
+                "Round13 #1: Inline mini-player keeps upper video stage minimal and moves non-duplicated controls to icon-only lower companion bar");
+
+        // Round13 #2: DownloadManager Content-Range 200/206 & unknown-total /* compatibility while
+        // rejecting non-zero unsolicited offsets
+        long[] cr200Full =
+                DownloadManager.parseValidatedContentRange(
+                        "bytes 0-367286125/367286126", "367286126", 0L, -1L, true);
+        long[] crEqSyntax =
+                DownloadManager.parseValidatedContentRange(
+                        "bytes=0-10485759/367286126", "10485760", 0L, -1L, true);
+        long[] crUnknownTotal =
+                DownloadManager.parseValidatedContentRange("bytes 0-4095/*", "4096", 0L, -1L, true);
+        long[] crBadNonZero =
+                DownloadManager.parseValidatedContentRange(
+                        "bytes 1024-4095/4096", "3072", 0L, -1L, true);
+        check(
+                cr200Full != null
+                        && cr200Full[2] == 367286126L
+                        && cr200Full[3] == 367286126L
+                        && crEqSyntax != null
+                        && crEqSyntax[3] == 10485760L
+                        && crUnknownTotal != null
+                        && crUnknownTotal[2] == -1L
+                        && crUnknownTotal[3] == 4096L
+                        && crBadNonZero == null,
+                "Round13 #2: DownloadManager validates 0-based Content-Range across 200/206, bytes= syntax, and /* streams while rejecting non-zero offsets");
+
+        // Round13 #3: Large collapsible 选集 heading + compact season badge + popover bubble
+        MobileDetailScreen.SeasonMeta s2Meta = MobileDetailScreen.parseSeasonMeta("恋爱兄妹 第二季");
+        java.util.Map<Integer, String> sLabels = new java.util.LinkedHashMap<>();
+        sLabels.put(1, "第 1 季");
+        sLabels.put(2, "第 2 季");
+        String compactS2 = MobileDetailScreen.formatCompactSeasonBadgeLabel(s2Meta, sLabels);
+        check(
+                "第2季".equals(compactS2)
+                        && !compactS2.contains("共")
+                        && latestDetailSrc.contains("detail-episodes-collapse-toggle")
+                        && latestDetailSrc.contains("episodesSectionCollapsed")
+                        && latestDetailSrc.contains("detail-season-popover-bubble")
+                        && latestDetailSrc.contains("showSeasonPopoverBubble("),
+                "Round13 #3: Detail 选集 uses large collapsible heading, compact season badge ('第2季'), and anchored season popover bubble");
     }
 }

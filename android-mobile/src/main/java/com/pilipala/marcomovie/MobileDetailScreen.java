@@ -2909,6 +2909,7 @@ final class MobileDetailScreen {
     static final int EP_FLOW_HORIZONTAL = 0;
     static final int EP_FLOW_VERTICAL = 1;
     private static boolean episodeLayoutPanelOpen = false;
+    private static boolean episodesSectionCollapsed = false;
     private static Runnable sActiveScrapeRefreshCallback = null;
     private static final List<TmdbService.CastCredit> activeTmdbCastCredits = new ArrayList<>();
 
@@ -4682,6 +4683,8 @@ final class MobileDetailScreen {
         final int minTouchPx =
                 Math.max(a.dp(48), initSpec != null ? initSpec.minTouchTargetPx : a.dp(48));
 
+        episodeLayoutPanelOpen = false;
+        episodesSectionCollapsed = false;
         activeTmdbId = 0;
         activeTmdbIsTv = true;
         activeTmdbVideoKey = "";
@@ -6023,6 +6026,8 @@ final class MobileDetailScreen {
                                 ratingState.mdblistSettled = false;
                                 mdblistLookupKey[0] = "";
                                 rerenderRatingsRef[0].run();
+                                episodeLayoutPanelOpen = false;
+                                episodesSectionCollapsed = false;
                                 activeTmdbId = 0;
                                 activeTmdbVideoKey = tmdbVideoKey(curSite, v);
                                 activeDoubanId = WatchHistory.sanitizeDoubanId(v.doubanId);
@@ -9235,19 +9240,62 @@ final class MobileDetailScreen {
         LinearLayout leftHeadingCluster = a.row();
         leftHeadingCluster.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView episodesHeadingTv = a.text("选集", 20f, DETAIL_INK_PRIMARY);
+        LinearLayout episodesCollapseToggle = a.row();
+        episodesCollapseToggle.setTag("detail-episodes-collapse-toggle");
+        episodesCollapseToggle.setGravity(Gravity.CENTER_VERTICAL);
+        episodesCollapseToggle.setContentDescription(
+                episodesSectionCollapsed ? "展开选集列表" : "收起选集列表");
+        MobileMotion.bindPress(episodesCollapseToggle, 0.95f);
+
+        TextView episodesHeadingTv = a.text("选集", 22.5f, DETAIL_INK_PRIMARY);
         episodesHeadingTv.setTag("detail-episodes-heading");
         episodesHeadingTv.setTypeface(null, Typeface.BOLD);
         episodesHeadingTv.setSingleLine(true);
-        leftHeadingCluster.addView(episodesHeadingTv);
+        episodesCollapseToggle.addView(episodesHeadingTv);
 
-        // Small Multi-Season Drawer Capsule right next to "选集" (hidden unless >= 2 seasons exist)
+        MobileIcons.IconView collapseChev =
+                MobileIcons.create(a, MobileIcons.IC_CHEVRON_DOWN, 13.5f, DETAIL_INK_SECONDARY);
+        collapseChev.setStrokeWidthUnits(2.2f);
+        collapseChev.setRotation(episodesSectionCollapsed ? -90f : 0f);
+        LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(a.dp(13.5f), a.dp(13.5f));
+        ccLp.leftMargin = a.dp(3);
+        episodesCollapseToggle.addView(collapseChev, ccLp);
+
+        if (episodesSectionCollapsed && total > 1) {
+            TextView foldedCountTv = a.text(total + "集", 11f, DETAIL_INK_TERTIARY);
+            foldedCountTv.setTypeface(null, Typeface.BOLD);
+            foldedCountTv.setSingleLine(true);
+            foldedCountTv.setPadding(a.dp(4), 0, 0, 0);
+            episodesCollapseToggle.addView(foldedCountTv);
+        }
+
+        episodesCollapseToggle.setOnClickListener(
+                v -> {
+                    episodesSectionCollapsed = !episodesSectionCollapsed;
+                    if (episodesSectionCollapsed) {
+                        episodeLayoutPanelOpen = false;
+                    }
+                    renderMobileEpisodes(
+                            a,
+                            site,
+                            video,
+                            safeLineIdx,
+                            safePage,
+                            panel,
+                            remembered,
+                            discoveredSeasons,
+                            discoveredLabels);
+                });
+        leftHeadingCluster.addView(episodesCollapseToggle);
+
+        // Compact Multi-Season Superscript Badge right next to "选集" (shows e.g. "第2季 ▾" only,
+        // opening an anchored popover bubble on tap without squeezing the download button!)
         LinearLayout seasonBtn = a.row();
         seasonBtn.setTag("detail-season-picker");
         seasonBtn.setGravity(Gravity.CENTER_VERTICAL);
-        seasonBtn.setPadding(a.dp(9), a.dp(4), a.dp(8), a.dp(4));
-        seasonBtn.setBackground(detailPosterChipBg(a, false, 999f));
-        MobileMotion.bindPress(seasonBtn, 0.96f);
+        seasonBtn.setPadding(a.dp(7), a.dp(2.5f), a.dp(5.5f), a.dp(2.5f));
+        seasonBtn.setBackground(detailPosterChipBg(a, true, 999f));
+        MobileMotion.bindPress(seasonBtn, 0.94f);
         if (discoveredSeasons.size() > 1) {
             populateSmallSeasonDrawerButton(
                     a, p, seasonBtn, site, video, curSeason, discoveredSeasons, discoveredLabels);
@@ -9256,7 +9304,7 @@ final class MobileDetailScreen {
             seasonBtn.setVisibility(View.GONE);
         }
         LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(-2, -2);
-        sbLp.leftMargin = a.dp(8);
+        sbLp.leftMargin = a.dp(6);
         leftHeadingCluster.addView(seasonBtn, sbLp);
 
         final int iconBtnSize = a.dp(34);
@@ -9283,7 +9331,7 @@ final class MobileDetailScreen {
                     v -> MobileDownloads.pick(a, site, video, line, dlEp, dlEpIdx, dlEpName, true));
             LinearLayout.LayoutParams dlLp =
                     new LinearLayout.LayoutParams(iconBtnSize, iconBtnSize);
-            dlLp.leftMargin = a.dp(8);
+            dlLp.leftMargin = a.dp(6);
             leftHeadingCluster.addView(downloadIconBtn, dlLp);
         }
 
@@ -9378,7 +9426,8 @@ final class MobileDetailScreen {
                             discoveredSeasons,
                             discoveredLabels);
                 });
-        sortBtn.setVisibility(multiEpisode ? View.VISIBLE : View.GONE);
+        sortBtn.setVisibility(
+                (multiEpisode && !episodesSectionCollapsed) ? View.VISIBLE : View.GONE);
         LinearLayout.LayoutParams sortLp = new LinearLayout.LayoutParams(iconBtnSize, iconBtnSize);
         sortLp.rightMargin = iconGap;
         headerRow.addView(sortBtn, sortLp);
@@ -9428,7 +9477,8 @@ final class MobileDetailScreen {
                             discoveredSeasons,
                             discoveredLabels);
                 });
-        layoutToggleBtn.setVisibility(multiEpisode ? View.VISIBLE : View.GONE);
+        layoutToggleBtn.setVisibility(
+                (multiEpisode && !episodesSectionCollapsed) ? View.VISIBLE : View.GONE);
         LinearLayout.LayoutParams layoutLp =
                 new LinearLayout.LayoutParams(iconBtnSize, iconBtnSize);
         layoutLp.rightMargin = iconGap;
@@ -9459,6 +9509,10 @@ final class MobileDetailScreen {
                                 discoveredLabels));
         allGridBtn.setVisibility(multiEpisode ? View.VISIBLE : View.GONE);
         headerRow.addView(allGridBtn, new LinearLayout.LayoutParams(iconBtnSize, iconBtnSize));
+
+        if (episodesSectionCollapsed) {
+            return;
+        }
 
         // 1c. Media Specification Badges Strip (honors MEDIA_BADGE_ENABLED &
         // MEDIA_BADGE_SHOW_IN_CARDS)
@@ -10572,44 +10626,196 @@ final class MobileDetailScreen {
                         true);
     }
 
-    private static void showSeasonPickerDialog(
-            MainActivity a,
-            Cms.Site site,
-            Cms.Video currentVideo,
-            SeasonMeta curSeason,
-            Map<Integer, Cms.Video> discoveredSeasons,
-            Map<Integer, String> discoveredLabels) {
-        final List<Integer> seasonNums = new ArrayList<>(discoveredSeasons.keySet());
-        String[] items = new String[seasonNums.size()];
-        int checkedIdx = 0;
-        for (int i = 0; i < seasonNums.size(); i++) {
-            int sNum = seasonNums.get(i);
-            Cms.Video vid = discoveredSeasons.get(sNum);
-            String sLabel = discoveredLabels.get(sNum);
-            String rem =
-                    (vid != null && vid.remarks != null && !vid.remarks.trim().isEmpty())
-                            ? " · " + vid.remarks.trim()
-                            : "";
-            items[i] = sLabel + "  (" + (vid != null ? vid.title : currentVideo.title) + rem + ")";
-            if ((vid != null && Objects.equals(vid.id, currentVideo.id))
-                    || sNum == curSeason.seasonNumber) {
-                checkedIdx = i;
+    static String formatCompactSeasonBadgeLabel(
+            SeasonMeta curMeta, Map<Integer, String> discoveredLabels) {
+        String raw = null;
+        if (curMeta != null) {
+            if (discoveredLabels != null && curMeta.seasonNumber > 0) {
+                raw = discoveredLabels.get(curMeta.seasonNumber);
+            }
+            if ((raw == null || raw.trim().isEmpty())
+                    && curMeta.seasonLabel != null
+                    && !curMeta.seasonLabel.trim().isEmpty()) {
+                raw = curMeta.seasonLabel;
+            }
+            if ((raw == null || raw.trim().isEmpty()) && curMeta.seasonNumber > 0) {
+                raw = "第" + curMeta.seasonNumber + "季";
             }
         }
-        String title = seasonNums.size() > 1 ? "选择季数（共 " + seasonNums.size() + " 季）" : "选择季数";
-        UiWidgets.showDrawerPicker(
-                a,
-                title,
-                "切换同系列关联季数",
-                items,
-                checkedIdx,
-                which -> {
-                    int sNum = seasonNums.get(which);
-                    Cms.Video target = discoveredSeasons.get(sNum);
-                    if (target != null && !Objects.equals(target.id, currentVideo.id)) {
-                        show(a, site, target, null);
-                    }
-                });
+        if (raw == null || raw.trim().isEmpty()) {
+            return "选季";
+        }
+        String compact = raw.replaceAll("\\s+", "");
+        int dot = compact.indexOf('·');
+        if (dot > 0) compact = compact.substring(0, dot);
+        return compact.length() > 6 ? compact.substring(0, 6) : compact;
+    }
+
+    private static void showSeasonPopoverBubble(
+            final MainActivity a,
+            final View anchorView,
+            final Cms.Site site,
+            final Cms.Video currentVideo,
+            final SeasonMeta curSeason,
+            final Map<Integer, Cms.Video> discoveredSeasons,
+            final Map<Integer, String> discoveredLabels) {
+        if (a == null
+                || a.isFinishing()
+                || discoveredSeasons == null
+                || discoveredSeasons.isEmpty()) return;
+        final MobileTheme.Palette p = MobileTheme.of(a);
+        final List<Integer> seasonNums = new ArrayList<>(discoveredSeasons.keySet());
+        final Dialog dlg = new Dialog(a);
+        dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+
+        LinearLayout card = a.vertical();
+        card.setTag("detail-season-popover-bubble");
+        card.setPadding(a.dp(6), a.dp(6), a.dp(6), a.dp(6));
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(p.isDark ? 0xF21A1F2D : 0xFAFFFFFF);
+        cardBg.setCornerRadius(a.dp(15f));
+        cardBg.setStroke(
+                Math.max(1, MobileTheme.hairlinePx(a)), p.isDark ? 0x36FFFFFF : 0x1E0F172A);
+        card.setBackground(cardBg);
+        UiCompat.setElevation(card, a.dp(16));
+
+        TextView headerTv = a.text("选择季数 · 共 " + seasonNums.size() + " 季", 11f, p.textTertiary);
+        headerTv.setTypeface(null, Typeface.BOLD);
+        headerTv.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
+        card.addView(headerTv, new LinearLayout.LayoutParams(-1, -2));
+
+        android.widget.ScrollView listScroll = new android.widget.ScrollView(a);
+        listScroll.setVerticalScrollBarEnabled(false);
+        LinearLayout listCol = a.vertical();
+        for (int i = 0; i < seasonNums.size(); i++) {
+            final int sNum = seasonNums.get(i);
+            final Cms.Video vid = discoveredSeasons.get(sNum);
+            String rawLabel = discoveredLabels != null ? discoveredLabels.get(sNum) : null;
+            if (rawLabel == null || rawLabel.trim().isEmpty()) {
+                rawLabel = "第 " + sNum + " 季";
+            }
+            final boolean isSelected =
+                    (vid != null && currentVideo != null && Objects.equals(vid.id, currentVideo.id))
+                            || (curSeason != null && sNum == curSeason.seasonNumber);
+
+            LinearLayout row = a.row();
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(a.dp(10), a.dp(8), a.dp(10), a.dp(8));
+            if (isSelected) {
+                GradientDrawable selBg = new GradientDrawable();
+                selBg.setColor(MobileTheme.withAlpha(p.accent, p.isDark ? 0x2E : 0x1A));
+                selBg.setCornerRadius(a.dp(10f));
+                row.setBackground(selBg);
+            } else {
+                MobileSectionGroup.bindPressHighlight(row, p.bgPressed);
+            }
+
+            LinearLayout textCol = a.vertical();
+            TextView sTv = a.text(rawLabel.trim(), 13.2f, isSelected ? p.accent : p.textPrimary);
+            sTv.setTypeface(null, Typeface.BOLD);
+            sTv.setSingleLine(true);
+            sTv.setEllipsize(TextUtils.TruncateAt.END);
+            textCol.addView(sTv);
+
+            String rem = (vid != null && vid.remarks != null) ? vid.remarks.trim() : "";
+            if (!rem.isEmpty()) {
+                TextView remTv = a.text(rem, 10.6f, p.textSecondary);
+                remTv.setSingleLine(true);
+                remTv.setEllipsize(TextUtils.TruncateAt.END);
+                remTv.setPadding(0, a.dp(1), 0, 0);
+                textCol.addView(remTv);
+            }
+            row.addView(textCol, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            if (isSelected) {
+                MobileIcons.IconView chk =
+                        MobileIcons.create(a, MobileIcons.IC_CHECK, 14.5f, p.accent);
+                chk.setStrokeWidthUnits(2.3f);
+                LinearLayout.LayoutParams clp =
+                        new LinearLayout.LayoutParams(a.dp(14.5f), a.dp(14.5f));
+                clp.leftMargin = a.dp(8);
+                row.addView(chk, clp);
+            }
+
+            MobileMotion.bindPress(row, 0.97f);
+            row.setOnClickListener(
+                    v -> {
+                        dlg.dismiss();
+                        if (vid != null
+                                && (currentVideo == null
+                                        || !Objects.equals(vid.id, currentVideo.id))) {
+                            show(a, site, vid, null);
+                        }
+                    });
+            listCol.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        }
+        listScroll.addView(listCol, new android.widget.ScrollView.LayoutParams(-1, -2));
+        int estListH = Math.min(a.dp(248), seasonNums.size() * a.dp(46));
+        card.addView(
+                listScroll,
+                new LinearLayout.LayoutParams(-1, seasonNums.size() > 5 ? estListH : -2));
+
+        int screenW =
+                a.windowWidth() > 0
+                        ? a.windowWidth()
+                        : a.getResources().getDisplayMetrics().widthPixels;
+        int screenH =
+                a.windowHeight() > 0
+                        ? a.windowHeight()
+                        : a.getResources().getDisplayMetrics().heightPixels;
+        int bubbleW = Math.min(a.dp(212), Math.max(a.dp(168), screenW - a.dp(32)));
+
+        FrameLayout host = new FrameLayout(a);
+        host.setOnClickListener(v -> dlg.dismiss());
+        int[] loc = new int[2];
+        if (anchorView != null) {
+            anchorView.getLocationOnScreen(loc);
+        }
+        int anchorW = anchorView != null ? anchorView.getWidth() : a.dp(56);
+        int anchorH = anchorView != null ? anchorView.getHeight() : a.dp(24);
+        int estTotalH = estListH + a.dp(38);
+        boolean flipAbove =
+                anchorView != null
+                        && (loc[1] + anchorH + a.dp(6) + estTotalH > screenH - a.dp(24))
+                        && (loc[1] - estTotalH - a.dp(6) > a.dp(36));
+        int leftX = Math.max(a.dp(12), Math.min(screenW - bubbleW - a.dp(12), loc[0] - a.dp(8)));
+        int topY =
+                flipAbove
+                        ? Math.max(a.dp(24), loc[1] - estTotalH - a.dp(6))
+                        : Math.max(a.dp(36), loc[1] + anchorH + a.dp(6));
+
+        FrameLayout.LayoutParams cardLp =
+                new FrameLayout.LayoutParams(bubbleW, -2, Gravity.TOP | Gravity.LEFT);
+        cardLp.leftMargin = leftX;
+        cardLp.topMargin = topY;
+        host.addView(card, cardLp);
+
+        dlg.setContentView(host, new ViewGroup.LayoutParams(-1, -1));
+        android.view.Window win = dlg.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x22000000));
+            win.setLayout(-1, -1);
+            win.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        }
+        if (!MobileMotion.isReduced(a)) {
+            float pivotX =
+                    Math.max(
+                            a.dp(18),
+                            Math.min(bubbleW - a.dp(18), (loc[0] + anchorW * 0.5f) - leftX));
+            card.setPivotX(pivotX);
+            card.setPivotY(flipAbove ? estTotalH : 0f);
+            card.setAlpha(0f);
+            card.setScaleX(0.86f);
+            card.setScaleY(0.86f);
+            card.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(165L)
+                    .setInterpolator(MotionTokens.createDecelerateInterpolator())
+                    .start();
+        }
+        dlg.show();
     }
 
     private static void showAllEpisodesDialog(
@@ -10926,25 +11132,26 @@ final class MobileDetailScreen {
             final Map<Integer, Cms.Video> bySeason,
             final Map<Integer, String> labels) {
         seasonBtn.removeAllViews();
-        String label =
-                (curMeta != null && curMeta.seasonLabel != null && !curMeta.seasonLabel.isEmpty())
-                        ? curMeta.seasonLabel
-                        : "切换季";
-        TextView seasonTitle = a.text(label + " · 共" + bySeason.size() + "季", 11.8f, p.textPrimary);
+        String compactBadge = formatCompactSeasonBadgeLabel(curMeta, labels);
+        seasonBtn.setContentDescription(compactBadge + "（共" + bySeason.size() + "季，点击选择季数）");
+        TextView seasonTitle = a.text(compactBadge, 10.8f, DETAIL_INK_ACCENT);
         seasonTitle.setTypeface(null, Typeface.BOLD);
         seasonTitle.setSingleLine(true);
         seasonTitle.setEllipsize(TextUtils.TruncateAt.END);
-        seasonTitle.setMaxWidth(a.dp(120));
+        seasonTitle.setMaxWidth(a.dp(68));
         seasonBtn.addView(seasonTitle);
 
         MobileIcons.IconView seasonChev =
-                MobileIcons.create(a, MobileIcons.IC_CHEVRON_DOWN, 11.5f, p.textSecondary);
-        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(a.dp(11.5f), a.dp(11.5f));
-        scLp.leftMargin = a.dp(3);
+                MobileIcons.create(a, MobileIcons.IC_CHEVRON_DOWN, 9.5f, DETAIL_INK_ACCENT);
+        seasonChev.setStrokeWidthUnits(2.2f);
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(a.dp(9.5f), a.dp(9.5f));
+        scLp.leftMargin = a.dp(2);
         seasonBtn.addView(seasonChev, scLp);
 
         seasonBtn.setOnClickListener(
-                v -> showSeasonPickerDialog(a, site, currentVideo, curMeta, bySeason, labels));
+                v ->
+                        showSeasonPopoverBubble(
+                                a, seasonBtn, site, currentVideo, curMeta, bySeason, labels));
     }
 
     private static void renderStadiumCastNameplates(
@@ -11866,7 +12073,8 @@ final class MobileDetailScreen {
         tcLp.rightMargin = a.dp(10);
         topRow.addView(titleCol, tcLp);
 
-        // 3 Circular Glass Orbs: Favorite, Short Drama, More/Settings
+        // Row 1 Right: Single Favorite Glass Orb (all playback/feature icons live cleanly on Row 2
+        // with zero duplication against the upper 16:9 video stage)
         boolean isFaved =
                 site != null
                         && video != null
@@ -11912,13 +12120,115 @@ final class MobileDetailScreen {
                                 120L);
                     }
                 });
-        LinearLayout.LayoutParams o1 = new LinearLayout.LayoutParams(a.dp(34), a.dp(34));
-        o1.rightMargin = a.dp(7);
-        topRow.addView(favOrb, o1);
+        topRow.addView(favOrb, new LinearLayout.LayoutParams(a.dp(34), a.dp(34)));
 
+        wrap.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
+
+        // Row 2: Compact Icon-Only Companion Action Bar (zero text-pill bloat, zero overlap with
+        // upper stage's [收起 / 静音 / 播控 / 全屏]):
+        // [弹幕] [倍速] [字幕] [短剧竖屏] [悬浮小窗] [投屏] [播放设置]
+        LinearLayout ctrlBar = a.row();
+        ctrlBar.setTag("detail-mini-control-bar");
+        ctrlBar.setGravity(Gravity.CENTER_VERTICAL);
+        int orbSize = a.dp(36);
+        int orbGap = a.dp(8);
+
+        // 1. Danmaku Icon Orb (tap: toggle on/off; long-press: Danmaku settings)
+        final boolean[] dmOn = {a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true)};
+        FrameLayout dmOrb = new FrameLayout(a);
+        dmOrb.setTag("mini-companion-danmaku");
+        dmOrb.setContentDescription(dmOn[0] ? "弹幕已开（点按关闭，长按设置）" : "弹幕已关（点按开启，长按设置）");
+        dmOrb.setBackground(detailPosterChipBg(a, dmOn[0], 999f));
+        final MobileIcons.IconView dmIc =
+                MobileIcons.create(
+                        a,
+                        MobileIcons.IC_DANMAKU,
+                        16f,
+                        dmOn[0] ? DETAIL_INK_ACCENT : DETAIL_INK_SECONDARY);
+        dmOrb.addView(dmIc, new FrameLayout.LayoutParams(a.dp(16), a.dp(16), Gravity.CENTER));
+        MobileMotion.bindTactilePress(dmOrb, 0.92f);
+        dmOrb.setOnClickListener(
+                v -> {
+                    dmOn[0] = !dmOn[0];
+                    a.prefs.edit().putBoolean(Prefs.DANMAKU_DEFAULT, dmOn[0]).apply();
+                    dmIc.setTint(dmOn[0] ? DETAIL_INK_ACCENT : DETAIL_INK_SECONDARY);
+                    dmOrb.setBackground(detailPosterChipBg(a, dmOn[0], 999f));
+                    dmOrb.setContentDescription(dmOn[0] ? "弹幕已开（点按关闭，长按设置）" : "弹幕已关（点按开启，长按设置）");
+                    a.toast(dmOn[0] ? "已开启弹幕" : "已关闭弹幕");
+                });
+        dmOrb.setOnLongClickListener(
+                v -> {
+                    DanmuSettingsPanel.showDialog(a, false, null);
+                    return true;
+                });
+        LinearLayout.LayoutParams c1 = new LinearLayout.LayoutParams(orbSize, orbSize);
+        c1.rightMargin = orbGap;
+        ctrlBar.addView(dmOrb, c1);
+
+        // 2. Speed Icon Orb (highlights in accent when speed != 1.0x)
+        float curSp =
+                PlayerSpeedSliderMath.clampAndQuantize(
+                        a.prefs.getFloat(Prefs.PLAY_SPEED, PlayerSpeedSliderMath.DEFAULT_SPEED));
+        boolean spModified = Math.abs(curSp - PlayerSpeedSliderMath.DEFAULT_SPEED) > 0.01f;
+        FrameLayout speedOrb = new FrameLayout(a);
+        speedOrb.setTag("mini-companion-speed");
+        speedOrb.setContentDescription("播放倍速 " + PlayerSpeedSliderMath.formatSpeed(curSp));
+        speedOrb.setBackground(detailPosterChipBg(a, spModified, 999f));
+        final MobileIcons.IconView speedIc =
+                MobileIcons.create(
+                        a,
+                        MobileIcons.IC_SPEED,
+                        16f,
+                        spModified ? DETAIL_INK_ACCENT : DETAIL_INK_PRIMARY);
+        speedOrb.addView(speedIc, new FrameLayout.LayoutParams(a.dp(16), a.dp(16), Gravity.CENTER));
+        MobileMotion.bindTactilePress(speedOrb, 0.92f);
+        speedOrb.setOnClickListener(
+                v -> {
+                    if (a.inlinePlayer != null && !isInlinePlayerClosed(a.inlinePlayer)) {
+                        a.inlinePlayer.showSpeedQuickPicker(
+                                () -> {
+                                    float nextSp =
+                                            PlayerSpeedSliderMath.clampAndQuantize(
+                                                    a.prefs.getFloat(
+                                                            Prefs.PLAY_SPEED,
+                                                            PlayerSpeedSliderMath.DEFAULT_SPEED));
+                                    boolean mod =
+                                            Math.abs(nextSp - PlayerSpeedSliderMath.DEFAULT_SPEED)
+                                                    > 0.01f;
+                                    speedIc.setTint(mod ? DETAIL_INK_ACCENT : DETAIL_INK_PRIMARY);
+                                    speedOrb.setBackground(detailPosterChipBg(a, mod, 999f));
+                                    speedOrb.setContentDescription(
+                                            "播放倍速 " + PlayerSpeedSliderMath.formatSpeed(nextSp));
+                                });
+                    }
+                });
+        LinearLayout.LayoutParams c2 = new LinearLayout.LayoutParams(orbSize, orbSize);
+        c2.rightMargin = orbGap;
+        ctrlBar.addView(speedOrb, c2);
+
+        // 3. Subtitle Icon Orb
+        FrameLayout subOrb = new FrameLayout(a);
+        subOrb.setTag("mini-companion-subtitle");
+        subOrb.setContentDescription("字幕样式与调校");
+        subOrb.setBackground(detailPosterChipBg(a, false, 999f));
+        MobileIcons.IconView subIc =
+                MobileIcons.create(a, MobileIcons.IC_SUBTITLE, 16f, DETAIL_INK_PRIMARY);
+        subOrb.addView(subIc, new FrameLayout.LayoutParams(a.dp(16), a.dp(16), Gravity.CENTER));
+        MobileMotion.bindTactilePress(subOrb, 0.92f);
+        subOrb.setOnClickListener(
+                v -> {
+                    if (a.inlinePlayer != null && !isInlinePlayerClosed(a.inlinePlayer)) {
+                        a.inlinePlayer.showSubtitleQuickSheet();
+                    }
+                });
+        LinearLayout.LayoutParams c3 = new LinearLayout.LayoutParams(orbSize, orbSize);
+        c3.rightMargin = orbGap;
+        ctrlBar.addView(subOrb, c3);
+
+        // 4. Short Drama Portrait Mode Icon Orb
         FrameLayout shortOrb = new FrameLayout(a);
         shortOrb.setTag("mini-companion-short");
-        shortOrb.setContentDescription("短剧竖屏");
+        shortOrb.setContentDescription("短剧竖屏模式");
         shortOrb.setBackground(detailPosterChipBg(a, false, 999f));
         MobileIcons.IconView sdIc =
                 MobileIcons.create(a, MobileIcons.IC_SHORT_DRAMA, 15.5f, DETAIL_INK_PRIMARY);
@@ -11931,17 +12241,64 @@ final class MobileDetailScreen {
                         a.inlinePlayer.expandToShortDramaMode();
                     }
                 });
-        LinearLayout.LayoutParams o2 = new LinearLayout.LayoutParams(a.dp(34), a.dp(34));
-        o2.rightMargin = a.dp(7);
-        topRow.addView(shortOrb, o2);
+        LinearLayout.LayoutParams c4 = new LinearLayout.LayoutParams(orbSize, orbSize);
+        c4.rightMargin = orbGap;
+        ctrlBar.addView(shortOrb, c4);
 
+        // 5. Floating Mini Window (PiP) Icon Orb
+        FrameLayout pipOrb = new FrameLayout(a);
+        pipOrb.setTag("mini-companion-pip");
+        pipOrb.setContentDescription("切换悬浮小窗");
+        pipOrb.setBackground(detailPosterChipBg(a, false, 999f));
+        MobileIcons.IconView pipIc =
+                MobileIcons.create(a, MobileIcons.IC_PIP, 15.5f, DETAIL_INK_PRIMARY);
+        pipOrb.addView(
+                pipIc, new FrameLayout.LayoutParams(a.dp(15.5f), a.dp(15.5f), Gravity.CENTER));
+        MobileMotion.bindTactilePress(pipOrb, 0.92f);
+        pipOrb.setOnClickListener(
+                v -> {
+                    if (a.inlinePlayer != null && !isInlinePlayerClosed(a.inlinePlayer)) {
+                        if (!a.inlinePlayer.shrinkToFloatingMiniPlayer()) {
+                            a.toast("视频画面就绪后即可切换悬浮小窗");
+                        }
+                    }
+                });
+        LinearLayout.LayoutParams c5 = new LinearLayout.LayoutParams(orbSize, orbSize);
+        c5.rightMargin = orbGap;
+        ctrlBar.addView(pipOrb, c5);
+
+        // 6. Cast Icon Orb (hidden in private mode / cast target mode)
+        if (!a.privateMode && !a.isCast()) {
+            FrameLayout castOrb = new FrameLayout(a);
+            castOrb.setTag("mini-companion-cast");
+            castOrb.setContentDescription("投屏到电视");
+            castOrb.setBackground(detailPosterChipBg(a, false, 999f));
+            MobileIcons.IconView castIc =
+                    MobileIcons.create(
+                            a, MobileInlinePlayer.COMPANION_ICON_CAST, 15.5f, DETAIL_INK_PRIMARY);
+            castOrb.addView(
+                    castIc, new FrameLayout.LayoutParams(a.dp(15.5f), a.dp(15.5f), Gravity.CENTER));
+            MobileMotion.bindTactilePress(castOrb, 0.92f);
+            castOrb.setOnClickListener(
+                    v -> {
+                        if (a.inlinePlayer != null && !isInlinePlayerClosed(a.inlinePlayer)) {
+                            a.inlinePlayer.castActiveEpisode();
+                        }
+                    });
+            LinearLayout.LayoutParams c6 = new LinearLayout.LayoutParams(orbSize, orbSize);
+            c6.rightMargin = orbGap;
+            ctrlBar.addView(castOrb, c6);
+        }
+
+        // 7. More Playback Settings Icon Orb
         FrameLayout cfgOrb = new FrameLayout(a);
         cfgOrb.setTag("mini-companion-more");
-        cfgOrb.setContentDescription("播放偏好");
+        cfgOrb.setContentDescription("播放设置");
         cfgOrb.setBackground(detailPosterChipBg(a, false, 999f));
         MobileIcons.IconView cfgIc =
-                MobileIcons.create(a, MobileIcons.IC_SLIDERS, 15f, DETAIL_INK_PRIMARY);
-        cfgOrb.addView(cfgIc, new FrameLayout.LayoutParams(a.dp(15), a.dp(15), Gravity.CENTER));
+                MobileIcons.create(a, MobileIcons.IC_SLIDERS, 15.5f, DETAIL_INK_PRIMARY);
+        cfgOrb.addView(
+                cfgIc, new FrameLayout.LayoutParams(a.dp(15.5f), a.dp(15.5f), Gravity.CENTER));
         MobileMotion.bindTactilePress(cfgOrb, 0.92f);
         cfgOrb.setOnClickListener(
                 v -> {
@@ -11949,134 +12306,15 @@ final class MobileDetailScreen {
                         a.inlinePlayer.showInlineMoreSheet();
                     }
                 });
-        topRow.addView(cfgOrb, new LinearLayout.LayoutParams(a.dp(34), a.dp(34)));
+        ctrlBar.addView(cfgOrb, new LinearLayout.LayoutParams(orbSize, orbSize));
 
-        wrap.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
-
-        // Row 2: Balanced 4-Slot Spatial Control Bar ([弹幕 开 | ▴] [倍速] [字幕] [全屏观影])
-        LinearLayout ctrlBar = a.row();
-        ctrlBar.setTag("detail-mini-control-bar");
-        ctrlBar.setGravity(Gravity.CENTER_VERTICAL);
-        int ctrlH = a.dp(36);
-
-        // Slot 1: Split Danmaku Toggle + Drawer Capsule
-        final boolean[] dmOn = {a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true)};
-        LinearLayout dmSplit = a.row();
-        dmSplit.setGravity(Gravity.CENTER_VERTICAL);
-        dmSplit.setBackground(detailPosterChipBg(a, dmOn[0], 999f));
-
-        final TextView dmToggleTv =
-                a.text(
-                        dmOn[0] ? "弹幕 开" : "弹幕 关",
-                        11.6f,
-                        dmOn[0] ? DETAIL_INK_ACCENT : DETAIL_INK_SECONDARY);
-        dmToggleTv.setTypeface(null, Typeface.BOLD);
-        dmToggleTv.setGravity(Gravity.CENTER);
-        dmToggleTv.setSingleLine(true);
-        dmToggleTv.setPadding(a.dp(8), 0, a.dp(4), 0);
-        dmToggleTv.setOnClickListener(
-                v -> {
-                    dmOn[0] = !dmOn[0];
-                    a.prefs.edit().putBoolean(Prefs.DANMAKU_DEFAULT, dmOn[0]).apply();
-                    dmToggleTv.setText(dmOn[0] ? "弹幕 开" : "弹幕 关");
-                    dmToggleTv.setTextColor(dmOn[0] ? DETAIL_INK_ACCENT : DETAIL_INK_SECONDARY);
-                    dmSplit.setBackground(detailPosterChipBg(a, dmOn[0], 999f));
-                    a.toast(dmOn[0] ? "已开启弹幕" : "已关闭弹幕");
-                });
-        dmSplit.addView(dmToggleTv, new LinearLayout.LayoutParams(0, -1, 1f));
-
-        View dmDiv = new View(a);
-        dmDiv.setBackgroundColor(0x33FFFFFF);
-        dmSplit.addView(dmDiv, new LinearLayout.LayoutParams(MobileTheme.hairlinePx(a), a.dp(14)));
-
-        FrameLayout dmCfgBtn = new FrameLayout(a);
-        dmCfgBtn.setContentDescription("弹幕设置");
-        MobileIcons.IconView dmChev =
-                MobileIcons.create(a, MobileIcons.IC_SLIDERS, 11.5f, DETAIL_INK_SECONDARY);
-        dmCfgBtn.addView(
-                dmChev, new FrameLayout.LayoutParams(a.dp(11.5f), a.dp(11.5f), Gravity.CENTER));
-        dmCfgBtn.setOnClickListener(v -> DanmuSettingsPanel.showDialog(a, false, null));
-        dmSplit.addView(dmCfgBtn, new LinearLayout.LayoutParams(a.dp(24), -1));
-
-        LinearLayout.LayoutParams s1 = new LinearLayout.LayoutParams(0, ctrlH, 1.18f);
-        s1.rightMargin = a.dp(7);
-        ctrlBar.addView(dmSplit, s1);
-
-        // Slot 2: Speed Capsule
-        float curSp =
-                PlayerSpeedSliderMath.clampAndQuantize(
-                        a.prefs.getFloat(Prefs.PLAY_SPEED, PlayerSpeedSliderMath.DEFAULT_SPEED));
-        final TextView speedBtn =
-                a.text("倍速 " + PlayerSpeedSliderMath.formatSpeed(curSp), 11.6f, DETAIL_INK_PRIMARY);
-        speedBtn.setTag("mini-companion-speed");
-        speedBtn.setTypeface(null, Typeface.BOLD);
-        speedBtn.setGravity(Gravity.CENTER);
-        speedBtn.setSingleLine(true);
-        speedBtn.setBackground(detailPosterChipBg(a, false, 999f));
-        MobileMotion.bindTactilePress(speedBtn, 0.94f);
-        speedBtn.setOnClickListener(
-                v -> {
-                    if (a.inlinePlayer != null && !isInlinePlayerClosed(a.inlinePlayer)) {
-                        a.inlinePlayer.showSpeedQuickPicker(
-                                () -> {
-                                    float nextSp =
-                                            PlayerSpeedSliderMath.clampAndQuantize(
-                                                    a.prefs.getFloat(
-                                                            Prefs.PLAY_SPEED,
-                                                            PlayerSpeedSliderMath.DEFAULT_SPEED));
-                                    speedBtn.setText(
-                                            "倍速 " + PlayerSpeedSliderMath.formatSpeed(nextSp));
-                                });
-                    }
-                });
-        LinearLayout.LayoutParams s2 = new LinearLayout.LayoutParams(0, ctrlH, 1f);
-        s2.rightMargin = a.dp(7);
-        ctrlBar.addView(speedBtn, s2);
-
-        // Slot 3: Subtitle Capsule
-        TextView subBtn = a.text("字幕", 11.6f, DETAIL_INK_PRIMARY);
-        subBtn.setTag("mini-companion-subtitle");
-        subBtn.setTypeface(null, Typeface.BOLD);
-        subBtn.setGravity(Gravity.CENTER);
-        subBtn.setSingleLine(true);
-        subBtn.setBackground(detailPosterChipBg(a, false, 999f));
-        MobileMotion.bindTactilePress(subBtn, 0.94f);
-        subBtn.setOnClickListener(
-                v -> {
-                    if (a.inlinePlayer != null && !isInlinePlayerClosed(a.inlinePlayer)) {
-                        a.inlinePlayer.showSubtitleQuickSheet();
-                    }
-                });
-        LinearLayout.LayoutParams s3 = new LinearLayout.LayoutParams(0, ctrlH, 0.80f);
-        s3.rightMargin = a.dp(7);
-        ctrlBar.addView(subBtn, s3);
-
-        // Slot 4: Fullscreen Primary CTA
-        LinearLayout fsBtn = a.row();
-        fsBtn.setTag("mini-companion-fullscreen");
-        fsBtn.setGravity(Gravity.CENTER);
-        fsBtn.setBackground(MobileTheme.accentPillBg(a, 999f));
-        MobileIcons.IconView fsIc =
-                MobileIcons.create(a, MobileIcons.IC_FULLSCREEN, 13f, p.accentOnFill);
-        LinearLayout.LayoutParams fsiLp = new LinearLayout.LayoutParams(a.dp(13), a.dp(13));
-        fsiLp.rightMargin = a.dp(4);
-        fsBtn.addView(fsIc, fsiLp);
-        TextView fsTv = a.text("全屏", 11.8f, p.accentOnFill);
-        fsTv.setTypeface(null, Typeface.BOLD);
-        fsTv.setSingleLine(true);
-        fsBtn.addView(fsTv);
-        MobileMotion.bindTactilePress(fsBtn, 0.94f);
-        fsBtn.setOnClickListener(
-                v -> {
-                    if (a.inlinePlayer != null && !isInlinePlayerClosed(a.inlinePlayer)) {
-                        a.inlinePlayer.expandToFullscreen();
-                    }
-                });
-        ctrlBar.addView(fsBtn, new LinearLayout.LayoutParams(0, ctrlH, 0.95f));
-
+        HorizontalScrollView ctrlScroll = new HorizontalScrollView(a);
+        ctrlScroll.setHorizontalScrollBarEnabled(false);
+        ctrlScroll.setClipToPadding(false);
+        ctrlScroll.addView(ctrlBar);
         LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(-1, -2);
         cbLp.topMargin = a.dp(10);
-        wrap.addView(ctrlBar, cbLp);
+        wrap.addView(ctrlScroll, cbLp);
 
         View sep = new View(a);
         sep.setBackgroundColor(p.hairline);

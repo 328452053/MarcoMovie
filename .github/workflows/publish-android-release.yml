@@ -30,6 +30,11 @@ on:
         required: false
         default: true
         type: boolean
+      artifact_only:
+        description: Build officially signed test APK as workflow artifact only (skip GitHub Release)
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -99,6 +104,7 @@ jobs:
           DELAY_HOURS: ${{ inputs.delay_hours }}
           MANUAL_ONLY_OTA: ${{ inputs.manual_only_ota }}
           RUN_TESTS: ${{ inputs.run_tests }}
+          ARTIFACT_ONLY: ${{ inputs.artifact_only }}
           MARCOMOVIE_RELEASE: "1"
           MARCOMOVIE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD || 'android' }}
         run: |
@@ -119,6 +125,7 @@ jobs:
           delay_hours = int(os.environ["DELAY_HOURS"])
           manual_only_ota = os.environ["MANUAL_ONLY_OTA"].lower() == "true"
           run_tests = os.environ["RUN_TESTS"].lower() == "true"
+          artifact_only = os.environ.get("ARTIFACT_ONLY", "false").lower() == "true"
 
           if raw_platforms in ("", "all"):
               selected = ["mobile", "tv", "lite"]
@@ -240,16 +247,17 @@ jobs:
               tag = f"{cfg['tag_prefix']}{ver}"
               title = f"{cfg['title_prefix']} {ver}"
               notes_src = Path(f"docs/releases/{tag}.md")
-              assert notes_src.is_file(), f"Missing release notes doc: {notes_src}"
+              if not artifact_only:
+                  assert notes_src.is_file(), f"Missing release notes doc: {notes_src}"
 
-              probe = subprocess.run(
-                  ["gh", "release", "view", tag, "-R", repo, "--json", "tagName"],
-                  capture_output=True, text=True,
-              )
-              if probe.returncode == 0:
-                  raise RuntimeError(f"Release {tag} already exists on {repo}; refusing to overwrite.")
-              if "not found" not in (probe.stdout + probe.stderr).lower() and "404" not in (probe.stdout + probe.stderr):
-                  raise RuntimeError(f"Failed to query {tag}: {probe.stdout} {probe.stderr}")
+                  probe = subprocess.run(
+                      ["gh", "release", "view", tag, "-R", repo, "--json", "tagName"],
+                      capture_output=True, text=True,
+                  )
+                  if probe.returncode == 0:
+                      raise RuntimeError(f"Release {tag} already exists on {repo}; refusing to overwrite.")
+                  if "not found" not in (probe.stdout + probe.stderr).lower() and "404" not in (probe.stdout + probe.stderr):
+                      raise RuntimeError(f"Failed to query {tag}: {probe.stdout} {probe.stderr}")
 
               print(f"\n=== Building officially signed {title} ({tag}) ===", flush=True)
               subprocess.run(["python3", "-X", "utf8", cfg["build"]], check=True)
@@ -282,6 +290,11 @@ jobs:
                       assets.append(write_sha256(idsig_dst))
                   elif cfg["require_idsig"]:
                       raise RuntimeError(f"Missing required v4 signature (.idsig): {idsig_src}")
+
+              if artifact_only:
+                  print(f"STAGED ARTIFACT-ONLY TEST APK {tag}: {[a.name for a in assets]}", flush=True)
+                  created.append(f"{tag} (artifact-only)")
+                  continue
 
               src_zip = plat_dir / f"MarcoMovie-{tag}-source.zip"
               subprocess.run(
@@ -333,6 +346,18 @@ jobs:
 
           print(f"\nALL DONE! Created Android releases: {', '.join(created)}", flush=True)
           PY
+
+      - name: Upload officially signed test APK artifact
+        if: inputs.artifact_only == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: MarcoMovie-Android-Signed-Test-APK
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/android-release-staging/*/*.apk
+            ${{ runner.temp }}/android-release-staging/*/*.idsig
+            ${{ runner.temp }}/android-release-staging/*/*.sha256
+          if-no-files-found: error
 
       - name: Clean up temporary release keystore
         if: always()
