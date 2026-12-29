@@ -1,11 +1,12 @@
 package com.pilipala.marcomovie;
 
+import org.json.JSONObject;
+
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.List;
-import org.json.JSONObject;
 
 /**
  * End-to-end Pure-JVM &amp; architectural regression suite verifying all 15 Android Mobile UX,
@@ -51,7 +52,8 @@ public final class MobileFifteenUxOverhaulChecks {
         check(
                 !libSrc.contains("setTag(android.R.id.")
                         && libSrc.contains("R.id.postcard_pose_initialized"),
-                "Req 7: MobileLibraryPage uses R.id.postcard_pose_initialized instead of framework android.R.id");
+                "Req 7: MobileLibraryPage uses R.id.postcard_pose_initialized instead of framework"
+                        + " android.R.id");
 
         // 4-mode Favorites layouts: 一行一行 (0), 卡片叠堆 (1), 海报墙 (2), 详情列表 (3)
         check(
@@ -78,7 +80,8 @@ public final class MobileFifteenUxOverhaulChecks {
                 walletSrc.contains("applyLiveDeckTransforms(false)")
                         && walletSrc.contains("isFingerDragging()")
                         && walletSrc.contains("MAX_ART_CACHE_SIZE = 96"),
-                "Req 6: Wallet deck relaxes stretch during fling and eliminates stop-frame requestLayout jitter");
+                "Req 6: Wallet deck relaxes stretch during fling and eliminates stop-frame"
+                        + " requestLayout jitter");
     }
 
     private static void testHomeHeroCategoryAndPanSearch(File srcRoot) throws Exception {
@@ -105,7 +108,8 @@ public final class MobileFifteenUxOverhaulChecks {
                 searchSrc.contains("searchSubmittedSuppressSuggest")
                         && searchSrc.contains("!isPanModeNow && exactMode[0]")
                         && searchSrc.contains("filterSpam = !isPanModeNow"),
-                "Req 10: MobileSearchPage suppresses late suggest callbacks and bypasses VOD spam filter in PanSearch");
+                "Req 10: MobileSearchPage suppresses late suggest callbacks and bypasses VOD spam"
+                        + " filter in PanSearch");
 
         // Req 11 & 12: Home keeps curated sections across category switches & removes Hero Watch
         // CTA
@@ -113,7 +117,8 @@ public final class MobileFifteenUxOverhaulChecks {
         check(
                 !homeSrc.contains("home-hero-play")
                         && !homeSrc.contains("catId.isEmpty() ? View.VISIBLE : View.GONE"),
-                "Req 11 & 12: Home preserves top curated sections across categories and removes 立即观看 button");
+                "Req 11 & 12: Home preserves top curated sections across categories and removes"
+                        + " 立即观看 button");
     }
 
     private static void testFloatingSearchAndHistoryFavoritesGallery(File srcRoot)
@@ -124,7 +129,8 @@ public final class MobileFifteenUxOverhaulChecks {
                 floatSearchSrc.contains("近期热门")
                         && floatSearchSrc.contains("搜索记录")
                         && floatSearchSrc.contains("expandUpwardToFullSearch("),
-                "Req 9: Floating search bar renders hot & history chips and morphs upward into full Search");
+                "Req 9: Floating search bar renders hot & history chips and morphs upward into full"
+                        + " Search");
 
         // Req 8: Secondary History & Favorites 3D CoverFlow Gallery math & formatting
         float[] centerPose = MobileHistoryGalleryPage.computeCoverFlowCardPose(0f, 500, 3f);
@@ -179,7 +185,8 @@ public final class MobileFifteenUxOverhaulChecks {
                                         MobileCastAvatarService.upgradeToHdPhotoUrl(
                                                 "http://img2.doubanio.com/view/personage/s_ratio_celebrity/public/p12345.webp",
                                                 true)),
-                "Req 4: Portrait URL upgrader rejects default silhouettes and promotes Douban raw HD");
+                "Req 4: Portrait URL upgrader rejects default silhouettes and promotes Douban raw"
+                        + " HD");
 
         JSONObject officialHomonym =
                 new JSONObject()
@@ -208,7 +215,8 @@ public final class MobileFifteenUxOverhaulChecks {
                                 .equals(
                                         MobileCastAvatarService.formatWorkCardSubtitle(
                                                 MobileCastAvatarService.WORK_CAT_VARIETY, "嘉宾")),
-                "Req 4: Zodiac constellation inference and Chinese role subtitle formatting match iOS");
+                "Req 4: Zodiac constellation inference and Chinese role subtitle formatting match"
+                        + " iOS");
 
         List<MobileCastAvatarService.ActorWorkItem> sampleWorks =
                 Arrays.asList(
@@ -242,7 +250,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && actorScreenSrc.contains("个人资料")
                         && actorScreenSrc.contains("个人作品")
                         && actorScreenSrc.contains("actor-profile-floating-badge"),
-                "Req 4: Detail wires stadium actor nameplates to iOS-parity MobileActorProfileScreen");
+                "Req 4: Detail wires stadium actor nameplates to iOS-parity"
+                        + " MobileActorProfileScreen");
     }
 
     private static void testDetailHarmonyEpisodesRatingsAndScrape(File srcRoot) throws Exception {
@@ -253,7 +262,8 @@ public final class MobileFifteenUxOverhaulChecks {
         // Req 1: Light translucent top glass buttons
         check(
                 themeSrc.contains("0x361B1F2B") && detailSrc.contains("glassElevPx = 0f"),
-                "Req 1: Detail top navigation buttons use light translucent frosted glass with zero heavy shadow");
+                "Req 1: Detail top navigation buttons use light translucent frosted glass with zero"
+                        + " heavy shadow");
 
         // Req 2, 3, 14: Scroll reading veil, streamlined route card, ratings under title, hide
         // unconfigured, single scrape next to 选集
@@ -270,7 +280,9 @@ public final class MobileFifteenUxOverhaulChecks {
                         && detailSrc.contains("横滑 1行")
                         && detailSrc.contains("横滑 4行")
                         && detailSrc.contains("纵向全展"),
-                "Req 2, 3 & 14: Detail aligns ratings under title, hides unconfigured badges, deduplicates route/scrape/cleaner, and supports HarmonyOS multi-row/col episode matrix");
+                "Req 2, 3 & 14: Detail aligns ratings under title, hides unconfigured badges,"
+                        + " deduplicates route/scrape/cleaner, and supports HarmonyOS multi-row/col"
+                        + " episode matrix");
     }
 
     private static void testTraktDeviceAuthAndSettingsDeduplication(File srcRoot) throws Exception {
@@ -285,7 +297,8 @@ public final class MobileFifteenUxOverhaulChecks {
                                 .equals(
                                         TrackingRatingService.sanitizeTraktToken(
                                                 "Bearer   \"tok999\" ")),
-                "Req 5: Trakt Client ID & Bearer Token sanitizers clean pasted inputs while preserving Prefs.KEYS.length == 46");
+                "Req 5: Trakt Client ID & Bearer Token sanitizers clean pasted inputs while"
+                        + " preserving Prefs.KEYS.length == 46");
 
         String trSrc = readUtf8(new File(srcRoot, "TrackingRatingService.java"));
         String settingsSrc = readUtf8(new File(srcRoot, "MobileSettingsScreen.java"));
@@ -295,14 +308,16 @@ public final class MobileFifteenUxOverhaulChecks {
                         && trSrc.contains("Cms.resolveViaDoh(")
                         && settingsSrc.contains("一键设备码授权绑定")
                         && settingsSrc.contains("showTraktDeviceCodeActivationSheet("),
-                "Req 5: Trakt OAuth 2.0 Device Code binding + DoH + verification wired in Settings");
+                "Req 5: Trakt OAuth 2.0 Device Code binding + DoH + verification wired in"
+                        + " Settings");
 
         // Req 13: Settings deduplication & 1:1 MobileSettingsIndex parity
         check(
                 MobileSettingsIndex.hasUniqueKeys()
                         && !MobileSettingsIndex.search("盘搜", false, false).isEmpty()
                         && !settingsSrc.contains("ms-motion-interp-sheet"),
-                "Req 13: MobileSettingsIndex has unique keys, indexes PanSearch, and removes duplicate settings entries");
+                "Req 13: MobileSettingsIndex has unique keys, indexes PanSearch, and removes"
+                        + " duplicate settings entries");
 
         testFollowUpRound2Fixes(srcRoot);
     }
@@ -317,7 +332,8 @@ public final class MobileFifteenUxOverhaulChecks {
                                 > ((crimsonDiffusedLight >> 8) & 0xFF) + 8
                         && MobileHomePage.computeScrollBackgroundTransition(0, 1800) == 0f
                         && MobileHomePage.computeScrollBackgroundTransition(1800, 1800) == 1f,
-                "Round2 #1: Poster edge color diffusion preserves vivid hue and transitions 0->1 on scroll");
+                "Round2 #1: Poster edge color diffusion preserves vivid hue and transitions 0->1 on"
+                        + " scroll");
 
         String homeSrc = readUtf8(new File(srcRoot, "MobileHomePage.java"));
         String detailSrc = readUtf8(new File(srcRoot, "MobileDetailScreen.java"));
@@ -327,7 +343,8 @@ public final class MobileFifteenUxOverhaulChecks {
                                         "slide.addView(\n                        bottomScrim")
                         && !detailSrc.contains("lowerBody.setBackground(readingSurface)")
                         && detailSrc.contains("int bloomBottom ="),
-                "Round2 #1: Home places textCushion strictly under bottomScrim and Detail diffuses poster edge seamlessly without readingSurface seam");
+                "Round2 #1: Home places textCushion strictly under bottomScrim and Detail diffuses"
+                        + " poster edge seamlessly without readingSurface seam");
 
         // 2. Settings intuitive 4-cluster / 10-sub-page separation & About top Update Summary
         String settingsSrc = readUtf8(new File(srcRoot, "MobileSettingsScreen.java"));
@@ -340,14 +357,16 @@ public final class MobileFifteenUxOverhaulChecks {
                                 == MobileSettingsIndex.SUB_ABOUT
                         && settingsSrc.contains("buildPrimaryUpdateSummaryHeroCard(")
                         && settingsSrc.contains("settings-about-update-summary"),
-                "Round2 #2: Settings separates Live, AI Lab, Storage/Diagnostics, and About with Update Summary placed at very top");
+                "Round2 #2: Settings separates Live, AI Lab, Storage/Diagnostics, and About with"
+                        + " Update Summary placed at very top");
 
         // 3A. Player Speed dialog exempt from PluginDialogStyler rogue-popup killer
         check(
                 PluginDialogStyler.isExemptTagForTest("mobile-speed-adjust-panel")
                         && readUtf8(new File(srcRoot, "PlaybackControls.java"))
                                 .contains("w.getDecorView().setTag(MobileBottomSheet.DRAWER_TAG);"),
-                "Round2 #3A: Speed slider dialog is tagged and exempted from PluginDialogStyler instant dismissal");
+                "Round2 #3A: Speed slider dialog is tagged and exempted from PluginDialogStyler"
+                        + " instant dismissal");
 
         // 3B. MPV 16-bit half-float FBO precision + negative-lobe clamping for HDR/DV pause &
         // interpolation
@@ -361,7 +380,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && mpvSrc.contains("\"tscale-clamp\", \"1.0\"")
                         && mpvSrc.contains("\"tscale-antiring\", \"1.0\"")
                         && mpvSrc.contains("\"vd-lavc-dr\", \"no\""),
-                "Round2 #3B: MpvPlayer uses rgba16f FBO for HDR/DV pause & interpolation fidelity with full negative-lobe clamping and vd-lavc-dr=no");
+                "Round2 #3B: MpvPlayer uses rgba16f FBO for HDR/DV pause & interpolation fidelity"
+                        + " with full negative-lobe clamping and vd-lavc-dr=no");
 
         // 3C. Playback loading stutter elimination (1 KiB fast HLS probe + background wave pause)
         String hlsProxySrc = readUtf8(new File(srcRoot, "HlsStreamProxy.java"));
@@ -369,7 +389,8 @@ public final class MobileFifteenUxOverhaulChecks {
                 hlsProxySrc.contains("FAST_PROBE_LIMIT = 1024")
                         && hlsProxySrc.contains("looksLikeDisguisedImageHeader(")
                         && detailSrc.contains("pauseBackgroundRouteWavesForPlayback();"),
-                "Round2 #3C: HlsStreamProxy fast-probes clean segments at 1 KiB and Detail pauses background spider waves on play");
+                "Round2 #3C: HlsStreamProxy fast-probes clean segments at 1 KiB and Detail pauses"
+                        + " background spider waves on play");
 
         // 3D & 3E. Live TV inline preview (.php gateway non-hijack, stopPreview before surface
         // gate, IJK + MPV fallback, and portrait/landscape snapshot reconciliation)
@@ -378,7 +399,8 @@ public final class MobileFifteenUxOverhaulChecks {
                                 "http://live.example.test/iptv.php?id=cctv1", null, null)
                         && MobileWebLivePlayer.isWebLiveStream(
                                 "https://live.example.test/room.html", null, null),
-                "Round2 #3D: MobileWebLivePlayer does not hijack .php/.jsp/.aspx IPTV stream gateways into WebView");
+                "Round2 #3D: MobileWebLivePlayer does not hijack .php/.jsp/.aspx IPTV stream"
+                        + " gateways into WebView");
 
         String liveSrc = readUtf8(new File(srcRoot, "MobileLivePage.java"));
         String shellSrc = readUtf8(new File(srcRoot, "MobileRootShell.java"));
@@ -386,7 +408,8 @@ public final class MobileFifteenUxOverhaulChecks {
                 liveSrc.contains("createdMp = MoviePlayer.createIjk(a);")
                         && liveSrc.contains("final MpvPlayer fallbackMpv = new MpvPlayer(a);")
                         && shellSrc.contains("reconciledWindowSnapshot(MainActivity a)"),
-                "Round2 #3D-E: MobileLivePage uses createIjk + inline MPV fallback and MobileRootShell reconciles pre-swapped portrait dimensions");
+                "Round2 #3D-E: MobileLivePage uses createIjk + inline MPV fallback and"
+                        + " MobileRootShell reconciles pre-swapped portrait dimensions");
 
         testFollowUpRound3Fixes(srcRoot);
     }
@@ -418,7 +441,8 @@ public final class MobileFifteenUxOverhaulChecks {
                                         "https://image.tmdb.org/t/p/w780/demo.jpg",
                                         TmdbService.BUILTIN_DEFAULT_IMAGE_PROXY)
                                 .equals("https://media.themoviedb.org/t/p/w780/demo.jpg"),
-                "Round3 #1 & #4: Textless key art strictly outranks localized zh variants and built-in media.themoviedb.org mirror works out of the box");
+                "Round3 #1 & #4: Textless key art strictly outranks localized zh variants and"
+                        + " built-in media.themoviedb.org mirror works out of the box");
 
         // Round3 #1B: Home iOS cinema color extension stays deep & rich even in Light Mode (never
         // washes out to white!)
@@ -428,7 +452,8 @@ public final class MobileFifteenUxOverhaulChecks {
         int lightB = lightCinema & 0xFF;
         check(
                 lightR < 90 && lightG < 90 && lightB < 90 && lightR > lightG + 14,
-                "Round3 #1B: Light Mode Home cinema color stays deep & richly tinted (never fades to white)");
+                "Round3 #1B: Light Mode Home cinema color stays deep & richly tinted (never fades"
+                        + " to white)");
 
         // Round3 #2 & #3: Fixed Detail backdrop, smaller 50x72dp nameplates, icon-only toolbar,
         // Home->Detail handoff
@@ -444,7 +469,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && detailSrc.contains("MobilePosterTransition.consumePendingHandoff(")
                         && transSrc.contains("detail-immersive-backdrop")
                         && transSrc.contains("refreshHistoryStripIfAttached("),
-                "Round3 #2 & #3: Fixed Detail backdrop, compact 50x72dp stadium nameplates, and exact Home<->Detail poster handoff wired");
+                "Round3 #2 & #3: Fixed Detail backdrop, compact 50x72dp stadium nameplates, and"
+                        + " exact Home<->Detail poster handoff wired");
 
         // Round3 #5: Choreographed Detail -> Inline morph + scaled Artistic Title + pull-down
         // collapse disabled
@@ -455,7 +481,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && inlineSheetSrc.contains("return super.dispatchTouchEvent(e);")
                         && detailSrc.contains("mini-companion-artistic-title")
                         && detailSrc.contains("capturedPlayTopY"),
-                "Round3 #5: Detail->Inline morph launches from Play button with scaled Artistic Title FLIP and permanently pinned lower sheet");
+                "Round3 #5: Detail->Inline morph launches from Play button with scaled Artistic"
+                        + " Title FLIP and permanently pinned lower sheet");
 
         // Round3 #6 & #8: Unified History & Favorites page, pinchable stack spacing persistence,
         // and Library icon removal
@@ -478,7 +505,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && galSrc.contains("loadHeroHdPoster(")
                         && !libSrc.contains(
                                 "MobileIcons.badge(a, MobileIcons.IC_HISTORY, p.accent, 30, 15)"),
-                "Round3 #6 & #8: History & Favorites unified with HD CoverFlow, icon-only switcher, pinchable liftable stack, and Library icon removed");
+                "Round3 #6 & #8: History & Favorites unified with HD CoverFlow, icon-only switcher,"
+                        + " pinchable liftable stack, and Library icon removed");
 
         // Round3 #7: Wallet Card Deck 120Hz smooth physics & icon chrome declutter
         String walletSrc = readUtf8(new File(srcRoot, "MobileWalletCardDeck.java"));
@@ -489,7 +517,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && walletSrc.contains("applySingleReturningCardTransform()")
                         && walletSrc.contains("headerSubTv.setVisibility(View.GONE)")
                         && walletSrc.contains("bottomTabIcons"),
-                "Round3 #7: Wallet Card Deck applies 120Hz MotionLoop, GPU hardware layers, O(1) pocket return, and icon-only chrome");
+                "Round3 #7: Wallet Card Deck applies 120Hz MotionLoop, GPU hardware layers, O(1)"
+                        + " pocket return, and icon-only chrome");
 
         testFollowUpRound4Fixes(srcRoot);
     }
@@ -505,31 +534,37 @@ public final class MobileFifteenUxOverhaulChecks {
                         && imgLangs.contains("en")
                         && imgLangs.contains("es")
                         && !imgLangs.contains("zh-CN"),
-                "Round4 #1A: buildIncludeImageLanguage uses clean 2-letter ISO codes and appends foreign originalLanguage (es)");
+                "Round4 #1A: buildIncludeImageLanguage uses clean 2-letter ISO codes and appends"
+                        + " foreign originalLanguage (es)");
 
         List<String> hpQueries = TmdbService.buildTmdbSearchQueryVariants("哈利波特与魔法石", "");
         check(
                 hpQueries.contains("哈利波特与魔法石")
                         && hpQueries.contains("哈利·波特与魔法石")
                         && hpQueries.contains("哈利波特"),
-                "Round4 #1A: buildTmdbSearchQueryVariants generates middle-dot and prefix fallback for 哈利波特与魔法石");
+                "Round4 #1A: buildTmdbSearchQueryVariants generates middle-dot and prefix fallback"
+                        + " for 哈利波特与魔法石");
 
         org.json.JSONArray hpResults =
                 new org.json.JSONArray(
-                        "["
-                                + "{\"id\":672,\"media_type\":\"movie\",\"title\":\"哈利·波特与密室\",\"original_title\":\"Harry Potter and the Chamber of Secrets\",\"original_language\":\"en\",\"release_date\":\"2002-11-13\",\"poster_path\":\"/hp2.jpg\",\"vote_count\":19000},"
-                                + "{\"id\":671,\"media_type\":\"movie\",\"title\":\"哈利波特：神秘的魔法石\",\"original_title\":\"Harry Potter and the Philosopher's Stone\",\"original_language\":\"en\",\"release_date\":\"2001-11-16\",\"poster_path\":\"/hp1.jpg\",\"vote_count\":27000}"
+                        "[{\"id\":672,\"media_type\":\"movie\",\"title\":\"哈利·波特与密室\",\"original_title\":\"Harry"
+                                + " Potter and the Chamber of"
+                                + " Secrets\",\"original_language\":\"en\",\"release_date\":\"2002-11-13\",\"poster_path\":\"/hp2.jpg\",\"vote_count\":19000},{\"id\":671,\"media_type\":\"movie\",\"title\":\"哈利波特：神秘的魔法石\",\"original_title\":\"Harry"
+                                + " Potter and the Philosopher's"
+                                + " Stone\",\"original_language\":\"en\",\"release_date\":\"2001-11-16\",\"poster_path\":\"/hp1.jpg\",\"vote_count\":27000}"
                                 + "]");
         TmdbService.TmdbWorkMatch hpTwMatch =
                 TmdbService.pickBestTmdbWorkCandidate(hpResults, "哈利波特与魔法石", "", "2024", "", true);
         check(
                 hpTwMatch != null && hpTwMatch.tmdbId == 671 && "movie".equals(hpTwMatch.mediaType),
-                "Round4 #1A: 哈利波特与魔法石 matches TMDB 671 across Taiwan title & China re-release year (not Chamber of Secrets)");
+                "Round4 #1A: 哈利波特与魔法石 matches TMDB 671 across Taiwan title & China re-release year"
+                        + " (not Chamber of Secrets)");
 
         org.json.JSONArray proxiesResults =
                 new org.json.JSONArray(
-                        "["
-                                + "{\"id\":1409988,\"media_type\":\"movie\",\"title\":\"Proxies\",\"original_title\":\"En nombre de otro\",\"original_language\":\"es\",\"release_date\":\"2026-12-11\",\"poster_path\":\"/proxies.jpg\",\"popularity\":85.0}"
+                        "[{\"id\":1409988,\"media_type\":\"movie\",\"title\":\"Proxies\",\"original_title\":\"En"
+                                + " nombre de"
+                                + " otro\",\"original_language\":\"es\",\"release_date\":\"2026-12-11\",\"poster_path\":\"/proxies.jpg\",\"popularity\":85.0}"
                                 + "]");
         TmdbService.TmdbWorkMatch proxiesMatch =
                 TmdbService.pickBestTmdbWorkCandidate(
@@ -538,7 +573,8 @@ public final class MobileFifteenUxOverhaulChecks {
                 proxiesMatch != null
                         && proxiesMatch.tmdbId == 1409988
                         && "es".equals(proxiesMatch.originalLanguage),
-                "Round4 #1A: 以他人之名 (2026) resolves foreign TMDB alias hit (Proxies / En nombre de otro) with originalLanguage=es");
+                "Round4 #1A: 以他人之名 (2026) resolves foreign TMDB alias hit (Proxies / En nombre de"
+                        + " otro) with originalLanguage=es");
 
         String settingsSrc = readUtf8(new File(srcRoot, "MobileSettingsScreen.java"));
         String tmdbSrc = readUtf8(new File(srcRoot, "TmdbService.java"));
@@ -552,7 +588,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && tmdbSrc.contains("MobileHomeSections.bumpRevision();")
                         && heroArtSrc.contains("downloadTmdbArtworkWithTierFallback(")
                         && logoSrc.contains("fetchPublicLogosJsonSync("),
-                "Round4 #1A: Saving TMDB API key invalidates all hero/logo/image caches, bumps Home revision, and wires tier/public-logo fallbacks");
+                "Round4 #1A: Saving TMDB API key invalidates all hero/logo/image caches, bumps Home"
+                        + " revision, and wires tier/public-logo fallbacks");
 
         // Round4 #1B: Detail scroll seamless poster-edge color diffusion (zero hard white cutoff)
         MobileDetailScreen.DetailDiffusionPalette lightDiff =
@@ -568,7 +605,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && veilR > veilB + 4
                         && detailSrc.contains("immersiveBackdrop.setVisibility(View.INVISIBLE);")
                         && detailSrc.contains("computeDetailScrollDiffusion("),
-                "Round4 #1B: Detail diffuses poster lower-edge hue smoothly into lower canvas & scroll veil with single-layer portrait backdrop");
+                "Round4 #1B: Detail diffuses poster lower-edge hue smoothly into lower canvas &"
+                        + " scroll veil with single-layer portrait backdrop");
 
         // Round4 #2: History & Favorites centered top switcher + top-right Trash clear-all confirm
         String galSrc = readUtf8(new File(srcRoot, "MobileHistoryGalleryPage.java"));
@@ -582,7 +620,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && galSrc.contains("CloudSyncDialog.clearFavoritesWithTombstone(")
                         && galSrc.contains("CloudSyncDialog.clearHistoryWithTombstone(")
                         && syncSrc.contains("clearFavoritesWithTombstoneSync("),
-                "Round4 #2: History & Favorites removes Search/Manage, centers [历史|收藏], and adds Trash clear-all with secondary confirm");
+                "Round4 #2: History & Favorites removes Search/Manage, centers [历史|收藏], and adds"
+                        + " Trash clear-all with secondary confirm");
 
         // Round4 #3: Dynamic Pill long-press staggered pop-out shows 4 STRICTLY DISTINCT cards
         for (int front = 0; front < MobileDynamicPill.WIDGET_COUNT; front++) {
@@ -617,7 +656,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && pillSrc.contains("i * ARC_FAN_STAGGER_MS")
                         && pillSrc.contains("OvershootInterpolator")
                         && pillSrc.contains("offsetWidgetSlot("),
-                "Round4 #3: Dynamic Pill long-press animates distinct underlying cards sequentially upward with spring overshoot");
+                "Round4 #3: Dynamic Pill long-press animates distinct underlying cards sequentially"
+                        + " upward with spring overshoot");
 
         testFollowUpRound5Fixes(srcRoot);
     }
@@ -640,7 +680,8 @@ public final class MobileFifteenUxOverhaulChecks {
                 !detailSrc.contains("configureCenterCropMatrix(blurredBitmap")
                         && detailSrc.contains("blurredBitmap = null;")
                         && detailSrc.contains("canvas.clipRect(0, 0, w, winH);"),
-                "Round5 #1: Detail PortraitBackdropView draws razor-sharp poster with zero frosted blur band");
+                "Round5 #1: Detail PortraitBackdropView draws razor-sharp poster with zero frosted"
+                        + " blur band");
 
         // Round5 #2: Same-title Anime vs Live-Action TV Drama disambiguation (雪中悍刀行 2026 动漫 vs 2021
         // 电视剧)
@@ -670,11 +711,13 @@ public final class MobileFifteenUxOverhaulChecks {
                 MobileDetailRoutePicker.computeDetailMatchScore(
                                 animeTarget, liveDrama2021, "橘猫 | 多线")
                         == 0,
-                "Round5 #2: 2026 Anime 雪中悍刀行 rejects 2021 Live-Action Drama 雪中悍刀行 in search scoring");
+                "Round5 #2: 2026 Anime 雪中悍刀行 rejects 2021 Live-Action Drama 雪中悍刀行 in search"
+                        + " scoring");
         check(
                 !MobileDetailRoutePicker.isDetailConsistentWithTarget(
                         animeTarget, liveDrama2021, liveDrama2021, "橘猫 | 多线"),
-                "Round5 #2: 2026 Anime 雪中悍刀行 rejects 2021 Live-Action Drama post-detail consistency");
+                "Round5 #2: 2026 Anime 雪中悍刀行 rejects 2021 Live-Action Drama post-detail"
+                        + " consistency");
         check(
                 MobileDetailRoutePicker.computeDetailMatchScore(animeTarget, animeHit2026, "动漫专线")
                                 >= 120
@@ -684,18 +727,17 @@ public final class MobileFifteenUxOverhaulChecks {
         check(
                 !CuratedSourceRace.buildWorkIdentityDiscriminator(animeTarget)
                         .equals(CuratedSourceRace.buildWorkIdentityDiscriminator(liveDrama2021)),
-                "Round5 #2: CuratedSourceRace cache discriminator separates same-title Anime vs Live-Action Drama");
+                "Round5 #2: CuratedSourceRace cache discriminator separates same-title Anime vs"
+                        + " Live-Action Drama");
 
         org.json.JSONArray tmdbBoth =
                 new org.json.JSONArray(
-                        "["
-                                + "{\"id\":153100,\"media_type\":\"tv\",\"name\":\"雪中悍刀行\",\"original_name\":\"雪中悍刀行\",\"first_air_date\":\"2021-12-15\",\"genre_ids\":[18,10759],\"vote_count\":120},"
+                        "[{\"id\":153100,\"media_type\":\"tv\",\"name\":\"雪中悍刀行\",\"original_name\":\"雪中悍刀行\",\"first_air_date\":\"2021-12-15\",\"genre_ids\":[18,10759],\"vote_count\":120},"
                                 + "{\"id\":9902026,\"media_type\":\"tv\",\"name\":\"雪中悍刀行\",\"original_name\":\"雪中悍刀行\",\"first_air_date\":\"2026-04-01\",\"genre_ids\":[16,10759],\"vote_count\":18}"
                                 + "]");
         org.json.JSONArray tmdbLiveOnly =
                 new org.json.JSONArray(
-                        "["
-                                + "{\"id\":153100,\"media_type\":\"tv\",\"name\":\"雪中悍刀行\",\"original_name\":\"雪中悍刀行\",\"first_air_date\":\"2021-12-15\",\"genre_ids\":[18,10759],\"vote_count\":120}"
+                        "[{\"id\":153100,\"media_type\":\"tv\",\"name\":\"雪中悍刀行\",\"original_name\":\"雪中悍刀行\",\"first_air_date\":\"2021-12-15\",\"genre_ids\":[18,10759],\"vote_count\":120}"
                                 + "]");
         TmdbService.SmartDetailQuery animeSmartQ = TmdbService.buildSmartDetailQuery(animeTarget);
         JSONObject animeTmdbHit = TmdbService.pickSmartDetailHit(animeSmartQ, tmdbBoth, "tv");
@@ -711,7 +753,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && liveOnlyHit == null
                         && animeWorkHit != null
                         && animeWorkHit.tmdbId == 9902026,
-                "Round5 #2: TMDB smart & work matchers isolate genre_ids=16 Anime from live-action TV dramas");
+                "Round5 #2: TMDB smart & work matchers isolate genre_ids=16 Anime from live-action"
+                        + " TV dramas");
 
         Cms.Video tvSeriesMistagged = new Cms.Video();
         tvSeriesMistagged.title = "哈利波特";
@@ -732,7 +775,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         2);
         check(
                 "电视剧".equals(fixedMeta.category),
-                "Round5 #2: Multi-episode / TMDB-TV series never misdisplays Douban fallback 电影 pill");
+                "Round5 #2: Multi-episode / TMDB-TV series never misdisplays Douban fallback 电影"
+                        + " pill");
 
         // Round5 #3: Home <-> Detail poster handoff lock prevents secondary CMS/TMDB swaps
         check(
@@ -741,7 +785,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && detailSrc.contains("(!lockedHomeHandoffArt[0] || binding[0] != null)")
                         && detailSrc.contains("!lockedHomeHandoffArt[0]")
                         && detailSrc.contains("&& !Objects.equals(cover, listing.poster)"),
-                "Round5 #3: Detail locks crisp Home Hero handoff poster (incl. w500/w780) against secondary swaps");
+                "Round5 #3: Detail locks crisp Home Hero handoff poster (incl. w500/w780) against"
+                        + " secondary swaps");
 
         // Round5 #4: My Cloud Drive UI removed + universal Subscription Config Center entry &
         // render
@@ -768,7 +813,8 @@ public final class MobileFifteenUxOverhaulChecks {
                 discoveredCfg.size() == 2
                         && discoveredCfg.contains(cfgOk)
                         && discoveredCfg.contains(cfgJs),
-                "Round5 #4: SourceController.findSubscriptionConfigSites detects JAR/JS Config Centers and excludes media & pan-search sites");
+                "Round5 #4: SourceController.findSubscriptionConfigSites detects JAR/JS Config"
+                        + " Centers and excludes media & pan-search sites");
 
         check(
                 !detailSrc.contains("AccountPanel.show(")
@@ -790,7 +836,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && homeSrc.contains("\"config-center-return-media\"")
                         && homeSrc.contains("!isConfigSiteFinal")
                         && scSrc.contains("String aResp = eng.action(action);"),
-                "Round5 #4: Legacy AccountPanel entries removed while Wallet keeps 4 tabs incl. Netdisk, and Subscription Config Center opens cleanly");
+                "Round5 #4: Legacy AccountPanel entries removed while Wallet keeps 4 tabs incl."
+                        + " Netdisk, and Subscription Config Center opens cleanly");
 
         // Round5 #5: Icon-only circular Favorite button (hollow -> red heart) & remove 弹窗全文
         check(
@@ -800,7 +847,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && detailSrc.contains("MobileIcons.IC_HEART")
                         && !detailSrc.contains("detail-synopsis-sheet-btn")
                         && !detailSrc.contains("\"弹窗全文\""),
-                "Round5 #5: Detail Favorite is circular icon-only hollow/red heart and 弹窗全文 button is removed");
+                "Round5 #5: Detail Favorite is circular icon-only hollow/red heart and 弹窗全文 button"
+                        + " is removed");
 
         testFollowUpRound6Fixes(srcRoot);
     }
@@ -842,7 +890,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && inlineSrc.contains("setSurfaceColor(")
                         && inlineSrc.contains("UiCompat.postOnAnimation(")
                         && detailSrc.contains("DETAIL_INK_PRIMARY"),
-                "Round6 #1: Detail extends poster edge hue to bottom without theme white washout, and mini-player morph runs deliberate 540-560ms anchored choreography");
+                "Round6 #1: Detail extends poster edge hue to bottom without theme white washout,"
+                        + " and mini-player morph runs deliberate 540-560ms anchored choreography");
 
         // Round6 #2: Dual-Stack TMDB Fake-IP & poisoned-IP filtering + Cloudflare Worker script
         java.net.InetAddress fakeIp = java.net.InetAddress.getByName("198.18.0.42");
@@ -866,9 +915,11 @@ public final class MobileFifteenUxOverhaulChecks {
                         && TmdbService.BUILTIN_CLOUDFLARE_WORKER_SCRIPT.contains("image.tmdb.org")
                         && tmdbSrc.contains("getTmdbSystemOkHttpClient()")
                         && tmdbSrc.contains(
-                                "testConnectivity(String rawApiKey, String rawApiProxy, String rawImageProxy)")
+                                "testConnectivity(String rawApiKey, String rawApiProxy, String"
+                                        + " rawImageProxy)")
                         && settingsSrc.contains("\"tmdb-copy-worker-template\""),
-                "Round6 #2: TMDB Dual-Stack DNS honors VPN Fake-IP, filters poisoned sinkhole IPs, and exposes 1-tap Cloudflare Worker self-host script");
+                "Round6 #2: TMDB Dual-Stack DNS honors VPN Fake-IP, filters poisoned sinkhole IPs,"
+                        + " and exposes 1-tap Cloudflare Worker self-host script");
 
         // Round6 #3: Mine page icon-only top-right action, Calendar-only bottom,
         // SculptedActionDrawable
@@ -887,7 +938,9 @@ public final class MobileFifteenUxOverhaulChecks {
                         && shellSrc.contains("card.setPivotY(")
                         && shellSrc.contains("setStartDelay(delay)")
                         && shellSrc.contains("MobileDownloads.showSheet(a)"),
-                "Round6 #3: Mine page uses icon-only Offline Downloads, Calendar-only bottom, liquid-ceramic SculptedActionDrawable cards, and trigger-anchored quick-menu pop-out motion");
+                "Round6 #3: Mine page uses icon-only Offline Downloads, Calendar-only bottom,"
+                        + " liquid-ceramic SculptedActionDrawable cards, and trigger-anchored"
+                        + " quick-menu pop-out motion");
 
         // Round6 #4: Playback Info ScrollView MATCH_PARENT fix + Video Frame Interpolation icon &
         // badge
@@ -922,12 +975,15 @@ public final class MobileFifteenUxOverhaulChecks {
                         && badgeSrc.contains("GLYPH_MOTION_FRAMES")
                         && badgeSrc.contains("drawMonoPureVectorBadge(")
                         && sheetSrc.contains(
-                                "ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT")
+                                "ViewGroup.LayoutParams.MATCH_PARENT,"
+                                        + " ViewGroup.LayoutParams.MATCH_PARENT")
                         && sheetSrc.contains("\"playback-details-scroll\"")
                         && sheetSrc.contains("\"playback-info-badge-interp\"")
                         && chromeSrc.contains("isMotionInterpolationActive()")
                         && chromeSrc.contains("\"player-badge-frame-interp\""),
-                "Round6 #4: Playback Info ScrollView scrolls cleanly to bottom without clipping, and Frame Interpolation renders dedicated vector icon badge in HUD and Playback Info");
+                "Round6 #4: Playback Info ScrollView scrolls cleanly to bottom without clipping,"
+                        + " and Frame Interpolation renders dedicated vector icon badge in HUD and"
+                        + " Playback Info");
 
         testFollowUpRound7Fixes(srcRoot);
     }
@@ -952,7 +1008,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && castSrc.contains("writeProfileDiskCache(")
                         && castSrc.contains("isDirectTransportCoolingDown(")
                         && actorSrc.contains("fetchActorProfileProgressiveAsync("),
-                "Round7 #1: Actor Profile uses dedicated high-priority pool, disk cache, and progressive multi-wave streaming without blocking on TMDB");
+                "Round7 #1: Actor Profile uses dedicated high-priority pool, disk cache, and"
+                        + " progressive multi-wave streaming without blocking on TMDB");
 
         // Round7 #2: Faster Detail route racing + adaptive-width centered Play CTA
         check(
@@ -962,7 +1019,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && detailSrc.contains("ViewGroup.LayoutParams.WRAP_CONTENT, playBtnH")
                         && detailSrc.contains("playBtn.setMinWidth(")
                         && detailSrc.contains("playBtn.setMaxWidth("),
-                "Round7 #2: Detail accelerates multi-source racing via healthy-site ordering & higher concurrency, and Play button dynamically adapts width to text");
+                "Round7 #2: Detail accelerates multi-source racing via healthy-site ordering &"
+                        + " higher concurrency, and Play button dynamically adapts width to text");
 
         // Round7 #3: Avatar-to-Profile spatial expand/collapse morph + refined metallic nameplate
         // rim
@@ -974,8 +1032,11 @@ public final class MobileFifteenUxOverhaulChecks {
                         && detailSrc.contains("stadiumBezel.getLocationInWindow(")
                         && detailSrc.contains("portraitDepthGlaze")
                         && detailSrc.contains(
-                                "MobileActorProfileScreen.open(a, member, curSite, curVideo, origin)"),
-                "Round7 #3: Tapping an actor avatar expands spatially from its exact stadium nameplate into the Profile page, with refined metallic-glass nameplate rim");
+                                "MobileActorProfileScreen.open(a, member, curSite, curVideo,"
+                                        + " origin)"),
+                "Round7 #3: Tapping an actor avatar expands spatially from its exact stadium"
+                        + " nameplate into the Profile page, with refined metallic-glass nameplate"
+                        + " rim");
 
         // Round7 #4: Enhanced ClearLogo matching/Mainland fallback + Gravity Parallax (title sway &
         // poster depth)
@@ -1008,7 +1069,9 @@ public final class MobileFifteenUxOverhaulChecks {
                         && backdropSrc.contains("MobileGravityParallax.register(")
                         && backdropSrc.contains("applyOverscanDepthOffset(")
                         && detailSrc.contains("MobileGravityParallax.register("),
-                "Round7 #4: ClearLogo strips glued years, matches Chinese reboots, adds Mainland-direct OGV fallback, and wires opposite-plane Gravity Parallax for artistic titles and immersive posters");
+                "Round7 #4: ClearLogo strips glued years, matches Chinese reboots, adds"
+                        + " Mainland-direct OGV fallback, and wires opposite-plane Gravity Parallax for"
+                        + " artistic titles and immersive posters");
 
         // Round7 #5: Mine page top-right icon button opens local offline episode downloads
         check(
@@ -1016,7 +1079,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && libSrc.contains("MobileIcons.IC_DOWNLOAD")
                         && libSrc.contains("MobileDownloads.showSheet(a)")
                         && !libSrc.contains("\"library-cache-manager\""),
-                "Round7 #5: Mine page top-right icon-only button opens local episode offline downloads");
+                "Round7 #5: Mine page top-right icon-only button opens local episode offline"
+                        + " downloads");
 
         testFollowUpRound8Fixes(srcRoot);
     }
@@ -1036,13 +1100,12 @@ public final class MobileFifteenUxOverhaulChecks {
 
         // Round8 #1: Strip leaked CSS rules & <style> blocks from actor biographies + bump cache v2
         String dirtyBio =
-                "黄轩，中国内地男演员。<style>body { font-family: -apple-system; }</style> "
-                        + "body { font-family: -apple-system; } .content { color: #494949; } "
-                        + ".content a:link, .content a:hover, .content a:visited, .content a:active "
-                        + "{ color: #42BD56; text-decoration: none; } "
-                        + ".abstract { font-size: 13px; line-height: 18px; } "
-                        + ".detail { font-size: 15px; } .abstract p { margin-bottom: 18px; } "
-                        + ".content p:last-child { margin: 0; }";
+                "黄轩，中国内地男演员。<style>body { font-family: -apple-system; }</style> body { font-family:"
+                        + " -apple-system; } .content { color: #494949; } .content a:link, .content"
+                        + " a:hover, .content a:visited, .content a:active { color: #42BD56;"
+                        + " text-decoration: none; } .abstract { font-size: 13px; line-height: 18px; }"
+                        + " .detail { font-size: 15px; } .abstract p { margin-bottom: 18px; } .content"
+                        + " p:last-child { margin: 0; }";
         String cleanedBio = MobileCastAvatarService.cleanHtmlText(dirtyBio);
         check(
                 "黄轩，中国内地男演员。".equals(cleanedBio)
@@ -1050,7 +1113,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && !cleanedBio.contains(".content")
                         && !cleanedBio.contains("{")
                         && castSrc.contains("\"actor_profile_v2\""),
-                "Round8 #1: cleanHtmlText strips <style> tags and raw CSS rules from Douban actor biographies and bumps disk cache to actor_profile_v2");
+                "Round8 #1: cleanHtmlText strips <style> tags and raw CSS rules from Douban actor"
+                        + " biographies and bumps disk cache to actor_profile_v2");
 
         // Round8 #2: Unwrap TVBox [a=cr:{...}/]Name[/a] cast markup without shredding into JSON
         // garbage
@@ -1065,7 +1129,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && "导演".equals(parsedCast.get(0).role)
                         && "秦昊".equals(parsedCast.get(1).name)
                         && detailSrc.contains("MobileCastAvatarService.sanitizeRawCastMarkup("),
-                "Round8 #2: parseRawActors unwraps TVBox clickable cast markup cleanly and rejects malformed JSON/bracket tokens");
+                "Round8 #2: parseRawActors unwraps TVBox clickable cast markup cleanly and rejects"
+                        + " malformed JSON/bracket tokens");
 
         // Round8 #3: Live full-screen overlay Actor Profile (zero white flash, zero a.open
         // teardown,
@@ -1080,16 +1145,19 @@ public final class MobileFifteenUxOverhaulChecks {
                         && mainSrc.contains("if (MobileActorProfileScreen.handleBackPressed(this))")
                         && mainSrc.contains("MobileActorProfileScreen.dismissImmediately(this)")
                         && detailSrc.contains(
-                                "stadiumBezel.getWidth() * 0.5f,\n                                                stadiumBezel)"),
-                "Round8 #3: Actor Profile mounts as a live zero-flash overlay with GPU CENTER_CROP avatar morph and zero-reload Detail return");
+                                "stadiumBezel.getWidth() * 0.5f,\n"
+                                        + "                                               "
+                                        + " stadiumBezel)"),
+                "Round8 #3: Actor Profile mounts as a live zero-flash overlay with GPU CENTER_CROP"
+                        + " avatar morph and zero-reload Detail return");
 
         // Round8 #4: Subscription-source Detail ClearLogo resolution & display fixes
         String anonLogoHtml =
-                "<section class=\"user_images\"><div class=\"results\"><ul class=\"images logos\">"
-                        + "<li class=\"card\"><div class=\"image_content\">"
-                        + "<a class=\"image\" href=\"https://media.themoviedb.org/t/p/original/abc123Logo.png\">"
-                        + "<img src=\"https://media.themoviedb.org/t/p/w500/abc123Logo.png\"/></a>"
-                        + "</div><div class=\"info\"><p>1000x380</p></div></li></ul></div></section>";
+                "<section class=\"user_images\"><div class=\"results\"><ul class=\"images"
+                        + " logos\"><li class=\"card\"><div class=\"image_content\"><a class=\"image\""
+                        + " href=\"https://media.themoviedb.org/t/p/original/abc123Logo.png\"><img"
+                        + " src=\"https://media.themoviedb.org/t/p/w500/abc123Logo.png\"/></a></div><div"
+                        + " class=\"info\"><p>1000x380</p></div></li></ul></div></section>";
         org.json.JSONArray parsedAnonLogos =
                 TmdbService.parsePublicLogoGalleryHtml(anonLogoHtml, "CN");
         check(
@@ -1107,7 +1175,10 @@ public final class MobileFifteenUxOverhaulChecks {
                         && artTitleSrc.contains("sameNormalizedWork")
                         && detailSrc.contains("looksLikeEpisodicLine(")
                         && detailSrc.contains("doubanIdHint"),
-                "Round8 #4: Subscription-source Detail resolves ClearLogos cleanly via unconstrained mediaType retry, anonymous TMDB logo gallery parsing, Douban-enriched rebinding, Bilibili cookie fix, and flicker-free alias caching");
+                "Round8 #4: Subscription-source Detail resolves ClearLogos cleanly via"
+                        + " unconstrained mediaType retry, anonymous TMDB logo gallery parsing,"
+                        + " Douban-enriched rebinding, Bilibili cookie fix, and flicker-free alias"
+                        + " caching");
 
         // Round8 #5: Rename 离线下载 -> 下载管理 + expandable pull-up-to-fullscreen bottom sheet
         check(
@@ -1126,7 +1197,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && !MobileBottomSheet.shouldSnapToFullPage(0.20f, 0f, 480f, false)
                         && MobileBottomSheet.shouldSnapToFullPage(0.10f, -600f, 480f, false)
                         && !MobileBottomSheet.shouldSnapToFullPage(0.85f, 600f, 480f, true),
-                "Round8 #5: Downloads renamed to 下载管理 and opens inside an interactive pull-up-to-fullscreen expandable sheet");
+                "Round8 #5: Downloads renamed to 下载管理 and opens inside an interactive"
+                        + " pull-up-to-fullscreen expandable sheet");
 
         testFollowUpRound9ClearLogoFixes(srcRoot);
     }
@@ -1139,49 +1211,60 @@ public final class MobileFifteenUxOverhaulChecks {
 
         // 1. TMDB 2026 Tailwind `comp:media-card` search HTML parser (exact live DOM format)
         String htmlXinSu =
-                "<div id=\"675beb4570f3679278fc432d\" class=\"comp:media-card w-full tight\" data-object-id=\"675beb4570f3679278fc432d\">"
-                        + "<a href=\"/tv/279405?language=zh-CN\" data-media-type=\"tv\">"
-                        + "<h2 class=\"font-semibold\"><span>心诉</span></h2></a>"
-                        + "<span class=\"release_date w-full font-light\">2026 年 12 月 18 日</span></div>";
+                "<div id=\"675beb4570f3679278fc432d\" class=\"comp:media-card w-full tight\""
+                        + " data-object-id=\"675beb4570f3679278fc432d\"><a"
+                        + " href=\"/tv/279405?language=zh-CN\" data-media-type=\"tv\"><h2"
+                        + " class=\"font-semibold\"><span>心诉</span></h2></a><span class=\"release_date"
+                        + " w-full font-light\">2026 年 12 月 18 日</span></div>";
         String[] hitXinSu = TmdbService.parsePublicSearchWorkMatch(htmlXinSu, "心诉", "2026", "tv");
 
         String htmlXinLiaoZhai =
-                "<div id=\"67ae0e22811fc2db87d0c562\" class=\"comp:media-card w-full tight\" data-object-id=\"67ae0e22811fc2db87d0c562\">"
-                        + "<a href=\"/tv/284200?language=zh-CN\" data-media-type=\"tv\">"
-                        + "<h2 class=\"font-semibold\"><span>新聊斋</span></h2></a>"
-                        + "<span class=\"release_date w-full font-light\">2026 年 12 月 16 日</span></div>";
+                "<div id=\"67ae0e22811fc2db87d0c562\" class=\"comp:media-card w-full tight\""
+                        + " data-object-id=\"67ae0e22811fc2db87d0c562\"><a"
+                        + " href=\"/tv/284200?language=zh-CN\" data-media-type=\"tv\"><h2"
+                        + " class=\"font-semibold\"><span>新聊斋</span></h2></a><span class=\"release_date"
+                        + " w-full font-light\">2026 年 12 月 16 日</span></div>";
         String[] hitXinLiaoZhai =
                 TmdbService.parsePublicSearchWorkMatch(htmlXinLiaoZhai, "新聊斋2026", "2026", "tv");
 
         String htmlMeiShun =
-                "<div id=\"67cffcdb66892bad62811bea\" class=\"comp:media-card w-full tight\" data-object-id=\"67cffcdb66892bad62811bea\">"
-                        + "<a href=\"/tv/286160-people-in-beijing?language=zh-CN\" data-media-type=\"tv\">"
-                        + "<h2 class=\"font-semibold\"><span>美顺与长生</span></h2></a>"
-                        + "<span class=\"release_date w-full font-light\">2026 年 12 月 28 日</span></div>";
+                "<div id=\"67cffcdb66892bad62811bea\" class=\"comp:media-card w-full tight\""
+                        + " data-object-id=\"67cffcdb66892bad62811bea\"><a"
+                        + " href=\"/tv/286160-people-in-beijing?language=zh-CN\""
+                        + " data-media-type=\"tv\"><h2"
+                        + " class=\"font-semibold\"><span>美顺与长生</span></h2></a><span"
+                        + " class=\"release_date w-full font-light\">2026 年 12 月 28 日</span></div>";
         String[] hitMeiShun =
                 TmdbService.parsePublicSearchWorkMatch(htmlMeiShun, "美顺与长生", "2026", "tv");
 
         String htmlChunFeng =
-                "<div id=\"4fef8f0f760ee326000009f5\" class=\"comp:media-card w-full tight\" data-object-id=\"4fef8f0f760ee326000009f5\">"
-                        + "<a href=\"/movie/117646?language=zh-CN\" data-media-type=\"movie\">"
-                        + "<h2 class=\"font-semibold\"><span>春风沉醉的夜晚</span></h2></a>"
-                        + "<span class=\"release_date w-full font-light\">2010 年 04 月 14 日</span></div>";
+                "<div id=\"4fef8f0f760ee326000009f5\" class=\"comp:media-card w-full tight\""
+                        + " data-object-id=\"4fef8f0f760ee326000009f5\"><a"
+                        + " href=\"/movie/117646?language=zh-CN\" data-media-type=\"movie\"><h2"
+                        + " class=\"font-semibold\"><span>春风沉醉的夜晚</span></h2></a><span"
+                        + " class=\"release_date w-full font-light\">2010 年 04 月 14 日</span></div>";
         String[] hitChunFeng =
                 TmdbService.parsePublicSearchWorkMatch(htmlChunFeng, "春风沉醉的夜晚", "2009", "movie");
 
         String htmlYiTaRen =
-                "<div id=\"6977647c4dc3007090a38aae\" class=\"comp:media-card w-full tight\" data-object-id=\"6977647c4dc3007090a38aae\">"
-                        + "<a href=\"/movie/1623160-en-nombre-de-otro?language=zh-CN\" data-media-type=\"movie\">"
-                        + "<h2 class=\"font-semibold\"><span>Proxies</span><span class=\"font-light\"> (En nombre de otro)</span></h2></a>"
-                        + "<span class=\"release_date w-full font-light\">2026 年 12 月 11 日</span></div>";
+                "<div id=\"6977647c4dc3007090a38aae\" class=\"comp:media-card w-full tight\""
+                        + " data-object-id=\"6977647c4dc3007090a38aae\"><a"
+                        + " href=\"/movie/1623160-en-nombre-de-otro?language=zh-CN\""
+                        + " data-media-type=\"movie\"><h2"
+                        + " class=\"font-semibold\"><span>Proxies</span><span class=\"font-light\"> (En"
+                        + " nombre de otro)</span></h2></a><span class=\"release_date w-full"
+                        + " font-light\">2026 年 12 月 11 日</span></div>";
         String[] hitYiTaRen =
                 TmdbService.parsePublicSearchWorkMatch(htmlYiTaRen, "以他人之名", "2026", "movie");
 
         String htmlHarryPotter =
-                "<div id=\"4bc89154017a3c122d00c1fa\" class=\"comp:media-card w-full tight\" data-object-id=\"4bc89154017a3c122d00c1fa\">"
-                        + "<a href=\"/movie/671-harry-potter-and-the-philosopher-s-stone?language=zh-CN\" data-media-type=\"movie\">"
-                        + "<h2 class=\"font-semibold\"><span>哈利·波特与魔法石</span><span class=\"font-light\"> (Harry Potter and the Philosopher&#39;s Stone)</span></h2></a>"
-                        + "<span class=\"release_date w-full font-light\">2001 年 12 月 01 日</span></div>";
+                "<div id=\"4bc89154017a3c122d00c1fa\" class=\"comp:media-card w-full tight\""
+                        + " data-object-id=\"4bc89154017a3c122d00c1fa\"><a"
+                        + " href=\"/movie/671-harry-potter-and-the-philosopher-s-stone?language=zh-CN\""
+                        + " data-media-type=\"movie\"><h2"
+                        + " class=\"font-semibold\"><span>哈利·波特与魔法石</span><span class=\"font-light\">"
+                        + " (Harry Potter and the Philosopher&#39;s Stone)</span></h2></a><span"
+                        + " class=\"release_date w-full font-light\">2001 年 12 月 01 日</span></div>";
         String[] hitHarry =
                 TmdbService.parsePublicSearchWorkMatch(
                         htmlHarryPotter, "哈利波特与魔法石", "2001", "movie");
@@ -1205,7 +1288,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && hitHarry != null
                         && "movie".equals(hitHarry[0])
                         && "671".equals(hitHarry[1]),
-                "Round9 #1: parsePublicSearchWorkMatch matches TMDB 2026 comp:media-card HTML for 心诉, 新聊斋2026, 美顺与长生, 春风沉醉的夜晚, 以他人之名, and 哈利波特与魔法石");
+                "Round9 #1: parsePublicSearchWorkMatch matches TMDB 2026 comp:media-card HTML for"
+                        + " 心诉, 新聊斋2026, 美顺与长生, 春风沉醉的夜晚, 以他人之名, and 哈利波特与魔法石");
 
         // 2. Expanded GFW sinkhole filter + merged Global+Domestic DoH + independent API/Web
         // cooldowns
@@ -1227,7 +1311,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && tmdbSrc.contains("signBilibiliWbiQuery(")
                         && tmdbSrc.contains("collectBilibiliExplicitLogoUrls(")
                         && tmdbSrc.contains(".endsWith(\".hdslb.com\")"),
-                "Round9 #2: Merged multi-provider DoH, expanded GFW sinkhole IP filter, independent public-web cooldown, and Bilibili WBI fallback wired");
+                "Round9 #2: Merged multi-provider DoH, expanded GFW sinkhole IP filter, independent"
+                        + " public-web cooldown, and Bilibili WBI fallback wired");
 
         // 3. ClearLogo Phase-2 fallback, zero premature cooldown bypass, and in-flight bind
         // protection
@@ -1240,7 +1325,9 @@ public final class MobileFifteenUxOverhaulChecks {
                         && artTitleSrc.contains("pendingAsyncResolve")
                         && !artTitleSrc.contains("http://")
                         && !artTitleSrc.contains("https://"),
-                "Round9 #3: MobileClearLogoResolver unlocks Phase-2 fallback & independent public-web lookup, and MobileArtisticTitleView preserves in-flight ClearLogo callbacks across Detail metadata rebinds");
+                "Round9 #3: MobileClearLogoResolver unlocks Phase-2 fallback & independent"
+                        + " public-web lookup, and MobileArtisticTitleView preserves in-flight"
+                        + " ClearLogo callbacks across Detail metadata rebinds");
 
         testFollowUpRound10Fixes(srcRoot);
     }
@@ -1297,23 +1384,24 @@ public final class MobileFifteenUxOverhaulChecks {
                                 > 0
                         && !auditSrc.contains("http://")
                         && !auditSrc.contains("https://"),
-                "Round10 #1A: Transparent metallic silver/white ClearLogos pass audit without checkerboard false-positive and xx-XX normalizes cleanly");
+                "Round10 #1A: Transparent metallic silver/white ClearLogos pass audit without"
+                        + " checkerboard false-positive and xx-XX normalizes cleanly");
 
         // Round10 #1B: Public TMDB gallery sidebar language tab extraction (xx / en / ja / ko)
         String tabHtml =
-                "<ul class=\"panel\">"
-                        + "<li><a href=\"/movie/1654276/images/logos?image_language=zh\">中文</a><span>0</span></li>"
-                        + "<li><a href=\"/movie/1654276/images/logos?image_language=ja\">日语</a><span>1</span></li>"
-                        + "<li><a href=\"/movie/1654276/images/logos?image_language=xx\">无语言</a><span>1</span></li>"
-                        + "<li><a href=\"/movie/1654276/images/logos?image_language=ko\">韩语</a><span>2</span></li>"
+                "<ul class=\"panel\"><li><a"
+                        + " href=\"/movie/1654276/images/logos?image_language=zh\">中文</a><span>0</span></li><li><a"
+                        + " href=\"/movie/1654276/images/logos?image_language=ja\">日语</a><span>1</span></li><li><a"
+                        + " href=\"/movie/1654276/images/logos?image_language=xx\">无语言</a><span>1</span></li><li><a"
+                        + " href=\"/movie/1654276/images/logos?image_language=ko\">韩语</a><span>2</span></li>"
                         + "</ul>";
         List<String> tabs =
                 TmdbService.extractPublicLogoNonEmptyLanguageTabs(org.jsoup.Jsoup.parse(tabHtml));
         String htmlBaiXiaoFei =
-                "<div class=\"comp:media-card\" data-object-id=\"6b31df7043b7b779957ee110\">"
-                        + "<a href=\"/movie/1891830-wo-jiao-bai-xiao-fei-hei-xiao-fei-jue-xing?language=zh-CN\" data-media-type=\"movie\">"
-                        + "<h2><span>我叫白小飞·黑小飞觉醒</span></h2></a>"
-                        + "<span class=\"release_date\">2026 年 12 月 28 日</span></div>";
+                "<div class=\"comp:media-card\" data-object-id=\"6b31df7043b7b779957ee110\"><a"
+                        + " href=\"/movie/1891830-wo-jiao-bai-xiao-fei-hei-xiao-fei-jue-xing?language=zh-CN\""
+                        + " data-media-type=\"movie\"><h2><span>我叫白小飞·黑小飞觉醒</span></h2></a><span"
+                        + " class=\"release_date\">2026 年 12 月 28 日</span></div>";
         String[] bxfHit =
                 TmdbService.parsePublicSearchWorkMatch(htmlBaiXiaoFei, "我叫白小飞·黑小飞觉醒", "2026", "");
         check(
@@ -1327,7 +1415,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && tmdbSrc.contains("tmdb_publogos_all_v3_")
                         && tmdbSrc.contains("extractPublicLogoNonEmptyLanguageTabs(")
                         && tmdbSrc.contains("SmartDetailQuery anyTypeQuery ="),
-                "Round10 #1B: TMDB public logo gallery discovers non-empty xx/ja/ko tabs and cross-type anime specials bind cleanly");
+                "Round10 #1B: TMDB public logo gallery discovers non-empty xx/ja/ko tabs and"
+                        + " cross-type anime specials bind cleanly");
 
         // Round10 #2: Portrait Detail hero shifted lower (+~72dp) while tablet landscape stays
         // bounded
@@ -1354,7 +1443,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && heroDp >= 540
                         && heroDp <= 560
                         && detailSrc.contains(
-                                "portraitBackdrop.setActiveHeroHeightPx(wideTablet ? heroH : (heroH + a.dp(24)))")
+                                "portraitBackdrop.setActiveHeroHeightPx(wideTablet ? heroH : (heroH"
+                                        + " + a.dp(24)))")
                         && detailSrc.contains("Math.round(winH * 0.53f)"),
                 "Round10 #2: Portrait phone Detail hero lowers foreground copy to "
                         + heroDp
@@ -1398,7 +1488,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && inlinePlayerSrc.contains("MobileDetailScreen.showMiniTitleSizeSheet(")
                         && detailSrc.contains("refreshActiveMiniCompanionTitleSize(")
                         && detailSrc.contains("computeMiniCompanionTitleBoundsPx("),
-                "Round10 #3: Mini-player artistic title defaults larger (44dp) with live 80%-160% size controls in Settings and inline player menu");
+                "Round10 #3: Mini-player artistic title defaults larger (44dp) with live 80%-160%"
+                        + " size controls in Settings and inline player menu");
 
         testFollowUpRound11TextlessVerticalAndGallerySpeed(srcRoot);
     }
@@ -1436,7 +1527,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && detailSrc.contains("handoffAlreadyHd && posterHandoff.fromImmersiveHero")
                         && !heroResSrc.contains("http://")
                         && !heroResSrc.contains("https://"),
-                "Round11 #1: Pure textless TMDB posters cleanly upgrade texted CMS/Douban posters and grid-card handoffs no longer block textless upgrades");
+                "Round11 #1: Pure textless TMDB posters cleanly upgrade texted CMS/Douban posters"
+                        + " and grid-card handoffs no longer block textless upgrades");
 
         // 2. Vertical East Asian calligraphy ClearLogos (e.g. 平行与垂直 172x999 ar=0.172) pass
         //    authoritative audit & candidate scoring and expand gracefully on centered stages.
@@ -1475,10 +1567,13 @@ public final class MobileFifteenUxOverhaulChecks {
                         && vertHeroFit[0] > normalFit[0] * 2
                         && artTitleSrc.contains("allowVerticalExpansion")
                         && artTitleSrc.contains(
-                                "(!centered && logo.trimmedAspect > 0f && logo.trimmedAspect < 0.45f)")
+                                "(!centered && logo.trimmedAspect > 0f && logo.trimmedAspect <"
+                                        + " 0.45f)")
                         && !artTitleSrc.contains("http://")
                         && !artTitleSrc.contains("https://"),
-                "Round11 #2: Vertical East Asian calligraphy ClearLogos (e.g. 平行与垂直 172x999) pass audit and render with dramatic vertical framing on textless Hero/Detail stages");
+                "Round11 #2: Vertical East Asian calligraphy ClearLogos (e.g. 平行与垂直 172x999) pass"
+                        + " audit and render with dramatic vertical framing on textless Hero/Detail"
+                        + " stages");
 
         // 3. History & Favorites poster loading acceleration: coalescing, offloaded Stage 2,
         //    compact card fast-path, dead-host fast-fail, and single-load stack cards.
@@ -1491,7 +1586,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && imgSrc.contains("connection.setConnectTimeout(2800)")
                         && galSrc.contains("boolean compactCard")
                         && galSrc.contains("bgIv.setImageBitmap(bmp)"),
-                "Round11 #3: History & Favorites posters load rapidly via SingleFlight coalescing, compact 360x540 cards, non-blocking Stage-2 pool, and dead-host fast-fail");
+                "Round11 #3: History & Favorites posters load rapidly via SingleFlight coalescing,"
+                        + " compact 360x540 cards, non-blocking Stage-2 pool, and dead-host fast-fail");
 
         testFollowUpRound12TabletHeroPostersAndWalletNetdisk(srcRoot);
     }
@@ -1514,7 +1610,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && walletSrc.contains("buildNetdiskDeckItems(")
                         && walletSrc.contains("\"wallet-netdisk-search\"")
                         && walletSrc.contains("remountOverlayForShellRebuild("),
-                "Round12 #1: Card Wallet restores Netdisk tab (all 11 drives + pan search + cookie sync) and survives tablet posture shell rebuilds");
+                "Round12 #1: Card Wallet restores Netdisk tab (all 11 drives + pan search + cookie"
+                        + " sync) and survives tablet posture shell rebuilds");
 
         check(
                 TmdbService.shouldUseDohForHost("media.themoviedb.org")
@@ -1524,14 +1621,17 @@ public final class MobileFifteenUxOverhaulChecks {
                         && imgSrc.contains("MobileCuratedDiscovery.evictResolvedPoster(")
                         && curatedWallSrc.contains("boolean inPlaceRefresh")
                         && curatedWallSrc.contains("if (!inPlaceRefresh)"),
-                "Round12 #2: Topic & card posters route media.themoviedb.org through Dual-Stack DoH and preserve in-flight loads across curated wall refreshes");
+                "Round12 #2: Topic & card posters route media.themoviedb.org through Dual-Stack DoH"
+                        + " and preserve in-flight loads across curated wall refreshes");
 
         check(
                 homeSrc.contains("MobileCuratedDiscovery.backdropFor(featured)")
                         && homeSrc.contains("loadPortraitFallback.run()")
                         && heroBackdropSrc.contains("computePortraitPlacementRect(")
                         && heroBackdropSrc.contains("float pH = h;"),
-                "Round12 #3: Tablet Home Hero passes curated backdrop URL, paints immediate fallback artwork before TMDB resolves, and frames portrait ambient backdrops cleanly");
+                "Round12 #3: Tablet Home Hero passes curated backdrop URL, paints immediate"
+                        + " fallback artwork before TMDB resolves, and frames portrait ambient"
+                        + " backdrops cleanly");
 
         String detailSrc = readUtf8(new File(srcRoot, "MobileDetailScreen.java"));
         String galSrc = readUtf8(new File(srcRoot, "MobileHistoryGalleryPage.java"));
@@ -1541,7 +1641,9 @@ public final class MobileFifteenUxOverhaulChecks {
                         && detailSrc.contains("applyHorizontalStripBleed(")
                         && detailSrc.contains("\"detail-episodes-still-scroll\"")
                         && detailSrc.contains("\"detail-episodes-group-scroll\""),
-                "Round12 #4: Detail unifies poster-diffused dark cinema canvas across foldable/tablet Light & Dark modes and bleeds horizontal episode/cast strips edge-to-edge");
+                "Round12 #4: Detail unifies poster-diffused dark cinema canvas across"
+                        + " foldable/tablet Light & Dark modes and bleeds horizontal episode/cast"
+                        + " strips edge-to-edge");
 
         float[] phonePose2 = MobileHistoryGalleryPage.computeCoverFlowCardPose(2f, 400, 2f, false);
         float[] widePose2 = MobileHistoryGalleryPage.computeCoverFlowCardPose(2f, 400, 2f, true);
@@ -1554,7 +1656,9 @@ public final class MobileFifteenUxOverhaulChecks {
                         && widePose2[0] > phonePose2[0]
                         && galSrc.contains("bottomFadePaint")
                         && galSrc.contains("POOL_SIZE = 7"),
-                "Round12 #5: History & Favorites scales 3..7 poster columns across folded/unfolded foldables & tablets, widens 7-card CoverFlow, and fades ambient glow seamlessly");
+                "Round12 #5: History & Favorites scales 3..7 poster columns across folded/unfolded"
+                        + " foldables & tablets, widens 7-card CoverFlow, and fades ambient glow"
+                        + " seamlessly");
 
         // Round12 #6: Dolby Vision 4K HDR Profile 5 missing-RPU PQ & vo=gpu color conversion fix
         File forceIptShader =
@@ -1599,7 +1703,9 @@ public final class MobileFifteenUxOverhaulChecks {
                                 "", "第1集 杜比4KHDR", "", "", "")
                         && !PlaybackController.isLikelyDolbyVisionMedia(
                                 "", "第1集 杜比全景声 Dolby Atmos", "", "", ""),
-                "Round12 #6: Dolby Vision Profile 5 engages ForceIPT shader on missing-RPU PQ & vo=gpu, reopens software HEVC off MediaCodec, and detects _DoVi_ / 杜比4KHDR");
+                "Round12 #6: Dolby Vision Profile 5 engages ForceIPT shader on missing-RPU PQ &"
+                        + " vo=gpu, reopens software HEVC off MediaCodec, and detects _DoVi_ /"
+                        + " 杜比4KHDR");
 
         // Round12 #7: Customizable Home Hero Recommendation Source & Content Categories
         MobileHeroRecommendConfig.Config defHeroCfg = MobileHeroRecommendConfig.defaultConfig();
@@ -1608,7 +1714,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && "".equals(MobileHeroRecommendConfig.serialize(defHeroCfg))
                         && "默认精选 · 全部类别"
                                 .equals(MobileHeroRecommendConfig.formatSummary(defHeroCfg, null)),
-                "Round12 #7a: Default Hero Recommend config keeps default curated multi-category behavior");
+                "Round12 #7a: Default Hero Recommend config keeps default curated multi-category"
+                        + " behavior");
         java.util.Set<String> tvOnly =
                 new java.util.LinkedHashSet<>(
                         java.util.Collections.singletonList(MobileHeroRecommendConfig.CAT_TV));
@@ -1659,7 +1766,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && Prefs.sanitizeMobileSetting(Prefs.MOBILE_HERO_RECOMMEND_JSON, "invalid")
                                 == null
                         && foundHeroSettingInIndex,
-                "Round12 #7b: Custom Home Hero site + category config serializes, sanitizes, matches CMS categories, and is searchable in Settings");
+                "Round12 #7b: Custom Home Hero site + category config serializes, sanitizes,"
+                        + " matches CMS categories, and is searchable in Settings");
 
         // Round12 #8: Card Wallet pins active selected source to top layer #1 (slotY=0, full face)
         float topPinnedSlot0 =
@@ -1679,7 +1787,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && walletSrc.contains("backCards.add(0, frontActive)")
                         && walletSrc.contains("ordered.addAll(logged);")
                         && walletSrc.contains("all.addAll(activeCards);"),
-                "Round12 #8: Card Wallet pins currently selected source/live/connected drive to topmost layer #1 (Y=0, full-face uncovered)");
+                "Round12 #8: Card Wallet pins currently selected source/live/connected drive to"
+                        + " topmost layer #1 (Y=0, full-face uncovered)");
 
         // Round12 #9: Lightweight Go Service Managed Module (GoProxy pinning, cache mirror/restore,
         // Toast silencing, CatVod Runtime/Spider proxyUrl bridge, and Module Manager card)
@@ -1772,7 +1881,9 @@ public final class MobileFifteenUxOverhaulChecks {
                         && moduleSheetSrc.contains("mm-go-toggle")
                         && moduleSheetSrc.contains("mm-go-silent")
                         && cspSrc.contains("GO_DAEMON_SHAS"),
-                "Round12 #9: Go Service Managed Module pins daemon JARs, mirrors/restores ELF binaries across cache sweeps, silences loading Toast spam, bridges CatVod Runtime/proxyUrl, and exposes Module Manager controls");
+                "Round12 #9: Go Service Managed Module pins daemon JARs, mirrors/restores ELF"
+                        + " binaries across cache sweeps, silences loading Toast spam, bridges CatVod"
+                        + " Runtime/proxyUrl, and exposes Module Manager controls");
 
         // Round13 #1: Inline Mini-Player deduplicated upper HUD + icon-only lower companion bar
         String latestInlineSrc = readUtf8(new File(srcRoot, "MobileInlinePlayer.java"));
@@ -1789,7 +1900,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && latestDetailSrc.contains("mini-companion-pip")
                         && latestDetailSrc.contains("mini-companion-cast")
                         && latestDetailSrc.contains("mini-companion-more"),
-                "Round13 #1: Inline mini-player keeps upper video stage minimal and moves non-duplicated controls to icon-only lower companion bar");
+                "Round13 #1: Inline mini-player keeps upper video stage minimal and moves"
+                        + " non-duplicated controls to icon-only lower companion bar");
 
         // Round13 #2: DownloadManager Content-Range 200/206 & unknown-total /* compatibility while
         // rejecting non-zero unsolicited offsets
@@ -1814,7 +1926,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && crUnknownTotal[2] == -1L
                         && crUnknownTotal[3] == 4096L
                         && crBadNonZero == null,
-                "Round13 #2: DownloadManager validates 0-based Content-Range across 200/206, bytes= syntax, and /* streams while rejecting non-zero offsets");
+                "Round13 #2: DownloadManager validates 0-based Content-Range across 200/206, bytes="
+                        + " syntax, and /* streams while rejecting non-zero offsets");
 
         // Round13 #3: Large collapsible 选集 heading + compact season badge + popover bubble
         MobileDetailScreen.SeasonMeta s2Meta = MobileDetailScreen.parseSeasonMeta("恋爱兄妹 第二季");
@@ -1829,6 +1942,168 @@ public final class MobileFifteenUxOverhaulChecks {
                         && latestDetailSrc.contains("episodesSectionCollapsed")
                         && latestDetailSrc.contains("detail-season-popover-bubble")
                         && latestDetailSrc.contains("showSeasonPopoverBubble("),
-                "Round13 #3: Detail 选集 uses large collapsible heading, compact season badge ('第2季'), and anchored season popover bubble");
+                "Round13 #3: Detail 选集 uses large collapsible heading, compact season badge"
+                        + " ('第2季'), and anchored season popover bubble");
+
+        // Round14 #1: Per-subscription, per-depot, per-site, and per-live-source individual
+        // edit / enable / disable
+        File tmpSubLibDir = java.nio.file.Files.createTempDirectory("marco-r14-sublib-").toFile();
+        tmpSubLibDir.deleteOnExit();
+        ConfigLibrary subLib = new ConfigLibrary(tmpSubLibDir);
+        String rawSub1 =
+                "{\"sites\":[{\"key\":\"s1\",\"name\":\"源1\",\"type\":1,\"api\":\"https://a.test/api\"}]}";
+        String rawSub2 =
+                "{\"sites\":[{\"key\":\"s2\",\"name\":\"源2\",\"type\":1,\"api\":\"https://b.test/api\"}]}";
+        ConfigLibrary.Entry subE1 =
+                subLib.remember(rawSub1, "https://a.test/sub.json", "订阅一", "s1");
+        ConfigLibrary.Entry subE2 =
+                subLib.remember(rawSub2, "https://b.test/sub.json", "订阅二", "s2");
+        ConfigLibrary.Entry disabledSub1 = subLib.setEnabled(subE1.id, false);
+        // Re-remembering without explicitEnabled must preserve disabled state!
+        ConfigLibrary.Entry preservedSub1 =
+                subLib.remember(rawSub1, "https://a.test/sub.json", "订阅一改名", "s1");
+        ConfigLibrary.Entry reenabledSub1 = subLib.setEnabled(subE1.id, true);
+
+        org.json.JSONArray rawDepots =
+                new org.json.JSONArray()
+                        .put(
+                                new org.json.JSONObject()
+                                        .put("name", "子仓A")
+                                        .put("url", "https://a.test/d1.json"))
+                        .put(
+                                new org.json.JSONObject()
+                                        .put("name", "子仓B")
+                                        .put("url", "https://b.test/d2.json"));
+        org.json.JSONObject depotProfile =
+                new org.json.JSONObject()
+                        .put(
+                                "depotOverrides",
+                                new org.json.JSONObject()
+                                        .put(
+                                                "https://a.test/d1.json",
+                                                new org.json.JSONObject()
+                                                        .put("name", "子仓A自定义")
+                                                        .put("url", "https://a.test/d1_new.json")))
+                        .put(
+                                "disabledDepots",
+                                new org.json.JSONArray().put("https://b.test/d2.json"));
+        org.json.JSONArray activeDepotsOnly =
+                SourcePicker.applyDepotOverridesAndFilter(rawDepots, depotProfile, false);
+        org.json.JSONArray allManageableDepots =
+                SourcePicker.applyDepotOverridesAndFilter(rawDepots, depotProfile, true);
+
+        java.util.List<LiveQualityPolicy.CustomLiveSource> customLives =
+                new java.util.ArrayList<>();
+        customLives.add(
+                new LiveQualityPolicy.CustomLiveSource("央视4K", "https://live.test/cctv.m3u", true));
+        customLives.add(
+                new LiveQualityPolicy.CustomLiveSource("备用源", "https://live.test/bak.m3u", false));
+        String encodedLives = LiveQualityPolicy.encodeCustomSources(customLives);
+        java.util.List<LiveQualityPolicy.CustomLiveSource> decodedLives =
+                LiveQualityPolicy.parseCustomSources(
+                        encodedLives, "https://live.test/bak.m3u", "备用源");
+        java.util.List<LiveCatalog.Source> activeLiveCatalogSources =
+                LiveCatalog.sourcesFor("", "", encodedLives, "", "");
+
+        java.util.Map<String, LiveQualityPolicy.LiveSourceOverride> liveOvMap =
+                new java.util.LinkedHashMap<>();
+        liveOvMap.put(
+                "builtin:url:https://sub.test/live1.txt",
+                new LiveQualityPolicy.LiveSourceOverride(
+                        Boolean.FALSE, "内置直播改名", "https://sub.test/live1_edit.txt"));
+        String encodedLiveOv = LiveQualityPolicy.encodeLiveSourceOverrides(liveOvMap);
+        java.util.Map<String, LiveQualityPolicy.LiveSourceOverride> parsedLiveOv =
+                LiveQualityPolicy.parseLiveSourceOverrides(encodedLiveOv);
+
+        check(
+                Prefs.KEYS.length == 46
+                        && subE1.enabled
+                        && subE2.enabled
+                        && disabledSub1 != null
+                        && !disabledSub1.enabled
+                        && !preservedSub1.enabled
+                        && reenabledSub1 != null
+                        && reenabledSub1.enabled
+                        && activeDepotsOnly.length() == 1
+                        && "子仓A自定义".equals(activeDepotsOnly.getJSONObject(0).optString("name"))
+                        && "https://a.test/d1_new.json"
+                                .equals(activeDepotsOnly.getJSONObject(0).optString("url"))
+                        && allManageableDepots.length() == 2
+                        && allManageableDepots.getJSONObject(1).optBoolean("_disabled")
+                        && decodedLives.size() == 2
+                        && decodedLives.get(0).enabled
+                        && !decodedLives.get(1).enabled
+                        && activeLiveCatalogSources.size() == 1
+                        && "央视4K".equals(activeLiveCatalogSources.get(0).name)
+                        && parsedLiveOv.containsKey("builtin:url:https://sub.test/live1.txt")
+                        && Boolean.FALSE.equals(
+                                parsedLiveOv.get("builtin:url:https://sub.test/live1.txt").enabled)
+                        && "内置直播改名"
+                                .equals(
+                                        parsedLiveOv.get("builtin:url:https://sub.test/live1.txt")
+                                                .name),
+                "Round14 #1: Subscriptions, multi-depots, sites, custom live sources, and built-in"
+                        + " live sources support independent edit, enable, and disable while keeping"
+                        + " Prefs.KEYS.length == 46");
+
+        // Round14 #2: Card Wallet large-stack translationY sync before viewport culling +
+        // Dynamic Pill in-place site switching without scroll bounce to top
+        String walletSrcR14 = readUtf8(new File(srcRoot, "MobileWalletCardDeck.java"));
+        String homeSrcR14 = readUtf8(new File(srcRoot, "MobileHomePage.java"));
+        String shellSrcR14 = readUtf8(new File(srcRoot, "MobileRootShell.java"));
+        int walletTransIdx = walletSrcR14.indexOf("cv.setTranslationY(targetTy);");
+        int walletCullIdx =
+                walletSrcR14.indexOf(
+                        "boolean inViewport = isLifted || ((slotY + cardH) >= visMinY && slotY <="
+                                + " visMaxY);");
+        check(
+                walletTransIdx > 0
+                        && walletCullIdx > walletTransIdx
+                        && walletSrcR14.contains("cv.setTranslationY(cv.baseSlotY);")
+                        && homeSrcR14.contains("static boolean switchSiteInPlaceIfAttached(")
+                        && homeSrcR14.contains("scSiteBadge.setText(nextSite.name);")
+                        && shellSrcR14.contains(
+                                "void switchActiveVodSiteInPlace(Cms.Site nextSite)")
+                        && shellSrcR14.contains("refreshDynamicPill(false);"),
+                "Round14 #2: Wallet syncs card translationY before viewport culling on deep stacks,"
+                        + " and Home switches active VOD site in place while syncing Dynamic Pill and"
+                        + " catalog badge");
+
+        // Round14 #3: Media3 largeHeap memory resolution + FrozenPlaybackWatchdog self-healing
+        int effLargeHeapMb = MoviePlayer.resolveEffectiveMemoryClassMb(256, 512, true, false);
+        int effNormalHeapMb = MoviePlayer.resolveEffectiveMemoryClassMb(256, 512, false, false);
+        int effLowRamMb = MoviePlayer.resolveEffectiveMemoryClassMb(128, 512, true, true);
+        MoviePlayer.LoadControlProfile largeHeapProfile =
+                MoviePlayer.resolveLoadControlProfile(effLargeHeapMb, false, 30, false);
+
+        MoviePlayer.FrozenPlaybackWatchdog fwd = new MoviePlayer.FrozenPlaybackWatchdog();
+        int a0 = fwd.onTick(true, false, true, false, 1_460_000, 2_522_000, 35_000);
+        int a1 = fwd.onTick(true, false, true, false, 1_460_000, 2_522_000, 35_000);
+        int a2 = fwd.onTick(true, false, true, false, 1_460_000, 2_522_000, 35_000);
+        int a3 = fwd.onTick(true, false, true, false, 1_460_000, 2_522_000, 35_000);
+        // Simulate persistent freeze even after micro-flush -> escalates to fallback
+        fwd.onTick(true, false, true, false, 1_460_000, 2_522_000, 35_000);
+        int f1 = fwd.onTick(true, false, true, false, 1_460_000, 2_522_000, 35_000);
+        int f2 = fwd.onTick(true, false, true, false, 1_460_000, 2_522_000, 35_000);
+        int f3 = fwd.onTick(true, false, true, false, 1_460_000, 2_522_000, 35_000);
+        int f4 = fwd.onTick(true, false, true, false, 1_460_000, 2_522_000, 35_000);
+        int f5 = fwd.onTick(true, false, true, false, 1_460_000, 2_522_000, 35_000);
+        check(
+                effLargeHeapMb == 512
+                        && effNormalHeapMb == 256
+                        && effLowRamMb == 128
+                        && largeHeapProfile.targetBufferBytes == 128 * 1024 * 1024
+                        && a0 == MoviePlayer.FrozenPlaybackWatchdog.ACTION_NONE
+                        && a1 == MoviePlayer.FrozenPlaybackWatchdog.ACTION_NONE
+                        && a2 == MoviePlayer.FrozenPlaybackWatchdog.ACTION_NONE
+                        && a3 == MoviePlayer.FrozenPlaybackWatchdog.ACTION_MICRO_FLUSH
+                        && f1 == MoviePlayer.FrozenPlaybackWatchdog.ACTION_NONE
+                        && f2 == MoviePlayer.FrozenPlaybackWatchdog.ACTION_NONE
+                        && f3 == MoviePlayer.FrozenPlaybackWatchdog.ACTION_NONE
+                        && f4 == MoviePlayer.FrozenPlaybackWatchdog.ACTION_NONE
+                        && f5 == MoviePlayer.FrozenPlaybackWatchdog.ACTION_FALLBACK,
+                "Round14 #3: MoviePlayer resolves 512MB largeHeap (128MB Media3 buffer) and"
+                        + " FrozenPlaybackWatchdog self-heals STATE_READY freezes via in-place"
+                        + " micro-flush before fallback");
     }
 }

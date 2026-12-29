@@ -1,10 +1,11 @@
 package com.pilipala.marcomovie;
 
+import org.json.*;
+
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
-import org.json.*;
 
 /** Independent saved subscriptions; each retains its own base URL, spider and account settings. */
 final class ConfigLibrary {
@@ -27,6 +28,7 @@ final class ConfigLibrary {
     static final class Entry {
         final String id, origin, name, selected, digest;
         final long updated;
+        final boolean enabled;
 
         Entry(JSONObject value) throws Exception {
             id = value.getString("id");
@@ -35,6 +37,7 @@ final class ConfigLibrary {
             selected = value.optString("selected");
             digest = value.getString("digest");
             updated = Math.max(1L, value.optLong("updated", 1L));
+            enabled = value.optBoolean("enabled", true);
             if (!id.matches("[0-9a-f]{64}") || !digest.matches("[0-9a-f]{64}"))
                 throw new IOException("保存的订阅索引损坏，原文件已保留");
         }
@@ -117,11 +120,34 @@ final class ConfigLibrary {
 
     Entry remember(String raw, String origin, String name, String selected, long updatedAt)
             throws Exception {
+        return remember(raw, origin, name, selected, updatedAt, null);
+    }
+
+    Entry remember(
+            String raw,
+            String origin,
+            String name,
+            String selected,
+            long updatedAt,
+            Boolean explicitEnabled)
+            throws Exception {
         synchronized (LOCK) {
             String source = origin == null ? "" : origin.trim();
             String id = identity(source, raw), digest = hash(raw);
             long stamp = Math.max(1L, updatedAt);
             JSONArray items = index();
+            int position = items.length();
+            boolean keptEnabled = true;
+            for (int i = 0; i < items.length(); i++) {
+                Entry cur = new Entry(items.getJSONObject(i));
+                if (id.equals(cur.id)) {
+                    position = i;
+                    keptEnabled = cur.enabled;
+                    break;
+                }
+            }
+            boolean nextEnabled =
+                    explicitEnabled != null ? explicitEnabled.booleanValue() : keptEnabled;
             JSONObject value =
                     new JSONObject()
                             .put("id", id)
@@ -129,19 +155,13 @@ final class ConfigLibrary {
                             .put("name", name)
                             .put("selected", selected == null ? "" : selected)
                             .put("digest", digest)
-                            .put("updated", stamp);
+                            .put("updated", stamp)
+                            .put("enabled", nextEnabled);
             Entry saved = new Entry(value);
             // Content files are immutable: a failed index write cannot damage an older
             // subscription.
             File content = content(saved);
             if (!content.exists()) write(content, raw);
-            int position = items.length();
-            for (int i = 0; i < items.length(); i++) {
-                if (id.equals(new Entry(items.getJSONObject(i)).id)) {
-                    position = i;
-                    break;
-                }
-            }
             items.put(position, value);
             write(new File(directory, "index.json"), items.toString());
             return saved;
@@ -199,7 +219,8 @@ final class ConfigLibrary {
                             .put("name", keptName)
                             .put("selected", keptSelected)
                             .put("digest", digest)
-                            .put("updated", stamp);
+                            .put("updated", stamp)
+                            .put("enabled", existing.enabled);
             Entry saved = new Entry(value);
             File content = content(saved);
             if (!content.exists()) write(content, newRaw);
@@ -220,6 +241,26 @@ final class ConfigLibrary {
                 Entry cur = new Entry(obj);
                 if (id.equals(cur.id)) {
                     obj.put("name", clean);
+                    obj.put("updated", Math.max(System.currentTimeMillis(), cur.updated + 1L));
+                    Entry updated = new Entry(obj);
+                    items.put(i, obj);
+                    write(new File(directory, "index.json"), items.toString());
+                    return updated;
+                }
+            }
+            return null;
+        }
+    }
+
+    Entry setEnabled(String id, boolean enabled) throws Exception {
+        if (id == null || id.isEmpty()) return null;
+        synchronized (LOCK) {
+            JSONArray items = index();
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject obj = items.getJSONObject(i);
+                Entry cur = new Entry(obj);
+                if (id.equals(cur.id)) {
+                    obj.put("enabled", enabled);
                     obj.put("updated", Math.max(System.currentTimeMillis(), cur.updated + 1L));
                     Entry updated = new Entry(obj);
                     items.put(i, obj);
@@ -269,7 +310,8 @@ final class ConfigLibrary {
                             .put("name", cleanName)
                             .put("selected", keptSelected == null ? "" : keptSelected)
                             .put("digest", newDigest)
-                            .put("updated", stamp);
+                            .put("updated", stamp)
+                            .put("enabled", oldEntry.enabled);
             Entry updated = new Entry(updatedObj);
             File nextContent = content(updated);
             if (!nextContent.exists()) write(nextContent, newRaw);
@@ -357,10 +399,21 @@ final class ConfigLibrary {
 
     void rememberIfAbsent(String raw, String origin, String name, String selected)
             throws Exception {
+        rememberIfAbsent(raw, origin, name, selected, true);
+    }
+
+    void rememberIfAbsent(String raw, String origin, String name, String selected, boolean enabled)
+            throws Exception {
         synchronized (LOCK) {
             String id = identity(origin, raw);
             for (Entry entry : entries()) if (entry.id.equals(id)) return;
-            remember(raw, origin, name, selected);
+            remember(
+                    raw,
+                    origin,
+                    name,
+                    selected,
+                    System.currentTimeMillis(),
+                    Boolean.valueOf(enabled));
         }
     }
 

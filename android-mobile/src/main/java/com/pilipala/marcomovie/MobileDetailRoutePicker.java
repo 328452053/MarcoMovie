@@ -16,6 +16,9 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -29,23 +32,23 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.json.JSONObject;
 
 /**
- * In-place Ceramic cascading route switcher popover (子仓 → 片源 → 线路) and live multi-source
- * streaming session for {@link MobileDetailScreen}, modeled after iOS {@code
+ * In-place Ceramic cascading route switcher popover (子仓 → 片源 → 线路) and live multi-source streaming
+ * session for {@link MobileDetailScreen}, modeled after iOS {@code
  * CinemaCascadingRouteSheetController} + {@code streamPlayableDetailAcrossSites}.
  *
  * <p>Key guarantees:
+ *
  * <ul>
  *   <li>Opening any work (including curated home posters) streams searches concurrently across ALL
- *       searchable subscription sources (including non-{@code changeable} sites and &gt;16 sources),
- *       immediately displaying the first fetched playable source while continuing to discover
- *       alternative sources in the background.
+ *       searchable subscription sources (including non-{@code changeable} sites and &gt;16
+ *       sources), immediately displaying the first fetched playable source while continuing to
+ *       discover alternative sources in the background.
  *   <li>Tapping route/source switch on the detail page opens a Ceramic floating popover bubble
  *       instead of jumping away to the Search page.
- *   <li>Selecting a sub-depot (子仓) or a source (片源) without choosing a specific route (线路)
- *       defaults to pulling matching resources across ALL routes within that sub-depot or source.
+ *   <li>Selecting a sub-depot (子仓) or a source (片源) without choosing a specific route (线路) defaults
+ *       to pulling matching resources across ALL routes within that sub-depot or source.
  * </ul>
  */
 final class MobileDetailRoutePicker {
@@ -167,6 +170,7 @@ final class MobileDetailRoutePicker {
 
     /**
      * Resolves the cascading selection mode:
+     *
      * <ul>
      *   <li>{@link #MODE_SPECIFIC_LINE}: user picked an explicit line index (&gt;= 0).
      *   <li>{@link #MODE_SOURCE_ALL_ROUTES}: user picked a specific source without a specific line
@@ -821,8 +825,8 @@ final class MobileDetailRoutePicker {
 
     /**
      * Pure-JVM work media-kind classifier separating Anime, Live-Action TV Drama, Movie, and
-     * Variety so same-title works (e.g. 2026 Anime {@code 雪中悍刀行} vs 2021 Live-Action Drama
-     * {@code 雪中悍刀行}) never cross-contaminate across sources or caches.
+     * Variety so same-title works (e.g. 2026 Anime {@code 雪中悍刀行} vs 2021 Live-Action Drama {@code
+     * 雪中悍刀行}) never cross-contaminate across sources or caches.
      */
     static int classifyWorkMediaKind(Cms.Video video, String siteName) {
         if (video == null) return WORK_KIND_UNKNOWN;
@@ -876,8 +880,8 @@ final class MobileDetailRoutePicker {
 
     /**
      * Pure-JVM Anime vs Live-Action &amp; Release-Year conflict guard preventing same-title works
-     * of incompatible media kinds or eras (such as 2026 Anime {@code 雪中悍刀行} vs 2021
-     * Live-Action TV Drama {@code 雪中悍刀行}) from cross-matching.
+     * of incompatible media kinds or eras (such as 2026 Anime {@code 雪中悍刀行} vs 2021 Live-Action TV
+     * Drama {@code 雪中悍刀行}) from cross-matching.
      */
     static boolean hasMediaKindOrYearConflict(
             Cms.Video targetVideo, Cms.Video candidate, String siteName) {
@@ -926,8 +930,8 @@ final class MobileDetailRoutePicker {
 
     /**
      * Work-aware post-detail consistency validator checking title consistency PLUS Anime vs
-     * Live-Action media kind and release-year integrity after {@code detail(id)} populates full
-     * CMS metadata ({@code vod_year}, {@code type_name}, {@code vod_class}).
+     * Live-Action media kind and release-year integrity after {@code detail(id)} populates full CMS
+     * metadata ({@code vod_year}, {@code type_name}, {@code vod_class}).
      */
     static boolean isDetailConsistentWithTarget(
             Cms.Video targetVideo, Cms.Video searchHit, Cms.Video detailed, String siteName) {
@@ -1321,7 +1325,7 @@ final class MobileDetailRoutePicker {
             if (entries == null || entries.isEmpty()) return false;
             boolean addedAny = false;
             for (ConfigLibrary.Entry e : entries) {
-                if (e == null) continue;
+                if (e == null || !e.enabled) continue;
                 String optId = "lib:" + e.id;
                 if (states.containsKey(optId)) continue;
                 String o = e.origin == null ? "" : e.origin.trim();

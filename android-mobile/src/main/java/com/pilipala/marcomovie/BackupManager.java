@@ -13,6 +13,10 @@ import android.view.View;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -27,8 +31,6 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 /**
  * Shared backup/restore, wallpaper persistence, and netdisk account action dispatcher with strict
@@ -169,7 +171,9 @@ final class BackupManager {
         }
     }
 
-    /** Shows mobile destination sheet: Local JSON, WebDAV, logged-in Netdisks, and mounted AList. */
+    /**
+     * Shows mobile destination sheet: Local JSON, WebDAV, logged-in Netdisks, and mounted AList.
+     */
     static void showBackupDestinationSheet(final MainActivity a) {
         if (a == null || a.isFinishing()) return;
         if (a.privateMode) {
@@ -715,7 +719,8 @@ final class BackupManager {
                                                                 } catch (Exception err) {
                                                                     AppLog.w(
                                                                             "BackupManager",
-                                                                            "WebDAV download failed",
+                                                                            "WebDAV download"
+                                                                                    + " failed",
                                                                             err);
                                                                     String m =
                                                                             err.getMessage() != null
@@ -800,7 +805,8 @@ final class BackupManager {
                                                                 } catch (Exception err) {
                                                                     AppLog.w(
                                                                             "BackupManager",
-                                                                            "Netdisk download failed",
+                                                                            "Netdisk download"
+                                                                                    + " failed",
                                                                             err);
                                                                     String m =
                                                                             err.getMessage() != null
@@ -1020,7 +1026,9 @@ final class BackupManager {
         return Prefs.sanitizeUserData(dataKey, rawValue);
     }
 
-    /** Pure-JVM backup JSON parser & validator shared across local SAF, WebDAV, Netdisk, and AList. */
+    /**
+     * Pure-JVM backup JSON parser & validator shared across local SAF, WebDAV, Netdisk, and AList.
+     */
     static ParsedBackup parseAndValidateBackupJson(String rawJson) throws Exception {
         if (rawJson == null || rawJson.trim().isEmpty()) {
             throw new IOException("备份文件为空");
@@ -1131,6 +1139,7 @@ final class BackupManager {
                     Prefs.LIVE_UDPXY_URL,
                     Prefs.LIVE_EPG_URL,
                     Prefs.LIVE_SOURCES_JSON,
+                    Prefs.LIVE_SOURCE_OVERRIDES_JSON,
                     Prefs.WATCH_HISTORY,
                     Prefs.FAVORITES,
                     Prefs.GLOBAL_SEARCH_HISTORY
@@ -1158,7 +1167,7 @@ final class BackupManager {
                                         .put("name", entry.name)
                                         .put("url", entry.origin)
                                         .put("rawContent", rawSub)
-                                        .put("enabled", true)
+                                        .put("enabled", entry.enabled)
                                         .put("isPrivate", false));
                     }
                 }
@@ -1251,7 +1260,8 @@ final class BackupManager {
                                                         subRaw,
                                                         sub.optString("url", ""),
                                                         sub.optString("name", "已恢复的订阅"),
-                                                        "");
+                                                        "",
+                                                        sub.optBoolean("enabled", true));
                                             }
                                         } catch (Exception ignored) {
                                         }
@@ -1400,6 +1410,7 @@ final class BackupManager {
                         Prefs.LIVE_UDPXY_URL,
                         Prefs.LIVE_EPG_URL,
                         Prefs.LIVE_SOURCES_JSON,
+                        Prefs.LIVE_SOURCE_OVERRIDES_JSON,
                         Prefs.LIVE_URL,
                         Prefs.LIVE_NAME,
                         Prefs.FAVORITES,

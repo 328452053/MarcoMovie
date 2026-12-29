@@ -78,6 +78,7 @@ final class Prefs {
     static final String LIVE_URL = "live_url";
     static final String LIVE_NAME = "live_name";
     static final String LIVE_SOURCES_JSON = "live_sources_json";
+    static final String LIVE_SOURCE_OVERRIDES_JSON = "live_source_overrides_json";
     static final String LIVE_UDPXY_URL = "live_udpxy_url";
     static final String LIVE_EPG_URL = "live_epg_url";
     static final String LIVE_STREAM_METRICS = "live_stream_metrics";
@@ -993,6 +994,11 @@ final class Prefs {
         if (LIVE_SOURCES_JSON.equals(key)) {
             if (text.isEmpty()) return "[]";
             if (text.startsWith("[") && text.endsWith("]") && text.length() <= 65536) return text;
+            return null;
+        }
+        if (LIVE_SOURCE_OVERRIDES_JSON.equals(key)) {
+            if (text.isEmpty()) return "{}";
+            if (text.startsWith("{") && text.endsWith("}") && text.length() <= 65536) return text;
             return null;
         }
         if (WATCH_HISTORY.equals(key)) {

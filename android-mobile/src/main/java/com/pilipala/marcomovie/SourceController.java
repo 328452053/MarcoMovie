@@ -7,6 +7,7 @@ import android.os.SystemClock;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -608,9 +609,9 @@ final class SourceController {
 
     /**
      * Soft cookie-sync eviction used during playback error recovery: preserves the active
-     * fullscreen or inline playing site, keeps {@code engineEpoch}, {@code detailCache},
-     * {@code homeData}, and active local proxy loaders intact so open detail/route-picker screens
-     * and site resources never vanish after a mid-playback netdisk hiccup.
+     * fullscreen or inline playing site, keeps {@code engineEpoch}, {@code detailCache}, {@code
+     * homeData}, and active local proxy loaders intact so open detail/route-picker screens and site
+     * resources never vanish after a mid-playback netdisk hiccup.
      */
     static int evictIdleVodEnginesSoftForCookieSync(MainActivity a) {
         return evictIdleVodEnginesForCookieSyncInternal(a, false);
@@ -1036,8 +1037,8 @@ final class SourceController {
 
     /**
      * Pure-JVM universal discovery of subscription-provided built-in Config Center sites (e.g.
-     * OK/PG/FTY/Wex/DrPy/JS/Python/CatPaw/T4 配置中心, 设置中心, 玩偶配置, 网盘配置), prioritizing
-     * dedicated config sites over generic drive browsers and excluding pan-search sites.
+     * OK/PG/FTY/Wex/DrPy/JS/Python/CatPaw/T4 配置中心, 设置中心, 玩偶配置, 网盘配置), prioritizing dedicated config
+     * sites over generic drive browsers and excluding pan-search sites.
      */
     static List<Cms.Site> findSubscriptionConfigSites(List<Cms.Site> sites) {
         if (sites == null || sites.isEmpty()) return java.util.Collections.emptyList();
@@ -2229,7 +2230,8 @@ final class SourceController {
                                                                             a.toast(
                                                                                     "已导入 "
                                                                                             + merged.sourceCount
-                                                                                            + " 个源并自动分组（共 "
+                                                                                            + " 个源并自动分组（共"
+                                                                                            + " "
                                                                                             + merged
                                                                                                     .config
                                                                                                     .sites
@@ -2354,7 +2356,9 @@ final class SourceController {
         return a != null && seq > 0L && a.configImportSeq.get() == seq;
     }
 
-    /** Merges user-selected saved subscriptions from {@link ConfigLibrary} into auto-grouped tabs. */
+    /**
+     * Merges user-selected saved subscriptions from {@link ConfigLibrary} into auto-grouped tabs.
+     */
     static void mergeSavedSubscriptions(
             final MainActivity a, final List<ConfigLibrary.Entry> chosen) {
         if (a == null || chosen == null || chosen.isEmpty()) return;
@@ -2633,20 +2637,31 @@ final class SourceController {
                                                                                                 a);
                                                                                 a.toast(
                                                                                         (force
-                                                                                                        ? "已刷新并更新 "
-                                                                                                        : "已自动更新 ")
+                                                                                                        ? "已刷新并更新"
+                                                                                                                + " "
+                                                                                                        : "已自动更新"
+                                                                                                                + " ")
                                                                                                 + summary.updatedCount
                                                                                                 + " 个订阅源");
                                                                             } else {
                                                                                 AppLog.i(
                                                                                         "SourceController",
-                                                                                        "Daily subscription update saved; deferring live reload during playback");
+                                                                                        "Daily"
+                                                                                                + " subscription"
+                                                                                                + " update"
+                                                                                                + " saved;"
+                                                                                                + " deferring"
+                                                                                                + " live"
+                                                                                                + " reload"
+                                                                                                + " during"
+                                                                                                + " playback");
                                                                             }
                                                                         }),
                                                         (seq, error, rolledBackTo) -> {
                                                             AppLog.w(
                                                                     "SourceController",
-                                                                    "Sequenced auto-update write failed",
+                                                                    "Sequenced auto-update write"
+                                                                            + " failed",
                                                                     error);
                                                             a.ui.post(
                                                                     () -> {
@@ -2679,7 +2694,8 @@ final class SourceController {
                                         if (!commit.accepted) {
                                             AppLog.i(
                                                     "SourceController",
-                                                    "Skipped stale auto-update commit (writeSeq advanced)");
+                                                    "Skipped stale auto-update commit (writeSeq"
+                                                            + " advanced)");
                                         }
                                     });
                         } else {
@@ -2849,7 +2865,8 @@ final class SourceController {
                                                         a, targetPlayer, ticket);
                                             }
                                             a.notice(
-                                                    "系统播放器仅支持外挂 SRT 字幕；请切换 Media3 或 MPV 播放 ASS/VTT 字幕。");
+                                                    "系统播放器仅支持外挂 SRT 字幕；请切换 Media3 或 MPV 播放 ASS/VTT"
+                                                            + " 字幕。");
                                             return;
                                         }
                                         try {
@@ -2912,7 +2929,8 @@ final class SourceController {
                                             a.notice(
                                                     msg != null && !msg.trim().isEmpty()
                                                             ? msg
-                                                            : "字幕无法挂载，请选择 SRT、ASS、SSA、VTT 或 ZIP 字幕文件。");
+                                                            : "字幕无法挂载，请选择 SRT、ASS、SSA、VTT 或 ZIP"
+                                                                    + " 字幕文件。");
                                         }
                                     });
                         } catch (Exception error) {
@@ -3078,6 +3096,32 @@ final class SourceController {
         pickDocument(a, 47, "这台设备没有文件选择器，请使用网址或剪贴板导入直播源。");
     }
 
+    static void persistCustomLiveSources(
+            MainActivity a, java.util.List<LiveQualityPolicy.CustomLiveSource> list) {
+        if (a == null || a.prefs == null) return;
+        android.content.SharedPreferences.Editor ed = a.prefs.edit();
+        if (list == null || list.isEmpty()) {
+            ed.remove(Prefs.LIVE_SOURCES_JSON).remove(Prefs.LIVE_URL).remove(Prefs.LIVE_NAME);
+        } else {
+            ed.putString(Prefs.LIVE_SOURCES_JSON, LiveQualityPolicy.encodeCustomSources(list));
+            LiveQualityPolicy.CustomLiveSource firstEnabled = null;
+            for (LiveQualityPolicy.CustomLiveSource item : list) {
+                if (item != null && item.enabled && !item.url.isEmpty()) {
+                    firstEnabled = item;
+                    break;
+                }
+            }
+            if (firstEnabled != null) {
+                ed.putString(Prefs.LIVE_URL, firstEnabled.url)
+                        .putString(Prefs.LIVE_NAME, firstEnabled.name);
+            } else {
+                ed.remove(Prefs.LIVE_URL).remove(Prefs.LIVE_NAME);
+            }
+        }
+        ed.apply();
+        LiveController.clearCatalogCache();
+    }
+
     static void upsertCustomLiveSource(MainActivity a, String name, String url) {
         if (a == null || a.prefs == null || url == null || url.trim().isEmpty()) return;
         java.util.List<LiveQualityPolicy.CustomLiveSource> list =
@@ -3088,19 +3132,330 @@ final class SourceController {
         String cleanUrl = url.trim();
         String cleanName = name == null || name.trim().isEmpty() ? "自定义直播源" : name.trim();
         java.util.List<LiveQualityPolicy.CustomLiveSource> updated = new java.util.ArrayList<>();
-        updated.add(new LiveQualityPolicy.CustomLiveSource(cleanName, cleanUrl));
+        updated.add(new LiveQualityPolicy.CustomLiveSource(cleanName, cleanUrl, true));
         for (LiveQualityPolicy.CustomLiveSource item : list) {
-            if (!item.url.equals(cleanUrl) && updated.size() < 16) {
+            if (!item.url.equals(cleanUrl) && updated.size() < 24) {
                 updated.add(item);
             }
         }
+        persistCustomLiveSources(a, updated);
+    }
+
+    static boolean canEditLiveSourceUrl(LiveCatalog.Source src) {
+        if (src == null) return false;
+        if (src.inline != null || src.plugin != null) return false;
+        String u = src.url == null ? "" : src.url.trim();
+        if (LiveQualityPolicy.isEmbyLiveUrl(u) || ConfigLibrary.isLocalFileOrigin(u)) return false;
+        return true;
+    }
+
+    static boolean isValidEditableLiveUrl(String url) {
+        if (url == null) return false;
+        String u = url.trim();
+        if (u.isEmpty() || u.indexOf(' ') >= 0 || u.indexOf('\n') >= 0) return false;
+        if (Cms.isHttp(u) || LiveQualityPolicy.isMulticastUrl(u)) return true;
+        String low = u.toLowerCase(java.util.Locale.ROOT);
+        return low.startsWith("webview://") || low.startsWith("proxy://");
+    }
+
+    static boolean hasBuiltinLiveSourceOverride(MainActivity a, LiveCatalog.Source src) {
+        if (a == null || a.prefs == null || src == null || src.custom) return false;
+        if (src.sourceId == null || src.sourceId.isEmpty()) return false;
+        java.util.Map<String, LiveQualityPolicy.LiveSourceOverride> map =
+                LiveQualityPolicy.parseLiveSourceOverrides(
+                        a.prefs.getString(Prefs.LIVE_SOURCE_OVERRIDES_JSON, ""));
+        return map.containsKey(src.sourceId);
+    }
+
+    static void resetBuiltinLiveSourceOverride(MainActivity a, LiveCatalog.Source src) {
+        if (a == null || a.prefs == null || src == null || src.custom) return;
+        if (src.sourceId == null || src.sourceId.isEmpty()) return;
+        java.util.Map<String, LiveQualityPolicy.LiveSourceOverride> map =
+                LiveQualityPolicy.parseLiveSourceOverrides(
+                        a.prefs.getString(Prefs.LIVE_SOURCE_OVERRIDES_JSON, ""));
+        if (map.remove(src.sourceId) != null) {
+            a.prefs
+                    .edit()
+                    .putString(
+                            Prefs.LIVE_SOURCE_OVERRIDES_JSON,
+                            LiveQualityPolicy.encodeLiveSourceOverrides(map))
+                    .apply();
+            LiveController.clearCatalogCache();
+        }
+    }
+
+    static void setLiveSourceEnabled(MainActivity a, LiveCatalog.Source src, boolean enabled) {
+        if (a == null || a.prefs == null || src == null) return;
+        if (src.custom) {
+            java.util.List<LiveQualityPolicy.CustomLiveSource> list =
+                    LiveQualityPolicy.parseCustomSources(
+                            a.prefs.getString(Prefs.LIVE_SOURCES_JSON, ""),
+                            a.prefs.getString(Prefs.LIVE_URL, ""),
+                            a.prefs.getString(Prefs.LIVE_NAME, ""));
+            String matchUrl =
+                    (src.rawUrl != null && !src.rawUrl.isEmpty())
+                            ? src.rawUrl
+                            : (src.url == null ? "" : src.url);
+            java.util.List<LiveQualityPolicy.CustomLiveSource> next =
+                    new java.util.ArrayList<>(list.size());
+            for (LiveQualityPolicy.CustomLiveSource item : list) {
+                if (item.url.equals(matchUrl)) {
+                    next.add(new LiveQualityPolicy.CustomLiveSource(item.name, item.url, enabled));
+                } else {
+                    next.add(item);
+                }
+            }
+            persistCustomLiveSources(a, next);
+            src.enabled = enabled;
+            return;
+        }
+        String sid = src.sourceId == null ? "" : src.sourceId.trim();
+        if (sid.isEmpty()) return;
+        java.util.Map<String, LiveQualityPolicy.LiveSourceOverride> map =
+                LiveQualityPolicy.parseLiveSourceOverrides(
+                        a.prefs.getString(Prefs.LIVE_SOURCE_OVERRIDES_JSON, ""));
+        LiveQualityPolicy.LiveSourceOverride prev = map.get(sid);
+        LiveQualityPolicy.LiveSourceOverride updated =
+                new LiveQualityPolicy.LiveSourceOverride(
+                        Boolean.valueOf(enabled),
+                        prev != null ? prev.name : "",
+                        prev != null ? prev.url : "");
+        if (updated.isDefault()) map.remove(sid);
+        else map.put(sid, updated);
         a.prefs
                 .edit()
-                .putString(Prefs.LIVE_SOURCES_JSON, LiveQualityPolicy.encodeCustomSources(updated))
-                .putString(Prefs.LIVE_URL, updated.get(0).url)
-                .putString(Prefs.LIVE_NAME, updated.get(0).name)
+                .putString(
+                        Prefs.LIVE_SOURCE_OVERRIDES_JSON,
+                        LiveQualityPolicy.encodeLiveSourceOverrides(map))
+                .apply();
+        src.enabled = enabled;
+        LiveController.clearCatalogCache();
+    }
+
+    static void updateLiveSource(
+            MainActivity a,
+            LiveCatalog.Source src,
+            String newName,
+            String newUrl,
+            boolean enabled) {
+        if (a == null || a.prefs == null || src == null) return;
+        String cleanName = newName == null ? "" : newName.trim();
+        if (cleanName.isEmpty()) cleanName = src.name == null ? "直播源" : src.name.trim();
+        String cleanUrl = src.url == null ? "" : src.url.trim();
+        if (canEditLiveSourceUrl(src) && newUrl != null && !newUrl.trim().isEmpty()) {
+            String candidate = newUrl.trim();
+            if (Cms.isHttp(candidate)) {
+                try {
+                    cleanUrl = Cms.normalizeHttp(candidate);
+                } catch (Exception ignored) {
+                    cleanUrl = candidate;
+                }
+            } else {
+                cleanUrl = candidate;
+            }
+        }
+        if (src.custom) {
+            java.util.List<LiveQualityPolicy.CustomLiveSource> list =
+                    LiveQualityPolicy.parseCustomSources(
+                            a.prefs.getString(Prefs.LIVE_SOURCES_JSON, ""),
+                            a.prefs.getString(Prefs.LIVE_URL, ""),
+                            a.prefs.getString(Prefs.LIVE_NAME, ""));
+            String oldUrl =
+                    (src.rawUrl != null && !src.rawUrl.isEmpty())
+                            ? src.rawUrl
+                            : (src.url == null ? "" : src.url);
+            java.util.List<LiveQualityPolicy.CustomLiveSource> next = new java.util.ArrayList<>();
+            boolean replaced = false;
+            for (LiveQualityPolicy.CustomLiveSource item : list) {
+                if (!replaced && item.url.equals(oldUrl)) {
+                    next.add(new LiveQualityPolicy.CustomLiveSource(cleanName, cleanUrl, enabled));
+                    replaced = true;
+                } else if (!item.url.equals(cleanUrl)) {
+                    next.add(item);
+                }
+            }
+            if (!replaced && !cleanUrl.isEmpty()) {
+                next.add(0, new LiveQualityPolicy.CustomLiveSource(cleanName, cleanUrl, enabled));
+            }
+            persistCustomLiveSources(a, next);
+            return;
+        }
+        String sid = src.sourceId == null ? "" : src.sourceId.trim();
+        if (sid.isEmpty()) return;
+        java.util.Map<String, LiveQualityPolicy.LiveSourceOverride> map =
+                LiveQualityPolicy.parseLiveSourceOverrides(
+                        a.prefs.getString(Prefs.LIVE_SOURCE_OVERRIDES_JSON, ""));
+        String origUrl = src.rawUrl == null ? "" : src.rawUrl.trim();
+        String ovUrl = (canEditLiveSourceUrl(src) && !cleanUrl.equals(origUrl)) ? cleanUrl : "";
+        LiveQualityPolicy.LiveSourceOverride updated =
+                new LiveQualityPolicy.LiveSourceOverride(
+                        Boolean.valueOf(enabled), cleanName, ovUrl);
+        if (updated.isDefault()) map.remove(sid);
+        else map.put(sid, updated);
+        a.prefs
+                .edit()
+                .putString(
+                        Prefs.LIVE_SOURCE_OVERRIDES_JSON,
+                        LiveQualityPolicy.encodeLiveSourceOverrides(map))
                 .apply();
         LiveController.clearCatalogCache();
+    }
+
+    static void removeCustomLiveSource(MainActivity a, LiveCatalog.Source src) {
+        if (a == null || a.prefs == null || src == null || !src.custom) return;
+        java.util.List<LiveQualityPolicy.CustomLiveSource> list =
+                LiveQualityPolicy.parseCustomSources(
+                        a.prefs.getString(Prefs.LIVE_SOURCES_JSON, ""),
+                        a.prefs.getString(Prefs.LIVE_URL, ""),
+                        a.prefs.getString(Prefs.LIVE_NAME, ""));
+        String matchUrl =
+                (src.rawUrl != null && !src.rawUrl.isEmpty())
+                        ? src.rawUrl
+                        : (src.url == null ? "" : src.url);
+        java.util.List<LiveQualityPolicy.CustomLiveSource> next = new java.util.ArrayList<>();
+        for (LiveQualityPolicy.CustomLiveSource item : list) {
+            if (!item.url.equals(matchUrl)) {
+                next.add(item);
+            }
+        }
+        persistCustomLiveSources(a, next);
+    }
+
+    static void showEditLiveSourceSheet(
+            final MainActivity a, final LiveCatalog.Source src, final Runnable onSaved) {
+        if (a == null || a.isFinishing() || src == null) return;
+        final MobileTheme.Palette p = MobileTheme.of(a);
+        final MobileBottomSheet.SheetHandle[] hRef = new MobileBottomSheet.SheetHandle[1];
+        LinearLayout panel = a.vertical();
+        panel.setPadding(0, a.dp(4), 0, a.dp(8));
+
+        TextView nameLbl = a.text("直播源名称", 12f, p.textSecondary);
+        nameLbl.setTypeface(null, android.graphics.Typeface.BOLD);
+        nameLbl.setPadding(a.dp(2), 0, 0, a.dp(6));
+        panel.addView(nameLbl, new LinearLayout.LayoutParams(-1, -2));
+
+        final android.widget.EditText nameInput = new android.widget.EditText(a);
+        nameInput.setTag("edit-live-source-name");
+        nameInput.setSingleLine(true);
+        nameInput.setHint("输入直播源显示名称");
+        nameInput.setHintTextColor(p.textTertiary);
+        nameInput.setTextColor(p.textPrimary);
+        nameInput.setTextSize(14.5f);
+        String initName = src.name == null ? "" : src.name.trim();
+        nameInput.setText(initName);
+        nameInput.setSelection(initName.length());
+        nameInput.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
+        nameInput.setBackground(MobileTheme.subtleBg(a, 14));
+        panel.addView(nameInput, new LinearLayout.LayoutParams(-1, -2));
+
+        final boolean editableUrl = canEditLiveSourceUrl(src);
+        final android.widget.EditText urlInput;
+        if (editableUrl) {
+            a.gap(panel, 10);
+            TextView urlLbl = a.text("直播源链接（HTTP / HTTPS / M3U / TXT）", 12f, p.textSecondary);
+            urlLbl.setTypeface(null, android.graphics.Typeface.BOLD);
+            urlLbl.setPadding(a.dp(2), 0, 0, a.dp(6));
+            panel.addView(urlLbl, new LinearLayout.LayoutParams(-1, -2));
+
+            urlInput = new android.widget.EditText(a);
+            urlInput.setTag("edit-live-source-url");
+            urlInput.setSingleLine(true);
+            urlInput.setSaveEnabled(false);
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                urlInput.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
+            }
+            urlInput.setHint("https://…/live.m3u");
+            urlInput.setHintTextColor(p.textTertiary);
+            urlInput.setTextColor(p.textPrimary);
+            urlInput.setTextSize(13.5f);
+            String initUrl = src.url == null ? "" : src.url.trim();
+            urlInput.setText(initUrl);
+            urlInput.setSelection(initUrl.length());
+            urlInput.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
+            urlInput.setBackground(MobileTheme.subtleBg(a, 14));
+            panel.addView(urlInput, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            urlInput = null;
+            a.gap(panel, 8);
+            String kindNote =
+                    src.plugin != null
+                            ? "类型：订阅内置扩展直播源（支持自定义名称与独立启停）"
+                            : (ConfigLibrary.isLocalFileOrigin(src.url)
+                                    ? "类型：本地导入直播文件（支持自定义名称与独立启停）"
+                                    : "类型：内置频道源（支持自定义名称与独立启停）");
+            panel.addView(a.text(kindNote, 12f, p.textSecondary));
+        }
+
+        final boolean[] enabledState = {src.enabled};
+        a.gap(panel, 10);
+        LinearLayout enableRow =
+                MobileSectionGroup.toggleRow(
+                        a,
+                        MobileIcons.IC_LIVE,
+                        0xFF10B981,
+                        "启用此直播源",
+                        enabledState[0],
+                        checked -> enabledState[0] = checked);
+        panel.addView(enableRow, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(panel, 14);
+
+        TextView saveBtn = a.text("保存修改", 14.5f, p.accentOnFill);
+        saveBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+        saveBtn.setGravity(android.view.Gravity.CENTER);
+        saveBtn.setBackground(a.bg(p.accent, 14));
+        MobileMotion.bindPress(saveBtn, 0.96f);
+        saveBtn.setOnClickListener(
+                v -> {
+                    String nextName = nameInput.getText().toString().trim();
+                    if (nextName.isEmpty()) {
+                        MobileMotion.shakeInvalid(nameInput);
+                        a.toast("直播源名称不能为空");
+                        return;
+                    }
+                    String nextUrl =
+                            urlInput != null
+                                    ? urlInput.getText().toString().trim()
+                                    : (src.url == null ? "" : src.url.trim());
+                    if (editableUrl && !isValidEditableLiveUrl(nextUrl)) {
+                        MobileMotion.shakeInvalid(urlInput);
+                        a.toast("请输入有效的直播源地址（如 https://…）");
+                        return;
+                    }
+                    updateLiveSource(a, src, nextName, nextUrl, enabledState[0]);
+                    if (hRef[0] != null) hRef[0].dismiss();
+                    a.toast("已保存直播源：" + nextName);
+                    if (onSaved != null) onSaved.run();
+                    else MobileShell.show(a);
+                });
+        panel.addView(saveBtn, new LinearLayout.LayoutParams(-1, a.dp(45)));
+
+        if (!src.custom && hasBuiltinLiveSourceOverride(a, src)) {
+            a.gap(panel, 8);
+            panel.addView(
+                    liveDialogAction(
+                            a,
+                            MobileIcons.IC_REFRESH,
+                            "恢复原始名称与默认配置",
+                            false,
+                            () -> {
+                                resetBuiltinLiveSourceOverride(a, src);
+                                if (hRef[0] != null) hRef[0].dismiss();
+                                a.toast("已恢复默认直播源配置");
+                                if (onSaved != null) onSaved.run();
+                                else MobileShell.show(a);
+                            }),
+                    new LinearLayout.LayoutParams(-1, a.dp(42)));
+        }
+
+        hRef[0] =
+                MobileBottomSheet.showHandle(
+                        a,
+                        "编辑直播源",
+                        src.custom ? "自定义直播源 · 修改立即生效" : "订阅内置直播源 · 修改保存在本机",
+                        null,
+                        null,
+                        panel,
+                        false);
     }
 
     static void showUdpxyDialog(MainActivity a) {
@@ -3110,7 +3465,8 @@ final class SourceController {
         panel.setPadding(a.dp(tv ? 4 : 2), a.dp(6), a.dp(tv ? 4 : 2), a.dp(4));
         TextView tip =
                 a.text(
-                        "填写路由器或 NAS 上的 udpxy / rtp2httpd 单播代理根地址后，列表中 rtp:// 与 udp:// 运营商高清组播源将自动转为 HTTP 单播播放：",
+                        "填写路由器或 NAS 上的 udpxy / rtp2httpd 单播代理根地址后，列表中 rtp:// 与 udp:// 运营商高清组播源将自动转为"
+                                + " HTTP 单播播放：",
                         13,
                         tv ? MainActivity.MUTED : p.textSecondary);
         if (!tv) tip.setLineSpacing(a.dp(3), 1f);
@@ -3388,6 +3744,10 @@ final class SourceController {
     }
 
     static void showLiveImportDialog(MainActivity a) {
+        showLiveImportDialog(a, null);
+    }
+
+    static void showLiveImportDialog(final MainActivity a, final Runnable onExternalMutated) {
         final boolean tv = a.isTvDevice();
         final MobileTheme.Palette p = tv ? null : MobileTheme.of(a);
         LinearLayout panel = a.vertical();
@@ -3398,16 +3758,215 @@ final class SourceController {
                         a.prefs.getString(Prefs.LIVE_SOURCES_JSON, ""),
                         a.prefs.getString(Prefs.LIVE_URL, ""),
                         a.prefs.getString(Prefs.LIVE_NAME, ""));
+        if (!tv) {
+            final LinearLayout liveListHost = a.vertical();
+            panel.addView(liveListHost, new LinearLayout.LayoutParams(-1, -2));
+            final Runnable notifyLiveMutated =
+                    () -> {
+                        if (onExternalMutated != null) onExternalMutated.run();
+                        else MobileShell.show(a);
+                    };
+            final Runnable[] renderLiveSourcesList = new Runnable[1];
+            renderLiveSourcesList[0] =
+                    () -> {
+                        liveListHost.removeAllViews();
+                        java.util.List<LiveCatalog.Source> allLive =
+                                LiveController.allSourcesFor(a);
+                        if (allLive.isEmpty()) return;
+                        int enabledCount = 0;
+                        for (LiveCatalog.Source s : allLive) {
+                            if (s != null && s.enabled) enabledCount++;
+                        }
+                        LinearLayout hdr = a.row();
+                        hdr.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                        TextView hTitle =
+                                a.text(
+                                        "当前直播源（已启用 "
+                                                + enabledCount
+                                                + " / 共 "
+                                                + allLive.size()
+                                                + " 个）",
+                                        12.5f,
+                                        p.textSecondary);
+                        hTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+                        hdr.addView(hTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+                        hdr.setPadding(a.dp(2), 0, a.dp(2), a.dp(6));
+                        liveListHost.addView(hdr, new LinearLayout.LayoutParams(-1, -2));
+
+                        for (int i = 0; i < allLive.size(); i++) {
+                            final LiveCatalog.Source src = allLive.get(i);
+                            if (src == null) continue;
+                            LinearLayout card = a.row();
+                            card.setTag("live-source-row:" + i);
+                            card.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                            card.setPadding(a.dp(11), a.dp(9), a.dp(9), a.dp(9));
+                            android.graphics.drawable.GradientDrawable bg =
+                                    a.bg(
+                                            src.enabled
+                                                    ? p.bgSubtle
+                                                    : MobileTheme.withAlpha(p.bgSubtle, 0x88),
+                                            13);
+                            bg.setStroke(MobileTheme.hairlinePx(a), p.hairline);
+                            card.setBackground(bg);
+                            card.setAlpha(src.enabled ? 1.0f : 0.64f);
+
+                            LinearLayout textCol = a.vertical();
+                            String sTitle =
+                                    (src.name == null || src.name.trim().isEmpty())
+                                            ? ("直播源 " + (i + 1))
+                                            : src.name.trim();
+                            TextView titleTv = a.text(sTitle, 13.5f, p.textPrimary);
+                            titleTv.setTypeface(null, android.graphics.Typeface.BOLD);
+                            titleTv.setSingleLine(true);
+                            titleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                            textCol.addView(titleTv);
+
+                            String kindBadge =
+                                    src.custom
+                                            ? "自定义"
+                                            : (LiveQualityPolicy.isEmbyLiveUrl(src.url)
+                                                    ? "Emby"
+                                                    : "订阅内置");
+                            String urlPreview =
+                                    (src.url == null || src.url.trim().isEmpty())
+                                            ? "内置频道列表"
+                                            : src.url.trim();
+                            TextView subTv =
+                                    a.text(
+                                            (src.enabled ? "已启用 · " : "已关闭 · ")
+                                                    + kindBadge
+                                                    + " · "
+                                                    + urlPreview,
+                                            11f,
+                                            p.textSecondary);
+                            subTv.setSingleLine(true);
+                            subTv.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+                            subTv.setPadding(0, a.dp(2), 0, 0);
+                            textCol.addView(subTv);
+                            card.addView(textCol, new LinearLayout.LayoutParams(0, -2, 1f));
+
+                            // Toggle pill: 启用 / 关闭
+                            TextView togglePill =
+                                    a.text(
+                                            src.enabled ? "已启用" : "已关闭",
+                                            11.2f,
+                                            src.enabled ? 0xFF10B981 : p.textSecondary);
+                            togglePill.setTag("live-src-toggle:" + i);
+                            togglePill.setTypeface(null, android.graphics.Typeface.BOLD);
+                            togglePill.setSingleLine(true);
+                            togglePill.setPadding(a.dp(9), a.dp(4.5f), a.dp(9), a.dp(4.5f));
+                            android.graphics.drawable.GradientDrawable tBg =
+                                    a.bg(
+                                            src.enabled
+                                                    ? (p.isDark ? 0x2610B981 : 0x1A10B981)
+                                                    : (p.isDark ? 0x2694A3B8 : 0x1864748B),
+                                            999);
+                            tBg.setStroke(
+                                    MobileTheme.hairlinePx(a),
+                                    src.enabled ? 0x6610B981 : p.hairline);
+                            togglePill.setBackground(tBg);
+                            MobileMotion.bindPress(togglePill, 0.92f);
+                            togglePill.setOnClickListener(
+                                    v -> {
+                                        boolean nextState = !src.enabled;
+                                        setLiveSourceEnabled(a, src, nextState);
+                                        a.toast((nextState ? "已启用直播源：" : "已关闭直播源：") + sTitle);
+                                        renderLiveSourcesList[0].run();
+                                        notifyLiveMutated.run();
+                                    });
+                            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(-2, -2);
+                            tLp.leftMargin = a.dp(6);
+                            card.addView(togglePill, tLp);
+
+                            // Edit icon button
+                            android.widget.FrameLayout editBtn = new android.widget.FrameLayout(a);
+                            editBtn.setTag("live-src-edit:" + i);
+                            editBtn.setContentDescription("编辑直播源");
+                            MobileIcons.IconView editIc =
+                                    MobileIcons.create(a, MobileIcons.IC_EDIT, 14f, p.accent);
+                            editBtn.addView(
+                                    editIc,
+                                    new android.widget.FrameLayout.LayoutParams(
+                                            a.dp(14), a.dp(14), android.view.Gravity.CENTER));
+                            MobileMotion.bindPress(editBtn, 0.88f);
+                            editBtn.setOnClickListener(
+                                    v ->
+                                            showEditLiveSourceSheet(
+                                                    a,
+                                                    src,
+                                                    () -> {
+                                                        renderLiveSourcesList[0].run();
+                                                        notifyLiveMutated.run();
+                                                    }));
+                            LinearLayout.LayoutParams eLp =
+                                    new LinearLayout.LayoutParams(a.dp(28), a.dp(28));
+                            eLp.leftMargin = a.dp(3);
+                            card.addView(editBtn, eLp);
+
+                            // Delete button for custom live sources
+                            if (src.custom) {
+                                android.widget.FrameLayout delBtn =
+                                        new android.widget.FrameLayout(a);
+                                delBtn.setTag("live-src-delete:" + i);
+                                delBtn.setContentDescription("删除直播源");
+                                MobileIcons.IconView delIc =
+                                        MobileIcons.create(
+                                                a, MobileIcons.IC_TRASH, 14f, p.textTertiary);
+                                delBtn.addView(
+                                        delIc,
+                                        new android.widget.FrameLayout.LayoutParams(
+                                                a.dp(14), a.dp(14), android.view.Gravity.CENTER));
+                                MobileMotion.bindPress(delBtn, 0.88f);
+                                delBtn.setOnClickListener(
+                                        v ->
+                                                MobileBottomSheet.showConfirm(
+                                                        a,
+                                                        "删除直播源「" + sTitle + "」？",
+                                                        "如果只是暂时不用，可直接点「已启用」切换为关闭状态。",
+                                                        "确认删除",
+                                                        true,
+                                                        () -> {
+                                                            removeCustomLiveSource(a, src);
+                                                            a.toast("已移除直播源：" + sTitle);
+                                                            renderLiveSourcesList[0].run();
+                                                            notifyLiveMutated.run();
+                                                        }));
+                                LinearLayout.LayoutParams dLp =
+                                        new LinearLayout.LayoutParams(a.dp(28), a.dp(28));
+                                dLp.leftMargin = a.dp(1);
+                                card.addView(delBtn, dLp);
+                            }
+
+                            card.setOnClickListener(
+                                    v ->
+                                            showEditLiveSourceSheet(
+                                                    a,
+                                                    src,
+                                                    () -> {
+                                                        renderLiveSourcesList[0].run();
+                                                        notifyLiveMutated.run();
+                                                    }));
+
+                            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(-1, -2);
+                            cLp.bottomMargin = a.dp(7);
+                            liveListHost.addView(card, cLp);
+                        }
+                        a.gap(liveListHost, 6);
+                    };
+            renderLiveSourcesList[0].run();
+        }
+
         TextView tip =
                 a.text(
                         tv
-                                ? "支持叠加导入多份 M3U / TXT (#genre#) / JSON 直播源；点击右侧二维码图标，手机扫码即可输入网址或直接上传文件："
-                                : "支持叠加导入多份 M3U / TXT (#genre#) / JSON 高清直播源（含 IPv6 源、组播源及 webview:// 官方网页稳定源），同名频道自动合并并并发测速优选：",
-                        13,
+                                ? "支持叠加导入多份 M3U / TXT (#genre#) / JSON"
+                                        + " 直播源；点击右侧二维码图标，手机扫码即可输入网址或直接上传文件："
+                                : "添加新直播源（支持 M3U / TXT / JSON 链接、IPv6 / 组播源或本地文件叠加导入）：",
+                        12.5f,
                         tv ? MainActivity.MUTED : p.textSecondary);
         if (!tv) tip.setLineSpacing(a.dp(3), 1f);
         panel.addView(tip);
-        if (!savedList.isEmpty()) {
+        if (tv && !savedList.isEmpty()) {
             a.gap(panel, 6);
             StringBuilder summary =
                     new StringBuilder("已添加自定义源（").append(savedList.size()).append("）：");
@@ -3416,7 +3975,7 @@ final class SourceController {
                 summary.append(savedList.get(i).name);
             }
             if (savedList.size() > 3) summary.append(" …");
-            panel.addView(a.text(summary.toString(), 12, tv ? 0xff60a5fa : p.accent));
+            panel.addView(a.text(summary.toString(), 12, 0xff60a5fa));
         }
         a.gap(panel, 10);
 
@@ -3541,23 +4100,9 @@ final class SourceController {
                 new LinearLayout.LayoutParams(-1, -2));
 
         if (!tv) {
-            if (!savedList.isEmpty()) {
-                a.gap(panel, 8);
-                panel.addView(
-                        liveDialogAction(
-                                a,
-                                MobileIcons.IC_TRASH,
-                                "管理 / 移除已添加源 (" + savedList.size() + ")",
-                                false,
-                                () -> {
-                                    dismissSelf.run();
-                                    showManageCustomLiveSourcesDialog(a, savedList);
-                                }),
-                        new LinearLayout.LayoutParams(-1, a.dp(42)));
-            }
             sheetHolder[0] =
                     MobileBottomSheet.showHandle(
-                            a, "导入或管理直播源", "支持 M3U / TXT / JSON 叠加导入", null, null, panel, true);
+                            a, "电视直播源管理", "支持每个直播源单独编辑、启用、关闭，以及叠加导入新源", null, null, panel, true);
             return;
         }
 
@@ -5195,7 +5740,9 @@ final class SourceController {
                                         rawConfig,
                                         targetOrigin,
                                         rememberedName,
-                                        rememberedSelected);
+                                        rememberedSelected,
+                                        System.currentTimeMillis(),
+                                        Boolean.TRUE);
                             } catch (Exception ignored) {
                             }
                         }

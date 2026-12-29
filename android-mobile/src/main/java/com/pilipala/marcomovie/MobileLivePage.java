@@ -24,6 +24,9 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -31,16 +34,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.WeakHashMap;
-import org.json.JSONObject;
 
 /**
- * Redesigned Mobile Live TV Page (Day/Night {@link MobileTheme} + {@link MobileIcons} +
- * {@link MobileMotion}):
- * - Portrait top {@code 16:9} inline live preview window with subtle buffering indicator, EPG info,
- *   stream line switcher, and vector fullscreen button into landscape live player
- * - {@link MobileSectionGroup#searchBar} with animated clear button + 0-match recovery CTA
- * - Bottom dual-column Group sidebar (left) + in-place highlighted Channel & EPG cards (right,
- *   preserving scroll position on channel selection).
+ * Redesigned Mobile Live TV Page (Day/Night {@link MobileTheme} + {@link MobileIcons} + {@link
+ * MobileMotion}): - Portrait top {@code 16:9} inline live preview window with subtle buffering
+ * indicator, EPG info, stream line switcher, and vector fullscreen button into landscape live
+ * player - {@link MobileSectionGroup#searchBar} with animated clear button + 0-match recovery CTA -
+ * Bottom dual-column Group sidebar (left) + in-place highlighted Channel & EPG cards (right,
+ * preserving scroll position on channel selection).
  */
 final class MobileLivePage {
     /**
@@ -708,8 +709,8 @@ final class MobileLivePage {
 
     /**
      * Restores the owning group index of the active preview channel independently from the
-     * currently browsed group, matching {@link LiveRelayoutState#previewGroupName} first so
-     * catalog group reordering preserves exact preview channel identity.
+     * currently browsed group, matching {@link LiveRelayoutState#previewGroupName} first so catalog
+     * group reordering preserves exact preview channel identity.
      */
     static int resolveRestoredPreviewGroupIndex(
             LiveCatalog.Catalog catalog, int fallbackBrowseGroupIndex, LiveRelayoutState saved) {
@@ -970,6 +971,8 @@ final class MobileLivePage {
         final boolean classicStyle = shell.isClassicChromeStyle();
         final List<LiveCatalog.Source> sources = LiveController.sourcesFor(a);
         if (sources.isEmpty()) {
+            final int totalConfiguredLive = LiveController.allSourcesFor(a).size();
+            final boolean allLiveDisabled = totalConfiguredLive > 0;
             a.syncAutoPip();
             releasePendingReturnHandoff();
             if (!classicStyle) {
@@ -990,13 +993,20 @@ final class MobileLivePage {
             page.addView(badge, new LinearLayout.LayoutParams(a.dp(54), a.dp(54)));
             a.gap(page, 16);
 
-            TextView titleEmpty = a.text("尚未导入电视直播源", 18, p.textPrimary);
+            TextView titleEmpty =
+                    a.text(allLiveDisabled ? "直播源当前均已关闭" : "尚未导入电视直播源", 18, p.textPrimary);
             titleEmpty.setTypeface(null, Typeface.BOLD);
             titleEmpty.setGravity(Gravity.CENTER);
             page.addView(titleEmpty);
             a.gap(page, 8);
 
-            TextView hint = a.text("支持常见电视直播频道列表与网络直播流", 13.5f, p.textSecondary);
+            TextView hint =
+                    a.text(
+                            allLiveDisabled
+                                    ? ("共 " + totalConfiguredLive + " 个直播源处于关闭状态，可随时单独开启或编辑")
+                                    : "支持常见电视直播频道列表与网络直播流",
+                            13.5f,
+                            p.textSecondary);
             hint.setGravity(Gravity.CENTER);
             page.addView(hint);
             a.gap(page, 22);
@@ -1007,12 +1017,17 @@ final class MobileLivePage {
             importBtn.setBackground(MobileTheme.accentPillBg(a, 999));
 
             MobileIcons.IconView plusIcon =
-                    MobileIcons.create(a, MobileIcons.IC_PLUS, 16f, p.accentOnFill);
+                    MobileIcons.create(
+                            a,
+                            allLiveDisabled ? MobileIcons.IC_SLIDERS : MobileIcons.IC_PLUS,
+                            16f,
+                            p.accentOnFill);
             LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(a.dp(16), a.dp(16));
             pLp.rightMargin = a.dp(7);
             importBtn.addView(plusIcon, pLp);
 
-            TextView btnLbl = a.text("导入电视直播源", 14, p.accentOnFill);
+            TextView btnLbl =
+                    a.text(allLiveDisabled ? "管理 / 启用直播源" : "导入电视直播源", 14, p.accentOnFill);
             btnLbl.setTypeface(null, Typeface.BOLD);
             importBtn.addView(btnLbl);
 
@@ -3907,6 +3922,15 @@ final class MobileLivePage {
                                     }
                                     loadCatalog[0].run();
                                 });
+                        if (!LiveQualityPolicy.MERGED_SOURCE_URL.equals(sources.get(idx).url)) {
+                            final LiveCatalog.Source longPressSrc = sources.get(idx);
+                            chipView.setOnLongClickListener(
+                                    v -> {
+                                        SourceController.showEditLiveSourceSheet(
+                                                a, longPressSrc, () -> MobileShell.show(a));
+                                        return true;
+                                    });
+                        }
                         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
                         lp.rightMargin = a.dp(8);
                         srcRow.addView(chipView, lp);

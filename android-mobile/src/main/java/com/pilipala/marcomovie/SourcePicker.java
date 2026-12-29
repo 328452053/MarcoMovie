@@ -85,7 +85,8 @@ final class SourcePicker {
         if (config == null || saved == null) return;
         org.json.JSONObject overrides = saved.optJSONObject("overrides");
         org.json.JSONArray order = saved.optJSONArray("order"),
-                removed = saved.optJSONArray("removed");
+                removed = saved.optJSONArray("removed"),
+                disabled = saved.optJSONArray("disabled");
         java.util.Map<String, Cms.Site> byKey = new java.util.LinkedHashMap<>();
         for (Cms.Site site : config.sites) {
             String id = site.siteId();
@@ -99,6 +100,11 @@ final class SourcePicker {
         if (removed != null) {
             for (int i = 0; i < removed.length(); i++) {
                 byKey.remove(removed.optString(i));
+            }
+        }
+        if (disabled != null) {
+            for (int i = 0; i < disabled.length(); i++) {
+                byKey.remove(disabled.optString(i));
             }
         }
         config.sites.clear();
@@ -134,6 +140,8 @@ final class SourcePicker {
 
     static String depotIdentity(org.json.JSONObject depot) {
         if (depot == null) return "";
+        String orig = depot.optString("_origId", "").trim();
+        if (!orig.isEmpty()) return orig;
         String url = depot.optString("url", "").trim();
         if (!url.isEmpty()) return url;
         return depot.optString("name", "").trim();
@@ -193,11 +201,117 @@ final class SourcePicker {
         return out;
     }
 
+    static org.json.JSONArray applyDepotOverridesAndFilter(
+            org.json.JSONArray depots, org.json.JSONObject savedDepots, boolean includeDisabled) {
+        org.json.JSONArray out = new org.json.JSONArray();
+        if (depots == null || depots.length() == 0) return out;
+        java.util.Set<String> removedIds = new java.util.HashSet<>();
+        java.util.Set<String> disabledIds = new java.util.HashSet<>();
+        org.json.JSONObject overrides = null;
+        if (savedDepots != null) {
+            overrides = savedDepots.optJSONObject("depotOverrides");
+            org.json.JSONArray removedDepots = savedDepots.optJSONArray("removedDepots");
+            if (removedDepots != null) {
+                for (int i = 0; i < removedDepots.length(); i++) {
+                    Object entry = removedDepots.opt(i);
+                    if (entry instanceof org.json.JSONObject) {
+                        String id = depotIdentity((org.json.JSONObject) entry);
+                        if (!id.isEmpty()) removedIds.add(id);
+                    } else if (entry instanceof String) {
+                        String id = ((String) entry).trim();
+                        if (!id.isEmpty()) removedIds.add(id);
+                    }
+                }
+            }
+            org.json.JSONArray disArr = savedDepots.optJSONArray("disabledDepots");
+            if (disArr != null) {
+                for (int i = 0; i < disArr.length(); i++) {
+                    String id = disArr.optString(i, "").trim();
+                    if (!id.isEmpty()) disabledIds.add(id);
+                }
+            }
+        }
+        for (int i = 0; i < depots.length(); i++) {
+            org.json.JSONObject dep = depots.optJSONObject(i);
+            if (dep == null) continue;
+            String origId = depotIdentity(dep);
+            if (!origId.isEmpty() && removedIds.contains(origId)) continue;
+            boolean isDis = !origId.isEmpty() && disabledIds.contains(origId);
+            if (isDis && !includeDisabled) continue;
+            try {
+                org.json.JSONObject copy = new org.json.JSONObject(dep.toString());
+                if (!origId.isEmpty()) copy.put("_origId", origId);
+                if (overrides != null && !origId.isEmpty()) {
+                    org.json.JSONObject ov = overrides.optJSONObject(origId);
+                    if (ov != null) {
+                        String n = ov.optString("name", "").trim();
+                        String u = ov.optString("url", "").trim();
+                        if (!n.isEmpty()) copy.put("name", n);
+                        if (!u.isEmpty()) copy.put("url", u);
+                    }
+                }
+                copy.put("_disabled", isDis);
+                out.put(copy);
+            } catch (org.json.JSONException ignored) {
+                out.put(dep);
+            }
+        }
+        return out;
+    }
+
     static void applyDepotEditsToConfig(Cms.Config config, org.json.JSONObject savedDepots) {
         if (config == null || savedDepots == null || config.depots == null) return;
-        org.json.JSONArray removed = savedDepots.optJSONArray("removedDepots");
-        if (removed == null || removed.length() == 0) return;
-        config.depots = filterRemovedDepots(config.depots, removed);
+        config.depots = applyDepotOverridesAndFilter(config.depots, savedDepots, false);
+    }
+
+    static java.util.List<org.json.JSONObject> listManageableDepots(
+            MainActivity a, Cms.Config config) {
+        java.util.List<org.json.JSONObject> out = new java.util.ArrayList<>();
+        if (a == null || config == null) return out;
+        org.json.JSONArray base = new org.json.JSONArray();
+        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+        if (config.raw != null && !config.raw.isEmpty()) {
+            try {
+                String origin = !config.origin.isEmpty() ? config.origin : a.configOrigin;
+                Cms.Config rawParsed = Cms.parseConfig(config.raw, origin);
+                if (rawParsed.depots != null) {
+                    for (int i = 0; i < rawParsed.depots.length(); i++) {
+                        org.json.JSONObject d = rawParsed.depots.optJSONObject(i);
+                        String id = depotIdentity(d);
+                        if (d != null && !id.isEmpty() && seen.add(id)) base.put(d);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (config.depots != null) {
+            for (int i = 0; i < config.depots.length(); i++) {
+                org.json.JSONObject d = config.depots.optJSONObject(i);
+                String id = depotIdentity(d);
+                if (d != null && !id.isEmpty() && seen.add(id)) base.put(d);
+            }
+        }
+        org.json.JSONObject savedDepots = loadSavedDepotProfile(a, config, a.configOrigin);
+        org.json.JSONArray resolved = applyDepotOverridesAndFilter(base, savedDepots, true);
+        for (int i = 0; i < resolved.length(); i++) {
+            org.json.JSONObject d = resolved.optJSONObject(i);
+            if (d != null) out.add(d);
+        }
+        return out;
+    }
+
+    private static void rebuildActiveConfigDepotsInPlace(MainActivity a, Cms.Config config) {
+        if (a == null || config == null) return;
+        java.util.List<org.json.JSONObject> all = listManageableDepots(a, config);
+        org.json.JSONArray enabledOnly = new org.json.JSONArray();
+        for (org.json.JSONObject d : all) {
+            if (d != null && !d.optBoolean("_disabled", false)) {
+                enabledOnly.put(d);
+            }
+        }
+        config.depots = enabledOnly;
+        GlobalSearchScreen.invalidateContext(a);
+        MobileSearchPage.invalidateSession();
     }
 
     static int recordRemovedDepots(
@@ -317,6 +431,114 @@ final class SourcePicker {
         if (a == null || a.prefs == null || config == null) return;
         org.json.JSONObject savedDepots = loadSavedDepotProfile(a, config, fallbackOrigin);
         applyDepotEditsToConfig(config, savedDepots);
+    }
+
+    static boolean isSiteDisabled(org.json.JSONObject saved, String siteId) {
+        if (saved == null || siteId == null || siteId.isEmpty()) return false;
+        org.json.JSONArray dis = saved.optJSONArray("disabled");
+        if (dis == null) return false;
+        for (int i = 0; i < dis.length(); i++) {
+            if (siteId.equals(dis.optString(i))) return true;
+        }
+        return false;
+    }
+
+    static java.util.List<Cms.Site> listDisabledSites(MainActivity a, Cms.Config config) {
+        java.util.List<Cms.Site> out = new java.util.ArrayList<>();
+        if (a == null
+                || a.prefs == null
+                || config == null
+                || config.raw == null
+                || config.raw.isEmpty()) {
+            return out;
+        }
+        org.json.JSONObject saved = loadSavedProfile(a, config);
+        org.json.JSONArray disArr = saved.optJSONArray("disabled");
+        if (disArr == null || disArr.length() == 0) return out;
+        java.util.Set<String> disabledSet = new java.util.LinkedHashSet<>();
+        for (int i = 0; i < disArr.length(); i++) {
+            String id = disArr.optString(i, "").trim();
+            if (!id.isEmpty()) disabledSet.add(id);
+        }
+        if (disabledSet.isEmpty()) return out;
+        java.util.Set<String> removedSet = new java.util.HashSet<>();
+        org.json.JSONArray remArr = saved.optJSONArray("removed");
+        if (remArr != null) {
+            for (int i = 0; i < remArr.length(); i++) removedSet.add(remArr.optString(i, ""));
+        }
+        try {
+            String origin = !config.origin.isEmpty() ? config.origin : a.configOrigin;
+            Cms.Config rawParsed = Cms.parseConfig(config.raw, origin);
+            org.json.JSONObject overrides = saved.optJSONObject("overrides");
+            for (Cms.Site site : rawParsed.sites) {
+                if (site == null) continue;
+                String id = site.siteId();
+                if (!disabledSet.contains(id) || removedSet.contains(id)) continue;
+                if (overrides != null) {
+                    org.json.JSONObject ov = overrides.optJSONObject(id);
+                    if (ov == null && !id.equals(site.key)) ov = overrides.optJSONObject(site.key);
+                    if (ov != null) applySiteOverride(site, ov);
+                }
+                out.add(site);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    static void setSiteEnabledInPlace(
+            MainActivity a,
+            Cms.Config config,
+            Cms.Site site,
+            boolean enabled,
+            Runnable onParentMutated) {
+        if (a == null || a.prefs == null || config == null || site == null) return;
+        String sid = site.siteId();
+        String key = activeProfileKey(a, config);
+        org.json.JSONObject saved = loadSavedProfile(a, config);
+        org.json.JSONArray dis = saved.optJSONArray("disabled");
+        org.json.JSONArray next = new org.json.JSONArray();
+        if (dis != null) {
+            for (int i = 0; i < dis.length(); i++) {
+                String cur = dis.optString(i, "").trim();
+                if (!cur.isEmpty() && !cur.equals(sid)) {
+                    next.put(cur);
+                }
+            }
+        }
+        if (!enabled) {
+            next.put(sid);
+        }
+        try {
+            if (next.length() == 0) saved.remove("disabled");
+            else saved.put("disabled", next);
+        } catch (org.json.JSONException ignored) {
+        }
+        a.prefs.edit().putString(key, saved.toString()).apply();
+        if (config.raw != null && !config.raw.isEmpty()) {
+            try {
+                String origin = !config.origin.isEmpty() ? config.origin : a.configOrigin;
+                Cms.Config fresh = Cms.parseConfig(config.raw, origin);
+                applyEditsToConfig(fresh, saved);
+                config.sites.clear();
+                config.sites.addAll(fresh.sites);
+            } catch (Exception ignored) {
+            }
+        } else if (!enabled) {
+            config.sites.remove(site);
+        }
+        if (!enabled) {
+            SourceController.evictSiteEngine(a, site.key);
+        }
+        ensureValidSelectedSite(a, config);
+        if (a.mobileShell != null) {
+            a.mobileShell.resolveActiveSite();
+            a.mobileShell.refreshDynamicPill(false);
+        }
+        GlobalSearchScreen.invalidateContext(a);
+        MobileSearchPage.invalidateSession();
+        a.toast((enabled ? "已启用片源：" : "已关闭片源：") + site.name);
+        if (onParentMutated != null) onParentMutated.run();
     }
 
     static int countRemovedSites(MainActivity a, Cms.Config config) {
@@ -2347,6 +2569,8 @@ final class SourcePicker {
                                     onParentMutated);
                         }));
 
+        final boolean siteCurrentlyDisabled =
+                isSiteDisabled(loadSavedProfile(a, config), site.siteId());
         bubble.addView(
                 buildBubbleActionRow(
                         a,
@@ -2358,6 +2582,20 @@ final class SourcePicker {
                         () -> {
                             bubbleDialog.dismiss();
                             showMobileEditSiteSheet(a, config, site, onParentMutated);
+                        }));
+
+        bubble.addView(
+                buildBubbleActionRow(
+                        a,
+                        p,
+                        siteCurrentlyDisabled ? MobileIcons.IC_CHECK : MobileIcons.IC_CLOSE,
+                        siteCurrentlyDisabled ? 0xFF10B981 : p.warning,
+                        siteCurrentlyDisabled ? "启用这条片源" : "关闭这条片源",
+                        siteCurrentlyDisabled ? 0xFF10B981 : p.textPrimary,
+                        () -> {
+                            bubbleDialog.dismiss();
+                            setSiteEnabledInPlace(
+                                    a, config, site, siteCurrentlyDisabled, onParentMutated);
                         }));
 
         if (hasSiteOverride(a, config, site)) {
@@ -2635,6 +2873,20 @@ final class SourcePicker {
         final EditText extInput =
                 addMobileFormInput(a, p, form, "扩展参数 Ext（可选）", extInitial, "自定义参数", true);
 
+        final boolean initiallyEnabled =
+                !isSiteDisabled(loadSavedProfile(a, config), site.siteId());
+        final boolean[] enabledFlag = {initiallyEnabled};
+        LinearLayout enableToggleRow =
+                MobileSectionGroup.toggleRow(
+                        a,
+                        MobileIcons.IC_SWITCH_SOURCE,
+                        0xFF2563EB,
+                        "启用此片源线路",
+                        enabledFlag[0],
+                        checked -> enabledFlag[0] = checked);
+        a.gap(form, 6);
+        form.addView(enableToggleRow, new LinearLayout.LayoutParams(-1, -2));
+
         final boolean[] searchableFlag = {site.searchable};
         LinearLayout searchToggleRow =
                 MobileSectionGroup.toggleRow(
@@ -2685,6 +2937,10 @@ final class SourcePicker {
                         applySiteOverride(site, ov);
                         SourceController.evictSiteEngine(a, site.key);
                         if (handleRef[0] != null) handleRef[0].dismiss();
+                        if (enabledFlag[0] != initiallyEnabled) {
+                            setSiteEnabledInPlace(a, config, site, enabledFlag[0], onParentMutated);
+                            return;
+                        }
                         a.toast("已保存线路修改");
                         if (onParentMutated != null) onParentMutated.run();
                     } catch (org.json.JSONException e) {
@@ -2802,11 +3058,20 @@ final class SourcePicker {
                     gridHost.removeAllViews();
                     footer.removeAllViews();
 
+                    final java.util.List<Cms.Site> disabledSitesList =
+                            listDisabledSites(a, a.config);
+                    final java.util.Set<String> disabledSiteIds = new java.util.HashSet<>();
+                    for (Cms.Site ds : disabledSitesList) disabledSiteIds.add(ds.siteId());
+                    final String disabledGroupChip = "已关闭 (" + disabledSitesList.size() + ")";
+
                     java.util.List<String> filterGroups = new java.util.ArrayList<>();
                     filterGroups.add("全部");
                     filterGroups.add("★ 常用");
                     for (String g : collectGroups(a.config, false)) {
                         if (!filterGroups.contains(g)) filterGroups.add(g);
+                    }
+                    if (!disabledSitesList.isEmpty()) {
+                        filterGroups.add(disabledGroupChip);
                     }
                     if (!filterGroups.contains(activeGroup[0])) {
                         activeGroup[0] = "全部";
@@ -2839,20 +3104,37 @@ final class SourcePicker {
                             searchQuery[0] == null
                                     ? ""
                                     : searchQuery[0].toLowerCase(java.util.Locale.ROOT);
-                    for (Cms.Site s : a.config.sites) {
-                        if (s == null) continue;
-                        if (!qLower.isEmpty()) {
-                            String n =
-                                    s.name == null ? "" : s.name.toLowerCase(java.util.Locale.ROOT);
-                            String g = siteGroup(s).toLowerCase(java.util.Locale.ROOT);
-                            if (!n.contains(qLower) && !g.contains(qLower)) continue;
+                    if (!disabledGroupChip.equals(activeGroup[0])) {
+                        for (Cms.Site s : a.config.sites) {
+                            if (s == null) continue;
+                            if (!qLower.isEmpty()) {
+                                String n =
+                                        s.name == null
+                                                ? ""
+                                                : s.name.toLowerCase(java.util.Locale.ROOT);
+                                String g = siteGroup(s).toLowerCase(java.util.Locale.ROOT);
+                                if (!n.contains(qLower) && !g.contains(qLower)) continue;
+                            }
+                            if ("全部".equals(activeGroup[0])) {
+                                shown.add(s);
+                            } else if ("★ 常用".equals(activeGroup[0])) {
+                                if (SourcePreferences.isPreferred(a, s)) shown.add(s);
+                            } else if (activeGroup[0].equals(siteGroup(s))) {
+                                shown.add(s);
+                            }
                         }
-                        if ("全部".equals(activeGroup[0])) {
-                            shown.add(s);
-                        } else if ("★ 常用".equals(activeGroup[0])) {
-                            if (SourcePreferences.isPreferred(a, s)) shown.add(s);
-                        } else if (activeGroup[0].equals(siteGroup(s))) {
-                            shown.add(s);
+                    }
+                    if ("全部".equals(activeGroup[0]) || disabledGroupChip.equals(activeGroup[0])) {
+                        for (Cms.Site ds : disabledSitesList) {
+                            if (!qLower.isEmpty()) {
+                                String n =
+                                        ds.name == null
+                                                ? ""
+                                                : ds.name.toLowerCase(java.util.Locale.ROOT);
+                                String g = siteGroup(ds).toLowerCase(java.util.Locale.ROOT);
+                                if (!n.contains(qLower) && !g.contains(qLower)) continue;
+                            }
+                            shown.add(ds);
                         }
                     }
                     if (shown.isEmpty()) {
@@ -2889,8 +3171,9 @@ final class SourcePicker {
                                 gridHost.addView(row, rlp);
                                 colIdx = 0;
                             }
-                            final boolean avail = a.available(s);
-                            final boolean isCur = s.key.equals(selectedKey);
+                            final boolean isDis = disabledSiteIds.contains(s.siteId());
+                            final boolean avail = !isDis && a.available(s);
+                            final boolean isCur = !isDis && s.key.equals(selectedKey);
                             final boolean isPref = avail && SourcePreferences.isPreferred(a, s);
                             LinearLayout card =
                                     SourcePickerLayout.buildMobileSourceCard(
@@ -2900,28 +3183,40 @@ final class SourcePicker {
                                             isPref,
                                             avail,
                                             () -> {
+                                                if (isDis) {
+                                                    setSiteEnabledInPlace(
+                                                            a, a.config, s, true, rebuildAll[0]);
+                                                    return;
+                                                }
                                                 if (!avail) {
                                                     a.notice(s.limitation());
                                                     return;
                                                 }
                                                 commitSelectedSiteForCrashGuard(a, s.key);
                                                 if (handleRef[0] != null) handleRef[0].dismiss();
-                                                a.back.clear();
-                                                a.open(new MainActivity.Screen(a::home), false);
+                                                if (a.mobileShell != null) {
+                                                    a.mobileShell.switchActiveVodSiteInPlace(s);
+                                                } else {
+                                                    a.back.clear();
+                                                    a.open(new MainActivity.Screen(a::home), false);
+                                                }
                                             },
-                                            () -> {
-                                                a.prefs
-                                                        .edit()
-                                                        .putString(
-                                                                Prefs.PREFERRED_SITE,
-                                                                isPref
-                                                                        ? ""
-                                                                        : SourcePreferences
-                                                                                .identity(s))
-                                                        .apply();
-                                                a.toast(isPref ? "已取消常用片源" : "已设为常用片源");
-                                                rebuildAll[0].run();
-                                            },
+                                            isDis
+                                                    ? null
+                                                    : () -> {
+                                                        a.prefs
+                                                                .edit()
+                                                                .putString(
+                                                                        Prefs.PREFERRED_SITE,
+                                                                        isPref
+                                                                                ? ""
+                                                                                : SourcePreferences
+                                                                                        .identity(
+                                                                                                s))
+                                                                .apply();
+                                                        a.toast(isPref ? "已取消常用片源" : "已设为常用片源");
+                                                        rebuildAll[0].run();
+                                                    },
                                             anchorView ->
                                                     showAnchoredSiteBubble(
                                                             a,
@@ -2929,6 +3224,9 @@ final class SourcePicker {
                                                             s,
                                                             anchorView,
                                                             rebuildAll[0]));
+                            if (isDis) {
+                                card.setAlpha(0.62f);
+                            }
                             LinearLayout.LayoutParams clp =
                                     new LinearLayout.LayoutParams(0, -2, 1f);
                             if (colIdx + 1 < cols) clp.rightMargin = gapPx;
@@ -3006,7 +3304,9 @@ final class SourcePicker {
                         a, "片源与线路管理", "点选切换 · 点右侧 … 可删除/编辑单条线路，或使用批量删除", null, null, content, true);
     }
 
-    /** Clean Mobile Bottom Sheet for batch move group, batch delete, and restoring deleted routes. */
+    /**
+     * Clean Mobile Bottom Sheet for batch move group, batch delete, and restoring deleted routes.
+     */
     static void showMobileBatchManageSheet(final MainActivity a, final Runnable onParentMutated) {
         if (a == null || a.isFinishing()) return;
         final Cms.Config config = a.config;
@@ -3417,10 +3717,12 @@ final class SourcePicker {
                     bodyHost.removeAllViews();
                     footerHost.removeAllViews();
 
-                    final org.json.JSONArray curDepots =
-                            (previous != null && previous.depots != null)
-                                    ? previous.depots
-                                    : new org.json.JSONArray();
+                    final java.util.List<org.json.JSONObject> manageableDepots =
+                            previous != null
+                                    ? listManageableDepots(a, previous)
+                                    : java.util.Collections.<org.json.JSONObject>emptyList();
+                    final org.json.JSONArray curDepots = new org.json.JSONArray();
+                    for (org.json.JSONObject md : manageableDepots) curDepots.put(md);
                     final int removedDepotCount =
                             previous != null ? countRemovedDepots(a, previous) : 0;
                     final boolean hasDepots = curDepots.length() > 0 || removedDepotCount > 0;
@@ -3558,8 +3860,44 @@ final class SourcePicker {
                             final String dUrl = dep.optString("url", "").trim();
                             final String dName = dep.optString("name", "子仓库 " + (i + 1)).trim();
                             final String dId = depotIdentity(dep);
-                            final boolean isCur = !dUrl.isEmpty() && dUrl.equals(activeDepotUrl);
+                            final boolean dEnabled = !dep.optBoolean("_disabled", false);
+                            final boolean isCur =
+                                    dEnabled && !dUrl.isEmpty() && dUrl.equals(activeDepotUrl);
                             final boolean checked = chosenDepotIds.contains(dId);
+                            Runnable onEditDepot =
+                                    !multiMode[0]
+                                            ? () ->
+                                                    showEditDepotSheet(
+                                                            a,
+                                                            previous,
+                                                            dep,
+                                                            () -> {
+                                                                if (a.config != previous
+                                                                        && handleRef[0] != null) {
+                                                                    handleRef[0].dismiss();
+                                                                    return;
+                                                                }
+                                                                renderAll[0].run();
+                                                            })
+                                            : null;
+                            Runnable onToggleDepot =
+                                    !multiMode[0]
+                                            ? () ->
+                                                    toggleDepotEnabled(
+                                                            a,
+                                                            previous,
+                                                            dep,
+                                                            !dEnabled,
+                                                            () -> {
+                                                                if (isCur
+                                                                        && dEnabled
+                                                                        && handleRef[0] != null) {
+                                                                    handleRef[0].dismiss();
+                                                                    return;
+                                                                }
+                                                                renderAll[0].run();
+                                                            })
+                                            : null;
                             Runnable onDeleteDepot =
                                     (!multiMode[0] && curDepots.length() > 1)
                                             ? () ->
@@ -3631,17 +3969,27 @@ final class SourcePicker {
                                             a,
                                             p,
                                             dName,
-                                            isCur ? "当前子仓" : compactHostOf(dUrl),
+                                            isCur
+                                                    ? "当前子仓"
+                                                    : ((dEnabled ? "已启用 · " : "已关闭 · ")
+                                                            + compactHostOf(dUrl)),
                                             isCur,
+                                            dEnabled,
                                             multiMode[0],
                                             checked,
-                                            null,
+                                            onToggleDepot,
+                                            onEditDepot,
                                             onDeleteDepot,
                                             () -> {
                                                 if (multiMode[0]) {
                                                     if (checked) chosenDepotIds.remove(dId);
                                                     else chosenDepotIds.add(dId);
                                                     renderAll[0].run();
+                                                    return;
+                                                }
+                                                if (!dEnabled) {
+                                                    toggleDepotEnabled(
+                                                            a, previous, dep, true, renderAll[0]);
                                                     return;
                                                 }
                                                 if (handleRef[0] != null) handleRef[0].dismiss();
@@ -3665,49 +4013,67 @@ final class SourcePicker {
                     } else {
                         for (int i = 0; i < loadedEntries.size(); i++) {
                             final ConfigLibrary.Entry entry = loadedEntries.get(i);
-                            final boolean isCur = entry.id.equals(activeEntryId[0]);
+                            final boolean isCur =
+                                    a.config != null
+                                            && entry.enabled
+                                            && entry.id.equals(activeEntryId[0]);
                             final boolean checked = chosenSubIds.contains(entry.id);
                             String stamp = SourceController.formatShortTimestamp(entry.updated);
                             String kindTag =
                                     ConfigLibrary.isLocalFileOrigin(entry.origin) ? "本地 · " : "";
+                            String statePrefix =
+                                    isCur ? "当前 · " : (entry.enabled ? "已启用 · " : "已关闭 · ");
                             String subText =
-                                    (isCur ? "当前 · " : kindTag)
+                                    statePrefix
+                                            + kindTag
                                             + (stamp.isEmpty()
                                                     ? compactHostOf(entry.origin)
                                                     : stamp);
+                            final Runnable reloadEntriesUi =
+                                    () ->
+                                            a.worker.execute(
+                                                    () -> {
+                                                        try {
+                                                            String nextActId =
+                                                                    a.config != null
+                                                                                    && a.config.raw
+                                                                                            != null
+                                                                                    && !a.config.raw
+                                                                                            .isEmpty()
+                                                                            ? ConfigLibrary
+                                                                                    .identity(
+                                                                                            a.configOrigin,
+                                                                                            a.config
+                                                                                                    .raw)
+                                                                            : "";
+                                                            java.util.List<ConfigLibrary.Entry>
+                                                                    next = library.entries();
+                                                            a.ui.post(
+                                                                    () -> {
+                                                                        activeEntryId[0] =
+                                                                                nextActId;
+                                                                        loadedEntries.clear();
+                                                                        loadedEntries.addAll(next);
+                                                                        renderAll[0].run();
+                                                                    });
+                                                        } catch (Exception ignored) {
+                                                        }
+                                                    });
+                            Runnable onToggleSub =
+                                    !multiMode[0]
+                                            ? () ->
+                                                    toggleSavedSubscriptionEnabled(
+                                                            a,
+                                                            library,
+                                                            entry,
+                                                            !entry.enabled,
+                                                            reloadEntriesUi)
+                                            : null;
                             Runnable onRename =
                                     !multiMode[0]
                                             ? () ->
                                                     showRenameSubscriptionSheet(
-                                                            a,
-                                                            library,
-                                                            entry,
-                                                            () ->
-                                                                    a.worker.execute(
-                                                                            () -> {
-                                                                                try {
-                                                                                    java.util.List<
-                                                                                                    ConfigLibrary
-                                                                                                            .Entry>
-                                                                                            next =
-                                                                                                    library
-                                                                                                            .entries();
-                                                                                    a.ui.post(
-                                                                                            () -> {
-                                                                                                loadedEntries
-                                                                                                        .clear();
-                                                                                                loadedEntries
-                                                                                                        .addAll(
-                                                                                                                next);
-                                                                                                renderAll[
-                                                                                                        0]
-                                                                                                        .run();
-                                                                                            });
-                                                                                } catch (
-                                                                                        Exception
-                                                                                                ignored) {
-                                                                                }
-                                                                            }))
+                                                            a, library, entry, reloadEntriesUi)
                                             : null;
                             Runnable onDelete =
                                     (!isCur && loadedEntries.size() > 1 && !multiMode[0])
@@ -3715,7 +4081,7 @@ final class SourcePicker {
                                                     MobileBottomSheet.showConfirm(
                                                             a,
                                                             "移除订阅「" + entry.name + "」？",
-                                                            "移除后不影响当前使用的片源，多端云同步也会记录此次删除。",
+                                                            "如果只是暂时停用，可直接点击卡片上的开关将其关闭而无需删除。",
                                                             "确认移除",
                                                             true,
                                                             () ->
@@ -3783,8 +4149,10 @@ final class SourcePicker {
                                             entry.name,
                                             subText,
                                             isCur,
+                                            entry.enabled,
                                             multiMode[0],
                                             checked,
+                                            onToggleSub,
                                             onRename,
                                             onDelete,
                                             () -> {
@@ -3800,9 +4168,14 @@ final class SourcePicker {
                                                     return;
                                                 }
                                                 if (handleRef[0] != null) handleRef[0].dismiss();
+                                                final Cms.Config snapCur = a.config;
                                                 a.worker.execute(
                                                         () -> {
                                                             try {
+                                                                if (!entry.enabled) {
+                                                                    library.setEnabled(
+                                                                            entry.id, true);
+                                                                }
                                                                 Cms.Config saved =
                                                                         Cms.parseConfig(
                                                                                 library.raw(entry),
@@ -3811,7 +4184,7 @@ final class SourcePicker {
                                                                         () -> {
                                                                             if (a.isFinishing()
                                                                                     || a.config
-                                                                                            != previous)
+                                                                                            != snapCur)
                                                                                 return;
                                                                             try {
                                                                                 SourceController
@@ -4341,6 +4714,17 @@ final class SourcePicker {
         } else {
             urlInput = null;
         }
+        final boolean[] enabledState = {entry.enabled};
+        a.gap(panel, 10);
+        LinearLayout subEnableRow =
+                MobileSectionGroup.toggleRow(
+                        a,
+                        MobileIcons.IC_SWITCH_SOURCE,
+                        0xFF10B981,
+                        "启用此订阅源",
+                        enabledState[0],
+                        checked -> enabledState[0] = checked);
+        panel.addView(subEnableRow, new LinearLayout.LayoutParams(-1, -2));
         a.gap(panel, 14);
 
         TextView saveBtn = a.text("保存修改", 14.5f, p.accentOnFill);
@@ -4367,14 +4751,27 @@ final class SourcePicker {
                         a.toast("请输入有效的 http:// 或 https:// 订阅链接");
                         return;
                     }
+                    final boolean enabledChanged = enabledState[0] != entry.enabled;
                     if (hRef[0] != null) hRef[0].dismiss();
                     if (!urlChanged) {
                         a.worker.execute(
                                 () -> {
                                     try {
-                                        library.rename(entry.id, nextName);
+                                        ConfigLibrary.Entry renamed =
+                                                library.rename(entry.id, nextName);
+                                        final ConfigLibrary.Entry latestEntry =
+                                                renamed != null ? renamed : entry;
                                         a.ui.post(
                                                 () -> {
+                                                    if (enabledChanged) {
+                                                        toggleSavedSubscriptionEnabled(
+                                                                a,
+                                                                library,
+                                                                latestEntry,
+                                                                enabledState[0],
+                                                                onRenamed);
+                                                        return;
+                                                    }
                                                     a.toast("已重命名为：" + nextName);
                                                     if (onRenamed != null) onRenamed.run();
                                                 });
@@ -4384,10 +4781,7 @@ final class SourcePicker {
                                 });
                         return;
                     }
-                    final boolean isCurrentlyActive =
-                            a.prefs != null
-                                    && !originalOrigin.isEmpty()
-                                    && originalOrigin.equals(a.prefs.getString(Prefs.ORIGIN, ""));
+                    final boolean isCurrentlyActive = isCurrentlyActiveSubscription(a, entry);
                     final long importSeq =
                             isCurrentlyActive ? SourceController.beginConfigImport(a) : -1L;
                     final boolean snapshotPrivate = a.privateMode;
@@ -4406,8 +4800,15 @@ final class SourcePicker {
                                                     : (!parsed.origin.isEmpty()
                                                             ? parsed.origin
                                                             : safeOrigin);
-                                    library.updateEntry(
-                                            entry.id, effectiveOrigin, parsed.raw, nextName);
+                                    final ConfigLibrary.Entry updatedEntry =
+                                            library.updateEntry(
+                                                    entry.id,
+                                                    effectiveOrigin,
+                                                    parsed.raw,
+                                                    nextName);
+                                    if (updatedEntry != null && enabledChanged) {
+                                        library.setEnabled(updatedEntry.id, enabledState[0]);
+                                    }
                                     a.ui.post(
                                             () -> {
                                                 if (a.isFinishing()
@@ -4416,9 +4817,24 @@ final class SourcePicker {
                                                         || a.privateMode != snapshotPrivate) {
                                                     return;
                                                 }
-                                                if (isCurrentlyActive
-                                                        && SourceController.isCurrentConfigImport(
-                                                                a, importSeq)) {
+                                                if (!enabledState[0]
+                                                        && isCurrentlyActive
+                                                        && updatedEntry != null) {
+                                                    toggleSavedSubscriptionEnabled(
+                                                            a,
+                                                            library,
+                                                            updatedEntry,
+                                                            false,
+                                                            onRenamed);
+                                                    return;
+                                                }
+                                                if (enabledState[0]
+                                                        && (isCurrentlyActive || a.config == null)
+                                                        && (isCurrentlyActive
+                                                                ? SourceController
+                                                                        .isCurrentConfigImport(
+                                                                                a, importSeq)
+                                                                : true)) {
                                                     try {
                                                         SourceController.saveConfig(
                                                                 a,
@@ -4468,19 +4884,328 @@ final class SourcePicker {
                         false);
     }
 
+    static boolean isCurrentlyActiveSubscription(MainActivity a, ConfigLibrary.Entry entry) {
+        if (a == null || a.config == null || entry == null) return false;
+        try {
+            String activeId = ConfigLibrary.identity(a.configOrigin, a.config.raw);
+            if (entry.id.equals(activeId)) return true;
+        } catch (Exception ignored) {
+        }
+        String orig = entry.origin == null ? "" : entry.origin.trim();
+        return !orig.isEmpty() && a.configOrigin != null && orig.equals(a.configOrigin.trim());
+    }
+
+    static void toggleSavedSubscriptionEnabled(
+            final MainActivity a,
+            final ConfigLibrary library,
+            final ConfigLibrary.Entry entry,
+            final boolean targetEnabled,
+            final Runnable onMutated) {
+        if (a == null || a.isFinishing() || library == null || entry == null) return;
+        final boolean wasActive = isCurrentlyActiveSubscription(a, entry);
+        final Cms.Config snapConfig = a.config;
+        a.worker.execute(
+                () -> {
+                    try {
+                        library.setEnabled(entry.id, targetEnabled);
+                        if (targetEnabled) {
+                            if (snapConfig == null) {
+                                final Cms.Config toLoad =
+                                        Cms.parseConfig(library.raw(entry), entry.origin);
+                                a.ui.post(
+                                        () -> {
+                                            if (a.isFinishing() || a.config != null) return;
+                                            try {
+                                                SourceController.saveConfig(
+                                                        a,
+                                                        toLoad,
+                                                        entry.origin,
+                                                        null,
+                                                        entry.name,
+                                                        onMutated);
+                                                a.toast("已启用并载入订阅：" + entry.name);
+                                            } catch (Exception e) {
+                                                a.notice("载入订阅失败：" + a.message(e));
+                                            }
+                                        });
+                                return;
+                            }
+                            a.ui.post(
+                                    () -> {
+                                        LiveController.clearCatalogCache();
+                                        a.toast("已启用订阅：" + entry.name);
+                                        if (onMutated != null) onMutated.run();
+                                    });
+                            return;
+                        }
+
+                        // targetEnabled == false (关闭此订阅)
+                        if (!wasActive) {
+                            a.ui.post(
+                                    () -> {
+                                        LiveController.clearCatalogCache();
+                                        a.toast("已关闭订阅：" + entry.name);
+                                        if (onMutated != null) onMutated.run();
+                                    });
+                            return;
+                        }
+
+                        ConfigLibrary.Entry fallback = null;
+                        Cms.Config fallbackCfg = null;
+                        for (ConfigLibrary.Entry cand : library.entries()) {
+                            if (cand != null && cand.enabled && !cand.id.equals(entry.id)) {
+                                try {
+                                    fallbackCfg = Cms.parseConfig(library.raw(cand), cand.origin);
+                                    fallback = cand;
+                                    break;
+                                } catch (Exception ignored) {
+                                }
+                            }
+                        }
+                        if (fallback != null && fallbackCfg != null) {
+                            final ConfigLibrary.Entry fEntry = fallback;
+                            final Cms.Config fCfg = fallbackCfg;
+                            a.ui.post(
+                                    () -> {
+                                        if (a.isFinishing() || a.config != snapConfig) return;
+                                        try {
+                                            SourceController.saveConfig(
+                                                    a,
+                                                    fCfg,
+                                                    fEntry.origin,
+                                                    null,
+                                                    fEntry.name,
+                                                    onMutated);
+                                            a.toast(
+                                                    "已关闭「"
+                                                            + entry.name
+                                                            + "」，切换至「"
+                                                            + fEntry.name
+                                                            + "」");
+                                        } catch (Exception e) {
+                                            a.notice("切换备用订阅失败");
+                                        }
+                                    });
+                            return;
+                        }
+
+                        // All subscriptions are now disabled: unload active config cleanly while
+                        // preserving every entry in ConfigLibrary for 1-tap re-enabling.
+                        if (a.configStore != null) {
+                            try {
+                                a.configStore.deleteSequenced();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        a.ui.post(
+                                () -> {
+                                    if (a.isFinishing() || a.config != snapConfig) return;
+                                    a.closeEngines();
+                                    a.config = null;
+                                    a.configOrigin = "";
+                                    LiveController.clearCatalogCache();
+                                    a.prefs
+                                            .edit()
+                                            .remove(Prefs.ORIGIN)
+                                            .remove(Prefs.SELECTED_SITE)
+                                            .remove(Prefs.ACTIVE_SUBSCRIPTION_ID)
+                                            .apply();
+                                    a.refresh();
+                                    a.toast("已关闭订阅：" + entry.name);
+                                    if (onMutated != null) onMutated.run();
+                                });
+                    } catch (Exception err) {
+                        a.ui.post(() -> a.notice("操作失败：" + err.getMessage()));
+                    }
+                });
+    }
+
+    static void toggleDepotEnabled(
+            final MainActivity a,
+            final Cms.Config config,
+            final org.json.JSONObject depot,
+            final boolean targetEnabled,
+            final Runnable onMutated) {
+        if (a == null || a.prefs == null || config == null || depot == null) return;
+        String origId = depotIdentity(depot);
+        if (origId.isEmpty()) return;
+        String dName = depot.optString("name", "子仓库").trim();
+        String dUrl = depot.optString("url", "").trim();
+        String activeDepotUrl =
+                (!config.origin.trim().isEmpty()
+                        ? config.origin.trim()
+                        : (a.configOrigin == null ? "" : a.configOrigin.trim()));
+        boolean wasCurrent = !dUrl.isEmpty() && dUrl.equals(activeDepotUrl);
+
+        String key = depotProfileKey(config, a.configOrigin);
+        org.json.JSONObject savedDepots = loadSavedDepotProfile(a, config, a.configOrigin);
+        org.json.JSONArray dis = savedDepots.optJSONArray("disabledDepots");
+        org.json.JSONArray next = new org.json.JSONArray();
+        if (dis != null) {
+            for (int i = 0; i < dis.length(); i++) {
+                String cur = dis.optString(i, "").trim();
+                if (!cur.isEmpty() && !cur.equals(origId)) next.put(cur);
+            }
+        }
+        if (!targetEnabled) next.put(origId);
+        try {
+            if (next.length() == 0) savedDepots.remove("disabledDepots");
+            else savedDepots.put("disabledDepots", next);
+        } catch (org.json.JSONException ignored) {
+        }
+        a.prefs.edit().putString(key, savedDepots.toString()).apply();
+        rebuildActiveConfigDepotsInPlace(a, config);
+
+        if (!targetEnabled && wasCurrent) {
+            if (config.depots != null && config.depots.length() > 0) {
+                org.json.JSONObject nextDep = config.depots.optJSONObject(0);
+                String nextUrl = nextDep == null ? "" : nextDep.optString("url", "").trim();
+                String nextName =
+                        nextDep == null ? "下一子仓" : nextDep.optString("name", "下一子仓").trim();
+                if (!nextUrl.isEmpty()) {
+                    a.toast("已关闭「" + dName + "」，正切换至「" + nextName + "」…");
+                    if (onMutated != null) onMutated.run();
+                    switchMobileWarehouse(a, config, nextUrl);
+                    return;
+                }
+            }
+            config.sites.clear();
+            a.closeEngines();
+            a.refresh();
+            a.toast("已关闭全部多仓子源，可随时重新启用");
+            if (onMutated != null) onMutated.run();
+            return;
+        }
+        if (targetEnabled && config.sites.isEmpty() && !dUrl.isEmpty()) {
+            a.toast("已启用子仓：" + dName + "，正在载入…");
+            if (onMutated != null) onMutated.run();
+            switchMobileWarehouse(a, config, dUrl);
+            return;
+        }
+        a.toast((targetEnabled ? "已启用子仓：" : "已关闭子仓：") + dName);
+        if (onMutated != null) onMutated.run();
+    }
+
+    static void showEditDepotSheet(
+            final MainActivity a,
+            final Cms.Config config,
+            final org.json.JSONObject depot,
+            final Runnable onSaved) {
+        if (a == null || a.isFinishing() || config == null || depot == null) return;
+        final String origId = depotIdentity(depot);
+        if (origId.isEmpty()) return;
+        final MobileTheme.Palette p = MobileTheme.of(a);
+        final MobileBottomSheet.SheetHandle[] hRef = new MobileBottomSheet.SheetHandle[1];
+        LinearLayout panel = a.vertical();
+        panel.setPadding(0, a.dp(4), 0, a.dp(8));
+
+        final String curName = depot.optString("name", "").trim();
+        final String curUrl = depot.optString("url", "").trim();
+        final boolean initiallyEnabled = !depot.optBoolean("_disabled", false);
+        String activeDepotUrl =
+                (!config.origin.trim().isEmpty()
+                        ? config.origin.trim()
+                        : (a.configOrigin == null ? "" : a.configOrigin.trim()));
+        final boolean wasCurrent =
+                initiallyEnabled && !curUrl.isEmpty() && curUrl.equals(activeDepotUrl);
+
+        final EditText nameInput =
+                addMobileFormInput(a, p, panel, "子仓名称", curName, "输入多仓子源显示名称", false);
+        final EditText urlInput =
+                addMobileFormInput(a, p, panel, "子仓配置链接", curUrl, "https://…", false);
+
+        final boolean[] enabledState = {initiallyEnabled};
+        a.gap(panel, 8);
+        panel.addView(
+                MobileSectionGroup.toggleRow(
+                        a,
+                        MobileIcons.IC_SWITCH_SOURCE,
+                        0xFF10B981,
+                        "启用此多仓子源",
+                        enabledState[0],
+                        checked -> enabledState[0] = checked),
+                new LinearLayout.LayoutParams(-1, -2));
+        a.gap(panel, 14);
+
+        TextView saveBtn = a.text("保存修改", 14.5f, p.accentOnFill);
+        saveBtn.setTypeface(null, Typeface.BOLD);
+        saveBtn.setGravity(Gravity.CENTER);
+        saveBtn.setBackground(a.bg(p.accent, 14));
+        MobileMotion.bindPress(saveBtn, 0.96f);
+        saveBtn.setOnClickListener(
+                v -> {
+                    String nextName = nameInput.getText().toString().trim();
+                    String nextUrl = urlInput.getText().toString().trim();
+                    if (nextName.isEmpty()) {
+                        MobileMotion.shakeInvalid(nameInput);
+                        a.toast("子仓名称不能为空");
+                        return;
+                    }
+                    if (!Cms.isHttp(nextUrl)) {
+                        MobileMotion.shakeInvalid(urlInput);
+                        a.toast("请输入有效的 http(s):// 子仓链接");
+                        return;
+                    }
+                    String normUrl;
+                    try {
+                        normUrl = Cms.normalizeHttp(nextUrl);
+                    } catch (Exception ex) {
+                        MobileMotion.shakeInvalid(urlInput);
+                        a.toast("请输入有效的 http(s):// 子仓链接");
+                        return;
+                    }
+                    String key = depotProfileKey(config, a.configOrigin);
+                    org.json.JSONObject savedDepots =
+                            loadSavedDepotProfile(a, config, a.configOrigin);
+                    try {
+                        org.json.JSONObject ovMap = savedDepots.optJSONObject("depotOverrides");
+                        if (ovMap == null) ovMap = new org.json.JSONObject();
+                        ovMap.put(
+                                origId,
+                                new org.json.JSONObject()
+                                        .put("name", nextName)
+                                        .put("url", normUrl));
+                        savedDepots.put("depotOverrides", ovMap);
+                    } catch (org.json.JSONException ignored) {
+                    }
+                    a.prefs.edit().putString(key, savedDepots.toString()).apply();
+                    if (hRef[0] != null) hRef[0].dismiss();
+                    if (enabledState[0] != initiallyEnabled) {
+                        toggleDepotEnabled(a, config, depot, enabledState[0], onSaved);
+                        return;
+                    }
+                    rebuildActiveConfigDepotsInPlace(a, config);
+                    if (wasCurrent && !normUrl.equals(curUrl)) {
+                        switchMobileWarehouse(a, config, normUrl);
+                        if (onSaved != null) onSaved.run();
+                        return;
+                    }
+                    a.toast("已保存子仓：" + nextName);
+                    if (onSaved != null) onSaved.run();
+                });
+        panel.addView(saveBtn, new LinearLayout.LayoutParams(-1, a.dp(45)));
+
+        hRef[0] =
+                MobileBottomSheet.showHandle(
+                        a, "编辑多仓子源", "修改子仓名称、链接或启用状态（刷新父仓不丢失）", null, null, panel, false);
+    }
+
     private static LinearLayout buildCompactDepotCard(
             MainActivity a,
             MobileTheme.Palette p,
             String title,
             String subtitle,
             boolean isCurrent,
+            boolean isEnabled,
             boolean multiMode,
             boolean checked,
+            Runnable onToggleEnabled,
             Runnable onRename,
             Runnable onDelete,
             Runnable onTap) {
         LinearLayout card = a.vertical();
         card.setPadding(a.dp(10), a.dp(9), a.dp(9), a.dp(9));
+        card.setAlpha(!multiMode && !isEnabled ? 0.62f : 1.0f);
         boolean highlight = multiMode ? checked : isCurrent;
         android.graphics.drawable.GradientDrawable bg =
                 a.bg(
@@ -4516,31 +5241,55 @@ final class SourcePicker {
             clp.leftMargin = a.dp(4);
             top.addView(chk, clp);
         } else {
+            if (onToggleEnabled != null) {
+                TextView sw =
+                        a.text(
+                                isEnabled ? "启用" : "已关",
+                                10.2f,
+                                isEnabled ? 0xFF10B981 : p.textTertiary);
+                sw.setTypeface(null, Typeface.BOLD);
+                sw.setSingleLine(true);
+                sw.setPadding(a.dp(6.5f), a.dp(2.5f), a.dp(6.5f), a.dp(2.5f));
+                android.graphics.drawable.GradientDrawable swBg =
+                        a.bg(
+                                isEnabled
+                                        ? (p.isDark ? 0x2610B981 : 0x1A10B981)
+                                        : (p.isDark ? 0x2694A3B8 : 0x1864748B),
+                                999);
+                swBg.setStroke(MobileTheme.hairlinePx(a), isEnabled ? 0x6610B981 : p.hairline);
+                sw.setBackground(swBg);
+                MobileMotion.bindPress(sw, 0.90f);
+                sw.setOnClickListener(v -> onToggleEnabled.run());
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-2, -2);
+                slp.leftMargin = a.dp(3);
+                top.addView(sw, slp);
+            }
             if (onRename != null) {
                 FrameLayout editBtn = new FrameLayout(a);
-                editBtn.setContentDescription("重命名订阅");
+                editBtn.setContentDescription("编辑");
                 MobileIcons.IconView editIc =
-                        MobileIcons.create(a, MobileIcons.IC_SLIDERS, 12.5f, p.textTertiary);
+                        MobileIcons.create(a, MobileIcons.IC_EDIT, 12.5f, p.textSecondary);
                 editBtn.addView(
                         editIc,
                         new FrameLayout.LayoutParams(a.dp(12.5f), a.dp(12.5f), Gravity.CENTER));
                 MobileMotion.bindPress(editBtn, 0.88f);
                 editBtn.setOnClickListener(v -> onRename.run());
-                LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(a.dp(24), a.dp(24));
+                LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(a.dp(22), a.dp(22));
                 elp.leftMargin = a.dp(2);
                 top.addView(editBtn, elp);
             }
             if (onDelete != null) {
                 FrameLayout delBtn = new FrameLayout(a);
-                delBtn.setContentDescription("移除订阅");
+                delBtn.setContentDescription("移除");
                 MobileIcons.IconView delIc =
-                        MobileIcons.create(a, MobileIcons.IC_TRASH, 13f, p.textTertiary);
+                        MobileIcons.create(a, MobileIcons.IC_TRASH, 12.5f, p.textTertiary);
                 delBtn.addView(
-                        delIc, new FrameLayout.LayoutParams(a.dp(13), a.dp(13), Gravity.CENTER));
+                        delIc,
+                        new FrameLayout.LayoutParams(a.dp(12.5f), a.dp(12.5f), Gravity.CENTER));
                 MobileMotion.bindPress(delBtn, 0.88f);
                 delBtn.setOnClickListener(v -> onDelete.run());
-                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(a.dp(24), a.dp(24));
-                dlp.leftMargin = a.dp(2);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(a.dp(22), a.dp(22));
+                dlp.leftMargin = a.dp(1);
                 top.addView(delBtn, dlp);
             }
         }
@@ -4625,9 +5374,9 @@ final class SourcePicker {
     /**
      * Retains the parent multi-warehouse directory ({@code _marco_depots}) when switching or
      * merging sub-warehouses—including hybrid configs that carry both {@code sites} and {@code
-     * urls}/{@code storeHouse}/{@code depots} without a pre-existing {@code _marco_depots}
-     * field—so the "切换子仓库" entry never disappears after using the feature (#297). Reads
-     * unfiltered depots from {@code previous.raw} first so user-deleted depots remain restorable.
+     * urls}/{@code storeHouse}/{@code depots} without a pre-existing {@code _marco_depots} field—so
+     * the "切换子仓库" entry never disappears after using the feature (#297). Reads unfiltered depots
+     * from {@code previous.raw} first so user-deleted depots remain restorable.
      */
     static Cms.Config retainDepotsAfterMerge(
             Cms.Config mergedConfig, String origin, Cms.Config previous) {

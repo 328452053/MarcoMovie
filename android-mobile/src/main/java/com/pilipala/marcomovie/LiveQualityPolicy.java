@@ -1,5 +1,8 @@
 package com.pilipala.marcomovie;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
@@ -18,8 +21,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 /**
  * Pure-Java live TV quality optimization policy: channel name normalization, cross-source channel
@@ -38,8 +39,8 @@ public final class LiveQualityPolicy {
     private static final long FAILURE_COOLDOWN_MS = 30L * 60L * 1000L;
 
     /**
-     * Normalizes the user-configured live stall auto-switch timeout in seconds:
-     * {@code <= 0} disables automatic timeout failover; positive values clamp to {@code [2, 60]}s.
+     * Normalizes the user-configured live stall auto-switch timeout in seconds: {@code <= 0}
+     * disables automatic timeout failover; positive values clamp to {@code [2, 60]}s.
      */
     public static int normalizeStallSwitchSeconds(int seconds) {
         if (seconds <= 0) return 0;
@@ -144,11 +145,91 @@ public final class LiveQualityPolicy {
     public static final class CustomLiveSource {
         public final String name;
         public final String url;
+        public final boolean enabled;
 
         public CustomLiveSource(String name, String url) {
+            this(name, url, true);
+        }
+
+        public CustomLiveSource(String name, String url, boolean enabled) {
+            this.name = name == null ? "" : name.trim();
+            this.url = url == null ? "" : url.trim();
+            this.enabled = enabled;
+        }
+    }
+
+    public static final class LiveSourceOverride {
+        public final Boolean enabled;
+        public final String name;
+        public final String url;
+
+        public LiveSourceOverride(Boolean enabled, String name, String url) {
+            this.enabled = enabled;
             this.name = name == null ? "" : name.trim();
             this.url = url == null ? "" : url.trim();
         }
+
+        public boolean isDefault() {
+            return (enabled == null || enabled.booleanValue()) && name.isEmpty() && url.isEmpty();
+        }
+    }
+
+    public static String builtinLiveSourceId(
+            String origin, String url, String pluginKey, String name, int index) {
+        String u = url == null ? "" : url.trim();
+        String pk = pluginKey == null ? "" : pluginKey.trim();
+        String n = name == null ? "" : name.trim();
+        String o = origin == null ? "" : origin.trim();
+        if (!u.isEmpty()) return "builtin:url:" + u;
+        if (!pk.isEmpty()) return "builtin:plugin:" + pk;
+        return "builtin:inline:" + o + "#" + index + ":" + n;
+    }
+
+    public static Map<String, LiveSourceOverride> parseLiveSourceOverrides(String rawJson) {
+        Map<String, LiveSourceOverride> out = new LinkedHashMap<>();
+        if (rawJson == null || rawJson.trim().isEmpty()) return out;
+        try {
+            JSONObject root = new JSONObject(rawJson);
+            Iterator<String> keys = root.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                if (k == null || k.trim().isEmpty()) continue;
+                JSONObject obj = root.optJSONObject(k);
+                if (obj == null) continue;
+                Boolean en =
+                        obj.has("enabled")
+                                ? Boolean.valueOf(obj.optBoolean("enabled", true))
+                                : null;
+                String n = obj.optString("name", "").trim();
+                String u = obj.optString("url", "").trim();
+                LiveSourceOverride ov = new LiveSourceOverride(en, n, u);
+                if (!ov.isDefault()) {
+                    out.put(k, ov);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    public static String encodeLiveSourceOverrides(Map<String, LiveSourceOverride> map) {
+        JSONObject root = new JSONObject();
+        if (map != null) {
+            for (Map.Entry<String, LiveSourceOverride> e : map.entrySet()) {
+                String k = e.getKey();
+                LiveSourceOverride ov = e.getValue();
+                if (k == null || k.trim().isEmpty() || ov == null || ov.isDefault()) continue;
+                try {
+                    JSONObject obj = new JSONObject();
+                    if (ov.enabled != null) obj.put("enabled", ov.enabled.booleanValue());
+                    if (!ov.name.isEmpty()) obj.put("name", ov.name);
+                    if (!ov.url.isEmpty()) obj.put("url", ov.url);
+                    root.put(k, obj);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return root.toString();
     }
 
     public static final class NamedCatalog {
@@ -165,7 +246,9 @@ public final class LiveQualityPolicy {
         CANONICAL_NAME_CACHE.clear();
     }
 
-    /** Normalizes a channel title so variants across subscriptions merge into one logical channel. */
+    /**
+     * Normalizes a channel title so variants across subscriptions merge into one logical channel.
+     */
     public static String canonicalChannelName(String rawName) {
         if (rawName == null) return "未命名频道";
         String trimmed = rawName.trim();
@@ -742,9 +825,7 @@ public final class LiveQualityPolicy {
         return sb.toString();
     }
 
-    /**
-     * Merges multiple parsed live catalogs into one deduplicated, quality-ranked catalog.
-     */
+    /** Merges multiple parsed live catalogs into one deduplicated, quality-ranked catalog. */
     public static LiveCatalog.Catalog mergeCatalogs(
             List<NamedCatalog> inputs,
             String udpxyBase,
@@ -889,9 +970,9 @@ public final class LiveQualityPolicy {
 
     /**
      * Merges same-name / canonical-equivalent channels within a single live catalog while
-     * preserving the source's own group order. Combines and deduplicates streams from variants
-     * such as {@code CCTV1} / {@code CCTV-1} / {@code CCTV-1 综合} / {@code CCTV1高清} into one
-     * channel entry with quality-ranked multi-line switching.
+     * preserving the source's own group order. Combines and deduplicates streams from variants such
+     * as {@code CCTV1} / {@code CCTV-1} / {@code CCTV-1 综合} / {@code CCTV1高清} into one channel
+     * entry with quality-ranked multi-line switching.
      */
     public static LiveCatalog.Catalog mergeChannelsInCatalog(
             LiveCatalog.Catalog input,
@@ -1031,7 +1112,9 @@ public final class LiveQualityPolicy {
         }
     }
 
-    /** Stable metric cache key preserving channel query identifiers while stripping volatile tokens. */
+    /**
+     * Stable metric cache key preserving channel query identifiers while stripping volatile tokens.
+     */
     public static String metricKey(String rawUrl) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) return "";
         String trimmed = rawUrl.trim();
@@ -1169,25 +1252,31 @@ public final class LiveQualityPolicy {
             String sourcesJson, String legacyUrl, String legacyName) {
         List<CustomLiveSource> out = new ArrayList<>();
         Set<String> seenUrls = new HashSet<>();
+        boolean parsedValidJsonArray = false;
         if (sourcesJson != null && !sourcesJson.trim().isEmpty()) {
             try {
                 JSONArray arr = new JSONArray(sourcesJson);
+                parsedValidJsonArray = true;
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject item = arr.optJSONObject(i);
                     if (item == null) continue;
                     String u = item.optString("url", "").trim();
                     String n = item.optString("name", "自定义直播 " + (i + 1)).trim();
+                    boolean en = item.optBoolean("enabled", true);
                     if (!u.isEmpty() && seenUrls.add(u)) {
-                        out.add(new CustomLiveSource(n.isEmpty() ? "自定义直播源" : n, u));
+                        out.add(new CustomLiveSource(n.isEmpty() ? "自定义直播源" : n, u, en));
                     }
                 }
             } catch (Exception ignored) {
             }
         }
         String legU = legacyUrl == null ? "" : legacyUrl.trim();
-        if (!legU.isEmpty() && seenUrls.add(legU)) {
+        if (!parsedValidJsonArray && !legU.isEmpty() && seenUrls.add(legU)) {
             String legN = legacyName == null ? "" : legacyName.trim();
-            out.add(0, new CustomLiveSource(legN.isEmpty() ? "自定义直播源" : legN, legU));
+            out.add(0, new CustomLiveSource(legN.isEmpty() ? "自定义直播源" : legN, legU, true));
+        } else if (parsedValidJsonArray && out.isEmpty() && !legU.isEmpty() && seenUrls.add(legU)) {
+            String legN = legacyName == null ? "" : legacyName.trim();
+            out.add(0, new CustomLiveSource(legN.isEmpty() ? "自定义直播源" : legN, legU, true));
         }
         return out;
     }
@@ -1202,7 +1291,8 @@ public final class LiveQualityPolicy {
                     arr.put(
                             new JSONObject()
                                     .put("name", s.name.isEmpty() ? "自定义直播源" : s.name)
-                                    .put("url", s.url));
+                                    .put("url", s.url)
+                                    .put("enabled", s.enabled));
                 } catch (Exception ignored) {
                 }
             }

@@ -1,5 +1,8 @@
 package com.pilipala.marcomovie;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.IOException;
 import java.net.URL;
 import java.util.ArrayList;
@@ -13,8 +16,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 /**
  * Pure-Java subscription auto-update scheduler and multi-source auto-grouping merger.
@@ -333,9 +334,7 @@ final class SubscriptionManager {
         return s;
     }
 
-    /**
-     * Derives a concise, human-friendly, deduplicated group name for an imported subscription.
-     */
+    /** Derives a concise, human-friendly, deduplicated group name for an imported subscription. */
     static String deriveGroupName(
             String preferredName,
             String origin,
@@ -751,7 +750,7 @@ final class SubscriptionManager {
         Map<String, ConfigLibrary.Entry> byOrigin =
                 new LinkedHashMap<String, ConfigLibrary.Entry>();
         for (ConfigLibrary.Entry e : entries) {
-            if (e != null && Cms.isHttp(e.origin)) {
+            if (e != null && e.enabled && Cms.isHttp(e.origin)) {
                 byOrigin.put(e.origin.trim(), e);
             }
         }

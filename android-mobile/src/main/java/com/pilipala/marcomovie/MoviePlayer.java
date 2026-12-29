@@ -5,6 +5,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Surface;
+
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
@@ -17,8 +18,10 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+
 import okhttp3.ConnectionPool;
 import okhttp3.OkHttpClient;
+
 import java.net.URL;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -29,8 +32,10 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
-/** Small Media3 adapter for the app's existing TV controls. All player access is
- * marshalled to the main looper, including reads made by device instrumentation. */
+/**
+ * Small Media3 adapter for the app's existing TV controls. All player access is marshalled to the
+ * main looper, including reads made by device instrumentation.
+ */
 public class MoviePlayer {
     public interface OnPreparedListener {
         void onPrepared(MoviePlayer player);
@@ -423,6 +428,103 @@ public class MoviePlayer {
     private long pendingInitialStartPositionMs = 0L;
     private long appliedInitialStartPositionMs = 0L;
     private final VideoStallWatchdog videoStallWatchdog = new VideoStallWatchdog();
+    private final FrozenPlaybackWatchdog frozenPlaybackWatchdog = new FrozenPlaybackWatchdog();
+
+    /**
+     * Pure-JVM frozen-clock watchdog detecting mid-playback stalls where Media3 remains in {@code
+     * STATE_READY} with {@code playWhenReady == true} (no buffering spinner), yet BOTH playback
+     * clock ({@code positionMs}) and video frame output freeze simultaneously (e.g. AudioTrack HAL
+     * underrun deadlock or high-bitrate 4K HDR sample queue interleave wedge).
+     *
+     * <p>Stage 1 ({@link #ACTION_MICRO_FLUSH}) flushes renderers in place at the exact current
+     * timestamp after 3 frozen ticks (~3s) so zero dialogue is skipped; Stage 2 ({@link
+     * #ACTION_FALLBACK}) escalates to decoder/engine fallback only if the same position stays
+     * wedged for another 5 ticks after flushing.
+     */
+    static final class FrozenPlaybackWatchdog {
+        static final int ACTION_NONE = 0;
+        static final int ACTION_MICRO_FLUSH = 1;
+        static final int ACTION_FALLBACK = 2;
+        static final int FREEZE_MICRO_FLUSH_TICKS = 3;
+        static final int FREEZE_FALLBACK_TICKS = 5;
+
+        private boolean baselineValid;
+        private int lastPositionMs;
+        private int lastRenderedFrames;
+        private int frozenTicks;
+        private boolean microFlushUsedNearSpot;
+        private int lastFlushedPositionMs = -1;
+        private boolean tripped;
+
+        void reset() {
+            baselineValid = false;
+            lastPositionMs = 0;
+            lastRenderedFrames = 0;
+            frozenTicks = 0;
+            microFlushUsedNearSpot = false;
+            lastFlushedPositionMs = -1;
+            tripped = false;
+        }
+
+        int onTick(
+                boolean playing,
+                boolean buffering,
+                boolean foreground,
+                boolean isLive,
+                int positionMs,
+                int durationMs,
+                int renderedFrames) {
+            if (tripped) return ACTION_NONE;
+            if (!playing || buffering || !foreground || isLive || positionMs < 0) {
+                baselineValid = false;
+                frozenTicks = 0;
+                return ACTION_NONE;
+            }
+            if (durationMs > 0 && positionMs >= Math.max(0, durationMs - 1500)) {
+                baselineValid = false;
+                frozenTicks = 0;
+                return ACTION_NONE;
+            }
+            if (!baselineValid) {
+                baselineValid = true;
+                lastPositionMs = positionMs;
+                lastRenderedFrames = renderedFrames;
+                frozenTicks = 0;
+                return ACTION_NONE;
+            }
+            int deltaPos = positionMs - lastPositionMs;
+            int deltaFrames = renderedFrames - lastRenderedFrames;
+            lastPositionMs = positionMs;
+            lastRenderedFrames = renderedFrames;
+
+            if (deltaPos < -250) {
+                frozenTicks = 0;
+                return ACTION_NONE;
+            }
+            if (deltaFrames > 0 || deltaPos > 120) {
+                frozenTicks = 0;
+                if (microFlushUsedNearSpot
+                        && Math.abs(positionMs - lastFlushedPositionMs) >= 2000) {
+                    microFlushUsedNearSpot = false;
+                }
+                return ACTION_NONE;
+            }
+
+            frozenTicks++;
+            if (!microFlushUsedNearSpot && frozenTicks >= FREEZE_MICRO_FLUSH_TICKS) {
+                microFlushUsedNearSpot = true;
+                lastFlushedPositionMs = positionMs;
+                frozenTicks = 0;
+                baselineValid = false;
+                return ACTION_MICRO_FLUSH;
+            }
+            if (microFlushUsedNearSpot && frozenTicks >= FREEZE_FALLBACK_TICKS) {
+                tripped = true;
+                return ACTION_FALLBACK;
+            }
+            return ACTION_NONE;
+        }
+    }
 
     /**
      * Pure-JVM audio-advancing / zero-rendered-frames watchdog detecting silent hardware MediaCodec
@@ -587,8 +689,8 @@ public class MoviePlayer {
      * targetId} is set, matches EXCLUSIVELY by exact {@code targetId} (never falling back to label)
      * so stale same-label tracks stay in {@link MountDecision#WAIT}, requests {@link
      * MountDecision#SELECT_TARGET} when the target appears unselected, and fires {@link
-     * MountDecision#CONFIRMED_CLEAR_OVERLAY} strictly once after Media3 confirms {@code
-     * selected == true} for that exact target.
+     * MountDecision#CONFIRMED_CLEAR_OVERLAY} strictly once after Media3 confirms {@code selected ==
+     * true} for that exact target.
      */
     static MountReconcileResult reconcilePendingSubtitleMount(
             PendingSubtitleMount pending, java.util.List<SubtitleTrackProbe> textTracks) {
@@ -741,9 +843,20 @@ public class MoviePlayer {
                                 (android.app.ActivityManager)
                                         this.context.getSystemService(Context.ACTIVITY_SERVICE);
                         if (am != null) {
-                            memoryClassMb = am.getMemoryClass();
                             lowRamDevice =
                                     android.os.Build.VERSION.SDK_INT >= 19 && am.isLowRamDevice();
+                            boolean hasLargeHeap =
+                                    this.context.getApplicationInfo() != null
+                                            && (this.context.getApplicationInfo().flags
+                                                            & android.content.pm.ApplicationInfo
+                                                                    .FLAG_LARGE_HEAP)
+                                                    != 0;
+                            memoryClassMb =
+                                    resolveEffectiveMemoryClassMb(
+                                            am.getMemoryClass(),
+                                            am.getLargeMemoryClass(),
+                                            hasLargeHeap,
+                                            lowRamDevice);
                         }
                     } catch (Throwable ignored) {
                     }
@@ -754,30 +867,15 @@ public class MoviePlayer {
                             new androidx.media3.exoplayer.upstream.DefaultAllocator(
                                     true, C.DEFAULT_BUFFER_SEGMENT_SIZE);
                     targetBufferBytes = loadProfile.targetBufferBytes;
+                    int backBufferMs = (lowRamDevice || memoryClassMb <= 128) ? 0 : 5_000;
                     exo =
                             new ExoPlayer.Builder(this.context, renderers)
                                     .setVideoChangeFrameRateStrategy(
                                             C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
                                     .setReleaseTimeoutMs(450L)
                                     .setLoadControl(
-                                            new androidx.media3.exoplayer.DefaultLoadControl
-                                                            .Builder()
-                                                    .setAllocator(loadAllocator)
-                                                    .setBufferDurationsMs(
-                                                            loadProfile.minBufferMs,
-                                                            loadProfile.maxBufferMs,
-                                                            loadProfile.startBufferMs,
-                                                            loadProfile.rebufferMs)
-                                                    .setPrioritizeTimeOverSizeThresholds(
-                                                            loadProfile.prioritizeTimeOverSize)
-                                                    .setTargetBufferBytes(
-                                                            loadProfile.targetBufferBytes)
-                                                    .setBackBuffer(
-                                                            lowRamDevice || memoryClassMb <= 128
-                                                                    ? 0
-                                                                    : 15_000,
-                                                            true)
-                                                    .build())
+                                            new ResilientDefaultLoadControl(
+                                                    loadAllocator, loadProfile, backBufferMs))
                                     .setLooper(Looper.getMainLooper())
                                     .build();
                     try {
@@ -1597,6 +1695,7 @@ public class MoviePlayer {
         prepareStarted = android.os.SystemClock.elapsedRealtime();
         firstFrameMs = -1;
         videoStallWatchdog.reset();
+        frozenPlaybackWatchdog.reset();
 
         String declared = MediaOptions.mime(options);
         String fullLower = address.toString().toLowerCase(Locale.ROOT);
@@ -2653,19 +2752,71 @@ public class MoviePlayer {
                         }
                     }
                     androidx.media3.exoplayer.DecoderCounters vc = exo.getVideoDecoderCounters();
+                    int pos = (int) Math.max(0L, exo.getCurrentPosition());
+                    long rawDur = exo.getDuration();
+                    int dur =
+                            (rawDur > 0L && rawDur != C.TIME_UNSET)
+                                    ? (int) Math.min(Integer.MAX_VALUE, rawDur)
+                                    : 0;
+                    boolean isLiveStream =
+                            (options != null && options.optBoolean("live", false))
+                                    || exo.isCurrentMediaItemLive();
+                    int renderedCount = 0;
+                    if (vc != null) {
+                        vc.ensureUpdated();
+                        renderedCount = vc.renderedOutputBufferCount;
+                    }
+                    int freezeAction =
+                            frozenPlaybackWatchdog.onTick(
+                                    playingNow,
+                                    bufferingNow,
+                                    appForeground,
+                                    isLiveStream,
+                                    pos,
+                                    dur,
+                                    renderedCount);
+                    if (freezeAction == FrozenPlaybackWatchdog.ACTION_MICRO_FLUSH) {
+                        AppLog.w(
+                                "MoviePlayer",
+                                "Detected mid-playback clock+frame freeze at pos="
+                                        + pos
+                                        + "ms in STATE_READY; flushing renderers in place",
+                                null);
+                        try {
+                            exo.seekTo(Math.max(0L, pos));
+                            exo.setPlayWhenReady(true);
+                        } catch (Throwable ignored) {
+                        }
+                        return null;
+                    } else if (freezeAction == FrozenPlaybackWatchdog.ACTION_FALLBACK) {
+                        AppLog.w(
+                                "MoviePlayer",
+                                "Persistent mid-playback freeze at pos="
+                                        + pos
+                                        + "ms after micro-flush; triggering engine fallback",
+                                null);
+                        lastError = "PLAYBACK_CLOCK_FROZEN_STALL";
+                        lastErrorTrack = C.TRACK_TYPE_VIDEO;
+                        exo.pause();
+                        if (errorListener != null) {
+                            errorListener.onError(
+                                    MoviePlayer.this,
+                                    PlaybackException.ERROR_CODE_DECODING_FAILED,
+                                    0);
+                        }
+                        return null;
+                    }
                     if (vc == null) {
                         videoStallWatchdog.onTick(false, bufferingNow, false, appForeground, 0, 0);
                         return null;
                     }
-                    vc.ensureUpdated();
-                    int pos = (int) Math.max(0L, exo.getCurrentPosition());
                     if (videoStallWatchdog.onTick(
                             playingNow,
                             bufferingNow,
                             hasSelectedVideo,
                             appForeground,
                             pos,
-                            vc.renderedOutputBufferCount)) {
+                            renderedCount)) {
                         AppLog.w(
                                 "MoviePlayer",
                                 "Detected audio-only video render stall at pos="
@@ -2847,8 +2998,8 @@ public class MoviePlayer {
     }
 
     /**
-     * Pure-JVM helper that inserts or updates an external subtitle entry in {@code options}
-     * without ever creating duplicate tracks for the same URI or the single AI bilingual track.
+     * Pure-JVM helper that inserts or updates an external subtitle entry in {@code options} without
+     * ever creating duplicate tracks for the same URI or the single AI bilingual track.
      *
      * @return {@code true} if a new track was inserted; {@code false} if an existing entry was
      *     updated in place.
@@ -3431,10 +3582,63 @@ public class MoviePlayer {
         }
     }
 
+    static int resolveEffectiveMemoryClassMb(
+            int normalMemoryClassMb,
+            int largeMemoryClassMb,
+            boolean hasLargeHeapFlag,
+            boolean lowRamDevice) {
+        int base = normalMemoryClassMb > 0 ? normalMemoryClassMb : 256;
+        if (lowRamDevice || !hasLargeHeapFlag) {
+            return base;
+        }
+        return Math.max(base, largeMemoryClassMb);
+    }
+
+    static final class ResilientDefaultLoadControl
+            extends androidx.media3.exoplayer.DefaultLoadControl {
+        private final androidx.media3.exoplayer.upstream.DefaultAllocator allocatorRef;
+        private final long emergencyCeilingBytes;
+
+        ResilientDefaultLoadControl(
+                androidx.media3.exoplayer.upstream.DefaultAllocator allocator,
+                LoadControlProfile profile,
+                int backBufferDurationMs) {
+            super(
+                    allocator,
+                    profile.minBufferMs,
+                    profile.maxBufferMs,
+                    profile.startBufferMs,
+                    profile.rebufferMs,
+                    profile.targetBufferBytes,
+                    profile.prioritizeTimeOverSize,
+                    backBufferDurationMs,
+                    false);
+            this.allocatorRef = allocator;
+            this.emergencyCeilingBytes =
+                    Math.min(
+                            256L * 1024L * 1024L,
+                            Math.max(
+                                    (long) profile.targetBufferBytes + 16L * 1024L * 1024L,
+                                    ((long) profile.targetBufferBytes * 3L) / 2L));
+        }
+
+        @Override
+        public boolean shouldContinueLoading(
+                androidx.media3.exoplayer.LoadControl.Parameters parameters) {
+            if (super.shouldContinueLoading(parameters)) {
+                return true;
+            }
+            return parameters != null
+                    && parameters.bufferedDurationUs < 3_500_000L
+                    && allocatorRef != null
+                    && allocatorRef.getTotalBytesAllocated() < emergencyCeilingBytes;
+        }
+    }
+
     /**
-     * Scales Media3 buffer ceilings to device heap limits so 1GB-RAM Android 6.0.1 TVs (e.g.,
-     * MiTV OS 1.3.130 with 96–128MB heap) and 2GB TV boxes streaming multi-GB 4K MKVs never OOM
-     * from unbounded time-prioritized allocations.
+     * Scales Media3 buffer ceilings to device heap limits so 1GB-RAM Android 6.0.1 TVs (e.g., MiTV
+     * OS 1.3.130 with 96–128MB heap) and 2GB TV boxes streaming multi-GB 4K MKVs never OOM from
+     * unbounded time-prioritized allocations.
      */
     static LoadControlProfile resolveLoadControlProfile(
             int memoryClassMb, boolean lowRamDevice, int userBufferSeconds, boolean ijkMode) {

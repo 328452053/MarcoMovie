@@ -32,6 +32,9 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -43,7 +46,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.json.JSONObject;
 
 /**
  * Standalone Full-Screen Interactive 3D Spring Wallet Hub ({@code 源与资源卡包}) aligned 1:1 with
@@ -401,8 +403,8 @@ final class MobileWalletCardDeck {
         }
 
         /**
-         * Creates a Material 3 Expressive spatial/effects spring parameterized by stiffness
-         * {@code k} and damping ratio {@code zeta} ({@code c = 2 * zeta * sqrt(k)}).
+         * Creates a Material 3 Expressive spatial/effects spring parameterized by stiffness {@code
+         * k} and damping ratio {@code zeta} ({@code c = 2 * zeta * sqrt(k)}).
          */
         static ElasticSpring materialSpatial(
                 float initial, float stiffness, float dampingRatio, float tolerance) {
@@ -458,9 +460,9 @@ final class MobileWalletCardDeck {
     }
 
     /**
-     * Pure-JVM card finish classifier matching iOS {@code WalletCardFinish}: editorial studio
-     * print posters for subscriptions &amp; live sources, sleek brand cards for Netdisk &amp;
-     * Media Libraries.
+     * Pure-JVM card finish classifier matching iOS {@code WalletCardFinish}: editorial studio print
+     * posters for subscriptions &amp; live sources, sleek brand cards for Netdisk &amp; Media
+     * Libraries.
      */
     static int resolveCardFinishMode(WalletCardArtSpec theme) {
         if (theme == null) return CARD_FINISH_POSTER;
@@ -468,8 +470,8 @@ final class MobileWalletCardDeck {
     }
 
     /**
-     * Pure-JVM smooth exponential velocity-to-accordion-stretch filter (WWDC Fluid Interfaces +
-     * iOS {@code MarcoPhysicalDeckPhysics}) eliminating choppy stop-start scroll jitter.
+     * Pure-JVM smooth exponential velocity-to-accordion-stretch filter (WWDC Fluid Interfaces + iOS
+     * {@code MarcoPhysicalDeckPhysics}) eliminating choppy stop-start scroll jitter.
      */
     static float computeScrollVelocityStretchPx(
             float currentStretchPx,
@@ -975,9 +977,10 @@ final class MobileWalletCardDeck {
     }
 
     /**
-     * Pure-JVM focal-bounded card slot Y coordinate (matching iOS {@code MarcoPhysicalDeckPhysics}):
-     * caps accordion stretch relative to {@code focalIndex} within a 6-card window so deep stacks
-     * (25–50 cards) never accumulate hundreds of pixels of runaway offset or rebound at fling end.
+     * Pure-JVM focal-bounded card slot Y coordinate (matching iOS {@code
+     * MarcoPhysicalDeckPhysics}): caps accordion stretch relative to {@code focalIndex} within a
+     * 6-card window so deep stacks (25–50 cards) never accumulate hundreds of pixels of runaway
+     * offset or rebound at fling end.
      */
     static float computeFocalCardSlotY(
             int stackPos,
@@ -1427,14 +1430,15 @@ final class MobileWalletCardDeck {
 
     /**
      * iOS-aligned physical Wallet Pass Card View ({@code MarcoWalletCardStackView} finish):
+     *
      * <ul>
      *   <li><b>Editorial Poster Cards</b> (Subscriptions &amp; Live): crisp pre-rendered studio
      *       risograph/print geometric artwork cached into a bounded Bitmap LRU so 120fps scrolling
      *       issues a single textured draw with zero per-frame Canvas path work.
-     *   <li><b>Sleek Brand Cards</b> (Netdisk &amp; Media Libraries): clean brand gradient,
-     *       subtle giant watermark glyph, raised glossy squircle emblem stamp, and gentle broad
-     *       top-to-bottom lighting gradient — completely removing fake EMV chips, serial noise,
-     *       and harsh bevel bars.
+     *   <li><b>Sleek Brand Cards</b> (Netdisk &amp; Media Libraries): clean brand gradient, subtle
+     *       giant watermark glyph, raised glossy squircle emblem stamp, and gentle broad
+     *       top-to-bottom lighting gradient — completely removing fake EMV chips, serial noise, and
+     *       harsh bevel bars.
      * </ul>
      */
     static final class WalletPassCardView extends FrameLayout {
@@ -2322,11 +2326,12 @@ final class MobileWalletCardDeck {
             scrubRail = a.vertical();
             scrubRail.setTag("wallet-scrub-rail");
             scrubRail.setGravity(Gravity.CENTER_HORIZONTAL);
-            scrubRail.setPadding(a.dp(2.5f), a.dp(7), a.dp(2.5f), a.dp(7));
+            scrubRail.setPadding(a.dp(1.5f), a.dp(5), a.dp(1.5f), a.dp(5));
+            scrubRail.setAlpha(0.36f);
             GradientDrawable railBg = new GradientDrawable();
-            railBg.setColor(p.isDark ? 0x7A181C28 : 0x99FFFFFF);
-            railBg.setCornerRadius(a.dp(11f));
-            railBg.setStroke(MobileTheme.hairlinePx(a), p.isDark ? 0x2EFFFFFF : 0x1A0F172A);
+            railBg.setColor(p.isDark ? 0x66181C28 : 0x80FFFFFF);
+            railBg.setCornerRadius(a.dp(9f));
+            railBg.setStroke(MobileTheme.hairlinePx(a), p.isDark ? 0x22FFFFFF : 0x140F172A);
             scrubRail.setBackground(railBg);
             scrubRail.setOnTouchListener(
                     (v, ev) -> {
@@ -2334,6 +2339,8 @@ final class MobileWalletCardDeck {
                         if (count <= 0) return false;
                         int act = ev.getActionMasked();
                         if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_MOVE) {
+                            scrubRail.animate().cancel();
+                            scrubRail.setAlpha(1f);
                             if (v.getParent() != null) {
                                 v.getParent().requestDisallowInterceptTouchEvent(true);
                             }
@@ -2366,13 +2373,14 @@ final class MobileWalletCardDeck {
                         }
                         if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
                             lastScrubRailIdx = -1;
+                            scrubRail.animate().alpha(0.36f).setDuration(260L).start();
                             return true;
                         }
                         return false;
                     });
             FrameLayout.LayoutParams railLp =
                     new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL);
-            railLp.rightMargin = a.dp(4);
+            railLp.rightMargin = a.dp(2);
             stageRoot.addView(scrubRail, railLp);
 
             // ==================== Layer 5: Compact iOS-Proportioned Floating Tab Capsule
@@ -3002,6 +3010,37 @@ final class MobileWalletCardDeck {
                 cv.baseTiltXDeg = 0f;
                 cv.baseScaleX = poseScaleX;
 
+                float targetTy;
+                float targetSx;
+                float targetSy;
+                if (popupClosing && isLifted) {
+                    float retT = pocketReturnSpring.value;
+                    targetTy = slotY + returningStartOffsetY * retT;
+                    float liveSc = 1f + (returningStartScale - 1f) * retT;
+                    targetSx = poseScaleX + (liveSc - poseScaleX) * retT;
+                    targetSy = 1f + (liveSc - 1f) * retT;
+                } else {
+                    float pressSc = 1f - 0.010f * cv.pressOffset;
+                    targetTy = slotY;
+                    targetSx = poseScaleX * pressSc;
+                    targetSy = pressSc;
+                }
+
+                // Always keep translationY & elevation synchronized BEFORE viewport culling so an
+                // off-screen card un-hidden during steady scrolling NEVER pops up at a stale Y!
+                if (Float.isNaN(cv.lastAppliedTransY)
+                        || Math.abs(cv.lastAppliedTransY - targetTy) > 0.05f) {
+                    cv.lastAppliedTransY = targetTy;
+                    cv.setTranslationY(targetTy);
+                }
+                float targetElev =
+                        isTopPinnedHero ? a.dp(15f) : a.dp(4f + Math.min(9.5f, pos * 0.18f));
+                if (Float.isNaN(cv.lastAppliedElevPx)
+                        || Math.abs(cv.lastAppliedElevPx - targetElev) > 0.25f) {
+                    cv.lastAppliedElevPx = targetElev;
+                    UiCompat.setElevation(cv, targetElev);
+                }
+
                 boolean inViewport = isLifted || ((slotY + cardH) >= visMinY && slotY <= visMaxY);
                 if (!inViewport) {
                     if (cv.getVisibility() == View.VISIBLE) {
@@ -3027,27 +3066,6 @@ final class MobileWalletCardDeck {
                     cv.setPivotY(0f);
                 }
 
-                float targetTy;
-                float targetSx;
-                float targetSy;
-                if (popupClosing && isLifted) {
-                    float retT = pocketReturnSpring.value;
-                    targetTy = slotY + returningStartOffsetY * retT;
-                    float liveSc = 1f + (returningStartScale - 1f) * retT;
-                    targetSx = poseScaleX + (liveSc - poseScaleX) * retT;
-                    targetSy = 1f + (liveSc - 1f) * retT;
-                } else {
-                    float pressSc = 1f - 0.010f * cv.pressOffset;
-                    targetTy = slotY;
-                    targetSx = poseScaleX * pressSc;
-                    targetSy = pressSc;
-                }
-
-                if (Float.isNaN(cv.lastAppliedTransY)
-                        || Math.abs(cv.lastAppliedTransY - targetTy) > 0.05f) {
-                    cv.lastAppliedTransY = targetTy;
-                    cv.setTranslationY(targetTy);
-                }
                 if (Float.isNaN(cv.lastAppliedScaleX)
                         || Math.abs(cv.lastAppliedScaleX - targetSx) > 0.0008f) {
                     cv.lastAppliedScaleX = targetSx;
@@ -3057,15 +3075,6 @@ final class MobileWalletCardDeck {
                         || Math.abs(cv.lastAppliedScaleY - targetSy) > 0.0008f) {
                     cv.lastAppliedScaleY = targetSy;
                     cv.setScaleY(targetSy);
-                }
-                float targetElev =
-                        isTopPinnedHero
-                                ? a.dp(15f)
-                                : a.dp(Math.min(14f, poseShadowY + Math.min(12, pos) * 0.35f));
-                if (Float.isNaN(cv.lastAppliedElevPx)
-                        || Math.abs(cv.lastAppliedElevPx - targetElev) > 0.25f) {
-                    cv.lastAppliedElevPx = targetElev;
-                    UiCompat.setElevation(cv, targetElev);
                 }
             }
 
@@ -3095,11 +3104,30 @@ final class MobileWalletCardDeck {
             float cullBuffer = cardH + a.dp(96);
             float visMinY = (scrollY - deckTop) - cullBuffer;
             float visMaxY = (scrollY - deckTop) + scrollH + cullBuffer;
+            float sp = clampContinuousSpread(spreadSpring.value);
+            int pitchPx = computeWalletPitchPx(minPitchPx, maxPitchPx, sp);
+            float ratio = Math.min(1.0f, (float) pitchPx / Math.max(1, cardH));
+            boolean pinFirstOnTopLayer =
+                    n > 1
+                            && !mountedItems.isEmpty()
+                            && isActiveOrConnectedPass(mountedItems.get(0));
             for (int pos = 0; pos < n; pos++) {
                 WalletPassCardView cv = mountedCards.get(pos);
                 if (cv == liftedDeckCardView) continue;
                 boolean vis = (cv.baseSlotY + cardH) >= visMinY && cv.baseSlotY <= visMaxY;
                 int want = vis ? View.VISIBLE : View.INVISIBLE;
+                if (vis) {
+                    boolean isFullExposed = (pinFirstOnTopLayer && pos == 0) || (pos == n - 1);
+                    cv.setExposedRatio(isFullExposed ? 1.0f : ratio);
+                    if (Math.abs(cv.getTranslationY() - cv.baseSlotY) > 0.05f) {
+                        cv.lastAppliedTransY = cv.baseSlotY;
+                        cv.setTranslationY(cv.baseSlotY);
+                    }
+                    if (Math.abs(cv.getScaleX() - cv.baseScaleX) > 0.0008f) {
+                        cv.lastAppliedScaleX = cv.baseScaleX;
+                        cv.setScaleX(cv.baseScaleX);
+                    }
+                }
                 if (cv.getVisibility() != want) {
                     cv.setVisibility(want);
                 }
@@ -3124,6 +3152,42 @@ final class MobileWalletCardDeck {
                             dtMs / 1000f);
             stretchSpring.target(targetStretch);
             ensurePhysicsLoop();
+        }
+
+        private void reloadSavedSubscriptionsAndRebuild() {
+            if (a.configStore == null) {
+                rebuildDeck(false);
+                if (onExternalMutated != null) onExternalMutated.run();
+                return;
+            }
+            final ConfigLibrary lib = new ConfigLibrary(a.configStore.directory);
+            a.worker.execute(
+                    () -> {
+                        try {
+                            final List<ConfigLibrary.Entry> disk = lib.entries();
+                            a.ui.post(
+                                    () -> {
+                                        if (a.isFinishing() || !UiCompat.isAttached(stageRoot)) {
+                                            return;
+                                        }
+                                        asyncSubEntries.clear();
+                                        asyncSubEntries.addAll(disk);
+                                        subsLoaded = true;
+                                        if (popupOpen && !popupClosing) {
+                                            closeLiftedCardPopup(
+                                                    () -> {
+                                                        rebuildDeck(false);
+                                                        if (onExternalMutated != null)
+                                                            onExternalMutated.run();
+                                                    });
+                                        } else {
+                                            rebuildDeck(false);
+                                            if (onExternalMutated != null) onExternalMutated.run();
+                                        }
+                                    });
+                        } catch (Exception ignored) {
+                        }
+                    });
         }
 
         private void loadSavedSubscriptionsAsync() {
@@ -3303,17 +3367,17 @@ final class MobileWalletCardDeck {
                 return;
             }
             scrubRail.setVisibility(View.VISIBLE);
-            int maxDots = Math.min(16, n);
+            int maxDots = Math.min(14, n);
             for (int i = 0; i < maxDots; i++) {
                 int cardPos = (maxDots == n) ? i : Math.round(i * (n - 1f) / (maxDots - 1f));
                 WalletPassItem item = items.get(cardPos);
                 String lbl = railInitial(!item.emblemText.isEmpty() ? item.emblemText : item.title);
-                TextView dot = a.text(lbl, 9.8f, p.textSecondary);
+                TextView dot = a.text(lbl, 8.8f, p.textSecondary);
                 dot.setTypeface(null, Typeface.BOLD);
                 dot.setGravity(Gravity.CENTER);
                 dot.setSingleLine(true);
                 dot.setTag(Integer.valueOf(cardPos));
-                scrubRail.addView(dot, new LinearLayout.LayoutParams(a.dp(18), a.dp(15)));
+                scrubRail.addView(dot, new LinearLayout.LayoutParams(a.dp(14), a.dp(13.5f)));
             }
         }
 
@@ -4255,19 +4319,26 @@ final class MobileWalletCardDeck {
             ConfigLibrary.Entry activeSavedEntry = null;
             for (ConfigLibrary.Entry en : asyncSubEntries) {
                 if (en == null) continue;
-                if (en.id.equals(activeSubId)) activeSavedEntry = en;
-                else nonActiveSaved.add(en);
+                if (a.config != null && en.enabled && en.id.equals(activeSubId)) {
+                    activeSavedEntry = en;
+                } else {
+                    nonActiveSaved.add(en);
+                }
             }
 
             List<JSONObject> extraDepots = new ArrayList<>();
             String curOriginNorm = a.configOrigin == null ? "" : a.configOrigin.trim();
-            if (a.config != null && a.config.depots != null && a.config.depots.length() > 1) {
-                for (int i = 0; i < Math.min(12, a.config.depots.length()); i++) {
-                    JSONObject dep = a.config.depots.optJSONObject(i);
-                    if (dep == null) continue;
-                    String dUrl = dep.optString("url", "").trim();
-                    if (dUrl.isEmpty() || dUrl.equals(curOriginNorm)) continue;
-                    extraDepots.add(dep);
+            if (a.config != null) {
+                List<JSONObject> manageableDepots = SourcePicker.listManageableDepots(a, a.config);
+                if (manageableDepots.size() > 1) {
+                    for (int i = 0; i < Math.min(40, manageableDepots.size()); i++) {
+                        JSONObject dep = manageableDepots.get(i);
+                        if (dep == null) continue;
+                        String dUrl = dep.optString("url", "").trim();
+                        boolean dDis = dep.optBoolean("_disabled", false);
+                        if (dUrl.isEmpty() || (!dDis && dUrl.equals(curOriginNorm))) continue;
+                        extraDepots.add(dep);
+                    }
                 }
             }
 
@@ -4435,9 +4506,8 @@ final class MobileWalletCardDeck {
                                 () -> {
                                     SourcePicker.commitSelectedSiteForCrashGuard(a, st.key);
                                     if (shell != null) {
-                                        shell.activeSite = st;
                                         closeWalletHub();
-                                        shell.switchTab(MobileRootShell.TAB_HOME, true);
+                                        shell.switchActiveVodSiteInPlace(st);
                                     }
                                 }));
                 tiles.add(
@@ -4523,6 +4593,45 @@ final class MobileWalletCardDeck {
                                         apiTv.setPadding(0, a.dp(6), 0, 0);
                                         box.addView(apiTv);
                                     }
+                                    if (a.config != null) {
+                                        LinearLayout actRow = a.row();
+                                        actRow.setPadding(0, a.dp(10), 0, 0);
+                                        TextView editPill = a.text("编辑线路 / 启停管理", 12f, p.accent);
+                                        editPill.setTypeface(null, Typeface.BOLD);
+                                        editPill.setGravity(Gravity.CENTER);
+                                        editPill.setPadding(a.dp(12), a.dp(7), a.dp(12), a.dp(7));
+                                        editPill.setBackground(MobileTheme.pillBg(a, true, 999));
+                                        MobileMotion.bindPress(editPill, 0.95f);
+                                        editPill.setOnClickListener(
+                                                v ->
+                                                        SourcePicker.showMobileFullSourceSheet(
+                                                                a, "全部"));
+                                        actRow.addView(
+                                                editPill, new LinearLayout.LayoutParams(0, -2, 1f));
+
+                                        TextView disablePill = a.text("关闭此片源", 12f, p.warning);
+                                        disablePill.setTypeface(null, Typeface.BOLD);
+                                        disablePill.setGravity(Gravity.CENTER);
+                                        disablePill.setPadding(
+                                                a.dp(12), a.dp(7), a.dp(12), a.dp(7));
+                                        disablePill.setBackground(MobileTheme.subtleBg(a, 999));
+                                        MobileMotion.bindPress(disablePill, 0.95f);
+                                        disablePill.setOnClickListener(
+                                                v ->
+                                                        SourcePicker.setSiteEnabledInPlace(
+                                                                a,
+                                                                a.config,
+                                                                st,
+                                                                false,
+                                                                () ->
+                                                                        closeLiftedCardPopup(
+                                                                                onRefresh)));
+                                        LinearLayout.LayoutParams dlp =
+                                                new LinearLayout.LayoutParams(0, -2, 1f);
+                                        dlp.leftMargin = a.dp(8);
+                                        actRow.addView(disablePill, dlp);
+                                        box.addView(actRow, new LinearLayout.LayoutParams(-1, -2));
+                                    }
                                 }));
                 if (isCur && activeDepotPass != null && !insertedDepotAfterActiveSite) {
                     stack.add(activeDepotPass);
@@ -4547,25 +4656,63 @@ final class MobileWalletCardDeck {
                     final JSONObject dep = extraDepots.get(i);
                     final String dUrl = dep.optString("url", "").trim();
                     final String dName = dep.optString("name", "多仓子源").trim();
+                    final boolean dEnabled = !dep.optBoolean("_disabled", false);
                     final Cms.Config snapCfg = a.config;
                     WalletCardArtSpec spec = themeMap.get("depot:" + dUrl);
-                    List<QuickTileSpec> tiles = new ArrayList<>(2);
+                    List<QuickTileSpec> tiles = new ArrayList<>(4);
                     tiles.add(
                             new QuickTileSpec(
                                     MobileIcons.IC_SWITCH_SOURCE,
-                                    "载入此子仓",
+                                    dEnabled ? "载入子仓" : "启用载入",
                                     0xFF2563EB,
                                     false,
                                     false,
                                     () -> {
+                                        if (!dEnabled && snapCfg != null) {
+                                            SourcePicker.toggleDepotEnabled(
+                                                    a, snapCfg, dep, true, null);
+                                        }
                                         SourcePicker.switchMobileWarehouse(a, snapCfg, dUrl);
                                         closeWalletHub();
                                     }));
                     tiles.add(
                             new QuickTileSpec(
+                                    MobileIcons.IC_EDIT,
+                                    "编辑子仓",
+                                    0xFF7C3AED,
+                                    false,
+                                    false,
+                                    () -> {
+                                        if (snapCfg != null) {
+                                            SourcePicker.showEditDepotSheet(
+                                                    a,
+                                                    snapCfg,
+                                                    dep,
+                                                    () -> closeLiftedCardPopup(onRefresh));
+                                        }
+                                    }));
+                    tiles.add(
+                            new QuickTileSpec(
+                                    dEnabled ? MobileIcons.IC_CLOSE : MobileIcons.IC_CHECK,
+                                    dEnabled ? "关闭子仓" : "启用子仓",
+                                    dEnabled ? 0xFFD97706 : 0xFF16A34A,
+                                    false,
+                                    false,
+                                    () -> {
+                                        if (snapCfg != null) {
+                                            SourcePicker.toggleDepotEnabled(
+                                                    a,
+                                                    snapCfg,
+                                                    dep,
+                                                    !dEnabled,
+                                                    () -> closeLiftedCardPopup(onRefresh));
+                                        }
+                                    }));
+                    tiles.add(
+                            new QuickTileSpec(
                                     MobileIcons.IC_FOLDER,
                                     "多仓总览",
-                                    0xFF7C3AED,
+                                    0xFF0284C7,
                                     false,
                                     false,
                                     () -> SourcePicker.showMobileDepotCardsSheet(a, 0)));
@@ -4574,20 +4721,22 @@ final class MobileWalletCardDeck {
                                     "depot:" + i,
                                     spec,
                                     dName,
-                                    compactUrlHost(dUrl),
-                                    "多仓子源",
-                                    STATUS_NEUTRAL,
+                                    (dEnabled ? "已启用 · " : "已关闭 · ") + compactUrlHost(dUrl),
+                                    dEnabled ? "多仓子源" : "已关闭",
+                                    dEnabled ? STATUS_GREEN : STATUS_NEUTRAL,
                                     "WAREHOUSE · 多仓",
-                                    "点按切换",
+                                    dEnabled ? "点按管理 / 切换" : "已停用 · 点按启用",
                                     dUrl,
                                     spec.monogram,
-                                    "详情 ↗",
+                                    "编辑 / 启停 ↗",
                                     null,
                                     tiles,
                                     (box, closePopup, ref) -> {
                                         TextView tip =
                                                 a.text(
-                                                        "所属多仓库内置子订阅，载入后将自动保留完整多仓列表。",
+                                                        dEnabled
+                                                                ? "所属多仓库内置子订阅，支持单独编辑名称/地址或一键关闭。"
+                                                                : "该多仓子源当前已关闭，不会出现在换源列表；可随时点击上方「启用子仓」恢复。",
                                                         13f,
                                                         p.textSecondary);
                                         box.addView(tip);
@@ -4624,7 +4773,7 @@ final class MobileWalletCardDeck {
                 tiles.add(
                         new QuickTileSpec(
                                 MobileIcons.IC_PLAY,
-                                "启用此订阅",
+                                entry.enabled ? "切换此源" : "启用并载入",
                                 0xFF16A34A,
                                 false,
                                 false,
@@ -4632,6 +4781,9 @@ final class MobileWalletCardDeck {
                                         a.worker.execute(
                                                 () -> {
                                                     try {
+                                                        if (!entry.enabled) {
+                                                            library.setEnabled(entry.id, true);
+                                                        }
                                                         final Cms.Config saved =
                                                                 Cms.parseConfig(
                                                                         library.raw(entry),
@@ -4648,12 +4800,12 @@ final class MobileWalletCardDeck {
                                                                                 entry.origin,
                                                                                 null,
                                                                                 entry.name,
-                                                                                null);
+                                                                                () ->
+                                                                                        reloadSavedSubscriptionsAndRebuild());
                                                                         a.toast(
                                                                                 "已切换至订阅："
                                                                                         + entry.name);
                                                                         deckScroll.scrollTo(0, 0);
-                                                                        onRefresh.run();
                                                                     } catch (Exception e) {
                                                                         a.notice("订阅切换失败");
                                                                     }
@@ -4675,30 +4827,48 @@ final class MobileWalletCardDeck {
                                     SourceController.runDailyAutoUpdateIfNeeded(a, true);
                                 }));
             }
-            tiles.add(
-                    new QuickTileSpec(
-                            MobileIcons.IC_SLIDERS,
-                            "线路管理",
-                            0xFF0284C7,
-                            !isCurrent,
-                            false,
-                            () -> SourcePicker.showMobileFullSourceSheet(a, "全部")));
             if (library != null) {
                 tiles.add(
                         new QuickTileSpec(
-                                MobileIcons.IC_LINK,
-                                "备注/编辑",
+                                MobileIcons.IC_EDIT,
+                                "编辑订阅",
                                 0xFF7C3AED,
                                 false,
                                 false,
                                 () ->
                                         SourcePicker.showRenameSubscriptionSheet(
-                                                a, library, entry, onRefresh)));
-            }
-            if (!isCurrent && library != null) {
+                                                a,
+                                                library,
+                                                entry,
+                                                this::reloadSavedSubscriptionsAndRebuild)));
                 tiles.add(
                         new QuickTileSpec(
-                                MobileIcons.IC_CLOSE,
+                                entry.enabled ? MobileIcons.IC_CLOSE : MobileIcons.IC_CHECK,
+                                entry.enabled ? "关闭此源" : "启用此源",
+                                entry.enabled ? 0xFFD97706 : 0xFF16A34A,
+                                false,
+                                false,
+                                () ->
+                                        SourcePicker.toggleSavedSubscriptionEnabled(
+                                                a,
+                                                library,
+                                                entry,
+                                                !entry.enabled,
+                                                this::reloadSavedSubscriptionsAndRebuild)));
+            }
+            if (isCurrent) {
+                tiles.add(
+                        new QuickTileSpec(
+                                MobileIcons.IC_SLIDERS,
+                                "线路管理",
+                                0xFF0284C7,
+                                false,
+                                false,
+                                () -> SourcePicker.showMobileFullSourceSheet(a, "全部")));
+            } else if (library != null) {
+                tiles.add(
+                        new QuickTileSpec(
+                                MobileIcons.IC_TRASH,
                                 "删除订阅",
                                 0xFFE11D48,
                                 false,
@@ -4707,7 +4877,7 @@ final class MobileWalletCardDeck {
                                         MobileBottomSheet.showConfirm(
                                                 a,
                                                 "移除订阅「" + entry.name + "」？",
-                                                "移除后不影响当前使用的片源，多端云同步也会记录此次删除。",
+                                                "如果只是暂时停用，可点击「关闭此源」保留配置链接而无需删除。",
                                                 "确认移除",
                                                 true,
                                                 () ->
@@ -4728,7 +4898,7 @@ final class MobileWalletCardDeck {
                                                                                     a.toast(
                                                                                             "已移除订阅："
                                                                                                     + entry.name);
-                                                                                    onRefresh.run();
+                                                                                    reloadSavedSubscriptionsAndRebuild();
                                                                                 });
                                                                     } catch (Exception err) {
                                                                         a.ui.post(
@@ -4737,15 +4907,6 @@ final class MobileWalletCardDeck {
                                                                                                 "删除失败"));
                                                                     }
                                                                 }))));
-            } else {
-                tiles.add(
-                        new QuickTileSpec(
-                                MobileIcons.IC_PLUS,
-                                "导入新源",
-                                0xFFD97706,
-                                false,
-                                false,
-                                () -> UiWidgets.showMobileImportDialog(a)));
             }
 
             String subInfo =
@@ -4753,19 +4914,20 @@ final class MobileWalletCardDeck {
                             ? (siteCount
                                     + " 个站点"
                                     + (depotCount > 1 ? (" · " + depotCount + " 个多仓子源") : ""))
-                            : (isLocal ? "本地离线配置包" : compactUrlHost(entry.origin));
+                            : ((entry.enabled ? "已启用 · " : "已关闭 · ")
+                                    + (isLocal ? "本地离线配置包" : compactUrlHost(entry.origin)));
             return new WalletPassItem(
                     "sub:" + entry.id,
                     spec,
                     entry.name,
                     subInfo,
-                    isCurrent ? "当前总仓" : "已归档",
-                    isCurrent ? STATUS_GOLD : STATUS_NEUTRAL,
+                    isCurrent ? "当前总仓" : (entry.enabled ? "已启用" : "已关闭"),
+                    isCurrent ? STATUS_GOLD : (entry.enabled ? STATUS_GREEN : STATUS_NEUTRAL),
                     depotCount > 1 && isCurrent ? "WAREHOUSE · 多仓" : "VOD · SOURCE PASS",
                     stamp.isEmpty() ? "独立沙箱" : ("更新于 " + stamp),
                     entry.origin,
                     spec.monogram,
-                    isCurrent ? "选站 / 管理 ↗" : "启用 / 管理 ↗",
+                    isCurrent ? "选站 / 编辑 / 启停 ↗" : "启用 / 编辑 ↗",
                     null,
                     tiles,
                     (box, closePopup, ref) ->
@@ -4774,8 +4936,9 @@ final class MobileWalletCardDeck {
 
         private WalletPassItem buildActiveFallbackSubscriptionPass(
                 WalletCardArtSpec spec, int siteCount, int depotCount) {
-            String curOrigin = a.configOrigin == null ? "" : a.configOrigin.trim();
-            String title = !curOrigin.isEmpty() ? compactUrlHost(curOrigin) : "当前生效订阅仓";
+            final String curOrigin = a.configOrigin == null ? "" : a.configOrigin.trim();
+            final String title = !curOrigin.isEmpty() ? compactUrlHost(curOrigin) : "当前生效订阅仓";
+            final Cms.Config snapCfg = a.config;
             List<QuickTileSpec> tiles = new ArrayList<>(4);
             tiles.add(
                     new QuickTileSpec(
@@ -4790,28 +4953,83 @@ final class MobileWalletCardDeck {
                             }));
             tiles.add(
                     new QuickTileSpec(
+                            MobileIcons.IC_EDIT,
+                            "编辑订阅",
+                            0xFF7C3AED,
+                            a.configStore == null || snapCfg == null,
+                            false,
+                            () -> {
+                                if (a.configStore == null || snapCfg == null) return;
+                                final ConfigLibrary lib =
+                                        new ConfigLibrary(a.configStore.directory);
+                                final String sel = a.prefs.getString(Prefs.SELECTED_SITE, "");
+                                a.worker.execute(
+                                        () -> {
+                                            try {
+                                                ConfigLibrary.Entry saved =
+                                                        lib.remember(
+                                                                snapCfg.raw,
+                                                                curOrigin,
+                                                                SourceController.configName(
+                                                                        snapCfg),
+                                                                sel);
+                                                a.ui.post(
+                                                        () ->
+                                                                SourcePicker
+                                                                        .showRenameSubscriptionSheet(
+                                                                                a,
+                                                                                lib,
+                                                                                saved,
+                                                                                this
+                                                                                        ::reloadSavedSubscriptionsAndRebuild));
+                                            } catch (Exception ignored) {
+                                            }
+                                        });
+                            }));
+            tiles.add(
+                    new QuickTileSpec(
+                            MobileIcons.IC_CLOSE,
+                            "关闭此源",
+                            0xFFD97706,
+                            a.configStore == null || snapCfg == null,
+                            false,
+                            () -> {
+                                if (a.configStore == null || snapCfg == null) return;
+                                final ConfigLibrary lib =
+                                        new ConfigLibrary(a.configStore.directory);
+                                final String sel = a.prefs.getString(Prefs.SELECTED_SITE, "");
+                                a.worker.execute(
+                                        () -> {
+                                            try {
+                                                ConfigLibrary.Entry saved =
+                                                        lib.remember(
+                                                                snapCfg.raw,
+                                                                curOrigin,
+                                                                SourceController.configName(
+                                                                        snapCfg),
+                                                                sel);
+                                                a.ui.post(
+                                                        () ->
+                                                                SourcePicker
+                                                                        .toggleSavedSubscriptionEnabled(
+                                                                                a,
+                                                                                lib,
+                                                                                saved,
+                                                                                false,
+                                                                                this
+                                                                                        ::reloadSavedSubscriptionsAndRebuild));
+                                            } catch (Exception ignored) {
+                                            }
+                                        });
+                            }));
+            tiles.add(
+                    new QuickTileSpec(
                             MobileIcons.IC_SLIDERS,
                             "线路管理",
                             0xFF0284C7,
                             false,
                             false,
                             () -> SourcePicker.showMobileFullSourceSheet(a, "全部")));
-            tiles.add(
-                    new QuickTileSpec(
-                            MobileIcons.IC_FOLDER,
-                            "模块管理",
-                            0xFF0D9488,
-                            false,
-                            false,
-                            () -> MobileModuleManagerSheet.show(a, () -> rebuildDeck(false))));
-            tiles.add(
-                    new QuickTileSpec(
-                            MobileIcons.IC_PLUS,
-                            "导入新源",
-                            0xFFD97706,
-                            false,
-                            false,
-                            () -> UiWidgets.showMobileImportDialog(a)));
 
             return new WalletPassItem(
                     "sub:__active__",
@@ -4831,7 +5049,10 @@ final class MobileWalletCardDeck {
                             populateSubscriptionSitesInlineBody(box, curOrigin, true));
         }
 
-        /** Populates HarmonyOS-identical inline site capsule grid & multi-depot pills inside lifted card! */
+        /**
+         * Populates HarmonyOS-identical inline site capsule grid & multi-depot pills inside lifted
+         * card!
+         */
         private void populateSubscriptionSitesInlineBody(
                 LinearLayout box, String originUrl, boolean isCurrent) {
             if (originUrl != null && !originUrl.isEmpty()) {
@@ -4971,10 +5192,8 @@ final class MobileWalletCardDeck {
                                             closeLiftedCardPopup(
                                                     () -> {
                                                         if (shell != null) {
-                                                            shell.activeSite = st;
                                                             closeWalletHub();
-                                                            shell.switchTab(
-                                                                    MobileRootShell.TAB_HOME, true);
+                                                            shell.switchActiveVodSiteInPlace(st);
                                                         }
                                                     });
                                         });
@@ -4996,7 +5215,7 @@ final class MobileWalletCardDeck {
         }
 
         private List<WalletPassItem> buildLiveDeckItems(final Runnable onRefresh) {
-            List<LiveCatalog.Source> rawSources = LiveController.rawSourcesFor(a);
+            List<LiveCatalog.Source> rawSources = LiveController.allSourcesFor(a);
             boolean mergeOn = a.prefs != null && a.prefs.getBoolean(Prefs.LIVE_MERGE_SOURCES, true);
             boolean hqOn = a.prefs != null && a.prefs.getBoolean(Prefs.LIVE_HIGH_QUALITY, true);
 
@@ -5021,14 +5240,20 @@ final class MobileWalletCardDeck {
                                 "导入后自动支持同名频道多线合并与卡顿自动换线",
                                 "IPTV",
                                 "立即导入地址 ↗",
-                                () -> SourceController.showLiveImportDialog(a),
+                                () -> SourceController.showLiveImportDialog(a, onRefresh),
                                 null,
                                 null));
             }
 
             List<DeckThemeSeed> seeds = new ArrayList<>(rawSources.size());
+            int enabledCount = 0;
+            int firstEnabledIdx = -1;
             for (int i = 0; i < rawSources.size(); i++) {
                 LiveCatalog.Source s = rawSources.get(i);
+                if (s != null && s.enabled) {
+                    enabledCount++;
+                    if (firstEnabledIdx < 0) firstEnabledIdx = i;
+                }
                 seeds.add(
                         new DeckThemeSeed(
                                 "live:" + i + ":" + (s.url == null ? "" : s.url),
@@ -5042,29 +5267,34 @@ final class MobileWalletCardDeck {
                     a.prefs != null ? a.prefs.getString(Prefs.LIVE_LAST_SOURCE_URL, "") : "";
 
             List<WalletPassItem> backCards = new ArrayList<>();
+            List<WalletPassItem> disabledCards = new ArrayList<>();
             WalletPassItem frontActive = null;
 
             for (int i = 0; i < rawSources.size(); i++) {
                 final LiveCatalog.Source src = rawSources.get(i);
                 String key = "live:" + i + ":" + (src.url == null ? "" : src.url);
                 WalletCardArtSpec spec = themes.get(key);
-                String sName =
+                final String sName =
                         (src.name == null || src.name.trim().isEmpty())
                                 ? ("直播源 " + (i + 1))
                                 : src.name.trim();
                 boolean isPrimary =
-                        (!lastUrl.isEmpty() && lastUrl.equals(src.url))
-                                || (lastUrl.isEmpty() && i == 0);
+                        src.enabled
+                                && ((!lastUrl.isEmpty() && lastUrl.equals(src.url))
+                                        || (lastUrl.isEmpty() && i == firstEnabledIdx));
 
                 List<QuickTileSpec> tiles = new ArrayList<>(4);
                 tiles.add(
                         new QuickTileSpec(
                                 MobileIcons.IC_PLAY,
-                                "观看此源",
+                                src.enabled ? "观看此源" : "启用观看",
                                 0xFF16A34A,
                                 false,
                                 false,
                                 () -> {
+                                    if (!src.enabled) {
+                                        SourceController.setLiveSourceEnabled(a, src, true);
+                                    }
                                     if (src.url != null && !src.url.isEmpty()) {
                                         a.prefs
                                                 .edit()
@@ -5076,58 +5306,73 @@ final class MobileWalletCardDeck {
                                 }));
                 tiles.add(
                         new QuickTileSpec(
-                                MobileIcons.IC_SWITCH_SOURCE,
-                                mergeOn ? "已开合并" : "开启合并",
-                                0xFF0284C7,
-                                false,
-                                false,
-                                () -> {
-                                    a.prefs
-                                            .edit()
-                                            .putBoolean(Prefs.LIVE_MERGE_SOURCES, !mergeOn)
-                                            .apply();
-                                    a.toast(!mergeOn ? "已开启同名频道多源合并" : "已切换为单源独立列表");
-                                    onRefresh.run();
-                                }));
-                tiles.add(
-                        new QuickTileSpec(
-                                MobileIcons.IC_BELL,
-                                "节目单EPG",
-                                0xFF2563EB,
-                                false,
-                                false,
-                                () -> SourceController.showEpgDialog(a)));
-                tiles.add(
-                        new QuickTileSpec(
-                                MobileIcons.IC_PLUS,
-                                "管理直播源",
+                                MobileIcons.IC_EDIT,
+                                "编辑直播源",
                                 0xFF7C3AED,
                                 false,
                                 false,
-                                () -> SourceController.showLiveImportDialog(a)));
+                                () ->
+                                        SourceController.showEditLiveSourceSheet(
+                                                a, src, () -> closeLiftedCardPopup(onRefresh))));
+                tiles.add(
+                        new QuickTileSpec(
+                                src.enabled ? MobileIcons.IC_CLOSE : MobileIcons.IC_CHECK,
+                                src.enabled ? "关闭此源" : "启用此源",
+                                src.enabled ? 0xFFD97706 : 0xFF16A34A,
+                                false,
+                                false,
+                                () -> {
+                                    boolean next = !src.enabled;
+                                    SourceController.setLiveSourceEnabled(a, src, next);
+                                    a.toast((next ? "已启用直播源：" : "已关闭直播源：") + sName);
+                                    closeLiftedCardPopup(onRefresh);
+                                }));
+                tiles.add(
+                        new QuickTileSpec(
+                                MobileIcons.IC_SLIDERS,
+                                "管理全部",
+                                0xFF0284C7,
+                                false,
+                                false,
+                                () -> SourceController.showLiveImportDialog(a, onRefresh)));
 
+                String kindTag =
+                        src.custom
+                                ? "自定义"
+                                : (LiveQualityPolicy.isEmbyLiveUrl(src.url) ? "Emby" : "订阅内置");
                 WalletPassItem item =
                         new WalletPassItem(
                                 "live:" + i,
                                 spec,
                                 sName,
-                                compactUrlHost(src.url),
-                                isPrimary
-                                        ? (mergeOn && rawSources.size() > 1 ? "聚合主源" : "当前")
-                                        : "已就绪",
-                                isPrimary ? STATUS_GOLD : STATUS_GREEN,
+                                (src.enabled ? "" : "已关闭 · ")
+                                        + kindTag
+                                        + " · "
+                                        + compactUrlHost(src.url),
+                                !src.enabled
+                                        ? "已关闭"
+                                        : (isPrimary
+                                                ? (mergeOn && enabledCount > 1 ? "聚合主源" : "当前启用")
+                                                : "已启用"),
+                                !src.enabled
+                                        ? STATUS_NEUTRAL
+                                        : (isPrimary ? STATUS_GOLD : STATUS_GREEN),
                                 "IPTV · LIVE PASS",
                                 hqOn ? "高清 / IPv6 优选" : "标准画质",
                                 src.url,
                                 spec.monogram,
-                                "观看 / 详情 ↗",
+                                "观看 / 编辑 / 启停 ↗",
                                 null,
                                 tiles,
                                 (box, closePopup, ref) -> {
                                     TextView info =
                                             a.text(
-                                                    (mergeOn ? "当前已开启同名频道智能合并；" : "当前为单源独立频道模式；")
-                                                            + "支持电子节目单 (EPG) 与组播转单播 (udpxy)。",
+                                                    (src.enabled
+                                                                    ? (mergeOn
+                                                                            ? "当前已启用并参与同名频道智能合并；"
+                                                                            : "当前已启用（单源独立频道模式）；")
+                                                                    : "当前已关闭，不会出现在直播频道列表或聚合池；")
+                                                            + "支持单独编辑名称、地址与一键启停。",
                                                     12.8f,
                                                     p.textSecondary);
                                     box.addView(info);
@@ -5139,12 +5384,23 @@ final class MobileWalletCardDeck {
                                         box.addView(uTv);
                                     }
                                 });
-                if (isPrimary && frontActive == null) frontActive = item;
-                else backCards.add(item);
+                if (!src.enabled) {
+                    disabledCards.add(item);
+                } else if (isPrimary && frontActive == null) {
+                    frontActive = item;
+                } else {
+                    backCards.add(item);
+                }
             }
             if (frontActive != null) backCards.add(0, frontActive);
+            backCards.addAll(disabledCards);
             headerSubTv.setText(
-                    rawSources.size() + " 张直播卡 · " + (mergeOn ? "同名合并已开启" : "单源过滤") + " · 双指捏合调距");
+                    "已启用 "
+                            + enabledCount
+                            + " / "
+                            + rawSources.size()
+                            + " 张直播卡 · "
+                            + (mergeOn ? "同名合并已开启" : "单源过滤"));
             return backCards;
         }
 
@@ -5237,7 +5493,8 @@ final class MobileWalletCardDeck {
                                             a.text(
                                                     isLogged
                                                             ? "● 已加密保存凭据 · 可直接浏览云盘与 4K 原画播放"
-                                                            : "○ 尚未保存授权 · 支持扫码登录或手动粘贴 Cookie / Token",
+                                                            : "○ 尚未保存授权 · 支持扫码登录或手动粘贴 Cookie /"
+                                                                    + " Token",
                                                     13.2f,
                                                     isLogged ? 0xFF10B981 : p.textPrimary);
                                     st.setTypeface(null, Typeface.BOLD);

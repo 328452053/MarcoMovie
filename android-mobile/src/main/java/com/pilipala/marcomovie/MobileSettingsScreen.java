@@ -27,6 +27,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
+
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -40,8 +41,8 @@ import java.util.Set;
  * Pure Android Mobile & Tablet Settings Center ({@code MobileSettingsScreen}):
  *
  * <ul>
- *   <li>Clean iOS / BieCuiLe Inset Grouped Section architecture via {@link MobileSectionGroup}
- *       with full Day/Night {@link MobileTheme} tokens and pure {@link MobileIcons} vectors.
+ *   <li>Clean iOS / BieCuiLe Inset Grouped Section architecture via {@link MobileSectionGroup} with
+ *       full Day/Night {@link MobileTheme} tokens and pure {@link MobileIcons} vectors.
  *   <li>Non-disruptive live theme/accent switching preserving exact scroll position via {@link
  *       MainActivity#pendingSettingsScrollY}.
  *   <li>Progressive disclosure folding advanced/debug options into collapsible {@code 高级与调试选项}
@@ -1791,6 +1792,15 @@ final class MobileSettingsScreen {
                                         Prefs.LIVE_STALL_SWITCH_SECONDS,
                                         LiveQualityPolicy.DEFAULT_STALL_SWITCH_SECONDS));
 
+        List<LiveCatalog.Source> allLiveSources = LiveController.allSourcesFor(a);
+        int enabledLiveCount = 0;
+        for (LiveCatalog.Source ls : allLiveSources) {
+            if (ls != null && ls.enabled) enabledLiveCount++;
+        }
+        String liveManageSummary =
+                allLiveSources.isEmpty()
+                        ? "M3U / TXT / JSON"
+                        : ("已启用 " + enabledLiveCount + " / 共 " + allLiveSources.size() + " 个");
         List<View> liveRows = new ArrayList<>();
         liveRows.add(
                 tagged(
@@ -1799,8 +1809,10 @@ final class MobileSettingsScreen {
                                 MobileIcons.IC_LIVE,
                                 TINT_CORAL,
                                 "电视直播源管理",
-                                "M3U / TXT / JSON",
-                                () -> SourceController.showLiveImportDialog(a)),
+                                liveManageSummary,
+                                () ->
+                                        SourceController.showLiveImportDialog(
+                                                a, () -> reloadPreservingScroll(shell, sv))),
                         "ms-live-import"));
         liveRows.add(
                 tagged(
@@ -4156,7 +4168,8 @@ final class MobileSettingsScreen {
                             MobileBottomSheet.showPicker(
                                     a,
                                     "选择 AI 大模型服务商",
-                                    "原生支持 OpenAI 兼容、Anthropic Claude 与 Google Gemini 协议；密钥按服务商与来源域严格隔离",
+                                    "原生支持 OpenAI 兼容、Anthropic Claude 与 Google Gemini"
+                                            + " 协议；密钥按服务商与来源域严格隔离",
                                     AiAssistantService.PROVIDER_LABELS,
                                     Math.max(0, idx),
                                     sel -> {
@@ -4299,7 +4312,8 @@ final class MobileSettingsScreen {
 
         TextView oauthScopeNote =
                 a.text(
-                        "当前版本仅开放已实证标准的 OpenRouter 官方 PKCE 登录（无需自备 Client ID）。如需使用 OpenAI / Claude / Gemini / DeepSeek / Moonshot Kimi，请切换上方「API 密钥 (BYOK)」标签接入。",
+                        "当前版本仅开放已实证标准的 OpenRouter 官方 PKCE 登录（无需自备 Client ID）。如需使用 OpenAI / Claude /"
+                                + " Gemini / DeepSeek / Moonshot Kimi，请切换上方「API 密钥 (BYOK)」标签接入。",
                         11.5f,
                         p.textSecondary);
         oauthScopeNote.setLineSpacing(a.dp(2f), 1f);
@@ -4620,7 +4634,9 @@ final class MobileSettingsScreen {
 
         TextView traktGuide =
                 a.text(
-                        "在 trakt.tv/oauth/applications 创建应用（Redirect URI 填 urn:ietf:wg:oauth:2.0:oob），填入 Client ID 后点击下方「一键设备码授权绑定」即可在网页端输入 8 位授权码完成绑定。",
+                        "在 trakt.tv/oauth/applications 创建应用（Redirect URI 填"
+                                + " urn:ietf:wg:oauth:2.0:oob），填入 Client ID 后点击下方「一键设备码授权绑定」即可在网页端输入 8"
+                                + " 位授权码完成绑定。",
                         11.5f,
                         p.textSecondary);
         traktGuide.setLineSpacing(a.dp(2f), 1.02f);
@@ -5332,7 +5348,8 @@ final class MobileSettingsScreen {
         LinearLayout content = a.vertical();
         TextView desc =
                 a.text(
-                        "悬浮信息随播放栏 (HUD) 一起显示，各项采用独立固定空间位置，网速或参数波动不影响其他项；关闭「HUD 隐藏后保持显示」即可随播放控件显示或隐藏。",
+                        "悬浮信息随播放栏 (HUD) 一起显示，各项采用独立固定空间位置，网速或参数波动不影响其他项；关闭「HUD"
+                                + " 隐藏后保持显示」即可随播放控件显示或隐藏。",
                         12.5f,
                         p.textSecondary);
         desc.setPadding(a.dp(4), 0, a.dp(4), a.dp(10));
@@ -5874,7 +5891,8 @@ final class MobileSettingsScreen {
                 a.text(
                         "默认图片镜像："
                                 + TmdbService.BUILTIN_DEFAULT_IMAGE_PROXY
-                                + " · 自动识别 VPN Fake-IP（不抢跑系统代理），直连自动切换防污染 Global DoH；国内无代理建议 1 分钟免费部署下方 Cloudflare Worker 自建专属反代（单域名同时反代 API 与图片，最稳定）。",
+                                + " · 自动识别 VPN Fake-IP（不抢跑系统代理），直连自动切换防污染 Global DoH；国内无代理建议 1"
+                                + " 分钟免费部署下方 Cloudflare Worker 自建专属反代（单域名同时反代 API 与图片，最稳定）。",
                         11.5f,
                         p.textSecondary);
         builtInSub.setPadding(0, a.dp(3), 0, 0);
@@ -6017,8 +6035,10 @@ final class MobileSettingsScreen {
                                                                 keyless
                                                                         ? "✓ 连接成功（双栈智能通道与图片镜像正常）"
                                                                         : (usingProxy
-                                                                                ? "✓ 连接成功（已通过自定义反代连通 TMDB）"
-                                                                                : "✓ 连接成功（已通过双栈智能通道连通 TMDB）"));
+                                                                                ? "✓ 连接成功（已通过自定义反代连通"
+                                                                                        + " TMDB）"
+                                                                                : "✓ 连接成功（已通过双栈智能通道连通"
+                                                                                        + " TMDB）"));
                                                     } else {
                                                         testStatus.setTextColor(p.danger);
                                                         testStatus.setText("✕ " + err);
@@ -6069,7 +6089,8 @@ final class MobileSettingsScreen {
                 };
         TextView hint =
                 a.text(
-                        "获取密钥：登录 TMDB 官网，打开「账户设置 → API」，复制 API Key 或 Read Access Token。若直连受阻，可填写个人自建的 API 与图片反代域名（与 TV 版规则一致，自动补全 /3 与 /t/p）。",
+                        "获取密钥：登录 TMDB 官网，打开「账户设置 → API」，复制 API Key 或 Read Access"
+                                + " Token。若直连受阻，可填写个人自建的 API 与图片反代域名（与 TV 版规则一致，自动补全 /3 与 /t/p）。",
                         12.5f,
                         p.textSecondary);
         hint.setLineSpacing(a.dp(3), 1f);
