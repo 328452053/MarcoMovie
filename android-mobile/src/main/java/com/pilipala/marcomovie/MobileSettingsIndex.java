@@ -87,41 +87,51 @@ final class MobileSettingsIndex {
         add(SUB_APPEARANCE, "ms-poster-density", "外观与导航", "海报墙排布密度", "海报 列数 紧凑 标准 宽敞 密度 网格");
         add(SUB_APPEARANCE, "ms-card-subtitle", "外观与导航", "海报下方信息显示", "副标题 角标 海报 标题 清晰度");
 
-        // Cluster 2: 内容与观影 — 片源与直播 (subPage = 1)
+        // Cluster 1: 片源与直播 — 点播片源与搜索 (subPage = 1) & 电视直播 (subPage = 8)
         add(
                 SUB_SOURCES,
                 "ms-wallet-hub",
-                "片源与直播",
+                "源与资源卡包",
                 "源与资源卡包 (3D 卡包中心)",
                 "卡包 3d卡包 源与网盘中心 订阅源 直播源 网盘 云盘 资源库 媒体库 双指捏合 wallet");
         add(
                 SUB_SOURCES,
-                "ms-pan-search-hub",
-                "片源与直播",
-                "盘搜与 PanSou 接口配置",
-                "盘搜 pansou 网盘搜索 搜索接口 订阅提取 夸克 百度 阿里 迅雷 UC 115");
-        add(SUB_SOURCES, "ms-url-import", "片源与直播", "导入订阅或片源", "粘贴 剪贴板 多仓 zip 本地 文件 订阅源 导入 配置");
-        add(SUB_SOURCES, "ms-switch-site", "片源与直播", "默认首页片源", "换源 站点 默认源 片源");
-        add(
-                SUB_SOURCES,
                 "ms-manage-sources",
-                "片源与直播",
+                "点播片源与搜索",
                 "片源与线路管理",
-                "片源管理 线路管理 删除线路 批量删除 恢复线路 分组 排序 编辑线路 站点");
+                "片源 换源 默认首页片源 默认源 站点 片源管理 线路管理 删除线路 批量删除 恢复线路 分组 排序 编辑线路");
         add(
                 SUB_SOURCES,
                 "ms-saved-configs",
-                "片源与直播",
-                "订阅源与多仓管理",
-                "多仓 子仓 删除子仓 恢复子仓 批量删除 仓库 订阅 历史配置 合并");
+                "点播片源与搜索",
+                "多仓与订阅管理",
+                "多仓 子仓 删除子仓 恢复子仓 批量删除 仓库 订阅 历史配置 合并 导入 配置 剪贴板 zip 本地 文件 刷新 拉取 更新");
+        add(SUB_SOURCES, "ms-sub-auto", "点播片源与搜索", "每日自动更新订阅", "自动更新 刷新 订阅 静默");
+        add(
+                SUB_SOURCES,
+                "ms-pan-search-hub",
+                "点播片源与搜索",
+                "盘搜与 PanSou 接口",
+                "盘搜 pansou 网盘搜索 搜索接口 订阅提取 夸克 百度 阿里 迅雷 UC 115");
+        add(SUB_SOURCES, "ms-search-groups", "点播片源与搜索", "搜索片源分组", "搜索分组 自定义分组 多分组 指定源 组合 片源分组");
+        add(SUB_SOURCES, "ms-search-threads", "点播片源与搜索", "聚合搜索并发数", "并发 线程 搜索 速度");
+        add(SUB_SOURCES, "ms-search-sidebar", "点播片源与搜索", "搜索页左侧筛选栏", "侧边栏 顶部 搜索 平台");
         add(
                 SUB_SOURCES,
                 "ms-module-manager",
-                "片源与直播",
+                "点播片源与搜索",
                 "模块管理",
-                "模块 模块管理 猫源 catpaw node py python cpython drpy quickjs js jar spider 爬虫 按需 安装 修复 卸载 清理");
-        add(SUB_SOURCES, "ms-sub-auto", "点播片源与搜索", "每日自动更新订阅", "自动更新 刷新 订阅 静默");
-        add(SUB_SOURCES, "ms-sub-refresh-now", "点播片源与搜索", "立即刷新订阅源", "刷新 拉取 更新 订阅");
+                "模块 模块管理 猫源 catpaw node py python cpython drpy quickjs js jar spider 爬虫 按需 安装 修复 卸载 清理 高级 调试");
+        add(SUB_SOURCES, "ms-ext-csp", "点播片源与搜索", "第三方 JAR 扩展源", "jar csp 插件 扩展 爬虫 高级 调试");
+        add(
+                SUB_SOURCES,
+                "ms-ext-py",
+                "点播片源与搜索",
+                "内置 Python 运行引擎",
+                "python py cpython 3.11 脚本 爬虫 高级 调试");
+        add(SUB_SOURCES, "ms-ext-js", "点播片源与搜索", "WebView JS 兼容兜底", "js webview 兜底 脚本 引擎 高级 调试");
+        add(SUB_SOURCES, "ms-https-only", "点播片源与搜索", "仅允许 HTTPS 插件", "https 安全 插件 限制 高级 调试");
+
         add(SUB_LIVE, "ms-live-import", "电视直播", "电视直播源管理", "直播 频道 iptv m3u txt json");
         add(SUB_LIVE, "ms-live-epg", "电视直播", "直播节目单 (EPG)", "epg xmltv 预告 回看 节目表 节目单");
         add(SUB_LIVE, "ms-live-hq", "电视直播", "直播优先高画质与 IPv6", "ipv6 4k 高清 画质 直播");
@@ -132,19 +142,7 @@ final class MobileSettingsIndex {
                 "电视直播",
                 "直播卡顿自动换源超时",
                 "直播 卡顿 缓冲 超时 自动换源 换线 切换 线路 秒数 自定义");
-        add(SUB_SOURCES, "ms-search-groups", "点播片源与搜索", "搜索片源分组", "搜索分组 自定义分组 多分组 指定源 组合 片源分组");
-        add(SUB_SOURCES, "ms-search-sidebar", "点播片源与搜索", "搜索页左侧片源筛选栏", "侧边栏 顶部 搜索 平台");
-        add(SUB_SOURCES, "ms-search-threads", "点播片源与搜索", "聚合搜索并发片源数", "并发 线程 搜索 速度");
         add(SUB_LIVE, "ms-live-udpxy", "电视直播", "组播转单播 (udpxy)", "udpxy rtp 组播 单播 路由器 代理 高级 调试");
-        add(SUB_SOURCES, "ms-ext-csp", "片源与直播", "第三方 JAR 扩展源", "jar csp 插件 扩展 爬虫 高级 调试");
-        add(SUB_SOURCES, "ms-ext-js", "片源与直播", "WebView JS 兼容兜底", "js webview 兜底 脚本 引擎 高级 调试");
-        add(
-                SUB_SOURCES,
-                "ms-ext-py",
-                "片源与直播",
-                "内置 Python 运行引擎",
-                "python py cpython 3.11 脚本 爬虫 高级 调试");
-        add(SUB_SOURCES, "ms-https-only", "片源与直播", "仅允许 HTTPS 插件", "https 安全 插件 限制 高级 调试");
 
         // Cluster 1: 观影与片源 — 播放与触控手势 (subPage = 3)
         add(SUB_PLAYBACK, "ms-zone-gestures", "播放与触控手势", "全屏分区手势", "左侧 中央 右侧 双击 长按 快进 后退");

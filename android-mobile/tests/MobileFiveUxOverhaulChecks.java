@@ -205,11 +205,14 @@ public final class MobileFiveUxOverhaulChecks {
                         && settingsSrc.contains("PosterDensityThumbView")
                         && settingsSrc.contains("GestureZoneDiagramView")
                         && settingsSrc.contains("SubtitleDanmakuPreviewView")
-                        && settingsSrc.contains("settings-visual-bento")
+                        && !settingsSrc.contains("settings-visual-bento")
+                        && !settingsSrc.contains("\"ms-url-import\"")
+                        && !settingsSrc.contains("\"ms-switch-site\"")
+                        && !settingsSrc.contains("\"ms-sub-refresh-now\"")
                         && settingsSrc.contains("settings-subtitle-live-stage")
                         && settingsSrc.contains("settings-rating-preview")
                         && settingsSrc.contains("addVisualTileGrid("),
-                "F3-01: Settings screen integrates visual theme/dock/density previews, 16:9 gesture diagram, live subtitle/danmaku stage, and modular Bento grids");
+                "F3-01: Settings screen integrates visual theme/dock/density previews, 16:9 gesture diagram, live subtitle/danmaku stage, and removes redundant root bento & duplicate source entries");
         check(
                 MobileSettingsScreen.rootOverviewClusters().size() == 4
                         && settingsSrc.contains("int[] engineIds = {0, 1, 2, 3};"),

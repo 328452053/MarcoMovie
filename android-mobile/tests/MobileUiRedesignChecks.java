@@ -455,8 +455,8 @@ public final class MobileUiRedesignChecks {
                 hasHit(
                         MobileSettingsIndex.search("片源"),
                         MobileSettingsIndex.SUB_SOURCES,
-                        "ms-switch-site"),
-                "Pillar 4: MobileSettingsIndex.search(\"片源\") matches sources sub-page");
+                        "ms-manage-sources"),
+                "Pillar 4: MobileSettingsIndex.search(\"片源\") matches unified sources entry in sources sub-page");
 
         // Static icon/emoji hygiene
         String settingsSrc =
