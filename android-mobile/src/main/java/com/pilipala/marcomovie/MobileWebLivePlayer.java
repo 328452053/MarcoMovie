@@ -24,6 +24,7 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
 import java.io.ByteArrayInputStream;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -38,6 +39,7 @@ import java.util.regex.Pattern;
  * <p>Designed for official broadcast HTML5/MSE ({@code blob:}) web live channels ({@code
  * webview://}, {@code web://}, {@code #webview}, {@code playerType=webview}, or {@code .html} web
  * live pages in M3U/TXT/JSON playlists):
+ *
  * <ul>
  *   <li><b>Inline Live Preview &amp; Seamless Same-WebView Fullscreen Handoff</b>: Selecting a web
  *       live channel on {@link MobileLivePage} plays immediately inside the 16:9 inline preview
@@ -92,62 +94,16 @@ final class MobileWebLivePlayer {
     // =========================================================================
 
     static boolean isWebLiveScheme(String rawUrl) {
-        if (rawUrl == null) return false;
-        String u = rawUrl.trim();
-        return u.regionMatches(true, 0, "webview://", 0, 10)
-                || u.regionMatches(true, 0, "web://", 0, 6)
-                || u.regionMatches(true, 0, "wv://", 0, 5);
+        return LiveQualityPolicy.isWebLiveScheme(rawUrl);
     }
 
     static boolean isWebLiveOptionMap(Map<String, String> opts) {
-        if (opts == null || opts.isEmpty()) return false;
-        for (Map.Entry<String, String> e : opts.entrySet()) {
-            if (e.getKey() == null || e.getValue() == null) continue;
-            String k = e.getKey().trim().toLowerCase(Locale.ROOT);
-            String v = e.getValue().trim().toLowerCase(Locale.ROOT);
-            if (("playertype".equals(k)
-                            || "player_type".equals(k)
-                            || "type".equals(k)
-                            || "parse".equals(k))
-                    && ("webview".equals(v) || "web".equals(v) || "h5".equals(v))) {
-                return true;
-            }
-            if ("webview".equals(k) && ("1".equals(v) || "true".equals(v) || "yes".equals(v))) {
-                return true;
-            }
-        }
-        return false;
+        return LiveQualityPolicy.isWebLiveOptionMap(opts);
     }
 
     static boolean isWebLiveStream(
             String rawUrl, Map<String, String> streamOptions, Map<String, String> channelOptions) {
-        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
-        String u = rawUrl.trim();
-        if (isWebLiveScheme(u)) return true;
-        if (LiveQualityPolicy.isMulticastUrl(u) || LiveQualityPolicy.isEmbyLiveUrl(u)) {
-            return false;
-        }
-        if (isWebLiveOptionMap(streamOptions) || isWebLiveOptionMap(channelOptions)) {
-            return Cms.isHttp(unwrapTargetHttpUrl(u));
-        }
-        if (!Cms.isHttp(u)) return false;
-        String lower = u.toLowerCase(Locale.ROOT);
-        if (lower.endsWith("#webview")
-                || lower.contains("#webview&")
-                || lower.contains("?webview=1")) {
-            return true;
-        }
-        if (DIRECT_STREAM_EXT.matcher(u).matches()) return false;
-        if (lower.contains("/udp/")
-                || lower.contains("/rtp/")
-                || lower.contains("127.0.0.1")
-                || lower.contains("localhost")
-                || lower.contains(".m3u8")
-                || lower.contains(".flv")
-                || lower.contains("plTV/8888")) {
-            return false;
-        }
-        return HTML_LIVE_PAGE_EXT.matcher(u).matches();
+        return LiveQualityPolicy.isWebLiveStream(rawUrl, streamOptions, channelOptions);
     }
 
     static boolean isWebLiveStream(LiveCatalog.Channel channel, LiveCatalog.Stream stream) {
@@ -161,33 +117,7 @@ final class MobileWebLivePlayer {
      * and {@code #webview} markers into a clean {@code http(s)://} page URL.
      */
     static String unwrapTargetHttpUrl(String rawUrl) {
-        if (rawUrl == null) return "";
-        String u = rawUrl.trim();
-        if (u.isEmpty()) return "";
-        if (u.regionMatches(true, 0, "webview://", 0, 10)) {
-            u = u.substring(10).trim();
-        } else if (u.regionMatches(true, 0, "web://", 0, 6)) {
-            u = u.substring(6).trim();
-        } else if (u.regionMatches(true, 0, "wv://", 0, 5)) {
-            u = u.substring(5).trim();
-        }
-        int hash = u.indexOf('#');
-        if (hash >= 0) {
-            String frag = u.substring(hash + 1).trim().toLowerCase(Locale.ROOT);
-            if ("webview".equals(frag) || frag.startsWith("webview&")) {
-                u = u.substring(0, hash).trim();
-            }
-        }
-        if (u.isEmpty()) return "";
-        if (u.startsWith("//")) {
-            u = "https:" + u;
-        } else if (!u.regionMatches(true, 0, "http://", 0, 7)
-                && !u.regionMatches(true, 0, "https://", 0, 8)
-                && !u.contains("://")
-                && u.indexOf('.') > 0) {
-            u = "https://" + u;
-        }
-        return Cms.isHttp(u) ? u : "";
+        return LiveQualityPolicy.unwrapWebLiveHttpUrl(rawUrl);
     }
 
     static String resolveEffectiveUserAgent(Map<String, String> headers) {
@@ -252,20 +182,24 @@ final class MobileWebLivePlayer {
      * headers, sidebars, comments, banners, and promotional popups before first paint.
      */
     static String buildEarlyHideNonVideoDomJs() {
-        return "(function(){try{"
-                + "var d=document;"
-                + "var root=d.head||d.documentElement;"
-                + "if(!root)return;"
-                + "var st=d.getElementById('__mm_weblive_early_hide');"
+        return "(function(){try{var d=document;var root=d.head||d.documentElement;"
+                + "if(!root)return;var st=d.getElementById('__mm_weblive_early_hide');"
                 + "if(!st){st=d.createElement('style');st.id='__mm_weblive_early_hide';root.appendChild(st);}"
                 + "st.textContent='html,body{background:#000!important;margin:0!important;padding:0!important;overflow:hidden!important;width:100vw!important;height:100vh!important;color:transparent!important;}'"
                 + "+'body:not(.__mm_interactive_web)>*:not(script):not(style){opacity:0!important;pointer-events:none!important;}'"
-                + "+'video,video.__mm_primary_live,iframe{opacity:1!important;}'"
-                + "+'body:not(.__mm_interactive_web) header,body:not(.__mm_interactive_web) nav,body:not(.__mm_interactive_web) footer,body:not(.__mm_interactive_web) aside,'"
-                + "+'body:not(.__mm_interactive_web) [class*=\"banner\"],body:not(.__mm_interactive_web) [class*=\"advert\"],body:not(.__mm_interactive_web) [class*=\"ad-\"],'"
-                + "+'body:not(.__mm_interactive_web) [class*=\"comment\"],body:not(.__mm_interactive_web) [class*=\"chat\"],body:not(.__mm_interactive_web) [class*=\"recommend\"],'"
-                + "+'body:not(.__mm_interactive_web) [class*=\"sidebar\"],body:not(.__mm_interactive_web) [class*=\"download\"],body:not(.__mm_interactive_web) [class*=\"app-guide\"]{display:none!important;}';"
-                + "}catch(e){}})();";
+                + "+'video,video.__mm_primary_live,iframe{opacity:1!important;}'+'body:not(.__mm_interactive_web)"
+                + " header,body:not(.__mm_interactive_web) nav,body:not(.__mm_interactive_web)"
+                + " footer,body:not(.__mm_interactive_web)"
+                + " aside,'+'body:not(.__mm_interactive_web)"
+                + " [class*=\"banner\"],body:not(.__mm_interactive_web)"
+                + " [class*=\"advert\"],body:not(.__mm_interactive_web)"
+                + " [class*=\"ad-\"],'+'body:not(.__mm_interactive_web)"
+                + " [class*=\"comment\"],body:not(.__mm_interactive_web)"
+                + " [class*=\"chat\"],body:not(.__mm_interactive_web)"
+                + " [class*=\"recommend\"],'+'body:not(.__mm_interactive_web)"
+                + " [class*=\"sidebar\"],body:not(.__mm_interactive_web)"
+                + " [class*=\"download\"],body:not(.__mm_interactive_web)"
+                + " [class*=\"app-guide\"]{display:none!important;}';}catch(e){}})();";
     }
 
     /**
@@ -283,53 +217,50 @@ final class MobileWebLivePlayer {
                 + "var root=d.head||d.documentElement;"
                 + "if(d.body){if("
                 + interactiveFlag
-                + "){d.body.classList.add('__mm_interactive_web');}else{d.body.classList.remove('__mm_interactive_web');}}"
-                + "var st=d.getElementById('__mm_weblive_style');"
+                + "){d.body.classList.add('__mm_interactive_web');}else{d.body.classList.remove('__mm_interactive_web');}}var"
+                + " st=d.getElementById('__mm_weblive_style');"
                 + "if(!st&&root){st=d.createElement('style');st.id='__mm_weblive_style';root.appendChild(st);}"
                 + "if(st){st.textContent='html,body{background:#000!important;margin:0!important;padding:0!important;overflow:hidden!important;width:100vw!important;height:100vh!important;}'"
                 + "+'video.__mm_primary_live{position:fixed!important;inset:0!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;max-width:100vw!important;max-height:100vh!important;object-fit:contain!important;background:#000!important;opacity:1!important;visibility:visible!important;z-index:2147483646!important;transform:none!important;pointer-events:"
                 + pointerRule
-                + "!important;}';}"
-                + "function collectVideos(doc,out){if(!doc)return;try{var vs=doc.getElementsByTagName('video');for(var i=0;i<vs.length;i++)out.push(vs[i]);"
-                + "var ifs=doc.getElementsByTagName('iframe');for(var j=0;j<ifs.length;j++){try{if(ifs[j].contentDocument)collectVideos(ifs[j].contentDocument,out);}catch(e){}}}catch(e){}}"
-                + "function reportFrame(v){if(!window.MarcoWebLive||!v)return;"
+                + "!important;}';}function collectVideos(doc,out){if(!doc)return;try{var"
+                + " vs=doc.getElementsByTagName('video');for(var"
+                + " i=0;i<vs.length;i++)out.push(vs[i]);var"
+                + " ifs=doc.getElementsByTagName('iframe');for(var"
+                + " j=0;j<ifs.length;j++){try{if(ifs[j].contentDocument)collectVideos(ifs[j].contentDocument,out);}catch(e){}}}catch(e){}}function"
+                + " reportFrame(v){if(!window.MarcoWebLive||!v)return;"
                 + "if(v.readyState>=2&&!v.paused&&(v.videoWidth>0||v.currentTime>0)){"
-                + "window.MarcoWebLive.onVideoPlaying(v.videoWidth||0,v.videoHeight||0,!!v.muted);}}"
-                + "function isolateNow(){"
-                + "var list=[];collectVideos(d,list);"
-                + "if(!list.length){"
-                + "var btns=d.querySelectorAll('.vjs-big-play-button,.prism-big-play-btn,.xgplayer-start,.dplayer-play-icon,[class*=\"play-btn\"],[class*=\"play_btn\"]');"
-                + "for(var b=0;b<btns.length;b++){try{btns[b].click();}catch(e){}}"
-                + "return 'NO_VIDEO';}"
-                + "var best=list[0],bestScore=-1;"
-                + "for(var k=0;k<list.length;k++){var v=list[k];var r=v.getBoundingClientRect();"
-                + "var sc=(r.width*r.height)+(v.readyState>0?500000:0)+((v.currentSrc||v.src)?250000:0)+(v.videoWidth>0?300000:0);"
-                + "if(sc>bestScore){bestScore=sc;best=v;}}"
-                + "for(var m=0;m<list.length;m++){if(list[m]!==best){list[m].classList.remove('__mm_primary_live');try{list[m].pause();}catch(e){}}}"
+                + "window.MarcoWebLive.onVideoPlaying(v.videoWidth||0,v.videoHeight||0,!!v.muted);}}function"
+                + " isolateNow(){var list=[];collectVideos(d,list);if(!list.length){var"
+                + " btns=d.querySelectorAll('.vjs-big-play-button,.prism-big-play-btn,.xgplayer-start,.dplayer-play-icon,[class*=\"play-btn\"],[class*=\"play_btn\"]');for(var"
+                + " b=0;b<btns.length;b++){try{btns[b].click();}catch(e){}}return 'NO_VIDEO';}var"
+                + " best=list[0],bestScore=-1;for(var k=0;k<list.length;k++){var v=list[k];var"
+                + " r=v.getBoundingClientRect();var"
+                + " sc=(r.width*r.height)+(v.readyState>0?500000:0)+((v.currentSrc||v.src)?250000:0)+(v.videoWidth>0?300000:0);"
+                + "if(sc>bestScore){bestScore=sc;best=v;}}for(var"
+                + " m=0;m<list.length;m++){if(list[m]!==best){list[m].classList.remove('__mm_primary_live');try{list[m].pause();}catch(e){}}}"
                 + "best.classList.add('__mm_primary_live');"
                 + "best.setAttribute('playsinline','true');best.setAttribute('webkit-playsinline','true');"
                 + "best.controls="
                 + interactiveFlag
-                + ";"
-                + "var anc=best.parentElement;while(anc&&anc!==d.body&&anc!==d.documentElement){"
+                + ";var anc=best.parentElement;while(anc&&anc!==d.body&&anc!==d.documentElement){"
                 + "try{anc.style.setProperty('opacity','1','important');anc.style.setProperty('visibility','visible','important');anc.style.setProperty('z-index','2147483645','important');anc.style.setProperty('overflow','visible','important');anc.style.setProperty('transform','none','important');}catch(e){}anc=anc.parentElement;}"
                 + "if("
                 + unmuteFlag
-                + "){best.muted=false;if(best.volume<0.2)best.volume=1.0;}"
-                + "if(best.paused){var p=best.play();if(p&&p.catch){p.catch(function(){best.muted=true;best.play();if(window.MarcoWebLive)window.MarcoWebLive.onMutedAutoplay();});}}"
+                + "){best.muted=false;if(best.volume<0.2)best.volume=1.0;}if(best.paused){var"
+                + " p=best.play();if(p&&p.catch){p.catch(function(){best.muted=true;best.play();if(window.MarcoWebLive)window.MarcoWebLive.onMutedAutoplay();});}}"
                 + "if(!best.__mmBound){best.__mmBound=true;"
                 + "best.addEventListener('playing',function(){reportFrame(best);});"
                 + "best.addEventListener('timeupdate',function(){if(!best.__mmFrameReported&&best.currentTime>0){best.__mmFrameReported=true;reportFrame(best);}});"
-                + "best.addEventListener('waiting',function(){if(window.MarcoWebLive)window.MarcoWebLive.onVideoBuffering();});"
-                + "if(typeof best.requestVideoFrameCallback==='function'){try{best.requestVideoFrameCallback(function(){best.__mmFrameReported=true;reportFrame(best);});}catch(e){}}}"
-                + "if(best.readyState>=2&&!best.paused&&(best.videoWidth>0||best.currentTime>0)){reportFrame(best);}"
-                + "return best.paused?'PAUSED':'PLAYING';}"
-                + "if(!window.__mmWebLiveObs&&typeof MutationObserver==='function'&&d.documentElement){"
-                + "window.__mmWebLiveObs=new MutationObserver(function(){if(window.__mmObsTimer)return;"
+                + "best.addEventListener('waiting',function(){if(window.MarcoWebLive)window.MarcoWebLive.onVideoBuffering();});if(typeof"
+                + " best.requestVideoFrameCallback==='function'){try{best.requestVideoFrameCallback(function(){best.__mmFrameReported=true;reportFrame(best);});}catch(e){}}}"
+                + "if(best.readyState>=2&&!best.paused&&(best.videoWidth>0||best.currentTime>0)){reportFrame(best);}return"
+                + " best.paused?'PAUSED':'PLAYING';}if(!window.__mmWebLiveObs&&typeof"
+                + " MutationObserver==='function'&&d.documentElement){window.__mmWebLiveObs=new"
+                + " MutationObserver(function(){if(window.__mmObsTimer)return;"
                 + "window.__mmObsTimer=setTimeout(function(){window.__mmObsTimer=0;try{isolateNow();}catch(e){}},60);});"
-                + "try{window.__mmWebLiveObs.observe(d.documentElement,{childList:true,subtree:true});}catch(e){}}"
-                + "return isolateNow();"
-                + "}catch(err){return 'ERR';}})();";
+                + "try{window.__mmWebLiveObs.observe(d.documentElement,{childList:true,subtree:true});}catch(e){}}return"
+                + " isolateNow();}catch(err){return 'ERR';}})();";
     }
 
     // =========================================================================
@@ -679,8 +610,8 @@ final class MobileWebLivePlayer {
                         mutedObserved = false;
                         if (webView != null && Build.VERSION.SDK_INT >= 19) {
                             webView.evaluateJavascript(
-                                    "(function(){var vs=document.querySelectorAll('video');"
-                                            + "for(var i=0;i<vs.length;i++){vs[i].muted=false;vs[i].volume=1.0;vs[i].play();}})();",
+                                    "(function(){var vs=document.querySelectorAll('video');for(var"
+                                            + " i=0;i<vs.length;i++){vs[i].muted=false;vs[i].volume=1.0;vs[i].play();}})();",
                                     null);
                         }
                     });
@@ -1193,8 +1124,8 @@ final class MobileWebLivePlayer {
                         unmutePill.setVisibility(View.GONE);
                         if (webView != null && Build.VERSION.SDK_INT >= 19) {
                             webView.evaluateJavascript(
-                                    "(function(){var vs=document.querySelectorAll('video');"
-                                            + "for(var i=0;i<vs.length;i++){vs[i].muted=false;vs[i].volume=1.0;vs[i].play();}})();",
+                                    "(function(){var vs=document.querySelectorAll('video');for(var"
+                                            + " i=0;i<vs.length;i++){vs[i].muted=false;vs[i].volume=1.0;vs[i].play();}})();",
                                     null);
                         }
                     });

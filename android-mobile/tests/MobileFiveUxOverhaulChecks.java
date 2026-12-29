@@ -1,5 +1,7 @@
 package com.pilipala.marcomovie;
 
+import org.json.JSONObject;
+
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -8,10 +10,10 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import org.json.JSONObject;
 
 /**
  * Dedicated regression suite verifying all 5 Android Mobile UX & architecture redesign items:
+ *
  * <ol>
  *   <li>Favorites collectible postcard styling with 8-bit anti-aliased DST_IN silhouette masking
  *       (zero clipPath jaggedness) and dual morphology (grid + stacked postcard deck).
@@ -22,9 +24,10 @@ import org.json.JSONObject;
  *       interactive gesture diagram, live subtitle/danmaku stage, Bento grids, and concise copy.
  *   <li>HarmonyOS/iOS-aligned Dynamic Pill long-press curved arc fan showcase &amp; slide-up quick
  *       switch with rotated bounding-box hit-testing across portrait/foldable/landscape viewports.
- *   <li>HarmonyOS-aligned Detail page &amp; Portrait Mini-Player overhaul: 9-stop seamless dissolve,
- *       borderless synopsis + circular cast avatars, multi-style episode matrix (still/compact/list),
- *       Spatial Glass miniStageHud transport orbs, and Editorial miniCompanionPanel 4-slot bar.
+ *   <li>HarmonyOS-aligned Detail page &amp; Portrait Mini-Player overhaul: 9-stop seamless
+ *       dissolve, borderless synopsis + circular cast avatars, multi-style episode matrix
+ *       (still/compact/list), Spatial Glass miniStageHud transport orbs, and Editorial
+ *       miniCompanionPanel 4-slot bar.
  * </ol>
  */
 public final class MobileFiveUxOverhaulChecks {
@@ -75,7 +78,8 @@ public final class MobileFiveUxOverhaulChecks {
                         && s1 >= 0
                         && s1 < MobileFavoritePostcard.STYLE_COUNT
                         && seenStyles.size() == MobileFavoritePostcard.STYLE_COUNT,
-                "F1-01: styleForFavoriteKey is deterministic and spans all 4 designer postcard styles");
+                "F1-01: styleForFavoriteKey is deterministic and spans all 4 designer postcard"
+                        + " styles");
 
         // Favorites layout clamping & stacked postcard geometry
         check(
@@ -110,7 +114,8 @@ public final class MobileFiveUxOverhaulChecks {
                         && active[3] == 1.0f
                         && above[1] < 1.0f
                         && below[1] < 1.0f,
-                "F1-03: computeStackedPostcardPose elevates focused postcard and parts cards below cleanly");
+                "F1-03: computeStackedPostcardPose elevates focused postcard and parts cards below"
+                        + " cleanly");
 
         // Anti-aliasing wiring: ZERO canvas.clipPath jaggedness in PostcardCanvasView &
         // IslandPillView
@@ -124,7 +129,8 @@ public final class MobileFiveUxOverhaulChecks {
                         && librarySrc.contains("MobileFavoritePostcard.createCollectibleCard(")
                         && librarySrc.contains("favorites-postcard-grid")
                         && librarySrc.contains("favorites-postcard-stack"),
-                "F1-04: Postcard rendering uses anti-aliased DST_IN masking + BitmapShader (zero clipPath burrs) across list & stack modes");
+                "F1-04: Postcard rendering uses anti-aliased DST_IN masking + BitmapShader (zero"
+                        + " clipPath burrs) across list & stack modes");
     }
 
     private static void test2_WalletIosFinishFluidPhysicsAndCompactBar(File srcRoot)
@@ -143,7 +149,8 @@ public final class MobileFiveUxOverhaulChecks {
                         && steps < 200
                         && Math.abs(m3Fast.value - 1.0f) < 1e-3f
                         && !m3Fast.isMoving(),
-                "F2-01: Material 3 Expressive spatial spring converges smoothly with velocity handoff");
+                "F2-01: Material 3 Expressive spatial spring converges smoothly with velocity"
+                        + " handoff");
 
         // Smooth exponential scroll velocity stretch (zero jitter, strictly bounded, NaN-safe)
         float st0 = MobileWalletCardDeck.computeScrollVelocityStretchPx(0f, 1800f, 24f, 1f / 120f);
@@ -159,7 +166,8 @@ public final class MobileFiveUxOverhaulChecks {
                         && stFast <= 24f
                         && stDecel < stFast
                         && Float.isFinite(stNaN),
-                "F2-02: computeScrollVelocityStretchPx filters velocity smoothly without spikes or NaN");
+                "F2-02: computeScrollVelocityStretchPx filters velocity smoothly without spikes or"
+                        + " NaN");
 
         // Card finish classifier, exposed header scale, and compact bottom bar tokens
         MobileWalletCardDeck.WalletCardArtSpec netdisk =
@@ -181,7 +189,8 @@ public final class MobileFiveUxOverhaulChecks {
                         && Math.abs(scOpen - 1.0f) < 1e-4f
                         && MobileWalletCardDeck.resolveCompactBottomBarHeightDp() <= 46
                         && MobileWalletCardDeck.resolveCompactBottomBarWidthDp(390) <= 290,
-                "F2-03: Wallet card finish classification, exposed header scale, and compact iOS bottom bar dimensions verified");
+                "F2-03: Wallet card finish classification, exposed header scale, and compact iOS"
+                        + " bottom bar dimensions verified");
 
         // Static hygiene: zero fake EMV chip, zero topBevelPaint/botBevelPaint bars, zero
         // ACTION_DOWN pressOffset snap
@@ -194,7 +203,8 @@ public final class MobileFiveUxOverhaulChecks {
                         && walletSrc.contains("WALLET_ART_CACHE")
                         && walletSrc.contains("drawEditorialStudioPattern(")
                         && walletSrc.contains("armSubtleHighlight"),
-                "F2-04: Wallet cards remove EMV bank chip & bevel bars, pre-cache iOS poster artwork, and eliminate touch-down jitter");
+                "F2-04: Wallet cards remove EMV bank chip & bevel bars, pre-cache iOS poster"
+                        + " artwork, and eliminate touch-down jitter");
     }
 
     private static void test3_SettingsVisualDashboardModules(File srcRoot) throws Exception {
@@ -212,11 +222,14 @@ public final class MobileFiveUxOverhaulChecks {
                         && settingsSrc.contains("settings-subtitle-live-stage")
                         && settingsSrc.contains("settings-rating-preview")
                         && settingsSrc.contains("addVisualTileGrid("),
-                "F3-01: Settings screen integrates visual theme/dock/density previews, 16:9 gesture diagram, live subtitle/danmaku stage, and removes redundant root bento & duplicate source entries");
+                "F3-01: Settings screen integrates visual theme/dock/density previews, 16:9 gesture"
+                        + " diagram, live subtitle/danmaku stage, and removes redundant root bento &"
+                        + " duplicate source entries");
         check(
                 MobileSettingsScreen.rootOverviewClusters().size() == 4
                         && settingsSrc.contains("int[] engineIds = {0, 1, 2, 3};"),
-                "F3-02: Settings preserves intuitive 4-cluster root architecture and exact PLAYER_ENGINE {0,1,2,3} mapping");
+                "F3-02: Settings preserves intuitive 4-cluster root architecture and exact"
+                        + " PLAYER_ENGINE {0,1,2,3} mapping");
     }
 
     private static void test4_DynamicPillCurvedArcFanShowcase(File srcRoot) throws Exception {
@@ -246,7 +259,8 @@ public final class MobileFiveUxOverhaulChecks {
         }
         check(
                 phoneValid,
-                "F4-01: Portrait phone curved arc fan places all 4 cards rising monotonically inside viewport bounds");
+                "F4-01: Portrait phone curved arc fan places all 4 cards rising monotonically"
+                        + " inside viewport bounds");
 
         // Short landscape window falls back cleanly to compact 2-column curved fan without clipping
         // top
@@ -282,7 +296,8 @@ public final class MobileFiveUxOverhaulChecks {
         int missNaN = MobileDynamicPill.hitTestArcFan(phoneSlots, Float.NaN, 1000f, 24f);
         check(
                 hitOk && missTop == -1 && missNaN == -1,
-                "F4-03: hitTestArcFan accurately identifies each rotated arc slot and rejects out-of-bounds/NaN");
+                "F4-03: hitTestArcFan accurately identifies each rotated arc slot and rejects"
+                        + " out-of-bounds/NaN");
 
         String pillSrc = readUtf8(new File(srcRoot, "MobileDynamicPill.java"));
         String shellSrc = readUtf8(new File(srcRoot, "MobileRootShell.java"));
@@ -292,7 +307,8 @@ public final class MobileFiveUxOverhaulChecks {
                         && pillSrc.contains("updateScrubRaw(")
                         && pillSrc.contains("onLongPressReleased(")
                         && shellSrc.contains("dynamicPill.dismissArcFan(true)"),
-                "F4-04: Dynamic Pill wires long-press curved arc fan, continuous slide-up scrubbing, and Back dismissal");
+                "F4-04: Dynamic Pill wires long-press curved arc fan, continuous slide-up"
+                        + " scrubbing, and Back dismissal");
     }
 
     private static void test5_HarmonyDetailAndMiniPlayerRefactor(File srcRoot) throws Exception {
@@ -329,7 +345,8 @@ public final class MobileFiveUxOverhaulChecks {
                         && "秦昊".equals(actors.get(1))
                         && "陈明昊".equals(actors.get(2))
                         && "李庚希".equals(actors.get(3)),
-                "F5-02: parseCastNames deduplicates actors, strips labels, and suppresses placeholders");
+                "F5-02: parseCastNames deduplicates actors, strips labels, and suppresses"
+                        + " placeholders");
 
         String detailSrc = readUtf8(new File(srcRoot, "MobileDetailScreen.java"));
         String inlineSrc = readUtf8(new File(srcRoot, "MobileInlinePlayer.java"));
@@ -350,17 +367,16 @@ public final class MobileFiveUxOverhaulChecks {
                         && inlineSrc.contains("inline-seek-fwd-10")
                         && inlineSrc.contains("inline-spec-pill")
                         && inlineSrc.contains("showSpeedQuickPicker("),
-                "F5-03: HarmonyOS Detail seamless dissolve, circular cast avatars, 3-style episode matrix, Spatial Glass miniStageHud orbs, and miniCompanionPanel wired");
+                "F5-03: HarmonyOS Detail seamless dissolve, circular cast avatars, 3-style episode"
+                        + " matrix, Spatial Glass miniStageHud orbs, and miniCompanionPanel wired");
     }
 
     private static void test6_InterpolationFixesAndCircuitBreaker(File srcRoot) throws Exception {
-        // F6-01: Interpolation forces hwdec=mediacodec-copy (never zero-copy mediacodec OES)
+        // F6-01: Interpolation forces clean FFmpeg software decode hwdec=no (avoiding both
+        // zero-copy mediacodec OES and Android AMediaCodec ByteBuffer stride/P010 corruption)
         check(
-                "mediacodec-copy"
-                                .equals(
-                                        MpvPlayer.selectInitialHwdecMode(
-                                                0, false, true, false, "", "", true))
-                        && "mediacodec-copy"
+                "no".equals(MpvPlayer.selectInitialHwdecMode(0, false, true, false, "", "", true))
+                        && "no"
                                 .equals(
                                         MpvPlayer.selectHwdecMode(
                                                 0, false, false, true, "", "", true))
@@ -376,7 +392,8 @@ public final class MobileFiveUxOverhaulChecks {
                         && MpvPlayer.isZeroCopyMediaCodecHwdec("mediacodec,mediacodec-copy")
                         && !MpvPlayer.isZeroCopyMediaCodecHwdec("mediacodec-copy")
                         && !MpvPlayer.isZeroCopyMediaCodecHwdec("no"),
-                "F6-01: Interpolation enforces mediacodec-copy (rejects zero-copy mediacodec OES) and preserves SW/non-interp defaults");
+                "F6-01: Interpolation enforces hwdec=no (rejects zero-copy mediacodec OES & buggy"
+                        + " ByteBuffer mediacodec-copy) and preserves SW/non-interp defaults");
 
         // F6-02: PlaybackController.isMpvPlannedForVideoOutput accounts for motionInterpolationMode
         JSONObject cleanMedia = new JSONObject();
@@ -435,7 +452,8 @@ public final class MobileFiveUxOverhaulChecks {
                                 false,
                                 false,
                                 1),
-                "F6-02: PlaybackController.isMpvPlannedForVideoOutput includes motionInterpolationMode > 0 while honoring hard disqualifiers");
+                "F6-02: PlaybackController.isMpvPlannedForVideoOutput includes"
+                        + " motionInterpolationMode > 0 while honoring hard disqualifiers");
 
         // F6-03: Dynamic real display refresh Hz (never hardcoded 60Hz on 90/120Hz) + first-frame
         // gate
@@ -455,7 +473,8 @@ public final class MobileFiveUxOverhaulChecks {
                                 1, 1.0f, 24.0, true, false, true)
                         && MpvPlayer.shouldActivateTemporalInterpolation(
                                 1, 1.0f, 24.0, true, false, false),
-                "F6-03: Dynamic refresh rate resolver preserves 90/120/144Hz and runtime activation gates on first rendered frame, copy hwdec, and circuit breaker");
+                "F6-03: Dynamic refresh rate resolver preserves 90/120/144Hz and runtime activation"
+                        + " gates on first rendered frame, copy hwdec, and circuit breaker");
 
         // F6-04: InterpolationHealthGuard detects runaway fast-forward & intercepts spurious EOF
         MpvPlayer.InterpolationHealthGuard gRunaway = new MpvPlayer.InterpolationHealthGuard();
@@ -513,7 +532,9 @@ public final class MobileFiveUxOverhaulChecks {
                         && blockedRapid
                         && "RAPID_RUNAWAY_EOF".equals(gRapidEof.getTripReason())
                         && allowedLegit,
-                "F6-04: InterpolationHealthGuard trips on runaway fast-forward / sustained drift and blocks spurious premature or rapid EOF without blocking real completion");
+                "F6-04: InterpolationHealthGuard trips on runaway fast-forward / sustained drift"
+                        + " and blocks spurious premature or rapid EOF without blocking real"
+                        + " completion");
 
         // F6-05: Source wiring confirms no hardcoded 60Hz override and first-frame deferred sync
         String mpvSrc = readUtf8(new File(srcRoot, "MpvPlayer.java"));
@@ -530,7 +551,9 @@ public final class MobileFiveUxOverhaulChecks {
                         && ctrlSrc.contains("initialMotionInterp")
                         && ctrlSrc.contains("swapMotionInterp")
                         && inlineSrc.contains("initialInterpNeedsMpv"),
-                "F6-05: MpvPlayer, PlaybackController, and MobileInlinePlayer remove hardcoded 60Hz startup sync and wire dynamic refresh + first-frame gate + circuit breaker");
+                "F6-05: MpvPlayer, PlaybackController, and MobileInlinePlayer remove hardcoded 60Hz"
+                        + " startup sync and wire dynamic refresh + first-frame gate + circuit"
+                        + " breaker");
     }
 
     private static void test7_WebLiveInlineHandoffAndCurtain(File srcRoot) throws Exception {
@@ -567,7 +590,9 @@ public final class MobileFiveUxOverhaulChecks {
                                 "https://auth.example/api/captcha.png", pageUrl, false, noAds)
                         && !MobileWebLivePlayer.shouldBlockNonEssentialSubResource(
                                 "blob:https://tv.official.example/1234", pageUrl, false, noAds),
-                "F7-01: shouldBlockNonEssentialSubResource blocks fonts, non-media images, and trackers while preserving main frame, JS, HLS/MSE, disguised segments, and captcha");
+                "F7-01: shouldBlockNonEssentialSubResource blocks fonts, non-media images, and"
+                        + " trackers while preserving main frame, JS, HLS/MSE, disguised segments, and"
+                        + " captcha");
 
         // F7-02: Early DOM hide script & upgraded Cinema Video Isolation JS
         String earlyHideJs = MobileWebLivePlayer.buildEarlyHideNonVideoDomJs();
@@ -580,7 +605,8 @@ public final class MobileFiveUxOverhaulChecks {
                         && isoJs.contains("object-fit:contain!important")
                         && isoJs.contains("MutationObserver")
                         && isoJs.contains("requestVideoFrameCallback"),
-                "F7-02: Early hide CSS and MutationObserver/requestVideoFrameCallback cinema isolation scripts verified");
+                "F7-02: Early hide CSS and MutationObserver/requestVideoFrameCallback cinema"
+                        + " isolation scripts verified");
 
         // F7-03: Inline WebView preview + same-WebView handoff + opaque black curtain wiring
         String webLiveSrc = readUtf8(new File(srcRoot, "MobileWebLivePlayer.java"));
@@ -599,6 +625,8 @@ public final class MobileFiveUxOverhaulChecks {
                         && livePageSrc.contains("activeWeb.detachForFullscreenHandoff()")
                         && livePageSrc.contains(
                                 "MobileWebLivePlayer.setPendingFullscreenHandoff(handoff)"),
-                "F7-03: MobileLivePage plays web live sources inline via InlinePreview, hands off the same WebView to fullscreen with zero reload, and hides loading behind opaque black curtain until first video frame");
+                "F7-03: MobileLivePage plays web live sources inline via InlinePreview, hands off"
+                        + " the same WebView to fullscreen with zero reload, and hides loading behind"
+                        + " opaque black curtain until first video frame");
     }
 }

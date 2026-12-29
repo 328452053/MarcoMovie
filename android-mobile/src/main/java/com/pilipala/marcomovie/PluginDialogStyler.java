@@ -45,6 +45,7 @@ import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TableLayout;
 import android.widget.TextView;
+
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -57,9 +58,8 @@ import java.util.WeakHashMap;
 
 /**
  * Runtime Mobile Day/Night & TV Liquid Glass theme and zero-overflow layout normalizer for
- * third-party spider / ConfigCenter dialogs (e.g. {@code 🍼 | 设置 | 中心}, Pan.java {@code
- * LoginShow}, Wex/AiWex/OK/PG config panels, QR scan dialogs, Cookie prompts, and switch/input
- * modals).
+ * third-party spider / ConfigCenter dialogs (e.g. {@code 🍼 | 设置 | 中心}, Pan.java {@code LoginShow},
+ * Wex/AiWex/OK/PG config panels, QR scan dialogs, Cookie prompts, and switch/input modals).
  *
  * <p>Key guarantees:
  *
@@ -1090,6 +1090,7 @@ final class PluginDialogStyler {
                 || "player-bubble".equals(tag)
                 || "mobile-drawer".equals(tag)
                 || MobileBottomSheet.DRAWER_TAG.equals(tag)
+                || "detail-season-popover-bubble".equals(tag)
                 || "mobile-speed-adjust-panel".equals(tag)
                 || "account-panel".equals(tag)
                 || "config-action-dialog".equals(tag);

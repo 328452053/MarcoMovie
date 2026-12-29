@@ -1411,7 +1411,7 @@ final class MobileWalletCardDeck {
                 List<QuickTileSpec> quickTiles,
                 LiftedBodyBuilder bodyBuilder) {
             this.id = id == null ? "" : id;
-            this.theme = theme;
+            this.theme = theme != null ? theme : defaultFallbackArtSpec(title);
             this.title = title == null ? "" : title;
             this.subtitle = subtitle == null ? "" : subtitle;
             this.statusText = statusText == null ? "" : statusText;
@@ -1425,6 +1425,30 @@ final class MobileWalletCardDeck {
             this.quickTiles =
                     quickTiles == null ? Collections.<QuickTileSpec>emptyList() : quickTiles;
             this.bodyBuilder = bodyBuilder;
+        }
+
+        static WalletCardArtSpec defaultFallbackArtSpec(String label) {
+            PalettePreset p0 = SUBSCRIPTION_PALETTES[0];
+            String clean = label == null ? "" : label.trim();
+            String mono =
+                    clean.isEmpty()
+                            ? "MM"
+                            : clean.substring(0, Math.min(2, clean.length()))
+                                    .toUpperCase(Locale.ROOT);
+            return new WalletCardArtSpec(
+                    0,
+                    0,
+                    p0.bgStart,
+                    p0.bgMid,
+                    p0.bgEnd,
+                    p0.ink,
+                    p0.subInk,
+                    p0.accentA,
+                    p0.accentB,
+                    p0.chipTint,
+                    p0.lightInk,
+                    "PASS · 0001",
+                    mono);
         }
     }
 
@@ -4424,10 +4448,13 @@ final class MobileWalletCardDeck {
 
             List<DeckThemeSeed> seeds = new ArrayList<>();
             if (showDepotCards) {
-                for (JSONObject dep : extraDepots) {
+                for (int dIdx = 0; dIdx < extraDepots.size(); dIdx++) {
+                    JSONObject dep = extraDepots.get(dIdx);
                     String dUrl = dep.optString("url", "").trim();
                     String dName = dep.optString("name", "子仓").trim();
-                    seeds.add(new DeckThemeSeed("depot:" + dUrl, dUrl, dName, false, false));
+                    seeds.add(
+                            new DeckThemeSeed(
+                                    "depot:" + dIdx + ":" + dUrl, dUrl, dName, false, false));
                 }
                 for (ConfigLibrary.Entry en : nonActiveSaved) {
                     seeds.add(new DeckThemeSeed("sub:" + en.id, en.origin, en.name, false, false));
@@ -4658,7 +4685,8 @@ final class MobileWalletCardDeck {
                     final String dName = dep.optString("name", "多仓子源").trim();
                     final boolean dEnabled = !dep.optBoolean("_disabled", false);
                     final Cms.Config snapCfg = a.config;
-                    WalletCardArtSpec spec = themeMap.get("depot:" + dUrl);
+                    WalletCardArtSpec spec = themeMap.get("depot:" + i + ":" + dUrl);
+                    if (spec == null) spec = WalletPassItem.defaultFallbackArtSpec(dName);
                     List<QuickTileSpec> tiles = new ArrayList<>(4);
                     tiles.add(
                             new QuickTileSpec(
@@ -5302,7 +5330,9 @@ final class MobileWalletCardDeck {
                                                 .apply();
                                     }
                                     closeWalletHub();
-                                    if (shell != null) shell.switchTab(MobileRootShell.TAB_LIVE);
+                                    if (shell != null) {
+                                        shell.switchTab(MobileRootShell.TAB_LIVE, true);
+                                    }
                                 }));
                 tiles.add(
                         new QuickTileSpec(

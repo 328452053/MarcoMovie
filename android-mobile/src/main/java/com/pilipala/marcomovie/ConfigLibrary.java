@@ -292,17 +292,28 @@ final class ConfigLibrary {
             JSONArray items = index();
             int oldPos = -1;
             Entry oldEntry = null;
+            Entry collisionEntry = null;
             for (int i = 0; i < items.length(); i++) {
                 Entry cur = new Entry(items.getJSONObject(i));
-                if (oldId.equals(cur.id)) {
+                if (oldPos < 0 && oldId.equals(cur.id)) {
                     oldPos = i;
                     oldEntry = cur;
-                    break;
+                } else if (collisionEntry == null && newId.equals(cur.id)) {
+                    collisionEntry = cur;
                 }
             }
             if (oldEntry == null || oldPos < 0) return null;
-            long stamp = Math.max(System.currentTimeMillis(), oldEntry.updated + 1L);
+            long baseStamp =
+                    collisionEntry != null
+                            ? Math.max(oldEntry.updated, collisionEntry.updated)
+                            : oldEntry.updated;
+            long stamp = Math.max(System.currentTimeMillis(), baseStamp + 1L);
             String keptSelected = oldId.equals(newId) ? oldEntry.selected : "";
+            if ((keptSelected == null || keptSelected.isEmpty()) && collisionEntry != null) {
+                keptSelected = collisionEntry.selected;
+            }
+            boolean mergedEnabled =
+                    oldEntry.enabled || (collisionEntry != null && collisionEntry.enabled);
             JSONObject updatedObj =
                     new JSONObject()
                             .put("id", newId)
@@ -311,7 +322,7 @@ final class ConfigLibrary {
                             .put("selected", keptSelected == null ? "" : keptSelected)
                             .put("digest", newDigest)
                             .put("updated", stamp)
-                            .put("enabled", oldEntry.enabled);
+                            .put("enabled", mergedEnabled);
             Entry updated = new Entry(updatedObj);
             File nextContent = content(updated);
             if (!nextContent.exists()) write(nextContent, newRaw);

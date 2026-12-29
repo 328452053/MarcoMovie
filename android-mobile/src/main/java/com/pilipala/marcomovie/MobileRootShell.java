@@ -3801,6 +3801,23 @@ final class MobileRootShell {
      * user's current Home scroll position completely synchronized in place (never snapping back to
      * the top of the page).
      */
+    void syncMountedHomeWithActiveSite() {
+        refreshDynamicPill(false);
+        if (activeSite != null) {
+            FrameLayout homeSlot = slotForTab(TAB_HOME);
+            if (homeSlot != null
+                    && MobileHomePage.switchSiteInPlaceIfAttached(homeSlot, activeSite)) {
+                cachedHomeSiteKey = activeSite.key != null ? activeSite.key : "";
+                return;
+            }
+        }
+        cachedHomeSiteKey = null;
+        primaryPageRendered[0] = false;
+        if (activeTab == TAB_HOME) {
+            switchTab(TAB_HOME, true);
+        }
+    }
+
     void switchActiveVodSiteInPlace(Cms.Site nextSite) {
         if (nextSite == null) return;
         this.activeSite = nextSite;

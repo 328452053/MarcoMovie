@@ -165,6 +165,14 @@ public class Context {
         return new File(".");
     }
 
+    public Context getApplicationContext() {
+        return this;
+    }
+
+    public SharedPreferences getSharedPreferences(String name, int mode) {
+        return null;
+    }
+
     public int checkSelfPermission(String permission) {
         return 0;
     }

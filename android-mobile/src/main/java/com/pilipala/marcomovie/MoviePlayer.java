@@ -454,6 +454,7 @@ public class MoviePlayer {
         private int frozenTicks;
         private boolean microFlushUsedNearSpot;
         private int lastFlushedPositionMs = -1;
+        private long lastSampleElapsedMs = -1L;
         private boolean tripped;
 
         void reset() {
@@ -463,7 +464,14 @@ public class MoviePlayer {
             frozenTicks = 0;
             microFlushUsedNearSpot = false;
             lastFlushedPositionMs = -1;
+            lastSampleElapsedMs = -1L;
             tripped = false;
+        }
+
+        void clearBaseline() {
+            baselineValid = false;
+            frozenTicks = 0;
+            lastSampleElapsedMs = -1L;
         }
 
         int onTick(
@@ -474,15 +482,35 @@ public class MoviePlayer {
                 int positionMs,
                 int durationMs,
                 int renderedFrames) {
+            return onTick(
+                    playing,
+                    buffering,
+                    foreground,
+                    isLive,
+                    positionMs,
+                    durationMs,
+                    renderedFrames,
+                    1.0f,
+                    -1L);
+        }
+
+        int onTick(
+                boolean playing,
+                boolean buffering,
+                boolean foreground,
+                boolean isLive,
+                int positionMs,
+                int durationMs,
+                int renderedFrames,
+                float playbackSpeed,
+                long nowElapsedMs) {
             if (tripped) return ACTION_NONE;
             if (!playing || buffering || !foreground || isLive || positionMs < 0) {
-                baselineValid = false;
-                frozenTicks = 0;
+                clearBaseline();
                 return ACTION_NONE;
             }
             if (durationMs > 0 && positionMs >= Math.max(0, durationMs - 1500)) {
-                baselineValid = false;
-                frozenTicks = 0;
+                clearBaseline();
                 return ACTION_NONE;
             }
             if (!baselineValid) {
@@ -490,8 +518,16 @@ public class MoviePlayer {
                 lastPositionMs = positionMs;
                 lastRenderedFrames = renderedFrames;
                 frozenTicks = 0;
+                lastSampleElapsedMs = nowElapsedMs;
                 return ACTION_NONE;
             }
+            if (nowElapsedMs >= 0L && lastSampleElapsedMs >= 0L) {
+                long dtWallMs = nowElapsedMs - lastSampleElapsedMs;
+                if (dtWallMs >= 0L && dtWallMs < 750L) {
+                    return ACTION_NONE;
+                }
+            }
+            lastSampleElapsedMs = nowElapsedMs;
             int deltaPos = positionMs - lastPositionMs;
             int deltaFrames = renderedFrames - lastRenderedFrames;
             lastPositionMs = positionMs;
@@ -499,26 +535,39 @@ public class MoviePlayer {
 
             if (deltaPos < -250) {
                 frozenTicks = 0;
+                if (microFlushUsedNearSpot
+                        && Math.abs((long) positionMs - (long) lastFlushedPositionMs) >= 15_000L) {
+                    microFlushUsedNearSpot = false;
+                }
                 return ACTION_NONE;
             }
-            if (deltaFrames > 0 || deltaPos > 120) {
+            float effSpeed =
+                    (Float.isNaN(playbackSpeed) || playbackSpeed <= 0f) ? 1.0f : playbackSpeed;
+            int minAdvanceMs = Math.max(25, Math.round(120f * Math.min(1.0f, effSpeed)));
+            if (deltaFrames > 0 || deltaPos > minAdvanceMs) {
                 frozenTicks = 0;
                 if (microFlushUsedNearSpot
-                        && Math.abs(positionMs - lastFlushedPositionMs) >= 2000) {
+                        && ((positionMs - lastFlushedPositionMs) >= 2000
+                                || Math.abs((long) positionMs - (long) lastFlushedPositionMs)
+                                        >= 15_000L)) {
                     microFlushUsedNearSpot = false;
                 }
                 return ACTION_NONE;
             }
 
             frozenTicks++;
-            if (!microFlushUsedNearSpot && frozenTicks >= FREEZE_MICRO_FLUSH_TICKS) {
+            boolean nearLastFlush =
+                    microFlushUsedNearSpot
+                            && lastFlushedPositionMs >= 0
+                            && Math.abs((long) positionMs - (long) lastFlushedPositionMs) < 15_000L
+                            && (positionMs - lastFlushedPositionMs) < 2000;
+            if (!nearLastFlush && frozenTicks >= FREEZE_MICRO_FLUSH_TICKS) {
                 microFlushUsedNearSpot = true;
                 lastFlushedPositionMs = positionMs;
-                frozenTicks = 0;
-                baselineValid = false;
+                clearBaseline();
                 return ACTION_MICRO_FLUSH;
             }
-            if (microFlushUsedNearSpot && frozenTicks >= FREEZE_FALLBACK_TICKS) {
+            if (nearLastFlush && frozenTicks >= FREEZE_FALLBACK_TICKS) {
                 tripped = true;
                 return ACTION_FALLBACK;
             }
@@ -548,7 +597,7 @@ public class MoviePlayer {
             tripped = false;
         }
 
-        private void clearBaseline() {
+        void clearBaseline() {
             baselineValid = false;
             accumulatedStallMs = 0;
         }
@@ -749,6 +798,7 @@ public class MoviePlayer {
     }
 
     private CueListener cueListener;
+    private boolean hasValidVideoSurface;
 
     public static MoviePlayer createIjk(Context context) {
         return new MoviePlayer(context, true, -1, true);
@@ -856,7 +906,8 @@ public class MoviePlayer {
                                             am.getMemoryClass(),
                                             am.getLargeMemoryClass(),
                                             hasLargeHeap,
-                                            lowRamDevice);
+                                            lowRamDevice,
+                                            Runtime.getRuntime().maxMemory());
                         }
                     } catch (Throwable ignored) {
                     }
@@ -867,7 +918,8 @@ public class MoviePlayer {
                             new androidx.media3.exoplayer.upstream.DefaultAllocator(
                                     true, C.DEFAULT_BUFFER_SEGMENT_SIZE);
                     targetBufferBytes = loadProfile.targetBufferBytes;
-                    int backBufferMs = (lowRamDevice || memoryClassMb <= 128) ? 0 : 5_000;
+                    boolean lowRamOrSmallHeap = lowRamDevice || memoryClassMb <= 128;
+                    int backBufferMs = lowRamOrSmallHeap ? 0 : 5_000;
                     exo =
                             new ExoPlayer.Builder(this.context, renderers)
                                     .setVideoChangeFrameRateStrategy(
@@ -875,7 +927,10 @@ public class MoviePlayer {
                                     .setReleaseTimeoutMs(450L)
                                     .setLoadControl(
                                             new ResilientDefaultLoadControl(
-                                                    loadAllocator, loadProfile, backBufferMs))
+                                                    loadAllocator,
+                                                    loadProfile,
+                                                    backBufferMs,
+                                                    lowRamOrSmallHeap))
                                     .setLooper(Looper.getMainLooper())
                                     .build();
                     try {
@@ -1424,6 +1479,9 @@ public class MoviePlayer {
         onMain(
                 () -> {
                     check();
+                    hasValidVideoSurface = surface != null && surface.isValid();
+                    frozenPlaybackWatchdog.clearBaseline();
+                    videoStallWatchdog.clearBaseline();
                     exo.setVideoSurface(surface);
                     return null;
                 });
@@ -2172,6 +2230,8 @@ public class MoviePlayer {
         onMain(
                 () -> {
                     check();
+                    frozenPlaybackWatchdog.clearBaseline();
+                    videoStallWatchdog.clearBaseline();
                     exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.DEFAULT);
                     exo.seekTo(Math.max(0, ms));
                     return null;
@@ -2186,6 +2246,8 @@ public class MoviePlayer {
         onMain(
                 () -> {
                     check();
+                    frozenPlaybackWatchdog.clearBaseline();
+                    videoStallWatchdog.clearBaseline();
                     exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC);
                     exo.seekTo(Math.max(0, ms));
                     return null;
@@ -2766,6 +2828,7 @@ public class MoviePlayer {
                         vc.ensureUpdated();
                         renderedCount = vc.renderedOutputBufferCount;
                     }
+                    float speedNow = exo.getPlaybackParameters().speed;
                     int freezeAction =
                             frozenPlaybackWatchdog.onTick(
                                     playingNow,
@@ -2774,7 +2837,9 @@ public class MoviePlayer {
                                     isLiveStream,
                                     pos,
                                     dur,
-                                    renderedCount);
+                                    renderedCount,
+                                    speedNow,
+                                    android.os.SystemClock.elapsedRealtime());
                     if (freezeAction == FrozenPlaybackWatchdog.ACTION_MICRO_FLUSH) {
                         AppLog.w(
                                 "MoviePlayer",
@@ -2783,6 +2848,7 @@ public class MoviePlayer {
                                         + "ms in STATE_READY; flushing renderers in place",
                                 null);
                         try {
+                            exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.DEFAULT);
                             exo.seekTo(Math.max(0L, pos));
                             exo.setPlayWhenReady(true);
                         } catch (Throwable ignored) {
@@ -2796,7 +2862,7 @@ public class MoviePlayer {
                                         + "ms after micro-flush; triggering engine fallback",
                                 null);
                         lastError = "PLAYBACK_CLOCK_FROZEN_STALL";
-                        lastErrorTrack = C.TRACK_TYPE_VIDEO;
+                        lastErrorTrack = hasSelectedVideo ? C.TRACK_TYPE_VIDEO : C.TRACK_TYPE_AUDIO;
                         exo.pause();
                         if (errorListener != null) {
                             errorListener.onError(
@@ -2813,7 +2879,7 @@ public class MoviePlayer {
                     if (videoStallWatchdog.onTick(
                             playingNow,
                             bufferingNow,
-                            hasSelectedVideo,
+                            hasSelectedVideo && hasValidVideoSurface,
                             appForeground,
                             pos,
                             renderedCount)) {
@@ -3587,11 +3653,24 @@ public class MoviePlayer {
             int largeMemoryClassMb,
             boolean hasLargeHeapFlag,
             boolean lowRamDevice) {
+        return resolveEffectiveMemoryClassMb(
+                normalMemoryClassMb, largeMemoryClassMb, hasLargeHeapFlag, lowRamDevice, 0L);
+    }
+
+    static int resolveEffectiveMemoryClassMb(
+            int normalMemoryClassMb,
+            int largeMemoryClassMb,
+            boolean hasLargeHeapFlag,
+            boolean lowRamDevice,
+            long runtimeMaxMemoryBytes) {
         int base = normalMemoryClassMb > 0 ? normalMemoryClassMb : 256;
-        if (lowRamDevice || !hasLargeHeapFlag) {
-            return base;
+        int resolved =
+                (lowRamDevice || !hasLargeHeapFlag) ? base : Math.max(base, largeMemoryClassMb);
+        if (runtimeMaxMemoryBytes > 0L) {
+            int runtimeCapMb = (int) Math.max(16L, runtimeMaxMemoryBytes / (1024L * 1024L));
+            resolved = Math.min(resolved, runtimeCapMb);
         }
-        return Math.max(base, largeMemoryClassMb);
+        return resolved;
     }
 
     static final class ResilientDefaultLoadControl
@@ -3603,6 +3682,14 @@ public class MoviePlayer {
                 androidx.media3.exoplayer.upstream.DefaultAllocator allocator,
                 LoadControlProfile profile,
                 int backBufferDurationMs) {
+            this(allocator, profile, backBufferDurationMs, backBufferDurationMs <= 0);
+        }
+
+        ResilientDefaultLoadControl(
+                androidx.media3.exoplayer.upstream.DefaultAllocator allocator,
+                LoadControlProfile profile,
+                int backBufferDurationMs,
+                boolean lowRamOrSmallHeap) {
             super(
                     allocator,
                     profile.minBufferMs,
@@ -3615,11 +3702,17 @@ public class MoviePlayer {
                     false);
             this.allocatorRef = allocator;
             this.emergencyCeilingBytes =
-                    Math.min(
-                            256L * 1024L * 1024L,
-                            Math.max(
-                                    (long) profile.targetBufferBytes + 16L * 1024L * 1024L,
-                                    ((long) profile.targetBufferBytes * 3L) / 2L));
+                    lowRamOrSmallHeap
+                            ? (((long) profile.targetBufferBytes * 5L) / 4L)
+                            : Math.min(
+                                    256L * 1024L * 1024L,
+                                    Math.max(
+                                            (long) profile.targetBufferBytes + 16L * 1024L * 1024L,
+                                            ((long) profile.targetBufferBytes * 3L) / 2L));
+        }
+
+        long emergencyCeilingBytesForTest() {
+            return emergencyCeilingBytes;
         }
 
         @Override
@@ -3629,6 +3722,7 @@ public class MoviePlayer {
                 return true;
             }
             return parameters != null
+                    && parameters.bufferedDurationUs >= 0L
                     && parameters.bufferedDurationUs < 3_500_000L
                     && allocatorRef != null
                     && allocatorRef.getTotalBytesAllocated() < emergencyCeilingBytes;

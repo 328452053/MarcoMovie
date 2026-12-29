@@ -2489,6 +2489,7 @@ final class MobileHomePage {
         final Runnable[] mountHeroItemsRef = {null};
         mountHeroItemsRef[0] =
                 () -> {
+                    ++customHeroReqSerial[0];
                     final Cms.Site site = siteRef[0];
                     boolean heroAllowedNow =
                             MobileHomeSections.isVisible(a, MobileHomeSections.ID_HERO_BILLBOARD);

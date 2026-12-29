@@ -7,9 +7,10 @@ import android.graphics.drawable.*;
 import android.media.*;
 import android.net.Uri;
 import android.os.*;
+import android.util.LruCache;
 import android.view.*;
 import android.widget.*;
-import android.util.LruCache;
+
 import java.io.*;
 import java.net.*;
 import java.util.*;
@@ -185,8 +186,8 @@ public final class MainActivity extends Activity {
         /**
          * Preserves real user {@code Prefs.REDUCED_TRANSPARENCY} without forcing frozen glass
          * surfaces to snap from their cached blurred {@code material} bitmaps to solid {@code
-         * DARK_TINT}. Backdrop resampling is intercepted via {@link GlassFreezeFrameLayout}
-         * ({@link com.pilipala.glass.GlassworkSurface.FrameSource}).
+         * DARK_TINT}. Backdrop resampling is intercepted via {@link GlassFreezeFrameLayout} ({@link
+         * com.pilipala.glass.GlassworkSurface.FrameSource}).
          */
         boolean shouldReduceTransparency(boolean userReducedTransparency) {
             return userReducedTransparency;
@@ -1328,8 +1329,8 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Called by a detail redirect that will not draw its own page. Restores the page underneath
-     * so Back never re-runs the redirect forever.
+     * Called by a detail redirect that will not draw its own page. Restores the page underneath so
+     * Back never re-runs the redirect forever.
      */
     void dropRedirect() {
         if (current != null && current.redirect && !back.isEmpty()) current = back.pop();
@@ -1703,6 +1704,7 @@ public final class MainActivity extends Activity {
                         ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                         : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER);
         configStore = new ConfigStore(getFilesDir());
+        LiveController.initSnapshotDir(this);
         if (isTvDevice()) {
             getWindow().getDecorView().setSystemUiVisibility(5894);
         } else {
@@ -2618,8 +2620,8 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Soft home backdrop: a cool light from the top, deepening toward the bottom, with gentle
-     * side shading. Sits above the poster colors or wallpaper and below all content.
+     * Soft home backdrop: a cool light from the top, deepening toward the bottom, with gentle side
+     * shading. Sits above the poster colors or wallpaper and below all content.
      */
     View homeGradient() {
         boolean glowActive = homeAmbient != null && homeAmbient.getVisibility() == View.VISIBLE;
@@ -2806,7 +2808,67 @@ public final class MainActivity extends Activity {
         return null;
     }
 
+    private Runnable pendingOrientationUnlock;
+
+    void cancelPendingOrientationUnlock() {
+        if (pendingOrientationUnlock != null) {
+            ui.removeCallbacks(pendingOrientationUnlock);
+            pendingOrientationUnlock = null;
+        }
+    }
+
+    void unlockPortraitThenRestoreUserOrientation() {
+        if (isTvDevice()) return;
+        cancelPendingOrientationUnlock();
+        int swDp = getResources().getConfiguration().smallestScreenWidthDp;
+        boolean phoneViewport = swDp > 0 && swDp < 600;
+        if (phoneViewport) {
+            setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            if (usableWidth > usableHeight && usableHeight > 0) {
+                int tmp = usableWidth;
+                usableWidth = usableHeight;
+                usableHeight = tmp;
+            }
+            Runnable task =
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            if (pendingOrientationUnlock == this) {
+                                pendingOrientationUnlock = null;
+                            }
+                            if (!isFinishing() && (current == null || !current.player)) {
+                                setRequestedOrientation(
+                                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER);
+                            }
+                        }
+                    };
+            pendingOrientationUnlock = task;
+            ui.postDelayed(task, 360L);
+        } else {
+            setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER);
+        }
+    }
+
+    void exitFullscreenPlayerChromeAndUnlockOrientation() {
+        if (isTvDevice()) return;
+        MobileBottomSheet.dismissAllActive(this);
+        playerLocked = false;
+        clearPlaybackLoading();
+        stopWeb();
+        stopMagnet();
+        releasePlayer();
+        PlaybackController.setShortDramaMode(this, false);
+        applyMobileSystemBars(false);
+        unlockPortraitThenRestoreUserOrientation();
+    }
+
     void openScreenNow(Screen s, boolean history) {
+        if (!isTvDevice() && s != null && s.player) {
+            cancelPendingOrientationUnlock();
+            MobileBottomSheet.dismissAllActive(this);
+        } else if (!isTvDevice() && current != null && current.player && (s == null || !s.player)) {
+            exitFullscreenPlayerChromeAndUnlockOrientation();
+        }
         capture();
         if (history && current != null) back.push(current);
         current = s;
@@ -3228,7 +3290,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             if (miniMode) {
-                releasePlayer();
+                exitFullscreenPlayerChromeAndUnlockOrientation();
                 if (!back.isEmpty()) back.pop();
                 if (!back.isEmpty()) {
                     current = back.pop();
@@ -3290,7 +3352,11 @@ public final class MainActivity extends Activity {
                 return;
             }
             capture();
+            boolean wasFullscreenPlayer = !isTvDevice() && current != null && current.player;
             current = back.pop();
+            if (wasFullscreenPlayer && (current == null || !current.player)) {
+                exitFullscreenPlayerChromeAndUnlockOrientation();
+            }
             renderReturn(current);
             if (!isTvDevice() && current != null && !current.player && root != null) {
                 MobileMotion.animateScreenReveal(root, true);
@@ -4303,10 +4369,10 @@ public final class MainActivity extends Activity {
     /**
      * Determines whether a leftover {@link Prefs#LOADING_SITE} marker has explicit crash evidence
      * from {@code ApplicationExitInfo} (API 30+ {@code REASON_CRASH / CRASH_NATIVE / ANR}, or
-     * {@code REASON_SIGNALED} with a fatal crash signal). Bare {@code REASON_SIGNALED(2)},
-     * {@code SIGKILL(9)}, benign OS reclaims, and API 23–29 {@link #EXIT_REASON_UNKNOWN} return
-     * {@code false} so healthy sites are preserved unless explicit crash evidence was recorded via
-     * {@link Prefs#CONFIRMED_CRASH_SITE}.
+     * {@code REASON_SIGNALED} with a fatal crash signal). Bare {@code REASON_SIGNALED(2)}, {@code
+     * SIGKILL(9)}, benign OS reclaims, and API 23–29 {@link #EXIT_REASON_UNKNOWN} return {@code
+     * false} so healthy sites are preserved unless explicit crash evidence was recorded via {@link
+     * Prefs#CONFIRMED_CRASH_SITE}.
      */
     static boolean shouldTreatLoadingSiteAsCrash(String loadingSite, int lastExitReason) {
         return shouldTreatLoadingSiteAsCrash(loadingSite, "", lastExitReason, EXIT_STATUS_UNKNOWN);
@@ -4387,8 +4453,8 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Targeted cleanup for legacy private search & watch-history entries written by earlier
-     * mobile candidates. Preserves private subscriptions, selected site, favorites, and all public
+     * Targeted cleanup for legacy private search & watch-history entries written by earlier mobile
+     * candidates. Preserves private subscriptions, selected site, favorites, and all public
      * preferences untouched.
      */
     static boolean cleanupLegacyPrivateHistory(SharedPreferences privatePrefs) {

@@ -1,5 +1,7 @@
 package com.pilipala.marcomovie;
 
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -9,7 +11,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Pattern;
-import org.json.JSONObject;
 
 /**
  * Pure-JVM cross-source watch-history identity resolver, display merger, and resume matcher.
@@ -499,7 +500,7 @@ final class CrossSourceHistoryMerger {
         WatchHistory.Entry sameSource = null;
         for (WatchHistory.Entry e : allHistory) {
             if (e != null
-                    && Objects.equals(e.site, curSite.key)
+                    && WatchHistory.matchesSite(e, curSite)
                     && Objects.equals(e.id, video.id)) {
                 sameSource = e;
                 break;
@@ -522,7 +523,7 @@ final class CrossSourceHistoryMerger {
         int bestCrossKind = MATCH_NONE;
         for (WatchHistory.Entry cand : allHistory) {
             if (cand == null || isExcludedSite(cand.site)) continue;
-            if (Objects.equals(cand.site, curSite.key) && Objects.equals(cand.id, video.id)) {
+            if (WatchHistory.matchesSite(cand, curSite) && Objects.equals(cand.id, video.id)) {
                 continue;
             }
             int kind = matchKind(targetId, extractIdentity(cand));
@@ -583,7 +584,7 @@ final class CrossSourceHistoryMerger {
         WatchHistory.Entry sameSiteEntry = null;
         for (WatchHistory.Entry entry : allHistory) {
             if (entry != null
-                    && curSite.key.equals(entry.site)
+                    && WatchHistory.matchesSite(entry, curSite)
                     && Objects.equals(video.id, entry.id)) {
                 sameSiteEntry = entry;
                 if (HistoryResumeMatcher.matchesBookmarkSelection(line, ep, epIdx, entry)) {
@@ -606,7 +607,8 @@ final class CrossSourceHistoryMerger {
                 if (cand == null || isExcludedSite(cand.site)) continue;
                 if (sameExact != null && cand.key().equals(sameExact.key())) continue;
                 boolean sameSiteDiffLine =
-                        curSite.key.equals(cand.site) && Objects.equals(video.id, cand.id);
+                        WatchHistory.matchesSite(cand, curSite)
+                                && Objects.equals(video.id, cand.id);
                 int kind;
                 if (sameSiteDiffLine) {
                     kind = MATCH_TMDB;
@@ -658,7 +660,10 @@ final class CrossSourceHistoryMerger {
         return "";
     }
 
-    /** Resolves canonical Douban ID from live Detail state, video metadata, scrape binding, or cache. */
+    /**
+     * Resolves canonical Douban ID from live Detail state, video metadata, scrape binding, or
+     * cache.
+     */
     static String resolveDoubanId(
             MainActivity a, Cms.Site site, Cms.Video video, String activeDoubanId) {
         String direct = WatchHistory.sanitizeDoubanId(activeDoubanId);

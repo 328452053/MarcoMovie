@@ -26,20 +26,23 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
+
 import com.pilipala.marcomovie.hud.PlayerHudPrefs;
 import com.pilipala.marcomovie.hud.SpeedLockCapsule;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.util.Collections;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 /**
  * Portrait inline {@code 16:9} mini-player mounted at the top of {@link MobileDetailScreen} when
- * {@link Prefs#DETAIL_TAP_MODE} is {@code 0} ("详情页内嵌小窗起播"). Shares the unified engine
- * selection, fallback ladder, proxy/cache, IntroDB v4 skip evaluator, and 15s history checkpointing
- * with {@link PlaybackController}, enforces single active playback lifecycle across backgrounding /
+ * {@link Prefs#DETAIL_TAP_MODE} is {@code 0} ("详情页内嵌小窗起播"). Shares the unified engine selection,
+ * fallback ladder, proxy/cache, IntroDB v4 skip evaluator, and 15s history checkpointing with
+ * {@link PlaybackController}, enforces single active playback lifecycle across backgrounding /
  * lock-screen / Home return, and seamlessly hands off to landscape fullscreen with matching vector
  * cinema chrome.
  */
@@ -3607,24 +3610,27 @@ final class MobileInlinePlayer {
         if (dur <= 0 && matchedSavedBookmark != null && matchedSavedBookmark.duration > 0) {
             dur = matchedSavedBookmark.duration;
         }
-        return WatchHistory.buildPlaybackEntry(
-                site.key,
-                video.id,
-                video.title,
-                video.poster,
-                activeLine.rawName(),
-                activeLine.lineId(),
-                NetdiskStore.detectLineDriveKey(activeLine),
-                rawEpisode.name,
-                rawEpisode.url != null ? rawEpisode.url : "",
-                activeLine.episodes.indexOf(rawEpisode),
-                pos,
-                dur,
-                System.currentTimeMillis(),
-                matchedSavedBookmark,
-                activeTmdbKey,
-                activeDoubanId,
-                activeMediaYear);
+        WatchHistory.Entry snapEntry =
+                WatchHistory.buildPlaybackEntry(
+                        site.key,
+                        video.id,
+                        video.title,
+                        video.poster,
+                        activeLine.rawName(),
+                        activeLine.lineId(),
+                        NetdiskStore.detectLineDriveKey(activeLine),
+                        rawEpisode.name,
+                        rawEpisode.url != null ? rawEpisode.url : "",
+                        activeLine.episodes.indexOf(rawEpisode),
+                        pos,
+                        dur,
+                        System.currentTimeMillis(),
+                        matchedSavedBookmark,
+                        activeTmdbKey,
+                        activeDoubanId,
+                        activeMediaYear);
+        WatchHistory.attachSourceContext(snapEntry, site, a.config, a.configOrigin);
+        return snapEntry;
     }
 
     void flushHistoryProgress() {
@@ -3858,6 +3864,7 @@ final class MobileInlinePlayer {
                         activeTmdbKey,
                         activeDoubanId,
                         activeMediaYear);
+        WatchHistory.attachSourceContext(entry, site, a.config, a.configOrigin);
         WatchHistory.enqueueUpsert(a.historyPersistence(), entry);
         MobileDynamicPill.markPlaybackReturned();
         CloudSyncDialog.scheduleAutoPush(a, force);
@@ -4103,8 +4110,8 @@ final class MobileInlinePlayer {
      * Touch gesture controller for {@link MobileInlinePlayer} small-window playback: supports
      * horizontal scrub seek, left/right vertical brightness &amp; volume adjustment, stationary
      * long-press (&gt;= 350ms) speed boost with horizontal slide detents (1.25x / 1.5x / 2.0x /
-     * 3.0x) and swipe-up speed lock, single-tap chrome toggle, and double-tap play/pause &amp;
-     * side +/-10s combo seek.
+     * 3.0x) and swipe-up speed lock, single-tap chrome toggle, and double-tap play/pause &amp; side
+     * +/-10s combo seek.
      */
     private final class InlineGestureController implements View.OnTouchListener {
         private final LinearLayout hudCard;

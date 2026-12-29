@@ -11,6 +11,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -819,6 +820,185 @@ final class CatalogScreen {
         return findSiteForHistory(sites, tv.site) == selected ? tv : local;
     }
 
+    static Cms.Site findSiteForHistoryEntry(
+            List<Cms.Site> availableSites, WatchHistory.Entry entry) {
+        if (availableSites == null || availableSites.isEmpty() || entry == null) return null;
+        Cms.Site byKey = findSiteForHistory(availableSites, entry.site);
+        if (byKey != null) return byKey;
+        if (entry.siteOriginalKey != null && !entry.siteOriginalKey.trim().isEmpty()) {
+            Cms.Site byOrig = findSiteForHistory(availableSites, entry.siteOriginalKey);
+            if (byOrig != null) return byOrig;
+        }
+        if (entry.siteApi != null && !entry.siteApi.trim().isEmpty()) {
+            Cms.Site byApi = findSiteForHistory(availableSites, entry.siteApi);
+            if (byApi != null) {
+                String expectedName = WatchHistory.cleanHistorySiteName(entry.siteName);
+                String actualName = WatchHistory.cleanHistorySiteName(byApi.name);
+                if (expectedName.isEmpty() || expectedName.equalsIgnoreCase(actualName)) {
+                    return byApi;
+                }
+            }
+        }
+        if (entry.siteName != null && !entry.siteName.trim().isEmpty()) {
+            Cms.Site byName = findSiteForHistory(availableSites, entry.siteName);
+            if (byName != null) return byName;
+        }
+        return null;
+    }
+
+    static boolean configMatchesSourceOrigin(
+            Cms.Config cfg, String fallbackOrigin, String targetOrigin) {
+        if (targetOrigin == null || targetOrigin.trim().isEmpty()) return true;
+        String target = WatchHistory.sanitizeSourceOrigin(targetOrigin);
+        if (target.isEmpty()) return true;
+        if (cfg != null) {
+            if (target.equals(WatchHistory.sanitizeSourceOrigin(cfg.origin))) return true;
+            if (target.equals(WatchHistory.sanitizeSourceOrigin(cfg.warehouse))) return true;
+        }
+        return target.equals(WatchHistory.sanitizeSourceOrigin(fallbackOrigin));
+    }
+
+    private static Cms.Video buildHistoryListing(WatchHistory.Entry e) {
+        Cms.Video listing = new Cms.Video();
+        String targetId = e.id == null ? "" : e.id.trim();
+        if (Cms.Site.isGenericPlaceholderVodId(targetId)
+                && e.shareUrl != null
+                && !e.shareUrl.trim().isEmpty()) {
+            targetId = e.shareUrl.trim();
+        }
+        listing.id = targetId;
+        listing.title = e.title == null ? "" : e.title.trim();
+        listing.poster = e.poster == null ? "" : e.poster;
+        return listing;
+    }
+
+    private static final class ResolvedWarehouseSite {
+        final Cms.Config ownerConfig;
+        final String ownerOrigin;
+        final String ownerName;
+        final Cms.Site rawSite;
+
+        ResolvedWarehouseSite(
+                Cms.Config ownerConfig, String ownerOrigin, String ownerName, Cms.Site rawSite) {
+            this.ownerConfig = ownerConfig;
+            this.ownerOrigin = ownerOrigin == null ? "" : ownerOrigin.trim();
+            this.ownerName =
+                    (ownerName == null || ownerName.trim().isEmpty()) ? "原仓库" : ownerName.trim();
+            this.rawSite = rawSite;
+        }
+    }
+
+    private static ResolvedWarehouseSite locateOriginalHistorySiteBlocking(
+            MainActivity a, WatchHistory.Entry e) {
+        if (a == null || e == null || a.privateMode) return null;
+        String wantedOrigin = WatchHistory.sanitizeSourceOrigin(e.sourceOrigin);
+        Cms.Config activeCfg = a.config;
+
+        // 1. Check sub-depots of the active multi-warehouse first when wantedOrigin matches one,
+        //    or scan cached/configured sub-depots.
+        if (activeCfg != null && activeCfg.depots != null && activeCfg.depots.length() > 0) {
+            for (int pass = 0; pass < 2; pass++) {
+                if (pass == 0 && wantedOrigin.isEmpty()) continue;
+                for (int i = 0; i < activeCfg.depots.length(); i++) {
+                    org.json.JSONObject dep = activeCfg.depots.optJSONObject(i);
+                    if (dep == null) continue;
+                    String dUrl = dep.optString("url", "").trim();
+                    String dName = dep.optString("name", "子仓 " + (i + 1)).trim();
+                    if (dUrl.isEmpty() || !Cms.isHttp(dUrl)) continue;
+                    String cleanDepotUrl = WatchHistory.sanitizeSourceOrigin(dUrl);
+                    boolean originMatch =
+                            !wantedOrigin.isEmpty() && wantedOrigin.equals(cleanDepotUrl);
+                    if (pass == 0 && !originMatch) continue;
+                    if (pass == 1 && !wantedOrigin.isEmpty()) continue;
+                    try {
+                        Cms.Config depotCfg = MobileSearchPage.loadDepotConfigSync(a, dUrl);
+                        if (depotCfg != null && depotCfg.sites != null) {
+                            Cms.Site hit = findSiteForHistoryEntry(depotCfg.sites, e);
+                            if (hit != null && SourceController.available(a, depotCfg, hit)) {
+                                return new ResolvedWarehouseSite(depotCfg, dUrl, dName, hit);
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+
+        // 2. Check all enabled saved subscriptions in ConfigLibrary (including multi-warehouse
+        //    subscriptions whose sub-depots match wantedOrigin).
+        if (a.configStore != null) {
+            try {
+                ConfigLibrary lib = new ConfigLibrary(a.configStore.directory);
+                List<ConfigLibrary.Entry> savedEntries = lib.entries();
+                for (int pass = 0; pass < 2; pass++) {
+                    if (pass == 0 && wantedOrigin.isEmpty()) continue;
+                    for (ConfigLibrary.Entry en : savedEntries) {
+                        if (en == null || !en.enabled) continue;
+                        String enOrigin = en.origin == null ? "" : en.origin.trim();
+                        String cleanEnOrigin = WatchHistory.sanitizeSourceOrigin(enOrigin);
+                        boolean entryOriginMatches =
+                                !wantedOrigin.isEmpty() && wantedOrigin.equals(cleanEnOrigin);
+                        if (pass == 0 && !entryOriginMatches) {
+                            // Might still be a multi-warehouse whose sub-depot matches wantedOrigin
+                            String rawText = lib.raw(en);
+                            if (rawText == null
+                                    || rawText.isEmpty()
+                                    || !rawText.contains(wantedOrigin)) {
+                                continue;
+                            }
+                        }
+                        if (pass == 1 && entryOriginMatches) continue;
+                        String rawText = lib.raw(en);
+                        if (rawText == null || rawText.trim().isEmpty()) continue;
+                        try {
+                            Cms.Config parsed = Cms.parseConfig(rawText, enOrigin);
+                            SourcePicker.applyEdits(a, parsed, enOrigin);
+                            if (pass == 0
+                                    && !entryOriginMatches
+                                    && parsed.depots != null
+                                    && parsed.depots.length() > 0) {
+                                for (int di = 0; di < parsed.depots.length(); di++) {
+                                    org.json.JSONObject dep = parsed.depots.optJSONObject(di);
+                                    if (dep == null) continue;
+                                    String dUrl = dep.optString("url", "").trim();
+                                    String dName = dep.optString("name", en.name).trim();
+                                    if (!dUrl.isEmpty()
+                                            && wantedOrigin.equals(
+                                                    WatchHistory.sanitizeSourceOrigin(dUrl))
+                                            && Cms.isHttp(dUrl)) {
+                                        Cms.Config subCfg =
+                                                MobileSearchPage.loadDepotConfigSync(a, dUrl);
+                                        if (subCfg != null && subCfg.sites != null) {
+                                            Cms.Site subHit =
+                                                    findSiteForHistoryEntry(subCfg.sites, e);
+                                            if (subHit != null
+                                                    && SourceController.available(
+                                                            a, subCfg, subHit)) {
+                                                return new ResolvedWarehouseSite(
+                                                        subCfg, dUrl, dName, subHit);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Cms.Site hit = findSiteForHistoryEntry(parsed.sites, e);
+                            if (hit != null && SourceController.available(a, parsed, hit)) {
+                                return new ResolvedWarehouseSite(
+                                        parsed,
+                                        !enOrigin.isEmpty() ? enOrigin : parsed.origin,
+                                        en.name,
+                                        hit);
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
     static void resumeHistory(MainActivity a, WatchHistory.Entry e) {
         if (a == null || e == null) return;
         if (MobileDownloads.DOWNLOAD_SITE_KEY.equals(e.site)) {
@@ -848,60 +1028,141 @@ final class CatalogScreen {
             }
             return;
         }
-        List<Cms.Site> availableSites = new ArrayList<>();
+        final List<Cms.Site> availableSites = new ArrayList<>();
         if (a.config.sites != null) {
             for (Cms.Site s : a.config.sites) {
                 if (s != null && a.available(s)) availableSites.add(s);
             }
         }
-        Cms.Site site = findSiteForHistory(availableSites, e.site);
-        if (site == null || !a.available(site)) {
-            String cleanTitle = e.title == null ? "" : e.title.trim();
-            if (!cleanTitle.isEmpty() && !a.isTvDevice()) {
-                // Mobile cross-device / cross-subscription seamless resume: open the detail page
-                // immediately with the synced bookmark and let MobileDetailScreen's parallel
-                // CuratedSourceRace resolve the best healthy site in the active subscription
-                // without popping up a blocking "原片源不在当前订阅中" dialog.
-                a.historyFallbackBookmark = WatchHistory.cloneEntry(e);
-                a.historyFallbackInFlight = false;
-                Cms.Video listing = new Cms.Video();
-                listing.id = e.id == null ? "" : e.id.trim();
-                listing.title = cleanTitle;
-                listing.poster = e.poster == null ? "" : e.poster;
-                Cms.Site curatedSentinel = MobileCuratedDiscovery.curatedSiteSentinel();
-                a.open(new MainActivity.Screen(() -> a.detail(curatedSentinel, listing)), true);
-                return;
-            }
-            if (!cleanTitle.isEmpty() && hasAlternativeHistorySources(a, e.site)) {
-                resumeHistoryFromAlternativeSources(a, e, e.site, "原片源不在当前订阅中", false);
-                return;
-            }
-            if (!cleanTitle.isEmpty()) {
-                new AppDialog.Builder(a)
-                        .setTitle("原片源不在当前订阅中")
-                        .setMessage("这条观看记录来自其他设备或旧订阅源，是否在当前片库中全网搜索「" + cleanTitle + "」？")
-                        .setPositiveButton("全网搜索", (d, w) -> a.openSearch(cleanTitle))
-                        .setNegativeButton("保留记录", null)
-                        .show();
-                return;
-            }
-            a.notice("这条记录的来源已不可用，记录仍保留在本机。");
+        final boolean wantsOtherWarehouse =
+                !a.privateMode
+                        && e.sourceOrigin != null
+                        && !e.sourceOrigin.trim().isEmpty()
+                        && !configMatchesSourceOrigin(a.config, a.configOrigin, e.sourceOrigin);
+        final Cms.Site activeMatch = findSiteForHistoryEntry(availableSites, e);
+        if (!wantsOtherWarehouse && activeMatch != null && a.available(activeMatch)) {
+            final Cms.Site selected = activeMatch;
+            a.historyFallbackBookmark = WatchHistory.cloneEntry(e);
+            a.historyFallbackInFlight = false;
+            final Cms.Video listing = buildHistoryListing(e);
+            a.open(new MainActivity.Screen(() -> a.detail(selected, listing)), true);
             return;
         }
-        final Cms.Site selected = site;
-        a.historyFallbackBookmark = WatchHistory.cloneEntry(e);
-        a.historyFallbackInFlight = false;
-        Cms.Video listing = new Cms.Video();
-        String targetId = e.id == null ? "" : e.id.trim();
-        if (Cms.Site.isGenericPlaceholderVodId(targetId)
-                && e.shareUrl != null
-                && !e.shareUrl.trim().isEmpty()) {
-            targetId = e.shareUrl.trim();
+
+        final Runnable fallbackToCurrentWarehouseSearch =
+                () -> {
+                    if (activeMatch != null && a.available(activeMatch)) {
+                        final Cms.Site selected = activeMatch;
+                        a.historyFallbackBookmark = WatchHistory.cloneEntry(e);
+                        a.historyFallbackInFlight = false;
+                        final Cms.Video listing = buildHistoryListing(e);
+                        a.open(new MainActivity.Screen(() -> a.detail(selected, listing)), true);
+                        return;
+                    }
+                    String cleanTitle = e.title == null ? "" : e.title.trim();
+                    if (!cleanTitle.isEmpty() && !a.isTvDevice()) {
+                        a.historyFallbackBookmark = WatchHistory.cloneEntry(e);
+                        a.historyFallbackInFlight = false;
+                        Cms.Video listing = new Cms.Video();
+                        listing.id = e.id == null ? "" : e.id.trim();
+                        listing.title = cleanTitle;
+                        listing.poster = e.poster == null ? "" : e.poster;
+                        Cms.Site curatedSentinel = MobileCuratedDiscovery.curatedSiteSentinel();
+                        a.open(
+                                new MainActivity.Screen(() -> a.detail(curatedSentinel, listing)),
+                                true);
+                        return;
+                    }
+                    if (!cleanTitle.isEmpty() && hasAlternativeHistorySources(a, e.site)) {
+                        resumeHistoryFromAlternativeSources(a, e, e.site, "原片源不在当前订阅中", false);
+                        return;
+                    }
+                    if (!cleanTitle.isEmpty()) {
+                        new AppDialog.Builder(a)
+                                .setTitle("原片源不在当前订阅中")
+                                .setMessage("这条观看记录来自其他设备或旧订阅源，是否在当前片库中全网搜索「" + cleanTitle + "」？")
+                                .setPositiveButton("全网搜索", (d, w) -> a.openSearch(cleanTitle))
+                                .setNegativeButton("保留记录", null)
+                                .show();
+                        return;
+                    }
+                    a.notice("这条记录的来源已不可用，记录仍保留在本机。");
+                };
+
+        if (!a.privateMode && a.worker != null && !a.worker.isShutdown()) {
+            final int genSnap = a.generation;
+            a.worker.execute(
+                    () -> {
+                        final ResolvedWarehouseSite found = locateOriginalHistorySiteBlocking(a, e);
+                        a.ui.post(
+                                () -> {
+                                    if (a.isFinishing() || a.generation != genSnap) return;
+                                    if (found == null || found.rawSite == null) {
+                                        fallbackToCurrentWarehouseSearch.run();
+                                        return;
+                                    }
+                                    final Cms.Video listing = buildHistoryListing(e);
+                                    Cms.Site crossSite =
+                                            MobileSearchPage.cloneDepotSite(
+                                                    found.rawSite,
+                                                    0,
+                                                    found.ownerName,
+                                                    found.ownerConfig);
+                                    if (SourceController.available(a, a.config, crossSite)) {
+                                        a.historyFallbackBookmark = WatchHistory.cloneEntry(e);
+                                        a.historyFallbackInFlight = false;
+                                        a.open(
+                                                new MainActivity.Screen(
+                                                        () -> a.detail(crossSite, listing)),
+                                                true);
+                                        return;
+                                    }
+                                    if (found.ownerConfig != null
+                                            && SourceController.available(
+                                                    a, found.ownerConfig, found.rawSite)) {
+                                        try {
+                                            SourceController.saveConfig(
+                                                    a,
+                                                    found.ownerConfig,
+                                                    found.ownerOrigin,
+                                                    found.rawSite.key,
+                                                    found.ownerName,
+                                                    () -> {
+                                                        if (a.isTerminating()) return;
+                                                        Cms.Site switchedSite =
+                                                                a.config != null
+                                                                        ? findSiteForHistoryEntry(
+                                                                                a.config.sites, e)
+                                                                        : null;
+                                                        final Cms.Site targetSite =
+                                                                switchedSite != null
+                                                                        ? switchedSite
+                                                                        : found.rawSite;
+                                                        a.historyFallbackBookmark =
+                                                                WatchHistory.cloneEntry(e);
+                                                        a.historyFallbackInFlight = false;
+                                                        a.toast(
+                                                                "已自动切回原片源仓库「"
+                                                                        + found.ownerName
+                                                                        + "」续播");
+                                                        a.open(
+                                                                new MainActivity.Screen(
+                                                                        () ->
+                                                                                a.detail(
+                                                                                        targetSite,
+                                                                                        listing)),
+                                                                true);
+                                                    });
+                                            return;
+                                        } catch (Exception ignored) {
+                                        }
+                                    }
+                                    fallbackToCurrentWarehouseSearch.run();
+                                });
+                    });
+            return;
         }
-        listing.id = targetId;
-        listing.title = e.title;
-        listing.poster = e.poster;
-        a.open(new MainActivity.Screen(() -> a.detail(selected, listing)), true);
+        fallbackToCurrentWarehouseSearch.run();
     }
 
     private static final class AltHistoryHit {

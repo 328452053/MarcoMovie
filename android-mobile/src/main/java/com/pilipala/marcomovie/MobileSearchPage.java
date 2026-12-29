@@ -20,6 +20,10 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -38,20 +42,17 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 /**
  * Mobile multi-source concurrent Search Page (Day/Night {@link MobileTheme} + {@link MobileIcons} +
- * {@link MobileMotion}):
- * - Native soft-keyboard borderless search bar ({@link MobileSectionGroup#searchBar}) with
- *   auto-focus on fresh empty entry, {@link MobileMotion#shakeInvalid} on empty submit, 1-tap
- *   clipboard paste, and {@link MobileBottomSheet#showConfirm}-guarded search history
- * - Reversible site filter pills (tapping the active site filter toggles back to {@code 全部}) and
- *   helpful 0-hit recovery CTA
- * - Isolates every query inside a dedicated {@link SearchSession} verified against space, config,
- *   engine epoch, generation, and page validity before updating results or cache.
- * - Optional title purification ({@link EpisodeNameCleaner#cleanSearchTitle}).
+ * {@link MobileMotion}): - Native soft-keyboard borderless search bar ({@link
+ * MobileSectionGroup#searchBar}) with auto-focus on fresh empty entry, {@link
+ * MobileMotion#shakeInvalid} on empty submit, 1-tap clipboard paste, and {@link
+ * MobileBottomSheet#showConfirm}-guarded search history - Reversible site filter pills (tapping the
+ * active site filter toggles back to {@code 全部}) and helpful 0-hit recovery CTA - Isolates every
+ * query inside a dedicated {@link SearchSession} verified against space, config, engine epoch,
+ * generation, and page validity before updating results or cache. - Optional title purification
+ * ({@link EpisodeNameCleaner#cleanSearchTitle}).
  */
 final class MobileSearchPage {
     private static final int RESULTS_PER_PAGE = 24;
@@ -365,9 +366,9 @@ final class MobileSearchPage {
     }
 
     /**
-     * Pure incremental-append planner used by {@link #render} to avoid tearing down the
-     * {@link ScrollView} and rebuilding already-visible result cards when additional concurrent
-     * sources arrive (#45). Preserves scroll position and click-target view identity across batches.
+     * Pure incremental-append planner used by {@link #render} to avoid tearing down the {@link
+     * ScrollView} and rebuilding already-visible result cards when additional concurrent sources
+     * arrive (#45). Preserves scroll position and click-target view identity across batches.
      */
     static final class IncrementalResultPlan {
         static final class Diff {
@@ -468,7 +469,9 @@ final class MobileSearchPage {
         }
     }
 
-    /** Immutable snapshot of all saved search groups + active group ID for one subscription scope. */
+    /**
+     * Immutable snapshot of all saved search groups + active group ID for one subscription scope.
+     */
     static final class ScopeSearchGroupState {
         final List<SearchSourceGroup> groups;
         final String activeGroupId;
@@ -853,7 +856,9 @@ final class MobileSearchPage {
         return out;
     }
 
-    /** Encodes fixed search site keys for {@code scopeKey} while preserving other scopes (pure-JVM). */
+    /**
+     * Encodes fixed search site keys for {@code scopeKey} while preserving other scopes (pure-JVM).
+     */
     static String encodePinnedSiteKeysForScope(
             String existingRawJson, String scopeKey, Set<String> siteKeys) {
         String key = (scopeKey == null || scopeKey.trim().isEmpty()) ? "default" : scopeKey.trim();
@@ -931,7 +936,10 @@ final class MobileSearchPage {
         return out;
     }
 
-    /** Filters {@code availableSearchableSites} strictly to {@code effectivePinnedKeys} when non-empty. */
+    /**
+     * Filters {@code availableSearchableSites} strictly to {@code effectivePinnedKeys} when
+     * non-empty.
+     */
     static List<Cms.Site> filterSitesByPinnedSelection(
             List<Cms.Site> availableSearchableSites, Set<String> effectivePinnedKeys) {
         if (availableSearchableSites == null || availableSearchableSites.isEmpty()) {
@@ -1204,10 +1212,10 @@ final class MobileSearchPage {
     }
 
     /**
-     * Pure-JVM site priority ordering matching & outperforming 影视仓 / OK影视:
-     * Tier 0 = preferred site; Tier 1 = healthy fast HTTP/T4 or warm engines (quickSearch=1);
-     * Tier 2 = healthy quickSearch=1 plugin sites; Tier 3 = non-quickSearch sites;
-     * Tier 4 = repeatedly failing/timed-out sites pushed to the tail.
+     * Pure-JVM site priority ordering matching & outperforming 影视仓 / OK影视: Tier 0 = preferred site;
+     * Tier 1 = healthy fast HTTP/T4 or warm engines (quickSearch=1); Tier 2 = healthy quickSearch=1
+     * plugin sites; Tier 3 = non-quickSearch sites; Tier 4 = repeatedly failing/timed-out sites
+     * pushed to the tail.
      */
     static List<Cms.Site> orderSitesForFastSearch(
             List<Cms.Site> sites,
@@ -1310,8 +1318,8 @@ final class MobileSearchPage {
     }
 
     /**
-     * Conservative relevance guard matching 影视仓/OK影视: filters unrelated hot-list spam when a
-     * spider ignores the query, while retaining all genuine fuzzy, sequel, and acronym matches.
+     * Conservative relevance guard matching 影视仓/OK影视: filters unrelated hot-list spam when a spider
+     * ignores the query, while retaining all genuine fuzzy, sequel, and acronym matches.
      */
     static boolean hasAnyKeywordOverlap(String title, String keyword) {
         String q = keyword == null ? "" : keyword.trim();
@@ -1432,6 +1440,7 @@ final class MobileSearchPage {
         PAGE_TOKEN.incrementAndGet();
         QUERY_SEQ.incrementAndGet();
         MobileOnlineSuggest.clearCache();
+        DEPOT_CONFIG_CACHE.clear();
         synchronized (SESSION_LOCK) {
             SITE_SEARCH_CACHE.clear();
             if (activeSession != null) {

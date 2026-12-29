@@ -3119,7 +3119,7 @@ final class SourceController {
             }
         }
         ed.apply();
-        LiveController.clearCatalogCache();
+        LiveController.clearCatalogCache(a);
     }
 
     static void upsertCustomLiveSource(MainActivity a, String name, String url) {
@@ -3180,7 +3180,7 @@ final class SourceController {
                             Prefs.LIVE_SOURCE_OVERRIDES_JSON,
                             LiveQualityPolicy.encodeLiveSourceOverrides(map))
                     .apply();
-            LiveController.clearCatalogCache();
+            LiveController.clearCatalogCache(a);
         }
     }
 
@@ -3229,7 +3229,7 @@ final class SourceController {
                         LiveQualityPolicy.encodeLiveSourceOverrides(map))
                 .apply();
         src.enabled = enabled;
-        LiveController.clearCatalogCache();
+        LiveController.clearCatalogCache(a);
     }
 
     static void updateLiveSource(
@@ -3298,7 +3298,7 @@ final class SourceController {
                         Prefs.LIVE_SOURCE_OVERRIDES_JSON,
                         LiveQualityPolicy.encodeLiveSourceOverrides(map))
                 .apply();
-        LiveController.clearCatalogCache();
+        LiveController.clearCatalogCache(a);
     }
 
     static void removeCustomLiveSource(MainActivity a, LiveCatalog.Source src) {

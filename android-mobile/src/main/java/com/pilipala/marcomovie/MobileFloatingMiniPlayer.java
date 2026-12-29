@@ -17,6 +17,7 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
 import java.util.WeakHashMap;
 
 /**
@@ -1074,6 +1075,7 @@ final class MobileFloatingMiniPlayer {
                         activeDoubanId,
                         activeMediaYear);
         if (a.prefs != null && entry != null) {
+            WatchHistory.attachSourceContext(entry, site, a.config, a.configOrigin);
             WatchHistory.enqueueUpsert(a.historyPersistence(), entry);
             MobileDynamicPill.markPlaybackReturned();
             if (force) {

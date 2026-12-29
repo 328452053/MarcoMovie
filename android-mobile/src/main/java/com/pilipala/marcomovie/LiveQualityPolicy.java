@@ -33,6 +33,112 @@ public final class LiveQualityPolicy {
     public static final String MERGED_SOURCE_URL = "marcomovie://live-merged";
     public static final String MERGED_SOURCE_NAME = "智能聚合 · 高清优选";
     public static final int DEFAULT_STALL_SWITCH_SECONDS = 5;
+
+    public interface LatencyBadgeLookup {
+        String lookup(String url);
+    }
+
+    private static volatile LatencyBadgeLookup latencyBadgeLookup;
+
+    public static void setLatencyBadgeLookup(LatencyBadgeLookup lookup) {
+        latencyBadgeLookup = lookup;
+    }
+
+    private static final Pattern WEB_LIVE_DIRECT_EXT =
+            Pattern.compile(
+                    "(?i).*\\.(m3u8|m3u|flv|ts|m2ts|mpd|mp4|mkv|webm|mov|avi|aac|mp3|m4a)([?&#].*)?$");
+    private static final Pattern WEB_LIVE_HTML_PAGE_EXT =
+            Pattern.compile("(?i)^https?://[^\\s]+\\.s?html?([?#].*)?$");
+
+    public static boolean isWebLiveScheme(String rawUrl) {
+        if (rawUrl == null) return false;
+        String u = rawUrl.trim();
+        return u.regionMatches(true, 0, "webview://", 0, 10)
+                || u.regionMatches(true, 0, "web://", 0, 6)
+                || u.regionMatches(true, 0, "wv://", 0, 5);
+    }
+
+    public static boolean isWebLiveOptionMap(Map<String, String> opts) {
+        if (opts == null || opts.isEmpty()) return false;
+        for (Map.Entry<String, String> e : opts.entrySet()) {
+            if (e.getKey() == null || e.getValue() == null) continue;
+            String k = e.getKey().trim().toLowerCase(Locale.ROOT);
+            String v = e.getValue().trim().toLowerCase(Locale.ROOT);
+            if (("playertype".equals(k)
+                            || "player_type".equals(k)
+                            || "type".equals(k)
+                            || "parse".equals(k))
+                    && ("webview".equals(v) || "web".equals(v) || "h5".equals(v))) {
+                return true;
+            }
+            if ("webview".equals(k) && ("1".equals(v) || "true".equals(v) || "yes".equals(v))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static String unwrapWebLiveHttpUrl(String rawUrl) {
+        if (rawUrl == null) return "";
+        String u = rawUrl.trim();
+        if (u.isEmpty()) return "";
+        if (u.regionMatches(true, 0, "webview://", 0, 10)) {
+            u = u.substring(10).trim();
+        } else if (u.regionMatches(true, 0, "web://", 0, 6)) {
+            u = u.substring(6).trim();
+        } else if (u.regionMatches(true, 0, "wv://", 0, 5)) {
+            u = u.substring(5).trim();
+        }
+        int hash = u.indexOf('#');
+        if (hash >= 0) {
+            String frag = u.substring(hash + 1).trim().toLowerCase(Locale.ROOT);
+            if ("webview".equals(frag) || frag.startsWith("webview&")) {
+                u = u.substring(0, hash).trim();
+            }
+        }
+        if (u.isEmpty()) return "";
+        if (u.startsWith("//")) {
+            u = "https:" + u;
+        } else if (!u.regionMatches(true, 0, "http://", 0, 7)
+                && !u.regionMatches(true, 0, "https://", 0, 8)
+                && !u.contains("://")
+                && u.indexOf('.') > 0) {
+            u = "https://" + u;
+        }
+        return Cms.isHttp(u) ? u : "";
+    }
+
+    public static boolean isWebLiveStream(
+            String rawUrl, Map<String, String> streamOptions, Map<String, String> channelOptions) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+        String u = rawUrl.trim();
+        if (isWebLiveScheme(u)) return true;
+        if (isMulticastUrl(u) || isEmbyLiveUrl(u)) {
+            return false;
+        }
+        if (isWebLiveOptionMap(streamOptions) || isWebLiveOptionMap(channelOptions)) {
+            return Cms.isHttp(unwrapWebLiveHttpUrl(u));
+        }
+        if (!Cms.isHttp(u)) return false;
+        String lower = u.toLowerCase(Locale.ROOT);
+        if (lower.endsWith("#webview")
+                || lower.contains("#webview&")
+                || lower.contains("?webview=1")) {
+            return true;
+        }
+        if (WEB_LIVE_DIRECT_EXT.matcher(u).matches()) return false;
+        if (lower.contains("/udp/")
+                || lower.contains("/rtp/")
+                || lower.contains("127.0.0.1")
+                || lower.contains("localhost")
+                || lower.contains(".m3u8")
+                || lower.contains(".flv")
+                || lower.contains("plTV/8888")) {
+            return false;
+        }
+        return WEB_LIVE_HTML_PAGE_EXT.matcher(u).matches();
+    }
+
     public static final int MIN_STALL_SWITCH_SECONDS = 2;
     public static final int MAX_STALL_SWITCH_SECONDS = 60;
     private static final int MAX_METRICS_ENTRIES = 400;
@@ -795,7 +901,7 @@ public final class LiveQualityPolicy {
             tags.add(isMulticastUrl(effectiveUrl) ? "组播(需udpxy)" : "组播单播");
         } else if (isEmbyLiveUrl(rawUrl)) {
             if (!upperBase.contains("EMBY")) tags.add("Emby直连");
-        } else if (MobileWebLivePlayer.isWebLiveStream(rawUrl, stream.options, null)) {
+        } else if (isWebLiveStream(rawUrl, stream.options, null)) {
             if (!upperBase.contains("网页") && !upperBase.contains("WEB")) {
                 tags.add("官方网页源");
             }
@@ -815,8 +921,9 @@ public final class LiveQualityPolicy {
                 tags.add(qTag);
             }
         }
-        String latencyBadge = FastStreamRacer.formatLatencyBadge(effectiveUrl);
-        if (!latencyBadge.isEmpty()) {
+        LatencyBadgeLookup lookup = latencyBadgeLookup;
+        String latencyBadge = lookup == null ? "" : lookup.lookup(effectiveUrl);
+        if (latencyBadge != null && !latencyBadge.isEmpty()) {
             tags.add(latencyBadge);
         }
         for (String tag : tags) {
@@ -1272,9 +1379,6 @@ public final class LiveQualityPolicy {
         }
         String legU = legacyUrl == null ? "" : legacyUrl.trim();
         if (!parsedValidJsonArray && !legU.isEmpty() && seenUrls.add(legU)) {
-            String legN = legacyName == null ? "" : legacyName.trim();
-            out.add(0, new CustomLiveSource(legN.isEmpty() ? "自定义直播源" : legN, legU, true));
-        } else if (parsedValidJsonArray && out.isEmpty() && !legU.isEmpty() && seenUrls.add(legU)) {
             String legN = legacyName == null ? "" : legacyName.trim();
             out.add(0, new CustomLiveSource(legN.isEmpty() ? "自定义直播源" : legN, legU, true));
         }

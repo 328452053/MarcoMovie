@@ -104,18 +104,45 @@ final class LiveController {
 
     private LiveController() {}
 
+    static final int MAX_MERGED_LIVE_SOURCES = 16;
+
     static int catalogRevision() {
         return CATALOG_REVISION.get();
     }
 
+    static void initSnapshotDir(android.content.Context ctx) {
+        if (ctx == null || lastSnapshotDir != null) return;
+        try {
+            File cacheBase = ctx.getCacheDir();
+            if (cacheBase != null) {
+                lastSnapshotDir = new File(cacheBase, SNAPSHOT_DIR_NAME);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     static void clearCatalogCache() {
+        clearCatalogCache(null);
+    }
+
+    static void clearCatalogCache(android.content.Context ctx) {
         synchronized (CATALOG_CACHE) {
             CATALOG_CACHE.clear();
         }
         LiveEpgService.clearCache();
         LiveQualityPolicy.clearCanonicalNameCache();
         CATALOG_REVISION.incrementAndGet();
-        final File dir = lastSnapshotDir;
+        File targetDir = lastSnapshotDir;
+        if (targetDir == null && ctx != null) {
+            try {
+                File cacheBase = ctx.getCacheDir();
+                if (cacheBase != null) {
+                    targetDir = new File(cacheBase, SNAPSHOT_DIR_NAME);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        final File dir = targetDir;
         if (dir != null) {
             LIVE_EXECUTOR.execute(() -> deleteSnapshotFiles(dir));
         }
@@ -164,13 +191,13 @@ final class LiveController {
         return url + "@" + pluginKey + "@" + name + "@" + origin + "@" + inlineSig;
     }
 
-    private static String sourceFingerprint(MainActivity a, LiveCatalog.Source source) {
+    static String sourceFingerprint(MainActivity a, LiveCatalog.Source source) {
         if (source == null) return "";
         String url = source.url != null ? source.url : "";
         if (LiveQualityPolicy.MERGED_SOURCE_URL.equals(url)) {
             List<LiveCatalog.Source> raw = rawSourcesFor(a);
             StringBuilder sb = new StringBuilder(url);
-            int cap = Math.min(raw.size(), 6);
+            int cap = Math.min(raw.size(), MAX_MERGED_LIVE_SOURCES);
             for (int i = 0; i < cap; i++) {
                 LiveCatalog.Source item = raw.get(i);
                 if (item == null) continue;
@@ -681,7 +708,7 @@ final class LiveController {
         try {
             if (LiveQualityPolicy.MERGED_SOURCE_URL.equals(source.url)) {
                 final List<LiveCatalog.Source> all = rawSourcesFor(a);
-                final int cap = Math.min(all.size(), 6);
+                final int cap = Math.min(all.size(), MAX_MERGED_LIVE_SOURCES);
                 if (cap == 0) throw new IOException("当前没有可用的直播源");
                 final LiveCatalog.Catalog[] results = new LiveCatalog.Catalog[cap];
                 final Exception[] firstError = {null};

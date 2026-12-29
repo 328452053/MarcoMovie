@@ -14,6 +14,7 @@ import android.graphics.drawable.LayerDrawable;
 import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
+
 import com.pilipala.marcomovie.hud.PlaybackStateProbe;
 import com.pilipala.marcomovie.hud.PlayerHudPrefs;
 import com.pilipala.marcomovie.hud.SkipCountdownPill;
@@ -2871,9 +2872,7 @@ final class PlaybackControls {
         dlgRef[0] = openMobilePlayerSheet(title, body);
     }
 
-    /**
-     * Unified 3-in-1 Mobile Subtitle Sheet: [内封/外挂轨 | 在线字幕搜索 | AI 双语字幕] + [样式调校] footer.
-     */
+    /** Unified 3-in-1 Mobile Subtitle Sheet: [内封/外挂轨 | 在线字幕搜索 | AI 双语字幕] + [样式调校] footer. */
     void showMobileSubtitleSheet() {
         showMobileSubtitleSheet(0);
     }
@@ -3332,7 +3331,8 @@ final class PlaybackControls {
         if (!AiAssistantService.isConfigured(a)) {
             String hintMsg =
                     AiBetaGate.isUnlocked(a)
-                            ? "尚未配置 AI 模型凭据。请前往「设置 → 媒体库、刮削与 AI」填写 API Key 或登录 OpenRouter 账号后，即可为整集在线字幕实时生成滑动窗口双语译文。"
+                            ? "尚未配置 AI 模型凭据。请前往「设置 → 媒体库、刮削与 AI」填写 API Key 或登录 OpenRouter"
+                                    + " 账号后，即可为整集在线字幕实时生成滑动窗口双语译文。"
                             : "AI 全片双语字幕属于「AI 观影实验室」内测功能。请前往「设置 → 媒体库、刮削与 AI」输入内测口令开启。";
             TextView hint = a.text(hintMsg, 12.5f, 0xFFB8C0CE);
             hint.setLineSpacing(a.dp(4), 1f);
@@ -4360,7 +4360,10 @@ final class PlaybackControls {
         dlgRef[0] = openMobilePlayerSheet("画面与音轨", body, this::showMobileMoreSheet);
     }
 
-    /** Level 2 — Corner HUD switches (one-click master off incl. battery & TV-style progress), position & slim bar. */
+    /**
+     * Level 2 — Corner HUD switches (one-click master off incl. battery & TV-style progress),
+     * position & slim bar.
+     */
     private void showMobileHudDisplaySubSheet() {
         final boolean live = "live".equals(site.key);
         final Dialog[] dlgRef = new Dialog[1];
@@ -5524,7 +5527,6 @@ final class PlaybackControls {
                     }
                     if (crossSearchIndex >= 0 && i == crossSearchIndex) {
                         clearSleepTimerOnLeave();
-                        a.leavePlayback();
                         a.crossSearch(Cms.searchTitle(video));
                         return;
                     }

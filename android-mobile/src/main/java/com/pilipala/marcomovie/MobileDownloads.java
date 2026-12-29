@@ -1,7 +1,7 @@
 package com.pilipala.marcomovie;
 
-import android.graphics.drawable.GradientDrawable;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -11,6 +11,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
 import java.io.File;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -23,10 +24,9 @@ import java.util.Set;
 
 /**
  * Phone and tablet offline download UI (Day/Night {@link MobileTheme} + {@link MobileIcons} +
- * {@link MobileBottomSheet} + {@link MobileMotion}):
- * - Live offline download list under {@code 我的 → 下载管理}
- * - Batch episode download sheet opened from {@link MobileDetailScreen} with dynamic header reset
- *   (hidden when 0 episodes selected) and destructive deletion confirmation.
+ * {@link MobileBottomSheet} + {@link MobileMotion}): - Live offline download list under {@code 我的 →
+ * 下载管理} - Batch episode download sheet opened from {@link MobileDetailScreen} with dynamic header
+ * reset (hidden when 0 episodes selected) and destructive deletion confirmation.
  */
 final class MobileDownloads {
     private static final java.util.WeakHashMap<View, MobileDownloads> ACTIVE_VIEWS =
@@ -322,15 +322,39 @@ final class MobileDownloads {
         }
     }
 
-    /** Opens the download manager inside an expandable bottom sheet that pulls up into a full-screen page. */
+    private static java.lang.ref.WeakReference<MobileBottomSheet.SheetHandle>
+            activeDownloadSheetHandle;
+
+    static void dismissActiveSheet(MainActivity a) {
+        java.lang.ref.WeakReference<MobileBottomSheet.SheetHandle> ref = activeDownloadSheetHandle;
+        activeDownloadSheetHandle = null;
+        MobileBottomSheet.SheetHandle handle = ref != null ? ref.get() : null;
+        if (handle != null && handle.dialog != null) {
+            try {
+                if (handle.dialog.isShowing()) handle.dialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (a != null) {
+            MobileBottomSheet.dismissAllActive(a);
+        }
+    }
+
+    /**
+     * Opens the download manager inside an expandable bottom sheet that pulls up into a full-screen
+     * page.
+     */
     static void showSheet(final MainActivity a) {
         if (a == null || a.isFinishing()) return;
+        dismissActiveSheet(null);
         LinearLayout content = a.vertical();
         content.setTag("my-downloads");
         content.setPadding(0, a.dp(4), 0, a.dp(12));
         render(a, content);
-        MobileBottomSheet.showExpandableHandle(
-                a, "下载管理", "管理已缓存与下载中的离线影片", null, null, content, true);
+        activeDownloadSheetHandle =
+                new java.lang.ref.WeakReference<>(
+                        MobileBottomSheet.showExpandableHandle(
+                                a, "下载管理", "管理已缓存与下载中的离线影片", null, null, content, true));
     }
 
     /** Renders the download list into the Library tab and keeps it refreshed while visible. */
@@ -1180,7 +1204,9 @@ final class MobileDownloads {
         return episode;
     }
 
-    /** Plays a finished download offline through the regular player page with WatchHistory resume. */
+    /**
+     * Plays a finished download offline through the regular player page with WatchHistory resume.
+     */
     static void play(MainActivity a, DownloadManager.Task t) {
         play(a, t, -1);
     }
@@ -1191,6 +1217,7 @@ final class MobileDownloads {
             a.toast("下载文件不存在，可能已被删除");
             return;
         }
+        dismissActiveSheet(a);
         MobileFloatingMiniPlayer.closeIfActive(a, true);
         Cms.Site site = new Cms.Site();
         site.key = DOWNLOAD_SITE_KEY;
@@ -1310,8 +1337,8 @@ final class MobileDownloads {
     }
 
     /**
-     * Lets the user pick episodes of one line. When {@code preselectDefault} is {@code false}
-     * (e.g. detail screen is awaiting explicit re-selection), starts with 0 episodes selected.
+     * Lets the user pick episodes of one line. When {@code preselectDefault} is {@code false} (e.g.
+     * detail screen is awaiting explicit re-selection), starts with 0 episodes selected.
      */
     static void pick(
             MainActivity a,

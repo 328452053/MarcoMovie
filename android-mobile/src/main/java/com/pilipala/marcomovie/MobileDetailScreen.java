@@ -30,6 +30,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -43,14 +44,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Immersive Mobile & Tablet Video Detail Screen (Day/Night {@link MobileTheme} +
- * {@link MobileIcons} + {@link MobileMotion}):
- * - Full-bleed poster hero at physical screen top with a persistent cinematic dark scrim so white
- *   hero typography, metadata pills, and floating vector controls stay crisp over any artwork
- * - Rounded Day/Night lower content surface ({@code bgCanvas} / borderless {@code bgCard} &
- *   {@code bgSubtle}) with animated synopsis expand/collapse, heart pop-bounce, progressive
- *   single-episode decluttering (hides sort/all-episodes on single-episode movies), smart
- *   single-line source pill, and scroll-preserving line/episode switching.
+ * Immersive Mobile & Tablet Video Detail Screen (Day/Night {@link MobileTheme} + {@link
+ * MobileIcons} + {@link MobileMotion}): - Full-bleed poster hero at physical screen top with a
+ * persistent cinematic dark scrim so white hero typography, metadata pills, and floating vector
+ * controls stay crisp over any artwork - Rounded Day/Night lower content surface ({@code bgCanvas}
+ * / borderless {@code bgCard} & {@code bgSubtle}) with animated synopsis expand/collapse, heart
+ * pop-bounce, progressive single-episode decluttering (hides sort/all-episodes on single-episode
+ * movies), smart single-line source pill, and scroll-preserving line/episode switching.
  */
 final class MobileDetailScreen {
     private MobileDetailScreen() {}
@@ -145,12 +145,20 @@ final class MobileDetailScreen {
         String cd = WatchHistory.sanitizeDoubanId(doubanId);
         String cy = WatchHistory.sanitizeMediaYear(mediaYear);
         if (ct.isEmpty() && cd.isEmpty() && cy.isEmpty()) return;
-        WatchHistory.enqueueEnrichIdentity(a.historyPersistence(), site.key, video.id, ct, cd, cy);
+        String targetHistorySiteKey =
+                (a.playingBookmark != null
+                                && WatchHistory.matchesSite(a.playingBookmark, site)
+                                && a.playingBookmark.site != null
+                                && !a.playingBookmark.site.isEmpty())
+                        ? a.playingBookmark.site
+                        : site.key;
+        WatchHistory.enqueueEnrichIdentity(
+                a.historyPersistence(), targetHistorySiteKey, video.id, ct, cd, cy);
         if (a.inlinePlayer != null && !isInlinePlayerClosed(a.inlinePlayer)) {
             a.inlinePlayer.updateCanonicalIdentity(ct, cd, cy);
         }
         if (a.playingBookmark != null
-                && Objects.equals(a.playingBookmark.site, site.key)
+                && WatchHistory.matchesSite(a.playingBookmark, site)
                 && Objects.equals(a.playingBookmark.id, video.id)) {
             if (!ct.isEmpty()) a.playingBookmark.tmdbKey = ct;
             if (!cd.isEmpty()) a.playingBookmark.doubanId = cd;
@@ -672,6 +680,8 @@ final class MobileDetailScreen {
         final Runnable rebindArtworkAndLogo;
         final boolean[] loadingDetached;
         MobilePostureLayout.Spec activeSpec;
+        MobileDetailRoutePicker.SourceApplier routeApplier;
+        MobileDetailRoutePicker.StatusObserver routeObserver;
         int currentLayoutKind = -1;
         int lastTitleMaxWidthPx = 0;
         int lastHeroStageWidthPx = 0;
@@ -2897,7 +2907,9 @@ final class MobileDetailScreen {
         }
     }
 
-    /** Pure-JVM progressive-disclosure policy: hide sort & all-episodes grid on 1-episode titles. */
+    /**
+     * Pure-JVM progressive-disclosure policy: hide sort & all-episodes grid on 1-episode titles.
+     */
     static boolean shouldShowMultiEpisodeTools(int episodeCount) {
         return episodeCount > 1;
     }
@@ -3447,6 +3459,25 @@ final class MobileDetailScreen {
             }
         }
         host.generation = a.generation;
+        if (activeRouteSession != null && activeRouteSession.canReviveForHost(a)) {
+            activeRouteSession.rebindToHostGeneration(a.generation);
+            final MobileDetailRoutePicker.DetailRouteSession resumedSession = activeRouteSession;
+            synchronized (a.pageRequests) {
+                a.pageRequests.add(
+                        new java.util.concurrent.FutureTask<Void>(() -> {}, null) {
+                            @Override
+                            public boolean cancel(boolean mayInterruptIfRunning) {
+                                if (a.fullscreenInlineReturn != null
+                                        || (a.current != null && a.current.player)) {
+                                    resumedSession.pauseBackgroundWavesForPlayback();
+                                } else {
+                                    resumedSession.cancelAll();
+                                }
+                                return super.cancel(mayInterruptIfRunning);
+                            }
+                        });
+            }
+        }
         a.root = host.root;
         a.setContentView(host.root);
         a.watchRootLayout(host.root);
@@ -3758,12 +3789,11 @@ final class MobileDetailScreen {
     }
 
     /**
-     * Full-screen portrait backdrop canvas that renders:
-     * 1. Day/Night semantic {@code bgCanvas} below the poster hero
-     * 2. Full-bleed poster from physical y=0 with cinematic dark top & bottom readability scrims
-     *    so white overlay titles and floating nav buttons remain sharp over any poster artwork
-     * 3. Smooth scroll-driven blur & seamless poster-edge color diffusion when scrolling into the
-     *    episode list (zero abrupt horizontal cutoff into pure white).
+     * Full-screen portrait backdrop canvas that renders: 1. Day/Night semantic {@code bgCanvas}
+     * below the poster hero 2. Full-bleed poster from physical y=0 with cinematic dark top & bottom
+     * readability scrims so white overlay titles and floating nav buttons remain sharp over any
+     * poster artwork 3. Smooth scroll-driven blur & seamless poster-edge color diffusion when
+     * scrolling into the episode list (zero abrupt horizontal cutoff into pure white).
      */
     static final class PortraitBackdropView extends View {
         private final MainActivity a;
@@ -4161,8 +4191,8 @@ final class MobileDetailScreen {
 
     /**
      * Hidden ImageView hook passed to {@code a.poster(url, proxyImage, true)} so whenever
-     * MainActivity's artwork loader finishes decoding the poster Bitmap, it feeds
-     * {@link PortraitBackdropView}.
+     * MainActivity's artwork loader finishes decoding the poster Bitmap, it feeds {@link
+     * PortraitBackdropView}.
      */
     /**
      * Resolution-monotone gate for detail posters: prevents a slower low-resolution CMS thumbnail
@@ -4311,8 +4341,8 @@ final class MobileDetailScreen {
     /**
      * Pure-JVM episode number resolution for matching per-episode TMDB stills, titles, and
      * overviews even when a line is sorted newest-first, offset, or uses netdisk prefixes such as
-     * {@code 【韩剧】 01} / {@code [1.74GB] F- 01.mp4} / {@code [LIBVIO]求婚大作战日版02}. Returns
-     * {@code -1} for previews/extras.
+     * {@code 【韩剧】 01} / {@code [1.74GB] F- 01.mp4} / {@code [LIBVIO]求婚大作战日版02}. Returns {@code -1}
+     * for previews/extras.
      */
     static int resolveEpisodeNumberForStill(Cms.Episode ep, int posIdx, int offset) {
         return resolveEpisodeNumberForStill(ep, posIdx, offset, "");
@@ -4642,6 +4672,22 @@ final class MobileDetailScreen {
             cropMatrix.postTranslate(dx, dy);
             setImageMatrix(cropMatrix);
         }
+    }
+
+    private static boolean isDetailSessionActive(
+            MainActivity a,
+            DetailPostureHost host,
+            int initialTicket,
+            MainActivity.Screen initialScreen) {
+        if (a == null || a.isFinishing()) return false;
+        if (host != null
+                && sActiveHost.get() == host
+                && host.generation == a.generation
+                && a.current != null
+                && a.current.mobileDetail) {
+            return true;
+        }
+        return initialTicket == a.generation && a.current == initialScreen;
     }
 
     static void show(MainActivity a, Cms.Site s, Cms.Video listing, Cms.Video ready) {
@@ -5866,7 +5912,7 @@ final class MobileDetailScreen {
         WatchHistory.Entry initBm = null;
         for (WatchHistory.Entry entry : a.watchHistory()) {
             if (entry != null
-                    && Objects.equals(entry.site, s.key)
+                    && WatchHistory.matchesSite(entry, s)
                     && Objects.equals(entry.id, listing.id)) {
                 initBm = entry;
                 break;
@@ -5874,7 +5920,7 @@ final class MobileDetailScreen {
         }
         if (a.historyFallbackBookmark != null
                 && !sameHistoryTitle(a.historyFallbackBookmark.title, listing.title)
-                && !(Objects.equals(a.historyFallbackBookmark.site, s.key)
+                && !(WatchHistory.matchesSite(a.historyFallbackBookmark, s)
                         && Objects.equals(a.historyFallbackBookmark.id, listing.id))) {
             a.historyFallbackBookmark = null;
         }
@@ -5898,10 +5944,12 @@ final class MobileDetailScreen {
 
         final Runnable syncSourceTopPillLabel =
                 () -> {
-                    if (a.isFinishing() || ticket != a.generation || a.current != screen) return;
+                    if (!isDetailSessionActive(a, hostRef[0], ticket, screen)) return;
                     Cms.Site curS = activeSiteRef[0];
                     Cms.Video curV = activeVideoRef[0];
-                    MobileDetailRoutePicker.DetailRouteSession rs = routeSessionRef[0];
+                    MobileDetailRoutePicker.DetailRouteSession rs =
+                            activeRouteSession != null ? activeRouteSession : routeSessionRef[0];
+                    int depotCnt = (rs != null && rs.depots != null) ? rs.depots.size() : 0;
                     int matchedSrcCount = rs == null ? 0 : rs.totalMatchedSourcesAllDepots();
                     String baseLabel;
                     if (curV != null
@@ -5921,6 +5969,24 @@ final class MobileDetailScreen {
                         sourceTopBtn.setText(baseLabel);
                     }
                     srcDownIcon.setVisibility(View.VISIBLE);
+                    View deckDepotCap =
+                            a.root == null
+                                    ? null
+                                    : a.root.findViewWithTag("detail-route-depot-caption");
+                    if (deckDepotCap instanceof TextView) {
+                        ((TextView) deckDepotCap)
+                                .setText(depotCnt > 1 ? ("仓库 (" + depotCnt + ")") : "仓库");
+                    }
+                    View deckDepotLbl =
+                            a.root == null
+                                    ? null
+                                    : a.root.findViewWithTag("detail-route-depot-lbl");
+                    if (deckDepotLbl instanceof TextView && rs != null) {
+                        MobileDetailRoutePicker.DepotState curDs = rs.stateFor(rs.activeDepotId());
+                        if (curDs != null && curDs.option != null) {
+                            ((TextView) deckDepotLbl).setText(curDs.option.name);
+                        }
+                    }
                     View deckSrcCap =
                             a.root == null
                                     ? null
@@ -6011,8 +6077,7 @@ final class MobileDetailScreen {
                     syncFavStyle.run();
                     final Runnable refreshBinding =
                             () -> {
-                                if (ticket != a.generation
-                                        || a.current != screen
+                                if (!isDetailSessionActive(a, hostRef[0], ticket, screen)
                                         || v != activeVideoRef[0]) return;
                                 binding[0] = MobileSeriesScrape.load(a, curSite, v);
                                 ratingState.tmdbScore = 0.0;
@@ -6637,7 +6702,7 @@ final class MobileDetailScreen {
                                     a.historyFallbackBookmark);
                     if (a.historyFallbackBookmark != null) {
                         boolean fbMatches =
-                                (Objects.equals(a.historyFallbackBookmark.site, curSite.key)
+                                (WatchHistory.matchesSite(a.historyFallbackBookmark, curSite)
                                                 && (Objects.equals(
                                                                 a.historyFallbackBookmark.id, v.id)
                                                         || sameSiteHistoryRetried[0]))
@@ -6664,13 +6729,13 @@ final class MobileDetailScreen {
                     }
                     if (bookmark == null
                             && openingBookmark != null
-                            && (Objects.equals(openingBookmark.site, curSite.key)
+                            && (WatchHistory.matchesSite(openingBookmark, curSite)
                                     || sameHistoryTitle(openingBookmark.title, v.title))) {
                         bookmark = openingBookmark;
                     }
                     final WatchHistory.Entry remembered = bookmark;
                     final boolean rememberedFromCrossSource =
-                            remembered != null && !Objects.equals(remembered.site, curSite.key);
+                            remembered != null && !WatchHistory.matchesSite(remembered, curSite);
 
                     // Reset per-presentation user-selection state so a vanished original drive
                     // prompts re-selection until the user explicitly chooses another line/episode.
@@ -7144,187 +7209,176 @@ final class MobileDetailScreen {
                     syncSourceTopPillLabel.run();
                 };
 
+        final MobileDetailRoutePicker.SourceApplier mainRouteApplier =
+                (pickedSite, pickedVideo, pickedLineIdx, userInitiated) -> {
+                    if (!isDetailSessionActive(a, hostRef[0], ticket, screen)
+                            || pickedSite == null
+                            || pickedVideo == null) {
+                        return;
+                    }
+                    boolean wasInlinePlaying =
+                            a.inlinePlayer != null && !isInlinePlayerClosed(a.inlinePlayer);
+                    if (wasInlinePlaying && CrossSourceHistoryMerger.isEnabled(a)) {
+                        WatchHistory.Entry liveSnap = a.inlinePlayer.snapshotCurrentBookmark();
+                        a.inlinePlayer.flushHistoryProgress();
+                        if (liveSnap != null) {
+                            a.historyFallbackBookmark = liveSnap;
+                        }
+                    }
+                    activeSiteRef[0] = pickedSite;
+                    sourceTopBtn.setText(
+                            MobileDetailRoutePicker.cleanSiteDisplayName(pickedSite.name));
+                    syncFavStyle.run();
+                    if (pickedLineIdx >= 0
+                            && pickedVideo.lines != null
+                            && pickedLineIdx < pickedVideo.lines.size()) {
+                        requestedSwitchLineIdx[0] = pickedLineIdx;
+                        requestedSwitchLineRef[0] = pickedVideo.lines.get(pickedLineIdx);
+                    } else {
+                        requestedSwitchLineIdx[0] = -1;
+                        requestedSwitchLineRef[0] = null;
+                    }
+                    try {
+                        present.accept(pickedVideo);
+                    } catch (Exception e) {
+                        AppLog.w("MobileDetailScreen", "apply switched source failed", e);
+                    }
+                    syncSourceTopPillLabel.run();
+                    if (userInitiated) {
+                        PrimaryPlayAction switchedAction = latestResolvedActionRef[0];
+                        String cleanSiteName =
+                                MobileDetailRoutePicker.cleanSiteDisplayName(pickedSite.name);
+                        if (wasInlinePlaying
+                                && CrossSourceHistoryMerger.isEnabled(a)
+                                && switchedAction != null
+                                && !switchedAction.requiresReselection
+                                && switchedAction.line != null
+                                && switchedAction.episode != null) {
+                            int carryMs = Math.max(0, switchedAction.resumePositionMs);
+                            a.resumeAt = carryMs;
+                            handleDetailEpisodeTap(
+                                    a,
+                                    pickedSite,
+                                    pickedVideo,
+                                    switchedAction.line,
+                                    switchedAction.episode,
+                                    switchedAction.episodeIndex + 1,
+                                    true);
+                            if (carryMs >= 5000) {
+                                a.toast(
+                                        "已换源至「"
+                                                + cleanSiteName
+                                                + "」· 从 "
+                                                + PlaybackController.formatTime(carryMs)
+                                                + " 继续");
+                            } else {
+                                a.toast("已换源至「" + cleanSiteName + "」");
+                            }
+                            return;
+                        }
+                        String lineSuffix =
+                                pickedLineIdx >= 0
+                                                && switchedAction != null
+                                                && switchedAction.line != null
+                                                && switchedAction.line.name != null
+                                                && !switchedAction.line.name.isEmpty()
+                                        ? (" · " + switchedAction.line.name)
+                                        : (pickedLineIdx >= 0
+                                                        && pickedVideo.lines != null
+                                                        && pickedLineIdx < pickedVideo.lines.size()
+                                                ? (" · "
+                                                        + pickedVideo.lines.get(pickedLineIdx).name)
+                                                : (" · "
+                                                        + (pickedVideo.lines == null
+                                                                ? 0
+                                                                : pickedVideo.lines.size())
+                                                        + "条线路"));
+                        String resumeSuffix =
+                                switchedAction != null && switchedAction.resumePositionMs >= 5000
+                                        ? (" · 可从 "
+                                                + PlaybackController.formatTime(
+                                                        switchedAction.resumePositionMs)
+                                                + " 继续")
+                                        : "";
+                        a.toast("已切换至「" + cleanSiteName + "」" + lineSuffix + resumeSuffix);
+                    }
+                };
+        final MobileDetailRoutePicker.StatusObserver mainRouteObserver =
+                new MobileDetailRoutePicker.StatusObserver() {
+                    @Override
+                    public void onRouteSessionChanged(
+                            MobileDetailRoutePicker.DetailRouteSession session) {
+                        if (!isDetailSessionActive(a, hostRef[0], ticket, screen)) return;
+                        syncSourceTopPillLabel.run();
+                        if (!loadingDetached[0]) {
+                            MobileDetailRoutePicker.DepotState st =
+                                    session.stateFor(session.activeDepotId());
+                            if (st != null && st.searching && st.totalCount > 0) {
+                                loadingState.setText(
+                                        "正在「"
+                                                + st.option.name
+                                                + "」并发搜索《"
+                                                + listing.title
+                                                + "》各线路 ("
+                                                + st.completedCount
+                                                + "/"
+                                                + st.totalCount
+                                                + ")…");
+                            } else if (st != null && st.configLoading) {
+                                loadingState.setText("正在加载子仓「" + st.option.name + "」并拉取匹配线路…");
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void onCuratedStreamExhausted(
+                            MobileDetailRoutePicker.DetailRouteSession session) {
+                        if (!isDetailSessionActive(a, hostRef[0], ticket, screen)
+                                || loadingDetached[0]) return;
+                        loadingState.setText("您已添加的订阅源中暂未找到《" + listing.title + "》的播放资源");
+                        detailsBody.removeAllViews();
+                        LinearLayout ctaRow = a.row();
+                        ctaRow.setGravity(Gravity.CENTER);
+
+                        TextView pickerCta = a.text("切换子仓 / 片源", 13.5f, p.accentOnFill);
+                        pickerCta.setTag("detail-empty-route-picker");
+                        pickerCta.setTypeface(null, Typeface.BOLD);
+                        pickerCta.setGravity(Gravity.CENTER);
+                        pickerCta.setPadding(a.dp(18), a.dp(10), a.dp(18), a.dp(10));
+                        pickerCta.setBackground(MobileTheme.accentPillBg(a, 999));
+                        MobileMotion.bindPress(pickerCta, 0.94f);
+                        pickerCta.setOnClickListener(
+                                v -> {
+                                    if (openRoutePopoverRef[0] != null) {
+                                        openRoutePopoverRef[0].run();
+                                    }
+                                });
+                        ctaRow.addView(pickerCta, new LinearLayout.LayoutParams(-2, -2));
+
+                        TextView searchCta =
+                                a.text("全源手动搜索", 13.5f, MobileTheme.ceramicControlInk(p));
+                        searchCta.setTypeface(null, Typeface.BOLD);
+                        searchCta.setGravity(Gravity.CENTER);
+                        searchCta.setPadding(a.dp(18), a.dp(10), a.dp(18), a.dp(10));
+                        searchCta.setBackground(MobileTheme.ceramicControlBg(a, 999f));
+                        MobileMotion.bindPress(searchCta, 0.94f);
+                        searchCta.setOnClickListener(
+                                v -> MobileRootShell.openSearch(a, listing.title));
+                        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-2, -2);
+                        slp.leftMargin = a.dp(10);
+                        ctaRow.addView(searchCta, slp);
+
+                        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+                        detailsBody.addView(ctaRow, rlp);
+                    }
+                };
+        if (hostRef[0] != null) {
+            hostRef[0].routeApplier = mainRouteApplier;
+            hostRef[0].routeObserver = mainRouteObserver;
+        }
         final MobileDetailRoutePicker.DetailRouteSession routeSession =
                 new MobileDetailRoutePicker.DetailRouteSession(
-                        a,
-                        ticket,
-                        listing,
-                        (pickedSite, pickedVideo, pickedLineIdx, userInitiated) -> {
-                            if (a.isFinishing()
-                                    || ticket != a.generation
-                                    || a.current != screen
-                                    || pickedSite == null
-                                    || pickedVideo == null) {
-                                return;
-                            }
-                            boolean wasInlinePlaying =
-                                    a.inlinePlayer != null && !isInlinePlayerClosed(a.inlinePlayer);
-                            if (wasInlinePlaying && CrossSourceHistoryMerger.isEnabled(a)) {
-                                WatchHistory.Entry liveSnap =
-                                        a.inlinePlayer.snapshotCurrentBookmark();
-                                a.inlinePlayer.flushHistoryProgress();
-                                if (liveSnap != null) {
-                                    a.historyFallbackBookmark = liveSnap;
-                                }
-                            }
-                            activeSiteRef[0] = pickedSite;
-                            sourceTopBtn.setText(
-                                    MobileDetailRoutePicker.cleanSiteDisplayName(pickedSite.name));
-                            syncFavStyle.run();
-                            if (pickedLineIdx >= 0
-                                    && pickedVideo.lines != null
-                                    && pickedLineIdx < pickedVideo.lines.size()) {
-                                requestedSwitchLineIdx[0] = pickedLineIdx;
-                                requestedSwitchLineRef[0] = pickedVideo.lines.get(pickedLineIdx);
-                            } else {
-                                requestedSwitchLineIdx[0] = -1;
-                                requestedSwitchLineRef[0] = null;
-                            }
-                            try {
-                                present.accept(pickedVideo);
-                            } catch (Exception e) {
-                                AppLog.w("MobileDetailScreen", "apply switched source failed", e);
-                            }
-                            syncSourceTopPillLabel.run();
-                            if (userInitiated) {
-                                PrimaryPlayAction switchedAction = latestResolvedActionRef[0];
-                                String cleanSiteName =
-                                        MobileDetailRoutePicker.cleanSiteDisplayName(
-                                                pickedSite.name);
-                                if (wasInlinePlaying
-                                        && CrossSourceHistoryMerger.isEnabled(a)
-                                        && switchedAction != null
-                                        && !switchedAction.requiresReselection
-                                        && switchedAction.line != null
-                                        && switchedAction.episode != null) {
-                                    int carryMs = Math.max(0, switchedAction.resumePositionMs);
-                                    a.resumeAt = carryMs;
-                                    handleDetailEpisodeTap(
-                                            a,
-                                            pickedSite,
-                                            pickedVideo,
-                                            switchedAction.line,
-                                            switchedAction.episode,
-                                            switchedAction.episodeIndex + 1,
-                                            true);
-                                    if (carryMs >= 5000) {
-                                        a.toast(
-                                                "已换源至「"
-                                                        + cleanSiteName
-                                                        + "」· 从 "
-                                                        + PlaybackController.formatTime(carryMs)
-                                                        + " 继续");
-                                    } else {
-                                        a.toast("已换源至「" + cleanSiteName + "」");
-                                    }
-                                    return;
-                                }
-                                String lineSuffix =
-                                        pickedLineIdx >= 0
-                                                        && switchedAction != null
-                                                        && switchedAction.line != null
-                                                        && switchedAction.line.name != null
-                                                        && !switchedAction.line.name.isEmpty()
-                                                ? (" · " + switchedAction.line.name)
-                                                : (pickedLineIdx >= 0
-                                                                && pickedVideo.lines != null
-                                                                && pickedLineIdx
-                                                                        < pickedVideo.lines.size()
-                                                        ? (" · "
-                                                                + pickedVideo.lines.get(
-                                                                                pickedLineIdx)
-                                                                        .name)
-                                                        : (" · "
-                                                                + (pickedVideo.lines == null
-                                                                        ? 0
-                                                                        : pickedVideo.lines.size())
-                                                                + "条线路"));
-                                String resumeSuffix =
-                                        switchedAction != null
-                                                        && switchedAction.resumePositionMs >= 5000
-                                                ? (" · 可从 "
-                                                        + PlaybackController.formatTime(
-                                                                switchedAction.resumePositionMs)
-                                                        + " 继续")
-                                                : "";
-                                a.toast("已切换至「" + cleanSiteName + "」" + lineSuffix + resumeSuffix);
-                            }
-                        },
-                        new MobileDetailRoutePicker.StatusObserver() {
-                            @Override
-                            public void onRouteSessionChanged(
-                                    MobileDetailRoutePicker.DetailRouteSession session) {
-                                if (a.isFinishing()
-                                        || ticket != a.generation
-                                        || a.current != screen) return;
-                                syncSourceTopPillLabel.run();
-                                if (!loadingDetached[0]) {
-                                    MobileDetailRoutePicker.DepotState st =
-                                            session.stateFor(session.activeDepotId());
-                                    if (st != null && st.searching && st.totalCount > 0) {
-                                        loadingState.setText(
-                                                "正在「"
-                                                        + st.option.name
-                                                        + "」并发搜索《"
-                                                        + listing.title
-                                                        + "》各线路 ("
-                                                        + st.completedCount
-                                                        + "/"
-                                                        + st.totalCount
-                                                        + ")…");
-                                    } else if (st != null && st.configLoading) {
-                                        loadingState.setText(
-                                                "正在加载子仓「" + st.option.name + "」并拉取匹配线路…");
-                                    }
-                                }
-                            }
-
-                            @Override
-                            public void onCuratedStreamExhausted(
-                                    MobileDetailRoutePicker.DetailRouteSession session) {
-                                if (a.isFinishing()
-                                        || ticket != a.generation
-                                        || a.current != screen
-                                        || loadingDetached[0]) return;
-                                loadingState.setText("您已添加的订阅源中暂未找到《" + listing.title + "》的播放资源");
-                                detailsBody.removeAllViews();
-                                LinearLayout ctaRow = a.row();
-                                ctaRow.setGravity(Gravity.CENTER);
-
-                                TextView pickerCta = a.text("切换子仓 / 片源", 13.5f, p.accentOnFill);
-                                pickerCta.setTag("detail-empty-route-picker");
-                                pickerCta.setTypeface(null, Typeface.BOLD);
-                                pickerCta.setGravity(Gravity.CENTER);
-                                pickerCta.setPadding(a.dp(18), a.dp(10), a.dp(18), a.dp(10));
-                                pickerCta.setBackground(MobileTheme.accentPillBg(a, 999));
-                                MobileMotion.bindPress(pickerCta, 0.94f);
-                                pickerCta.setOnClickListener(
-                                        v -> {
-                                            if (openRoutePopoverRef[0] != null) {
-                                                openRoutePopoverRef[0].run();
-                                            }
-                                        });
-                                ctaRow.addView(pickerCta, new LinearLayout.LayoutParams(-2, -2));
-
-                                TextView searchCta =
-                                        a.text("全源手动搜索", 13.5f, MobileTheme.ceramicControlInk(p));
-                                searchCta.setTypeface(null, Typeface.BOLD);
-                                searchCta.setGravity(Gravity.CENTER);
-                                searchCta.setPadding(a.dp(18), a.dp(10), a.dp(18), a.dp(10));
-                                searchCta.setBackground(MobileTheme.ceramicControlBg(a, 999f));
-                                MobileMotion.bindPress(searchCta, 0.94f);
-                                searchCta.setOnClickListener(
-                                        v -> MobileRootShell.openSearch(a, listing.title));
-                                LinearLayout.LayoutParams slp =
-                                        new LinearLayout.LayoutParams(-2, -2);
-                                slp.leftMargin = a.dp(10);
-                                ctaRow.addView(searchCta, slp);
-
-                                LinearLayout.LayoutParams rlp =
-                                        new LinearLayout.LayoutParams(-1, -2);
-                                detailsBody.addView(ctaRow, rlp);
-                            }
-                        });
+                        a, ticket, listing, mainRouteApplier, mainRouteObserver);
         routeSessionRef[0] = routeSession;
         activeRouteSession = routeSession;
         synchronized (a.pageRequests) {
@@ -7332,7 +7386,12 @@ final class MobileDetailScreen {
                     new java.util.concurrent.FutureTask<Void>(() -> {}, null) {
                         @Override
                         public boolean cancel(boolean mayInterruptIfRunning) {
-                            routeSession.cancelAll();
+                            if (a.fullscreenInlineReturn != null
+                                    || (a.current != null && a.current.player)) {
+                                routeSession.pauseBackgroundWavesForPlayback();
+                            } else {
+                                routeSession.cancelAll();
+                            }
                             return super.cancel(mayInterruptIfRunning);
                         }
                     });
@@ -7340,7 +7399,10 @@ final class MobileDetailScreen {
 
         openRoutePopoverRef[0] =
                 () -> {
-                    if (a.isFinishing() || ticket != a.generation) return;
+                    if (!isDetailSessionActive(a, hostRef[0], ticket, screen)) return;
+                    if (!routeSession.isAlive() && routeSession.canReviveForHost(a)) {
+                        routeSession.rebindToHostGeneration(a.generation);
+                    }
                     MobileDetailRoutePicker.showPopover(
                             a,
                             routeSession,
@@ -8106,9 +8168,9 @@ final class MobileDetailScreen {
 
     /**
      * Pure-JVM decision determining whether an empty/missing detail response (e.g. tapping a title
-     * on a 片单 / 豆瓣 / 榜单 site whose {@code detailContent} returns {@code {"list":[]}} or
-     * metadata without playable streams) should automatically resolve playable routes across the
-     * user's other subscriptions instead of dead-ending with "来源没有返回影片详情".
+     * on a 片单 / 豆瓣 / 榜单 site whose {@code detailContent} returns {@code {"list":[]}} or metadata
+     * without playable streams) should automatically resolve playable routes across the user's
+     * other subscriptions instead of dead-ending with "来源没有返回影片详情".
      */
     static boolean shouldAutoResolveAlternateSourcesForEmptyDetail(
             Cms.Site site, Cms.Video listing, Throwable err) {
@@ -8842,7 +8904,7 @@ final class MobileDetailScreen {
         }
         if (remembered == null) return 0;
         int total = candLine.episodes.size();
-        boolean fromCrossSource = site != null && !Objects.equals(remembered.site, site.key);
+        boolean fromCrossSource = site != null && !WatchHistory.matchesSite(remembered, site);
         int matchedIdx = -1;
         if (!fromCrossSource && HistoryResumeMatcher.isSameBookmarkLine(candLine, remembered)) {
             int idx = HistoryResumeMatcher.findMatchedEpisodeIndex(candLine, remembered);
@@ -8904,7 +8966,7 @@ final class MobileDetailScreen {
                                 : a.mobilePrefs().getInt(Prefs.EPISODE_CLEAN_MODE, 0))
                         : 0;
         final boolean rememberedFromCrossSource =
-                remembered != null && site != null && !Objects.equals(remembered.site, site.key);
+                remembered != null && site != null && !WatchHistory.matchesSite(remembered, site);
         final boolean lineMatchesBookmark =
                 remembered != null
                         && !rememberedFromCrossSource
@@ -8991,6 +9053,26 @@ final class MobileDetailScreen {
                                 ? "默认线路"
                                 : line.name.trim();
                 ((TextView) topSourceLabelView).setText(lbl);
+            }
+            int discoveredDepotCount =
+                    (activeRouteSession != null && activeRouteSession.depots != null)
+                            ? activeRouteSession.depots.size()
+                            : 0;
+            View deckDepotCap = a.root.findViewWithTag("detail-route-depot-caption");
+            if (deckDepotCap instanceof TextView) {
+                ((TextView) deckDepotCap)
+                        .setText(
+                                discoveredDepotCount > 1
+                                        ? ("仓库 (" + discoveredDepotCount + ")")
+                                        : "仓库");
+            }
+            View deckDepotLbl = a.root.findViewWithTag("detail-route-depot-lbl");
+            if (deckDepotLbl instanceof TextView && activeRouteSession != null) {
+                MobileDetailRoutePicker.DepotState curDs =
+                        activeRouteSession.stateFor(activeRouteSession.activeDepotId());
+                if (curDs != null && curDs.option != null) {
+                    ((TextView) deckDepotLbl).setText(curDs.option.name);
+                }
             }
             View deckLineCap = a.root.findViewWithTag("detail-route-line-caption");
             if (deckLineCap instanceof TextView) {
@@ -9106,29 +9188,28 @@ final class MobileDetailScreen {
                         (activeRouteSession != null && activeRouteSession.depots != null)
                                 ? activeRouteSession.depots.size()
                                 : 0;
-                if (depotCount > 1) {
-                    MobileDetailRoutePicker.DepotState curDs =
-                            activeRouteSession.stateFor(activeRouteSession.activeDepotId());
-                    String curDepotName =
-                            (curDs != null && curDs.option != null) ? curDs.option.name : "当前仓库";
-                    selectorRow.addView(
-                            buildOhosRouteSelectorCell(
-                                    a,
-                                    p,
-                                    "detail-depot-pill",
-                                    null,
-                                    null,
-                                    null,
-                                    "仓库 (" + depotCount + ")",
-                                    curDepotName,
-                                    openRoutePopover),
-                            new LinearLayout.LayoutParams(0, -2, 1f));
-                    View vDiv1 = new View(a);
-                    vDiv1.setBackgroundColor(0x2EFFFFFF);
-                    selectorRow.addView(
-                            vDiv1,
-                            new LinearLayout.LayoutParams(MobileTheme.hairlinePx(a), a.dp(26)));
-                }
+                MobileDetailRoutePicker.DepotState curDs =
+                        activeRouteSession != null
+                                ? activeRouteSession.stateFor(activeRouteSession.activeDepotId())
+                                : null;
+                String curDepotName =
+                        (curDs != null && curDs.option != null) ? curDs.option.name : "当前仓库";
+                selectorRow.addView(
+                        buildOhosRouteSelectorCell(
+                                a,
+                                p,
+                                "detail-depot-pill",
+                                "detail-route-depot-caption",
+                                "detail-route-depot-lbl",
+                                null,
+                                depotCount > 1 ? ("仓库 (" + depotCount + ")") : "仓库",
+                                curDepotName,
+                                openRoutePopover),
+                        new LinearLayout.LayoutParams(0, -2, 1f));
+                View vDiv1 = new View(a);
+                vDiv1.setBackgroundColor(0x2EFFFFFF);
+                selectorRow.addView(
+                        vDiv1, new LinearLayout.LayoutParams(MobileTheme.hairlinePx(a), a.dp(26)));
 
                 int matchedCount =
                         activeRouteSession == null
@@ -9240,12 +9321,15 @@ final class MobileDetailScreen {
         LinearLayout leftHeadingCluster = a.row();
         leftHeadingCluster.setGravity(Gravity.CENTER_VERTICAL);
 
+        final boolean effectiveEpisodesCollapsed = multiEpisode && episodesSectionCollapsed;
         LinearLayout episodesCollapseToggle = a.row();
         episodesCollapseToggle.setTag("detail-episodes-collapse-toggle");
         episodesCollapseToggle.setGravity(Gravity.CENTER_VERTICAL);
-        episodesCollapseToggle.setContentDescription(
-                episodesSectionCollapsed ? "展开选集列表" : "收起选集列表");
-        MobileMotion.bindPress(episodesCollapseToggle, 0.95f);
+        if (multiEpisode) {
+            episodesCollapseToggle.setContentDescription(
+                    effectiveEpisodesCollapsed ? "展开选集列表" : "收起选集列表");
+            MobileMotion.bindPress(episodesCollapseToggle, 0.95f);
+        }
 
         TextView episodesHeadingTv = a.text("选集", 22.5f, DETAIL_INK_PRIMARY);
         episodesHeadingTv.setTag("detail-episodes-heading");
@@ -9253,39 +9337,42 @@ final class MobileDetailScreen {
         episodesHeadingTv.setSingleLine(true);
         episodesCollapseToggle.addView(episodesHeadingTv);
 
-        MobileIcons.IconView collapseChev =
-                MobileIcons.create(a, MobileIcons.IC_CHEVRON_DOWN, 13.5f, DETAIL_INK_SECONDARY);
-        collapseChev.setStrokeWidthUnits(2.2f);
-        collapseChev.setRotation(episodesSectionCollapsed ? -90f : 0f);
-        LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(a.dp(13.5f), a.dp(13.5f));
-        ccLp.leftMargin = a.dp(3);
-        episodesCollapseToggle.addView(collapseChev, ccLp);
+        if (multiEpisode) {
+            MobileIcons.IconView collapseChev =
+                    MobileIcons.create(a, MobileIcons.IC_CHEVRON_DOWN, 13.5f, DETAIL_INK_SECONDARY);
+            collapseChev.setStrokeWidthUnits(2.2f);
+            collapseChev.setRotation(effectiveEpisodesCollapsed ? -90f : 0f);
+            LinearLayout.LayoutParams ccLp =
+                    new LinearLayout.LayoutParams(a.dp(13.5f), a.dp(13.5f));
+            ccLp.leftMargin = a.dp(3);
+            episodesCollapseToggle.addView(collapseChev, ccLp);
 
-        if (episodesSectionCollapsed && total > 1) {
-            TextView foldedCountTv = a.text(total + "集", 11f, DETAIL_INK_TERTIARY);
-            foldedCountTv.setTypeface(null, Typeface.BOLD);
-            foldedCountTv.setSingleLine(true);
-            foldedCountTv.setPadding(a.dp(4), 0, 0, 0);
-            episodesCollapseToggle.addView(foldedCountTv);
+            if (effectiveEpisodesCollapsed) {
+                TextView foldedCountTv = a.text(total + "集", 11f, DETAIL_INK_TERTIARY);
+                foldedCountTv.setTypeface(null, Typeface.BOLD);
+                foldedCountTv.setSingleLine(true);
+                foldedCountTv.setPadding(a.dp(4), 0, 0, 0);
+                episodesCollapseToggle.addView(foldedCountTv);
+            }
+
+            episodesCollapseToggle.setOnClickListener(
+                    v -> {
+                        episodesSectionCollapsed = !episodesSectionCollapsed;
+                        if (episodesSectionCollapsed) {
+                            episodeLayoutPanelOpen = false;
+                        }
+                        renderMobileEpisodes(
+                                a,
+                                site,
+                                video,
+                                safeLineIdx,
+                                safePage,
+                                panel,
+                                remembered,
+                                discoveredSeasons,
+                                discoveredLabels);
+                    });
         }
-
-        episodesCollapseToggle.setOnClickListener(
-                v -> {
-                    episodesSectionCollapsed = !episodesSectionCollapsed;
-                    if (episodesSectionCollapsed) {
-                        episodeLayoutPanelOpen = false;
-                    }
-                    renderMobileEpisodes(
-                            a,
-                            site,
-                            video,
-                            safeLineIdx,
-                            safePage,
-                            panel,
-                            remembered,
-                            discoveredSeasons,
-                            discoveredLabels);
-                });
         leftHeadingCluster.addView(episodesCollapseToggle);
 
         // Compact Multi-Season Superscript Badge right next to "选集" (shows e.g. "第2季 ▾" only,
@@ -9510,7 +9597,7 @@ final class MobileDetailScreen {
         allGridBtn.setVisibility(multiEpisode ? View.VISIBLE : View.GONE);
         headerRow.addView(allGridBtn, new LinearLayout.LayoutParams(iconBtnSize, iconBtnSize));
 
-        if (episodesSectionCollapsed) {
+        if (effectiveEpisodesCollapsed) {
             return;
         }
 
@@ -10036,7 +10123,7 @@ final class MobileDetailScreen {
                             if (cardAction.resumePositionMs == 0
                                     && remembered != null
                                     && CrossSourceHistoryMerger.isEnabled(a)
-                                    && !Objects.equals(remembered.site, site.key)) {
+                                    && !WatchHistory.matchesSite(remembered, site)) {
                                 int crossPos =
                                         HistoryResumeMatcher.resolveCrossSourceEpisodeResumeMs(
                                                 video, line, ep, posIdx, remembered);
@@ -10060,7 +10147,7 @@ final class MobileDetailScreen {
                             bindTopDownloadButton(a, site, video, line, ep, posIdx, true);
                             a.resumeAt = cardAction.resumePositionMs;
                             if (remembered != null
-                                    && !Objects.equals(remembered.site, site.key)
+                                    && !WatchHistory.matchesSite(remembered, site)
                                     && cardAction.resumePositionMs >= 5000) {
                                 a.toast(
                                         "已同步跨源进度 · 从 "
@@ -10341,8 +10428,8 @@ final class MobileDetailScreen {
     }
 
     /**
-     * HarmonyOS {@code _OhosDetailSelector} 0dp/weight=1 cell inside {@code _ohosRouteDeck}:
-     * top caption + bold single-line ellipsized value + trailing down chevron. Guaranteed zero
+     * HarmonyOS {@code _OhosDetailSelector} 0dp/weight=1 cell inside {@code _ohosRouteDeck}: top
+     * caption + bold single-line ellipsized value + trailing down chevron. Guaranteed zero
      * horizontal text overflow regardless of site/line name length or system font scale.
      */
     private static LinearLayout buildOhosRouteSelectorCell(
@@ -10392,9 +10479,9 @@ final class MobileDetailScreen {
     }
 
     /**
-     * Direct line-switcher bottom sheet for the active source when tapping the right-hand
-     * {@code [线路 (M) ▾]} segment of the HarmonyOS Route Deck, with a 1-tap header action to open
-     * the multi-depot / multi-source switcher.
+     * Direct line-switcher bottom sheet for the active source when tapping the right-hand {@code
+     * [线路 (M) ▾]} segment of the HarmonyOS Route Deck, with a 1-tap header action to open the
+     * multi-depot / multi-source switcher.
      */
     private static void showCurrentSourceLineSheet(
             MainActivity a,
@@ -10437,6 +10524,52 @@ final class MobileDetailScreen {
             WatchHistory.Entry remembered,
             Map<Integer, Cms.Video> discoveredSeasons,
             Map<Integer, String> discoveredLabels) {
+        if (activeRouteSession != null
+                && !activeRouteSession.isAlive()
+                && activeRouteSession.canReviveForHost(a)) {
+            activeRouteSession.rebindToHostGeneration(a.generation);
+        }
+        if ((activeRouteSession == null || !activeRouteSession.isAlive()) && video != null) {
+            DetailPostureHost liveHost = sActiveHost.get();
+            MobileDetailRoutePicker.SourceApplier fallbackApplier =
+                    (liveHost != null && liveHost.a == a && liveHost.routeApplier != null)
+                            ? liveHost.routeApplier
+                            : (pickedSite, pickedVideo, pickedLineIdx, userInitiated) -> {
+                                if (a.isFinishing() || pickedSite == null || pickedVideo == null) {
+                                    return;
+                                }
+                                DetailPostureHost host = sActiveHost.get();
+                                if (host != null && host.a == a && host.activeSiteRef != null) {
+                                    host.activeSiteRef[0] = pickedSite;
+                                }
+                                if (host != null && host.a == a && host.activeVideoRef != null) {
+                                    host.activeVideoRef[0] = pickedVideo;
+                                }
+                                int nextIdx =
+                                        (pickedLineIdx >= 0
+                                                        && pickedVideo.lines != null
+                                                        && pickedLineIdx < pickedVideo.lines.size())
+                                                ? pickedLineIdx
+                                                : 0;
+                                renderMobileEpisodes(
+                                        a,
+                                        pickedSite,
+                                        pickedVideo,
+                                        nextIdx,
+                                        0,
+                                        panel,
+                                        remembered,
+                                        discoveredSeasons,
+                                        discoveredLabels);
+                            };
+            MobileDetailRoutePicker.StatusObserver fallbackObserver =
+                    (liveHost != null && liveHost.a == a) ? liveHost.routeObserver : null;
+            MobileDetailRoutePicker.DetailRouteSession rebuilt =
+                    new MobileDetailRoutePicker.DetailRouteSession(
+                            a, a.generation, video, fallbackApplier, fallbackObserver);
+            rebuilt.seedCurrentSource(site, video);
+            activeRouteSession = rebuilt;
+        }
         if (activeRouteSession != null && activeRouteSession.isAlive()) {
             MobileDetailRoutePicker.showPopover(
                     a,
@@ -10603,12 +10736,10 @@ final class MobileDetailScreen {
                         a,
                         "切换播放线路",
                         "当前共 " + video.lines.size() + " 条可用线路",
-                        (activeRouteSession != null && activeRouteSession.isAlive())
-                                ? "切换片源"
-                                : "跨源搜索",
+                        video != null ? "切换片源" : "跨源搜索",
                         () -> {
                             if (handleRef[0] != null) handleRef[0].dismiss();
-                            if (activeRouteSession != null && activeRouteSession.isAlive()) {
+                            if (video != null) {
                                 showLinePickerSheet(
                                         a,
                                         site,
@@ -10766,6 +10897,7 @@ final class MobileDetailScreen {
         int bubbleW = Math.min(a.dp(212), Math.max(a.dp(168), screenW - a.dp(32)));
 
         FrameLayout host = new FrameLayout(a);
+        host.setTag(MobileBottomSheet.DRAWER_TAG);
         host.setOnClickListener(v -> dlg.dismiss());
         int[] loc = new int[2];
         if (anchorView != null) {
@@ -10793,6 +10925,9 @@ final class MobileDetailScreen {
         dlg.setContentView(host, new ViewGroup.LayoutParams(-1, -1));
         android.view.Window win = dlg.getWindow();
         if (win != null) {
+            if (win.getDecorView() != null) {
+                win.getDecorView().setTag(MobileBottomSheet.DRAWER_TAG);
+            }
             win.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x22000000));
             win.setLayout(-1, -1);
             win.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
@@ -11310,9 +11445,9 @@ final class MobileDetailScreen {
     }
 
     /**
-     * Collector-grade metallic specular glass rim for stadium actor portrait nameplates:
-     * combines a frosted titanium outer fill, diagonal specular highlight rim stroke, and recessed
-     * inner shadow bevel with zero offscreen bitmap allocations.
+     * Collector-grade metallic specular glass rim for stadium actor portrait nameplates: combines a
+     * frosted titanium outer fill, diagonal specular highlight rim stroke, and recessed inner
+     * shadow bevel with zero offscreen bitmap allocations.
      */
     private static final class ActorNameplateRimDrawable
             extends android.graphics.drawable.Drawable {

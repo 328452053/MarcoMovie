@@ -533,7 +533,7 @@ final class SourcePicker {
         ensureValidSelectedSite(a, config);
         if (a.mobileShell != null) {
             a.mobileShell.resolveActiveSite();
-            a.mobileShell.refreshDynamicPill(false);
+            a.mobileShell.syncMountedHomeWithActiveSite();
         }
         GlobalSearchScreen.invalidateContext(a);
         MobileSearchPage.invalidateSession();
@@ -2316,53 +2316,14 @@ final class SourcePicker {
                 labels,
                 0,
                 idx -> {
-                    java.util.List<org.json.JSONObject> toMerge = new java.util.ArrayList<>();
                     if (idx == 0) {
-                        toMerge.addAll(removed);
                         restoreRemovedDepot(savedDepots, null);
                     } else {
                         org.json.JSONObject target = removed.get(idx - 1);
-                        toMerge.add(target);
                         restoreRemovedDepot(savedDepots, depotIdentity(target));
                     }
                     a.prefs.edit().putString(key, savedDepots.toString()).apply();
-                    // Rebuild full depot list from raw config and re-apply remaining removals
-                    org.json.JSONArray rebuilt = new org.json.JSONArray();
-                    java.util.Set<String> seen = new java.util.LinkedHashSet<>();
-                    if (config.raw != null && !config.raw.isEmpty()) {
-                        try {
-                            String origin =
-                                    !config.origin.isEmpty() ? config.origin : a.configOrigin;
-                            Cms.Config rawParsed = Cms.parseConfig(config.raw, origin);
-                            if (rawParsed.depots != null) {
-                                for (int i = 0; i < rawParsed.depots.length(); i++) {
-                                    org.json.JSONObject d = rawParsed.depots.optJSONObject(i);
-                                    String id = depotIdentity(d);
-                                    if (d != null && !id.isEmpty() && seen.add(id)) {
-                                        rebuilt.put(d);
-                                    }
-                                }
-                            }
-                        } catch (Exception ignored) {
-                        }
-                    }
-                    if (config.depots != null) {
-                        for (int i = 0; i < config.depots.length(); i++) {
-                            org.json.JSONObject d = config.depots.optJSONObject(i);
-                            String id = depotIdentity(d);
-                            if (d != null && !id.isEmpty() && seen.add(id)) {
-                                rebuilt.put(d);
-                            }
-                        }
-                    }
-                    for (org.json.JSONObject d : toMerge) {
-                        String id = depotIdentity(d);
-                        if (d != null && !id.isEmpty() && seen.add(id)) {
-                            rebuilt.put(d);
-                        }
-                    }
-                    config.depots =
-                            filterRemovedDepots(rebuilt, savedDepots.optJSONArray("removedDepots"));
+                    rebuildActiveConfigDepotsInPlace(a, config);
                     a.toast(idx == 0 ? "已恢复全部已删子仓" : "已恢复子仓");
                     if (onRestored != null) onRestored.run();
                 });
@@ -3717,14 +3678,15 @@ final class SourcePicker {
                     bodyHost.removeAllViews();
                     footerHost.removeAllViews();
 
+                    final Cms.Config liveCfg = a.config;
                     final java.util.List<org.json.JSONObject> manageableDepots =
-                            previous != null
-                                    ? listManageableDepots(a, previous)
+                            liveCfg != null
+                                    ? listManageableDepots(a, liveCfg)
                                     : java.util.Collections.<org.json.JSONObject>emptyList();
                     final org.json.JSONArray curDepots = new org.json.JSONArray();
                     for (org.json.JSONObject md : manageableDepots) curDepots.put(md);
                     final int removedDepotCount =
-                            previous != null ? countRemovedDepots(a, previous) : 0;
+                            liveCfg != null ? countRemovedDepots(a, liveCfg) : 0;
                     final boolean hasDepots = curDepots.length() > 0 || removedDepotCount > 0;
                     if (!hasDepots && activeTab[0] == 0) {
                         activeTab[0] = 1;
@@ -4394,15 +4356,19 @@ final class SourcePicker {
                                                                                 && !remaining
                                                                                         .isEmpty()) {
                                                                             fallbackEntry =
-                                                                                    remaining.get(
-                                                                                            0);
-                                                                            fallbackCfg =
-                                                                                    Cms.parseConfig(
-                                                                                            library
-                                                                                                    .raw(
-                                                                                                            fallbackEntry),
-                                                                                            fallbackEntry
-                                                                                                    .origin);
+                                                                                    pickFirstEnabledSubscription(
+                                                                                            remaining);
+                                                                            if (fallbackEntry
+                                                                                    != null) {
+                                                                                fallbackCfg =
+                                                                                        Cms
+                                                                                                .parseConfig(
+                                                                                                        library
+                                                                                                                .raw(
+                                                                                                                        fallbackEntry),
+                                                                                                        fallbackEntry
+                                                                                                                .origin);
+                                                                            }
                                                                         }
                                                                         final boolean fRemActive =
                                                                                 removedActive;
@@ -4806,9 +4772,14 @@ final class SourcePicker {
                                                     effectiveOrigin,
                                                     parsed.raw,
                                                     nextName);
-                                    if (updatedEntry != null && enabledChanged) {
-                                        library.setEnabled(updatedEntry.id, enabledState[0]);
+                                    ConfigLibrary.Entry finalUpdated = updatedEntry;
+                                    if (finalUpdated != null && enabledChanged) {
+                                        ConfigLibrary.Entry toggled =
+                                                library.setEnabled(
+                                                        finalUpdated.id, enabledState[0]);
+                                        if (toggled != null) finalUpdated = toggled;
                                     }
+                                    final ConfigLibrary.Entry committedEntry = finalUpdated;
                                     a.ui.post(
                                             () -> {
                                                 if (a.isFinishing()
@@ -4817,30 +4788,43 @@ final class SourcePicker {
                                                         || a.privateMode != snapshotPrivate) {
                                                     return;
                                                 }
-                                                if (!enabledState[0]
-                                                        && isCurrentlyActive
-                                                        && updatedEntry != null) {
+                                                boolean activeNow =
+                                                        isCurrentlyActive
+                                                                || (committedEntry != null
+                                                                        && isCurrentlyActiveSubscription(
+                                                                                a, committedEntry));
+                                                boolean effectiveEnabled =
+                                                        committedEntry != null
+                                                                ? committedEntry.enabled
+                                                                : enabledState[0];
+                                                if (!effectiveEnabled
+                                                        && activeNow
+                                                        && committedEntry != null) {
                                                     toggleSavedSubscriptionEnabled(
                                                             a,
                                                             library,
-                                                            updatedEntry,
+                                                            committedEntry,
                                                             false,
                                                             onRenamed);
                                                     return;
                                                 }
-                                                if (enabledState[0]
-                                                        && (isCurrentlyActive || a.config == null)
-                                                        && (isCurrentlyActive
-                                                                ? SourceController
+                                                if (effectiveEnabled
+                                                        && (activeNow || a.config == null)
+                                                        && (!isCurrentlyActive
+                                                                || SourceController
                                                                         .isCurrentConfigImport(
-                                                                                a, importSeq)
-                                                                : true)) {
+                                                                                a, importSeq))) {
                                                     try {
                                                         SourceController.saveConfig(
                                                                 a,
                                                                 parsed,
                                                                 effectiveOrigin,
-                                                                null,
+                                                                committedEntry != null
+                                                                                && !committedEntry
+                                                                                        .selected
+                                                                                        .isEmpty()
+                                                                        ? committedEntry.selected
+                                                                        : null,
                                                                 nextName,
                                                                 null);
                                                     } catch (Exception saveErr) {
@@ -5442,6 +5426,12 @@ final class SourcePicker {
                     && !previous.origin.trim().isEmpty()
                     && !SubscriptionManager.isMergedOrigin(previous.origin)) {
                 rootOrigin = previous.origin.trim();
+            } else {
+                String prevProfileKey = depotProfileKey(previous, "");
+                if (prevProfileKey.startsWith("source-depots:")
+                        && prevProfileKey.length() > "source-depots:".length()) {
+                    rootOrigin = prevProfileKey.substring("source-depots:".length());
+                }
             }
             selectedObj.put(com.pilipala.source.Warehouse.DEPOTS, rows);
             if (!rootOrigin.isEmpty()) {
@@ -5462,16 +5452,34 @@ final class SourcePicker {
         }
     }
 
+    static ConfigLibrary.Entry pickFirstEnabledSubscription(
+            java.util.List<ConfigLibrary.Entry> entries) {
+        if (entries == null) return null;
+        for (ConfigLibrary.Entry cand : entries) {
+            if (cand != null && cand.enabled) return cand;
+        }
+        return null;
+    }
+
     private static void appendDepotEntries(
             java.util.LinkedHashMap<String, org.json.JSONObject> out, org.json.JSONArray arr) {
         if (out == null || arr == null) return;
         for (int i = 0; i < arr.length(); i++) {
             org.json.JSONObject row = arr.optJSONObject(i);
             if (row == null) continue;
-            String u = row.optString("url", "").trim();
-            if (u.isEmpty()) continue;
+            String id = depotIdentity(row);
+            if (id.isEmpty()) continue;
+            if (out.containsKey(id)) continue;
             try {
-                out.put(u, new org.json.JSONObject(row.toString()));
+                org.json.JSONObject clean = new org.json.JSONObject(row.toString());
+                String origId = clean.optString("_origId", "").trim();
+                clean.remove("_origId");
+                clean.remove("_disabled");
+                if (!origId.isEmpty() && Cms.isHttp(origId)) {
+                    clean.put("url", origId);
+                }
+                if (clean.optString("url", "").trim().isEmpty()) continue;
+                out.put(id, clean);
             } catch (org.json.JSONException ignored) {
             }
         }

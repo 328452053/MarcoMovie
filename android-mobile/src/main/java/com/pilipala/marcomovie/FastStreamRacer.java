@@ -1,6 +1,7 @@
 package com.pilipala.marcomovie;
 
 import android.os.SystemClock;
+
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -46,6 +47,10 @@ final class FastStreamRacer {
     static final int READ_TIMEOUT_MS = 1300;
     static final long FRESH_TTFB_TTL_MS = 8L * 60L * 1000L;
     static final long DEAD_LINK_COOLDOWN_MS = 3L * 60L * 1000L;
+
+    static {
+        LiveQualityPolicy.setLatencyBadgeLookup(FastStreamRacer::formatLatencyBadge);
+    }
 
     private static final AtomicInteger THREAD_SEQ = new AtomicInteger(1);
     private static final ThreadPoolExecutor RACE_POOL = createZeroIdlePool();

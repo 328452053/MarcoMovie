@@ -2105,5 +2105,382 @@ public final class MobileFifteenUxOverhaulChecks {
                 "Round14 #3: MoviePlayer resolves 512MB largeHeap (128MB Media3 buffer) and"
                         + " FrozenPlaybackWatchdog self-heals STATE_READY freezes via in-place"
                         + " micro-flush before fallback");
+
+        // Round15 #1: Media & Watchdog Red-Team Torture (backward keyframe groundhog guard,
+        // distant seek Stage-1 isolation, sub-second duplicate tick debounce, 0.25x audio-only
+        // tolerance, SeekParameters.DEFAULT reset, and OEM/lowRam buffer ceiling caps)
+        MoviePlayer.FrozenPlaybackWatchdog groundhogWd = new MoviePlayer.FrozenPlaybackWatchdog();
+        groundhogWd.onTick(true, false, true, false, 603_500, 2_400_000, 14_000);
+        groundhogWd.onTick(true, false, true, false, 603_500, 2_400_000, 14_000);
+        groundhogWd.onTick(true, false, true, false, 603_500, 2_400_000, 14_000);
+        int ghFlush = groundhogWd.onTick(true, false, true, false, 603_500, 2_400_000, 14_000);
+        // Simulate snapping backward 2.5s to keyframe 601_000, advancing to 602_000, then freezing
+        // again at 603_500 -> MUST NOT reset microFlushUsedNearSpot and MUST escalate to FALLBACK!
+        groundhogWd.onTick(true, false, true, false, 601_000, 2_400_000, 14_001);
+        groundhogWd.onTick(true, false, true, false, 602_000, 2_400_000, 14_025);
+        groundhogWd.onTick(true, false, true, false, 603_500, 2_400_000, 14_060);
+        groundhogWd.onTick(true, false, true, false, 603_500, 2_400_000, 14_060);
+        groundhogWd.onTick(true, false, true, false, 603_500, 2_400_000, 14_060);
+        groundhogWd.onTick(true, false, true, false, 603_500, 2_400_000, 14_060);
+        groundhogWd.onTick(true, false, true, false, 603_500, 2_400_000, 14_060);
+        int ghFallback = groundhogWd.onTick(true, false, true, false, 603_500, 2_400_000, 14_060);
+
+        MoviePlayer.FrozenPlaybackWatchdog distantSeekWd = new MoviePlayer.FrozenPlaybackWatchdog();
+        distantSeekWd.onTick(true, false, true, false, 600_000, 3_600_000, 10_000);
+        distantSeekWd.onTick(true, false, true, false, 600_000, 3_600_000, 10_000);
+        distantSeekWd.onTick(true, false, true, false, 600_000, 3_600_000, 10_000);
+        int dsFirst = distantSeekWd.onTick(true, false, true, false, 600_000, 3_600_000, 10_000);
+        // Immediate distant user jump to 45:00 freezing on frame 0 gets fresh Stage-1 micro-flush!
+        distantSeekWd.onTick(true, false, true, false, 2_700_000, 3_600_000, 10_000);
+        distantSeekWd.onTick(true, false, true, false, 2_700_000, 3_600_000, 10_000);
+        distantSeekWd.onTick(true, false, true, false, 2_700_000, 3_600_000, 10_000);
+        int dsSecond = distantSeekWd.onTick(true, false, true, false, 2_700_000, 3_600_000, 10_000);
+
+        MoviePlayer.FrozenPlaybackWatchdog burstWd = new MoviePlayer.FrozenPlaybackWatchdog();
+        burstWd.onTick(true, false, true, false, 50_000, 600_000, 1_200, 1.0f, 1_000L);
+        int b1 = burstWd.onTick(true, false, true, false, 50_015, 600_000, 1_200, 1.0f, 1_015L);
+        int b2 = burstWd.onTick(true, false, true, false, 50_030, 600_000, 1_200, 1.0f, 1_030L);
+        int b3 = burstWd.onTick(true, false, true, false, 50_045, 600_000, 1_200, 1.0f, 1_045L);
+
+        MoviePlayer.FrozenPlaybackWatchdog slowAudioWd = new MoviePlayer.FrozenPlaybackWatchdog();
+        boolean slowAudioClean = true;
+        for (int step = 0; step < 8; step++) {
+            int act =
+                    slowAudioWd.onTick(
+                            true,
+                            false,
+                            true,
+                            false,
+                            10_000 + step * 80,
+                            600_000,
+                            0,
+                            0.25f,
+                            10_000L + step * 1_000L);
+            if (act != MoviePlayer.FrozenPlaybackWatchdog.ACTION_NONE) slowAudioClean = false;
+        }
+
+        int oemCappedHeapMb =
+                MoviePlayer.resolveEffectiveMemoryClassMb(
+                        256, 512, true, false, 256L * 1024L * 1024L);
+        MoviePlayer.LoadControlProfile lowRamProfile =
+                MoviePlayer.resolveLoadControlProfile(128, true, 30, false);
+        MoviePlayer.ResilientDefaultLoadControl lowRamLc =
+                new MoviePlayer.ResilientDefaultLoadControl(null, lowRamProfile, 0, true);
+        String moviePlayerSrcR15 = readUtf8(new File(srcRoot, "MoviePlayer.java"));
+        check(
+                ghFlush == MoviePlayer.FrozenPlaybackWatchdog.ACTION_MICRO_FLUSH
+                        && ghFallback == MoviePlayer.FrozenPlaybackWatchdog.ACTION_FALLBACK
+                        && dsFirst == MoviePlayer.FrozenPlaybackWatchdog.ACTION_MICRO_FLUSH
+                        && dsSecond == MoviePlayer.FrozenPlaybackWatchdog.ACTION_MICRO_FLUSH
+                        && b1 == MoviePlayer.FrozenPlaybackWatchdog.ACTION_NONE
+                        && b2 == MoviePlayer.FrozenPlaybackWatchdog.ACTION_NONE
+                        && b3 == MoviePlayer.FrozenPlaybackWatchdog.ACTION_NONE
+                        && slowAudioClean
+                        && oemCappedHeapMb == 256
+                        && lowRamLc.emergencyCeilingBytesForTest() == 20L * 1024L * 1024L
+                        && moviePlayerSrcR15.contains(
+                                "exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.DEFAULT);")
+                        && moviePlayerSrcR15.contains("hasSelectedVideo && hasValidVideoSurface"),
+                "Round15 #1: Watchdog resists backward-snap groundhog loops, distant-seek"
+                        + " pollution, sub-second handoff bursts, and 0.25x audio jitter while capping"
+                        + " OEM/lowRam Media3 buffers");
+
+        // Round15 #2: Download & LocalProxy Red-Team Torture (Long.MAX_VALUE overflow, bare 206
+        // 3-tuple spider normalization, weak/empty ETag validation, and unknown-total /* offset)
+        check(
+                LocalProxy.parseContentRange("bytes 0-9223372036854775807/9223372036854775807")
+                                == null
+                        && LocalProxy.parseContentRange("bytes 0-9223372036854775807/*") == null
+                        && LocalProxy.parseContentRange("bytes 0-100") == null
+                        && LocalProxy.parseContentRange("bytes 0-500/100") == null
+                        && LocalProxy.parseContentRange("bytes 5-4/10") == null
+                        && LocalProxy.parseContentRange("bytes 0-10/-5") == null
+                        && LocalProxy.parseContentRange("bytes=0-1023/2048") != null
+                        && !DownloadManager.strongTag("")
+                        && !DownloadManager.strongTag("\"\"")
+                        && !DownloadManager.strongTag("W/\"v1\"")
+                        && !DownloadManager.strongTag("w/\"v1\"")
+                        && DownloadManager.strongTag("\"v1\"")
+                        && DownloadManager.parseValidatedContentRange(
+                                        "bytes 4096-8191/*", "4096", 4096L, -1L, true)
+                                != null,
+                "Round15 #2: LocalProxy & DownloadManager block Long.MAX_VALUE Content-Range"
+                        + " overflows, empty-quote/weak ETag spoofing, and support unknown-total /*"
+                        + " multi-chunk continuation");
+
+        // Round15 #3: Source, Depot, Prefs & Live Red-Team Torture
+        String prevMultiJson =
+                "{\"sites\":[{\"key\":\"s1\",\"name\":\"站点1\",\"type\":1,\"api\":\"https://s1.test/api\"}],"
+                        + "\"urls\":[{\"name\":\"子仓A\",\"url\":\"https://a.test/d1.json\"},"
+                        + "{\"name\":\"子仓B\",\"url\":\"https://b.test/d2.json\"}]}";
+        Cms.Config prevMultiCfg = Cms.parseConfig(prevMultiJson, "");
+        String prevDepotKeyBefore = SourcePicker.depotProfileKey(prevMultiCfg, "");
+        org.json.JSONObject editSavedDepots =
+                new org.json.JSONObject()
+                        .put(
+                                "depotOverrides",
+                                new org.json.JSONObject()
+                                        .put(
+                                                "https://a.test/d1.json",
+                                                new org.json.JSONObject()
+                                                        .put("name", "子仓A改址")
+                                                        .put(
+                                                                "url",
+                                                                "https://a.test/d1_edited.json")));
+        SourcePicker.applyDepotEditsToConfig(prevMultiCfg, editSavedDepots);
+        Cms.Config nextSubCfg =
+                Cms.parseConfig(
+                        "{\"sites\":[{\"key\":\"s2\",\"name\":\"站点2\",\"type\":1,\"api\":\"https://s2.test/api\"}]}",
+                        "https://a.test/d1_edited.json");
+        Cms.Config mergedMultiCfg =
+                SourcePicker.retainDepotsAfterMerge(
+                        nextSubCfg, "https://a.test/d1_edited.json", prevMultiCfg);
+        String nextDepotKeyAfter = SourcePicker.depotProfileKey(mergedMultiCfg, "");
+
+        File tmpColDir = java.nio.file.Files.createTempDirectory("marco-r15-col-").toFile();
+        tmpColDir.deleteOnExit();
+        ConfigLibrary colLib = new ConfigLibrary(tmpColDir);
+        ConfigLibrary.Entry activeSubB =
+                colLib.remember(rawSub2, "https://b.test/sub.json", "生效订阅B", "s2");
+        ConfigLibrary.Entry disabledSubA =
+                colLib.remember(rawSub1, "https://a.test/sub.json", "关闭订阅A", "s1");
+        colLib.setEnabled(disabledSubA.id, false);
+        ConfigLibrary.Entry collidedSub =
+                colLib.updateEntry(disabledSubA.id, "https://b.test/sub.json", rawSub2, "合并后订阅B");
+        java.util.List<ConfigLibrary.Entry> onlyDisabledList = new java.util.ArrayList<>();
+        onlyDisabledList.add(colLib.setEnabled(collidedSub.id, false));
+
+        String sanitizedLiveWithFile =
+                Prefs.sanitizeUserData(
+                        Prefs.LIVE_SOURCES_JSON,
+                        "[{\"name\":\"恶意\",\"url\":\"file:///data/data/com.pilipala.marcomovie/prefs.xml\",\"enabled\":true},"
+                                + "{\"name\":\"合法\",\"url\":\"https://live.test/ok.m3u\",\"enabled\":true}]");
+        String sanitizedLiveCorrupt = Prefs.sanitizeUserData(Prefs.LIVE_SOURCES_JSON, "[broken]");
+        String sanitizedOvWithFile =
+                Prefs.sanitizeUserData(
+                        Prefs.LIVE_SOURCE_OVERRIDES_JSON,
+                        "{\"builtin:url:https://a.test/1.m3u\":{\"enabled\":true,\"url\":\"file:///etc/passwd\"}}");
+        java.util.List<LiveQualityPolicy.CustomLiveSource> emptyNoResurrect =
+                LiveQualityPolicy.parseCustomSources("[]", "https://legacy.test/old.m3u", "旧源");
+        MobileWalletCardDeck.WalletPassItem nullThemeCard =
+                new MobileWalletCardDeck.WalletPassItem(
+                        "test:null", null, "兜底卡", "", "", "", "", "", "", "", "", null, null, null);
+
+        check(
+                mergedMultiCfg.depots.length() == 2
+                        && !mergedMultiCfg.raw.contains("_origId")
+                        && !mergedMultiCfg.raw.contains("_disabled")
+                        && prevDepotKeyBefore.equals(nextDepotKeyAfter)
+                        && activeSubB != null
+                        && collidedSub != null
+                        && collidedSub.enabled
+                        && "s2".equals(collidedSub.selected)
+                        && SourcePicker.pickFirstEnabledSubscription(onlyDisabledList) == null
+                        && sanitizedLiveWithFile != null
+                        && !sanitizedLiveWithFile.contains("file:")
+                        && sanitizedLiveWithFile.contains("https://live.test/ok.m3u")
+                        && sanitizedLiveCorrupt == null
+                        && "{}".equals(sanitizedOvWithFile)
+                        && emptyNoResurrect.isEmpty()
+                        && PluginDialogStyler.isExemptTagForTest("detail-season-popover-bubble")
+                        && nullThemeCard.theme != null
+                        && LiveController.MAX_MERGED_LIVE_SOURCES == 16,
+                "Round15 #3: Depot URL edits never spawn phantom duplicates, subscription URL"
+                        + " collisions preserve active enabled state, backup restore strips file://"
+                        + " live URLs, and season popover is exempt from plugin killer");
+
+        // Round15 #4: User Feedbacks — MPV interpolation software decode ("花屏" fix), Download
+        // sheet auto-dismiss on play, History cross-warehouse original site+line persistence,
+        // Detail 3-segment [仓库 · 片源 · 线路] across fullscreen return, and landscape unlock on
+        // failover to search
+        Cms.Config whACfg = Cms.parseConfig(rawSub1, "https://warehouse-a.test/main.json");
+        Cms.Site whASite = whACfg.sites.get(0);
+        Cms.Site clonedWhASite = MobileSearchPage.cloneDepotSite(whASite, 2, "仓库A", whACfg);
+        WatchHistory.Entry histEntry =
+                WatchHistory.buildPlaybackEntry(
+                        clonedWhASite.key,
+                        "vod-888",
+                        "测试剧集",
+                        "",
+                        "夸克4K",
+                        "quark4k",
+                        "quark",
+                        "第03集",
+                        "https://pan.quark.cn/s/abcdef123456",
+                        2,
+                        125_000,
+                        2_400_000,
+                        1_700_000_000_000L,
+                        null,
+                        "tv:999",
+                        "",
+                        "2026");
+        WatchHistory.attachSourceContext(
+                histEntry, clonedWhASite, whACfg, "https://warehouse-a.test/main.json");
+        String histJson = WatchHistory.upsert("[]", histEntry);
+        java.util.List<WatchHistory.Entry> roundTripHist = WatchHistory.read(histJson);
+        WatchHistory.Entry parsedHist = roundTripHist.isEmpty() ? null : roundTripHist.get(0);
+
+        String mpvSrcR15 = readUtf8(new File(srcRoot, "MpvPlayer.java"));
+        String dlSrcR15 = readUtf8(new File(srcRoot, "MobileDownloads.java"));
+        String mainSrcR15 = readUtf8(new File(srcRoot, "MainActivity.java"));
+        String detailSrcR15 = readUtf8(new File(srcRoot, "MobileDetailScreen.java"));
+        String routeSrcR15 = readUtf8(new File(srcRoot, "MobileDetailRoutePicker.java"));
+        String catSrcR15 = readUtf8(new File(srcRoot, "CatalogScreen.java"));
+
+        check(
+                "no".equals(MpvPlayer.selectInitialHwdecMode(0, false, true, false, "", "", true))
+                        && "no"
+                                .equals(
+                                        MpvPlayer.selectHwdecMode(
+                                                0, false, false, true, "", "", true))
+                        && mpvSrcR15.contains("forceReopenSoftwareDecoderForInterpolation()")
+                        && dlSrcR15.contains("dismissActiveSheet(a);")
+                        && mainSrcR15.contains("exitFullscreenPlayerChromeAndUnlockOrientation()")
+                        && parsedHist != null
+                        && "https://warehouse-a.test/main.json".equals(parsedHist.sourceOrigin)
+                        && "s1".equals(parsedHist.siteOriginalKey)
+                        && "夸克4K".equals(parsedHist.line)
+                        && WatchHistory.matchesSite(parsedHist, whASite)
+                        && WatchHistory.matchesSite(parsedHist, clonedWhASite)
+                        && CatalogScreen.findSiteForHistoryEntry(whACfg.sites, parsedHist)
+                                == whASite
+                        && catSrcR15.contains("locateOriginalHistorySiteBlocking(")
+                        && routeSrcR15.contains("void rebindToHostGeneration(int nextGeneration)")
+                        && detailSrcR15.contains("\"detail-route-depot-caption\"")
+                        && detailSrcR15.contains("activeRouteSession.rebindToHostGeneration("),
+                "Round15 #4: MPV interpolation uses clean software decode (zero ByteBuffer 花屏),"
+                        + " Downloads dismisses sheet on play, History remembers original"
+                        + " warehouse/site/line, Detail preserves 3-segment route deck after"
+                        + " playback, and leaving fullscreen player unlocks landscape");
+
+        // Round15 #5: Round-2 Red-Team Closures — Cross-warehouse dN:<orig> same-source identity
+        // with mergeAcrossSources=false, saveConfig onCommitted detail navigation, paused wave
+        // resume without SITE_EMPTY poisoning, DV detection under pre-enabled interpolation
+        // hwdec=no, null sentinel on empty Home site cache, and deduplicated portrait unlock
+        WatchHistory.Entry rawSiteHist =
+                WatchHistory.buildPlaybackEntry(
+                        "s1",
+                        "vod-888",
+                        "测试剧集",
+                        "",
+                        "夸克4K",
+                        "quark4k",
+                        "quark",
+                        "第03集",
+                        "https://pan.quark.cn/s/abcdef123456",
+                        2,
+                        125_000,
+                        2_400_000,
+                        1_700_000_000_000L,
+                        null,
+                        "tv:999",
+                        "",
+                        "2026");
+        WatchHistory.attachSourceContext(
+                rawSiteHist, whASite, whACfg, "https://warehouse-a.test/main.json");
+        Cms.Video testVod = new Cms.Video();
+        testVod.id = "vod-888";
+        testVod.title = "测试剧集";
+        Cms.Line testLine = new Cms.Line();
+        testLine.name = "夸克4K";
+        testLine.lineId = "quark4k";
+        Cms.Episode ep1 = new Cms.Episode();
+        ep1.name = "第01集";
+        ep1.url = "https://pan.quark.cn/s/ep1";
+        testLine.episodes.add(ep1);
+        Cms.Episode ep2 = new Cms.Episode();
+        ep2.name = "第02集";
+        ep2.url = "https://pan.quark.cn/s/ep2";
+        testLine.episodes.add(ep2);
+        Cms.Episode ep3 = new Cms.Episode();
+        ep3.name = "第03集";
+        ep3.url = "https://pan.quark.cn/s/abcdef123456";
+        testLine.episodes.add(ep3);
+        testVod.lines.add(testLine);
+        java.util.List<WatchHistory.Entry> singleHistList =
+                java.util.Collections.singletonList(rawSiteHist);
+        CrossSourceHistoryMerger.BookmarkMatchResult clonedSameVidMatch =
+                CrossSourceHistoryMerger.findBestBookmarkForVideo(
+                        singleHistList, clonedWhASite, testVod, "", "", "2026", false);
+        CrossSourceHistoryMerger.EpisodeResumeMatch clonedSameEpMatch =
+                CrossSourceHistoryMerger.findBestBookmarkForEpisode(
+                        singleHistList,
+                        clonedWhASite,
+                        testVod,
+                        testLine,
+                        ep3,
+                        2,
+                        "",
+                        "",
+                        "2026",
+                        false);
+
+        MobileDetailRoutePicker.DepotState waveState =
+                new MobileDetailRoutePicker.DepotState(
+                        new MobileDetailRoutePicker.DepotOption(
+                                "current", "当前仓库", "https://a.test", true, null));
+        waveState.searching = true;
+        waveState.siteStatus.put("s_matched", MobileDetailRoutePicker.SITE_MATCHED);
+        waveState.siteStatus.put("s_loading", MobileDetailRoutePicker.SITE_LOADING);
+        int genBeforeCancel = waveState.waveGen;
+        waveState.cancelActiveWave();
+
+        String shellSrcR15 = readUtf8(new File(srcRoot, "MobileRootShell.java"));
+        String pcSrcR15 = readUtf8(new File(srcRoot, "PlaybackController.java"));
+        String floatMiniSrcR15 = readUtf8(new File(srcRoot, "MobileFloatingMiniPlayer.java"));
+
+        check(
+                clonedSameVidMatch != null
+                        && !clonedSameVidMatch.fromCrossSource
+                        && clonedSameVidMatch.bookmark != null
+                        && "夸克4K".equals(clonedSameVidMatch.bookmark.line)
+                        && clonedSameEpMatch != null
+                        && !clonedSameEpMatch.fromCrossSource
+                        && clonedSameEpMatch.resumePositionMs == 125_000
+                        && !waveState.searching
+                        && !waveState.finished
+                        && waveState.waveGen == genBeforeCancel + 1
+                        && Integer.valueOf(MobileDetailRoutePicker.SITE_MATCHED)
+                                .equals(waveState.siteStatus.get("s_matched"))
+                        && !waveState.siteStatus.containsKey("s_loading")
+                        && MpvPlayer.requiresSoftwareDecodeForDolbyVision(
+                                8,
+                                "bt.2020-ncl",
+                                "bt.2020",
+                                "pq",
+                                "limited",
+                                "yuv420p10",
+                                "no",
+                                false)
+                        && MpvPlayer.requiresSoftwareDecodeForDolbyVision(
+                                -1,
+                                "dolbyvision",
+                                "bt.2020",
+                                "pq",
+                                "full",
+                                "yuv420p10",
+                                "no",
+                                false)
+                        && !MpvPlayer.requiresSoftwareDecodeForDolbyVision(
+                                -1,
+                                "bt.2020-ncl",
+                                "bt.2020",
+                                "pq",
+                                "limited",
+                                "yuv420p10",
+                                "no",
+                                false)
+                        && mpvSrcR15.contains("String restoreVid =")
+                        && dlSrcR15.contains("WeakReference<MobileBottomSheet.SheetHandle>")
+                        && detailSrcR15.contains("liveHost.routeApplier")
+                        && floatMiniSrcR15.contains("WatchHistory.attachSourceContext(")
+                        && shellSrcR15.contains("cachedHomeSiteKey = null;")
+                        && mainSrcR15.contains("void unlockPortraitThenRestoreUserOrientation()")
+                        && pcSrcR15.contains("a.unlockPortraitThenRestoreUserOrientation();"),
+                "Round15 #5: Round-2 Red-Team closures verified across cloned cross-depot history"
+                        + " identity, paused route-wave resume, DV under hwdec=no, WeakReference"
+                        + " download sheet, empty-site Home cache invalidation, and deduplicated"
+                        + " portrait unlock");
     }
 }

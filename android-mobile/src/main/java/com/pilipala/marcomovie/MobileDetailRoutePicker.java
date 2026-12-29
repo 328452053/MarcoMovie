@@ -111,6 +111,7 @@ final class MobileDetailRoutePicker {
         volatile boolean finished;
         volatile int completedCount;
         volatile int totalCount;
+        volatile int waveGen;
         volatile CuratedSourceRace.StreamHandle activeHandle;
         volatile Runnable activeRaceCleanup;
 
@@ -149,6 +150,16 @@ final class MobileDetailRoutePicker {
         }
 
         synchronized void cancelActiveWave() {
+            waveGen++;
+            searching = false;
+            for (java.util.Iterator<Map.Entry<String, Integer>> it =
+                            siteStatus.entrySet().iterator();
+                    it.hasNext(); ) {
+                Map.Entry<String, Integer> en = it.next();
+                if (en.getValue() != null && en.getValue() == SITE_LOADING) {
+                    it.remove();
+                }
+            }
             CuratedSourceRace.StreamHandle h = activeHandle;
             activeHandle = null;
             Runnable cleanup = activeRaceCleanup;
@@ -1185,7 +1196,7 @@ final class MobileDetailRoutePicker {
 
     static final class DetailRouteSession {
         final MainActivity a;
-        final int ticket;
+        volatile int ticket;
         final TvSearchContext context;
         final Cms.Video targetVideo;
         final List<String> queries;
@@ -1344,6 +1355,20 @@ final class MobileDetailRoutePicker {
                 addedAny = true;
             }
             return addedAny;
+        }
+
+        boolean canReviveForHost(MainActivity host) {
+            return host != null
+                    && host == a
+                    && !a.isTerminating()
+                    && context.matchesSession(a.config, a.privateMode);
+        }
+
+        void rebindToHostGeneration(int nextGeneration) {
+            if (canReviveForHost(a)) {
+                this.ticket = nextGeneration;
+                this.cancelled = false;
+            }
         }
 
         boolean isAlive() {
@@ -1633,11 +1658,6 @@ final class MobileDetailRoutePicker {
                 deferNetdiskFallbackWave = false;
             }
 
-            synchronized (st) {
-                for (Cms.Site s : toProbe) {
-                    st.siteStatus.put(s.key, SITE_LOADING);
-                }
-            }
             if (toProbe.isEmpty()) {
                 st.searching = false;
                 st.finished = true;
@@ -1646,18 +1666,25 @@ final class MobileDetailRoutePicker {
                 return;
             }
 
-            st.searching = true;
-            st.finished = false;
-            st.completedCount = 0;
-            st.totalCount = toProbe.size();
+            final int myWaveGen;
+            synchronized (st) {
+                st.cancelActiveWave();
+                for (Cms.Site s : toProbe) {
+                    st.siteStatus.put(s.key, SITE_LOADING);
+                }
+                myWaveGen = ++st.waveGen;
+                st.searching = true;
+                st.finished = false;
+                st.completedCount = 0;
+                st.totalCount = toProbe.size();
+            }
             notifyUi();
 
             final boolean[] appliedFromThisStream = {false};
             final CuratedSourceRace.Match[] deferredUnconfiguredMatch = {null};
             final long[] lastProgressUiPostAtMs = {0L};
-            st.cancelActiveWave();
             if (!isAlive() || a.raceCoord.isShutdown() || a.details.isShutdown()) {
-                st.searching = false;
+                st.cancelActiveWave();
                 return;
             }
             final java.util.concurrent.atomic.AtomicBoolean raceEnded =
@@ -1724,10 +1751,13 @@ final class MobileDetailRoutePicker {
                                             appliedFromThisStream[0] = true;
                                             hasPresentedPlayable = true;
                                         }
-                                        final boolean doApply = eligibleToApply;
+                                        final boolean doApply =
+                                                eligibleToApply && st.waveGen == myWaveGen;
                                         a.ui.post(
                                                 () -> {
-                                                    if (!isAlive()) return;
+                                                    if (!isAlive() || st.waveGen != myWaveGen) {
+                                                        return;
+                                                    }
                                                     if (doApply) {
                                                         applier.apply(
                                                                 match.site, match.video, -1, false);
@@ -1739,6 +1769,7 @@ final class MobileDetailRoutePicker {
                                     @Override
                                     public void onProgress(
                                             int completed, int total, int matchedCount) {
+                                        if (st.waveGen != myWaveGen) return;
                                         st.completedCount = completed;
                                         st.totalCount = total;
                                         long now = android.os.SystemClock.uptimeMillis();
@@ -1749,7 +1780,9 @@ final class MobileDetailRoutePicker {
                                         lastProgressUiPostAtMs[0] = now;
                                         a.ui.post(
                                                 () -> {
-                                                    if (isAlive()) notifyUi();
+                                                    if (isAlive() && st.waveGen == myWaveGen) {
+                                                        notifyUi();
+                                                    }
                                                 });
                                     }
 
@@ -1760,6 +1793,9 @@ final class MobileDetailRoutePicker {
                                         synchronized (st) {
                                             if (st.activeRaceCleanup == endRaceOnce) {
                                                 st.activeRaceCleanup = null;
+                                            }
+                                            if (st.waveGen != myWaveGen) {
+                                                return;
                                             }
                                             for (Cms.Site s : toProbe) {
                                                 if (s != null
