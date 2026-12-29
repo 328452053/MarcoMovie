@@ -57,9 +57,9 @@ final class MobilePlaybackTelemetry {
 
     static final class Badge {
         final String label;
-        final int
-                accentTone; // 0=neutral, 1=accent(res/engine), 2=hdr/dv, 3=audio, 4=hw/ok,
-                            // 5=frame-interp
+        final int accentTone; // 0=neutral, 1=accent(res/engine), 2=hdr/dv, 3=audio, 4=hw/ok,
+
+        // 5=frame-interp
 
         Badge(String label, int accentTone) {
             this.label = label;
