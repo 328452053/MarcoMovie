@@ -512,18 +512,55 @@ final class MobileCuratedDiscovery {
                 8);
     }
 
+    /**
+     * Builds the curated Immersive Hero billboard list filtered strictly to the user's selected
+     * category types ({@code tv / movie / anime / variety}). When all 4 categories are selected,
+     * preserves the default balanced 4-category rotation.
+     */
+    static List<Cms.Video> buildConfiguredCuratedHeroItems(Set<String> chosenCategories) {
+        if (chosenCategories == null
+                || chosenCategories.isEmpty()
+                || chosenCategories.size() >= MobileHeroRecommendConfig.ALL_CATEGORIES.size()) {
+            return buildMultiCategoryHeroItems();
+        }
+        List<List<Cms.Video>> pools = new ArrayList<>(5);
+        if (chosenCategories.contains(MobileHeroRecommendConfig.CAT_MOVIE)) {
+            pools.add(peekById(ID_WEEKLY_TRENDING));
+            if (chosenCategories.size() == 1) {
+                pools.add(peekById(ID_DOUBAN_TOP));
+            }
+        }
+        if (chosenCategories.contains(MobileHeroRecommendConfig.CAT_TV)) {
+            pools.add(peekById(ID_CN_HOT));
+        }
+        if (chosenCategories.contains(MobileHeroRecommendConfig.CAT_ANIME)) {
+            pools.add(peekById(ID_HOT_ANIME));
+        }
+        if (chosenCategories.contains(MobileHeroRecommendConfig.CAT_VARIETY)) {
+            pools.add(peekById(ID_CN_VARIETY));
+        }
+        if (pools.isEmpty()) {
+            return buildMultiCategoryHeroItems();
+        }
+        return roundRobinHeroPools(pools, 8);
+    }
+
     static List<Cms.Video> buildMultiCategoryHeroItems(
             List<Cms.Video> movies,
             List<Cms.Video> dramas,
             List<Cms.Video> anime,
             List<Cms.Video> variety,
             int maxItems) {
-        int cap = Math.max(4, Math.min(12, maxItems));
         List<List<Cms.Video>> pools = new ArrayList<>(4);
         pools.add(movies == null ? Collections.<Cms.Video>emptyList() : movies);
         pools.add(dramas == null ? Collections.<Cms.Video>emptyList() : dramas);
         pools.add(anime == null ? Collections.<Cms.Video>emptyList() : anime);
         pools.add(variety == null ? Collections.<Cms.Video>emptyList() : variety);
+        return roundRobinHeroPools(pools, maxItems);
+    }
+
+    private static List<Cms.Video> roundRobinHeroPools(List<List<Cms.Video>> pools, int maxItems) {
+        int cap = Math.max(4, Math.min(12, maxItems));
 
         // Pass 1: Prefer items with live HD posters, round-robin across all 4 categories
         List<Cms.Video> out = new ArrayList<>(cap);

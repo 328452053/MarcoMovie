@@ -1512,6 +1512,18 @@ final class MobileSettingsScreen {
                 tagged(
                         MobileSectionGroup.navRow(
                                 a,
+                                MobileIcons.IC_SPARKLE,
+                                TINT_AMBER,
+                                "首页大海报推荐",
+                                MobileHeroRecommendConfig.formatSummary(a),
+                                () ->
+                                        MobileHeroRecommendConfig.showConfigSheet(
+                                                a, shell, () -> reloadPreservingScroll(shell, sv))),
+                        "ms-hero-recommend"));
+        homeNavRows.add(
+                tagged(
+                        MobileSectionGroup.navRow(
+                                a,
                                 MobileIcons.IC_LIBRARY,
                                 TINT_VIOLET,
                                 "首页栏目与排序",

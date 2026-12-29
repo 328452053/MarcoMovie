@@ -1555,5 +1555,110 @@ public final class MobileFifteenUxOverhaulChecks {
                         && galSrc.contains("bottomFadePaint")
                         && galSrc.contains("POOL_SIZE = 7"),
                 "Round12 #5: History & Favorites scales 3..7 poster columns across folded/unfolded foldables & tablets, widens 7-card CoverFlow, and fades ambient glow seamlessly");
+
+        // Round12 #6: Dolby Vision 4K HDR Profile 5 missing-RPU PQ & vo=gpu color conversion fix
+        File forceIptShader =
+                new File(
+                        srcRoot.getParentFile().getParentFile().getParentFile().getParentFile(),
+                        "assets/" + MpvPlayer.DOVI_P5_FORCE_IPT_SHADER_ASSET);
+        String forceIptSrc = readUtf8(forceIptShader);
+        String mpvSrc = readUtf8(new File(srcRoot, "MpvPlayer.java"));
+        check(
+                forceIptShader.isFile()
+                        && forceIptSrc.contains("0.2627000")
+                        && forceIptSrc.contains("3.4366067")
+                        && MpvPlayer.resolveDolbyVisionP5ShaderMode(
+                                        5, "dolbyvision", "pq", "no", "gpu-next")
+                                == MpvPlayer.DOVI_SHADER_PASSTHROUGH_GUARD
+                        && MpvPlayer.resolveDolbyVisionP5ShaderMode(
+                                        5, "bt.2020-ncl", "pq", "no", "gpu-next")
+                                == MpvPlayer.DOVI_SHADER_FORCE_IPT
+                        && MpvPlayer.resolveDolbyVisionP5ShaderMode(
+                                        5, "bt.2020-ncl", "pq", "mediacodec-copy", "gpu-next")
+                                == MpvPlayer.DOVI_SHADER_FORCE_IPT
+                        && MpvPlayer.resolveDolbyVisionP5ShaderMode(
+                                        5, "dolbyvision", "pq", "no", "gpu")
+                                == MpvPlayer.DOVI_SHADER_FORCE_IPT
+                        && MpvPlayer.resolveDolbyVisionP5ShaderMode(
+                                        5, "bt.2020-ncl", "pq", "no", "gpu")
+                                == MpvPlayer.DOVI_SHADER_FORCE_IPT
+                        && MpvPlayer.resolveDolbyVisionP5ShaderMode(
+                                        8, "bt.2020-ncl", "pq", "no", "gpu-next")
+                                == MpvPlayer.DOVI_SHADER_NONE
+                        && MpvPlayer.resolveDolbyVisionP5ShaderMode(
+                                        -1, "bt.2020-ncl", "pq", "mediacodec-copy", "gpu")
+                                == MpvPlayer.DOVI_SHADER_NONE
+                        && mpvSrc.contains("forceReopenSoftwareDecoderForDolbyVision()")
+                        && PlaybackController.isLikelyDolbyVisionMedia(
+                                "https://cdn.example/Without.Remorse_2160p_DoVi_H265.mkv",
+                                "",
+                                "",
+                                "",
+                                "")
+                        && PlaybackController.isLikelyDolbyVisionMedia(
+                                "", "第1集 杜比4KHDR", "", "", "")
+                        && !PlaybackController.isLikelyDolbyVisionMedia(
+                                "", "第1集 杜比全景声 Dolby Atmos", "", "", ""),
+                "Round12 #6: Dolby Vision Profile 5 engages ForceIPT shader on missing-RPU PQ & vo=gpu, reopens software HEVC off MediaCodec, and detects _DoVi_ / 杜比4KHDR");
+
+        // Round12 #7: Customizable Home Hero Recommendation Source & Content Categories
+        MobileHeroRecommendConfig.Config defHeroCfg = MobileHeroRecommendConfig.defaultConfig();
+        check(
+                defHeroCfg.isDefaultCuratedAll()
+                        && "".equals(MobileHeroRecommendConfig.serialize(defHeroCfg))
+                        && "默认精选 · 全部类别"
+                                .equals(MobileHeroRecommendConfig.formatSummary(defHeroCfg, null)),
+                "Round12 #7a: Default Hero Recommend config keeps default curated multi-category behavior");
+        java.util.Set<String> tvOnly =
+                new java.util.LinkedHashSet<>(
+                        java.util.Collections.singletonList(MobileHeroRecommendConfig.CAT_TV));
+        MobileHeroRecommendConfig.Config customSiteCfg =
+                new MobileHeroRecommendConfig.Config(
+                        MobileHeroRecommendConfig.MODE_CUSTOM_SITE,
+                        "wogg_4k",
+                        "玩偶4K",
+                        tvOnly,
+                        "",
+                        "");
+        String encodedHeroJson = MobileHeroRecommendConfig.serialize(customSiteCfg);
+        MobileHeroRecommendConfig.Config parsedHeroCfg =
+                MobileHeroRecommendConfig.parse(encodedHeroJson);
+        Cms.Category c1 = new Cms.Category();
+        c1.id = "1";
+        c1.name = "电影";
+        Cms.Category c2 = new Cms.Category();
+        c2.id = "2";
+        c2.name = "连续剧";
+        Cms.Category c3 = new Cms.Category();
+        c3.id = "3";
+        c3.name = "动漫";
+        java.util.List<Cms.Category> matchedSiteCats =
+                MobileHeroRecommendConfig.matchSiteCategories(
+                        java.util.Arrays.asList(c1, c2, c3), parsedHeroCfg);
+        boolean foundHeroSettingInIndex = false;
+        for (MobileSettingsIndex.Entry e : MobileSettingsIndex.search("大海报", false, false)) {
+            if ("ms-hero-recommend".equals(e.key)
+                    && e.subPage == MobileSettingsIndex.SUB_APPEARANCE) {
+                foundHeroSettingInIndex = true;
+            }
+        }
+        check(
+                MobileHeroRecommendConfig.MODE_CUSTOM_SITE.equals(parsedHeroCfg.mode)
+                        && "wogg_4k".equals(parsedHeroCfg.siteKey)
+                        && parsedHeroCfg.categories.size() == 1
+                        && parsedHeroCfg.categories.contains(MobileHeroRecommendConfig.CAT_TV)
+                        && "玩偶4K · 剧集"
+                                .equals(
+                                        MobileHeroRecommendConfig.formatSummary(
+                                                parsedHeroCfg, null))
+                        && matchedSiteCats.size() == 1
+                        && "2".equals(matchedSiteCats.get(0).id)
+                        && encodedHeroJson.equals(
+                                Prefs.sanitizeMobileSetting(
+                                        Prefs.MOBILE_HERO_RECOMMEND_JSON, encodedHeroJson))
+                        && Prefs.sanitizeMobileSetting(Prefs.MOBILE_HERO_RECOMMEND_JSON, "invalid")
+                                == null
+                        && foundHeroSettingInIndex,
+                "Round12 #7b: Custom Home Hero site + category config serializes, sanitizes, matches CMS categories, and is searchable in Settings");
     }
 }

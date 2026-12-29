@@ -237,6 +237,7 @@ final class Prefs {
     static final String MEDIA_BADGE_SHOW_IN_CARDS = "media_badge_show_in_cards";
     static final String MEDIA_BADGE_ACTIVE_PACK = "media_badge_active_pack";
     static final String MEDIA_BADGE_IMPORTED_PACKS = "media_badge_imported_packs";
+    static final String MOBILE_HERO_RECOMMEND_JSON = "mobile_hero_recommend_json";
 
     // Device-local credentials stored ONLY in SECRETS_FILE ("movie_secrets"), never plain-exported.
     static final String SECRET_TMDB_API_KEY = "tmdb_api_key";
@@ -401,7 +402,8 @@ final class Prefs {
         MEDIA_BADGE_FOLLOW_PLAYER_CONTROLS,
         MEDIA_BADGE_SHOW_IN_CARDS,
         MEDIA_BADGE_ACTIVE_PACK,
-        MEDIA_BADGE_IMPORTED_PACKS
+        MEDIA_BADGE_IMPORTED_PACKS,
+        MOBILE_HERO_RECOMMEND_JSON
     };
 
     static final Set<String> CROSS_FORM_SAFE_KEYS =
@@ -814,6 +816,12 @@ final class Prefs {
             if (MOBILE_SEARCH_GROUPS_JSON.equals(key)) {
                 if (text.isEmpty()) return "";
                 return (text.startsWith("{") && text.endsWith("}") && text.length() <= 65536)
+                        ? text
+                        : null;
+            }
+            if (MOBILE_HERO_RECOMMEND_JSON.equals(key)) {
+                if (text.isEmpty()) return "";
+                return (text.startsWith("{") && text.endsWith("}") && text.length() <= 4096)
                         ? text
                         : null;
             }

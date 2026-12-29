@@ -80,6 +80,12 @@ final class MobileSettingsIndex {
                 "灵动丸 灵动胶囊 卡片 堆叠 切换 轮换 上滑 下滑 上一张 下一张 手势 方向");
         add(
                 SUB_APPEARANCE,
+                "ms-hero-recommend",
+                "外观与导航",
+                "首页大海报推荐",
+                "首页 大海报 头图 海报 推荐 推荐来源 指定源 站点 跟随站点 默认推荐 剧集类别 电影 电视剧 动漫 综艺");
+        add(
+                SUB_APPEARANCE,
                 "ms-home-sections",
                 "外观与导航",
                 "首页栏目与展示",

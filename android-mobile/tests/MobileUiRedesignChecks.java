@@ -3761,8 +3761,9 @@ public final class MobileUiRedesignChecks {
                         && MobileCuratedDiscovery.heroEyebrowFor(vv).contains("综艺")
                         && parsedBili.size() == 1
                         && "胆大党".equals(parsedBili.get(0).title)
-                        && mobileHomeSrc.contains(
-                                "MobileCuratedDiscovery.buildMultiCategoryHeroItems()")
+                        && (mobileHomeSrc.contains(
+                                        "MobileCuratedDiscovery.buildMultiCategoryHeroItems()")
+                                || mobileHomeSrc.contains("buildConfiguredCuratedHeroItems("))
                         && mobileHomeSrc.contains("MobileCuratedDiscovery.heroEyebrowFor(")
                         && mobileCuratedSecSrc.contains("MobileCuratedDiscovery.ID_HOT_ANIME")
                         && mobileCuratedSecSrc.contains("buildDynamicSpotlightItems()"),

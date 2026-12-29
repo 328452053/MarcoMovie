@@ -2806,7 +2806,7 @@ final class PlaybackController {
                                         && a.prefs.getInt(Prefs.DECODER_MODE, 0) != 2;
                         annotateBlurayIsoPreflight(ep.url, playUrl, ep, nativeDovi);
                         annotateDolbyVisionPreflight(
-                                playUrl,
+                                (ep.url != null ? ep.url : "") + " " + playUrl,
                                 ep.name,
                                 lineNameSnap,
                                 v != null ? v.title : "",
@@ -4601,7 +4601,7 @@ final class PlaybackController {
                                                     && a.prefs.getInt(Prefs.DECODER_MODE, 0) != 2;
                                     annotateBlurayIsoPreflight(ep.url, playUrl, ep, nativeDovi);
                                     annotateDolbyVisionPreflight(
-                                            playUrl,
+                                            (ep.url != null ? ep.url : "") + " " + playUrl,
                                             ep.name,
                                             lineNameSnap,
                                             v != null ? v.title : "",
@@ -6207,7 +6207,8 @@ final class PlaybackController {
     static final String MEDIA_KEY_MPV_FD_RETRY = "_mpvFdRetry";
     private static final java.util.regex.Pattern DOLBY_VISION_TOKEN_PATTERN =
             java.util.regex.Pattern.compile(
-                    "(?:杜比视界|Dolby[\\s._\\-]*Vision|\\bDoVi\\b|\\bdvhe\\b|\\bdvh1\\b|"
+                    "(?:杜比视界|Dolby[\\s._\\-]*Vision|(?:^|[^a-z0-9])(?:DoVi|dvhe|dvh1)(?:$|[^a-z0-9])|"
+                            + "(?:4K|2160p|HDR)[\\s._\\-]*杜比(?!全景|音效|音频)|杜比[\\s._\\-]*(?:4K|2160p|HDR)|"
                             + "(?:^|[\\s._\\-\\[\\(【（])DV(?=$|[\\s._\\-\\]\\)】）]))",
                     java.util.regex.Pattern.CASE_INSENSITIVE);
     private static final int LOCAL_HLS_INSPECT_MAX_CHILDREN = 32;

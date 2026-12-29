@@ -371,6 +371,8 @@ final class MobileHomeSections {
 
         final LinearLayout fixedWrap = a.row();
         box.addView(fixedWrap, new LinearLayout.LayoutParams(-1, -2));
+        final LinearLayout heroCfgHost = a.vertical();
+        box.addView(heroCfgHost, new LinearLayout.LayoutParams(-1, -2));
         a.gap(box, 12);
 
         TextView curatedLbl = a.text("精选专题（按住拖动排序）", 12f, p.textSecondary);
@@ -405,6 +407,38 @@ final class MobileHomeSections {
                         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0, -2, 1f);
                         if (i + 1 < fixedIds.length) flp.rightMargin = a.dp(6);
                         fixedWrap.addView(cap, flp);
+                    }
+
+                    heroCfgHost.removeAllViews();
+                    if (!hidden.contains(ID_HERO_BILLBOARD)) {
+                        LinearLayout heroCfgBar = a.row();
+                        heroCfgBar.setGravity(Gravity.CENTER_VERTICAL);
+                        heroCfgBar.setPadding(a.dp(12), a.dp(9), a.dp(12), a.dp(9));
+                        heroCfgBar.setBackground(MobileTheme.subtleBg(a, 12));
+                        TextView hcTitle = a.text("大海报推荐来源与类别", 12.5f, p.textPrimary);
+                        hcTitle.setTypeface(null, Typeface.BOLD);
+                        heroCfgBar.addView(hcTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+                        TextView hcVal =
+                                a.text(
+                                        MobileHeroRecommendConfig.formatSummary(a) + " ▸",
+                                        12f,
+                                        p.accent);
+                        hcVal.setSingleLine(true);
+                        hcVal.setEllipsize(TextUtils.TruncateAt.END);
+                        heroCfgBar.addView(hcVal);
+                        MobileMotion.bindPress(heroCfgBar, 0.96f);
+                        heroCfgBar.setOnClickListener(
+                                v ->
+                                        MobileHeroRecommendConfig.showConfigSheet(
+                                                a,
+                                                a.mobileShell,
+                                                () -> {
+                                                    rebuild[0].run();
+                                                    if (onChanged != null) onChanged.run();
+                                                }));
+                        LinearLayout.LayoutParams hcLp = new LinearLayout.LayoutParams(-1, -2);
+                        hcLp.topMargin = a.dp(8);
+                        heroCfgHost.addView(heroCfgBar, hcLp);
                     }
 
                     curatedGrid.removeAllViews();
