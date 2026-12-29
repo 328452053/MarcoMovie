@@ -20,6 +20,8 @@ public class Context { public static final int MODE_PRIVATE=0; private final jav
 private final java.util.Map<String,SharedPreferences> prefs=new java.util.concurrent.ConcurrentHashMap<>();
 public Context(java.io.File f,java.io.File a){files=f;assets=a;}
 public Context getApplicationContext(){return this;} public java.io.File getFilesDir(){return files;}
+public java.io.File getCacheDir(){return new java.io.File(files,"cache");}
+public String getPackageName(){return "com.pilipala.marcomovie";}
 public android.content.res.AssetManager getAssets(){return new android.content.res.AssetManager(assets);}
 public SharedPreferences getSharedPreferences(String name,int mode){return prefs.computeIfAbsent(name,k->new PlainPrefs());}
 private static final class PlainPrefs implements SharedPreferences {
@@ -65,7 +67,9 @@ public static void start(android.content.Context c,String a,String b,String d)th
                     ROOT / 'shared/java/com/pilipala/source/Json.java',
                     ROOT / 'shared/java/com/pilipala/source/Warehouse.java',
                     ROOT / 'shared/java/com/pilipala/catpaw/CatPawHost.java',
-                    *(SRC / name for name in ('Cms.java', 'RequestScope.java', 'SourceEngine.java', 'PluginBootGuard.java', 'CspEngine.java',
+                    ROOT / 'android-mobile/src/main/java/com/github/catvod/Runtime.java',
+                    *(SRC / name for name in ('Cms.java', 'RequestScope.java', 'SourceEngine.java', 'PluginBootGuard.java',
+                                               'GoServiceManager.java', 'CspEngine.java',
                                                'GuardEngine.java', 'DrpyEngine.java', 'MediaOptions.java', 'ProxyAddress.java',
                                                'Prefs.java', 'AppLog.java')),
                     ROOT / 'android-mobile/tests/GuardChecks.java'], check=True)

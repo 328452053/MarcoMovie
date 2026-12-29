@@ -239,6 +239,58 @@ public class Spider {
         token = value == null ? "" : value;
     }
 
+    public android.app.Activity getActivity() {
+        return com.github.catvod.Runtime.activity();
+    }
+
+    public String proxyUrl() {
+        return proxyUrl(Collections.<String, String>emptyMap(), true);
+    }
+
+    public String proxyUrl(Map<String, String> params) {
+        return proxyUrl(params, true);
+    }
+
+    public String proxyUrl(Map<String, String> params, boolean local) {
+        StringBuilder sb = new StringBuilder(com.github.catvod.Proxy.getUrl(local));
+        sb.append("?do=jar");
+        if (siteKey != null && !siteKey.isEmpty()) {
+            sb.append("&siteKey=").append(encodeQueryComponent(siteKey));
+        }
+        if (params != null && !params.isEmpty()) {
+            for (Map.Entry<String, String> entry : params.entrySet()) {
+                String k = entry.getKey();
+                String v = entry.getValue();
+                if (k == null || k.isEmpty() || "do".equals(k) || "siteKey".equals(k)) continue;
+                sb.append('&')
+                        .append(encodeQueryComponent(k))
+                        .append('=')
+                        .append(encodeQueryComponent(v == null ? "" : v));
+            }
+        }
+        return sb.toString();
+    }
+
+    public String danmakuUrl(String id) {
+        return danmakuUrl(siteKey, id);
+    }
+
+    public static String danmakuUrl(String siteKey, String id) {
+        if (siteKey == null || siteKey.isEmpty() || id == null || id.isEmpty()) {
+            return "";
+        }
+        return "spider://" + encodeQueryComponent(siteKey) + "/" + encodeQueryComponent(id);
+    }
+
+    private static String encodeQueryComponent(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        try {
+            return java.net.URLEncoder.encode(raw, "UTF-8").replace("+", "%20");
+        } catch (Exception e) {
+            return raw;
+        }
+    }
+
     public static okhttp3.Dns safeDns() {
         return SAFE_DNS;
     }

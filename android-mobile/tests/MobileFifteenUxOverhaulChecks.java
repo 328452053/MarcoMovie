@@ -1680,5 +1680,98 @@ public final class MobileFifteenUxOverhaulChecks {
                         && walletSrc.contains("ordered.addAll(logged);")
                         && walletSrc.contains("all.addAll(activeCards);"),
                 "Round12 #8: Card Wallet pins currently selected source/live/connected drive to topmost layer #1 (Y=0, full-face uncovered)");
+
+        // Round12 #9: Lightweight Go Service Managed Module (GoProxy pinning, cache mirror/restore,
+        // Toast silencing, CatVod Runtime/Spider proxyUrl bridge, and Module Manager card)
+        Cms.Site goSite = new Cms.Site();
+        goSite.key = "wex_goproxy";
+        goSite.name = "GO服务加速";
+        goSite.api = "csp_GoProxy";
+        goSite.type = 3;
+
+        Cms.Site normalJarSite = new Cms.Site();
+        normalJarSite.key = "csp_douban";
+        normalJarSite.name = "豆瓣推荐";
+        normalJarSite.api = "csp_Douban";
+        normalJarSite.type = 3;
+
+        Cms.Config goCfg = new Cms.Config();
+        goCfg.sites.add(goSite);
+        goCfg.sites.add(normalJarSite);
+        MobileModuleManagerSheet.RequirementSummary goReq =
+                MobileModuleManagerSheet.analyzeConfigRequirements(goCfg);
+
+        File tmpRoot = java.nio.file.Files.createTempDirectory("marco-go-module-test").toFile();
+        File fakeCache = new File(tmpRoot, "cache");
+        File fakeFiles = new File(tmpRoot, "files");
+        fakeCache.mkdirs();
+        fakeFiles.mkdirs();
+        File droppedGoElf = new File(fakeCache, "goProxy_arm64");
+        byte[] fakeElfPayload = new byte[2048];
+        fakeElfPayload[0] = 0x7F;
+        fakeElfPayload[1] = 'E';
+        fakeElfPayload[2] = 'L';
+        fakeElfPayload[3] = 'F';
+        for (int i = 4; i < fakeElfPayload.length; i++) {
+            fakeElfPayload[i] = (byte) (i & 0x7F);
+        }
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(droppedGoElf)) {
+            fos.write(fakeElfPayload);
+        }
+        int mirroredCount = GoServiceManager.mirrorPluginCacheGoBinaries(fakeCache, fakeFiles);
+        boolean deletedFromCache = droppedGoElf.delete();
+        int restoredCount = GoServiceManager.restoreMirroredCacheBinaries(fakeCache, fakeFiles);
+        boolean restoredIntact =
+                droppedGoElf.isFile()
+                        && droppedGoElf.length() == fakeElfPayload.length
+                        && GoServiceManager.isLikelyElfExecutable(droppedGoElf);
+        long cleanedBytes = GoServiceManager.cleanStagedGoFiles(fakeCache, fakeFiles);
+        boolean cleanedAll =
+                !droppedGoElf.exists()
+                        && GoServiceManager.collectAllStagedGoBinaries(fakeCache, fakeFiles)
+                                .isEmpty();
+        new File(new File(fakeFiles, "csp-go"), "cache-mirror").delete();
+        new File(fakeFiles, "csp-go").delete();
+        fakeCache.delete();
+        fakeFiles.delete();
+        tmpRoot.delete();
+
+        com.github.catvod.Proxy.set(9978);
+        com.github.catvod.crawler.Spider bridgeSpider = new com.github.catvod.crawler.Spider();
+        bridgeSpider.siteKey = "wex_go";
+        java.util.Map<String, String> proxyParams = new java.util.LinkedHashMap<>();
+        proxyParams.put("type", "stream");
+        proxyParams.put("do", "ignored");
+        String builtProxyUrl = bridgeSpider.proxyUrl(proxyParams, true);
+
+        String moduleSheetSrc = readUtf8(new File(srcRoot, "MobileModuleManagerSheet.java"));
+        String cspSrc = readUtf8(new File(srcRoot, "CspEngine.java"));
+        check(
+                Prefs.KEYS.length == 46
+                        && Boolean.TRUE.equals(
+                                Prefs.sanitizeMobileSetting(Prefs.GO_SERVICE_ENABLED, Boolean.TRUE))
+                        && Boolean.FALSE.equals(
+                                Prefs.sanitizeMobileSetting(
+                                        Prefs.GO_SERVICE_SILENT_TOAST, Boolean.FALSE))
+                        && GoServiceManager.isGoServiceSite(goSite)
+                        && !GoServiceManager.isGoServiceSite(normalJarSite)
+                        && goReq.goServiceSites == 1
+                        && GoServiceManager.isGoServiceLoadingToastText("正在加载GO服务，请稍候...")
+                        && GoServiceManager.isGoServiceLoadingToastText("GoProxy 服务启动中")
+                        && !GoServiceManager.isGoServiceLoadingToastText("加载GO服务失败：架构不支持")
+                        && !GoServiceManager.isGoServiceLoadingToastText("扫码登录成功")
+                        && mirroredCount == 1
+                        && deletedFromCache
+                        && restoredCount == 1
+                        && restoredIntact
+                        && cleanedBytes >= fakeElfPayload.length
+                        && cleanedAll
+                        && builtProxyUrl.contains("/proxy?do=jar&siteKey=wex_go&type=stream")
+                        && "spider://wex_go/ep_01".equals(bridgeSpider.danmakuUrl("ep_01"))
+                        && moduleSheetSrc.contains("Go 本地加速服务 · GoProxy 托管")
+                        && moduleSheetSrc.contains("mm-go-toggle")
+                        && moduleSheetSrc.contains("mm-go-silent")
+                        && cspSrc.contains("GO_DAEMON_SHAS"),
+                "Round12 #9: Go Service Managed Module pins daemon JARs, mirrors/restores ELF binaries across cache sweeps, silences loading Toast spam, bridges CatVod Runtime/proxyUrl, and exposes Module Manager controls");
     }
 }

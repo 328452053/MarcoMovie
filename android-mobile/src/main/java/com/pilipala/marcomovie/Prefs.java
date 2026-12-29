@@ -238,6 +238,8 @@ final class Prefs {
     static final String MEDIA_BADGE_ACTIVE_PACK = "media_badge_active_pack";
     static final String MEDIA_BADGE_IMPORTED_PACKS = "media_badge_imported_packs";
     static final String MOBILE_HERO_RECOMMEND_JSON = "mobile_hero_recommend_json";
+    static final String GO_SERVICE_ENABLED = "go_service_enabled";
+    static final String GO_SERVICE_SILENT_TOAST = "go_service_silent_toast";
 
     // Device-local credentials stored ONLY in SECRETS_FILE ("movie_secrets"), never plain-exported.
     static final String SECRET_TMDB_API_KEY = "tmdb_api_key";
@@ -403,7 +405,9 @@ final class Prefs {
         MEDIA_BADGE_SHOW_IN_CARDS,
         MEDIA_BADGE_ACTIVE_PACK,
         MEDIA_BADGE_IMPORTED_PACKS,
-        MOBILE_HERO_RECOMMEND_JSON
+        MOBILE_HERO_RECOMMEND_JSON,
+        GO_SERVICE_ENABLED,
+        GO_SERVICE_SILENT_TOAST
     };
 
     static final Set<String> CROSS_FORM_SAFE_KEYS =
@@ -452,7 +456,9 @@ final class Prefs {
                                     DETAIL_RATING_DOUBAN,
                                     DETAIL_RATING_TMDB,
                                     DETAIL_RATING_MDBLIST,
-                                    DETAIL_RATING_RT)));
+                                    DETAIL_RATING_RT,
+                                    GO_SERVICE_ENABLED,
+                                    GO_SERVICE_SILENT_TOAST)));
 
     private static final Map<String, int[]> MOBILE_INT_RANGES;
     private static final Set<String> ALLOWED_BUTTON_TOKENS =

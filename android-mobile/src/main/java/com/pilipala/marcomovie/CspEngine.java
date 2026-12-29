@@ -27,6 +27,12 @@ public final class CspEngine implements SourceEngine {
     private static final Set<String> NATIVE_LIB_SHAS =
             Collections.newSetFromMap(
                     new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+    static final Set<String> GO_DAEMON_SHAS =
+            Collections.newSetFromMap(
+                    new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+    private static final Map<String, java.lang.ref.WeakReference<Spider>> LIVE_SITE_SPIDERS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile Context lastHostAppContext;
     private static final Set<String> OBSERVED_PLUGIN_DBS =
             Collections.newSetFromMap(
                     new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
@@ -98,6 +104,24 @@ public final class CspEngine implements SourceEngine {
                                                     || mName.startsWith("enqueueTextToast"))) {
                                         boolean hostAllowed =
                                                 Boolean.TRUE.equals(ALLOW_HOST_SYSTEM_TOAST.get());
+                                        if (!hostAllowed) {
+                                            CharSequence toastText =
+                                                    GoServiceManager
+                                                            .extractToastTextFromServiceArgs(args);
+                                            if (GoServiceManager.shouldSuppressPluginToast(
+                                                    lastKnownContext(), toastText)) {
+                                                long now = System.currentTimeMillis();
+                                                if (now - lastSuppressedToastLogAtMs > 3000L) {
+                                                    lastSuppressedToastLogAtMs = now;
+                                                    AppLog.i(
+                                                            "PluginGuard",
+                                                            "silenced Go service plugin Toast: "
+                                                                    + toastText);
+                                                }
+                                                return defaultPrimitiveReturn(
+                                                        method.getReturnType());
+                                            }
+                                        }
                                         boolean interactiveAllowed = false;
                                         if (!hostAllowed) {
                                             try {
@@ -690,8 +714,41 @@ public final class CspEngine implements SourceEngine {
         this(application, config, selected, null);
     }
 
+    public static Context lastKnownContext() {
+        Context ctx = lastHostAppContext;
+        if (ctx != null) return ctx;
+        MainActivity act = MainActivity.activeActivity;
+        return act != null ? act.getApplicationContext() : null;
+    }
+
+    public static android.app.Activity activeForegroundActivity() {
+        MainActivity act = MainActivity.activeActivity;
+        if (act == null || act.isFinishing() || act.isDestroyed()) return null;
+        return act;
+    }
+
+    static void clearGoPinnedLoaders() {
+        List<String> pinned = new ArrayList<>(GO_DAEMON_SHAS);
+        GO_DAEMON_SHAS.clear();
+        synchronized (LOADER_LOCK) {
+            for (String sha : pinned) {
+                if (sha == null || NATIVE_LIB_SHAS.contains(sha)) continue;
+                LOADER_ORDER.remove(sha);
+                DexClassLoader cl = LOADERS.remove(sha);
+                if (cl != null) {
+                    evictLoaderAndDescendants(cl);
+                }
+            }
+        }
+    }
+
     CspEngine(Application application, Cms.Config config, Cms.Site selected, Cms.Site declaration)
             throws Exception {
+        if (application != null) {
+            Application rawApp = unwrapApplication(application);
+            lastHostAppContext = rawApp;
+            com.github.catvod.Runtime.set(rawApp);
+        }
         installBackgroundPluginToastGuard();
         app = wrapPluginApplication(application);
         ownerConfig = config;
@@ -702,6 +759,11 @@ public final class CspEngine implements SourceEngine {
                         ? new ArrayList<>(config.flags)
                         : Collections.<String>emptyList();
         if (!eligible(selected)) throw new IOException("此来源不是实验 CSP JAR 接口支持的 csp_ 站点");
+        if (!GoServiceManager.isEnabled(application)
+                && GoServiceManager.isGoServiceSite(selected)) {
+            GoServiceManager.stopActiveGoProcesses(application);
+            throw new EngineException("已停用「Go 本地加速服务」模块，如需使用此源请在「设置 → 点播片源与搜索 → 模块管理」中开启。", null);
+        }
         try {
             String primaryJar =
                     selected.jar != null && !selected.jar.trim().isEmpty()
@@ -846,6 +908,16 @@ public final class CspEngine implements SourceEngine {
                             loader, spider, spiderScopedApp, app, beforeSpiderInit);
                 } finally {
                     spiderScopedApp.finishTracking();
+                }
+                if (site.key != null && !site.key.isEmpty()) {
+                    LIVE_SITE_SPIDERS.put(site.key, new java.lang.ref.WeakReference<>(spider));
+                }
+                if (GoServiceManager.isEnabled(application)) {
+                    GoServiceManager.mirrorPluginCacheGoBinaries(unwrapApplication(app));
+                    if (GoServiceManager.isGoServiceSite(selected)
+                            || GoServiceManager.hasAnyStagedOrRunningGo(unwrapApplication(app))) {
+                        GO_DAEMON_SHAS.add(resolvedSha);
+                    }
                 }
             } finally {
                 Thread.currentThread().setContextClassLoader(previousTccl);
@@ -1230,6 +1302,10 @@ public final class CspEngine implements SourceEngine {
                         || hasEmbeddedNativeLibraries(artifact)) {
                     NATIVE_LIB_SHAS.add(sha);
                 }
+                final boolean goModuleOn = GoServiceManager.isEnabled(unwrapApplication(app));
+                if (goModuleOn && GoServiceManager.hasGoDaemonIndicatorsInArchive(artifact)) {
+                    GO_DAEMON_SHAS.add(sha);
+                }
                 loader =
                         new DexClassLoader(
                                 artifact.getAbsolutePath(),
@@ -1245,6 +1321,10 @@ public final class CspEngine implements SourceEngine {
                         loader,
                         cl -> {
                             prepareHostStorage(wrappedApp);
+                            if (goModuleOn) {
+                                GoServiceManager.restoreMirroredCacheBinaries(
+                                        unwrapApplication(wrappedApp));
+                            }
                             syncPluginProxyPort(cl, ProxyAddress.port);
                             List<Object> before = lifecycleCallbacks(wrappedApp);
                             ClassLoader prevTccl = Thread.currentThread().getContextClassLoader();
@@ -1258,6 +1338,16 @@ public final class CspEngine implements SourceEngine {
                                 // Init.init(Context).
                             } finally {
                                 Thread.currentThread().setContextClassLoader(prevTccl);
+                            }
+                            if (goModuleOn) {
+                                int mirrored =
+                                        GoServiceManager.mirrorPluginCacheGoBinaries(
+                                                unwrapApplication(wrappedApp));
+                                if (mirrored > 0
+                                        || GoServiceManager.hasAnyStagedOrRunningGo(
+                                                unwrapApplication(wrappedApp))) {
+                                    GO_DAEMON_SHAS.add(sha);
+                                }
                             }
                             recordOwnedChildLoaders(
                                     cl,
@@ -1293,7 +1383,9 @@ public final class CspEngine implements SourceEngine {
                 for (String candSha : LOADER_ORDER) {
                     if (candSha == null
                             || candSha.equals(sha)
-                            || NATIVE_LIB_SHAS.contains(candSha)) {
+                            || NATIVE_LIB_SHAS.contains(candSha)
+                            || (GoServiceManager.isEnabled(unwrapApplication(app))
+                                    && GO_DAEMON_SHAS.contains(candSha))) {
                         continue;
                     }
                     DexClassLoader candLoader = LOADERS.get(candSha);
@@ -1903,13 +1995,17 @@ public final class CspEngine implements SourceEngine {
         int evicted = 0;
         synchronized (LOADER_LOCK) {
             ClassLoader keptProxy = preserveActiveProxy ? activeProxyLoader : null;
+            boolean keepGoDaemon = GoServiceManager.isEnabled(lastKnownContext());
             Iterator<Map.Entry<String, DexClassLoader>> it = LOADERS.entrySet().iterator();
             while (it.hasNext()) {
                 Map.Entry<String, DexClassLoader> entry = it.next();
                 String sha = entry.getKey();
-                if (sha == null || NATIVE_LIB_SHAS.contains(sha)) {
-                    // Never drop a ClassLoader that loaded native .so libs: reloading the same
-                    // .so in a second ClassLoader throws UnsatisfiedLinkError on Android.
+                if (sha == null
+                        || NATIVE_LIB_SHAS.contains(sha)
+                        || (keepGoDaemon && GO_DAEMON_SHAS.contains(sha))) {
+                    // Never drop a ClassLoader that loaded native .so libs or an active managed Go
+                    // daemon: evicting it loses static GoProxy port/process state and forces slow
+                    // re-init Toasts on every site switch.
                     continue;
                 }
                 DexClassLoader cl = entry.getValue();
@@ -2238,6 +2334,26 @@ public final class CspEngine implements SourceEngine {
 
     public static Object[] proxy(Application app, Cms.Config config, Map<String, String> params)
             throws Exception {
+        if (params != null) {
+            String targetSiteKey = params.get("siteKey");
+            if (targetSiteKey == null || targetSiteKey.isEmpty()) {
+                targetSiteKey = params.get("site");
+            }
+            if (targetSiteKey != null && !targetSiteKey.isEmpty()) {
+                java.lang.ref.WeakReference<Spider> liveRef = LIVE_SITE_SPIDERS.get(targetSiteKey);
+                Spider liveSpider = liveRef != null ? liveRef.get() : null;
+                if (liveSpider != null) {
+                    try {
+                        Object[] direct = liveSpider.proxy(params);
+                        if (isUsableProxyResult(direct)) {
+                            return direct;
+                        }
+                        closeProxyPayloadQuietly(direct);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
         LinkedHashSet<DexClassLoader> candidates = new LinkedHashSet<>();
         if (activeProxyLoader != null) {
             candidates.add(activeProxyLoader);

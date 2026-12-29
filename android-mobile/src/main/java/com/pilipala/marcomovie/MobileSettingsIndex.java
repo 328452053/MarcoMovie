@@ -127,7 +127,7 @@ final class MobileSettingsIndex {
                 "ms-module-manager",
                 "点播片源与搜索",
                 "模块管理",
-                "模块 模块管理 猫源 catpaw node py python cpython drpy quickjs js jar spider 爬虫 按需 安装 修复 卸载 清理 高级 调试");
+                "模块 模块管理 猫源 catpaw node py python cpython drpy quickjs js jar spider go goproxy go服务 本地加速 爬虫 按需 安装 修复 卸载 清理 高级 调试");
         add(SUB_SOURCES, "ms-ext-csp", "点播片源与搜索", "第三方 JAR 扩展源", "jar csp 插件 扩展 爬虫 高级 调试");
         add(
                 SUB_SOURCES,

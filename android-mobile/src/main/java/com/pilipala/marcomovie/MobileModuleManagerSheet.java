@@ -39,6 +39,7 @@ final class MobileModuleManagerSheet {
         final int jsDrpySites;
         final int jarSpiderSites;
         final int distinctJarDeclarations;
+        final int goServiceSites;
 
         RequirementSummary(
                 int totalSites,
@@ -47,20 +48,43 @@ final class MobileModuleManagerSheet {
                 int jsDrpySites,
                 int jarSpiderSites,
                 int distinctJarDeclarations) {
+            this(
+                    totalSites,
+                    catpawSites,
+                    pythonSites,
+                    jsDrpySites,
+                    jarSpiderSites,
+                    distinctJarDeclarations,
+                    0);
+        }
+
+        RequirementSummary(
+                int totalSites,
+                int catpawSites,
+                int pythonSites,
+                int jsDrpySites,
+                int jarSpiderSites,
+                int distinctJarDeclarations,
+                int goServiceSites) {
             this.totalSites = totalSites;
             this.catpawSites = catpawSites;
             this.pythonSites = pythonSites;
             this.jsDrpySites = jsDrpySites;
             this.jarSpiderSites = jarSpiderSites;
             this.distinctJarDeclarations = distinctJarDeclarations;
+            this.goServiceSites = Math.max(0, goServiceSites);
         }
 
         boolean needsAnyModule() {
-            return catpawSites > 0 || pythonSites > 0 || jsDrpySites > 0 || jarSpiderSites > 0;
+            return catpawSites > 0
+                    || pythonSites > 0
+                    || jsDrpySites > 0
+                    || jarSpiderSites > 0
+                    || goServiceSites > 0;
         }
 
         String describeShort() {
-            if (totalSites <= 0) return "尚未导入片源订阅，可按需预装猫源、Python、DRPY 或 JAR 模块";
+            if (totalSites <= 0) return "尚未导入片源订阅，可按需预装猫源、Python、DRPY、JAR 或 Go 托管模块";
             StringBuilder sb = new StringBuilder();
             sb.append("当前订阅 ").append(totalSites).append(" 站：");
             int parts = 0;
@@ -80,6 +104,10 @@ final class MobileModuleManagerSheet {
                 if (parts++ > 0) sb.append(" · ");
                 sb.append("JAR ").append(jarSpiderSites);
             }
+            if (goServiceSites > 0) {
+                if (parts++ > 0) sb.append(" · ");
+                sb.append("Go ").append(goServiceSites);
+            }
             if (parts == 0) {
                 sb.append("直连 CMS / 媒体库源（无需额外模块）");
             }
@@ -90,16 +118,20 @@ final class MobileModuleManagerSheet {
     static RequirementSummary analyzeConfigRequirements(Cms.Config cfg) {
         if (cfg == null || cfg.sites == null || cfg.sites.isEmpty()) {
             List<String> jars = CspEngine.collectDistinctJarDeclarations(cfg);
-            return new RequirementSummary(0, 0, 0, 0, 0, jars.size());
+            return new RequirementSummary(0, 0, 0, 0, 0, jars.size(), 0);
         }
         int total = 0;
         int catpaw = 0;
         int py = 0;
         int jsDrpy = 0;
         int jar = 0;
+        int goSites = 0;
         for (Cms.Site s : cfg.sites) {
             if (s == null) continue;
             total++;
+            if (GoServiceManager.isGoServiceSite(s)) {
+                goSites++;
+            }
             String api = s.api == null ? "" : s.api;
             if (api.startsWith("catpaw://") || GuardEngine.eligible(s)) {
                 catpaw++;
@@ -112,7 +144,7 @@ final class MobileModuleManagerSheet {
             }
         }
         int jarDecls = CspEngine.collectDistinctJarDeclarations(cfg).size();
-        return new RequirementSummary(total, catpaw, py, jsDrpy, jar, jarDecls);
+        return new RequirementSummary(total, catpaw, py, jsDrpy, jar, jarDecls, goSites);
     }
 
     static String formatBytes(long bytes) {
@@ -299,12 +331,13 @@ final class MobileModuleManagerSheet {
         if (a.prefs.getBoolean(Prefs.NATIVE_PYTHON_ENABLED, true)) enabled++;
         if (a.prefs.getBoolean(Prefs.JS_DRPY_ENABLED, true)) enabled++;
         if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)) enabled++;
+        if (a.mobilePrefs().getBoolean(Prefs.GO_SERVICE_ENABLED, true)) enabled++;
         if (a.prefs.getBoolean(Prefs.WEBVIEW_JS_FALLBACK, true)) enabled++;
         boolean pyReady = NativePythonEngine.isRuntimeExtracted(a);
         int jars = CspEngine.cachedJarCount(a);
-        if (pyReady && jars > 0) return enabled + "/5 · Py+JAR";
-        if (pyReady) return enabled + "/5 · Py已装";
-        return enabled + "/5 按需";
+        if (pyReady && jars > 0) return enabled + "/6 · Py+JAR";
+        if (pyReady) return enabled + "/6 · Py已装";
+        return enabled + "/6 按需";
     }
 
     static void show(final MainActivity a, final Runnable onChanged) {
@@ -782,7 +815,124 @@ final class MobileModuleManagerSheet {
                                     jarMeta,
                                     jarActions));
 
-                    // 5. WebView 异步嗅探兜底模块
+                    // 5. Go 本地加速服务模块 (GoProxy / PG / Wex 进程与缓存托管)
+                    boolean goEnabled = a.mobilePrefs().getBoolean(Prefs.GO_SERVICE_ENABLED, true);
+                    boolean goSilent =
+                            a.mobilePrefs().getBoolean(Prefs.GO_SERVICE_SILENT_TOAST, true);
+                    GoServiceManager.Status goStatus = GoServiceManager.inspectStatus(a);
+                    int pinnedGoJars = CspEngine.GO_DAEMON_SHAS.size();
+                    String goBadge =
+                            !goEnabled
+                                    ? "已停用"
+                                    : (goStatus.activeProcessCount > 0
+                                            ? ("运行中 · " + goStatus.activeProcessCount + " 进程")
+                                            : ((goStatus.binaryCount > 0 || pinnedGoJars > 0)
+                                                    ? "已缓存保活"
+                                                    : "静默托管"));
+                    int goBadgeColor =
+                            !goEnabled
+                                    ? p.textTertiary
+                                    : ((goStatus.activeProcessCount > 0
+                                                    || goStatus.binaryCount > 0
+                                                    || pinnedGoJars > 0)
+                                            ? 0xff10b981
+                                            : p.accent);
+                    String goMeta =
+                            "托管 PG / Wex / 真心等源自带 GoProxy 本地多线程流加速与指纹代理，免驱逐秒连复用并保护二进制免受缓存清理误删\n"
+                                    + "组件占用 "
+                                    + formatBytes(goStatus.totalBytes)
+                                    + (goStatus.binaryCount > 0
+                                            ? (" (" + goStatus.binaryCount + " 个二进制)")
+                                            : "（按源需自动接管，0 B 额外内置）")
+                                    + (req.goServiceSites > 0
+                                            ? (" · 当前订阅 " + req.goServiceSites + " 站")
+                                            : "")
+                                    + " · "
+                                    + (goSilent ? "已静默加载提示" : "显示原始加载提示");
+                    LinearLayout goActions = a.row();
+                    addPillAction(
+                            a,
+                            p,
+                            goActions,
+                            goEnabled ? "停用" : "启用",
+                            "mm-go-toggle",
+                            false,
+                            () -> {
+                                boolean next = !goEnabled;
+                                a.mobilePrefs()
+                                        .edit()
+                                        .putBoolean(Prefs.GO_SERVICE_ENABLED, next)
+                                        .apply();
+                                if (!next) {
+                                    int stopped = GoServiceManager.stopActiveGoProcesses(a);
+                                    CspEngine.clearGoPinnedLoaders();
+                                    a.toast(
+                                            stopped > 0
+                                                    ? ("已停用 Go 服务并终止 " + stopped + " 个后台子进程")
+                                                    : "已停用 Go 本地加速服务模块");
+                                } else {
+                                    a.toast("已启用 Go 本地加速服务托管");
+                                }
+                                refreshUi.run();
+                            });
+                    addPillAction(
+                            a,
+                            p,
+                            goActions,
+                            goSilent ? "静默提示: 开" : "静默提示: 关",
+                            "mm-go-silent",
+                            false,
+                            () -> {
+                                boolean nextSilent = !goSilent;
+                                a.mobilePrefs()
+                                        .edit()
+                                        .putBoolean(Prefs.GO_SERVICE_SILENT_TOAST, nextSilent)
+                                        .apply();
+                                a.toast(
+                                        nextSilent
+                                                ? "已开启「正在加载 GO 服务」重复提示静默"
+                                                : "已恢复显示扩展源原始 GO 服务提示");
+                                if (renderCards[0] != null) renderCards[0].run();
+                            });
+                    if (goStatus.activeProcessCount > 0) {
+                        addPillAction(
+                                a,
+                                p,
+                                goActions,
+                                "停止进程",
+                                "mm-go-stop",
+                                false,
+                                () -> {
+                                    int stopped = GoServiceManager.stopActiveGoProcesses(a);
+                                    a.toast("已终止 " + stopped + " 个 Go 后台进程");
+                                    refreshUi.run();
+                                });
+                    }
+                    if (goStatus.totalBytes > 0L || pinnedGoJars > 0) {
+                        addPillAction(
+                                a,
+                                p,
+                                goActions,
+                                "清理组件",
+                                "mm-go-clean",
+                                false,
+                                () -> {
+                                    long freed = GoServiceManager.cleanAllGoArtifacts(a);
+                                    a.toast("已清理落盘 Go 服务组件 (" + formatBytes(freed) + ")");
+                                    refreshUi.run();
+                                });
+                    }
+                    cardsHost.addView(
+                            buildMobileCard(
+                                    a,
+                                    p,
+                                    "Go 本地加速服务 · GoProxy 托管",
+                                    goBadge,
+                                    goBadgeColor,
+                                    goMeta,
+                                    goActions));
+
+                    // 6. WebView 异步嗅探兜底模块
                     boolean wvEnabled = a.prefs.getBoolean(Prefs.WEBVIEW_JS_FALLBACK, true);
                     String wvPkg = detectWebViewVersionSummary(a);
                     String wvBadge = wvEnabled ? "已启用" : "已停用";
@@ -834,7 +984,7 @@ final class MobileModuleManagerSheet {
         renderCards[0].run();
 
         MobileBottomSheet.showHandle(
-                a, "模块管理", "按需安装猫源、Python、JS/DRPY 与 JAR 爬虫扩展模块", null, null, content, true);
+                a, "模块管理", "按需安装与托管猫源、Python、JS/DRPY、JAR 及 Go 加速服务模块", null, null, content, true);
     }
 
     private static void runSmartAdapt(
@@ -876,6 +1026,14 @@ final class MobileModuleManagerSheet {
                                 report.append("JAR(").append(jars).append(") ");
                             } catch (Exception ignored) {
                             }
+                        }
+                        if (req.goServiceSites > 0) {
+                            a.mobilePrefs()
+                                    .edit()
+                                    .putBoolean(Prefs.GO_SERVICE_ENABLED, true)
+                                    .apply();
+                            GoServiceManager.restoreMirroredCacheBinaries(a);
+                            report.append("Go托管 ");
                         }
                         ed.apply();
                         final String doneText =
