@@ -1007,6 +1007,42 @@ final class MobileWalletCardDeck {
         return Math.max(0f, raw);
     }
 
+    static boolean isActiveOrConnectedPass(WalletPassItem item) {
+        return item != null
+                && (STATUS_GOLD.equals(item.statusKind) || STATUS_GREEN.equals(item.statusKind))
+                && !"empty-sub".equals(item.id)
+                && !"live:empty".equals(item.id);
+    }
+
+    static float computeDeckCardSlotY(
+            int stackPos,
+            int totalCount,
+            boolean pinFirstCardOnTopLayer,
+            float focalIndex,
+            int currentPitchPx,
+            int maxPitchPx,
+            float scrollStretchPx,
+            float fanEntranceProgress) {
+        if (stackPos <= 0) return 0f;
+        float base =
+                computeFocalCardSlotY(
+                        stackPos,
+                        totalCount,
+                        focalIndex,
+                        currentPitchPx,
+                        scrollStretchPx,
+                        fanEntranceProgress);
+        if (!pinFirstCardOnTopLayer || totalCount <= 1) {
+            return base;
+        }
+        float safeFan =
+                Float.isFinite(fanEntranceProgress)
+                        ? Math.max(0.15f, Math.min(1.15f, fanEntranceProgress))
+                        : 1f;
+        int leadExtra = Math.max(0, maxPitchPx - currentPitchPx);
+        return base + leadExtra * safeFan;
+    }
+
     static String continuousSpreadLabel(float spread) {
         float s = clampContinuousSpread(spread);
         if (s < 0.20f) return "紧凑";
@@ -2316,8 +2352,15 @@ final class MobileWalletCardDeck {
                                 int pitch =
                                         computeWalletPitchPx(
                                                 minPitchPx, maxPitchPx, spreadSpring.value);
+                                boolean pinTop =
+                                        mountedItems.size() > 1
+                                                && isActiveOrConnectedPass(mountedItems.get(0));
+                                int leadExtra =
+                                        (pinTop && cardPos > 0)
+                                                ? Math.max(0, maxPitchPx - pitch)
+                                                : 0;
                                 deckScroll.smoothScrollTo(
-                                        0, Math.max(0, cardPos * pitch - a.dp(14)));
+                                        0, Math.max(0, cardPos * pitch + leadExtra - a.dp(14)));
                             }
                             return true;
                         }
@@ -2923,21 +2966,38 @@ final class MobileWalletCardDeck {
             float visMinY = (scrollY - deckTop) - cullBuffer;
             float visMaxY = (scrollY - deckTop) + scrollH + cullBuffer;
             float compactFactor = Math.max(0f, 1.0f - sp);
+            boolean pinFirstOnTopLayer =
+                    n > 1
+                            && !mountedItems.isEmpty()
+                            && isActiveOrConnectedPass(mountedItems.get(0));
 
             for (int pos = 0; pos < n; pos++) {
                 WalletPassCardView cv = mountedCards.get(pos);
-                boolean isFront = (pos == n - 1);
+                boolean isTopPinnedHero = pinFirstOnTopLayer && (pos == 0);
+                boolean isFullExposed = isTopPinnedHero || (pos == n - 1);
                 boolean isLifted = (cv == liftedDeckCardView);
 
                 // Inline zero-allocation stack pose math (zero GC pressure at 120Hz!)
-                int depthFromFront = Math.max(0, (n - 1) - pos);
+                int depthFromFront = isTopPinnedHero ? 0 : Math.max(0, (n - 1) - pos);
                 float depthClamped = Math.min(6f, depthFromFront);
                 float poseScaleX =
-                        Math.max(0.955f, 1.0f - depthClamped * (0.0045f + 0.003f * compactFactor));
-                float poseShadowY = Math.max(4f, 8f - depthClamped * 0.55f);
+                        isTopPinnedHero
+                                ? 1.0f
+                                : Math.max(
+                                        0.955f,
+                                        1.0f - depthClamped * (0.0045f + 0.003f * compactFactor));
+                float poseShadowY = isTopPinnedHero ? 10f : Math.max(4f, 8f - depthClamped * 0.55f);
 
                 float slotY =
-                        computeFocalCardSlotY(pos, n, focalIndex, pitchPx, stretchPx, fanProg);
+                        computeDeckCardSlotY(
+                                pos,
+                                n,
+                                pinFirstOnTopLayer,
+                                focalIndex,
+                                pitchPx,
+                                maxPitchPx,
+                                stretchPx,
+                                fanProg);
                 cv.baseSlotY = slotY;
                 cv.baseTiltXDeg = 0f;
                 cv.baseScaleX = poseScaleX;
@@ -2958,7 +3018,7 @@ final class MobileWalletCardDeck {
                     cv.setLayerType(View.LAYER_TYPE_HARDWARE, null);
                 }
 
-                cv.setExposedRatio(isFront ? 1.0f : ratio);
+                cv.setExposedRatio(isFullExposed ? 1.0f : ratio);
 
                 if (!cv.cameraConfigured) {
                     cv.cameraConfigured = true;
@@ -2998,7 +3058,10 @@ final class MobileWalletCardDeck {
                     cv.lastAppliedScaleY = targetSy;
                     cv.setScaleY(targetSy);
                 }
-                float targetElev = a.dp(Math.min(14f, poseShadowY + Math.min(12, pos) * 0.35f));
+                float targetElev =
+                        isTopPinnedHero
+                                ? a.dp(15f)
+                                : a.dp(Math.min(14f, poseShadowY + Math.min(12, pos) * 0.35f));
                 if (Float.isNaN(cv.lastAppliedElevPx)
                         || Math.abs(cv.lastAppliedElevPx - targetElev) > 0.25f) {
                     cv.lastAppliedElevPx = targetElev;
@@ -3007,7 +3070,8 @@ final class MobileWalletCardDeck {
             }
 
             if (updateContainerHeight) {
-                int desiredH = cardH + Math.max(0, n - 1) * pitchPx + a.dp(24);
+                int pinnedExtraH = pinFirstOnTopLayer ? Math.max(0, maxPitchPx - pitchPx) : 0;
+                int desiredH = cardH + Math.max(0, n - 1) * pitchPx + pinnedExtraH + a.dp(24);
                 if (desiredH != lastAppliedContainerHeight) {
                     ViewGroup.LayoutParams lp = deckStackFrame.getLayoutParams();
                     if (lp != null && Math.abs(lp.height - desiredH) >= 2) {
@@ -3134,14 +3198,15 @@ final class MobileWalletCardDeck {
             float sp = clampContinuousSpread(spreadSpring.value);
             int pitchPx = computeWalletPitchPx(minPitchPx, maxPitchPx, sp);
             float ratio = Math.min(1.0f, (float) pitchPx / Math.max(1, cardH));
+            boolean pinFirstOnTopLayer = n > 1 && isActiveOrConnectedPass(items.get(0));
 
             for (int pos = 0; pos < n; pos++) {
                 final int cardIdx = pos;
                 final WalletPassItem pass = items.get(pos);
-                boolean isFront = (pos == n - 1);
+                boolean isFullExposed = (pinFirstOnTopLayer && pos == 0) || (pos == n - 1);
                 final WalletPassCardView cv =
                         new WalletPassCardView(
-                                a, pass, isFront ? 1.0f : ratio, false, cardRadiusDp);
+                                a, pass, isFullExposed ? 1.0f : ratio, false, cardRadiusDp);
                 cv.setTag("wallet-pass:" + pass.id);
                 bindCardSpringTouch(cv, cardIdx, pass);
                 FrameLayout.LayoutParams lp =
@@ -3149,6 +3214,9 @@ final class MobileWalletCardDeck {
                                 cardW, cardH, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
                 deckStackFrame.addView(cv, lp);
                 mountedCards.add(cv);
+            }
+            if (pinFirstOnTopLayer && !mountedCards.isEmpty()) {
+                mountedCards.get(0).bringToFront();
             }
 
             rebuildScrubRail(items);
@@ -3875,12 +3943,17 @@ final class MobileWalletCardDeck {
                 }
                 int n = mountedCards.size();
                 int pitch = computeWalletPitchPx(minPitchPx, maxPitchPx, nextSpread);
-                int desiredH = cardH + Math.max(0, n - 1) * pitch + a.dp(24);
+                boolean pinTop =
+                        n > 1
+                                && !mountedItems.isEmpty()
+                                && isActiveOrConnectedPass(mountedItems.get(0));
+                int pinnedExtraH = pinTop ? Math.max(0, maxPitchPx - pitch) : 0;
+                int desiredH = cardH + Math.max(0, n - 1) * pitch + pinnedExtraH + a.dp(24);
                 boolean largeHeightDelta =
                         Math.abs(desiredH - lastAppliedContainerHeight) >= a.dp(48);
                 applyLiveDeckTransforms(largeHeightDelta);
                 if (n > 1) {
-                    int newDeckH = cardH + (n - 1) * pitch + a.dp(18);
+                    int newDeckH = cardH + (n - 1) * pitch + pinnedExtraH + a.dp(18);
                     float deckTop = deckStackFrame.getTop();
                     int targetScroll =
                             Math.max(
@@ -4267,12 +4340,14 @@ final class MobileWalletCardDeck {
                 }
                 int cap =
                         Math.max(0, 26 - pinnedSites.size() - (currentActiveSite != null ? 1 : 0));
-                for (int i = 0; i < Math.min(cap, backSites.size()); i++) {
-                    sitesToRender.add(backSites.get(i));
-                }
-                sitesToRender.addAll(pinnedSites);
+                // Active selected site ALWAYS pinned to top #1, followed by favorite sites, then
+                // remaining sites.
                 if (currentActiveSite != null) {
                     sitesToRender.add(currentActiveSite);
+                }
+                sitesToRender.addAll(pinnedSites);
+                for (int i = 0; i < Math.min(cap, backSites.size()); i++) {
+                    sitesToRender.add(backSites.get(i));
                 }
             }
 
@@ -4309,74 +4384,37 @@ final class MobileWalletCardDeck {
             Map<String, WalletCardArtSpec> themeMap = assignDeckCardThemes(seeds);
             List<WalletPassItem> stack = new ArrayList<>();
 
+            // When showing depot/subscription cards alongside sites (e.g. single-depot __ALL__),
+            // place the active site card FIRST (#1) if sites are rendered, otherwise place the
+            // active subscription/warehouse card FIRST (#1), so the user's active choice is always
+            // pinned to the very top front slot!
+            WalletPassItem activeDepotPass = null;
             if (showDepotCards) {
-                for (int i = 0; i < extraDepots.size(); i++) {
-                    final JSONObject dep = extraDepots.get(i);
-                    final String dUrl = dep.optString("url", "").trim();
-                    final String dName = dep.optString("name", "多仓子源").trim();
-                    final Cms.Config snapCfg = a.config;
-                    WalletCardArtSpec spec = themeMap.get("depot:" + dUrl);
-                    List<QuickTileSpec> tiles = new ArrayList<>(2);
-                    tiles.add(
-                            new QuickTileSpec(
-                                    MobileIcons.IC_SWITCH_SOURCE,
-                                    "载入此子仓",
-                                    0xFF2563EB,
-                                    false,
-                                    false,
-                                    () -> {
-                                        SourcePicker.switchMobileWarehouse(a, snapCfg, dUrl);
-                                        closeWalletHub();
-                                    }));
-                    tiles.add(
-                            new QuickTileSpec(
-                                    MobileIcons.IC_FOLDER,
-                                    "多仓总览",
-                                    0xFF7C3AED,
-                                    false,
-                                    false,
-                                    () -> SourcePicker.showMobileDepotCardsSheet(a, 0)));
-                    stack.add(
-                            new WalletPassItem(
-                                    "depot:" + i,
-                                    spec,
-                                    dName,
-                                    compactUrlHost(dUrl),
-                                    "多仓子源",
-                                    STATUS_NEUTRAL,
-                                    "WAREHOUSE · 多仓",
-                                    "点按切换",
-                                    dUrl,
-                                    spec.monogram,
-                                    "详情 ↗",
-                                    null,
-                                    tiles,
-                                    (box, closePopup, ref) -> {
-                                        TextView tip =
-                                                a.text(
-                                                        "所属多仓库内置子订阅，载入后将自动保留完整多仓列表。",
-                                                        13f,
-                                                        p.textSecondary);
-                                        box.addView(tip);
-                                    }));
-                }
-
-                for (final ConfigLibrary.Entry en : nonActiveSaved) {
-                    WalletCardArtSpec spec = themeMap.get("sub:" + en.id);
-                    boolean isLocal = ConfigLibrary.isLocalFileOrigin(en.origin);
-                    String stamp = SourceController.formatShortTimestamp(en.updated);
-                    stack.add(
-                            buildSavedSubscriptionPass(en, spec, false, isLocal, stamp, onRefresh));
+                if (activeSavedEntry != null) {
+                    WalletCardArtSpec spec = themeMap.get("sub:" + activeSavedEntry.id);
+                    boolean isLocal = ConfigLibrary.isLocalFileOrigin(activeSavedEntry.origin);
+                    String stamp = SourceController.formatShortTimestamp(activeSavedEntry.updated);
+                    activeDepotPass =
+                            buildSavedSubscriptionPass(
+                                    activeSavedEntry, spec, true, isLocal, stamp, onRefresh);
+                } else if (hasActiveConfig) {
+                    WalletCardArtSpec spec = themeMap.get("sub:__active__");
+                    activeDepotPass =
+                            buildActiveFallbackSubscriptionPass(spec, siteCount, depotCount);
                 }
             }
+            if (activeDepotPass != null && !showSitesCards) {
+                stack.add(activeDepotPass);
+                activeDepotPass = null;
+            }
 
-            // Individual Site Pass Cards (so every source is directly visible & pinchable as a
-            // card!)
+            // Individual Site Pass Cards (active site is already index 0 of sitesToRender!)
             String activeSiteKey =
                     (shell != null && shell.activeSite != null)
                             ? shell.activeSite.key
                             : a.prefs.getString(Prefs.SELECTED_SITE, "");
             String prefIdent = a.prefs.getString(Prefs.PREFERRED_SITE, "");
+            boolean insertedDepotAfterActiveSite = false;
             for (final Cms.Site st : sitesToRender) {
                 WalletCardArtSpec spec = themeMap.get("site:" + st.key);
                 final boolean isCur = st.key != null && st.key.equals(activeSiteKey);
@@ -4417,7 +4455,11 @@ final class MobileWalletCardDeck {
                                                     isPref ? "" : SourcePreferences.identity(st))
                                             .apply();
                                     a.toast(isPref ? "已取消常用片源" : "已设为常用片源");
-                                    closeLiftedCardPopup(() -> rebuildDeck(false));
+                                    closeLiftedCardPopup(
+                                            () -> {
+                                                deckScroll.scrollTo(0, 0);
+                                                rebuildDeck(false);
+                                            });
                                 }));
                 tiles.add(
                         new QuickTileSpec(
@@ -4482,19 +4524,74 @@ final class MobileWalletCardDeck {
                                         box.addView(apiTv);
                                     }
                                 }));
+                if (isCur && activeDepotPass != null && !insertedDepotAfterActiveSite) {
+                    stack.add(activeDepotPass);
+                    activeDepotPass = null;
+                    insertedDepotAfterActiveSite = true;
+                }
+            }
+            if (activeDepotPass != null) {
+                stack.add(0, activeDepotPass);
             }
 
             if (showDepotCards) {
-                if (activeSavedEntry != null) {
-                    WalletCardArtSpec spec = themeMap.get("sub:" + activeSavedEntry.id);
-                    boolean isLocal = ConfigLibrary.isLocalFileOrigin(activeSavedEntry.origin);
-                    String stamp = SourceController.formatShortTimestamp(activeSavedEntry.updated);
+                for (final ConfigLibrary.Entry en : nonActiveSaved) {
+                    WalletCardArtSpec spec = themeMap.get("sub:" + en.id);
+                    boolean isLocal = ConfigLibrary.isLocalFileOrigin(en.origin);
+                    String stamp = SourceController.formatShortTimestamp(en.updated);
                     stack.add(
-                            buildSavedSubscriptionPass(
-                                    activeSavedEntry, spec, true, isLocal, stamp, onRefresh));
-                } else if (hasActiveConfig) {
-                    WalletCardArtSpec spec = themeMap.get("sub:__active__");
-                    stack.add(buildActiveFallbackSubscriptionPass(spec, siteCount, depotCount));
+                            buildSavedSubscriptionPass(en, spec, false, isLocal, stamp, onRefresh));
+                }
+
+                for (int i = 0; i < extraDepots.size(); i++) {
+                    final JSONObject dep = extraDepots.get(i);
+                    final String dUrl = dep.optString("url", "").trim();
+                    final String dName = dep.optString("name", "多仓子源").trim();
+                    final Cms.Config snapCfg = a.config;
+                    WalletCardArtSpec spec = themeMap.get("depot:" + dUrl);
+                    List<QuickTileSpec> tiles = new ArrayList<>(2);
+                    tiles.add(
+                            new QuickTileSpec(
+                                    MobileIcons.IC_SWITCH_SOURCE,
+                                    "载入此子仓",
+                                    0xFF2563EB,
+                                    false,
+                                    false,
+                                    () -> {
+                                        SourcePicker.switchMobileWarehouse(a, snapCfg, dUrl);
+                                        closeWalletHub();
+                                    }));
+                    tiles.add(
+                            new QuickTileSpec(
+                                    MobileIcons.IC_FOLDER,
+                                    "多仓总览",
+                                    0xFF7C3AED,
+                                    false,
+                                    false,
+                                    () -> SourcePicker.showMobileDepotCardsSheet(a, 0)));
+                    stack.add(
+                            new WalletPassItem(
+                                    "depot:" + i,
+                                    spec,
+                                    dName,
+                                    compactUrlHost(dUrl),
+                                    "多仓子源",
+                                    STATUS_NEUTRAL,
+                                    "WAREHOUSE · 多仓",
+                                    "点按切换",
+                                    dUrl,
+                                    spec.monogram,
+                                    "详情 ↗",
+                                    null,
+                                    tiles,
+                                    (box, closePopup, ref) -> {
+                                        TextView tip =
+                                                a.text(
+                                                        "所属多仓库内置子订阅，载入后将自动保留完整多仓列表。",
+                                                        13f,
+                                                        p.textSecondary);
+                                        box.addView(tip);
+                                    }));
                 }
             }
 
@@ -4555,6 +4652,7 @@ final class MobileWalletCardDeck {
                                                                         a.toast(
                                                                                 "已切换至订阅："
                                                                                         + entry.name);
+                                                                        deckScroll.scrollTo(0, 0);
                                                                         onRefresh.run();
                                                                     } catch (Exception e) {
                                                                         a.notice("订阅切换失败");
@@ -4750,7 +4848,31 @@ final class MobileWalletCardDeck {
                 return;
             }
 
-            final List<Cms.Site> sites = collectAvailableVodSites();
+            final List<Cms.Site> rawSites = collectAvailableVodSites();
+            final String activeKey =
+                    (shell != null && shell.activeSite != null)
+                            ? shell.activeSite.key
+                            : a.prefs.getString(Prefs.SELECTED_SITE, "");
+            final String prefSiteIdent = a.prefs.getString(Prefs.PREFERRED_SITE, "");
+            final List<Cms.Site> sites = new ArrayList<>(rawSites.size());
+            for (Cms.Site st : rawSites) {
+                if (st.key != null && st.key.equals(activeKey)) sites.add(st);
+            }
+            for (Cms.Site st : rawSites) {
+                if (st.key != null && st.key.equals(activeKey)) continue;
+                if (!prefSiteIdent.isEmpty()
+                        && prefSiteIdent.equals(SourcePreferences.identity(st))) {
+                    sites.add(st);
+                }
+            }
+            for (Cms.Site st : rawSites) {
+                if (st.key != null && st.key.equals(activeKey)) continue;
+                if (!prefSiteIdent.isEmpty()
+                        && prefSiteIdent.equals(SourcePreferences.identity(st))) {
+                    continue;
+                }
+                sites.add(st);
+            }
             if (!sites.isEmpty()) {
                 LinearLayout hdr = a.row();
                 hdr.setGravity(Gravity.CENTER_VERTICAL);
@@ -4764,10 +4886,6 @@ final class MobileWalletCardDeck {
                 box.addView(hdr, hLp);
 
                 final LinearLayout chipsHost = a.vertical();
-                final String activeKey =
-                        (shell != null && shell.activeSite != null)
-                                ? shell.activeSite.key
-                                : a.prefs.getString(Prefs.SELECTED_SITE, "");
 
                 final Runnable[] renderSiteCapsules = new Runnable[1];
                 final EditText filterInput = sites.size() >= 8 ? new EditText(a) : null;
@@ -5024,7 +5142,7 @@ final class MobileWalletCardDeck {
                 if (isPrimary && frontActive == null) frontActive = item;
                 else backCards.add(item);
             }
-            if (frontActive != null) backCards.add(frontActive);
+            if (frontActive != null) backCards.add(0, frontActive);
             headerSubTv.setText(
                     rawSources.size() + " 张直播卡 · " + (mergeOn ? "同名合并已开启" : "单源过滤") + " · 双指捏合调距");
             return backCards;
@@ -5203,11 +5321,10 @@ final class MobileWalletCardDeck {
                 else unlogged.add(item);
             }
 
-            // Unlogged in back, connected emerald passes in front so pinch fans all 11 drives
-            // cleanly!
+            // Connected emerald passes pinned to top #1, unlogged drives stacked below!
             List<WalletPassItem> ordered = new ArrayList<>(ALL_11_DRIVES.length);
-            ordered.addAll(unlogged);
             ordered.addAll(logged);
+            ordered.addAll(unlogged);
             headerSubTv.setText("已授权 " + loggedCount + " / 11 家云盘 · 双指捏合调整间距");
             return ordered;
         }
@@ -5421,8 +5538,8 @@ final class MobileWalletCardDeck {
             }
 
             List<WalletPassItem> all = new ArrayList<>(idleProtocols.size() + activeCards.size());
-            all.addAll(idleProtocols);
             all.addAll(activeCards);
+            all.addAll(idleProtocols);
             int connectedTotal = embyList.size() + alistMounts.size() + (hasWebdav ? 1 : 0);
             headerSubTv.setText(
                     (connectedTotal > 0 ? ("已连接 " + connectedTotal + " 台 · ") : "")

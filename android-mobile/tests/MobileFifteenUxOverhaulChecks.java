@@ -1660,5 +1660,25 @@ public final class MobileFifteenUxOverhaulChecks {
                                 == null
                         && foundHeroSettingInIndex,
                 "Round12 #7b: Custom Home Hero site + category config serializes, sanitizes, matches CMS categories, and is searchable in Settings");
+
+        // Round12 #8: Card Wallet pins active selected source to top layer #1 (slotY=0, full face)
+        float topPinnedSlot0 =
+                MobileWalletCardDeck.computeDeckCardSlotY(0, 12, true, 0f, 120, 420, 0f, 1.0f);
+        float topPinnedSlot1 =
+                MobileWalletCardDeck.computeDeckCardSlotY(1, 12, true, 0f, 120, 420, 0f, 1.0f);
+        float topPinnedSlot2 =
+                MobileWalletCardDeck.computeDeckCardSlotY(2, 12, true, 0f, 120, 420, 0f, 1.0f);
+        float topPinnedExpanded1 =
+                MobileWalletCardDeck.computeDeckCardSlotY(1, 12, true, 0f, 420, 420, 0f, 1.0f);
+        check(
+                topPinnedSlot0 == 0f
+                        && Math.abs(topPinnedSlot1 - 420f) < 1e-3f
+                        && Math.abs(topPinnedSlot2 - 540f) < 1e-3f
+                        && Math.abs(topPinnedExpanded1 - 420f) < 1e-3f
+                        && walletSrc.contains("mountedCards.get(0).bringToFront()")
+                        && walletSrc.contains("backCards.add(0, frontActive)")
+                        && walletSrc.contains("ordered.addAll(logged);")
+                        && walletSrc.contains("all.addAll(activeCards);"),
+                "Round12 #8: Card Wallet pins currently selected source/live/connected drive to topmost layer #1 (Y=0, full-face uncovered)");
     }
 }
