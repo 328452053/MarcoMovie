@@ -148,12 +148,18 @@ final class MobileInlinePlayer {
     private final TextView elapsedLabel;
     private final TextView totalLabel;
     private final SeekBar seekBar;
+    private View inlineTopScrim;
+    private View inlineBottomScrim;
     private LinearLayout inlineTopBar;
     private LinearLayout inlineBottomBar;
     private FrameLayout inlineLockBtn;
     private boolean inlineChromeVisible = true;
     private boolean inlineScreenLocked;
     private InlineGestureController inlineGesture;
+    static final long INLINE_CHROME_AUTO_HIDE_MS = 3500L;
+    private static final int MAX_AUTO_HIDE_SETTLE_RETRIES = 5;
+    private int autoHideSettleRetries;
+    private final Runnable autoHideChromeTask = this::onAutoHideInlineChromeFired;
 
     private boolean centerPlayShown;
     private boolean loadingCardShown;
@@ -366,6 +372,7 @@ final class MobileInlinePlayer {
                         GradientDrawable.Orientation.TOP_BOTTOM,
                         new int[] {0xB8000000, 0x3C000000, 0x00000000}));
         videoArea.addView(topScrim, new FrameLayout.LayoutParams(-1, activity.dp(64), Gravity.TOP));
+        this.inlineTopScrim = topScrim;
 
         View bottomScrim = new View(activity);
         bottomScrim.setBackground(
@@ -374,6 +381,7 @@ final class MobileInlinePlayer {
                         new int[] {0xCC000000, 0x4A000000, 0x00000000}));
         videoArea.addView(
                 bottomScrim, new FrameLayout.LayoutParams(-1, activity.dp(68), Gravity.BOTTOM));
+        this.inlineBottomScrim = bottomScrim;
 
         // Minimalist Inline Stage Top Bar (zero overlap with lower companion panel):
         // [Back Orb] <spacer> [Spec Badge] [Mute Orb]
@@ -579,6 +587,7 @@ final class MobileInlinePlayer {
                     @Override
                     public void onStartTrackingTouch(SeekBar b) {
                         userSeeking = true;
+                        cancelInlineChromeAutoHide();
                         if (inlineGesture != null) {
                             inlineGesture.cancelForControlInteraction();
                         }
@@ -603,6 +612,7 @@ final class MobileInlinePlayer {
                             updateInlineTimeLabels(target, dur);
                             player.seekToFast(target);
                         }
+                        scheduleInlineChromeAutoHide();
                     }
                 });
         bottomBar.addView(seekBar, new LinearLayout.LayoutParams(0, activity.dp(36), 1f));
@@ -972,6 +982,7 @@ final class MobileInlinePlayer {
         }
         updateInlineTimeLabels(target, dur);
         player.seekToFast(target);
+        scheduleInlineChromeAutoHide();
         if (inlineGesture != null) {
             inlineGesture.showScrubHud(
                     (deltaMs >= 0 ? "快进 10 秒 · " : "快退 10 秒 · ")
@@ -1037,7 +1048,73 @@ final class MobileInlinePlayer {
 
     void showSubtitleQuickSheet() {
         if (closed) return;
-        PlaybackControls.showSubtitleAdjuster(a, null, this::applyInlineSubtitleStyle);
+        java.util.List<String> rawTracks =
+                (player != null && prepared)
+                        ? player.trackLabels(3)
+                        : Collections.<String>emptyList();
+        if (rawTracks == null || rawTracks.isEmpty()) {
+            SubtitleOverlayView liveOverlay = (player instanceof MpvPlayer) ? null : subtitleView;
+            PlaybackControls.showSubtitleAdjuster(a, liveOverlay, this::applyInlineSubtitleStyle);
+            return;
+        }
+        final java.util.List<String> items = new java.util.ArrayList<>(rawTracks.size() + 2);
+        items.add("关闭字幕");
+        int selectedIdx = 0;
+        for (int i = 0; i < rawTracks.size(); i++) {
+            String lbl = rawTracks.get(i);
+            if (lbl != null && lbl.startsWith("✓")) {
+                selectedIdx = i + 1;
+                lbl = lbl.replaceFirst("^✓\\s*", "");
+            }
+            items.add(lbl == null ? ("轨道 " + (i + 1)) : lbl);
+        }
+        final int trackEnd = items.size();
+        items.add("字幕字号 · 粗细 · 颜色 · 位置调校");
+        MobileBottomSheet.showPicker(
+                a,
+                "字幕与样式",
+                (player != null && player.isCurrentSubtitleImageBased())
+                        ? "当前为蓝光 PGS 图形字幕：支持缩放与上下位置（Media3 内核额外支持配色滤镜）"
+                        : "切换内封/外挂字幕轨道，或自定义字号、粗细、颜色与位置",
+                items.toArray(new String[0]),
+                selectedIdx,
+                idx -> {
+                    if (closed) return;
+                    if (idx == 0) {
+                        rememberInlineSubtitleChoice(-2, null);
+                        a.toast("已关闭字幕");
+                    } else if (idx < trackEnd) {
+                        String chosenLabel = items.get(idx);
+                        rememberInlineSubtitleChoice(idx - 1, chosenLabel);
+                        a.toast("字幕：" + chosenLabel);
+                    } else {
+                        SubtitleOverlayView liveOverlay =
+                                (player instanceof MpvPlayer) ? null : subtitleView;
+                        PlaybackControls.showSubtitleAdjuster(
+                                a, liveOverlay, this::applyInlineSubtitleStyle);
+                    }
+                });
+    }
+
+    private void rememberInlineSubtitleChoice(int trackIndex, String label) {
+        inlineSubtitlePrefApplied = true;
+        if (player != null && prepared) {
+            player.selectTrack(3, trackIndex);
+        }
+        if (site != null && !"live".equals(site.key)) {
+            String videoKey = VideoSkipStore.videoKeyFrom(video, rawEpisode);
+            if (!videoKey.isEmpty()) {
+                SubtitlePreferenceStore.Selection sel =
+                        new SubtitlePreferenceStore.Selection(trackIndex == -2, trackIndex, label);
+                if (a.privateMode) {
+                    SubtitlePreferenceStore.setPrivate(site.key, videoKey, sel);
+                } else if (a.prefs != null) {
+                    String raw = a.prefs.getString(Prefs.VIDEO_SUBTITLE_RECORDS, "[]");
+                    String next = SubtitlePreferenceStore.write(raw, site.key, videoKey, sel);
+                    a.prefs.edit().putString(Prefs.VIDEO_SUBTITLE_RECORDS, next).apply();
+                }
+            }
+        }
     }
 
     void showInlineMoreSheet() {
@@ -1176,19 +1253,117 @@ final class MobileInlinePlayer {
         return Math.max(0, lastKnownDurMs);
     }
 
+    static boolean shouldAutoHideInlineChrome(
+            boolean closed,
+            boolean inSystemPip,
+            boolean screenLocked,
+            boolean chromeVisible,
+            boolean prepared,
+            boolean activelyPlaying,
+            boolean userSeeking,
+            boolean loadingOrErrorShown) {
+        return !closed
+                && !inSystemPip
+                && !screenLocked
+                && chromeVisible
+                && prepared
+                && activelyPlaying
+                && !userSeeking
+                && !loadingOrErrorShown;
+    }
+
+    private boolean isPlaybackArmedForAutoHide() {
+        return player != null
+                && prepared
+                && !userPaused
+                && !pausedForBackground
+                && !completed
+                && !playbackErrored;
+    }
+
+    private void cancelInlineChromeAutoHide() {
+        if (a != null && a.ui != null) {
+            a.ui.removeCallbacks(autoHideChromeTask);
+        }
+    }
+
+    private void scheduleInlineChromeAutoHide() {
+        cancelInlineChromeAutoHide();
+        autoHideSettleRetries = 0;
+        if (a == null
+                || a.ui == null
+                || closed
+                || inSystemPip
+                || inlineScreenLocked
+                || !inlineChromeVisible
+                || userSeeking
+                || loadingCardShown
+                || !isPlaybackArmedForAutoHide()) {
+            return;
+        }
+        a.ui.postDelayed(autoHideChromeTask, INLINE_CHROME_AUTO_HIDE_MS);
+    }
+
+    private void onAutoHideInlineChromeFired() {
+        if (closed
+                || inSystemPip
+                || inlineScreenLocked
+                || !inlineChromeVisible
+                || userSeeking
+                || loadingCardShown
+                || !isPlaybackArmedForAutoHide()) {
+            autoHideSettleRetries = 0;
+            return;
+        }
+        boolean enginePlaying = false;
+        try {
+            enginePlaying = player != null && player.isPlaying();
+        } catch (Throwable ignored) {
+        }
+        if (shouldAutoHideInlineChrome(
+                closed,
+                inSystemPip,
+                inlineScreenLocked,
+                inlineChromeVisible,
+                prepared,
+                enginePlaying,
+                userSeeking,
+                loadingCardShown)) {
+            autoHideSettleRetries = 0;
+            setInlineChromeVisible(false);
+        } else if (a != null
+                && a.ui != null
+                && a.foreground
+                && ++autoHideSettleRetries <= MAX_AUTO_HIDE_SETTLE_RETRIES) {
+            // Engine start/seek buffer is still settling; re-arm boundedly so HUD hides once
+            // frames flow without looping indefinitely on audio-focus loss or permanent stall.
+            a.ui.postDelayed(autoHideChromeTask, 800L);
+        }
+    }
+
     private void setInlineChromeVisible(boolean show) {
         if (inSystemPip || inlineScreenLocked) return;
         inlineChromeVisible = show;
         int vis = show ? View.VISIBLE : View.INVISIBLE;
+        if (inlineTopScrim != null) inlineTopScrim.setVisibility(vis);
+        if (inlineBottomScrim != null) inlineBottomScrim.setVisibility(vis);
         if (inlineTopBar != null) inlineTopBar.setVisibility(vis);
         if (inlineBottomBar != null) inlineBottomBar.setVisibility(vis);
         if (inlineLockBtn != null) inlineLockBtn.setVisibility(vis);
         boolean playingNow = false;
         try {
-            playingNow = player != null && prepared && player.isPlaying();
+            playingNow =
+                    player != null
+                            && prepared
+                            && (player.isPlaying() || isPlaybackArmedForAutoHide());
         } catch (Throwable ignored) {
         }
         setCenterPlayVisible(prepared && !loadingCardShown && (show || !playingNow));
+        if (show) {
+            scheduleInlineChromeAutoHide();
+        } else {
+            cancelInlineChromeAutoHide();
+        }
     }
 
     private void applyConfiguredBaseSpeedIfNeeded(MoviePlayer mp) {
@@ -1487,9 +1662,15 @@ final class MobileInlinePlayer {
         }
         boolean showCenter = prepared && !loadingCardShown && (inlineChromeVisible || !playing);
         setCenterPlayVisible(showCenter);
+        if (playing && inlineChromeVisible) {
+            scheduleInlineChromeAutoHide();
+        } else if (!playing) {
+            cancelInlineChromeAutoHide();
+        }
     }
 
     void showInlineLoading(String message) {
+        cancelInlineChromeAutoHide();
         if (statusLabel != null) {
             statusLabel.setText(message == null ? "" : message);
         }
@@ -1501,9 +1682,14 @@ final class MobileInlinePlayer {
         }
         setLoadingCardVisible(true);
         setCenterPlayVisible(false);
+        if (!inlineChromeVisible && !inSystemPip && !inlineScreenLocked) {
+            setInlineChromeVisible(true);
+        }
+        cancelInlineChromeAutoHide();
     }
 
     private void showInlineFailure(String message) {
+        cancelInlineChromeAutoHide();
         playbackErrored = true;
         pendingExpandFullscreen = false;
         pendingExpandShortDrama = false;
@@ -1519,6 +1705,10 @@ final class MobileInlinePlayer {
         }
         setLoadingCardVisible(true);
         setCenterPlayVisible(false);
+        if (!inlineChromeVisible && !inSystemPip && !inlineScreenLocked) {
+            setInlineChromeVisible(true);
+        }
+        cancelInlineChromeAutoHide();
     }
 
     private void hideInlineStatus() {
@@ -1541,6 +1731,7 @@ final class MobileInlinePlayer {
                 if (volumeIcon != null) {
                     volumeIcon.setTint(inlineMuted ? 0x70FFFFFF : Color.WHITE);
                 }
+                scheduleInlineChromeAutoHide();
                 a.toast(inlineMuted ? "已静音" : "已恢复声音");
             }
         } catch (Throwable ignored) {
@@ -1616,6 +1807,7 @@ final class MobileInlinePlayer {
     }
 
     void onActivityStop(boolean keepBgPlay) {
+        cancelInlineChromeAutoHide();
         if (inlineGesture != null) {
             inlineGesture.cancel(PlayerGestureStateMachine.InterruptReason.BACKGROUND);
         }
@@ -1836,6 +2028,7 @@ final class MobileInlinePlayer {
         int manualIntro = PlaybackControls.getVideoIntro(a, s, v);
         int manualOutro = PlaybackControls.getVideoOutro(a, s, v);
         skipEvaluator.resetForEpisode(epTok, manualIntro, manualOutro);
+        setInlineChromeVisible(true);
 
         a.activeLine = line;
         a.activeEpisode = ep;
@@ -2005,6 +2198,7 @@ final class MobileInlinePlayer {
         int manualIntro = PlaybackControls.getVideoIntro(a, s, v);
         int manualOutro = PlaybackControls.getVideoOutro(a, s, v);
         skipEvaluator.resetForEpisode(epTok, manualIntro, manualOutro);
+        skipEvaluator.suppressManualIntro();
 
         a.activeLine = line;
         a.activeEpisode = ep;
@@ -2509,6 +2703,30 @@ final class MobileInlinePlayer {
                                                     } else if (a.resumeAt < 0) {
                                                         skipEvaluator.suppressManualIntro();
                                                         a.resumeAt = 0;
+                                                    } else if (initDur > 0) {
+                                                        IntroSkipEvaluator.Decision initDecision =
+                                                                skipEvaluator.evaluate(
+                                                                        Math.max(
+                                                                                0,
+                                                                                p
+                                                                                        .getCurrentPosition()),
+                                                                        initDur,
+                                                                        hasNextEpisode(),
+                                                                        a.prefs.getBoolean(
+                                                                                Prefs.AUTO_NEXT,
+                                                                                true));
+                                                        if (initDecision.action
+                                                                        == IntroSkipEvaluator
+                                                                                .ACTION_SEEK
+                                                                && initDecision.targetMs > 0L) {
+                                                            lastKnownPosMs =
+                                                                    (int) initDecision.targetMs;
+                                                            p.seekTo((int) initDecision.targetMs);
+                                                            if (!initDecision.toastMessage.isEmpty()
+                                                                    && a.foreground) {
+                                                                a.toast(initDecision.toastMessage);
+                                                            }
+                                                        }
                                                     }
                                                     boolean play =
                                                             !startPaused
@@ -2606,12 +2824,16 @@ final class MobileInlinePlayer {
         int stylePreset = Prefs.clampSubtitleStyle(a.prefs.getInt(Prefs.SUBTITLE_STYLE, 0));
         int weight = Prefs.clampSubtitleWeight(a.prefs.getInt(Prefs.SUBTITLE_WEIGHT, 50));
         int fullSize = Prefs.clampSubtitleSize(a.prefs.getInt(Prefs.SUBTITLE_SIZE, 45));
-        int inlineSize = Math.max(46, Math.min(68, Math.round(fullSize * 1.15f)));
+        int fullBottom = Prefs.clampSubtitleBottom(a.prefs.getInt(Prefs.SUBTITLE_BOTTOM, 24));
+        int offsetX = Prefs.clampSubtitleOffsetX(a.prefs.getInt(Prefs.SUBTITLE_OFFSET_X, 0));
+        int inlineSize = Math.max(30, Math.min(72, Math.round(fullSize * 1.10f)));
+        int inlineBottom = Math.max(2, Math.min(68, Math.round(fullBottom * 0.35f)));
         subtitleView.applyStylePreset(stylePreset, weight);
         subtitleView.setSubtitleSizeValue(inlineSize);
-        subtitleView.setSubtitleBottomDp(4);
+        subtitleView.setSubtitleBottomDp(inlineBottom);
+        subtitleView.setHorizontalOffsetPercent(offsetX);
         if (player != null) {
-            player.applySubtitleStyle(inlineSize, 4, stylePreset, weight, 0);
+            player.applySubtitleStyle(inlineSize, inlineBottom, stylePreset, weight, offsetX);
         }
     }
 
@@ -3695,6 +3917,12 @@ final class MobileInlinePlayer {
         String leaseId = res.media != null ? res.media.optString("_cloudLeaseId", "") : "";
         PlaybackController.EnginePlan plan = activeEnginePlan;
 
+        int curPosMs = 0;
+        try {
+            curPosMs = Math.max(0, live.getCurrentPosition());
+        } catch (Exception ignored) {
+        }
+        boolean introAlreadyHandled = skipEvaluator.isManualIntroApplied() || curPosMs > 1500;
         flushHistoryProgress();
         PlaybackController.detachAllPlayerListeners(live);
         if (retained == null) {
@@ -3722,7 +3950,9 @@ final class MobileInlinePlayer {
                 hdr,
                 compatibleOutput,
                 leaseId,
-                retained);
+                retained,
+                true,
+                introAlreadyHandled);
     }
 
     boolean shrinkToFloatingMiniPlayer() {
@@ -3989,6 +4219,7 @@ final class MobileInlinePlayer {
     private void releaseInternalPlayer(boolean preserveLeasesForHandoff) {
         isoProbeInFlight = false;
         loadSerial++;
+        cancelInlineChromeAutoHide();
         if (a.inlinePlayer == this) VideoOutput.setWindowHdrMode(a, false);
         a.ui.removeCallbacks(ticker);
         prepared = false;
@@ -4389,6 +4620,9 @@ final class MobileInlinePlayer {
                     flushPendingDoubleTapSeek();
                     a.ui.removeCallbacks(hideHudTask);
                     a.ui.postDelayed(hideHudTask, 600L);
+                    if (inlineChromeVisible) {
+                        scheduleInlineChromeAutoHide();
+                    }
                 }
 
                 @Override
@@ -4400,6 +4634,7 @@ final class MobileInlinePlayer {
                         durationMs = effectiveDurationMs();
                         targetSeekMs = startPositionMs;
                         userSeeking = true;
+                        cancelInlineChromeAutoHide();
                         if (!inlineChromeVisible) {
                             setInlineChromeVisible(true);
                         }
@@ -4448,12 +4683,14 @@ final class MobileInlinePlayer {
                         player.seekToFast(targetSeekMs);
                     }
                     hideHud();
+                    scheduleInlineChromeAutoHide();
                 }
 
                 @Override
                 public void onSeekCancel() {
                     userSeeking = false;
                     hideHud();
+                    scheduleInlineChromeAutoHide();
                 }
 
                 @Override
@@ -4580,7 +4817,7 @@ final class MobileInlinePlayer {
                 return true;
             }
             if (centerPlayShown
-                    && isTouchInsideChild(centerPlayBtn, localX, localY, areaLeft, areaTop)) {
+                    && isTouchInsideChild(centerOrbRow, localX, localY, areaLeft, areaTop)) {
                 return true;
             }
             if (!inlineChromeVisible) return false;

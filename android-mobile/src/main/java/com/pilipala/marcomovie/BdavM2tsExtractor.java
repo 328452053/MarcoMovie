@@ -1437,7 +1437,7 @@ final class BdavM2tsExtractor implements Extractor {
         @Override
         public void format(Format format) {
             if (format != null
-                    && (format.language == null || format.language.trim().isEmpty())
+                    && MoviePlayer.readableLanguage(format.language).isEmpty()
                     && fallbackLanguage != null
                     && !fallbackLanguage.isEmpty()) {
                 format = format.buildUpon().setLanguage(fallbackLanguage).build();
@@ -1477,6 +1477,13 @@ final class BdavM2tsExtractor implements Extractor {
         private int tsPos;
         private int tsPeekPos;
         private int tsLen;
+        private final byte[] prevInCc = new byte[8192];
+        private final byte[] prevOutCc = new byte[8192];
+
+        BdavExtractorInput() {
+            Arrays.fill(prevInCc, (byte) -1);
+            Arrays.fill(prevOutCc, (byte) -1);
+        }
 
         void invalidate() {
             expectedDelegatePos = -1L;
@@ -1484,6 +1491,8 @@ final class BdavM2tsExtractor implements Extractor {
             tsPos = 0;
             tsPeekPos = 0;
             tsLen = 0;
+            Arrays.fill(prevInCc, (byte) -1);
+            Arrays.fill(prevOutCc, (byte) -1);
             if (tsBuf.length > DEFAULT_TS_BUF_SIZE) {
                 tsBuf = new byte[DEFAULT_TS_BUF_SIZE];
             }
@@ -1498,6 +1507,8 @@ final class BdavM2tsExtractor implements Extractor {
             tsPos = 0;
             tsPeekPos = 0;
             tsLen = 0;
+            Arrays.fill(prevInCc, (byte) -1);
+            Arrays.fill(prevOutCc, (byte) -1);
             if (tsBuf.length > DEFAULT_TS_BUF_SIZE) {
                 tsBuf = new byte[DEFAULT_TS_BUF_SIZE];
             }
@@ -1560,12 +1571,14 @@ final class BdavM2tsExtractor implements Extractor {
                 tsBuf = Arrays.copyOf(tsBuf, nextCap);
             }
             for (int p = 0; p < packets; p++) {
+                int dstOff = tsLen + p * TS_PACKET_SIZE;
                 System.arraycopy(
                         rawBuf,
                         p * M2TS_PACKET_SIZE + BDAV_HEADER_SIZE,
                         tsBuf,
-                        tsLen + p * TS_PACKET_SIZE,
+                        dstOff,
                         TS_PACKET_SIZE);
+                normalizeContinuityCounter(dstOff);
             }
             int consumed = packets * M2TS_PACKET_SIZE;
             int leftover = rawCarry - consumed;
@@ -1575,6 +1588,39 @@ final class BdavM2tsExtractor implements Extractor {
             rawCarry = leftover;
             tsLen += addBytes;
             return addBytes > 0;
+        }
+
+        private void normalizeContinuityCounter(int dstOff) {
+            if ((tsBuf[dstOff] & 0xFF) != TS_SYNC_BYTE) return;
+            int b1 = tsBuf[dstOff + 1] & 0xFF;
+            if ((b1 & 0x80) != 0) return;
+            int pid = ((b1 & 0x1F) << 8) | (tsBuf[dstOff + 2] & 0xFF);
+            if (pid == 0x1FFF) return;
+            int b3 = tsBuf[dstOff + 3] & 0xFF;
+            int afc = (b3 >>> 4) & 0x03;
+            if ((afc & 0x01) == 0) return;
+            int inCc = b3 & 0x0F;
+            int lastIn = prevInCc[pid];
+            int outCc;
+            if (lastIn < 0) {
+                outCc = inCc;
+            } else {
+                boolean pusi = (b1 & 0x40) != 0;
+                boolean disc =
+                        afc == 3
+                                && (tsBuf[dstOff + 4] & 0xFF) >= 1
+                                && (tsBuf[dstOff + 5] & 0x80) != 0;
+                if (inCc == ((lastIn + 1) & 0x0F) || pusi || disc) {
+                    outCc = (prevOutCc[pid] + 1) & 0x0F;
+                } else if (inCc == lastIn) {
+                    outCc = prevOutCc[pid];
+                } else {
+                    outCc = (prevOutCc[pid] + 2) & 0x0F;
+                }
+            }
+            prevInCc[pid] = (byte) inCc;
+            prevOutCc[pid] = (byte) outCc;
+            tsBuf[dstOff + 3] = (byte) ((b3 & 0xF0) | outCc);
         }
 
         @Override

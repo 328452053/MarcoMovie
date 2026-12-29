@@ -601,14 +601,16 @@ final class NextEpisodePreloader {
             if (resolved == null || Thread.currentThread().isInterrupted()) return;
 
             int manualIntroSec = PlaybackControls.getVideoIntro(a, ownerSite, video);
+            int manualOutroSec = PlaybackControls.getVideoOutro(a, ownerSite, video);
             TmdbService.IntroTimestamps prefetchedIntroDb =
                     prefetchNextIntroDbIfNeeded(
                             a,
                             ownerSite,
                             video,
-                            nextEp,
+                            resolved,
                             nextEpNumber,
                             manualIntroSec,
+                            manualOutroSec,
                             knownTmdbId,
                             knownIsTv,
                             knownSeasonNum);
@@ -656,13 +658,14 @@ final class NextEpisodePreloader {
             Cms.Episode nextEp,
             int fallbackEpNumber,
             int manualIntroSec,
+            int manualOutroSec,
             int knownTmdbId,
             boolean knownIsTv,
             int knownSeasonNum) {
         if (a == null
                 || site == null
                 || video == null
-                || manualIntroSec > 0
+                || (manualIntroSec > 0 && manualOutroSec > 0)
                 || "live".equals(site.key)
                 || MobileDownloads.DOWNLOAD_SITE_KEY.equals(site.key)
                 || !a.mobilePrefs().getBoolean(Prefs.THEINTRODB_AUTO_SKIP, true)) {
@@ -696,6 +699,16 @@ final class NextEpisodePreloader {
                     EpisodeNameCleaner.clean(
                             nextEp != null ? nextEp.name : "", video.title, fallbackEpNumber);
             int epNum = ce != null && ce.episodeNumber > 0 ? ce.episodeNumber : fallbackEpNumber;
+            if (nextEp != null) {
+                if (nextEp.media == null) nextEp.media = new JSONObject();
+                try {
+                    nextEp.media.put("_tmdbId", tmdbId);
+                    nextEp.media.put("_isTv", isTv);
+                    nextEp.media.put("_seasonNum", seasonNum);
+                    nextEp.media.put("_epNum", Math.max(1, epNum));
+                } catch (Exception ignored) {
+                }
+            }
             final TmdbService.IntroTimestamps[] box = new TmdbService.IntroTimestamps[1];
             final CountDownLatch latch = new CountDownLatch(1);
             TmdbService.lookupIntroDbAsync(

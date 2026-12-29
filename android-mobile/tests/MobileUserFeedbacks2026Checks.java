@@ -62,6 +62,10 @@ public final class MobileUserFeedbacks2026Checks {
         verifyItem4MobileMpvEngineConsistency(srcDir);
         verifyItem5MobileDolbyVisionIsoProfile7To81();
         verifyItem6MobileSubscriptionRefreshEffectiveness(srcDir);
+        verifyItem7ShortDramaReturnIntroHandoffAndInlineHudAutoHide(srcDir);
+        verifyItem8SeamlessBranchingBlurayIsoMplsAndM2tsRestamper();
+        verifyItem9CustomDanmakuApiCompatibilityAndProbe();
+        verifyItem10BlurayIsoSubtitleLanguagesAndStyling();
 
         System.out.println("MobileUserFeedbacks2026Checks: ALL " + passed + " CHECKS PASSED");
     }
@@ -1087,6 +1091,660 @@ public final class MobileUserFeedbacks2026Checks {
                 samples.add(sample);
                 if (all.length > size) pending.write(all, size, all.length - size);
             }
+        }
+    }
+
+    private static void verifyItem7ShortDramaReturnIntroHandoffAndInlineHudAutoHide(Path srcDir)
+            throws Exception {
+        // 1. Video 2 regression: switching from inline mini-player (05:33) to fullscreen on a
+        // 24:48 episode when manual SKIP_INTRO is set must NEVER seek to 20:00 (1,200,000 ms).
+        final long dur24m48s = (24L * 60L + 48L) * 1000L;
+        final long pos5m33s = (5L * 60L + 33L) * 1000L;
+        TmdbService.IntroTimestamps communityTs =
+                TmdbService.parseIntroDbResponse(
+                        "{\"intro\":[{\"start_ms\":0,\"end_ms\":90000}],"
+                                + "\"credits\":[{\"start_ms\":1400000,\"end_ms\":null}]}");
+        IntroSkipEvaluator fsEval = new IntroSkipEvaluator();
+        fsEval.resetForCommunityOnly(1L, true, false);
+        fsEval.applyCommunityTimestamps(1L, communityTs);
+        check(
+                fsEval.evaluate(pos5m33s, dur24m48s, true, true).action
+                                == IntroSkipEvaluator.ACTION_NONE
+                        && fsEval.evaluate(10_000L, dur24m48s, true, true).action
+                                == IntroSkipEvaluator.ACTION_NONE
+                        && fsEval.evaluate(1_405_000L, dur24m48s, true, true).action
+                                == IntroSkipEvaluator.ACTION_NEXT_EPISODE,
+                "Fullscreen community-only evaluator never jumps to 20:00 when manual intro is set, blocks community intro, and preserves community credits");
+
+        IntroSkipEvaluator fsOutroSet = new IntroSkipEvaluator();
+        fsOutroSet.resetForCommunityOnly(2L, false, true);
+        fsOutroSet.applyCommunityTimestamps(2L, communityTs);
+        final long dur63m08s = (63L * 60L + 8L) * 1000L;
+        final long pos43m08s = (43L * 60L + 8L) * 1000L; // dur - 20:00 (Video 3 exact point)
+        IntroSkipEvaluator.Decision communityIntroHit =
+                fsOutroSet.evaluate(10_000L, dur24m48s, true, true);
+        check(
+                fsOutroSet.resolveEffectiveEndMs(dur24m48s) == dur24m48s
+                        && fsOutroSet.evaluate(pos43m08s, dur63m08s, true, true).action
+                                == IntroSkipEvaluator.ACTION_NONE
+                        && communityIntroHit.action == IntroSkipEvaluator.ACTION_SEEK
+                        && communityIntroHit.targetMs == 90_000L
+                        && fsOutroSet.evaluate(1_405_000L, dur24m48s, true, true).action
+                                == IntroSkipEvaluator.ACTION_NONE,
+                "Fullscreen community-only evaluator never triggers premature outro skip at dur-20:00 or subtracts 20:00 from effectiveEndMs when manual outro is set");
+
+        fsOutroSet.setCommunityBlocks(true, true);
+        IntroSkipEvaluator fsDynamic = new IntroSkipEvaluator();
+        fsDynamic.resetForCommunityOnly(3L, false, false);
+        fsDynamic.applyCommunityTimestamps(3L, communityTs);
+        fsDynamic.setCommunityBlocks(true, true);
+        check(
+                fsDynamic.evaluate(10_000L, dur24m48s, true, true).action
+                                == IntroSkipEvaluator.ACTION_NONE
+                        && fsDynamic.evaluate(1_405_000L, dur24m48s, true, true).action
+                                == IntroSkipEvaluator.ACTION_NONE,
+                "setCommunityBlocks suppresses already-fetched community timestamps when user sets manual skip mid-playback");
+
+        String overlaySrc =
+                new String(
+                        Files.readAllBytes(srcDir.resolve("MobilePlayerOverlay.java")),
+                        StandardCharsets.UTF_8);
+        check(
+                !overlaySrc.contains("Integer.MAX_VALUE / 2000")
+                        && overlaySrc.contains("skipEvaluator.resetForCommunityOnly("),
+                "MobilePlayerOverlay removes broken Integer.MAX_VALUE/2000 sentinel and uses resetForCommunityOnly");
+
+        // 2. Inline mini-player HUD auto-hide policy & scrim hide wiring.
+        check(
+                MobileInlinePlayer.shouldAutoHideInlineChrome(
+                                false, false, false, true, true, true, false, false)
+                        && !MobileInlinePlayer.shouldAutoHideInlineChrome(
+                                false, false, false, true, true, false, false, false)
+                        && !MobileInlinePlayer.shouldAutoHideInlineChrome(
+                                false, false, false, true, true, true, true, false)
+                        && !MobileInlinePlayer.shouldAutoHideInlineChrome(
+                                false, false, false, true, true, true, false, true)
+                        && !MobileInlinePlayer.shouldAutoHideInlineChrome(
+                                false, true, false, true, true, true, false, false)
+                        && !MobileInlinePlayer.shouldAutoHideInlineChrome(
+                                false, false, false, false, true, true, false, false),
+                "MobileInlinePlayer.shouldAutoHideInlineChrome hides only during active non-seeking, non-loading inline playback");
+
+        String inlineSrc =
+                new String(
+                        Files.readAllBytes(srcDir.resolve("MobileInlinePlayer.java")),
+                        StandardCharsets.UTF_8);
+        check(
+                MobileInlinePlayer.INLINE_CHROME_AUTO_HIDE_MS >= 2500L
+                        && inlineSrc.contains("inlineTopScrim.setVisibility(vis)")
+                        && inlineSrc.contains("inlineBottomScrim.setVisibility(vis)")
+                        && inlineSrc.contains("scheduleInlineChromeAutoHide()")
+                        && inlineSrc.contains("skipEvaluator.suppressManualIntro()"),
+                "MobileInlinePlayer wires HUD + scrim auto-hide timer and suppresses manual intro re-trigger on live handoff adoption");
+
+        // 3. Video 1 regression: short-drama portrait return to detail inline sheet must never
+        // leave InlineDetailSheet.panel frozen at alpha=0.38 / scale=0.93x0.88.
+        String sheetSrc =
+                new String(
+                        Files.readAllBytes(srcDir.resolve("InlineDetailSheet.java")),
+                        StandardCharsets.UTF_8);
+        String detailSrc =
+                new String(
+                        Files.readAllBytes(srcDir.resolve("MobileDetailScreen.java")),
+                        StandardCharsets.UTF_8);
+        check(
+                sheetSrc.contains("} else if (!enterAnimActive) {")
+                        && sheetSrc.contains("resetPanelTransform();")
+                        && detailSrc.contains("host.inlineSlot.setVisibility(View.VISIBLE);")
+                        && detailSrc.contains("host.lastPlayingInline = true;"),
+                "InlineDetailSheet preserves/resets entrance transform across pre-VSYNC relayouts and MobileDetailScreen resumes inline return directly without poster bleed");
+    }
+
+    private static void verifyItem8SeamlessBranchingBlurayIsoMplsAndM2tsRestamper()
+            throws Exception {
+        // Reproduce The Incredibles (2004) 4K UHD seamless-branching ISO layout:
+        // - 00001.MPLS: single clip 00002 (330s = 05:30) whose low 16 bits of OUT_time exceed
+        //   IN_time (the exact binary pattern that hijacked the old base+14/base+18 offset bug).
+        // - 00800.MPLS: 3 feature PlayItems (45s + 330s + 6544s = 6919s = 1:55:19) + 1 trailing
+        //   infinite still_mode=0x02 menu background PlayItem that must be ignored.
+        // - Each .m2ts clip resets internal 90kHz PCR_base / PTS / DTS back to 54,000,000 (600s).
+        final long inTicks45k = 27_000_000L; // 600.0s in 45kHz (0x019BFCC0)
+        byte[] clip1 = buildTestBdavM2tsPacket192(54_000_000L, 54_003_600L, 54_000_000L);
+        byte[] clip2 = buildTestBdavM2tsPacket192(54_000_000L, 54_003_600L, 54_000_000L);
+        byte[] clip3 = buildTestBdavM2tsPacket192(54_000_000L, 54_003_600L, 54_000_000L);
+        byte[] clipMenuStill = buildTestBdavM2tsPacket192(54_000_000L, 54_003_600L, 54_000_000L);
+
+        // 330s * 45000 = 14,850,000 -> out = 41,850,000 (0x027E9490; 0x9490 < 0xFCC0; add +1s =
+        // 41,895,000 = 0x027F4458; choose 329.5s = 14,827,500 -> 0x027E3CB8, or in=0x019B0100,
+        // out=0x019B0100 + 330*45000 = 0x027D98D0 where 0x98D0 > 0x0100!).
+        final long singleIn45k = 0x019B0100L;
+        byte[] shortSingleMpls =
+                buildMplsWithStillFlag(
+                        new String[] {"00002"},
+                        new long[] {singleIn45k},
+                        new long[] {singleIn45k + 330L * 45_000L},
+                        new int[] {0});
+        byte[] featureSeamlessMpls =
+                buildMplsWithStillFlag(
+                        new String[] {"00001", "00002", "00003", "00099"},
+                        new long[] {inTicks45k, inTicks45k, inTicks45k, inTicks45k},
+                        new long[] {
+                            inTicks45k + 45L * 45_000L,
+                            inTicks45k + 330L * 45_000L,
+                            inTicks45k + 6544L * 45_000L,
+                            inTicks45k + 7200L * 45_000L
+                        },
+                        new int[] {0, 0, 0, 0x02});
+
+        byte[] isoBytes =
+                buildMultiClipIso9660(
+                        shortSingleMpls, featureSeamlessMpls, clip1, clip2, clip3, clipMenuStill);
+        Path tmpIso = Files.createTempFile("incredibles-seamless-test-", ".iso");
+        String leaseId = "";
+        try {
+            Files.write(tmpIso, isoBytes);
+            BlurayIsoProxy.Lease lease =
+                    BlurayIsoProxy.shared()
+                            .open(
+                                    tmpIso.toFile().getAbsolutePath(),
+                                    java.util.Collections.<String, String>emptyMap());
+            leaseId = lease.id;
+            check(
+                    "00800.MPLS".equalsIgnoreCase(lease.resolution.playlistName)
+                            && lease.resolution.files.size() == 3
+                            && Math.abs(lease.resolution.durationSeconds - 6919.0) < 0.01
+                            && lease.resolution.totalBytes == 3L * 192L,
+                    "BlurayIsoProxy selects 1:55:19 (6919s) seamless-branching 00800.MPLS over 05:30 single-clip playlist and skips still_mode=0x02 menu item");
+
+            String url = BlurayIsoProxy.activeLeaseUrlById(lease.id);
+            byte[] fullStream = httpGetBytes(url, null);
+            ByteArrayOutputStream unaligned = new ByteArrayOutputStream();
+            for (int pos = 0; pos < fullStream.length; pos += 73) {
+                int end = Math.min(fullStream.length - 1, pos + 72);
+                byte[] part = httpGetBytes(url, "bytes=" + pos + "-" + end);
+                unaligned.write(part);
+            }
+            check(
+                    Arrays.equals(fullStream, unaligned.toByteArray()),
+                    "BlurayIsoProxy M2TS restamper produces bit-identical bytes across arbitrary unaligned 73-byte HTTP 206 Range slices");
+
+            long pcr0 = readPcrBase90k(fullStream, 0);
+            long pcr1 = readPcrBase90k(fullStream, 192);
+            long pcr2 = readPcrBase90k(fullStream, 384);
+            long pts0 = readPesTs90k(fullStream, 0, true);
+            long pts1 = readPesTs90k(fullStream, 192, true);
+            long pts2 = readPesTs90k(fullStream, 384, true);
+            long dts2 = readPesTs90k(fullStream, 384, false);
+            boolean discClearedOnSubsequentClips =
+                    ((fullStream[192 + 4 + 5] & 0x80) == 0)
+                            && ((fullStream[384 + 4 + 5] & 0x80) == 0);
+            check(
+                    pcr0 == 54_000_000L
+                            && pcr1 == 54_000_000L + 45L * 90_000L
+                            && pcr2 == 54_000_000L + 375L * 90_000L
+                            && pts0 == 54_003_600L
+                            && pts1 == 54_003_600L + 45L * 90_000L
+                            && pts2 == 54_003_600L + 375L * 90_000L
+                            && dts2 == 54_000_000L + 375L * 90_000L
+                            && discClearedOnSubsequentClips,
+                    "BlurayIsoProxy restamps multi-clip BDAV 192B M2TS PCR_base, PTS, and DTS monotonically (+0s, +45s, +375s) and clears discontinuity flags");
+        } finally {
+            if (!leaseId.isEmpty()) {
+                BlurayIsoProxy.releaseLeaseIfActive(leaseId);
+            }
+            Files.deleteIfExists(tmpIso);
+        }
+    }
+
+    private static void verifyItem9CustomDanmakuApiCompatibilityAndProbe() throws Exception {
+        try (java.net.ServerSocket ss =
+                new java.net.ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"))) {
+            final int port = ss.getLocalPort();
+            final java.util.concurrent.atomic.AtomicReference<String> seenUa =
+                    new java.util.concurrent.atomic.AtomicReference<>("");
+            Thread server =
+                    new Thread(
+                            () -> {
+                                while (!ss.isClosed()) {
+                                    try (java.net.Socket sock = ss.accept()) {
+                                        sock.setSoTimeout(3000);
+                                        java.io.BufferedReader br =
+                                                new java.io.BufferedReader(
+                                                        new java.io.InputStreamReader(
+                                                                sock.getInputStream(),
+                                                                StandardCharsets.ISO_8859_1));
+                                        String reqLine = br.readLine();
+                                        if (reqLine == null) continue;
+                                        String line;
+                                        while ((line = br.readLine()) != null && !line.isEmpty()) {
+                                            if (line.toLowerCase(java.util.Locale.ROOT)
+                                                    .startsWith("user-agent:")) {
+                                                seenUa.set(line.substring(11).trim());
+                                            }
+                                        }
+                                        String target = reqLine.split(" ")[1];
+                                        String status = "200 OK";
+                                        String extraHdr = "";
+                                        String body = "{}";
+                                        if (target.startsWith("/87654321/api/v2/search/episodes")) {
+                                            status = "404 Not Found";
+                                            body = "{\"errorMessage\":\"Not Found\"}";
+                                        } else if (target.startsWith(
+                                                "/87654321/api/v2/search/anime")) {
+                                            status = "302 Found";
+                                            extraHdr =
+                                                    "Location: http://127.0.0.1:"
+                                                            + port
+                                                            + "/worker-87654321/api/v2/search/anime\r\n";
+                                            body = "";
+                                        } else if (target.startsWith(
+                                                "/worker-87654321/api/v2/search/anime")) {
+                                            body =
+                                                    "{\"errorCode\":0,\"success\":true,\"animes\":[{\"animeId\":101,\"animeTitle\":\"超人总动员\",\"typeDescription\":\"电影\"}]}";
+                                        } else if (target.startsWith(
+                                                "/87654321/api/v2/bangumi/101")) {
+                                            body =
+                                                    "{\"errorCode\":0,\"success\":true,\"bangumi\":{\"animeTitle\":\"超人总动员\",\"episodes\":[{\"episodeId\":1001,\"episodeTitle\":\"正片\",\"episodeNumber\":\"1\"}]}}";
+                                        } else if (target.startsWith(
+                                                "/87654321/api/v2/comment/1001")) {
+                                            body =
+                                                    "{\"count\":2,\"comments\":[{\"cid\":1,\"p\":\"12.50,1,16777215,[danmu]\",\"m\":\"超人总动员来了\"},{\"cid\":2,\"p\":\"48.00,5,16711680,[danmu]\",\"m\":\"名场面\"}]}";
+                                        } else if (target.startsWith("/ssrf-redirect/")) {
+                                            status = "302 Found";
+                                            extraHdr =
+                                                    "Location: http://10.0.2.2/latest/meta-data/\r\n";
+                                            body = "";
+                                        } else {
+                                            status = "404 Not Found";
+                                            body = "{\"errorMessage\":\"missing\"}";
+                                        }
+                                        byte[] bodyBytes = body.getBytes(StandardCharsets.UTF_8);
+                                        String head =
+                                                "HTTP/1.1 "
+                                                        + status
+                                                        + "\r\n"
+                                                        + extraHdr
+                                                        + "Content-Type: application/json; charset=utf-8\r\n"
+                                                        + "Content-Length: "
+                                                        + bodyBytes.length
+                                                        + "\r\nConnection: close\r\n\r\n";
+                                        java.io.OutputStream out = sock.getOutputStream();
+                                        out.write(head.getBytes(StandardCharsets.ISO_8859_1));
+                                        out.write(bodyBytes);
+                                        out.flush();
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            },
+                            "danmu-api-compat-test");
+            server.setDaemon(true);
+            server.start();
+
+            String rawInputUrl = "http://127.0.0.1:" + port + "/87654321/api/v2/search/anime/";
+            String normalized = DandanplayProvider.normalizeOriginOrNull(rawInputUrl);
+            check(
+                    ("http://127.0.0.1:" + port + "/87654321").equals(normalized)
+                            && DandanplayProvider.normalizeOriginOrNull(
+                                            "http://127.0.0.1:" + port + "/87654321?evil=1")
+                                    == null,
+                    "DandanplayProvider.normalizeOriginOrNull strips /api/v2/... suffix while preserving /87654321 token subpath and rejecting query injection");
+
+            // SSRF guard: off-origin redirect to link-local metadata IP must be blocked
+            DanmuSourceManager.ProbeResult probeSsrf =
+                    DanmuSourceManager.probeNewDanmuService(
+                            "http://127.0.0.1:" + port + "/ssrf-redirect", "超人总动员");
+            check(
+                    !probeSsrf.ok,
+                    "DandanplayProvider blocks cross-origin SSRF redirects to link-local metadata IPs");
+
+            DanmuSourceManager.ProbeResult probeOk =
+                    DanmuSourceManager.probeNewDanmuService(rawInputUrl, "超人总动员");
+            DanmuSourceManager.ProbeResult probe404 =
+                    DanmuSourceManager.probeNewDanmuService(
+                            "http://127.0.0.1:" + port + "/404only", "超人总动员");
+            check(
+                    probeOk.ok
+                            && seenUa.get().contains("Mozilla/5.0")
+                            && !probe404.ok
+                            && "HTTP 404".equals(probe404.statusTag),
+                    "DanmuSourceManager probes /api/v2/search/anime fallback with browser User-Agent + 302 redirect and distinguishes HTTP 404 from timeout");
+
+            List<OnlineSubtitleDanmakuService.DanmakuSource> bench =
+                    OnlineSubtitleDanmakuService.benchmarkSourcesSync(
+                            Arrays.asList(
+                                    new OnlineSubtitleDanmakuService.DanmakuSource(
+                                            "huangxd", normalized, true, -1L),
+                                    new OnlineSubtitleDanmakuService.DanmakuSource(
+                                            "dead404",
+                                            "http://127.0.0.1:" + port + "/404only",
+                                            true,
+                                            -1L)),
+                            "超人总动员",
+                            "",
+                            "");
+            check(
+                    bench.size() == 2
+                            && "huangxd".equals(bench.get(0).name)
+                            && bench.get(0).latencyMs < 9999L
+                            && "HTTP 404".equals(bench.get(1).statusText),
+                    "OnlineSubtitleDanmakuService.benchmarkSourcesSync ranks /search/anime-only danmu_api healthy and records exact HTTP 404 statusText");
+
+            DandanplayProvider provider = new DandanplayProvider(normalized, "", "");
+            DanmuProvider.MatchQuery q =
+                    new DanmuProvider.MatchQuery(
+                            "超人总动员", "[59.6GB][超人总动员 2004][4K DIY简繁中字].iso", 0, 1, 6919L);
+            List<DanmuProvider.Candidate> candidates = provider.matchOrSearch(q, null);
+            DanmuProvider.EpisodeSession session =
+                    !candidates.isEmpty()
+                            ? provider.openSession(candidates.get(0).boundEpisodeId, null)
+                            : null;
+            check(
+                    !candidates.isEmpty() && session != null && session.preloadComments.size() == 2,
+                    "DandanplayProvider Stage-3 (/search/anime -> /bangumi/{id}) matches episode and loads comments when /search/episodes returns 404");
+        }
+    }
+
+    private static void verifyItem10BlurayIsoSubtitleLanguagesAndStyling() throws Exception {
+        // 1. Parse official BD-ROM MPLS PlayItem STN_table mapping PID 0x1100 (TrueHD eng),
+        // 0x1200 (PGS eng), 0x1201 (PGS chi), 0x1202 (PGS zho)
+        ByteArrayOutputStream stn = new ByteArrayOutputStream();
+        stn.write(0);
+        stn.write(0); // reserved
+        stn.write(0); // num_video
+        stn.write(1); // num_audio
+        stn.write(3); // num_pg
+        stn.write(0);
+        stn.write(0);
+        stn.write(0);
+        stn.write(0); // ig, sec_audio, sec_video, pip_pg
+        for (int r = 0; r < 5; r++) stn.write(0);
+        // Audio PID 0x1100 -> eng (codingType 0x83 TrueHD)
+        stn.write(new byte[] {5, 1, 0x11, 0x00, 0, 0});
+        stn.write(new byte[] {5, (byte) 0x83, 0x61, 'e', 'n', 'g'});
+        // PG PID 0x1200 -> eng, 0x1201 -> chi, 0x1202 -> zho (codingType 0x90 PGS)
+        stn.write(new byte[] {5, 1, 0x12, 0x00, 0, 0});
+        stn.write(new byte[] {4, (byte) 0x90, 'e', 'n', 'g'});
+        stn.write(new byte[] {5, 1, 0x12, 0x01, 0, 0});
+        stn.write(new byte[] {4, (byte) 0x90, 'c', 'h', 'i'});
+        stn.write(new byte[] {5, 1, 0x12, 0x02, 0, 0});
+        stn.write(new byte[] {4, (byte) 0x90, 'z', 'h', 'o'});
+        byte[] stnPayload = stn.toByteArray();
+
+        int itemLen = 32 + 2 + stnPayload.length;
+        byte[] mpls = new byte[64 + 10 + 2 + itemLen];
+        System.arraycopy("MPLS".getBytes(StandardCharsets.ISO_8859_1), 0, mpls, 0, 4);
+        putBe32(mpls, 8, 64);
+        mpls[64 + 7] = 1; // 1 PlayItem
+        int pos = 64 + 10;
+        mpls[pos] = (byte) ((itemLen >>> 8) & 0xFF);
+        mpls[pos + 1] = (byte) (itemLen & 0xFF);
+        int base = pos + 2;
+        System.arraycopy("00001".getBytes(StandardCharsets.ISO_8859_1), 0, mpls, base, 5);
+        System.arraycopy("M2TS".getBytes(StandardCharsets.ISO_8859_1), 0, mpls, base + 5, 4);
+        putBe32(mpls, base + 12, 27_000_000L);
+        putBe32(mpls, base + 16, 27_000_000L + 3600L * 45_000L);
+        mpls[base + 32] = (byte) ((stnPayload.length >>> 8) & 0xFF);
+        mpls[base + 33] = (byte) (stnPayload.length & 0xFF);
+        System.arraycopy(stnPayload, 0, mpls, base + 34, stnPayload.length);
+
+        BlurayIsoProxy.ParsedMplsPlaylist parsed =
+                BlurayIsoProxy.ParsedMplsPlaylist.parse("00800.MPLS", mpls);
+        check(
+                parsed != null
+                        && "eng".equals(parsed.pidLanguages.get(0x1100))
+                        && "eng".equals(parsed.pidLanguages.get(0x1200))
+                        && "chi".equals(parsed.pidLanguages.get(0x1201))
+                        && "zho".equals(parsed.pidLanguages.get(0x1202)),
+                "BlurayIsoProxy.ParsedMplsPlaylist extracts audio & PGS subtitle ISO-639-2 languages from MPLS STN_table");
+
+        // 2. MpvPlayer.formatMpvTrackLabel + disambiguateDuplicateTrackLabels turns nameless BDAV
+        // PGS tracks into localized numbered labels ("英语 · PGS 图形", "✓ 中文 #1 · PGS 图形", "中文 #2 ·
+        // PGS 图形")
+        org.json.JSONObject t0 =
+                new org.json.JSONObject()
+                        .put("id", 1)
+                        .put("src-id", 0x1200)
+                        .put("codec", "hdmv_pgs_subtitle")
+                        .put("image", true)
+                        .put("selected", false);
+        org.json.JSONObject t1 =
+                new org.json.JSONObject()
+                        .put("id", 2)
+                        .put("src-id", 0x1201)
+                        .put("codec", "hdmv_pgs_subtitle")
+                        .put("image", true)
+                        .put("selected", true);
+        org.json.JSONObject t2 =
+                new org.json.JSONObject()
+                        .put("id", 3)
+                        .put("src-id", 0x1202)
+                        .put("codec", "hdmv_pgs_subtitle")
+                        .put("image", true)
+                        .put("selected", false);
+        List<String> formatted =
+                MoviePlayer.disambiguateDuplicateTrackLabels(
+                        Arrays.asList(
+                                MpvPlayer.formatMpvTrackLabel(
+                                        t0,
+                                        0,
+                                        0,
+                                        androidx.media3.common.C.TRACK_TYPE_TEXT,
+                                        parsed.pidLanguages),
+                                MpvPlayer.formatMpvTrackLabel(
+                                        t1,
+                                        1,
+                                        1,
+                                        androidx.media3.common.C.TRACK_TYPE_TEXT,
+                                        parsed.pidLanguages),
+                                MpvPlayer.formatMpvTrackLabel(
+                                        t2,
+                                        2,
+                                        2,
+                                        androidx.media3.common.C.TRACK_TYPE_TEXT,
+                                        parsed.pidLanguages)));
+        check(
+                "英语 · PGS 图形".equals(formatted.get(0))
+                        && "✓ 中文 #1 · PGS 图形".equals(formatted.get(1))
+                        && "中文 #2 · PGS 图形".equals(formatted.get(2)),
+                "MpvPlayer formats BDAV ISO PGS subtitle languages via STN_table PIDs and numbers duplicate Chinese tracks");
+
+        // 3. MpvPlayer ASS outline weight override sync + IG (0x1400) / Secondary Audio (0x1A00)
+        // ordinal isolation & 'zzz'/'und' fallback
+        Map<String, String> assOpts = MpvPlayer.buildMpvSubtitleOptions(50, 24, 1, 80, 0);
+        check(
+                assOpts.get("sub-ass-style-overrides").contains("Outline="),
+                "MpvPlayer.buildMpvSubtitleOptions syncs Outline thickness into sub-ass-style-overrides when weight/style is customized");
+
+        Map<Integer, String> mixedPids = new java.util.LinkedHashMap<>();
+        mixedPids.put(0x1100, "zho");
+        mixedPids.put(0x1200, "zho");
+        mixedPids.put(0x1400, "eng"); // IG popup menu must never match TRACK_TYPE_TEXT
+        mixedPids.put(0x1A00, "jpn"); // Secondary Audio must match TRACK_TYPE_AUDIO ord=1
+        mixedPids.put(0x1800, "kor"); // TextST must match TRACK_TYPE_TEXT ord=1
+        String subOrd1 =
+                MpvPlayer.formatMpvTrackLabel(
+                        new org.json.JSONObject()
+                                .put("lang", "zzz")
+                                .put("codec", "hdmv_text_subtitle"),
+                        1,
+                        1,
+                        androidx.media3.common.C.TRACK_TYPE_TEXT,
+                        mixedPids);
+        String audOrd1 =
+                MpvPlayer.formatMpvTrackLabel(
+                        new org.json.JSONObject().put("lang", "zzz").put("codec", "eac3"),
+                        1,
+                        1,
+                        androidx.media3.common.C.TRACK_TYPE_AUDIO,
+                        mixedPids);
+        check(
+                "韩语 · TextST".equals(subOrd1) && "日语 · EAC3".equals(audOrd1),
+                "MpvPlayer ordinal fallback skips IG 0x1400, maps Secondary Audio 0x1A00 to AUDIO, and overrides 'zzz'");
+    }
+
+    private static byte[] buildTestBdavM2tsPacket192(long pcrBase90k, long pts90k, long dts90k) {
+        byte[] pkt = new byte[192];
+        Arrays.fill(pkt, (byte) 0xFF);
+        int ts = 4;
+        pkt[ts] = 0x47;
+        pkt[ts + 1] = (byte) (0x40 | 0x10); // PUSI=1, PID=0x1011
+        pkt[ts + 2] = 0x11;
+        pkt[ts + 3] = 0x30; // adaptation + payload
+        pkt[ts + 4] = 7; // adaptation_field_length
+        pkt[ts + 5] = (byte) 0x90; // discontinuity_indicator=1, PCR_flag=1
+        pkt[ts + 6] = (byte) ((pcrBase90k >>> 25) & 0xFF);
+        pkt[ts + 7] = (byte) ((pcrBase90k >>> 17) & 0xFF);
+        pkt[ts + 8] = (byte) ((pcrBase90k >>> 9) & 0xFF);
+        pkt[ts + 9] = (byte) ((pcrBase90k >>> 1) & 0xFF);
+        pkt[ts + 10] = (byte) ((((int) (pcrBase90k & 1L)) << 7) | 0x7E);
+        pkt[ts + 11] = 0x00;
+
+        int pes = ts + 12;
+        pkt[pes] = 0x00;
+        pkt[pes + 1] = 0x00;
+        pkt[pes + 2] = 0x01;
+        pkt[pes + 3] = (byte) 0xE0; // video stream
+        pkt[pes + 4] = 0x00;
+        pkt[pes + 5] = 0x20;
+        pkt[pes + 6] = (byte) 0x80;
+        pkt[pes + 7] = (byte) 0xC0; // PTS + DTS
+        pkt[pes + 8] = 10;
+        encodePesTs5(pkt, pes + 9, 0x30, pts90k);
+        encodePesTs5(pkt, pes + 14, 0x10, dts90k);
+        return pkt;
+    }
+
+    private static void encodePesTs5(byte[] b, int p, int prefixNib, long ts33) {
+        b[p] = (byte) (prefixNib | (((int) (ts33 >>> 29)) & 0x0E) | 0x01);
+        b[p + 1] = (byte) ((ts33 >>> 22) & 0xFF);
+        b[p + 2] = (byte) ((((int) (ts33 >>> 14)) & 0xFE) | 0x01);
+        b[p + 3] = (byte) ((ts33 >>> 7) & 0xFF);
+        b[p + 4] = (byte) ((((int) (ts33 << 1)) & 0xFE) | 0x01);
+    }
+
+    private static long readPcrBase90k(byte[] b, int pktOff) {
+        int p = pktOff + 4 + 6;
+        return (((long) (b[p] & 0xFF)) << 25)
+                | (((long) (b[p + 1] & 0xFF)) << 17)
+                | (((long) (b[p + 2] & 0xFF)) << 9)
+                | (((long) (b[p + 3] & 0xFF)) << 1)
+                | (((long) (b[p + 4] & 0x80)) >>> 7);
+    }
+
+    private static long readPesTs90k(byte[] b, int pktOff, boolean pts) {
+        int p = pktOff + 4 + 12 + (pts ? 9 : 14);
+        return (((long) (b[p] & 0x0E)) << 29)
+                | (((long) (b[p + 1] & 0xFF)) << 22)
+                | (((long) (b[p + 2] & 0xFE)) << 14)
+                | (((long) (b[p + 3] & 0xFF)) << 7)
+                | (((long) (b[p + 4] & 0xFE)) >>> 1);
+    }
+
+    private static byte[] buildMplsWithStillFlag(
+            String[] clips, long[] inTicks, long[] outTicks, int[] stillModes) {
+        ByteArrayOutputStream itemsBuf = new ByteArrayOutputStream();
+        for (int i = 0; i < clips.length; i++) {
+            byte[] item = new byte[34];
+            item[0] = 0;
+            item[1] = 32; // itemLen = 32
+            byte[] c = clips[i].getBytes(StandardCharsets.ISO_8859_1);
+            System.arraycopy(c, 0, item, 2, Math.min(5, c.length));
+            byte[] codec = "M2TS".getBytes(StandardCharsets.ISO_8859_1);
+            System.arraycopy(codec, 0, item, 7, 4);
+            putBe32(item, 14, inTicks[i]); // base(2) + 12 = 14
+            putBe32(item, 18, outTicks[i]); // base(2) + 16 = 18
+            item[31] = (byte) (stillModes[i] & 0xFF); // base(2) + 29 = 31
+            itemsBuf.write(item, 0, item.length);
+        }
+        byte[] items = itemsBuf.toByteArray();
+        byte[] mpls = new byte[64 + 10 + items.length];
+        mpls[0] = 'M';
+        mpls[1] = 'P';
+        mpls[2] = 'L';
+        mpls[3] = 'S';
+        putBe32(mpls, 8, 64);
+        mpls[64 + 6] = (byte) ((clips.length >>> 8) & 0xFF);
+        mpls[64 + 7] = (byte) (clips.length & 0xFF);
+        System.arraycopy(items, 0, mpls, 64 + 10, items.length);
+        return mpls;
+    }
+
+    private static void putBe32(byte[] b, int off, long val) {
+        b[off] = (byte) ((val >>> 24) & 0xFF);
+        b[off + 1] = (byte) ((val >>> 16) & 0xFF);
+        b[off + 2] = (byte) ((val >>> 8) & 0xFF);
+        b[off + 3] = (byte) (val & 0xFF);
+    }
+
+    private static void putLe32(byte[] b, int off, long val) {
+        b[off] = (byte) (val & 0xFF);
+        b[off + 1] = (byte) ((val >>> 8) & 0xFF);
+        b[off + 2] = (byte) ((val >>> 16) & 0xFF);
+        b[off + 3] = (byte) ((val >>> 24) & 0xFF);
+    }
+
+    private static int writeIsoRec(
+            byte[] buf, int pos, String name, boolean isDir, int sector, int size) {
+        byte[] nb = name.getBytes(StandardCharsets.ISO_8859_1);
+        int len = 33 + nb.length + ((nb.length & 1) == 0 ? 1 : 0);
+        buf[pos] = (byte) len;
+        putLe32(buf, pos + 2, sector);
+        putLe32(buf, pos + 10, size);
+        buf[pos + 25] = (byte) (isDir ? 0x02 : 0x00);
+        buf[pos + 32] = (byte) nb.length;
+        System.arraycopy(nb, 0, buf, pos + 33, nb.length);
+        return pos + len;
+    }
+
+    private static byte[] buildMultiClipIso9660(
+            byte[] mpls1, byte[] mpls800, byte[] c1, byte[] c2, byte[] c3, byte[] c99) {
+        final int sec = 2048;
+        byte[] img = new byte[48 * sec];
+        int pvd = 16 * sec;
+        img[pvd] = 1;
+        System.arraycopy("CD001".getBytes(StandardCharsets.ISO_8859_1), 0, img, pvd + 1, 5);
+        img[pvd + 128] = 0;
+        img[pvd + 129] = 8; // 2048 LE
+        putLe32(img, pvd + 156 + 2, 18);
+        putLe32(img, pvd + 156 + 10, sec);
+        img[17 * sec] = (byte) 255;
+        System.arraycopy("CD001".getBytes(StandardCharsets.ISO_8859_1), 0, img, 17 * sec + 1, 5);
+        writeIsoRec(img, 18 * sec, "BDMV", true, 19, sec);
+        int p19 = writeIsoRec(img, 19 * sec, "PLAYLIST", true, 20, sec);
+        writeIsoRec(img, p19, "STREAM", true, 21, sec);
+
+        int p20 = writeIsoRec(img, 20 * sec, "00001.MPLS;1", false, 22, mpls1.length);
+        writeIsoRec(img, p20, "00800.MPLS;1", false, 23, mpls800.length);
+        System.arraycopy(mpls1, 0, img, 22 * sec, mpls1.length);
+        System.arraycopy(mpls800, 0, img, 23 * sec, mpls800.length);
+
+        int p21 = writeIsoRec(img, 21 * sec, "00001.M2TS;1", false, 24, c1.length);
+        p21 = writeIsoRec(img, p21, "00002.M2TS;1", false, 25, c2.length);
+        p21 = writeIsoRec(img, p21, "00003.M2TS;1", false, 26, c3.length);
+        writeIsoRec(img, p21, "00099.M2TS;1", false, 27, c99.length);
+        System.arraycopy(c1, 0, img, 24 * sec, c1.length);
+        System.arraycopy(c2, 0, img, 25 * sec, c2.length);
+        System.arraycopy(c3, 0, img, 26 * sec, c3.length);
+        System.arraycopy(c99, 0, img, 27 * sec, c99.length);
+        return img;
+    }
+
+    private static byte[] httpGetBytes(String url, String rangeHeader) throws Exception {
+        java.net.HttpURLConnection conn =
+                (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        conn.setConnectTimeout(3000);
+        conn.setReadTimeout(3000);
+        if (rangeHeader != null) conn.setRequestProperty("Range", rangeHeader);
+        try (java.io.InputStream in = conn.getInputStream()) {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[512];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                bos.write(buf, 0, n);
+            }
+            return bos.toByteArray();
+        } finally {
+            conn.disconnect();
         }
     }
 }

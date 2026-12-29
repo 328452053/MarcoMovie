@@ -144,17 +144,32 @@ final class BlurayIsoProxy implements Closeable {
         final long virtualStart;
         final long virtualEnd;
         final IsoFileEntry file;
+        final long ptsDelta90k;
+        final boolean restampM2ts;
 
         VirtualSegment(long virtualStart, long virtualEnd, IsoFileEntry file) {
+            this(virtualStart, virtualEnd, file, 0L, false);
+        }
+
+        VirtualSegment(
+                long virtualStart,
+                long virtualEnd,
+                IsoFileEntry file,
+                long ptsDelta90k,
+                boolean restampM2ts) {
             this.virtualStart = virtualStart;
             this.virtualEnd = virtualEnd;
             this.file = file;
+            this.ptsDelta90k = ptsDelta90k;
+            this.restampM2ts = restampM2ts;
         }
     }
 
     static final class PlaylistResolution {
         final String playlistName;
         final List<IsoFileEntry> files;
+        final List<ParsedMplsPlayItem> playItems;
+        final Map<Integer, String> pidLanguages;
         final long totalBytes;
         final String fileExt;
         final String contentType;
@@ -168,7 +183,16 @@ final class BlurayIsoProxy implements Closeable {
                 String fileExt,
                 String contentType,
                 double durationSeconds) {
-            this(playlistName, files, totalBytes, fileExt, contentType, durationSeconds, false);
+            this(
+                    playlistName,
+                    files,
+                    Collections.<ParsedMplsPlayItem>emptyList(),
+                    Collections.<Integer, String>emptyMap(),
+                    totalBytes,
+                    fileExt,
+                    contentType,
+                    durationSeconds,
+                    false);
         }
 
         PlaylistResolution(
@@ -179,8 +203,59 @@ final class BlurayIsoProxy implements Closeable {
                 String contentType,
                 double durationSeconds,
                 boolean hasDolbyVision) {
+            this(
+                    playlistName,
+                    files,
+                    Collections.<ParsedMplsPlayItem>emptyList(),
+                    Collections.<Integer, String>emptyMap(),
+                    totalBytes,
+                    fileExt,
+                    contentType,
+                    durationSeconds,
+                    hasDolbyVision);
+        }
+
+        PlaylistResolution(
+                String playlistName,
+                List<IsoFileEntry> files,
+                List<ParsedMplsPlayItem> playItems,
+                long totalBytes,
+                String fileExt,
+                String contentType,
+                double durationSeconds,
+                boolean hasDolbyVision) {
+            this(
+                    playlistName,
+                    files,
+                    playItems,
+                    Collections.<Integer, String>emptyMap(),
+                    totalBytes,
+                    fileExt,
+                    contentType,
+                    durationSeconds,
+                    hasDolbyVision);
+        }
+
+        PlaylistResolution(
+                String playlistName,
+                List<IsoFileEntry> files,
+                List<ParsedMplsPlayItem> playItems,
+                Map<Integer, String> pidLanguages,
+                long totalBytes,
+                String fileExt,
+                String contentType,
+                double durationSeconds,
+                boolean hasDolbyVision) {
             this.playlistName = playlistName;
             this.files = Collections.unmodifiableList(new ArrayList<>(files));
+            this.playItems =
+                    playItems == null || playItems.isEmpty()
+                            ? Collections.<ParsedMplsPlayItem>emptyList()
+                            : Collections.unmodifiableList(new ArrayList<>(playItems));
+            this.pidLanguages =
+                    pidLanguages == null || pidLanguages.isEmpty()
+                            ? Collections.<Integer, String>emptyMap()
+                            : Collections.unmodifiableMap(new LinkedHashMap<>(pidLanguages));
             this.totalBytes = totalBytes;
             this.fileExt = fileExt;
             this.contentType = contentType;
@@ -437,7 +512,7 @@ final class BlurayIsoProxy implements Closeable {
             return b0 >= 224; // Multicast / reserved
         }
 
-        private static boolean isPrivateOrLoopbackAddress(InetAddress addr) {
+        static boolean isPrivateOrLoopbackAddress(InetAddress addr) {
             if (addr == null) return true;
             if (addr.isAnyLocalAddress()
                     || addr.isLoopbackAddress()
@@ -456,7 +531,26 @@ final class BlurayIsoProxy implements Closeable {
                 // IPv6 ULA fc00::/7 or link-local fe80::/10
                 if ((b0 & 0xFE) == 0xFC) return true;
                 if (b0 == 0xFE && (b1 & 0xC0) == 0x80) return true;
-                // IPv4-mapped / IPv4-compatible / NAT64 embedded IPv4
+                // 6to4 2002::/16
+                if (b0 == 0x20 && b1 == 0x02) {
+                    return isPrivateOrLoopbackIpv4(raw[2] & 0xFF, raw[3] & 0xFF);
+                }
+                // NAT64 well-known prefix 64:ff9b::/96
+                if (b0 == 0x00
+                        && b1 == 0x64
+                        && (raw[2] & 0xFF) == 0xFF
+                        && (raw[3] & 0xFF) == 0x9B
+                        && raw[4] == 0
+                        && raw[5] == 0
+                        && raw[6] == 0
+                        && raw[7] == 0
+                        && raw[8] == 0
+                        && raw[9] == 0
+                        && raw[10] == 0
+                        && raw[11] == 0) {
+                    return isPrivateOrLoopbackIpv4(raw[12] & 0xFF, raw[13] & 0xFF);
+                }
+                // IPv4-mapped / IPv4-compatible
                 boolean allZeroPrefix = true;
                 for (int i = 0; i < 10; i++) {
                     if (raw[i] != 0) {
@@ -1854,12 +1948,29 @@ final class BlurayIsoProxy implements Closeable {
         final String fileName;
         final List<ParsedMplsPlayItem> playItems;
         final double totalDurationSeconds;
+        final Map<Integer, String> pidLanguages;
 
         ParsedMplsPlaylist(
                 String fileName, List<ParsedMplsPlayItem> playItems, double totalDurationSeconds) {
+            this(
+                    fileName,
+                    playItems,
+                    totalDurationSeconds,
+                    Collections.<Integer, String>emptyMap());
+        }
+
+        ParsedMplsPlaylist(
+                String fileName,
+                List<ParsedMplsPlayItem> playItems,
+                double totalDurationSeconds,
+                Map<Integer, String> pidLanguages) {
             this.fileName = fileName;
             this.playItems = playItems;
             this.totalDurationSeconds = totalDurationSeconds;
+            this.pidLanguages =
+                    pidLanguages == null || pidLanguages.isEmpty()
+                            ? Collections.<Integer, String>emptyMap()
+                            : Collections.unmodifiableMap(new LinkedHashMap<>(pidLanguages));
         }
 
         private static int u16BE(byte[] b, int off) {
@@ -1884,39 +1995,132 @@ final class BlurayIsoProxy implements Closeable {
             int numPlayItems = u16BE(bytes, playlistStart + 6);
             int pos = playlistStart + 10;
             List<ParsedMplsPlayItem> items = new ArrayList<>();
+            Map<Integer, String> pidLangs = new LinkedHashMap<>();
             double totalDuration = 0.0;
 
             for (int i = 0; i < numPlayItems && pos + 2 <= bytes.length; i++) {
                 int itemLen = u16BE(bytes, pos);
                 if (itemLen < 20 || pos + 2 + itemLen > bytes.length) break;
                 int base = pos + 2;
+                // Skip infinite static menu background stills (still_mode == 0x02).
+                if (itemLen >= 30 && (bytes[base + 29] & 0xFF) == 0x02) {
+                    pos += 2 + itemLen;
+                    continue;
+                }
                 String clipName = new String(bytes, base, 5, StandardCharsets.ISO_8859_1).trim();
-                long inTime = u32BE(bytes, base + 14);
-                long outTime = u32BE(bytes, base + 18);
+                long inTime = u32BE(bytes, base + 12);
+                long outTime = u32BE(bytes, base + 16);
+                parsePlayItemStnLanguages(bytes, base, itemLen, pidLangs);
                 ParsedMplsPlayItem item = new ParsedMplsPlayItem(clipName, inTime, outTime);
                 totalDuration += item.durationSeconds();
                 items.add(item);
                 pos += 2 + itemLen;
             }
             if (items.isEmpty()) return null;
-            return new ParsedMplsPlaylist(fileName, items, totalDuration);
+            return new ParsedMplsPlaylist(fileName, items, totalDuration, pidLangs);
+        }
+
+        private static void parsePlayItemStnLanguages(
+                byte[] bytes, int base, int itemLen, Map<Integer, String> outPidLangs) {
+            int itemEnd = base + itemLen;
+            if (itemLen < 48 || itemEnd > bytes.length) return;
+            boolean multiAngle = (bytes[base + 10] & 0x10) != 0;
+            int stnOff;
+            if (multiAngle) {
+                int angles = Math.max(1, bytes[base + 32] & 0xFF);
+                stnOff = base + 34 + (angles - 1) * 10;
+            } else {
+                stnOff = base + 32;
+            }
+            if (stnOff < base || stnOff + 16 > itemEnd) return;
+            int stnLen = u16BE(bytes, stnOff);
+            if (stnLen < 14) return;
+            int stnEnd = (int) Math.min((long) itemEnd, (long) stnOff + 2L + stnLen);
+            int totalStreams = 0;
+            for (int k = 4; k <= 10; k++) {
+                totalStreams += (bytes[stnOff + k] & 0xFF);
+            }
+            int cursor = stnOff + 16;
+            for (int s = 0; s < totalStreams && cursor < stnEnd; s++) {
+                int entryLen = bytes[cursor] & 0xFF;
+                if (cursor + 1 + entryLen > stnEnd) break;
+                int pid = -1;
+                if (entryLen >= 3) {
+                    int entryType = bytes[cursor + 1] & 0xFF;
+                    if (entryType == 1) {
+                        pid = u16BE(bytes, cursor + 2);
+                    } else if (entryType == 2 && entryLen >= 5) {
+                        pid = u16BE(bytes, cursor + 4);
+                    } else if ((entryType == 3 || entryType == 4) && entryLen >= 4) {
+                        pid = u16BE(bytes, cursor + 3);
+                    }
+                }
+                cursor += 1 + entryLen;
+                if (cursor >= stnEnd) break;
+                int attrLen = bytes[cursor] & 0xFF;
+                if (cursor + 1 + attrLen > stnEnd) break;
+                String lang = extractStreamCodingLanguage(bytes, cursor + 1, attrLen);
+                if (pid > 0 && pid < 0x1FFF && !lang.isEmpty() && !outPidLangs.containsKey(pid)) {
+                    outPidLangs.put(pid, lang);
+                }
+                cursor += 1 + attrLen;
+            }
+        }
+
+        static String extractStreamCodingLanguage(byte[] bytes, int infoOff, int infoLen) {
+            if (infoLen < 4 || infoOff + infoLen > bytes.length) return "";
+            int codingType = bytes[infoOff] & 0xFF;
+            if (codingType == 0x90) {
+                return readIso639Code3(bytes, infoOff + 1);
+            }
+            if (infoLen >= 5
+                    && (codingType == 0x92
+                            || codingType == 0x03
+                            || codingType == 0x04
+                            || (codingType >= 0x80 && codingType <= 0x86)
+                            || codingType == 0xA1
+                            || codingType == 0xA2)) {
+                return readIso639Code3(bytes, infoOff + 2);
+            }
+            return "";
+        }
+
+        private static String readIso639Code3(byte[] b, int off) {
+            if (off < 0 || off + 3 > b.length) return "";
+            char c0 = (char) (b[off] & 0xFF);
+            char c1 = (char) (b[off + 1] & 0xFF);
+            char c2 = (char) (b[off + 2] & 0xFF);
+            if (!isAsciiAlpha(c0) || !isAsciiAlpha(c1) || !isAsciiAlpha(c2)) return "";
+            String code = ("" + c0 + c1 + c2).toLowerCase(Locale.ROOT);
+            return ("und".equals(code) || "zzz".equals(code)) ? "" : code;
+        }
+
+        private static boolean isAsciiAlpha(char c) {
+            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
         }
 
         boolean isSuspectedFakeLoop() {
             if (playItems.size() <= 1) return false;
             Map<String, Integer> counts = new HashMap<>();
+            Map<String, Integer> substantialCounts = new HashMap<>();
             int consecutiveDupes = 0;
             for (int i = 0; i < playItems.size(); i++) {
-                String key = playItems.get(i).clipName.toUpperCase(Locale.ROOT);
+                ParsedMplsPlayItem item = playItems.get(i);
+                String key = item.clipName.toUpperCase(Locale.ROOT);
                 Integer prev = counts.get(key);
                 counts.put(key, prev == null ? 1 : prev + 1);
+                double dur = item.durationSeconds();
+                if (dur <= 0.0 || dur >= 5.0) {
+                    Integer sPrev = substantialCounts.get(key);
+                    substantialCounts.put(key, sPrev == null ? 1 : sPrev + 1);
+                }
                 if (i > 0 && playItems.get(i - 1).clipName.toUpperCase(Locale.ROOT).equals(key)) {
                     consecutiveDupes++;
                 }
             }
             if (consecutiveDupes >= 2) return true;
             int maxSingle = 0;
-            for (int c : counts.values()) {
+            for (int c : substantialCounts.values()) {
                 if (c > maxSingle) maxSingle = c;
             }
             if (maxSingle >= 3) return true;
@@ -1977,16 +2181,19 @@ final class BlurayIsoProxy implements Closeable {
                     if (!entry.name.toUpperCase(Locale.ROOT).endsWith(".MPLS")) continue;
                     mplsEntries.add(entry);
                 }
-                if (mplsEntries.size() > 64) {
+                if (mplsEntries.size() > 256) {
                     Collections.sort(
                             mplsEntries,
                             new Comparator<IsoDirEntry>() {
                                 @Override
                                 public int compare(IsoDirEntry a, IsoDirEntry b) {
+                                    boolean aMain = isPriorityFeatureMplsName(a.name);
+                                    boolean bMain = isPriorityFeatureMplsName(b.name);
+                                    if (aMain != bMain) return aMain ? -1 : 1;
                                     return Long.compare(b.file.size, a.file.size);
                                 }
                             });
-                    mplsEntries = mplsEntries.subList(0, 64);
+                    mplsEntries = mplsEntries.subList(0, 256);
                 }
                 for (IsoDirEntry entry : mplsEntries) {
                     byte[] mplsBytes = fs.readFileBytes(entry.file, 2 * 1024 * 1024);
@@ -1997,7 +2204,7 @@ final class BlurayIsoProxy implements Closeable {
                     long totalBytes = 0L;
                     for (ParsedMplsPlayItem item : parsed.playItems) {
                         IsoFileEntry f = m2tsByClip.get(item.clipName.toUpperCase(Locale.ROOT));
-                        if (f == null || f.size <= 0L) {
+                        if (f == null || f.size <= 0L || f.size > Long.MAX_VALUE - totalBytes) {
                             valid = false;
                             break;
                         }
@@ -2039,13 +2246,20 @@ final class BlurayIsoProxy implements Closeable {
                             }
                         });
                 MplsCandidate best = pool.get(0);
+                Map<Integer, String> pidLangs = best.playlist.pidLanguages;
+                if (pidLangs.isEmpty() && !best.playlist.playItems.isEmpty()) {
+                    pidLangs = readClpiPidLanguages(fs, best.playlist.playItems.get(0).clipName);
+                }
                 return new PlaylistResolution(
                         best.playlist.fileName,
                         best.files,
+                        best.playlist.playItems,
+                        pidLangs,
                         best.totalBytes,
                         ".m2ts",
                         "video/mp2t",
-                        best.playlist.totalDurationSeconds);
+                        best.playlist.totalDurationSeconds,
+                        false);
             }
 
             // Fallback: largest .m2ts inside BDMV/STREAM
@@ -2056,13 +2270,21 @@ final class BlurayIsoProxy implements Closeable {
                 }
             }
             if (largestM2ts != null) {
+                String clipId =
+                        largestM2ts.name.length() > 5
+                                ? largestM2ts.name.substring(0, largestM2ts.name.length() - 5)
+                                : largestM2ts.name;
+                Map<Integer, String> clpiLangs = readClpiPidLanguages(fs, clipId);
                 return new PlaylistResolution(
                         largestM2ts.name,
                         Collections.singletonList(largestM2ts),
+                        Collections.<ParsedMplsPlayItem>emptyList(),
+                        clpiLangs,
                         largestM2ts.size,
                         ".m2ts",
                         "video/mp2t",
-                        0.0);
+                        0.0,
+                        false);
             }
         }
 
@@ -2145,6 +2367,68 @@ final class BlurayIsoProxy implements Closeable {
         }
 
         return null;
+    }
+
+    private static Map<Integer, String> readClpiPidLanguages(IsoFilesystem fs, String clipName) {
+        if (fs == null || clipName == null || clipName.trim().isEmpty()) {
+            return Collections.emptyMap();
+        }
+        String want = clipName.trim().toUpperCase(Locale.ROOT) + ".CLPI";
+        try {
+            List<IsoDirEntry> clipDir = fs.listDirectory("BDMV", "CLIPINF");
+            for (IsoDirEntry entry : clipDir) {
+                if (!entry.isDir
+                        && entry.file != null
+                        && want.equals(entry.name.toUpperCase(Locale.ROOT))) {
+                    return parseClpiProgramInfoLanguages(fs.readFileBytes(entry.file, 65536));
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return Collections.emptyMap();
+    }
+
+    static Map<Integer, String> parseClpiProgramInfoLanguages(byte[] bytes) {
+        if (bytes == null || bytes.length < 40) return Collections.emptyMap();
+        if (bytes[0] != 'H' || bytes[1] != 'D' || bytes[2] != 'M' || bytes[3] != 'V') {
+            return Collections.emptyMap();
+        }
+        long progStartLong = ParsedMplsPlaylist.u32BE(bytes, 12);
+        if (progStartLong < 24L || progStartLong + 6L > bytes.length) {
+            return Collections.emptyMap();
+        }
+        int progStart = (int) progStartLong;
+        long secLen = ParsedMplsPlaylist.u32BE(bytes, progStart);
+        int progEnd =
+                secLen > 0L
+                        ? (int) Math.min((long) bytes.length, progStartLong + 4L + secLen)
+                        : bytes.length;
+        if (progStart + 6 > progEnd) return Collections.emptyMap();
+        int numPrograms = bytes[progStart + 5] & 0xFF;
+        int cursor = progStart + 6;
+        Map<Integer, String> out = new LinkedHashMap<>();
+        for (int p = 0; p < numPrograms && cursor + 8 <= progEnd; p++) {
+            int numStreams = bytes[cursor + 6] & 0xFF;
+            cursor += 8;
+            for (int s = 0; s < numStreams && cursor + 3 <= progEnd; s++) {
+                int pid = ParsedMplsPlaylist.u16BE(bytes, cursor);
+                int infoLen = bytes[cursor + 2] & 0xFF;
+                if (cursor + 3 + infoLen > progEnd) return out;
+                String lang =
+                        ParsedMplsPlaylist.extractStreamCodingLanguage(bytes, cursor + 3, infoLen);
+                if (pid > 0 && pid < 0x1FFF && !lang.isEmpty() && !out.containsKey(pid)) {
+                    out.put(pid, lang);
+                }
+                cursor += 3 + infoLen;
+            }
+        }
+        return out;
+    }
+
+    private static boolean isPriorityFeatureMplsName(String name) {
+        if (name == null) return false;
+        String upper = name.trim().toUpperCase(Locale.ROOT);
+        return upper.startsWith("008") || upper.startsWith("000");
     }
 
     private static IsoFileEntry findLargestVideoFile(IsoFilesystem fs) throws IOException {
@@ -2586,6 +2870,39 @@ final class BlurayIsoProxy implements Closeable {
         return inst.leaseUrl(lease);
     }
 
+    static Map<Integer, String> pidLanguagesByLeaseId(String leaseId) {
+        if (leaseId == null || leaseId.trim().isEmpty()) return Collections.emptyMap();
+        BlurayIsoProxy inst = sharedInstance;
+        if (inst == null || inst.closed) return Collections.emptyMap();
+        Lease lease = inst.leases.get(leaseId.trim());
+        if (lease == null || lease.revoked.get() || lease.resolution == null) {
+            return Collections.emptyMap();
+        }
+        return lease.resolution.pidLanguages;
+    }
+
+    static Map<Integer, String> pidLanguagesForLocalUrl(String proxyUrl) {
+        if (proxyUrl == null || !proxyUrl.contains("/bluray/")) return Collections.emptyMap();
+        BlurayIsoProxy inst = sharedInstance;
+        if (inst == null || inst.closed) return Collections.emptyMap();
+        try {
+            URI uri = URI.create(proxyUrl.trim());
+            String path = uri.getPath();
+            if (path == null) return Collections.emptyMap();
+            String[] segs = path.split("/");
+            if (segs.length < 5 || !"bluray".equals(segs[1])) return Collections.emptyMap();
+            Lease lease = inst.leases.get(segs[2]);
+            if (lease == null || lease.revoked.get() || !lease.token.equals(segs[3])) {
+                return Collections.emptyMap();
+            }
+            return lease.resolution != null
+                    ? lease.resolution.pidLanguages
+                    : Collections.<Integer, String>emptyMap();
+        } catch (Throwable ignored) {
+            return Collections.emptyMap();
+        }
+    }
+
     static boolean resolveLeaseHasDolbyVision(String proxyUrl) {
         if (proxyUrl == null || !proxyUrl.contains("/bluray/")) return false;
         BlurayIsoProxy inst = sharedInstance;
@@ -2813,13 +3130,7 @@ final class BlurayIsoProxy implements Closeable {
                 throw new BlurayIsoException(
                         "iso_no_playable_video", "当前光盘镜像(.iso)中未找到可播放视频，请切换其他线路");
             }
-            List<VirtualSegment> segments = new ArrayList<>(resolution.files.size());
-            long cursor = 0L;
-            for (IsoFileEntry f : resolution.files) {
-                if (f.size <= 0L) continue;
-                segments.add(new VirtualSegment(cursor, cursor + f.size - 1L, f));
-                cursor += f.size;
-            }
+            List<VirtualSegment> segments = buildVirtualSegments(resolution);
             if (segments.isEmpty()) {
                 throw new BlurayIsoException(
                         "iso_no_playable_video", "当前光盘镜像(.iso)中未找到可播放视频，请切换其他线路");
@@ -2832,6 +3143,8 @@ final class BlurayIsoProxy implements Closeable {
                         new PlaylistResolution(
                                 resolution.playlistName,
                                 resolution.files,
+                                resolution.playItems,
+                                resolution.pidLanguages,
                                 resolution.totalBytes,
                                 resolution.fileExt,
                                 resolution.contentType,
@@ -3002,6 +3315,57 @@ final class BlurayIsoProxy implements Closeable {
         }
     }
 
+    static List<VirtualSegment> buildVirtualSegments(PlaylistResolution resolution) {
+        if (resolution == null || resolution.files.isEmpty()) {
+            return Collections.emptyList();
+        }
+        boolean canRestampMultiClipM2ts =
+                ".m2ts".equalsIgnoreCase(resolution.fileExt)
+                        && resolution.files.size() > 1
+                        && resolution.playItems.size() == resolution.files.size();
+        if (canRestampMultiClipM2ts) {
+            for (int i = 0; i < resolution.playItems.size(); i++) {
+                ParsedMplsPlayItem item = resolution.playItems.get(i);
+                IsoFileEntry f = resolution.files.get(i);
+                if (item == null
+                        || f == null
+                        || f.size < 192L
+                        || (f.size % 192L) != 0L
+                        || item.inTimeTicks < 0L
+                        || item.outTimeTicks <= item.inTimeTicks) {
+                    canRestampMultiClipM2ts = false;
+                    break;
+                }
+            }
+        }
+        long basePts90k = 0L;
+        if (canRestampMultiClipM2ts) {
+            // Keep >= 10s (900,000 90kHz ticks) floor so leading B-frame DTS preceding IN_time
+            // never underflows below 0 across 33-bit wrap.
+            basePts90k = Math.max(resolution.playItems.get(0).inTimeTicks * 2L, 900_000L);
+        }
+        List<VirtualSegment> segments = new ArrayList<>(resolution.files.size());
+        long cursor = 0L;
+        long cumPts90k = 0L;
+        for (int i = 0; i < resolution.files.size(); i++) {
+            IsoFileEntry f = resolution.files.get(i);
+            if (f.size <= 0L) continue;
+            long ptsDelta90k = 0L;
+            boolean restamp = false;
+            if (canRestampMultiClipM2ts) {
+                ParsedMplsPlayItem item = resolution.playItems.get(i);
+                long in90k = item.inTimeTicks * 2L;
+                long dur90k = (item.outTimeTicks - item.inTimeTicks) * 2L;
+                ptsDelta90k = (basePts90k + cumPts90k) - in90k;
+                restamp = (ptsDelta90k != 0L) || (i > 0);
+                cumPts90k += dur90k;
+            }
+            segments.add(new VirtualSegment(cursor, cursor + f.size - 1L, f, ptsDelta90k, restamp));
+            cursor += f.size;
+        }
+        return segments;
+    }
+
     private static void streamVirtualRange(
             Lease lease, long reqStart, long reqEnd, OutputStream out) throws IOException {
         List<VirtualSegment> segments = lease.segments;
@@ -3031,38 +3395,257 @@ final class BlurayIsoProxy implements Closeable {
             long segEndWant = Math.min(reqEnd, seg.virtualEnd);
             long inFileOffset = cursor - seg.virtualStart;
             long inFileEnd = segEndWant - seg.virtualStart;
+            long exactWantLen = inFileEnd - inFileOffset + 1L;
 
-            if (seg.file.inlineData != null) {
-                int start = (int) Math.min(seg.file.inlineData.length, inFileOffset);
-                int len =
-                        (int)
-                                Math.min(
-                                        seg.file.inlineData.length - start,
-                                        inFileEnd - inFileOffset + 1L);
-                if (len > 0) {
-                    out.write(seg.file.inlineData, start, len);
-                    cursor += len;
-                }
+            if (!seg.restampM2ts) {
+                streamSegmentFileSlice(lease, seg.file, inFileOffset, inFileEnd, out);
+                cursor += exactWantLen;
                 segIdx++;
                 continue;
             }
 
-            long extBaseInFile = 0L;
-            for (IsoExtent ext : seg.file.extents) {
-                if (cursor > segEndWant || lease.revoked.get()) break;
-                long extEndInFile = extBaseInFile + ext.length - 1L;
-                if (inFileOffset <= extEndInFile) {
-                    long extReadOffset = ext.isoOffset + (inFileOffset - extBaseInFile);
-                    long wantLen = Math.min(extEndInFile, inFileEnd) - inFileOffset + 1L;
-                    lease.reader.streamRange(
-                            extReadOffset, wantLen, out, lease.revoked, lease.activeConns);
-                    inFileOffset += wantLen;
-                    cursor += wantLen;
-                }
-                extBaseInFile += ext.length;
-            }
+            long alignedStart = (inFileOffset / 192L) * 192L;
+            long alignedEnd = Math.min(seg.file.size - 1L, ((inFileEnd / 192L) + 1L) * 192L - 1L);
+            int leadTrim = (int) (inFileOffset - alignedStart);
+            M2tsRestampingOutputStream restamper =
+                    new M2tsRestampingOutputStream(out, seg.ptsDelta90k, leadTrim, exactWantLen);
+            streamSegmentFileSlice(lease, seg.file, alignedStart, alignedEnd, restamper);
+            restamper.finishSegment();
+            cursor += restamper.emittedBytes();
             segIdx++;
         }
+    }
+
+    private static void streamSegmentFileSlice(
+            Lease lease, IsoFileEntry file, long inFileOffset, long inFileEnd, OutputStream target)
+            throws IOException {
+        if (inFileEnd < inFileOffset) return;
+        if (file.inlineData != null) {
+            int start = (int) Math.min(file.inlineData.length, inFileOffset);
+            int len = (int) Math.min(file.inlineData.length - start, inFileEnd - inFileOffset + 1L);
+            if (len > 0) {
+                target.write(file.inlineData, start, len);
+            }
+            return;
+        }
+        long curOffset = inFileOffset;
+        long extBaseInFile = 0L;
+        for (IsoExtent ext : file.extents) {
+            if (curOffset > inFileEnd || lease.revoked.get()) break;
+            long extEndInFile = extBaseInFile + ext.length - 1L;
+            if (curOffset <= extEndInFile) {
+                long extReadOffset = ext.isoOffset + (curOffset - extBaseInFile);
+                long wantLen = Math.min(extEndInFile, inFileEnd) - curOffset + 1L;
+                lease.reader.streamRange(
+                        extReadOffset, wantLen, target, lease.revoked, lease.activeConns);
+                curOffset += wantLen;
+            }
+            extBaseInFile += ext.length;
+        }
+    }
+
+    /**
+     * Streaming 192-byte BDAV M2TS PCR/PTS/DTS restamper for seamless-branching multi-clip
+     * {@code .mpls} playlists (e.g. Disney/Pixar localized UHD discs where 35+ {@code .m2ts} clips
+     * each reset internal STC timestamps back to {@code IN_time}). Shifts every 33-bit 90 kHz
+     * {@code PCR_base}, {@code OPCR_base}, {@code PTS}, and {@code DTS} into one monotonic
+     * feature-film timeline while preserving exact byte-range determinism for unaligned HTTP 206
+     * Range requests.
+     */
+    private static final class M2tsRestampingOutputStream extends OutputStream {
+        private static final int PKT_SIZE = 192;
+
+        private final OutputStream downstream;
+        private final long ptsDelta90k;
+        private int leadTrim;
+        private long remainingOut;
+        private long emitted;
+        private final byte[] carry = new byte[PKT_SIZE];
+        private int carryLen;
+        private byte[] workBuf;
+
+        M2tsRestampingOutputStream(
+                OutputStream downstream, long ptsDelta90k, int leadTrim, long exactWantLen) {
+            this.downstream = downstream;
+            this.ptsDelta90k = ptsDelta90k;
+            this.leadTrim = Math.max(0, leadTrim);
+            this.remainingOut = Math.max(0L, exactWantLen);
+        }
+
+        long emittedBytes() {
+            return emitted;
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            carry[carryLen++] = (byte) b;
+            if (carryLen == PKT_SIZE) {
+                restampM2tsPacket192(carry, 0, ptsDelta90k);
+                emitSlice(carry, 0, PKT_SIZE);
+                carryLen = 0;
+            }
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            if (len <= 0 || remainingOut <= 0L) return;
+            int cursor = off;
+            int left = len;
+
+            if (carryLen > 0) {
+                int need = Math.min(PKT_SIZE - carryLen, left);
+                System.arraycopy(b, cursor, carry, carryLen, need);
+                carryLen += need;
+                cursor += need;
+                left -= need;
+                if (carryLen == PKT_SIZE) {
+                    restampM2tsPacket192(carry, 0, ptsDelta90k);
+                    emitSlice(carry, 0, PKT_SIZE);
+                    carryLen = 0;
+                }
+            }
+
+            int fullBytes = (left / PKT_SIZE) * PKT_SIZE;
+            if (fullBytes > 0 && remainingOut > 0L) {
+                if (workBuf == null || workBuf.length < fullBytes) {
+                    workBuf = new byte[Math.max(STREAM_COPY_BUFFER_BYTES, fullBytes)];
+                }
+                System.arraycopy(b, cursor, workBuf, 0, fullBytes);
+                for (int p = 0; p < fullBytes; p += PKT_SIZE) {
+                    restampM2tsPacket192(workBuf, p, ptsDelta90k);
+                }
+                emitSlice(workBuf, 0, fullBytes);
+                cursor += fullBytes;
+                left -= fullBytes;
+            }
+
+            if (left > 0 && remainingOut > 0L) {
+                System.arraycopy(b, cursor, carry, 0, left);
+                carryLen = left;
+            }
+        }
+
+        void finishSegment() throws IOException {
+            if (carryLen > 0 && remainingOut > 0L) {
+                emitSlice(carry, 0, carryLen);
+                carryLen = 0;
+            }
+        }
+
+        private void emitSlice(byte[] buf, int off, int len) throws IOException {
+            if (len <= 0 || remainingOut <= 0L) return;
+            int start = off;
+            int avail = len;
+            if (leadTrim > 0) {
+                int skip = Math.min(leadTrim, avail);
+                leadTrim -= skip;
+                start += skip;
+                avail -= skip;
+            }
+            if (avail <= 0) return;
+            int toWrite = (int) Math.min((long) avail, remainingOut);
+            if (toWrite > 0) {
+                downstream.write(buf, start, toWrite);
+                remainingOut -= toWrite;
+                emitted += toWrite;
+            }
+        }
+    }
+
+    static void restampM2tsPacket192(byte[] b, int off, long delta90k) {
+        if (b == null || off < 0 || off + 192 > b.length) return;
+        int ts = off + 4;
+        if ((b[ts] & 0xFF) != 0x47) return;
+        if ((b[ts + 1] & 0x80) != 0) return;
+        int afcScramble = b[ts + 3] & 0xFF;
+        if ((afcScramble & 0xC0) != 0) return;
+        int pid = ((b[ts + 1] & 0x1F) << 8) | (b[ts + 2] & 0xFF);
+        if (pid == 0x1FFF) return;
+
+        int afc = (afcScramble >>> 4) & 0x03;
+        int payloadOff = ts + 4;
+        if (afc == 2 || afc == 3) {
+            int adaptLen = b[ts + 4] & 0xFF;
+            if ((afc == 2 && adaptLen > 183) || (afc == 3 && adaptLen > 182)) return;
+            if (adaptLen >= 1) {
+                int flags = b[ts + 5] & 0xFF;
+                // Clear discontinuity_indicator after restamping onto a continuous STC timeline.
+                b[ts + 5] = (byte) (flags & 0x7F);
+                int pcrCursor = ts + 6;
+                if ((flags & 0x10) != 0) {
+                    if (adaptLen >= 7 && delta90k != 0L) {
+                        restampPcrBase6(b, pcrCursor, delta90k);
+                    }
+                    pcrCursor += 6;
+                }
+                if ((flags & 0x08) != 0) {
+                    int needed = (flags & 0x10) != 0 ? 13 : 7;
+                    if (adaptLen >= needed && delta90k != 0L) {
+                        restampPcrBase6(b, pcrCursor, delta90k);
+                    }
+                }
+            }
+            payloadOff = ts + 5 + adaptLen;
+        }
+        if (delta90k == 0L || (afc != 1 && afc != 3) || (b[ts + 1] & 0x40) == 0) {
+            return;
+        }
+        int pktEnd = off + 192;
+        if (payloadOff + 14 > pktEnd) return;
+        if (b[payloadOff] != 0 || b[payloadOff + 1] != 0 || b[payloadOff + 2] != 1) return;
+        int streamId = b[payloadOff + 3] & 0xFF;
+        if (streamId == 0xBC
+                || streamId == 0xBE
+                || streamId == 0xBF
+                || streamId == 0xF0
+                || streamId == 0xF1
+                || streamId == 0xF2
+                || streamId == 0xF8
+                || streamId == 0xFF) {
+            return;
+        }
+        if ((b[payloadOff + 6] & 0xC0) != 0x80) return;
+        int ptsDtsFlags = (b[payloadOff + 7] >>> 6) & 0x03;
+        int hdrDataLen = b[payloadOff + 8] & 0xFF;
+        if ((ptsDtsFlags == 2 || ptsDtsFlags == 3)
+                && hdrDataLen >= 5
+                && payloadOff + 14 <= pktEnd) {
+            restampPesTimestamp5(b, payloadOff + 9, delta90k);
+        }
+        if (ptsDtsFlags == 3 && hdrDataLen >= 10 && payloadOff + 19 <= pktEnd) {
+            restampPesTimestamp5(b, payloadOff + 14, delta90k);
+        }
+    }
+
+    private static void restampPcrBase6(byte[] b, int p, long delta90k) {
+        long pcrBase =
+                (((long) (b[p] & 0xFF)) << 25)
+                        | (((long) (b[p + 1] & 0xFF)) << 17)
+                        | (((long) (b[p + 2] & 0xFF)) << 9)
+                        | (((long) (b[p + 3] & 0xFF)) << 1)
+                        | (((long) (b[p + 4] & 0x80)) >>> 7);
+        long next = (pcrBase + delta90k) & 0x1FFFFFFFFL;
+        b[p] = (byte) ((next >>> 25) & 0xFF);
+        b[p + 1] = (byte) ((next >>> 17) & 0xFF);
+        b[p + 2] = (byte) ((next >>> 9) & 0xFF);
+        b[p + 3] = (byte) ((next >>> 1) & 0xFF);
+        b[p + 4] = (byte) ((((int) (next & 1L)) << 7) | (b[p + 4] & 0x7F));
+    }
+
+    private static void restampPesTimestamp5(byte[] b, int p, long delta90k) {
+        if ((b[p] & 0x01) != 1 || (b[p + 2] & 0x01) != 1 || (b[p + 4] & 0x01) != 1) return;
+        long ts33 =
+                (((long) (b[p] & 0x0E)) << 29)
+                        | (((long) (b[p + 1] & 0xFF)) << 22)
+                        | (((long) (b[p + 2] & 0xFE)) << 14)
+                        | (((long) (b[p + 3] & 0xFF)) << 7)
+                        | (((long) (b[p + 4] & 0xFE)) >>> 1);
+        long next = (ts33 + delta90k) & 0x1FFFFFFFFL;
+        b[p] = (byte) ((b[p] & 0xF0) | (((int) (next >>> 29)) & 0x0E) | 0x01);
+        b[p + 1] = (byte) ((next >>> 22) & 0xFF);
+        b[p + 2] = (byte) ((((int) (next >>> 14)) & 0xFE) | 0x01);
+        b[p + 3] = (byte) ((next >>> 7) & 0xFF);
+        b[p + 4] = (byte) ((((int) (next << 1)) & 0xFE) | 0x01);
     }
 
     static long[] parseByteRange(String raw, long total) {

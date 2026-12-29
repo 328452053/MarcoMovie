@@ -34,7 +34,13 @@ final class InlineDetailSheet extends ViewGroup {
     private int dockInset, dockBottom, dockClearance;
     private int postureBottomInsetPx = -1;
     private float entranceOriginYPx = Float.NaN;
-    private boolean entering, animateNextEnter, dragging, fromGrip, tracking, horizontal;
+    private boolean entering,
+            animateNextEnter,
+            enterAnimActive,
+            dragging,
+            fromGrip,
+            tracking,
+            horizontal;
     private float downX, downY, lastY;
     private ValueAnimator animation;
     private VelocityTracker velocity;
@@ -267,6 +273,7 @@ final class InlineDetailSheet extends ViewGroup {
             float requestedOriginY = entranceOriginYPx;
             entranceOriginYPx = Float.NaN;
             if (shouldAnimate) {
+                cancelMotion();
                 final float endY = stops[OPEN];
                 final float startY =
                         !Float.isNaN(requestedOriginY)
@@ -286,7 +293,6 @@ final class InlineDetailSheet extends ViewGroup {
                 panel.setAlpha(0.38f);
                 panel.setLayerType(View.LAYER_TYPE_HARDWARE, null);
                 titleHeader.setAlpha(1f);
-                cancelMotion();
                 final ValueAnimator enterAnim = ValueAnimator.ofFloat(0f, 1f);
                 enterAnim.setDuration(ENTRANCE_MORPH_DURATION_MS);
                 enterAnim.setStartDelay(28L);
@@ -295,7 +301,8 @@ final class InlineDetailSheet extends ViewGroup {
                 enterAnim.addUpdateListener(
                         v -> {
                             float frac = (Float) v.getAnimatedValue();
-                            panel.setTranslationY(startY + (endY - startY) * frac);
+                            float curEndY = stops[OPEN];
+                            panel.setTranslationY(startY + (curEndY - startY) * frac);
                             panel.setScaleX(0.93f + 0.07f * frac);
                             panel.setScaleY(0.88f + 0.12f * frac);
                             panel.setAlpha(0.38f + 0.62f * frac);
@@ -304,51 +311,61 @@ final class InlineDetailSheet extends ViewGroup {
                         new android.animation.AnimatorListenerAdapter() {
                             @Override
                             public void onAnimationEnd(android.animation.Animator anim) {
-                                panel.setTranslationY(endY);
-                                panel.setScaleX(1f);
-                                panel.setScaleY(1f);
-                                panel.setAlpha(1f);
-                                panel.setLayerType(View.LAYER_TYPE_NONE, null);
-                                panel.invalidateOutline();
+                                enterAnimActive = false;
+                                if (animation == anim) animation = null;
+                                resetPanelTransform();
+                                position(stops[OPEN]);
                             }
 
                             @Override
                             public void onAnimationCancel(android.animation.Animator anim) {
-                                panel.setTranslationY(endY);
-                                panel.setScaleX(1f);
-                                panel.setScaleY(1f);
-                                panel.setAlpha(1f);
-                                panel.setLayerType(View.LAYER_TYPE_NONE, null);
-                                panel.invalidateOutline();
+                                enterAnimActive = false;
+                                if (animation == anim) animation = null;
+                                resetPanelTransform();
+                                position(stops[OPEN]);
                             }
                         });
+                enterAnimActive = true;
                 animation = enterAnim;
                 // Anchor clock to the first committed UI frame so player surface init never eats
                 // the opening half of the bloom choreography.
                 UiCompat.postOnAnimation(
                         panel,
                         () -> {
-                            if (animation == enterAnim
-                                    && UiCompat.isAttached(InlineDetailSheet.this)) {
+                            if (animation != enterAnim) return;
+                            if (UiCompat.isAttached(InlineDetailSheet.this)) {
                                 enterAnim.start();
+                            } else {
+                                cancelMotion();
                             }
                         });
             } else {
-                panel.setScaleX(1f);
-                panel.setScaleY(1f);
-                panel.setAlpha(1f);
+                cancelMotion();
+                resetPanelTransform();
                 titleHeader.setAlpha(1f);
                 position(stops[OPEN]);
             }
-        } else {
+        } else if (!enterAnimActive) {
             cancelMotion();
             stop = OPEN;
             position(stops[OPEN]);
         }
     }
 
+    private void resetPanelTransform() {
+        panel.setScaleX(1f);
+        panel.setScaleY(1f);
+        panel.setAlpha(1f);
+        if (panel.getLayerType() != View.LAYER_TYPE_NONE) {
+            panel.setLayerType(View.LAYER_TYPE_NONE, null);
+        }
+    }
+
     private void position(float y) {
         top = stops[OPEN];
+        if (!enterAnimActive) {
+            resetPanelTransform();
+        }
         panel.setTranslationY(top);
         titleHeader.setTranslationY(top - titleHeader.getMeasuredHeight());
         dockInset = 0;
@@ -375,9 +392,17 @@ final class InlineDetailSheet extends ViewGroup {
     }
 
     private void cancelMotion() {
+        boolean wasEnterActive = enterAnimActive;
+        enterAnimActive = false;
         if (animation != null) {
-            animation.cancel();
+            ValueAnimator anim = animation;
             animation = null;
+            // ValueAnimator.cancel() does not fire onAnimationCancel() before start() runs.
+            anim.cancel();
+        }
+        if (wasEnterActive) {
+            resetPanelTransform();
+            position(stops[OPEN]);
         }
     }
 

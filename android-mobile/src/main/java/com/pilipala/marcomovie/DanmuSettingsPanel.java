@@ -407,6 +407,7 @@ public final class DanmuSettingsPanel {
         }
 
         public DandanplayProvider createProvider() {
+            DanmuSourceManager.installDohAwareDanmuConnectionOpener();
             return new DandanplayProvider(serverUrls, appId, appSecret);
         }
 

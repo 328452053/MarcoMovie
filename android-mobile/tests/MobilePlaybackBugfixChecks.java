@@ -941,12 +941,16 @@ public final class MobilePlaybackBugfixChecks {
     private static byte[] buildMplsBytes(String[] clips, long[] durationsSec) {
         ByteArrayOutputStream itemsBuf = new ByteArrayOutputStream();
         for (int i = 0; i < clips.length; i++) {
-            byte[] item = new byte[24];
-            putU16BE(item, 0, 22);
+            byte[] item = new byte[30];
+            putU16BE(item, 0, 28);
             byte[] c = clips[i].getBytes(StandardCharsets.ISO_8859_1);
             System.arraycopy(c, 0, item, 2, Math.min(5, c.length));
-            putU32BE(item, 16, 45000L);
-            putU32BE(item, 20, 45000L + durationsSec[i] * 45000L);
+            byte[] codec = "M2TS".getBytes(StandardCharsets.ISO_8859_1);
+            System.arraycopy(codec, 0, item, 7, 4);
+            // Official BD-ROM PlayItem layout: IN_time at base+12 (pos+14), OUT_time at base+16
+            // (pos+18).
+            putU32BE(item, 14, 27_000_000L);
+            putU32BE(item, 18, 27_000_000L + durationsSec[i] * 45000L);
             itemsBuf.write(item, 0, item.length);
         }
         byte[] items = itemsBuf.toByteArray();

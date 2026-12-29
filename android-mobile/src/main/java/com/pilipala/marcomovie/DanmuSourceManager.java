@@ -53,6 +53,7 @@ final class DanmuSourceManager {
         final String suggestedName;
         final long latencyMs;
         final int sampleCount;
+        final String statusTag;
         final String message;
 
         ProbeResult(
@@ -62,13 +63,70 @@ final class DanmuSourceManager {
                 long latencyMs,
                 int sampleCount,
                 String message) {
+            this(ok, normalizedOrigin, suggestedName, latencyMs, sampleCount, "", message);
+        }
+
+        ProbeResult(
+                boolean ok,
+                String normalizedOrigin,
+                String suggestedName,
+                long latencyMs,
+                int sampleCount,
+                String statusTag,
+                String message) {
             this.ok = ok;
             this.normalizedOrigin = normalizedOrigin == null ? "" : normalizedOrigin;
             this.suggestedName = suggestedName == null ? "" : suggestedName;
             this.latencyMs = latencyMs;
             this.sampleCount = sampleCount;
+            this.statusTag = statusTag == null ? "" : statusTag;
             this.message = message == null ? "" : message;
         }
+    }
+
+    static {
+        installDohAwareDanmuConnectionOpener();
+    }
+
+    static void installDohAwareDanmuConnectionOpener() {
+        DandanplayProvider.setConnectionOpener(
+                (url, retryWithDoh) -> {
+                    if (retryWithDoh && url != null) {
+                        String host = url.getHost();
+                        if (host != null
+                                && !host.isEmpty()
+                                && !ProxyAddress.isLoopbackHost(host)
+                                && !BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost(
+                                        host)) {
+                            List<java.net.InetAddress> ips = Cms.resolveViaGlobalDoh(host);
+                            if (ips == null || ips.isEmpty()) {
+                                ips = Cms.resolveViaDoh(host);
+                            }
+                            List<java.net.InetAddress> safeIps = new ArrayList<>();
+                            if (ips != null) {
+                                for (java.net.InetAddress ip : ips) {
+                                    if (ip != null
+                                            && !BlurayIsoProxy.HttpRangeIsoReader
+                                                    .isPrivateOrLoopbackAddress(ip)) {
+                                        safeIps.add(ip);
+                                    }
+                                }
+                                if (!ips.isEmpty() && safeIps.isEmpty()) {
+                                    throw new java.io.IOException("弹幕 DoH 解析地址不受信任: " + host);
+                                }
+                            }
+                            List<java.net.InetAddress> candidates =
+                                    Cms.selectDohRaceCandidates(safeIps, 2);
+                            if (!candidates.isEmpty()
+                                    && !BlurayIsoProxy.HttpRangeIsoReader
+                                            .isPrivateOrLoopbackAddress(candidates.get(0))) {
+                                return Cms.openConnectionWithOverride(
+                                        url, candidates.get(0), false);
+                            }
+                        }
+                    }
+                    return ProxyAddress.openHttpConnection(url);
+                });
     }
 
     interface CandidateCallback {
@@ -165,7 +223,8 @@ final class DanmuSourceManager {
                                     name,
                                     norm,
                                     o.optBoolean("enabled", true),
-                                    o.optLong("latencyMs", -1L)));
+                                    o.optLong("latencyMs", -1L),
+                                    o.optString("status", "")));
                 }
             } catch (Exception ignored) {
             }
@@ -205,7 +264,7 @@ final class DanmuSourceManager {
                                 : src.name.trim();
                 OnlineSubtitleDanmakuService.DanmakuSource item =
                         new OnlineSubtitleDanmakuService.DanmakuSource(
-                                name, norm, src.enabled, src.latencyMs);
+                                name, norm, src.enabled, src.latencyMs, src.statusText);
                 cleaned.add(item);
                 try {
                     arr.put(item.toJson());
@@ -247,7 +306,7 @@ final class DanmuSourceManager {
                 if (prev != null) {
                     updated.add(
                             new OnlineSubtitleDanmakuService.DanmakuSource(
-                                    prev.name, norm, true, prev.latencyMs));
+                                    prev.name, norm, true, prev.latencyMs, prev.statusText));
                 } else {
                     updated.add(
                             new OnlineSubtitleDanmakuService.DanmakuSource(
@@ -328,24 +387,46 @@ final class DanmuSourceManager {
                         ? "三体"
                         : sampleKeyword.trim();
 
-        List<String> candidates = new ArrayList<>();
-        candidates.add(norm);
+        ProbeResult first = probeSingleOrigin(norm, kw);
+        if (first.ok) return first;
+
+        boolean bareRoot = false;
         try {
             URI u = URI.create(norm);
             String path = u.getRawPath();
-            if (path == null || path.isEmpty() || "/".equals(path)) {
-                candidates.add(norm + "/dm");
-            }
+            bareRoot = path == null || path.isEmpty() || "/".equals(path);
         } catch (Exception ignored) {
         }
-
-        String lastErr = "服务未响应或非兼容弹幕接口";
-        for (String origin : candidates) {
-            ProbeResult r = probeSingleOrigin(origin, kw);
-            if (r.ok) return r;
-            lastErr = r.message;
+        if (bareRoot && shouldTrySpeculativeDmSubpath(first.statusTag)) {
+            ProbeResult dmRes = probeSingleOrigin(norm + "/dm", kw);
+            if (dmRes.ok) return dmRes;
+            if (!"HTTP 404".equals(dmRes.statusTag)
+                    && dmRes.statusTag != null
+                    && !dmRes.statusTag.isEmpty()) {
+                return new ProbeResult(
+                        false,
+                        norm,
+                        defaultSourceName(norm),
+                        -1L,
+                        0,
+                        dmRes.statusTag,
+                        dmRes.message);
+            }
         }
-        return new ProbeResult(false, norm, defaultSourceName(norm), -1L, 0, lastErr);
+        String tag =
+                first.statusTag != null && !first.statusTag.isEmpty() ? first.statusTag : "不可用";
+        String msg =
+                first.message != null && !first.message.isEmpty() ? first.message : "服务未响应或非兼容弹幕接口";
+        return new ProbeResult(false, norm, defaultSourceName(norm), -1L, 0, tag, msg);
+    }
+
+    private static boolean shouldTrySpeculativeDmSubpath(String rootStatusTag) {
+        if (rootStatusTag == null) return false;
+        return "HTTP 404".equals(rootStatusTag)
+                || "HTTP 405".equals(rootStatusTag)
+                || "HTTP 400".equals(rootStatusTag)
+                || "非JSON".equals(rootStatusTag)
+                || "接口不兼容".equals(rootStatusTag);
     }
 
     static final class DiscoveredService {
@@ -361,100 +442,136 @@ final class DanmuSourceManager {
     }
 
     static ProbeResult probeSingleOrigin(String origin, String keyword) {
+        return probeSingleOrigin(origin, keyword, "", "");
+    }
+
+    static ProbeResult probeSingleOrigin(
+            String origin, String keyword, String appId, String appSecret) {
+        installDohAwareDanmuConnectionOpener();
         String norm = normalizeServiceOrigin(origin);
         if (norm == null) {
-            return new ProbeResult(false, "", "", -1L, 0, "弹幕服务地址格式无效");
+            return new ProbeResult(false, "", "", -1L, 0, "格式无效", "弹幕服务地址格式无效");
         }
-        long t0 = System.currentTimeMillis();
-        HttpURLConnection conn = null;
-        try {
-            String probeUrl =
-                    norm
-                            + "/api/v2/search/episodes?anime="
-                            + DandanplayProvider.percentEncode(keyword);
-            conn = ProxyAddress.openHttpConnection(new URL(probeUrl));
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(6000);
-            conn.setReadTimeout(8000);
-            conn.setInstanceFollowRedirects(false);
-            conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("User-Agent", Cms.USER_AGENT);
-            int code = conn.getResponseCode();
-            long elapsed = Math.max(1L, System.currentTimeMillis() - t0);
-            if (code == 401 || code == 403) {
+        String kw = (keyword == null || keyword.trim().isEmpty()) ? "三体" : keyword.trim();
+        String encKw = DandanplayProvider.percentEncode(kw);
+        String[] probePaths =
+                new String[] {
+                    "/api/v2/search/episodes?anime=" + encKw,
+                    "/api/v2/search/anime?keyword=" + encKw
+                };
+        DandanplayProvider prober = new DandanplayProvider(norm, appId, appSecret, 1, 0L);
+
+        String lastStatusTag = "不可用";
+        String lastMessage = "服务未响应或非兼容弹幕接口";
+        for (int i = 0; i < probePaths.length; i++) {
+            long t0 = System.currentTimeMillis();
+            try {
+                String body = prober.executeProbeGet(norm, norm + probePaths[i], 8000, 18000, null);
+                long elapsed = Math.max(1L, System.currentTimeMillis() - t0);
+                String trimmed = body == null ? "" : body.trim();
+                if (!trimmed.startsWith("{")) {
+                    lastStatusTag = "非JSON";
+                    lastMessage = "返回非 JSON 内容（如使用 danmu_api 请确认地址末尾包含 /Token 子路径）";
+                    continue;
+                }
+                JSONObject json = new JSONObject(trimmed);
+                if (json.has("success") && !json.optBoolean("success", true)) {
+                    String errMsg = json.optString("errorMessage", "").trim();
+                    int errCode = json.optInt("errorCode", -1);
+                    String detail =
+                            !errMsg.isEmpty()
+                                    ? errMsg
+                                    : (errCode != -1 ? ("错误码 " + errCode) : "认证或业务拒绝");
+                    return new ProbeResult(
+                            false,
+                            norm,
+                            defaultSourceName(norm),
+                            elapsed,
+                            0,
+                            "需认证",
+                            "服务返回业务错误：" + detail);
+                }
+                if (json.has("errorCode") && json.optInt("errorCode", 0) != 0) {
+                    int errCode = json.optInt("errorCode", -1);
+                    String errMsg = json.optString("errorMessage", "").trim();
+                    return new ProbeResult(
+                            false,
+                            norm,
+                            defaultSourceName(norm),
+                            elapsed,
+                            0,
+                            "错误码" + errCode,
+                            "服务返回错误码 " + errCode + (errMsg.isEmpty() ? "" : ("：" + errMsg)));
+                }
+                JSONArray animes = json.optJSONArray("animes");
+                JSONArray matches = json.optJSONArray("matches");
+                JSONArray bangumis = json.optJSONArray("bangumis");
+                JSONArray data = json.optJSONArray("data");
+                JSONArray hitArr =
+                        animes != null
+                                ? animes
+                                : (matches != null
+                                        ? matches
+                                        : (bangumis != null ? bangumis : data));
+                if (hitArr == null) {
+                    lastStatusTag = "接口不兼容";
+                    lastMessage = "返回的 JSON 缺少 animes/matches 字段，非兼容弹弹Play v2 / danmu_api 接口";
+                    continue;
+                }
+                int count = hitArr.length();
+                return new ProbeResult(
+                        true,
+                        norm,
+                        defaultSourceName(norm),
+                        elapsed,
+                        count,
+                        "",
+                        "探测成功（" + elapsed + "ms，返回 " + count + " 条测试结果）");
+            } catch (DanmuProvider.HttpStatusException hse) {
+                int code = hse.statusCode;
+                if (code == 404 || code == 405 || code == 400 || code == 501) {
+                    lastStatusTag = "HTTP " + code;
+                    lastMessage = "探测失败（HTTP " + code + "，danmu_api 请确认末尾 /Token 子路径）";
+                    continue;
+                }
+                if (code == 401 || code == 403) {
+                    return new ProbeResult(
+                            false,
+                            norm,
+                            defaultSourceName(norm),
+                            Math.max(1L, System.currentTimeMillis() - t0),
+                            0,
+                            "HTTP " + code,
+                            "服务需要认证或被防火墙拦截（HTTP " + code + "）");
+                }
                 return new ProbeResult(
                         false,
                         norm,
                         defaultSourceName(norm),
-                        elapsed,
+                        Math.max(1L, System.currentTimeMillis() - t0),
                         0,
-                        "服务需要认证（HTTP " + code + "）");
-            }
-            if (code < 200 || code >= 300) {
-                return new ProbeResult(
-                        false,
-                        norm,
-                        defaultSourceName(norm),
-                        elapsed,
-                        0,
+                        "HTTP " + code,
                         "探测失败（HTTP " + code + "）");
-            }
-            String body = readUtf8(conn.getInputStream(), 1024 * 1024);
-            JSONObject json = new JSONObject(body.trim());
-            if (json.has("success") && !json.optBoolean("success", true)) {
-                String errMsg = json.optString("errorMessage", "").trim();
-                int errCode = json.optInt("errorCode", -1);
-                String detail =
-                        !errMsg.isEmpty()
-                                ? errMsg
-                                : (errCode != -1 ? ("错误码 " + errCode) : "认证或业务拒绝");
+            } catch (java.net.SocketTimeoutException ste) {
                 return new ProbeResult(
-                        false, norm, defaultSourceName(norm), elapsed, 0, "服务返回业务错误：" + detail);
-            }
-            if (json.has("errorCode") && json.optInt("errorCode", 0) != 0) {
-                int errCode = json.optInt("errorCode", -1);
-                String errMsg = json.optString("errorMessage", "").trim();
+                        false, norm, defaultSourceName(norm), -1L, 0, "超时", "连接或读取超时（超过 18s 未响应）");
+            } catch (Exception e) {
+                String tag = e instanceof java.net.UnknownHostException ? "域名解析失败" : "连接失败";
                 return new ProbeResult(
                         false,
                         norm,
                         defaultSourceName(norm),
-                        elapsed,
+                        -1L,
                         0,
-                        "服务返回错误码 " + errCode + (errMsg.isEmpty() ? "" : ("：" + errMsg)));
+                        tag,
+                        "连接失败："
+                                + (e.getMessage() == null
+                                        ? e.getClass().getSimpleName()
+                                        : e.getMessage()));
             }
-            JSONArray animes = json.optJSONArray("animes");
-            JSONArray matches = json.optJSONArray("matches");
-            if (animes == null && matches == null) {
-                return new ProbeResult(
-                        false,
-                        norm,
-                        defaultSourceName(norm),
-                        elapsed,
-                        0,
-                        "返回的 JSON 缺少 animes/matches 字段，非兼容弹弹Play v2 接口");
-            }
-            int count = animes != null ? animes.length() : matches.length();
-            return new ProbeResult(
-                    true,
-                    norm,
-                    defaultSourceName(norm),
-                    elapsed,
-                    count,
-                    "探测成功（" + elapsed + "ms，返回 " + count + " 条测试结果）");
-        } catch (Exception e) {
-            return new ProbeResult(
-                    false,
-                    norm,
-                    defaultSourceName(norm),
-                    -1L,
-                    0,
-                    "连接失败："
-                            + (e.getMessage() == null
-                                    ? e.getClass().getSimpleName()
-                                    : e.getMessage()));
-        } finally {
-            if (conn != null) conn.disconnect();
         }
+        return new ProbeResult(
+                false, norm, defaultSourceName(norm), -1L, 0, lastStatusTag, lastMessage);
     }
 
     /**

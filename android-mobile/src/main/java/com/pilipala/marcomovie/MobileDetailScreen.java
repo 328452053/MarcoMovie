@@ -909,6 +909,9 @@ final class MobileDetailScreen {
         private boolean relayoutInProgress;
         private boolean lastPlayingInline;
         private boolean inSystemPip;
+        private android.view.ViewTreeObserver.OnPreDrawListener pendingInlineSlotPreDraw;
+        private android.view.ViewTreeObserver.OnPreDrawListener pendingTitlePreDraw;
+        private View pendingTitlePreDrawView;
         private final List<View> pipHiddenViews = new ArrayList<>();
         private final List<Integer> pipHiddenVisibilities = new ArrayList<>();
         private final List<View> pipExpandedAncestors = new ArrayList<>();
@@ -1168,6 +1171,7 @@ final class MobileDetailScreen {
             // (e.g. phone landscape->portrait settle after returning from fullscreen) so
             // detachFromParent(inlineSlot) never triggers vo="null" / HEVC decoder flush / DV5
             // RPU wipe.
+            clearPendingEnterPreDrawListeners();
             final VideoOutput.RetainedSurface reparentedMpvSurface =
                     (playingInline && a.inlinePlayer != null)
                             ? a.inlinePlayer.preserveTextureForReparent()
@@ -1804,9 +1808,8 @@ final class MobileDetailScreen {
                                             : companionHeader.findViewWithTag(
                                                     "mini-companion-title");
                             if (morphTitleTarget != null) {
-                                morphTitleTarget
-                                        .getViewTreeObserver()
-                                        .addOnPreDrawListener(
+                                final android.view.ViewTreeObserver.OnPreDrawListener
+                                        titleListener =
                                                 new android.view.ViewTreeObserver
                                                         .OnPreDrawListener() {
                                                     @Override
@@ -1814,6 +1817,15 @@ final class MobileDetailScreen {
                                                         morphTitleTarget
                                                                 .getViewTreeObserver()
                                                                 .removeOnPreDrawListener(this);
+                                                        if (pendingTitlePreDraw == this) {
+                                                            pendingTitlePreDraw = null;
+                                                            pendingTitlePreDrawView = null;
+                                                        }
+                                                        if (!lastPlayingInline
+                                                                || inlineSlot.getVisibility()
+                                                                        != View.VISIBLE) {
+                                                            return true;
+                                                        }
                                                         int dw = morphTitleTarget.getWidth();
                                                         int dh = morphTitleTarget.getHeight();
                                                         if (dw <= 0 || dh <= 0) return true;
@@ -1866,7 +1878,12 @@ final class MobileDetailScreen {
                                                                                 .start());
                                                         return true;
                                                     }
-                                                });
+                                                };
+                                pendingTitlePreDraw = titleListener;
+                                pendingTitlePreDrawView = morphTitleTarget;
+                                morphTitleTarget
+                                        .getViewTreeObserver()
+                                        .addOnPreDrawListener(titleListener);
                             }
                         }
                         if (rebindArtworkAndLogo != null) {
@@ -1932,55 +1949,62 @@ final class MobileDetailScreen {
                 if (enteringInline && inlineSlot.getVisibility() == View.VISIBLE) {
                     inlineSlot.animate().cancel();
                     inlineSlot.setAlpha(0.24f);
-                    inlineSlot
-                            .getViewTreeObserver()
-                            .addOnPreDrawListener(
-                                    new android.view.ViewTreeObserver.OnPreDrawListener() {
-                                        @Override
-                                        public boolean onPreDraw() {
-                                            inlineSlot
-                                                    .getViewTreeObserver()
-                                                    .removeOnPreDrawListener(this);
-                                            int iw =
-                                                    inlineSlot.getWidth() > 0
-                                                            ? inlineSlot.getWidth()
-                                                            : fallbackWindowW;
-                                            int ih =
-                                                    inlineSlot.getHeight() > 0
-                                                            ? inlineSlot.getHeight()
-                                                            : a.dp(220);
-                                            inlineSlot.setPivotX(iw * 0.5f);
-                                            inlineSlot.setPivotY(0f);
-                                            inlineSlot.setAlpha(0.24f);
-                                            inlineSlot.setTranslationY(
-                                                    -Math.max(a.dp(40), ih * 0.28f));
-                                            inlineSlot.setScaleX(0.96f);
-                                            inlineSlot.setScaleY(0.20f);
-                                            inlineSlot.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-                                            UiCompat.postOnAnimation(
-                                                    inlineSlot,
-                                                    () ->
-                                                            inlineSlot
-                                                                    .animate()
-                                                                    .alpha(1f)
-                                                                    .translationY(0f)
-                                                                    .scaleX(1f)
-                                                                    .scaleY(1f)
-                                                                    .setDuration(
-                                                                            DETAIL_INLINE_MORPH_DURATION_MS)
-                                                                    .setInterpolator(
-                                                                            createDetailMorphInterpolator())
-                                                                    .withEndAction(
-                                                                            () ->
-                                                                                    inlineSlot
-                                                                                            .setLayerType(
-                                                                                                    View
-                                                                                                            .LAYER_TYPE_NONE,
-                                                                                                    null))
-                                                                    .start());
-                                            return true;
-                                        }
-                                    });
+                    final android.view.ViewTreeObserver.OnPreDrawListener slotListener =
+                            new android.view.ViewTreeObserver.OnPreDrawListener() {
+                                @Override
+                                public boolean onPreDraw() {
+                                    inlineSlot.getViewTreeObserver().removeOnPreDrawListener(this);
+                                    if (pendingInlineSlotPreDraw == this) {
+                                        pendingInlineSlotPreDraw = null;
+                                    }
+                                    if (!lastPlayingInline
+                                            || inlineSlot.getVisibility() != View.VISIBLE) {
+                                        inlineSlot.setAlpha(1f);
+                                        inlineSlot.setTranslationY(0f);
+                                        inlineSlot.setScaleX(1f);
+                                        inlineSlot.setScaleY(1f);
+                                        return true;
+                                    }
+                                    int iw =
+                                            inlineSlot.getWidth() > 0
+                                                    ? inlineSlot.getWidth()
+                                                    : fallbackWindowW;
+                                    int ih =
+                                            inlineSlot.getHeight() > 0
+                                                    ? inlineSlot.getHeight()
+                                                    : a.dp(220);
+                                    inlineSlot.setPivotX(iw * 0.5f);
+                                    inlineSlot.setPivotY(0f);
+                                    inlineSlot.setAlpha(0.24f);
+                                    inlineSlot.setTranslationY(-Math.max(a.dp(40), ih * 0.28f));
+                                    inlineSlot.setScaleX(0.96f);
+                                    inlineSlot.setScaleY(0.20f);
+                                    inlineSlot.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                                    UiCompat.postOnAnimation(
+                                            inlineSlot,
+                                            () ->
+                                                    inlineSlot
+                                                            .animate()
+                                                            .alpha(1f)
+                                                            .translationY(0f)
+                                                            .scaleX(1f)
+                                                            .scaleY(1f)
+                                                            .setDuration(
+                                                                    DETAIL_INLINE_MORPH_DURATION_MS)
+                                                            .setInterpolator(
+                                                                    createDetailMorphInterpolator())
+                                                            .withEndAction(
+                                                                    () ->
+                                                                            inlineSlot.setLayerType(
+                                                                                    View
+                                                                                            .LAYER_TYPE_NONE,
+                                                                                    null))
+                                                            .start());
+                                    return true;
+                                }
+                            };
+                    pendingInlineSlotPreDraw = slotListener;
+                    inlineSlot.getViewTreeObserver().addOnPreDrawListener(slotListener);
                 } else if (exitingInline) {
                     heroStage.animate().cancel();
                     heroStage.setAlpha(0.40f);
@@ -2016,16 +2040,40 @@ final class MobileDetailScreen {
                                 .setInterpolator(createDetailMorphInterpolator())
                                 .start();
                     }
+                } else {
+                    inlineSlot.animate().cancel();
+                    inlineSlot.setAlpha(1f);
+                    inlineSlot.setTranslationY(0f);
+                    inlineSlot.setScaleX(1f);
+                    inlineSlot.setScaleY(1f);
+                    if (inlineSlot.getLayerType() != View.LAYER_TYPE_NONE) {
+                        inlineSlot.setLayerType(View.LAYER_TYPE_NONE, null);
+                    }
+                    if (!playingInline) {
+                        heroStage.animate().cancel();
+                        heroStage.setAlpha(1f);
+                        heroStage.setTranslationY(0f);
+                        lowerBody.animate().cancel();
+                        lowerBody.setAlpha(1f);
+                        lowerBody.setTranslationY(0f);
+                        topNavRow.animate().cancel();
+                        topNavRow.setAlpha(1f);
+                        topNavRow.setTranslationY(0f);
+                    }
                 }
             } else {
+                inlineSlot.animate().cancel();
                 inlineSlot.setAlpha(1f);
                 inlineSlot.setTranslationY(0f);
                 inlineSlot.setScaleX(1f);
                 inlineSlot.setScaleY(1f);
+                heroStage.animate().cancel();
                 heroStage.setAlpha(1f);
                 heroStage.setTranslationY(0f);
+                lowerBody.animate().cancel();
                 lowerBody.setAlpha(1f);
                 lowerBody.setTranslationY(0f);
+                topNavRow.animate().cancel();
                 topNavRow.setAlpha(1f);
                 topNavRow.setTranslationY(0f);
             }
@@ -2036,6 +2084,40 @@ final class MobileDetailScreen {
             activeScrollView = targetScroll;
             if (savedScrollY > 0 && targetScroll != null) {
                 targetScroll.post(() -> targetScroll.scrollTo(0, savedScrollY));
+            }
+        }
+
+        private void clearPendingEnterPreDrawListeners() {
+            if (pendingInlineSlotPreDraw != null) {
+                try {
+                    inlineSlot
+                            .getViewTreeObserver()
+                            .removeOnPreDrawListener(pendingInlineSlotPreDraw);
+                } catch (Throwable ignored) {
+                }
+                pendingInlineSlotPreDraw = null;
+                inlineSlot.animate().cancel();
+                inlineSlot.setAlpha(1f);
+                inlineSlot.setTranslationY(0f);
+                inlineSlot.setScaleX(1f);
+                inlineSlot.setScaleY(1f);
+                if (inlineSlot.getLayerType() != View.LAYER_TYPE_NONE) {
+                    inlineSlot.setLayerType(View.LAYER_TYPE_NONE, null);
+                }
+            }
+            if (pendingTitlePreDraw != null && pendingTitlePreDrawView != null) {
+                View target = pendingTitlePreDrawView;
+                try {
+                    target.getViewTreeObserver().removeOnPreDrawListener(pendingTitlePreDraw);
+                } catch (Throwable ignored) {
+                }
+                pendingTitlePreDraw = null;
+                pendingTitlePreDrawView = null;
+                target.animate().cancel();
+                target.setTranslationX(0f);
+                target.setTranslationY(0f);
+                target.setScaleX(1f);
+                target.setScaleY(1f);
             }
         }
 
@@ -3486,6 +3568,15 @@ final class MobileDetailScreen {
         if (activeLine != null && activeEp != null) {
             syncActiveEpisodeHighlight(a, activeLine, activeEp);
         }
+        // Pre-mark inline playback active before posture layout so returning from fullscreen or
+        // short-drama mode mounts the opaque companion deck in one pass without poster bleed.
+        host.lastPlayingInline = true;
+        host.relayoutInProgress = true;
+        try {
+            host.inlineSlot.setVisibility(View.VISIBLE);
+        } finally {
+            host.relayoutInProgress = false;
+        }
         host.applyPostureLayout(computeDetailPostureSpec(a));
         ImageLoader.resumeMissingPosters(a, host.root);
         return true;
@@ -3520,7 +3611,8 @@ final class MobileDetailScreen {
                                 DetailPostureHost liveHost = sActiveHost.get();
                                 if (liveHost != null
                                         && liveHost.a == a
-                                        && liveHost.generation == a.generation) {
+                                        && liveHost.generation == a.generation
+                                        && liveHost.lastPlayingInline) {
                                     liveHost.syncInlineDisplayState();
                                 }
                             });

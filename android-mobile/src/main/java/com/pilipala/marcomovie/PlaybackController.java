@@ -3393,6 +3393,7 @@ final class PlaybackController {
         final String cloudLeaseId;
         final VideoOutput.RetainedSurface retainedSurface;
         final boolean hasDetailOrigin;
+        final boolean introAlreadyHandled;
 
         LivePlayerHandoff(
                 MoviePlayer player,
@@ -3475,6 +3476,42 @@ final class PlaybackController {
                 String cloudLeaseId,
                 VideoOutput.RetainedSurface retainedSurface,
                 boolean hasDetailOrigin) {
+            this(
+                    player,
+                    site,
+                    video,
+                    line,
+                    rawEpisode,
+                    resolvedEpisode,
+                    enginePlan,
+                    playing,
+                    videoWidth,
+                    videoHeight,
+                    hdrVideo,
+                    compatibleOutput,
+                    cloudLeaseId,
+                    retainedSurface,
+                    hasDetailOrigin,
+                    true);
+        }
+
+        LivePlayerHandoff(
+                MoviePlayer player,
+                Cms.Site site,
+                Cms.Video video,
+                Cms.Line line,
+                Cms.Episode rawEpisode,
+                Cms.Episode resolvedEpisode,
+                EnginePlan enginePlan,
+                boolean playing,
+                int videoWidth,
+                int videoHeight,
+                boolean hdrVideo,
+                boolean compatibleOutput,
+                String cloudLeaseId,
+                VideoOutput.RetainedSurface retainedSurface,
+                boolean hasDetailOrigin,
+                boolean introAlreadyHandled) {
             this.player = player;
             this.site = site;
             this.video = video;
@@ -3490,6 +3527,7 @@ final class PlaybackController {
             this.cloudLeaseId = cloudLeaseId == null ? "" : cloudLeaseId;
             this.retainedSurface = retainedSurface;
             this.hasDetailOrigin = hasDetailOrigin;
+            this.introAlreadyHandled = introAlreadyHandled;
         }
     }
 
@@ -3765,6 +3803,26 @@ final class PlaybackController {
         int returnTmdbId = media != null ? media.optInt("_tmdbId") : 0;
         boolean returnIsTv = media == null || media.optBoolean("_isTv", true);
         int returnSeasonNum = media != null ? media.optInt("_seasonNum", 1) : 1;
+        if (returnTmdbId <= 0 && session.video != null) {
+            String tmdbKey = MobileDetailScreen.activeTmdbKeyForVideo(session.site, session.video);
+            if (tmdbKey != null && tmdbKey.startsWith("tv:")) {
+                try {
+                    returnTmdbId = Integer.parseInt(tmdbKey.substring(3));
+                    returnIsTv = true;
+                } catch (NumberFormatException ignored) {
+                }
+            } else if (tmdbKey != null && tmdbKey.startsWith("movie:")) {
+                try {
+                    returnTmdbId = Integer.parseInt(tmdbKey.substring(6));
+                    returnIsTv = false;
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            SeasonParser.SeasonMeta sm = SeasonParser.parseSeasonMeta(session.video.title);
+            if (sm != null && sm.seasonNumber > 0) {
+                returnSeasonNum = sm.seasonNumber;
+            }
+        }
         a.inlineReturnBlurayLeaseId = returningBlurayLeaseId;
         MoviePlayer livePlayer = null;
         EnginePlan livePlan = null;
@@ -4532,7 +4590,11 @@ final class PlaybackController {
                 scheduleFullscreenLiveHealthyReset(a, ticket, sessionId, ready, ep);
             }
         }
-        controls.prepared(true);
+        if (handoff.introAlreadyHandled) {
+            controls.prepared(true);
+        } else {
+            controls.prepared(false);
+        }
         int vw = handoff.videoWidth > 0 ? handoff.videoWidth : ready.getVideoWidth();
         int vh = handoff.videoHeight > 0 ? handoff.videoHeight : ready.getVideoHeight();
         if (vw > 0 && vh > 0) {

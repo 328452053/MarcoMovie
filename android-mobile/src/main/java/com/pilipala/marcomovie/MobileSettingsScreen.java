@@ -5075,10 +5075,17 @@ final class MobileSettingsScreen {
                 r.setGravity(Gravity.CENTER_VERTICAL);
                 r.setPadding(a.dp(12), a.dp(9), a.dp(10), a.dp(9));
                 r.setBackground(MobileTheme.subtleBg(a, 12));
-                String lat =
-                        s.latencyMs > 0
-                                ? (s.latencyMs >= 9999 ? "超时" : (s.latencyMs + "ms"))
-                                : "未测速";
+                String lat;
+                if (s.statusText != null && !s.statusText.isEmpty()) {
+                    lat = s.statusText;
+                } else if (s.latencyMs == 9999L
+                        || s.latencyMs >= OnlineSubtitleDanmakuService.FAILED_LATENCY_MS) {
+                    lat = "超时";
+                } else if (s.latencyMs > 0) {
+                    lat = s.latencyMs + "ms";
+                } else {
+                    lat = "未测速";
+                }
                 LinearLayout col = a.vertical();
                 TextView nameTv = a.text((i + 1) + ". " + s.name + " · " + lat, 13f, p.textPrimary);
                 nameTv.setTypeface(null, Typeface.BOLD);
@@ -5149,8 +5156,10 @@ final class MobileSettingsScreen {
                     DanmuSourceManager.addOrUpdateSource(
                             a, n.isEmpty() ? DanmuSourceManager.defaultSourceName(u) : n, u, -1L);
                     if (hRef[0] != null) hRef[0].dismiss();
-                    a.toast("已添加弹幕源（设置与自动播放已同步）");
+                    a.toast("已添加弹幕源，正在后台测速校验…");
                     reloadPreservingScroll(shell, sv);
+                    OnlineSubtitleDanmakuService.benchmarkDanmakuSourcesAsync(
+                            a, sorted -> reloadPreservingScroll(shell, sv));
                 };
         Runnable onDiscover =
                 () -> {

@@ -2044,25 +2044,33 @@ public class MoviePlayer {
             @Override
             public androidx.media3.extractor.Extractor[] createExtractors() {
                 return reorderDisguisedMp3Extractors(
-                        appendBdavM2tsExtractor(base.createExtractors(), parserRef[0]));
+                        appendBdavM2tsExtractor(
+                                base.createExtractors(),
+                                parserRef[0],
+                                java.util.Collections.<Integer, String>emptyMap()));
             }
 
             @Override
             public androidx.media3.extractor.Extractor[] createExtractors(
                     Uri uri, Map<String, java.util.List<String>> responseHeaders) {
+                Map<Integer, String> pidLangs =
+                        BlurayIsoProxy.pidLanguagesForLocalUrl(uri != null ? uri.toString() : "");
                 return reorderDisguisedMp3Extractors(
                         appendBdavM2tsExtractor(
-                                base.createExtractors(uri, responseHeaders), parserRef[0]));
+                                base.createExtractors(uri, responseHeaders),
+                                parserRef[0],
+                                pidLangs));
             }
         };
     }
 
     private static androidx.media3.extractor.Extractor[] appendBdavM2tsExtractor(
             androidx.media3.extractor.Extractor[] list,
-            androidx.media3.extractor.text.SubtitleParser.Factory subtitleParsers) {
+            androidx.media3.extractor.text.SubtitleParser.Factory subtitleParsers,
+            Map<Integer, String> pidLanguages) {
         if (list == null) {
             return new androidx.media3.extractor.Extractor[] {
-                new BdavM2tsExtractor(subtitleParsers)
+                new BdavM2tsExtractor(subtitleParsers, pidLanguages)
             };
         }
         int insertAt = list.length;
@@ -2080,7 +2088,7 @@ public class MoviePlayer {
         androidx.media3.extractor.Extractor[] out =
                 new androidx.media3.extractor.Extractor[list.length + 1];
         System.arraycopy(list, 0, out, 0, insertAt);
-        out[insertAt] = new BdavM2tsExtractor(subtitleParsers);
+        out[insertAt] = new BdavM2tsExtractor(subtitleParsers, pidLanguages);
         System.arraycopy(list, insertAt, out, insertAt + 1, list.length - insertAt);
         return out;
     }
@@ -3282,10 +3290,10 @@ public class MoviePlayer {
                 });
     }
 
-    private static String readableLanguage(String lang) {
+    static String readableLanguage(String lang) {
         if (lang == null) return "";
         String l = lang.trim().toLowerCase(Locale.ROOT);
-        if (l.isEmpty() || "und".equals(l) || "unknown".equals(l)) return "";
+        if (l.isEmpty() || "und".equals(l) || "unknown".equals(l) || "zzz".equals(l)) return "";
         if (l.equals("zh-hans") || l.equals("zh-cn") || l.equals("zh_cn") || l.equals("chs")) {
             return "简体中文";
         }
@@ -3311,9 +3319,68 @@ public class MoviePlayer {
         if (l.equals("de") || l.equals("ger") || l.equals("deu")) return "德语";
         if (l.equals("es") || l.equals("spa")) return "西班牙语";
         if (l.equals("ru") || l.equals("rus")) return "俄语";
+        if (l.equals("it") || l.equals("ita")) return "意大利语";
+        if (l.equals("pt") || l.startsWith("pt-") || l.equals("por")) return "葡萄牙语";
+        if (l.equals("ar") || l.equals("ara")) return "阿拉伯语";
+        if (l.equals("hi") || l.equals("hin")) return "印地语";
+        if (l.equals("id")
+                || l.equals("ind")
+                || l.equals("ms")
+                || l.equals("msa")
+                || l.equals("may")) {
+            return "马来/印尼语";
+        }
+        if (l.equals("nl") || l.equals("dut") || l.equals("nld")) return "荷兰语";
+        if (l.equals("pl") || l.equals("pol")) return "波兰语";
+        if (l.equals("tr") || l.equals("tur")) return "土耳其语";
         if (l.equals("th") || l.equals("tha")) return "泰语";
         if (l.equals("vi") || l.equals("vie")) return "越南语";
         return lang.trim();
+    }
+
+    static java.util.List<String> disambiguateDuplicateTrackLabels(java.util.List<String> labels) {
+        if (labels == null || labels.size() <= 1) return labels;
+        java.util.Map<String, Integer> totals = new java.util.HashMap<>();
+        for (int i = 0; i < labels.size(); i++) {
+            String raw = labels.get(i);
+            if (raw == null) continue;
+            String base = raw.startsWith("✓ ") ? raw.substring(2) : raw;
+            Integer prev = totals.get(base);
+            totals.put(base, prev == null ? 1 : prev + 1);
+        }
+        boolean anyDupe = false;
+        for (int c : totals.values()) {
+            if (c > 1) {
+                anyDupe = true;
+                break;
+            }
+        }
+        if (!anyDupe) return labels;
+        java.util.Map<String, Integer> seq = new java.util.HashMap<>();
+        java.util.List<String> out = new java.util.ArrayList<>(labels.size());
+        for (int i = 0; i < labels.size(); i++) {
+            String raw = labels.get(i);
+            if (raw == null) {
+                out.add("");
+                continue;
+            }
+            boolean sel = raw.startsWith("✓ ");
+            String base = sel ? raw.substring(2) : raw;
+            Integer count = totals.get(base);
+            if (count != null && count > 1) {
+                int next = (seq.containsKey(base) ? seq.get(base) : 0) + 1;
+                seq.put(base, next);
+                int dot = base.indexOf(" · ");
+                String numbered =
+                        dot > 0
+                                ? (base.substring(0, dot) + " #" + next + base.substring(dot))
+                                : (base + " #" + next);
+                out.add((sel ? "✓ " : "") + numbered);
+            } else {
+                out.add(raw);
+            }
+        }
+        return out;
     }
 
     public java.util.List<VideoTrackOption> listVideoTracks() {
@@ -3485,12 +3552,19 @@ public class MoviePlayer {
                                         if (f.channelCount > 0) {
                                             label += " · " + f.channelCount + " 声道";
                                         }
+                                    } else if (type == C.TRACK_TYPE_TEXT) {
+                                        if (MimeTypes.APPLICATION_PGS.equals(f.sampleMimeType)) {
+                                            label += " · PGS 图形";
+                                        } else if (MimeTypes.APPLICATION_VOBSUB.equals(
+                                                f.sampleMimeType)) {
+                                            label += " · DVD 图形";
+                                        }
                                     } else if (f.channelCount > 0) {
                                         label += " · " + f.channelCount + " 声道";
                                     }
                                     out.add((group.isTrackSelected(i) ? "✓ " : "") + label);
                                 }
-                    return out;
+                    return disambiguateDuplicateTrackLabels(out);
                 });
     }
 

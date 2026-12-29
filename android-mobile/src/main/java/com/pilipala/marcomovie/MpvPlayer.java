@@ -2387,7 +2387,8 @@ public final class MpvPlayer extends MoviePlayer {
             } else if (shadowOnly) {
                 assStyleOv.append(",BorderStyle=1,Outline=0,Shadow=3,BackColour=&H22000000");
             } else {
-                assStyleOv.append(",BorderStyle=1");
+                assStyleOv.append(
+                        String.format(Locale.US, ",BorderStyle=1,Outline=%.1f", borderSize));
             }
         }
 
@@ -5680,6 +5681,7 @@ public final class MpvPlayer extends MoviePlayer {
                     item.put(key, MPVLib.getPropertyBoolean(path + key));
                 for (String key :
                         new String[] {
+                            "src-id",
                             "demux-w",
                             "demux-h",
                             "demux-bitrate",
@@ -5808,23 +5810,111 @@ public final class MpvPlayer extends MoviePlayer {
                 () -> {
                     List<String> labels = new ArrayList<>();
                     List<JSONObject> tracks = mpvTracks(type);
+                    Map<Integer, String> isoPidLangs =
+                            BlurayIsoProxy.pidLanguagesForLocalUrl(
+                                    mediaUri != null ? mediaUri.toString() : "");
+                    if (isoPidLangs.isEmpty() && options != null) {
+                        isoPidLangs =
+                                BlurayIsoProxy.pidLanguagesByLeaseId(
+                                        options.optString("_blurayLeaseId", ""));
+                    }
+                    int embeddedTypeOrdinal = 0;
                     for (int i = 0; i < tracks.size(); i++) {
                         JSONObject t = tracks.get(i);
-                        boolean selected = t.optBoolean("selected", false);
-                        String title = t.optString("title", "").trim();
-                        String lang = t.optString("lang", "").trim();
-                        String codec = t.optString("codec", "").trim();
-                        String label =
-                                !title.isEmpty()
-                                        ? title
-                                        : (!lang.isEmpty() ? lang : "轨道 " + (i + 1));
-                        int ch = t.optInt("demux-channel-count", 0);
-                        if (ch > 0) label += " · " + ch + " 声道";
-                        if (!codec.isEmpty()) label += " · " + codec.toUpperCase(Locale.ROOT);
-                        labels.add((selected ? "✓ " : "") + label);
+                        boolean external = t.optBoolean("external", false);
+                        int ord = external ? -1 : embeddedTypeOrdinal++;
+                        labels.add(formatMpvTrackLabel(t, i, ord, type, isoPidLangs));
                     }
-                    return labels;
+                    return MoviePlayer.disambiguateDuplicateTrackLabels(labels);
                 });
+    }
+
+    static String formatMpvTrackLabel(
+            JSONObject t,
+            int trackIndex,
+            int embeddedOrdinal,
+            int type,
+            Map<Integer, String> isoPidLangs) {
+        if (t == null) return "轨道 " + (trackIndex + 1);
+        boolean selected = t.optBoolean("selected", false);
+        String title = t.optString("title", "").trim();
+        String lang = t.optString("lang", "").trim();
+        String codec = t.optString("codec", "").trim();
+        boolean external = t.optBoolean("external", false);
+
+        if (MoviePlayer.readableLanguage(lang).isEmpty()
+                && !external
+                && isoPidLangs != null
+                && !isoPidLangs.isEmpty()) {
+            int srcId = t.optInt("src-id", -1);
+            if (srcId > 0) {
+                String mapped = isoPidLangs.get(srcId);
+                if (mapped == null) mapped = isoPidLangs.get(srcId & 0x1FFF);
+                if (mapped != null) lang = mapped;
+            }
+            if (MoviePlayer.readableLanguage(lang).isEmpty() && embeddedOrdinal >= 0) {
+                int matchOrd = 0;
+                for (Map.Entry<Integer, String> e : isoPidLangs.entrySet()) {
+                    int pid = e.getKey() == null ? -1 : e.getKey();
+                    boolean sameCategory =
+                            (type == C.TRACK_TYPE_TEXT
+                                            && ((pid >= 0x1200 && pid < 0x1400)
+                                                    || (pid >= 0x1800 && pid < 0x1900)))
+                                    || (type == C.TRACK_TYPE_AUDIO
+                                            && ((pid >= 0x1100 && pid < 0x1200)
+                                                    || (pid >= 0x1A00 && pid < 0x1B00)));
+                    if (sameCategory) {
+                        if (matchOrd == embeddedOrdinal) {
+                            lang = e.getValue();
+                            break;
+                        }
+                        matchOrd++;
+                    }
+                }
+            }
+        }
+
+        String langName = MoviePlayer.readableLanguage(lang);
+        String label;
+        if (!title.isEmpty() && !langName.isEmpty()) {
+            String titleBucket = SubtitlePreferenceStore.detectLangBucket(title);
+            String langBucket = SubtitlePreferenceStore.detectLangBucket(langName);
+            label =
+                    (!titleBucket.isEmpty() && titleBucket.equals(langBucket))
+                            ? title
+                            : (title + " · " + langName);
+        } else if (!title.isEmpty()) {
+            label = title;
+        } else if (!langName.isEmpty()) {
+            label = langName;
+        } else {
+            label = "轨道 " + (trackIndex + 1);
+        }
+        int ch = t.optInt("demux-channel-count", 0);
+        if (ch > 0) label += " · " + ch + " 声道";
+        String prettyCodec = formatMpvCodecBadge(codec, type, t.optBoolean("image", false));
+        if (!prettyCodec.isEmpty() && !label.contains(prettyCodec)) {
+            label += " · " + prettyCodec;
+        }
+        return (selected ? "✓ " : "") + label;
+    }
+
+    private static String formatMpvCodecBadge(String rawCodec, int type, boolean imageFlag) {
+        if (rawCodec == null || rawCodec.trim().isEmpty()) {
+            return (type == C.TRACK_TYPE_TEXT && imageFlag) ? "图形字幕" : "";
+        }
+        String c = rawCodec.trim().toLowerCase(Locale.ROOT);
+        if (type == C.TRACK_TYPE_TEXT) {
+            if (c.contains("pgs") || c.contains("hdmv_pgs")) return "PGS 图形";
+            if (c.contains("text_subtitle") || c.contains("textst")) return "TextST";
+            if (c.contains("dvd_subtitle") || c.contains("vobsub")) return "DVD 图形";
+            if (c.contains("dvb_subtitle")) return "DVB 图形";
+            if (c.equals("subrip") || c.equals("srt")) return "SRT";
+            if (c.equals("ass") || c.equals("ssa")) return "ASS";
+            if (c.equals("webvtt") || c.equals("vtt")) return "VTT";
+            if (c.equals("mov_text") || c.equals("tx3g")) return "内封文字";
+        }
+        return rawCodec.trim().toUpperCase(Locale.ROOT);
     }
 
     @Override

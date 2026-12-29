@@ -154,6 +154,11 @@ final class MobilePlayerOverlay {
     private Cms.Site activeSite;
     private Cms.Video activeVideo;
     private Cms.Episode activeEpisode;
+    private int activeTmdbId;
+    private boolean activeIsTv = true;
+    private int activeSeasonNum = 1;
+    private long introDbDispatchedForToken = -1L;
+    private TmdbService.IntroTimestamps deferredPrefetchedTs;
     private View letterboxGlow;
     private FrameLayout dragOverlayLayer;
     private LinearLayout dragBanner;
@@ -972,7 +977,19 @@ final class MobilePlayerOverlay {
     }
 
     int resolveEffectiveEndMs(int durationMs) {
+        syncManualSkipBlocks();
         return (int) Math.max(0L, skipEvaluator.resolveEffectiveEndMs(durationMs));
+    }
+
+    private void syncManualSkipBlocks() {
+        int manualIntro = PlaybackControls.getVideoIntro(a, this.activeSite, this.activeVideo);
+        int manualOutro = PlaybackControls.getVideoOutro(a, this.activeSite, this.activeVideo);
+        boolean blockIntro = manualIntro > 0;
+        boolean blockOutro = manualOutro > 0;
+        skipEvaluator.setCommunityBlocks(blockIntro, blockOutro);
+        if ((!blockIntro || !blockOutro) && introDbDispatchedForToken != episodeToken) {
+            dispatchIntroDbLookupIfEligible(episodeToken, deferredPrefetchedTs);
+        }
     }
 
     void onSeamlessEpisodeSwitch(
@@ -982,50 +999,116 @@ final class MobilePlayerOverlay {
             TmdbService.IntroTimestamps prefetchedTs,
             int preSkippedIntroMs) {
         if (closed) return;
+        String prevVideoId = this.activeVideo != null ? this.activeVideo.id : null;
         if (nextSite != null) this.activeSite = nextSite;
-        if (nextVideo != null) this.activeVideo = nextVideo;
+        if (nextVideo != null) {
+            if (prevVideoId != null && !prevVideoId.equals(nextVideo.id)) {
+                this.activeTmdbId = 0;
+            }
+            this.activeVideo = nextVideo;
+        }
         if (nextEp != null) this.activeEpisode = nextEp;
         int manualIntro = PlaybackControls.getVideoIntro(a, this.activeSite, this.activeVideo);
         int manualOutro = PlaybackControls.getVideoOutro(a, this.activeSite, this.activeVideo);
         final long epTok = ++episodeToken;
-        // Fullscreen PlaybackControls already handles manual SKIP_INTRO / SKIP_OUTRO; pass
-        // positive sentinel values only when manual skip is configured so community intro/credits
-        // never override manual settings, while applying community segments when manual is 0.
-        skipEvaluator.resetForEpisode(
-                epTok,
-                manualIntro > 0 ? Integer.MAX_VALUE / 2000 : 0,
-                manualOutro > 0 ? Integer.MAX_VALUE / 2000 : 0);
+        this.introDbDispatchedForToken = -1L;
+        this.deferredPrefetchedTs = prefetchedTs;
+        // Fullscreen PlaybackControls already handles manual SKIP_INTRO / SKIP_OUTRO; block only
+        // community intro/credits on sides with manual skip configured without arming manual seek.
+        skipEvaluator.resetForCommunityOnly(epTok, manualIntro > 0, manualOutro > 0);
         if (preSkippedIntroMs > 0) {
             skipEvaluator.markLeadingIntroPreSkipped(preSkippedIntroMs);
         }
+        if (prefetchedTs != null) {
+            this.introDbDispatchedForToken = epTok;
+            skipEvaluator.applyCommunityTimestamps(epTok, prefetchedTs);
+        }
+        resolveActiveEpisodeTmdbIdentity();
+        if (manualIntro <= 0 || manualOutro <= 0) {
+            dispatchIntroDbLookupIfEligible(epTok, prefetchedTs);
+        }
+    }
 
+    private void resolveActiveEpisodeTmdbIdentity() {
+        Cms.Episode ep = this.activeEpisode;
+        Cms.Video video = this.activeVideo;
+        if (ep != null && ep.media != null) {
+            int mediaTmdb = ep.media.optInt("_tmdbId", 0);
+            if (mediaTmdb > 0) {
+                this.activeTmdbId = mediaTmdb;
+                this.activeIsTv = ep.media.optBoolean("_isTv", true);
+                this.activeSeasonNum = Math.max(1, ep.media.optInt("_seasonNum", 1));
+                return;
+            }
+        }
+        if (this.activeTmdbId <= 0 && video != null) {
+            String tmdbKey = MobileDetailScreen.activeTmdbKeyForVideo(this.activeSite, video);
+            if (tmdbKey != null && tmdbKey.startsWith("tv:")) {
+                try {
+                    this.activeTmdbId = Integer.parseInt(tmdbKey.substring(3));
+                    this.activeIsTv = true;
+                } catch (NumberFormatException ignored) {
+                }
+            } else if (tmdbKey != null && tmdbKey.startsWith("movie:")) {
+                try {
+                    this.activeTmdbId = Integer.parseInt(tmdbKey.substring(6));
+                    this.activeIsTv = false;
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            SeasonParser.SeasonMeta sm = SeasonParser.parseSeasonMeta(video.title);
+            if (sm != null && sm.seasonNumber > 0) {
+                this.activeSeasonNum = sm.seasonNumber;
+            }
+        }
+        if (this.activeTmdbId > 0 && ep != null) {
+            if (ep.media == null) ep.media = new org.json.JSONObject();
+            try {
+                ep.media.put("_tmdbId", this.activeTmdbId);
+                ep.media.put("_isTv", this.activeIsTv);
+                ep.media.put("_seasonNum", Math.max(1, this.activeSeasonNum));
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void dispatchIntroDbLookupIfEligible(
+            final long epTok, TmdbService.IntroTimestamps prefetchedTs) {
+        if (closed || introDbDispatchedForToken == epTok) return;
         String siteKey =
                 this.activeSite == null || this.activeSite.key == null ? "" : this.activeSite.key;
         boolean offlineOrLive = "live".equals(siteKey) || "download".equals(siteKey);
         if (offlineOrLive
                 || this.activeVideo == null
                 || this.activeEpisode == null
-                || (manualIntro > 0 && manualOutro > 0)
                 || !a.mobilePrefs().getBoolean(Prefs.THEINTRODB_AUTO_SKIP, true)) {
             return;
         }
+        introDbDispatchedForToken = epTok;
         if (prefetchedTs != null) {
             skipEvaluator.applyCommunityTimestamps(epTok, prefetchedTs);
             return;
         }
+        resolveActiveEpisodeTmdbIdentity();
         Cms.Episode ep = this.activeEpisode;
         Cms.Video video = this.activeVideo;
-        int handedTmdbId = ep.media != null ? ep.media.optInt("_tmdbId", 0) : 0;
-        if (handedTmdbId > 0) {
-            boolean handedIsTv = ep.media.optBoolean("_isTv", true);
-            int handedSeason = Math.max(1, ep.media.optInt("_seasonNum", 1));
-            int handedEp = Math.max(1, ep.media.optInt("_epNum", 1));
+        int epIdx =
+                PlayerChrome.resolveEpisodeIndexInLine(a.activeLine, video, ep, a.activeEpisode);
+        int fallbackEpNum = epIdx >= 0 ? (epIdx + 1) : 1;
+        int mediaEpNum = ep.media != null ? ep.media.optInt("_epNum", 0) : 0;
+        if (mediaEpNum <= 0) {
+            EpisodeNameCleaner.CleanedEpisode ce =
+                    EpisodeNameCleaner.clean(ep.name, video.title, fallbackEpNum);
+            mediaEpNum = ce != null && ce.episodeNumber > 0 ? ce.episodeNumber : fallbackEpNum;
+        }
+        final int targetEpNum = Math.max(1, mediaEpNum);
+        if (this.activeTmdbId > 0) {
             TmdbService.lookupIntroDbAsync(
                     a,
-                    handedTmdbId,
-                    handedIsTv,
-                    handedSeason,
-                    handedEp,
+                    this.activeTmdbId,
+                    this.activeIsTv,
+                    Math.max(1, this.activeSeasonNum),
+                    targetEpNum,
                     ts -> {
                         if (ts != null && !closed) {
                             skipEvaluator.applyCommunityTimestamps(epTok, ts);
@@ -1033,23 +1116,23 @@ final class MobilePlayerOverlay {
                     });
         } else if (TmdbService.isConfigured(a)) {
             final SeasonParser.SeasonMeta sm = SeasonParser.parseSeasonMeta(video.title);
-            int epIdx =
-                    PlayerChrome.resolveEpisodeIndexInLine(
-                            a.activeLine, video, ep, a.activeEpisode);
-            final EpisodeNameCleaner.CleanedEpisode ce =
-                    EpisodeNameCleaner.clean(ep.name, video.title, epIdx >= 0 ? (epIdx + 1) : 1);
             TmdbService.enrichDetailAsync(
                     a,
                     video.title,
                     sm.seasonNumber,
                     meta -> {
                         if (meta == null || closed) return;
+                        if (epTok == episodeToken) {
+                            activeTmdbId = meta.tmdbId;
+                            activeIsTv = meta.isTv;
+                            activeSeasonNum = Math.max(1, sm.seasonNumber);
+                        }
                         TmdbService.lookupIntroDbAsync(
                                 a,
                                 meta.tmdbId,
                                 meta.isTv,
                                 sm.seasonNumber,
-                                ce.episodeNumber,
+                                targetEpNum,
                                 ts -> {
                                     if (ts != null && !closed) {
                                         skipEvaluator.applyCommunityTimestamps(epTok, ts);
@@ -2007,6 +2090,7 @@ final class MobilePlayerOverlay {
                                                 autoNext,
                                                 repeatMode)
                                         >= 0;
+                syncManualSkipBlocks();
                 IntroSkipEvaluator.Decision decision =
                         skipEvaluator.evaluate(
                                 pos,

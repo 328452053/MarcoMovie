@@ -1316,7 +1316,13 @@ final class MobileFloatingMiniPlayer {
                 a.dismissOnboarding();
                 a.cancelActiveTransition();
                 MainActivity.Screen detailScreen =
-                        new MainActivity.Screen(() -> a.detail(site, video, video));
+                        new MainActivity.Screen(
+                                () -> {
+                                    if (!MobileDetailScreen.tryResumeRetainedDetailForInlineReturn(
+                                            a, site, video, activeLine, rawEpisode)) {
+                                        a.detail(site, video, video);
+                                    }
+                                });
                 detailScreen.mobileDetail = true;
                 a.openScreenNow(detailScreen, a.current != null && !a.current.player);
             }

@@ -4488,8 +4488,10 @@ public final class MobileIos077ParityChecks {
                     "有效源".equals(bench.get(0).name) && bench.get(0).latencyMs < 9999L,
                     "R2-7: Healthy ranked first");
             check(
-                    bench.get(1).latencyMs == 9999L && bench.get(2).latencyMs == 9999L,
-                    "R2-7: 404 & auth-failure scored unreachable (9999ms)");
+                    bench.get(1).latencyMs == OnlineSubtitleDanmakuService.FAILED_LATENCY_MS
+                            && bench.get(2).latencyMs
+                                    == OnlineSubtitleDanmakuService.FAILED_LATENCY_MS,
+                    "R2-7: 404 & auth-failure scored unreachable (FAILED_LATENCY_MS)");
 
             // 3. Discovery from directory URL without pre-knowing service URL
             List<DanmuSourceManager.DiscoveredService> found =
