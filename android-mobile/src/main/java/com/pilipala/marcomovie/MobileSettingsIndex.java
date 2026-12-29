@@ -307,12 +307,7 @@ final class MobileSettingsIndex {
                 "媒体库、刮削与 AI",
                 "Bangumi / Trakt 追剧",
                 "追剧 日历 bangumi trakt 豆瓣 douban cookie");
-        add(
-                SUB_AI_LAB,
-                "ms-ai-lab-gate",
-                "AI 观影实验室",
-                "AI 观影实验室",
-                "ai 内测 口令 实验室 观影助手 找片 前情提要 双语字幕");
+        add(SUB_AI_LAB, "ms-ai-lab-gate", "AI 观影实验室", "AI 观影实验室", "ai 内测 口令 实验室 观影助手 找片 前情提要 双语字幕");
         addAiOnly(SUB_AI_LAB, "ms-ai-enable", "AI 观影实验室", "启用 AI 观影助手", "ai 智能 开关 大模型");
         addAiOnly(
                 SUB_AI_LAB,
@@ -327,14 +322,8 @@ final class MobileSettingsIndex {
                 "今晚看什么 · AI 找片",
                 "ai 找片 推荐 选片 今晚看什么 电影 电视剧");
         addAiOnly(SUB_AI_LAB, "ms-ai-clean-search", "AI 观影实验室", "AI 净化搜索片名", "ai 搜索 净化 片名");
-        addAiOnly(
-                SUB_AI_LAB, "ms-ai-translate-sub", "AI 观影实验室", "全片 AI 双语字幕", "ai 字幕 翻译 双语 全片");
-        addAiOnly(
-                SUB_AI_LAB,
-                "ms-ai-py-audit",
-                "AI 观影实验室",
-                "Python 脚本安全扫描",
-                "ai python 安全 审计 扫描");
+        addAiOnly(SUB_AI_LAB, "ms-ai-translate-sub", "AI 观影实验室", "全片 AI 双语字幕", "ai 字幕 翻译 双语 全片");
+        addAiOnly(SUB_AI_LAB, "ms-ai-py-audit", "AI 观影实验室", "Python 脚本安全扫描", "ai python 安全 审计 扫描");
 
         // Cluster 3: 互联与系统 — 云同步与隐私互联 (subPage = 6)
         add(SUB_SYNC, "ms-cloud-sync", "云同步与隐私互联", "WebDAV 云同步", "webdav 云同步 历史 收藏 增量 同步 坚果云");

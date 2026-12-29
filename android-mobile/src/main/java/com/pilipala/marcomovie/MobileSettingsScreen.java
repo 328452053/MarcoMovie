@@ -226,8 +226,7 @@ final class MobileSettingsScreen {
                         }));
         setNavRowBadgeValue(root, "ms-grp-6", CloudSyncDialog.compactSettingsBadge(a));
         int curDiskMb = a.prefs.getInt(Prefs.MEDIA_CACHE_MB, 256);
-        setNavRowBadgeValue(
-                root, "ms-grp-7", curDiskMb == 0 ? "缓存已关" : ("缓存 " + curDiskMb + "MB"));
+        setNavRowBadgeValue(root, "ms-grp-7", curDiskMb == 0 ? "缓存已关" : ("缓存 " + curDiskMb + "MB"));
         int liveStallSec =
                 LiveQualityPolicy.normalizeStallSwitchSeconds(
                         a.mobilePrefs()
@@ -235,13 +234,8 @@ final class MobileSettingsScreen {
                                         Prefs.LIVE_STALL_SWITCH_SECONDS,
                                         LiveQualityPolicy.DEFAULT_STALL_SWITCH_SECONDS));
         setNavRowBadgeValue(
-                root,
-                "ms-grp-8",
-                "卡顿切源 " + LiveQualityPolicy.formatStallSwitchLabel(liveStallSec));
-        setNavRowBadgeValue(
-                root,
-                "ms-grp-9",
-                AiBetaGate.isUnlocked(a) ? "已解锁" : "实验功能");
+                root, "ms-grp-8", "卡顿切源 " + LiveQualityPolicy.formatStallSwitchLabel(liveStallSec));
+        setNavRowBadgeValue(root, "ms-grp-9", AiBetaGate.isUnlocked(a) ? "已解锁" : "实验功能");
         setNavRowBadgeValue(root, "ms-grp-10", formatUpdateBadge(a));
     }
 
@@ -599,7 +593,8 @@ final class MobileSettingsScreen {
         wsLp.bottomMargin = a.dp(12);
         groupsBox.addView(walletEntryCard, wsLp);
 
-        // Quick Inline Action Bento (1-tap direct theme cycle & 1-tap engine picker, never duplicating
+        // Quick Inline Action Bento (1-tap direct theme cycle & 1-tap engine picker, never
+        // duplicating
         // the sub-page navigation rows below!)
         LinearLayout quickBento = a.row();
         quickBento.setTag("settings-visual-bento");
@@ -641,10 +636,7 @@ final class MobileSettingsScreen {
                         false,
                         () -> {
                             String[] engLabels = {
-                                "Media3（智能推荐）",
-                                "系统原生（轻量省电）",
-                                "IJK（高兼容）",
-                                "MPV（影院高画质）"
+                                "Media3（智能推荐）", "系统原生（轻量省电）", "IJK（高兼容）", "MPV（影院高画质）"
                             };
                             int[] engVals = {0, 1, 2, 3};
                             int selIdx = 0;
@@ -727,14 +719,17 @@ final class MobileSettingsScreen {
                                     a.mobilePrefs()
                                             .getInt(
                                                     Prefs.LIVE_STALL_SWITCH_SECONDS,
-                                                    LiveQualityPolicy.DEFAULT_STALL_SWITCH_SECONDS));
+                                                    LiveQualityPolicy
+                                                            .DEFAULT_STALL_SWITCH_SECONDS));
                     return tagged(
                             MobileSectionGroup.navRow(
                                     a,
                                     MobileIcons.IC_LIVE,
                                     TINT_CORAL,
                                     "电视直播",
-                                    "卡顿切源 " + LiveQualityPolicy.formatStallSwitchLabel(liveStallSec),
+                                    "卡顿切源 "
+                                            + LiveQualityPolicy.formatStallSwitchLabel(
+                                                    liveStallSec),
                                     () -> openSubPage(shell, MobileSettingsIndex.SUB_LIVE, "")),
                             "ms-grp-8");
                 }
@@ -3116,11 +3111,9 @@ final class MobileSettingsScreen {
         String traktTokenSaved =
                 TrackingRatingService.sanitizeTraktToken(
                         a.secretsPrefs().getString(Prefs.SECRET_TRAKT_TOKEN, ""));
-        String traktUserSaved =
-                a.secretsPrefs().getString(Prefs.SECRET_TRAKT_USERNAME, "").trim();
+        String traktUserSaved = a.secretsPrefs().getString(Prefs.SECRET_TRAKT_USERNAME, "").trim();
         boolean traktBound = !traktClientSaved.isEmpty() && !traktTokenSaved.isEmpty();
-        int boundTrackers =
-                (bgmUser.isEmpty() ? 0 : 1) + (!traktClientSaved.isEmpty() ? 1 : 0);
+        int boundTrackers = (bgmUser.isEmpty() ? 0 : 1) + (!traktClientSaved.isEmpty() ? 1 : 0);
         String trackerSummary =
                 traktBound && !traktUserSaved.isEmpty()
                         ? ("Trakt @" + traktUserSaved + (bgmUser.isEmpty() ? "" : " · Bangumi"))
@@ -3590,9 +3583,7 @@ final class MobileSettingsScreen {
     }
 
     private static View buildPrimaryUpdateSummaryHeroCard(
-            final MobileRootShell shell,
-            final ScrollView sv,
-            final UpdateManager updates) {
+            final MobileRootShell shell, final ScrollView sv, final UpdateManager updates) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
         final UpdateManager.Release pending = updates.available;
@@ -3616,21 +3607,14 @@ final class MobileSettingsScreen {
         topRow.setGravity(Gravity.CENTER_VERTICAL);
         FrameLayout badgeIc =
                 MobileIcons.badge(
-                        a,
-                        MobileIcons.IC_CLOUD_SYNC,
-                        hasNew ? p.accent : TINT_GREEN,
-                        38,
-                        19);
+                        a, MobileIcons.IC_CLOUD_SYNC, hasNew ? p.accent : TINT_GREEN, 38, 19);
         LinearLayout.LayoutParams biLp = new LinearLayout.LayoutParams(a.dp(38), a.dp(38));
         biLp.rightMargin = a.dp(12);
         topRow.addView(badgeIc, biLp);
 
         LinearLayout headCol = a.vertical();
         TextView headTitle =
-                a.text(
-                        hasNew ? ("发现新版本 v" + pending.version) : "版本更新",
-                        16.5f,
-                        p.textPrimary);
+                a.text(hasNew ? ("发现新版本 v" + pending.version) : "版本更新", 16.5f, p.textPrimary);
         headTitle.setTypeface(null, Typeface.BOLD);
         headCol.addView(headTitle);
 
@@ -3638,18 +3622,19 @@ final class MobileSettingsScreen {
                 updates.checking
                         ? "正在连接更新源获取最新版本信息…"
                         : (hasNew
-                                ? ("本机 v" + installedVer + " → v" + pending.version + " · " + channelLabel)
+                                ? ("本机 v"
+                                        + installedVer
+                                        + " → v"
+                                        + pending.version
+                                        + " · "
+                                        + channelLabel)
                                 : ("当前版本 v" + installedVer + " · " + channelLabel));
         TextView subTv = a.text(subStatus, 12f, p.textSecondary);
         subTv.setPadding(0, a.dp(2), 0, 0);
         headCol.addView(subTv);
         topRow.addView(headCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView badgePill =
-                a.text(
-                        formatUpdateBadge(a),
-                        11.5f,
-                        hasNew ? p.accent : p.success);
+        TextView badgePill = a.text(formatUpdateBadge(a), 11.5f, hasNew ? p.accent : p.success);
         badgePill.setTag("nav-row-value");
         badgePill.setTypeface(null, Typeface.BOLD);
         badgePill.setPadding(a.dp(10), a.dp(4.5f), a.dp(10), a.dp(4.5f));
@@ -3693,8 +3678,7 @@ final class MobileSettingsScreen {
         LinearLayout btnRow = a.row();
         btnRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        String primaryLbl =
-                updates.checking ? "检查中…" : (hasNew ? "立即下载更新" : "检查更新");
+        String primaryLbl = updates.checking ? "检查中…" : (hasNew ? "立即下载更新" : "检查更新");
         View checkBtn =
                 buildSheetActionPill(
                         a,
@@ -3704,8 +3688,7 @@ final class MobileSettingsScreen {
                         () -> {
                             if (hasNew) {
                                 a.open(
-                                        new MainActivity.Screen(
-                                                () -> new UpdateScreen(a).show()),
+                                        new MainActivity.Screen(() -> new UpdateScreen(a).show()),
                                         true);
                             } else if (!updates.checking) {
                                 updates.check(true);
@@ -3724,8 +3707,7 @@ final class MobileSettingsScreen {
                         false,
                         () ->
                                 a.open(
-                                        new MainActivity.Screen(
-                                                () -> new UpdateScreen(a).show()),
+                                        new MainActivity.Screen(() -> new UpdateScreen(a).show()),
                                         true));
         btnRow.addView(centerBtn, new LinearLayout.LayoutParams(0, a.dp(40), 1f));
         card.addView(btnRow, new LinearLayout.LayoutParams(-1, -2));
@@ -4710,9 +4692,7 @@ final class MobileSettingsScreen {
         final TextView traktStatusTv =
                 a.text(
                         isTraktOauthBound
-                                ? (savedTraktUser.isEmpty()
-                                        ? "已授权"
-                                        : ("已绑定 @" + savedTraktUser))
+                                ? (savedTraktUser.isEmpty() ? "已授权" : ("已绑定 @" + savedTraktUser))
                                 : "未绑定",
                         11.8f,
                         isTraktOauthBound ? p.success : p.textSecondary);
@@ -4802,8 +4782,7 @@ final class MobileSettingsScreen {
                                                     traktStatusTv.setText(
                                                             pollRes.username.isEmpty()
                                                                     ? "已授权"
-                                                                    : ("已绑定 @"
-                                                                            + pollRes.username));
+                                                                    : ("已绑定 @" + pollRes.username));
                                                     traktStatusTv.setTextColor(p.success);
                                                     reloadPreservingScroll(shell, sv);
                                                 });
@@ -4947,7 +4926,8 @@ final class MobileSettingsScreen {
             final String clientId,
             final String clientSecret,
             final TrackingRatingService.TraktDeviceCodeResult dc,
-            final TrackingRatingService.Callback<TrackingRatingService.TraktPollResult> onAuthorized) {
+            final TrackingRatingService.Callback<TrackingRatingService.TraktPollResult>
+                    onAuthorized) {
         try {
             android.content.ClipboardManager cm =
                     (android.content.ClipboardManager)
@@ -5967,8 +5947,7 @@ final class MobileSettingsScreen {
         GradientDrawable builtInBg =
                 a.bg(MobileTheme.withAlpha(p.accent, p.isDark ? 0x22 : 0x12), 14);
         builtInBg.setStroke(
-                MobileTheme.hairlinePx(a),
-                MobileTheme.withAlpha(p.accent, p.isDark ? 0x48 : 0x30));
+                MobileTheme.hairlinePx(a), MobileTheme.withAlpha(p.accent, p.isDark ? 0x48 : 0x30));
         builtInProxyCard.setBackground(builtInBg);
         TextView builtInTitle = a.text("智能双栈 TMDB 通道（自动兼容代理与直连）", 12.5f, p.accent);
         builtInTitle.setTypeface(null, Typeface.BOLD);
@@ -6015,7 +5994,8 @@ final class MobileSettingsScreen {
                         false);
         imgProxyInput.setTag("tmdb-image-proxy-input");
 
-        // 1-tap copy personal Cloudflare Worker reverse-proxy script (single domain serves /3/* & /t/p/*)
+        // 1-tap copy personal Cloudflare Worker reverse-proxy script (single domain serves /3/* &
+        // /t/p/*)
         TextView copyWorkerBtn =
                 buildSheetActionPill(
                         a,
@@ -6097,9 +6077,7 @@ final class MobileSettingsScreen {
                             testStatus.setVisibility(View.VISIBLE);
                             testStatus.setTextColor(p.textSecondary);
                             testStatus.setText(
-                                    effectiveKey.isEmpty()
-                                            ? "正在测试双栈默认通道连接…"
-                                            : "正在测试连接…");
+                                    effectiveKey.isEmpty() ? "正在测试双栈默认通道连接…" : "正在测试连接…");
                             final int ticket = a.generation;
                             a.worker.execute(
                                     () -> {

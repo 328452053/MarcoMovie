@@ -3898,8 +3898,7 @@ final class MobileSearchPage {
                     private String prevText = "";
 
                     @Override
-                    public void beforeTextChanged(
-                            CharSequence s, int start, int count, int after) {
+                    public void beforeTextChanged(CharSequence s, int start, int count, int after) {
                         prevText = s == null ? "" : s.toString();
                     }
 

@@ -328,7 +328,8 @@ final class InlineDetailSheet extends ViewGroup {
                 UiCompat.postOnAnimation(
                         panel,
                         () -> {
-                            if (animation == enterAnim && UiCompat.isAttached(InlineDetailSheet.this)) {
+                            if (animation == enterAnim
+                                    && UiCompat.isAttached(InlineDetailSheet.this)) {
                                 enterAnim.start();
                             }
                         });

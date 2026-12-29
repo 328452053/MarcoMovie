@@ -129,12 +129,7 @@ final class MobileHistoryGalleryPage {
         int target;
         if (Math.abs(velocityXPxPerSec) >= 420f) {
             int base = Math.round(currentFractionalPage);
-            int step =
-                    Math.max(
-                            1,
-                            Math.min(
-                                    3,
-                                    Math.round(Math.abs(velocityXPxPerSec) / 2200f)));
+            int step = Math.max(1, Math.min(3, Math.round(Math.abs(velocityXPxPerSec) / 2200f)));
             target = velocityXPxPerSec < 0f ? (base + step) : (base - step);
         } else {
             target = Math.round(projected);
@@ -191,8 +186,7 @@ final class MobileHistoryGalleryPage {
             this.favorite = f;
             this.site = f.site == null ? "" : f.site;
             this.id = f.id == null ? "" : f.id;
-            this.title =
-                    (f.title == null || f.title.trim().isEmpty()) ? "未命名影片" : f.title.trim();
+            this.title = (f.title == null || f.title.trim().isEmpty()) ? "未命名影片" : f.title.trim();
             this.poster = f.poster == null ? "" : f.poster.trim();
             this.year = "";
             this.key = "f|" + this.site + "|" + this.id + "|" + this.title;
@@ -262,7 +256,10 @@ final class MobileHistoryGalleryPage {
                             Math.max(1f, a.getResources().getDisplayMetrics().density);
                     final float winWDp = liveWinW / density;
                     final int baseSidePad =
-                            a.dp(winWDp >= 840f ? 28 : (winWDp >= 600f ? 24 : (winWDp >= 430f ? 18 : 16)));
+                            a.dp(
+                                    winWDp >= 840f
+                                            ? 28
+                                            : (winWDp >= 600f ? 24 : (winWDp >= 430f ? 18 : 16)));
                     final int maxContentW =
                             winWDp >= 1200f
                                     ? a.dp(1320)
@@ -353,9 +350,7 @@ final class MobileHistoryGalleryPage {
                     // Top-Right Delete / Clear-All Icon with Secondary Confirmation Modal
                     FrameLayout clearAllBtn =
                             buildDarkGlassCircleBtn(
-                                    a,
-                                    MobileIcons.IC_TRASH,
-                                    isFavTab ? "清空全部收藏" : "清空全部观看历史");
+                                    a, MobileIcons.IC_TRASH, isFavTab ? "清空全部收藏" : "清空全部观看历史");
                     clearAllBtn.setTag(TAG_CLEAR_ALL_BTN);
                     clearAllBtn.setAlpha(activeTotalCount > 0 ? 1.0f : 0.42f);
                     clearAllBtn.setOnClickListener(
@@ -368,9 +363,7 @@ final class MobileHistoryGalleryPage {
                                     MobileBottomSheet.showConfirm(
                                             a,
                                             "清空全部收藏？",
-                                            "此操作将移除全部 "
-                                                    + favs.size()
-                                                    + " 部收藏作品（不影响观看历史），清空后无法恢复。",
+                                            "此操作将移除全部 " + favs.size() + " 部收藏作品（不影响观看历史），清空后无法恢复。",
                                             "全部清空",
                                             true,
                                             () -> {
@@ -635,8 +628,7 @@ final class MobileHistoryGalleryPage {
                                         ? 100
                                         : MobileLibraryPage.computeProgressPercent(
                                                 cur.position, cur.duration);
-                        progressTrackView.setProgress(
-                                pct / 100f, done ? 0xFF60A5FA : 0xFF7CD474);
+                        progressTrackView.setProgress(pct / 100f, done ? 0xFF60A5FA : 0xFF7CD474);
                         progressLabelTv.setText(
                                 formatProgressAndRemaining(cur.position, cur.duration, done));
 
@@ -644,7 +636,9 @@ final class MobileHistoryGalleryPage {
                         playCtaBtn.setOnClickListener(v -> a.resumeHistory(cur));
                         deleteCircleBtn.setContentDescription("删除此条观看记录");
                         deleteCircleBtn.setOnClickListener(
-                                v -> confirmRemoveHistory(a, rawHistory, availSites, cur, reloadAll));
+                                v ->
+                                        confirmRemoveHistory(
+                                                a, rawHistory, availSites, cur, reloadAll));
                     } else if (item.favorite != null) {
                         final Favorites.Entry fav = item.favorite;
                         int style =
@@ -772,9 +766,7 @@ final class MobileHistoryGalleryPage {
         a.gap(infoCol, 12);
 
         int maxCtlW =
-                Math.min(
-                        effectiveW,
-                        a.dp(effWDp >= 920f ? 420 : (effWDp >= 560f ? 376 : 336)));
+                Math.min(effectiveW, a.dp(effWDp >= 920f ? 420 : (effWDp >= 560f ? 376 : 336)));
         progRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(0, a.dp(5.5f), 1f);
         trLp.rightMargin = a.dp(10);
@@ -794,8 +786,7 @@ final class MobileHistoryGalleryPage {
         playBg.setCornerRadius(a.dp(999f));
         playBg.setColor(0xFFF8FAFC);
         playCtaBtn.setBackground(playBg);
-        MobileIcons.IconView playIc =
-                MobileIcons.create(a, MobileIcons.IC_PLAY, 15f, 0xFF0A0C10);
+        MobileIcons.IconView playIc = MobileIcons.create(a, MobileIcons.IC_PLAY, 15f, 0xFF0A0C10);
         playIc.setFilled(true);
         LinearLayout.LayoutParams piLp = new LinearLayout.LayoutParams(a.dp(15), a.dp(15));
         piLp.rightMargin = a.dp(7);
@@ -814,8 +805,7 @@ final class MobileHistoryGalleryPage {
         delBg.setStroke(MobileTheme.hairlinePx(a), 0x33FFFFFF);
         deleteCircleBtn.setBackground(delBg);
         deleteCircleBtn.addView(
-                deleteCircleIcon,
-                new FrameLayout.LayoutParams(a.dp(17), a.dp(17), Gravity.CENTER));
+                deleteCircleIcon, new FrameLayout.LayoutParams(a.dp(17), a.dp(17), Gravity.CENTER));
         MobileMotion.bindPress(deleteCircleBtn, 0.90f);
         ctaRow.addView(deleteCircleBtn, new LinearLayout.LayoutParams(a.dp(48), a.dp(48)));
         infoCol.addView(ctaRow, new LinearLayout.LayoutParams(maxCtlW, -2));
@@ -904,8 +894,7 @@ final class MobileHistoryGalleryPage {
                 iconPill.setBackground(a.bg(0xFFF8FAFC, 999));
             }
             MobileIcons.IconView ic =
-                    MobileIcons.create(
-                            a, modeIcons[i], 14.5f, sel ? 0xFF0A0B0F : 0xCCDFE6F2);
+                    MobileIcons.create(a, modeIcons[i], 14.5f, sel ? 0xFF0A0B0F : 0xCCDFE6F2);
             iconPill.addView(
                     ic, new FrameLayout.LayoutParams(a.dp(14.5f), a.dp(14.5f), Gravity.CENTER));
             MobileMotion.bindPress(iconPill, 0.92f);
@@ -946,8 +935,7 @@ final class MobileHistoryGalleryPage {
                         a, parent, items, rawHistory, availSites, effectiveW, reloadAll);
                 break;
             case MobileLibraryPage.FAVORITES_LAYOUT_ROWS:
-                renderUnifiedDetailRows(
-                        a, parent, items, rawHistory, availSites, reloadAll);
+                renderUnifiedDetailRows(a, parent, items, rawHistory, availSites, reloadAll);
                 break;
             case MobileLibraryPage.FAVORITES_LAYOUT_LIST:
             default:
@@ -1113,8 +1101,7 @@ final class MobileHistoryGalleryPage {
                                 + "  ·  "
                                 + (pct > 0 ? (pct + "%") : "刚刚开始");
             } else {
-                int st =
-                        MobileFavoritePostcard.styleForFavoriteKey(item.site, item.id, item.title);
+                int st = MobileFavoritePostcard.styleForFavoriteKey(item.site, item.id, item.title);
                 subText =
                         MobileLibraryPage.resolveFavoriteSiteName(a, item.site)
                                 + " · "
@@ -1143,7 +1130,8 @@ final class MobileHistoryGalleryPage {
                         if (item.isFavorite && item.favorite != null) {
                             confirmRemoveFavorite(a, item.favorite, reloadAll);
                         } else if (item.history != null) {
-                            confirmRemoveHistory(a, rawHistory, availSites, item.history, reloadAll);
+                            confirmRemoveHistory(
+                                    a, rawHistory, availSites, item.history, reloadAll);
                         }
                     };
             actionBtn.setOnClickListener(v -> removeRun.run());
@@ -1179,8 +1167,7 @@ final class MobileHistoryGalleryPage {
             final List<Cms.Site> availSites,
             int effectiveW,
             final Runnable reloadAll) {
-        float effWDp =
-                effectiveW / Math.max(1f, a.getResources().getDisplayMetrics().density);
+        float effWDp = effectiveW / Math.max(1f, a.getResources().getDisplayMetrics().density);
         int cols = resolveGalleryPosterWallColumns(effWDp);
         int gapPx = a.dp(cols >= 6 ? 12 : 10);
         int cellW = Math.max(a.dp(88), (effectiveW - gapPx * (cols - 1)) / cols);
@@ -1303,8 +1290,7 @@ final class MobileHistoryGalleryPage {
         };
 
         // Subtle pinch hint pill
-        final TextView pinchHintTv =
-                a.text("点击卡片拉起品鉴  ·  双指捏合可调间距（已记忆）", 11.5f, 0x8CE2E8F0);
+        final TextView pinchHintTv = a.text("点击卡片拉起品鉴  ·  双指捏合可调间距（已记忆）", 11.5f, 0x8CE2E8F0);
         pinchHintTv.setGravity(Gravity.CENTER);
         pinchHintTv.setPadding(0, 0, 0, a.dp(10));
         parent.addView(pinchHintTv, new LinearLayout.LayoutParams(-1, -2));
@@ -1319,9 +1305,11 @@ final class MobileHistoryGalleryPage {
                         new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                             @Override
                             public boolean onScaleBegin(ScaleGestureDetector detector) {
-                                if (stackHostRef[0] != null && stackHostRef[0].getParent() != null) {
-                                    stackHostRef[0].getParent().requestDisallowInterceptTouchEvent(
-                                            true);
+                                if (stackHostRef[0] != null
+                                        && stackHostRef[0].getParent() != null) {
+                                    stackHostRef[0]
+                                            .getParent()
+                                            .requestDisallowInterceptTouchEvent(true);
                                 }
                                 return true;
                             }
@@ -1345,9 +1333,11 @@ final class MobileHistoryGalleryPage {
 
                             @Override
                             public void onScaleEnd(ScaleGestureDetector detector) {
-                                if (stackHostRef[0] != null && stackHostRef[0].getParent() != null) {
-                                    stackHostRef[0].getParent().requestDisallowInterceptTouchEvent(
-                                            false);
+                                if (stackHostRef[0] != null
+                                        && stackHostRef[0].getParent() != null) {
+                                    stackHostRef[0]
+                                            .getParent()
+                                            .requestDisallowInterceptTouchEvent(false);
                                 }
                                 a.mobilePrefs()
                                         .edit()
@@ -1402,8 +1392,7 @@ final class MobileHistoryGalleryPage {
             final View card;
             if (item.isFavorite && item.favorite != null) {
                 int style =
-                        MobileFavoritePostcard.styleForFavoriteKey(
-                                item.site, item.id, item.title);
+                        MobileFavoritePostcard.styleForFavoriteKey(item.site, item.id, item.title);
                 String siteDisplay = MobileLibraryPage.resolveFavoriteSiteName(a, item.site);
                 card =
                         MobileFavoritePostcard.createCollectibleCard(
@@ -1456,7 +1445,8 @@ final class MobileHistoryGalleryPage {
                     for (int i = 0; i < count; i++) {
                         View cv = cardViews.get(i);
                         cv.setTranslationY(i * step);
-                        float depthScale = Math.max(0.94f, 1f - Math.min(4, count - 1 - i) * 0.008f);
+                        float depthScale =
+                                Math.max(0.94f, 1f - Math.min(4, count - 1 - i) * 0.008f);
                         cv.setScaleX(depthScale);
                         cv.setScaleY(depthScale);
                     }
@@ -1531,8 +1521,7 @@ final class MobileHistoryGalleryPage {
         int padPx = a.dp(8);
         final View heroCard;
         if (item.isFavorite && item.favorite != null) {
-            int style =
-                    MobileFavoritePostcard.styleForFavoriteKey(item.site, item.id, item.title);
+            int style = MobileFavoritePostcard.styleForFavoriteKey(item.site, item.id, item.title);
             String siteDisplay = MobileLibraryPage.resolveFavoriteSiteName(a, item.site);
             heroCard =
                     MobileFavoritePostcard.createCollectibleCard(
@@ -1550,14 +1539,7 @@ final class MobileHistoryGalleryPage {
         } else {
             heroCard =
                     buildStackHistoryCard(
-                            a,
-                            item,
-                            availSites,
-                            cleanMode,
-                            nowMs,
-                            heroW - padPx * 2,
-                            heroH,
-                            padPx);
+                            a, item, availSites, cleanMode, nowMs, heroW - padPx * 2, heroH, padPx);
         }
         sheet.addView(heroCard, new LinearLayout.LayoutParams(heroW, heroH + padPx * 2));
 
@@ -1580,8 +1562,7 @@ final class MobileHistoryGalleryPage {
                 item.isFavorite
                         ? MobileLibraryPage.resolveFavoriteSiteName(a, item.site)
                         : resolveSiteName(availSites, item.site);
-        String initRegionYear =
-                !item.year.isEmpty() ? (item.year + "  ·  " + initSite) : initSite;
+        String initRegionYear = !item.year.isEmpty() ? (item.year + "  ·  " + initSite) : initSite;
         final TextView regionYearTv =
                 a.text(
                         "地区年代：" + (initRegionYear.isEmpty() ? "正在获取…" : initRegionYear),
@@ -1645,10 +1626,7 @@ final class MobileHistoryGalleryPage {
                         }
                     });
         } else {
-            castTv.setText(
-                    a.privateMode
-                            ? "主演：隐私模式已保护"
-                            : "主演：在设置中配置 TMDB 密钥可补全演职员");
+            castTv.setText(a.privateMode ? "主演：隐私模式已保护" : "主演：在设置中配置 TMDB 密钥可补全演职员");
         }
 
         a.gap(sheet, 18);
@@ -1704,7 +1682,8 @@ final class MobileHistoryGalleryPage {
         LinearLayout.LayoutParams hiLp = new LinearLayout.LayoutParams(a.dp(14.5f), a.dp(14.5f));
         hiLp.rightMargin = a.dp(6);
         unfavBtn.addView(hIc, hiLp);
-        TextView ufLbl = a.text(currentlyFaved || item.isFavorite ? "取消收藏" : "移除记录", 14f, 0xFFFF8FA3);
+        TextView ufLbl =
+                a.text(currentlyFaved || item.isFavorite ? "取消收藏" : "移除记录", 14f, 0xFFFF8FA3);
         ufLbl.setTypeface(null, Typeface.BOLD);
         unfavBtn.addView(ufLbl);
         MobileMotion.bindTactilePress(unfavBtn, 0.96f);
@@ -1805,8 +1784,7 @@ final class MobileHistoryGalleryPage {
                         int act = ev.getActionMasked();
                         if (act == MotionEvent.ACTION_MOVE) {
                             float dy = ev.getRawY() - downY;
-                            float appliedY =
-                                    dy >= 0f ? dy : MobileMotion.rubberBand(dy, a.dp(48));
+                            float appliedY = dy >= 0f ? dy : MobileMotion.rubberBand(dy, a.dp(48));
                             sheet.setTranslationY(appliedY);
                             float prog = Math.max(0f, Math.min(1f, appliedY / a.dp(280)));
                             float sc = 1f - prog * 0.08f;
@@ -1847,7 +1825,8 @@ final class MobileHistoryGalleryPage {
         // 120Hz GPU Lift-In Animation from tapped card's exact window Y
         if (sourceCard != null) sourceCard.setAlpha(0.15f);
         if (!MobileMotion.isReduced(a)) {
-            float startTy = Math.max(a.dp(40), Math.min(a.windowHeight() * 0.65f, originTopY - topSafe));
+            float startTy =
+                    Math.max(a.dp(40), Math.min(a.windowHeight() * 0.65f, originTopY - topSafe));
             sheet.setTranslationY(startTy);
             sheet.setScaleX(0.92f);
             sheet.setScaleY(0.92f);
@@ -2133,9 +2112,7 @@ final class MobileHistoryGalleryPage {
                 "将把《" + fav.title + "》移出收藏列表。",
                 "取消收藏",
                 true,
-                () ->
-                        CloudSyncDialog.removeFavoriteWithTombstone(
-                                a, fav.site, fav.id, reloadAll));
+                () -> CloudSyncDialog.removeFavoriteWithTombstone(a, fav.site, fav.id, reloadAll));
     }
 
     private static String resolveTitle(WatchHistory.Entry e) {
@@ -2279,8 +2256,7 @@ final class MobileHistoryGalleryPage {
     }
 
     private static final class MirrorReflectionView extends View {
-        private final Paint bmpPaint =
-                new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final Paint maskPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Rect srcRect = new Rect();
         private final RectF dstRect = new RectF();
@@ -2475,8 +2451,7 @@ final class MobileHistoryGalleryPage {
                             if (boundIndex == focusedIndex
                                     && Math.abs(scrollPage - boundIndex) < 0.15f) {
                                 if (listener != null) {
-                                    listener.onCenterCardTapped(
-                                            items.get(boundIndex), posterCard);
+                                    listener.onCenterCardTapped(items.get(boundIndex), posterCard);
                                 }
                             } else {
                                 animateToIndex(boundIndex);

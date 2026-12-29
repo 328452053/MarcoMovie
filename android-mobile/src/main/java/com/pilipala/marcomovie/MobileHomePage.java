@@ -1427,9 +1427,7 @@ final class MobileHomePage {
         // Monochrome artwork gets a subtle midnight-slate hue instead of flat gray.
         float effectiveHue = (s < 0.08f) ? 0.60f : h;
         float boostedSat =
-                (s < 0.08f)
-                        ? 0.34f
-                        : Math.max(0.32f, Math.min(0.76f, s * 0.92f + 0.08f));
+                (s < 0.08f) ? 0.34f : Math.max(0.32f, Math.min(0.76f, s * 0.92f + 0.08f));
         float deepVal =
                 isDark
                         ? Math.max(0.15f, Math.min(0.26f, 0.14f + v * 0.14f))
@@ -1699,9 +1697,7 @@ final class MobileHomePage {
         final HeaderActionPill configPill;
 
         ClassicHomeTopBar(
-                LinearLayout root,
-                BrandHeaderViews brandHeader,
-                HeaderActionPill configPill) {
+                LinearLayout root, BrandHeaderViews brandHeader, HeaderActionPill configPill) {
             this.root = root;
             this.brandHeader = brandHeader;
             this.configPill = configPill;
@@ -1845,12 +1841,8 @@ final class MobileHomePage {
                         "片源与配置中心",
                         MobileIcons.IC_SLIDERS,
                         "配置",
-                        a.privateMode
-                                ? 0xFFFF8A80
-                                : (hasSubCfgSites ? p.success : p.accent),
-                        a.privateMode
-                                ? 0xFFFF8A80
-                                : (hasSubCfgSites ? 0xFF34D399 : heroAccent),
+                        a.privateMode ? 0xFFFF8A80 : (hasSubCfgSites ? p.success : p.accent),
+                        a.privateMode ? 0xFFFF8A80 : (hasSubCfgSites ? 0xFF34D399 : heroAccent),
                         false,
                         p,
                         shell::showUnifiedSourceHubSheet);
@@ -1889,8 +1881,7 @@ final class MobileHomePage {
         // 0. Viewport-pinned iOS AmbientGlowView cinema color backdrop: extends the Hero poster's
         // rich color smoothly across the entire screen at scrollY = 0 (never fading to white!) and
         // fades smoothly via GPU alpha (1 -> 0) into theme bgCanvas as the user scrolls down.
-        final CinemaViewportBackdropView cinemaViewportBackdrop =
-                new CinemaViewportBackdropView(a);
+        final CinemaViewportBackdropView cinemaViewportBackdrop = new CinemaViewportBackdropView(a);
         cinemaViewportBackdrop.setVisibility(View.GONE);
         page.addView(cinemaViewportBackdrop, new FrameLayout.LayoutParams(-1, -1));
 
@@ -1976,8 +1967,7 @@ final class MobileHomePage {
         sourceCatalogHeader.setTag(
                 isConfigSiteOnEntry ? "source-config-center-header" : "source-catalog-header");
         sourceCatalogHeader.setGravity(Gravity.CENTER_VERTICAL);
-        sourceCatalogHeader.setPadding(
-                initHomeHorizPadPx, a.dp(18), initHomeHorizPadPx, a.dp(6));
+        sourceCatalogHeader.setPadding(initHomeHorizPadPx, a.dp(18), initHomeHorizPadPx, a.dp(6));
 
         final LinearLayout sourceTitleGroup = a.row();
         sourceTitleGroup.setGravity(Gravity.CENTER_VERTICAL);
@@ -2058,8 +2048,7 @@ final class MobileHomePage {
         // Full-width Horizontal Category Chips Row directly below "片源片单" header
         final LinearLayout categoryBarWrap = a.row();
         categoryBarWrap.setGravity(Gravity.CENTER_VERTICAL);
-        categoryBarWrap.setPadding(
-                initHomeHorizPadPx, a.dp(2), initHomeHorizPadPx, a.dp(8));
+        categoryBarWrap.setPadding(initHomeHorizPadPx, a.dp(2), initHomeHorizPadPx, a.dp(8));
 
         HorizontalScrollView catScroll = new HorizontalScrollView(a);
         catScroll.setHorizontalScrollBarEnabled(false);
@@ -2222,8 +2211,7 @@ final class MobileHomePage {
         body.addView(recoverSwitchBtn, recLp);
 
         final LinearLayout panSearchHost = a.vertical();
-        panSearchHost.setPadding(
-                initHomeHorizPadPx, a.dp(10), initHomeHorizPadPx, a.dp(16));
+        panSearchHost.setPadding(initHomeHorizPadPx, a.dp(10), initHomeHorizPadPx, a.dp(16));
         panSearchHost.setVisibility(View.GONE);
         body.addView(panSearchHost, new LinearLayout.LayoutParams(-1, -2));
 
@@ -2575,9 +2563,7 @@ final class MobileHomePage {
                         MobilePostureLayout.Spec gSpec = computeHomePostureSpec(shell);
                         int cPx = resolveHomeStageWidthPx(shell, gSpec);
                         float cDp =
-                                cPx
-                                        / Math.max(
-                                                1f, a.getResources().getDisplayMetrics().density);
+                                cPx / Math.max(1f, a.getResources().getDisplayMetrics().density);
                         int newCols =
                                 resolvePosterColumns(
                                         cDp,
@@ -2616,7 +2602,9 @@ final class MobileHomePage {
                     final String catId = selectedCategoryId;
                     final int savedScrollBeforeCatSwitch =
                             (pageToLoad == 1 && sv.getScrollY() > 0) ? sv.getScrollY() : 0;
-                    if (pageToLoad == 1 && savedScrollBeforeCatSwitch > 0 && gridWrap.getHeight() > 0) {
+                    if (pageToLoad == 1
+                            && savedScrollBeforeCatSwitch > 0
+                            && gridWrap.getHeight() > 0) {
                         gridWrap.setMinimumHeight(Math.max(a.dp(320), gridWrap.getHeight()));
                     }
                     boolean heroAllowed =
@@ -3368,8 +3356,7 @@ final class MobileHomePage {
         acLp.leftMargin = a.dp(2);
         allBtn.addView(allChev, acLp);
         MobileMotion.bindPress(allBtn, 0.94f);
-        allBtn.setOnClickListener(
-                v -> MobileLibraryPage.openHistoryAndFavoritesPage(a, false));
+        allBtn.setOnClickListener(v -> MobileLibraryPage.openHistoryAndFavoritesPage(a, false));
         header.addView(allBtn);
         parent.addView(header);
 
@@ -3463,7 +3450,8 @@ final class MobileHomePage {
             barTrack.setBackground(MobileTheme.subtleBg(a, 999));
             View barFill = new View(a);
             barFill.setBackground(a.bg(p.accent, 999));
-            barTrack.addView(barFill, new FrameLayout.LayoutParams(Math.round(barWidthPx * frac), -1));
+            barTrack.addView(
+                    barFill, new FrameLayout.LayoutParams(Math.round(barWidthPx * frac), -1));
             col.addView(barTrack, new LinearLayout.LayoutParams(barWidthPx, a.dp(3.5f)));
 
             card.addView(col, new LinearLayout.LayoutParams(a.dp(largeStage ? 170 : 144), -2));
@@ -3737,7 +3725,8 @@ final class MobileHomePage {
                                 Shader.TileMode.CLAMP));
             }
             canvas.drawRect(0f, 0f, w, h, paint);
-            canvas.drawRect(0f, Math.max(0f, solidBottomPx - dissolvePx * 0.25f), w, h, radialPaint);
+            canvas.drawRect(
+                    0f, Math.max(0f, solidBottomPx - dissolvePx * 0.25f), w, h, radialPaint);
         }
     }
 
@@ -4122,9 +4111,7 @@ final class MobileHomePage {
      * identical even mid-swipe — zero horizontal seam line and zero Mach banding.
      */
     static final class HeroBottomDissolveView extends View {
-        private static final float[] STOPS = {
-            0.00f, 0.24f, 0.48f, 0.70f, 0.86f, 1.00f
-        };
+        private static final float[] STOPS = {0.00f, 0.24f, 0.48f, 0.70f, 0.86f, 1.00f};
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private int atmoColor = 0xFF1C2331;
         private int shaderColor = 0;
@@ -4515,8 +4502,7 @@ final class MobileHomePage {
                             left == right
                                     ? slideAtmos[left]
                                     : MobileTheme.blend(slideAtmos[left], slideAtmos[right], frac);
-                    float scrollMix =
-                            Math.max(0f, Math.min(1f, session.scrollTransitionProgress));
+                    float scrollMix = Math.max(0f, Math.min(1f, session.scrollTransitionProgress));
                     int liveAtmo =
                             scrollMix <= 0.001f
                                     ? rawSlideAtmo
@@ -5192,8 +5178,7 @@ final class MobileHomePage {
             final boolean hasHttpPoster = isHttpUrl(featured.poster);
             final String curatedBd =
                     (MobileCuratedDiscovery.isCuratedSite(site)
-                                    || (featured.id != null
-                                            && featured.id.startsWith("curated:")))
+                                    || (featured.id != null && featured.id.startsWith("curated:")))
                             ? safeStr(MobileCuratedDiscovery.backdropFor(featured))
                             : "";
             final String directBackdropUrl =
@@ -5685,8 +5670,7 @@ final class MobileHomePage {
                     : defaultHeroHeightPx
         };
 
-        final CinemaViewportBackdropView curatedCinemaBackdrop =
-                new CinemaViewportBackdropView(a);
+        final CinemaViewportBackdropView curatedCinemaBackdrop = new CinemaViewportBackdropView(a);
         curatedCinemaBackdrop.setVisibility(View.GONE);
         page.addView(curatedCinemaBackdrop, new FrameLayout.LayoutParams(-1, -1));
 

@@ -695,7 +695,11 @@ final class MobileArtisticTitleView extends FrameLayout {
                             && maxHeightPx >= Math.round(56f * safeDensity(getContext()));
             int[] fit =
                     computeFittedLogoSize(
-                            bmp.getWidth(), bmp.getHeight(), availW, availH, allowVerticalExpansion);
+                            bmp.getWidth(),
+                            bmp.getHeight(),
+                            availW,
+                            availH,
+                            allowVerticalExpansion);
             setMeasuredDimension(fit[0], fit[1]);
         }
 

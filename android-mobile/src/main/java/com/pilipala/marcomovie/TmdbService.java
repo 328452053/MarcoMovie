@@ -473,7 +473,8 @@ final class TmdbService {
         // Check shared prefix + suffix strength (e.g. "哈利波特" + "魔法石" in "哈利波特神秘的魔法石")
         int commonPrefix = 0;
         int minLen = Math.min(wl, cl);
-        while (commonPrefix < minLen && normWant.charAt(commonPrefix) == normCand.charAt(commonPrefix)) {
+        while (commonPrefix < minLen
+                && normWant.charAt(commonPrefix) == normCand.charAt(commonPrefix)) {
             commonPrefix++;
         }
         int commonSuffix = 0;
@@ -669,7 +670,8 @@ final class TmdbService {
                     if (diff == 0) crossScore += 30;
                     else if (diff == 1) crossScore += 15;
                     else if ("movie".equals(mt) && normWant.length() >= 6 && cYear < wYear) {
-                        // Classic theatrical re-release in China (e.g., 2001 movie re-released 2020/2024)
+                        // Classic theatrical re-release in China (e.g., 2001 movie re-released
+                        // 2020/2024)
                         crossScore -= 12;
                     } else {
                         crossScore -= 45;
@@ -795,8 +797,7 @@ final class TmdbService {
             anyNetworkSuccess = true;
             JSONArray results = searchJson.optJSONArray("results");
             TmdbWorkMatch hit =
-                    pickBestTmdbWorkCandidate(
-                            results, rawTitle, effOrig, year, normMt, qi == 0);
+                    pickBestTmdbWorkCandidate(results, rawTitle, effOrig, year, normMt, qi == 0);
             if (hit == null && !normMt.isEmpty()) {
                 // Subscription-source CMS tags/episode counts frequently misclassify movie vs tv
                 // (e.g. a 2-edition movie guessed as "tv" or a mini-series tagged "电影").
@@ -809,8 +810,7 @@ final class TmdbService {
         // for a foreign release (e.g. "以他人之名" -> "En nombre de otro" / "Proxies"), look up its
         // original foreign title / English alias from Douban Rexxar (cached 24h) and search TMDB.
         if (anyNetworkSuccess && !a.privateMode && MobileClearLogoAudit.containsCjk(rawTitle)) {
-            List<String> aliases =
-                    fetchDoubanOriginalAliasesSync(a, doubanIdHint, rawTitle, year);
+            List<String> aliases = fetchDoubanOriginalAliasesSync(a, doubanIdHint, rawTitle, year);
             for (String alias : aliases) {
                 if (alias == null || alias.trim().isEmpty()) continue;
                 String cleanAlias = alias.trim();
@@ -1131,10 +1131,7 @@ final class TmdbService {
     }
 
     private static void collectPublicLogoCards(
-            Document doc,
-            String defaultRegion,
-            String defaultLang,
-            Map<String, JSONObject> out) {
+            Document doc, String defaultRegion, String defaultLang, Map<String, JSONObject> out) {
         if (doc == null || out == null) return;
         Element panel = doc.selectFirst("section.user_images .results");
         org.jsoup.select.Elements cards =
@@ -1536,8 +1533,11 @@ final class TmdbService {
     }
 
     private static final Pattern PUBLIC_MEDIA_FILE_PATTERN =
-            Pattern.compile("/t/p/[^/\"'\\s]+(/[A-Za-z0-9_.-]+\\.(?:jpg|jpeg|png|webp))", Pattern.CASE_INSENSITIVE);
-    private static final Pattern PUBLIC_DIM_PATTERN = Pattern.compile("(\\d{3,4})\\s*[x×]\\s*(\\d{3,4})");
+            Pattern.compile(
+                    "/t/p/[^/\"'\\s]+(/[A-Za-z0-9_.-]+\\.(?:jpg|jpeg|png|webp))",
+                    Pattern.CASE_INSENSITIVE);
+    private static final Pattern PUBLIC_DIM_PATTERN =
+            Pattern.compile("(\\d{3,4})\\s*[x×]\\s*(\\d{3,4})");
 
     /**
      * Pure-JVM hard-partitioned iOS-parity textless key-art selector:
@@ -1570,9 +1570,9 @@ final class TmdbService {
                 if (w > 0 && w < 420) continue;
                 if (ar > 0.0d && (ar < 0.50d || ar > 0.82d)) continue;
             }
-            String rawIso = Cms.optSafeString(item, "iso_639_1", "").trim().toLowerCase(Locale.ROOT);
-            boolean isTextless =
-                    rawIso.isEmpty() || "xx".equals(rawIso) || "null".equals(rawIso);
+            String rawIso =
+                    Cms.optSafeString(item, "iso_639_1", "").trim().toLowerCase(Locale.ROOT);
+            boolean isTextless = rawIso.isEmpty() || "xx".equals(rawIso) || "null".equals(rawIso);
             double pixels = Math.min((double) Math.max(0, w) * Math.max(0, h), 4_000_000.0d);
             double resScore = pixels > 0.0d ? (pixels / 4_000_000.0d) * 24.0d : 10.0d;
             double targetAr = preferBackdrop ? (16.0d / 9.0d) : (2.0d / 3.0d);
@@ -1669,8 +1669,7 @@ final class TmdbService {
             int tmdbId = boundTmdbId;
             String mediaType = normMt;
             if (tmdbId <= 0 || mediaType.isEmpty()) {
-                String[] match =
-                        searchPublicWorkMatchSync(a, rawTitle, "", year, normMt, "");
+                String[] match = searchPublicWorkMatchSync(a, rawTitle, "", year, normMt, "");
                 if (match != null && match.length >= 2) {
                     mediaType = MobileClearLogoAudit.normalizeMediaType(match[0]);
                     tmdbId = parsePositiveInt(match[1]);
@@ -1836,12 +1835,17 @@ final class TmdbService {
                     found = parsePublicSearchWorkMatch(html, rawTitle, year, "");
                 }
             }
-            if (found == null && anyHtml && !a.privateMode && MobileClearLogoAudit.containsCjk(rawTitle)) {
+            if (found == null
+                    && anyHtml
+                    && !a.privateMode
+                    && MobileClearLogoAudit.containsCjk(rawTitle)) {
                 List<String> aliases =
                         fetchDoubanOriginalAliasesSync(a, doubanIdHint, rawTitle, year);
                 for (int ai = 0; ai < Math.min(2, aliases.size()) && found == null; ai++) {
                     String alias = aliases.get(ai);
-                    if (alias == null || alias.trim().isEmpty() || pubQueries.contains(alias.trim())) {
+                    if (alias == null
+                            || alias.trim().isEmpty()
+                            || pubQueries.contains(alias.trim())) {
                         continue;
                     }
                     okhttp3.HttpUrl aliasUrl =
@@ -1925,7 +1929,8 @@ final class TmdbService {
             if (link == null) continue;
             String href = link.attr("href");
             if (href == null || href.isEmpty()) continue;
-            String mt = href.startsWith("/tv/") ? "tv" : (href.startsWith("/movie/") ? "movie" : "");
+            String mt =
+                    href.startsWith("/tv/") ? "tv" : (href.startsWith("/movie/") ? "movie" : "");
             if (mt.isEmpty()) continue;
             String rest = href.substring(mt.length() + 2);
             int endIdx = 0;
@@ -2011,9 +2016,7 @@ final class TmdbService {
             // Rank-#0 TMDB internal-alias trust: when TMDB's own zh-CN search puts a foreign title
             // at #0 for a CJK query (e.g. "以他人之名" -> "Proxies (En nombre de otro)" 2026), trust
             // the top hit if mediaType matches (or unconstrained) and year matches within ±1.
-            if (aliasId.isEmpty()
-                    && rank == 0
-                    && (normMt.isEmpty() || normMt.equals(mt))) {
+            if (aliasId.isEmpty() && rank == 0 && (normMt.isEmpty() || normMt.equals(mt))) {
                 boolean yearMatches = wYear > 0 && cYear > 0 && Math.abs(wYear - cYear) <= 1;
                 boolean foreignTopHitForCjk =
                         wYear <= 0
@@ -2050,7 +2053,8 @@ final class TmdbService {
             if (card == null) continue;
             String rawUrl = card.attr("data-image-url").trim();
             if (rawUrl.isEmpty()) {
-                Element aEl = card.selectFirst(".image_content a[href*=/t/p/], a.image[href*=/t/p/]");
+                Element aEl =
+                        card.selectFirst(".image_content a[href*=/t/p/], a.image[href*=/t/p/]");
                 if (aEl != null) rawUrl = aEl.attr("href").trim();
             }
             if (rawUrl.isEmpty()) {
@@ -2078,7 +2082,8 @@ final class TmdbService {
                 w = isBackdrop ? 1920 : 1000;
                 h = isBackdrop ? 1080 : 1500;
             }
-            String lang = forceTextless ? "" : MobileClearLogoAudit.safeIso(card.attr("data-language"));
+            String lang =
+                    forceTextless ? "" : MobileClearLogoAudit.safeIso(card.attr("data-language"));
             if (!forceTextless && lang.isEmpty()) {
                 String cardText = card.text();
                 if (cardText.contains("No Language") || cardText.contains("无语言")) {
@@ -2133,7 +2138,10 @@ final class TmdbService {
                 count = parsePositiveInt(badge.text().replaceAll("[^0-9]", ""));
             }
             if (count <= 0) {
-                String txt = (parent != null ? parent.text() : link.text()).replaceAll("[^0-9]+", " ").trim();
+                String txt =
+                        (parent != null ? parent.text() : link.text())
+                                .replaceAll("[^0-9]+", " ")
+                                .trim();
                 if (!txt.isEmpty()) {
                     String[] parts = txt.split("\\s+");
                     count = parsePositiveInt(parts[parts.length - 1]);
@@ -2180,8 +2188,7 @@ final class TmdbService {
         if (!isPublicGalleryArtworkAllowed(a) || tmdbId <= 0 || isPublicWebCoolingDown()) {
             return null;
         }
-        String cacheKey =
-                "tmdb_publogos_all_v3_" + (isTv ? "tv" : "movie") + "_" + tmdbId;
+        String cacheKey = "tmdb_publogos_all_v3_" + (isTv ? "tv" : "movie") + "_" + tmdbId;
         if (!a.privateMode) {
             String cached = readCache(a, cacheKey, 86400_000L);
             if (cached != null) {
@@ -2355,6 +2362,7 @@ final class TmdbService {
         46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
         27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13
     };
+
     private static volatile String cachedBiliWbiKey = "";
     private static volatile String cachedBiliBuvid3 = "";
     private static volatile long cachedBiliSessionAtMs = 0L;
@@ -2422,7 +2430,8 @@ final class TmdbService {
             StringBuilder q = new StringBuilder();
             for (Map.Entry<String, String> e : sorted.entrySet()) {
                 if (q.length() > 0) q.append('&');
-                String cleanVal = e.getValue() == null ? "" : e.getValue().replaceAll("[!'()*]", "");
+                String cleanVal =
+                        e.getValue() == null ? "" : e.getValue().replaceAll("[!'()*]", "");
                 q.append(URLEncoder.encode(e.getKey(), "UTF-8").replace("+", "%20"))
                         .append('=')
                         .append(URLEncoder.encode(cleanVal, "UTF-8").replace("+", "%20"));
@@ -2588,8 +2597,7 @@ final class TmdbService {
             if (!bestSeasonId.isEmpty()) {
                 String seasonUrl =
                         "https://api.bilibili.com/pgc/view/web/season?season_id=" + bestSeasonId;
-                String seasonBody =
-                        fetchMainlandBridgeJson(seasonUrl, "https://www.bilibili.com/");
+                String seasonBody = fetchMainlandBridgeJson(seasonUrl, "https://www.bilibili.com/");
                 if (seasonBody != null && seasonBody.trim().startsWith("{")) {
                     JSONObject res = new JSONObject(seasonBody).optJSONObject("result");
                     collectBilibiliExplicitLogoUrls(res, urls);
@@ -2680,7 +2688,8 @@ final class TmdbService {
             }
             // Stage 2: Verify TMDB API edge (HTTP 401/200 proves TLS + origin reachability)
             //          and image mirror reachability.
-            boolean apiEdgeOk = probeHttpReachable(buildApiBase(rawApiProxy) + "/configuration", true);
+            boolean apiEdgeOk =
+                    probeHttpReachable(buildApiBase(rawApiProxy) + "/configuration", true);
             String imgTarget =
                     normalizeProxyBase(rawImageProxy).isEmpty()
                             ? BUILTIN_DEFAULT_IMAGE_PROXY + "/t/p/"
@@ -2764,7 +2773,8 @@ final class TmdbService {
             try (okhttp3.Response resp = call.execute()) {
                 int code = resp.code();
                 if (expectTmdbApiStatus) {
-                    // TMDB /3/configuration returns 200 (with key) or 401 (without key) from real API edge
+                    // TMDB /3/configuration returns 200 (with key) or 401 (without key) from real
+                    // API edge
                     if (code == 200 || code == 401) return true;
                 } else {
                     if (code >= 200 && code < 500) return true;
@@ -4410,7 +4420,8 @@ final class TmdbService {
                         // Every IP returned by both DoH and System DNS is a proven GFW sinkhole
                         // (e.g. 157.240.x.x / 179.60.193.x / 174.37.54.20 for api.themoviedb.org
                         // on strict Mainland 5G without VPN). Fail fast instead of hanging 3.5s on
-                        // dead sinkhole handshakes so www.themoviedb.org public gallery runs immediately.
+                        // dead sinkhole handshakes so www.themoviedb.org public gallery runs
+                        // immediately.
                         if ((rawDoh != null && !rawDoh.isEmpty())
                                 || (sysAddrs != null && !sysAddrs.isEmpty())) {
                             throw new java.net.UnknownHostException(
@@ -4628,8 +4639,7 @@ final class TmdbService {
             okhttp3.OkHttpClient[] clients = {primaryClient, fallbackClient};
             IOException firstErr = null;
             String[] candidateUrls =
-                    buildTmdbImageFailoverUrls(
-                            resolvedUrl, a != null ? getImageProxy(a) : "");
+                    buildTmdbImageFailoverUrls(resolvedUrl, a != null ? getImageProxy(a) : "");
             for (okhttp3.OkHttpClient client : clients) {
                 for (String candUrl : candidateUrls) {
                     okhttp3.Request.Builder rb =
@@ -4784,16 +4794,19 @@ final class TmdbService {
         String lower = resolvedUrl.toLowerCase(Locale.ROOT);
         if (lower.startsWith("https://media.themoviedb.org/t/p/")) {
             // media.themoviedb.org/t/p/* 301-redirects to image.tmdb.org/t/p/*; dial
-            // image.tmdb.org directly first (saves a TLS + HTTP round-trip) with media mirror failover.
+            // image.tmdb.org directly first (saves a TLS + HTTP round-trip) with media mirror
+            // failover.
             return new String[] {
-                "https://image.tmdb.org" + resolvedUrl.substring("https://media.themoviedb.org".length()),
+                "https://image.tmdb.org"
+                        + resolvedUrl.substring("https://media.themoviedb.org".length()),
                 resolvedUrl
             };
         }
         if (lower.startsWith("https://image.tmdb.org/t/p/")) {
             return new String[] {
                 resolvedUrl,
-                "https://media.themoviedb.org" + resolvedUrl.substring("https://image.tmdb.org".length())
+                "https://media.themoviedb.org"
+                        + resolvedUrl.substring("https://image.tmdb.org".length())
             };
         }
         return new String[] {resolvedUrl};

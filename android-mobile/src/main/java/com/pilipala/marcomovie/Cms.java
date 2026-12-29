@@ -3862,7 +3862,8 @@ public final class Cms {
         //   (www.themoviedb.org / media.themoviedb.org / image.tmdb.org resolve to clean
         //   CloudFront / BunnyCDN IPs via domestic DoH in ~40-100ms).
         // - Merges answers from both tiers (global answers prioritized ahead of domestic) and
-        //   keeps waiting up to 1.8s if domestic answers look GFW-poisoned (e.g. api.themoviedb.org).
+        //   keeps waiting up to 1.8s if domestic answers look GFW-poisoned (e.g.
+        // api.themoviedb.org).
         final int globalCount = GLOBAL_DOH_ENDPOINTS.length;
         final int totalCount = globalCount + DEFAULT_DOH_ENDPOINTS.length;
         CompletionService<DohTaggedResult> race = new ExecutorCompletionService<>(DOH_EXECUTOR);
@@ -3870,12 +3871,16 @@ public final class Cms {
         for (final String endpoint : GLOBAL_DOH_ENDPOINTS) {
             futures.add(
                     race.submit(
-                            () -> new DohTaggedResult(true, queryDohEndpoint(endpoint, asciiHost))));
+                            () ->
+                                    new DohTaggedResult(
+                                            true, queryDohEndpoint(endpoint, asciiHost))));
         }
         for (final String endpoint : DEFAULT_DOH_ENDPOINTS) {
             futures.add(
                     race.submit(
-                            () -> new DohTaggedResult(false, queryDohEndpoint(endpoint, asciiHost))));
+                            () ->
+                                    new DohTaggedResult(
+                                            false, queryDohEndpoint(endpoint, asciiHost))));
         }
         final long startNs = System.nanoTime();
         long deadlineNs = startNs + TimeUnit.MILLISECONDS.toNanos(2200);
@@ -3892,7 +3897,9 @@ public final class Cms {
                 if (done == null) break;
                 try {
                     DohTaggedResult tagged = done.get();
-                    if (tagged == null || tagged.result == null || tagged.result.addresses.isEmpty()) {
+                    if (tagged == null
+                            || tagged.result == null
+                            || tagged.result.addresses.isEmpty()) {
                         continue;
                     }
                     DohQueryResult res = tagged.result;
@@ -3946,18 +3953,14 @@ public final class Cms {
             }
         }
         if (!merged.isEmpty()) {
-            long ttlMs =
-                    Math.max(
-                            MIN_DOH_TTL_MS,
-                            Math.min(MAX_DOH_TTL_MS, minTtl * 1000L));
+            long ttlMs = Math.max(MIN_DOH_TTL_MS, Math.min(MAX_DOH_TTL_MS, minTtl * 1000L));
             if (GLOBAL_DOH_CACHE.size() >= MAX_DOH_CACHE_ENTRIES) {
                 GLOBAL_DOH_CACHE.clear();
             }
             List<InetAddress> immutable =
                     Collections.unmodifiableList(new ArrayList<>(merged.values()));
             GLOBAL_DOH_CACHE.put(
-                    asciiHost,
-                    new DohCacheEntry(immutable, System.currentTimeMillis() + ttlMs));
+                    asciiHost, new DohCacheEntry(immutable, System.currentTimeMillis() + ttlMs));
             return immutable;
         }
         return Collections.emptyList();

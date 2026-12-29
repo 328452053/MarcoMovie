@@ -56,6 +56,7 @@ public final class HlsStreamProxy {
         // ICO: 00 00 01 00
         return b0 == 0x00 && b1 == 0x00 && b2 == 0x01 && b3 == 0x00;
     }
+
     static final int TS_PACKET_SIZE = 188;
     private static final int MAX_SESSIONS = 64;
     private static final Pattern URI_ATTR = Pattern.compile("URI=\"([^\"]+)\"");
@@ -1283,10 +1284,7 @@ public final class HlsStreamProxy {
                         filled =
                                 fastRead
                                         + readFullyUpTo(
-                                                upstream,
-                                                probe,
-                                                fastRead,
-                                                PROBE_LIMIT - fastRead);
+                                                upstream, probe, fastRead, PROBE_LIMIT - fastRead);
                         strippedOffset = findTsSyncOffset(probe, filled);
                     } else {
                         probe = fastBuf;

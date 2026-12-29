@@ -337,8 +337,7 @@ final class MobileFloatingSearchOverlay {
             inputBox.setGravity(Gravity.CENTER_VERTICAL);
             inputBox.setMinimumHeight(a.dp(46));
             inputBox.setPadding(a.dp(12), 0, a.dp(6), 0);
-            GradientDrawable inputBg =
-                    a.bg(p.isDark ? 0xFF212531 : 0xFFEFF2F8, 16);
+            GradientDrawable inputBg = a.bg(p.isDark ? 0xFF212531 : 0xFFEFF2F8, 16);
             inputBg.setStroke(MobileTheme.hairlinePx(a), p.hairline);
             inputBox.setBackground(inputBg);
 
@@ -363,7 +362,8 @@ final class MobileFloatingSearchOverlay {
             final MobileIcons.IconView actionIc =
                     MobileIcons.create(a, MobileIcons.IC_CLIPBOARD, 15.5f, p.textSecondary);
             pasteOrClearBtn.addView(
-                    actionIc, new FrameLayout.LayoutParams(a.dp(15.5f), a.dp(15.5f), Gravity.CENTER));
+                    actionIc,
+                    new FrameLayout.LayoutParams(a.dp(15.5f), a.dp(15.5f), Gravity.CENTER));
             MobileMotion.bindPress(pasteOrClearBtn, 0.90f);
             inputBox.addView(pasteOrClearBtn, new LinearLayout.LayoutParams(a.dp(36), a.dp(36)));
 
@@ -468,7 +468,9 @@ final class MobileFloatingSearchOverlay {
                         public void afterTextChanged(Editable s) {
                             String raw = s == null ? "" : s.toString();
                             actionIc.setIcon(
-                                    raw.isEmpty() ? MobileIcons.IC_CLIPBOARD : MobileIcons.IC_CLOSE);
+                                    raw.isEmpty()
+                                            ? MobileIcons.IC_CLIPBOARD
+                                            : MobileIcons.IC_CLOSE);
                             if (suppressWatcher || morphingToFull || closing) return;
                             updateLiveTypingSuggestions(raw);
                         }
@@ -495,9 +497,7 @@ final class MobileFloatingSearchOverlay {
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(p.isDark ? 0xF5151822 : 0xFAFFFFFF);
             bg.setCornerRadius(currentCornerRadiusPx);
-            bg.setStroke(
-                    MobileTheme.hairlinePx(a),
-                    p.isDark ? 0x2EFFFFFF : 0x180F172A);
+            bg.setStroke(MobileTheme.hairlinePx(a), p.isDark ? 0x2EFFFFFF : 0x180F172A);
             floatingCard.setBackground(bg);
             if (Build.VERSION.SDK_INT >= 21) {
                 floatingCard.invalidateOutline();
@@ -563,8 +563,7 @@ final class MobileFloatingSearchOverlay {
                                                 ? (p.isDark ? 0xFFFBBF24 : 0xFFD97706)
                                                 : p.textTertiary);
                         rankTv.setTypeface(null, Typeface.BOLD);
-                        LinearLayout.LayoutParams rkLp =
-                                new LinearLayout.LayoutParams(-2, -2);
+                        LinearLayout.LayoutParams rkLp = new LinearLayout.LayoutParams(-2, -2);
                         rkLp.rightMargin = a.dp(5);
                         chip.addView(rankTv, rkLp);
 
@@ -787,7 +786,8 @@ final class MobileFloatingSearchOverlay {
                                     if (dy < 0f) {
                                         float dampedUp = MobileMotion.rubberBand(dy, a.dp(150));
                                         floatingCard.setTranslationY(dampedUp);
-                                        float frac = Math.min(1f, -dampedUp / Math.max(1f, a.dp(120)));
+                                        float frac =
+                                                Math.min(1f, -dampedUp / Math.max(1f, a.dp(120)));
                                         float sc = 1f + 0.022f * frac;
                                         floatingCard.setScaleX(sc);
                                         floatingCard.setScaleY(sc);
@@ -822,7 +822,8 @@ final class MobileFloatingSearchOverlay {
                                             && shouldDismissOnVerticalRelease(dy, vy, a.dp(68))) {
                                         dismiss(true);
                                     } else {
-                                        floatingCard.animate()
+                                        floatingCard
+                                                .animate()
                                                 .translationY(0f)
                                                 .scaleX(1f)
                                                 .scaleY(1f)
@@ -857,7 +858,8 @@ final class MobileFloatingSearchOverlay {
             if (MobileMotion.isReduced(a)) {
                 scrimView.setAlpha(1f);
                 floatingCard.setAlpha(0f);
-                floatingCard.animate()
+                floatingCard
+                        .animate()
                         .alpha(1f)
                         .setDuration(MotionTokens.REDUCE_MOTION_TRANSITION_DURATION_MS)
                         .setInterpolator(MotionTokens.createLinearInterpolator())
@@ -872,12 +874,14 @@ final class MobileFloatingSearchOverlay {
             floatingCard.setScaleY(0.97f);
             floatingCard.setTranslationY(startDy);
 
-            scrimView.animate()
+            scrimView
+                    .animate()
                     .alpha(1f)
                     .setDuration(MotionTokens.DURATION_STANDARD_MS)
                     .setInterpolator(MotionTokens.createDecelerateInterpolator())
                     .start();
-            floatingCard.animate()
+            floatingCard
+                    .animate()
                     .alpha(1f)
                     .setDuration(MotionTokens.DURATION_FAST_MS)
                     .setInterpolator(MotionTokens.createDecelerateInterpolator())
@@ -1052,7 +1056,8 @@ final class MobileFloatingSearchOverlay {
 
             final int rootW = Math.max(1, shell.shellRoot.getWidth());
             final int rootH = Math.max(1, shell.shellRoot.getHeight());
-            final int startLeft = Math.round(floatingCard.getLeft() + floatingCard.getTranslationX());
+            final int startLeft =
+                    Math.round(floatingCard.getLeft() + floatingCard.getTranslationX());
             final int startTop = Math.round(floatingCard.getTop() + floatingCard.getTranslationY());
             final int startW = floatingCard.getWidth();
             final int startH = floatingCard.getHeight();
@@ -1071,7 +1076,8 @@ final class MobileFloatingSearchOverlay {
             floatingCard.setTranslationY(0f);
             floatingCard.setScaleX(1f);
             floatingCard.setScaleY(1f);
-            FrameLayout.LayoutParams morphLp = new FrameLayout.LayoutParams(startW, startH, Gravity.TOP | Gravity.LEFT);
+            FrameLayout.LayoutParams morphLp =
+                    new FrameLayout.LayoutParams(startW, startH, Gravity.TOP | Gravity.LEFT);
             morphLp.leftMargin = startLeft;
             morphLp.topMargin = startTop;
             floatingCard.setLayoutParams(morphLp);
@@ -1082,7 +1088,8 @@ final class MobileFloatingSearchOverlay {
                             : (a.statusBarHeight() + a.dp(10));
             final int startPadTop = cardContent.getPaddingTop();
 
-            scrimView.animate()
+            scrimView
+                    .animate()
                     .alpha(0f)
                     .setDuration(MotionTokens.DURATION_STANDARD_MS)
                     .setInterpolator(MotionTokens.createDecelerateInterpolator())
@@ -1127,7 +1134,8 @@ final class MobileFloatingSearchOverlay {
                             float hostAlpha = t <= 0.36f ? 0f : Math.min(1f, (t - 0.36f) / 0.56f);
                             fullSearchHost.setAlpha(hostAlpha);
                         }
-                        float cardFadeOut = t <= 0.58f ? 1f : Math.max(0f, 1f - (t - 0.58f) / 0.42f);
+                        float cardFadeOut =
+                                t <= 0.58f ? 1f : Math.max(0f, 1f - (t - 0.58f) / 0.42f);
                         floatingCard.setAlpha(cardFadeOut);
 
                         if (!moving) {
@@ -1152,7 +1160,8 @@ final class MobileFloatingSearchOverlay {
 
             if (!animate || MobileMotion.isReduced(a) || !UiCompat.isAttached(overlayRoot)) {
                 if (MobileMotion.isReduced(a) && animate && UiCompat.isAttached(overlayRoot)) {
-                    overlayRoot.animate()
+                    overlayRoot
+                            .animate()
                             .alpha(0f)
                             .setDuration(MotionTokens.REDUCE_MOTION_TRANSITION_DURATION_MS)
                             .withEndAction(this::removeSelfImmediate)
@@ -1162,12 +1171,14 @@ final class MobileFloatingSearchOverlay {
                 removeSelfImmediate();
                 return;
             }
-            scrimView.animate()
+            scrimView
+                    .animate()
                     .alpha(0f)
                     .setDuration(MotionTokens.DURATION_FAST_MS)
                     .setInterpolator(MotionTokens.createAccelerateInterpolator())
                     .start();
-            floatingCard.animate()
+            floatingCard
+                    .animate()
                     .alpha(0f)
                     .translationY(floatingCard.getTranslationY() + a.dp(24f))
                     .scaleX(0.97f)

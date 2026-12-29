@@ -464,9 +464,7 @@ final class CloudSyncDialog {
                     continue;
                 }
                 String itemKey = entry.site + "\n" + entry.id;
-                tombs =
-                        CloudSync.Tombstones.recordFavoriteToggle(
-                                tombs, itemKey, false, clearedAt);
+                tombs = CloudSync.Tombstones.recordFavoriteToggle(tombs, itemKey, false, clearedAt);
             }
             ed.putString(Prefs.SYNC_TOMBSTONES, tombs);
         }
@@ -486,8 +484,7 @@ final class CloudSyncDialog {
                 () -> {
                     int clearedCount = 0;
                     try {
-                        clearedCount =
-                                clearFavoritesWithTombstoneSync(prefs, isPrivate, clearedAt);
+                        clearedCount = clearFavoritesWithTombstoneSync(prefs, isPrivate, clearedAt);
                     } catch (Exception e) {
                         AppLog.w("CloudSync", "Atomic favorites clear with tombstones failed", e);
                     }

@@ -716,7 +716,8 @@ final class MobileClearLogoResolver {
                         ? "zh-cn"
                         : req.preferredLanguage.toLowerCase(Locale.ROOT);
         if (resolvedTmdbId > 0 && resolvedMediaType != null && !resolvedMediaType.isEmpty()) {
-            String tmdbKey = scope + "|tmdb:" + resolvedMediaType + ":" + resolvedTmdbId + "|" + lang;
+            String tmdbKey =
+                    scope + "|tmdb:" + resolvedMediaType + ":" + resolvedTmdbId + "|" + lang;
             if (!tmdbKey.equals(primaryKey)) {
                 MEMORY_CACHE.put(tmdbKey, built, bytes);
                 NEGATIVE_UNTIL.remove(tmdbKey);
@@ -724,8 +725,7 @@ final class MobileClearLogoResolver {
         }
         String normTitle = MobileClearLogoAudit.normalizeForStrictCompare(req.title);
         if (!normTitle.isEmpty()) {
-            String yr =
-                    (resolvedYear != null && !resolvedYear.isEmpty()) ? resolvedYear : req.year;
+            String yr = (resolvedYear != null && !resolvedYear.isEmpty()) ? resolvedYear : req.year;
             String mt =
                     (resolvedMediaType != null && !resolvedMediaType.isEmpty())
                             ? resolvedMediaType

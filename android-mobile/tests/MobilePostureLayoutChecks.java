@@ -946,25 +946,50 @@ public final class MobilePostureLayoutChecks {
                 "Tablet portrait & landscape scale history grids, curated cards, episode columns, and centered sheets");
 
         // 4. Medium landscape tablets (960x600dp / 1024x640dp) with floating Home chrome clearances
-        //    must stay TABLET_LANDSCAPE (16:9 stage) and never get hijacked into LOW_HEIGHT_LANDSCAPE,
+        //    must stay TABLET_LANDSCAPE (16:9 stage) and never get hijacked into
+        // LOW_HEIGHT_LANDSCAPE,
         //    while phone landscape (844x390dp) stays LOW_HEIGHT_LANDSCAPE.
         Spec tab960x600 =
                 MobilePostureLayout.compute(
-                        snapDp(960, 600, d, 1f, stdBars, InsetsPx.EMPTY, FoldFeatureInfo.NONE, false),
+                        snapDp(
+                                960,
+                                600,
+                                d,
+                                1f,
+                                stdBars,
+                                InsetsPx.EMPTY,
+                                FoldFeatureInfo.NONE,
+                                false),
                         dp(94, d),
                         dp(80, d),
                         0,
                         dp(106, d));
         Spec tab1024x640 =
                 MobilePostureLayout.compute(
-                        snapDp(1024, 640, d, 1f, stdBars, InsetsPx.EMPTY, FoldFeatureInfo.NONE, false),
+                        snapDp(
+                                1024,
+                                640,
+                                d,
+                                1f,
+                                stdBars,
+                                InsetsPx.EMPTY,
+                                FoldFeatureInfo.NONE,
+                                false),
                         dp(94, d),
                         dp(80, d),
                         0,
                         dp(106, d));
         Spec phoneLand844x390 =
                 MobilePostureLayout.compute(
-                        snapDp(844, 390, d, 1f, stdBars, InsetsPx.EMPTY, FoldFeatureInfo.NONE, false),
+                        snapDp(
+                                844,
+                                390,
+                                d,
+                                1f,
+                                stdBars,
+                                InsetsPx.EMPTY,
+                                FoldFeatureInfo.NONE,
+                                false),
                         0,
                         dp(68, d),
                         0,
@@ -998,11 +1023,20 @@ public final class MobilePostureLayoutChecks {
                         && MobileLargeScreenPolicy.curatedWallColumns(960f) == 6,
                 "Curated shelves adapt to 2x2/2x3 full-width grids on Tablet Portrait and full-width rows on Tablet Landscape");
 
-        // 6. 1:1 compact square folded outer cover screens (e.g. Pura X / flip 380x380dp..392x400dp)
+        // 6. 1:1 compact square folded outer cover screens (e.g. Pura X / flip
+        // 380x380dp..392x400dp)
         //    use WIDE_COVER_SINGLE with compact hero height revealing shelves below.
         Spec sqCover380 =
                 MobilePostureLayout.compute(
-                        snapDp(380, 392, d, 1f, InsetsPx.EMPTY, InsetsPx.EMPTY, FoldFeatureInfo.NONE, false),
+                        snapDp(
+                                380,
+                                392,
+                                d,
+                                1f,
+                                InsetsPx.EMPTY,
+                                InsetsPx.EMPTY,
+                                FoldFeatureInfo.NONE,
+                                false),
                         0,
                         0,
                         0,

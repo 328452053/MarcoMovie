@@ -107,7 +107,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && searchSrc.contains("filterSpam = !isPanModeNow"),
                 "Req 10: MobileSearchPage suppresses late suggest callbacks and bypasses VOD spam filter in PanSearch");
 
-        // Req 11 & 12: Home keeps curated sections across category switches & removes Hero Watch CTA
+        // Req 11 & 12: Home keeps curated sections across category switches & removes Hero Watch
+        // CTA
         String homeSrc = readUtf8(new File(srcRoot, "MobileHomePage.java"));
         check(
                 !homeSrc.contains("home-hero-play")
@@ -159,7 +160,8 @@ public final class MobileFifteenUxOverhaulChecks {
     }
 
     private static void testActorNameplatesAndProfileService(File srcRoot) throws Exception {
-        // Req 4: Cast parsing, Douban credits, portrait HD upgrade, Baike official filter, role sanitizer & works sort
+        // Req 4: Cast parsing, Douban credits, portrait HD upgrade, Baike official filter, role
+        // sanitizer & works sort
         List<MobileCastAvatarService.CastMember> parsed =
                 MobileCastAvatarService.parseRawActors("钟楚曦(饰 小叶), 宋佳 / 未知 / 章宇", "主演");
         check(
@@ -170,8 +172,8 @@ public final class MobileFifteenUxOverhaulChecks {
 
         check(
                 MobileCastAvatarService.normalizePortraitUrl(
-                                "https://img2.doubanio.com/f/movie/celebrity-default-medium.png")
-                        .isEmpty()
+                                        "https://img2.doubanio.com/f/movie/celebrity-default-medium.png")
+                                .isEmpty()
                         && "https://img2.doubanio.com/view/personage/raw/public/p12345.jpg"
                                 .equals(
                                         MobileCastAvatarService.upgradeToHdPhotoUrl(
@@ -190,8 +192,7 @@ public final class MobileFifteenUxOverhaulChecks {
                         .put("desc", "中国内地影视女演员")
                         .put("abstract", "钟楚曦，1993年3月18日出生于广东省广州市，毕业于上海戏剧学院表演系，中国内地女演员。");
         check(
-                !MobileCastAvatarService.isVerifiedEntertainmentBaikePayload(
-                                officialHomonym, "王新军")
+                !MobileCastAvatarService.isVerifiedEntertainmentBaikePayload(officialHomonym, "王新军")
                         && MobileCastAvatarService.isVerifiedEntertainmentBaikePayload(
                                 realActor, "钟楚曦"),
                 "Req 4: Baike verifier rejects homonym officials while accepting real actors");
@@ -254,7 +255,8 @@ public final class MobileFifteenUxOverhaulChecks {
                 themeSrc.contains("0x361B1F2B") && detailSrc.contains("glassElevPx = 0f"),
                 "Req 1: Detail top navigation buttons use light translucent frosted glass with zero heavy shadow");
 
-        // Req 2, 3, 14: Scroll reading veil, streamlined route card, ratings under title, hide unconfigured, single scrape next to 选集
+        // Req 2, 3, 14: Scroll reading veil, streamlined route card, ratings under title, hide
+        // unconfigured, single scrape next to 选集
         check(
                 !badgesSrc.contains("detail-tmdb-guide")
                         && !badgesSrc.contains("detail-mdblist-guide")
@@ -321,7 +323,8 @@ public final class MobileFifteenUxOverhaulChecks {
         String detailSrc = readUtf8(new File(srcRoot, "MobileDetailScreen.java"));
         check(
                 homeSrc.indexOf("slide.addView(textCushion")
-                                < homeSrc.indexOf("slide.addView(\n                        bottomScrim")
+                                < homeSrc.indexOf(
+                                        "slide.addView(\n                        bottomScrim")
                         && !detailSrc.contains("lowerBody.setBackground(readingSurface)")
                         && detailSrc.contains("int bloomBottom ="),
                 "Round2 #1: Home places textCushion strictly under bottomScrim and Detail diffuses poster edge seamlessly without readingSurface seam");
@@ -346,7 +349,8 @@ public final class MobileFifteenUxOverhaulChecks {
                                 .contains("w.getDecorView().setTag(MobileBottomSheet.DRAWER_TAG);"),
                 "Round2 #3A: Speed slider dialog is tagged and exempted from PluginDialogStyler instant dismissal");
 
-        // 3B. MPV 16-bit half-float FBO precision + negative-lobe clamping for HDR/DV pause & interpolation
+        // 3B. MPV 16-bit half-float FBO precision + negative-lobe clamping for HDR/DV pause &
+        // interpolation
         String mpvSrc = readUtf8(new File(srcRoot, "MpvPlayer.java"));
         check(
                 mpvSrc.contains("\"fbo-format\", \"rgba16f\"")
@@ -367,7 +371,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && detailSrc.contains("pauseBackgroundRouteWavesForPlayback();"),
                 "Round2 #3C: HlsStreamProxy fast-probes clean segments at 1 KiB and Detail pauses background spider waves on play");
 
-        // 3D & 3E. Live TV inline preview (.php gateway non-hijack, stopPreview before surface gate, IJK + MPV fallback, and portrait/landscape snapshot reconciliation)
+        // 3D & 3E. Live TV inline preview (.php gateway non-hijack, stopPreview before surface
+        // gate, IJK + MPV fallback, and portrait/landscape snapshot reconciliation)
         check(
                 !MobileWebLivePlayer.isWebLiveStream(
                                 "http://live.example.test/iptv.php?id=cctv1", null, null)
@@ -387,7 +392,8 @@ public final class MobileFifteenUxOverhaulChecks {
     }
 
     private static void testFollowUpRound3Fixes(File srcRoot) throws Exception {
-        // Round3 #1 & #4: Hard-partitioned textless HD poster selector & built-in TMDB default mirror
+        // Round3 #1 & #4: Hard-partitioned textless HD poster selector & built-in TMDB default
+        // mirror
         org.json.JSONObject fakeImages =
                 new org.json.JSONObject(
                         "{\"posters\":["
@@ -414,7 +420,8 @@ public final class MobileFifteenUxOverhaulChecks {
                                 .equals("https://media.themoviedb.org/t/p/w780/demo.jpg"),
                 "Round3 #1 & #4: Textless key art strictly outranks localized zh variants and built-in media.themoviedb.org mirror works out of the box");
 
-        // Round3 #1B: Home iOS cinema color extension stays deep & rich even in Light Mode (never washes out to white!)
+        // Round3 #1B: Home iOS cinema color extension stays deep & rich even in Light Mode (never
+        // washes out to white!)
         int lightCinema = MobileHomePage.resolveHeroEdgeDiffusionColor(0xFF9C2A23, false);
         int lightR = (lightCinema >> 16) & 0xFF;
         int lightG = (lightCinema >> 8) & 0xFF;
@@ -423,7 +430,8 @@ public final class MobileFifteenUxOverhaulChecks {
                 lightR < 90 && lightG < 90 && lightB < 90 && lightR > lightG + 14,
                 "Round3 #1B: Light Mode Home cinema color stays deep & richly tinted (never fades to white)");
 
-        // Round3 #2 & #3: Fixed Detail backdrop, smaller 50x72dp nameplates, icon-only toolbar, Home->Detail handoff
+        // Round3 #2 & #3: Fixed Detail backdrop, smaller 50x72dp nameplates, icon-only toolbar,
+        // Home->Detail handoff
         String detailSrc = readUtf8(new File(srcRoot, "MobileDetailScreen.java"));
         String transSrc = readUtf8(new File(srcRoot, "MobilePosterTransition.java"));
         String homeSrc = readUtf8(new File(srcRoot, "MobileHomePage.java"));
@@ -438,7 +446,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && transSrc.contains("refreshHistoryStripIfAttached("),
                 "Round3 #2 & #3: Fixed Detail backdrop, compact 50x72dp stadium nameplates, and exact Home<->Detail poster handoff wired");
 
-        // Round3 #5: Choreographed Detail -> Inline morph + scaled Artistic Title + pull-down collapse disabled
+        // Round3 #5: Choreographed Detail -> Inline morph + scaled Artistic Title + pull-down
+        // collapse disabled
         String inlineSheetSrc = readUtf8(new File(srcRoot, "InlineDetailSheet.java"));
         check(
                 inlineSheetSrc.contains("setEntranceOriginY(")
@@ -448,7 +457,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && detailSrc.contains("capturedPlayTopY"),
                 "Round3 #5: Detail->Inline morph launches from Play button with scaled Artistic Title FLIP and permanently pinned lower sheet");
 
-        // Round3 #6 & #8: Unified History & Favorites page, pinchable stack spacing persistence, and Library icon removal
+        // Round3 #6 & #8: Unified History & Favorites page, pinchable stack spacing persistence,
+        // and Library icon removal
         check(
                 MobileHistoryGalleryPage.clampStackSpreadPermille(-50) == 0
                         && MobileHistoryGalleryPage.clampStackSpreadPermille(1400) == 1000
@@ -466,7 +476,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && galSrc.contains("立即品鉴")
                         && galSrc.contains("取消收藏")
                         && galSrc.contains("loadHeroHdPoster(")
-                        && !libSrc.contains("MobileIcons.badge(a, MobileIcons.IC_HISTORY, p.accent, 30, 15)"),
+                        && !libSrc.contains(
+                                "MobileIcons.badge(a, MobileIcons.IC_HISTORY, p.accent, 30, 15)"),
                 "Round3 #6 & #8: History & Favorites unified with HD CoverFlow, icon-only switcher, pinchable liftable stack, and Library icon removed");
 
         // Round3 #7: Wallet Card Deck 120Hz smooth physics & icon chrome declutter
@@ -545,7 +556,8 @@ public final class MobileFifteenUxOverhaulChecks {
 
         // Round4 #1B: Detail scroll seamless poster-edge color diffusion (zero hard white cutoff)
         MobileDetailScreen.DetailDiffusionPalette lightDiff =
-                MobileDetailScreen.computeDetailScrollDiffusion(0xFF9C2A23, 0xFFF3F5F9, false, 0.35f);
+                MobileDetailScreen.computeDetailScrollDiffusion(
+                        0xFF9C2A23, 0xFFF3F5F9, false, 0.35f);
         int midR = (lightDiff.midDiffusionColor >> 16) & 0xFF;
         int midB = lightDiff.midDiffusionColor & 0xFF;
         int veilR = (lightDiff.scrollVeilTopColor >> 16) & 0xFF;
@@ -630,7 +642,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && detailSrc.contains("canvas.clipRect(0, 0, w, winH);"),
                 "Round5 #1: Detail PortraitBackdropView draws razor-sharp poster with zero frosted blur band");
 
-        // Round5 #2: Same-title Anime vs Live-Action TV Drama disambiguation (雪中悍刀行 2026 动漫 vs 2021 电视剧)
+        // Round5 #2: Same-title Anime vs Live-Action TV Drama disambiguation (雪中悍刀行 2026 动漫 vs 2021
+        // 电视剧)
         Cms.Video animeTarget = new Cms.Video();
         animeTarget.id = "curated:hot_anime:bili_2026";
         animeTarget.title = "雪中悍刀行";
@@ -663,9 +676,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         animeTarget, liveDrama2021, liveDrama2021, "橘猫 | 多线"),
                 "Round5 #2: 2026 Anime 雪中悍刀行 rejects 2021 Live-Action Drama post-detail consistency");
         check(
-                MobileDetailRoutePicker.computeDetailMatchScore(
-                                animeTarget, animeHit2026, "动漫专线")
-                        >= 120
+                MobileDetailRoutePicker.computeDetailMatchScore(animeTarget, animeHit2026, "动漫专线")
+                                >= 120
                         && MobileDetailRoutePicker.isDetailConsistentWithTarget(
                                 animeTarget, animeHit2026, animeHit2026, "动漫专线"),
                 "Round5 #2: 2026 Anime 雪中悍刀行 matches 2026 Anime source cleanly");
@@ -731,7 +743,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && detailSrc.contains("&& !Objects.equals(cover, listing.poster)"),
                 "Round5 #3: Detail locks crisp Home Hero handoff poster (incl. w500/w780) against secondary swaps");
 
-        // Round5 #4: My Cloud Drive UI removed + universal Subscription Config Center entry & render
+        // Round5 #4: My Cloud Drive UI removed + universal Subscription Config Center entry &
+        // render
         Cms.Site cfgOk = new Cms.Site();
         cfgOk.key = "wex_cfg";
         cfgOk.name = "⚙️配置中心";
@@ -805,11 +818,14 @@ public final class MobileFifteenUxOverhaulChecks {
         String badgeSrc = readUtf8(new File(srcRoot, "MobileMediaBadgePacks.java"));
 
         // Round6 #1: Detail extends poster edge hue all the way to bottom (never washes to white)
-        //            + deliberate 540-560ms mini-player morph anchored via OnPreDraw + postOnAnimation
+        //            + deliberate 540-560ms mini-player morph anchored via OnPreDraw +
+        // postOnAnimation
         MobileDetailScreen.DetailDiffusionPalette restPal =
-                MobileDetailScreen.computeDetailScrollDiffusion(0xFF8A2B24, 0xFFF3F5F9, false, 0.0f);
+                MobileDetailScreen.computeDetailScrollDiffusion(
+                        0xFF8A2B24, 0xFFF3F5F9, false, 0.0f);
         MobileDetailScreen.DetailDiffusionPalette scrolledPal =
-                MobileDetailScreen.computeDetailScrollDiffusion(0xFF8A2B24, 0xFFF3F5F9, false, 1.0f);
+                MobileDetailScreen.computeDetailScrollDiffusion(
+                        0xFF8A2B24, 0xFFF3F5F9, false, 1.0f);
         int floorR = (restPal.softMistColor >> 16) & 0xFF;
         int floorG = (restPal.softMistColor >> 8) & 0xFF;
         int floorB = restPal.softMistColor & 0xFF;
@@ -845,14 +861,17 @@ public final class MobileFifteenUxOverhaulChecks {
                         && filtered.contains(fakeIp)
                         && filtered.contains(cleanPublicIp)
                         && !filtered.contains(poisonedIp)
-                        && TmdbService.BUILTIN_CLOUDFLARE_WORKER_SCRIPT.contains("api.themoviedb.org")
+                        && TmdbService.BUILTIN_CLOUDFLARE_WORKER_SCRIPT.contains(
+                                "api.themoviedb.org")
                         && TmdbService.BUILTIN_CLOUDFLARE_WORKER_SCRIPT.contains("image.tmdb.org")
                         && tmdbSrc.contains("getTmdbSystemOkHttpClient()")
-                        && tmdbSrc.contains("testConnectivity(String rawApiKey, String rawApiProxy, String rawImageProxy)")
+                        && tmdbSrc.contains(
+                                "testConnectivity(String rawApiKey, String rawApiProxy, String rawImageProxy)")
                         && settingsSrc.contains("\"tmdb-copy-worker-template\""),
                 "Round6 #2: TMDB Dual-Stack DNS honors VPN Fake-IP, filters poisoned sinkhole IPs, and exposes 1-tap Cloudflare Worker self-host script");
 
-        // Round6 #3: Mine page icon-only top-right action, Calendar-only bottom, SculptedActionDrawable
+        // Round6 #3: Mine page icon-only top-right action, Calendar-only bottom,
+        // SculptedActionDrawable
         //            cards matching Dock buttons, and animated quick-menu bubble pop-out/tuck
         check(
                 libSrc.contains("\"library-offline-downloads\"")
@@ -870,7 +889,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && shellSrc.contains("MobileDownloads.showSheet(a)"),
                 "Round6 #3: Mine page uses icon-only Offline Downloads, Calendar-only bottom, liquid-ceramic SculptedActionDrawable cards, and trigger-anchored quick-menu pop-out motion");
 
-        // Round6 #4: Playback Info ScrollView MATCH_PARENT fix + Video Frame Interpolation icon & badge
+        // Round6 #4: Playback Info ScrollView MATCH_PARENT fix + Video Frame Interpolation icon &
+        // badge
         JSONObject interpDiag = new JSONObject();
         interpDiag.put("engine", "mpv");
         interpDiag.put("playing", true);
@@ -901,7 +921,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && iconsSrc.contains("drawFrameInterp(")
                         && badgeSrc.contains("GLYPH_MOTION_FRAMES")
                         && badgeSrc.contains("drawMonoPureVectorBadge(")
-                        && sheetSrc.contains("ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT")
+                        && sheetSrc.contains(
+                                "ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT")
                         && sheetSrc.contains("\"playback-details-scroll\"")
                         && sheetSrc.contains("\"playback-info-badge-interp\"")
                         && chromeSrc.contains("isMotionInterpolationActive()")
@@ -943,7 +964,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && detailSrc.contains("playBtn.setMaxWidth("),
                 "Round7 #2: Detail accelerates multi-source racing via healthy-site ordering & higher concurrency, and Play button dynamically adapts width to text");
 
-        // Round7 #3: Avatar-to-Profile spatial expand/collapse morph + refined metallic nameplate rim
+        // Round7 #3: Avatar-to-Profile spatial expand/collapse morph + refined metallic nameplate
+        // rim
         check(
                 actorSrc.contains("static final class AvatarOrigin")
                         && actorSrc.contains("animateExpandFromAvatar(")
@@ -951,10 +973,12 @@ public final class MobileFifteenUxOverhaulChecks {
                         && detailSrc.contains("class ActorNameplateRimDrawable")
                         && detailSrc.contains("stadiumBezel.getLocationInWindow(")
                         && detailSrc.contains("portraitDepthGlaze")
-                        && detailSrc.contains("MobileActorProfileScreen.open(a, member, curSite, curVideo, origin)"),
+                        && detailSrc.contains(
+                                "MobileActorProfileScreen.open(a, member, curSite, curVideo, origin)"),
                 "Round7 #3: Tapping an actor avatar expands spatially from its exact stadium nameplate into the Profile page, with refined metallic-glass nameplate rim");
 
-        // Round7 #4: Enhanced ClearLogo matching/Mainland fallback + Gravity Parallax (title sway & poster depth)
+        // Round7 #4: Enhanced ClearLogo matching/Mainland fallback + Gravity Parallax (title sway &
+        // poster depth)
         List<String> liaoZhaiQueries = TmdbService.buildTmdbSearchQueryVariants("新聊斋2026", "");
         int shortCjkScore =
                 MobileClearLogoAudit.scoreTmdbWorkMatch(
@@ -1028,7 +1052,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && castSrc.contains("\"actor_profile_v2\""),
                 "Round8 #1: cleanHtmlText strips <style> tags and raw CSS rules from Douban actor biographies and bumps disk cache to actor_profile_v2");
 
-        // Round8 #2: Unwrap TVBox [a=cr:{...}/]Name[/a] cast markup without shredding into JSON garbage
+        // Round8 #2: Unwrap TVBox [a=cr:{...}/]Name[/a] cast markup without shredding into JSON
+        // garbage
         String dirtyDirector =
                 "[a=cr:{\"id\":\"娄烨\",\"name\":\"娄烨\",\"type\":\"{pg}\"}/]娄烨[/a], "
                         + "[a=cr:{\"id\":\"秦昊\",\"name\":\"秦昊\"}/]秦昊[/a], [a=cr:{\"broken";
@@ -1042,7 +1067,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && detailSrc.contains("MobileCastAvatarService.sanitizeRawCastMarkup("),
                 "Round8 #2: parseRawActors unwraps TVBox clickable cast markup cleanly and rejects malformed JSON/bracket tokens");
 
-        // Round8 #3: Live full-screen overlay Actor Profile (zero white flash, zero a.open teardown,
+        // Round8 #3: Live full-screen overlay Actor Profile (zero white flash, zero a.open
+        // teardown,
         //            zero-distortion GPU morph, instant zero-reload return preserving Detail state)
         check(
                 actorSrc.contains("class MorphPortraitOverlayView")
@@ -1053,7 +1079,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && !actorSrc.contains("a.setContentView(root)")
                         && mainSrc.contains("if (MobileActorProfileScreen.handleBackPressed(this))")
                         && mainSrc.contains("MobileActorProfileScreen.dismissImmediately(this)")
-                        && detailSrc.contains("stadiumBezel.getWidth() * 0.5f,\n                                                stadiumBezel)"),
+                        && detailSrc.contains(
+                                "stadiumBezel.getWidth() * 0.5f,\n                                                stadiumBezel)"),
                 "Round8 #3: Actor Profile mounts as a live zero-flash overlay with GPU CENTER_CROP avatar morph and zero-reload Detail return");
 
         // Round8 #4: Subscription-source Detail ClearLogo resolution & display fixes
@@ -1068,7 +1095,8 @@ public final class MobileFifteenUxOverhaulChecks {
         check(
                 parsedAnonLogos != null
                         && parsedAnonLogos.length() == 1
-                        && "/abc123Logo.png".equals(parsedAnonLogos.optJSONObject(0).optString("file_path"))
+                        && "/abc123Logo.png"
+                                .equals(parsedAnonLogos.optJSONObject(0).optString("file_path"))
                         && tmdbSrc.contains("searchPublicWorkMatchSync(")
                         && tmdbSrc.contains("buvid3=")
                         && tmdbSrc.contains("mainland_logo_v3_")
@@ -1092,7 +1120,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && sheetSrc.contains("static SheetHandle showExpandableHandle(")
                         && sheetSrc.contains("bindExpandableFullscreen(")
                         && sheetSrc.contains("\"sheet-expand-handle\"")
-                        && Math.abs(MobileBottomSheet.computeExpandProgress(1000, 600, 1400) - 0.5f) < 1e-4f
+                        && Math.abs(MobileBottomSheet.computeExpandProgress(1000, 600, 1400) - 0.5f)
+                                < 1e-4f
                         && MobileBottomSheet.shouldSnapToFullPage(0.40f, 0f, 480f, false)
                         && !MobileBottomSheet.shouldSnapToFullPage(0.20f, 0f, 480f, false)
                         && MobileBottomSheet.shouldSnapToFullPage(0.10f, -600f, 480f, false)
@@ -1178,14 +1207,20 @@ public final class MobileFifteenUxOverhaulChecks {
                         && "671".equals(hitHarry[1]),
                 "Round9 #1: parsePublicSearchWorkMatch matches TMDB 2026 comp:media-card HTML for 心诉, 新聊斋2026, 美顺与长生, 春风沉醉的夜晚, 以他人之名, and 哈利波特与魔法石");
 
-        // 2. Expanded GFW sinkhole filter + merged Global+Domestic DoH + independent API/Web cooldowns
+        // 2. Expanded GFW sinkhole filter + merged Global+Domestic DoH + independent API/Web
+        // cooldowns
         check(
                 TmdbService.isLikelyPoisonedTmdbIp(java.net.InetAddress.getByName("174.37.54.20"))
-                        && TmdbService.isLikelyPoisonedTmdbIp(java.net.InetAddress.getByName("179.60.193.9"))
-                        && TmdbService.isLikelyPoisonedTmdbIp(java.net.InetAddress.getByName("157.240.1.9"))
-                        && !TmdbService.isLikelyPoisonedTmdbIp(java.net.InetAddress.getByName("65.9.130.53"))
-                        && !TmdbService.isLikelyPoisonedTmdbIp(java.net.InetAddress.getByName("143.244.49.179"))
-                        && !TmdbService.isLikelyPoisonedTmdbIp(java.net.InetAddress.getByName("18.238.238.2"))
+                        && TmdbService.isLikelyPoisonedTmdbIp(
+                                java.net.InetAddress.getByName("179.60.193.9"))
+                        && TmdbService.isLikelyPoisonedTmdbIp(
+                                java.net.InetAddress.getByName("157.240.1.9"))
+                        && !TmdbService.isLikelyPoisonedTmdbIp(
+                                java.net.InetAddress.getByName("65.9.130.53"))
+                        && !TmdbService.isLikelyPoisonedTmdbIp(
+                                java.net.InetAddress.getByName("143.244.49.179"))
+                        && !TmdbService.isLikelyPoisonedTmdbIp(
+                                java.net.InetAddress.getByName("18.238.238.2"))
                         && cmsSrc.contains("static boolean isKnownSinkholeIp(")
                         && cmsSrc.contains("DohTaggedResult")
                         && tmdbSrc.contains("static boolean isPublicWebCoolingDown()")
@@ -1194,7 +1229,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && tmdbSrc.contains(".endsWith(\".hdslb.com\")"),
                 "Round9 #2: Merged multi-provider DoH, expanded GFW sinkhole IP filter, independent public-web cooldown, and Bilibili WBI fallback wired");
 
-        // 3. ClearLogo Phase-2 fallback, zero premature cooldown bypass, and in-flight bind protection
+        // 3. ClearLogo Phase-2 fallback, zero premature cooldown bypass, and in-flight bind
+        // protection
         check(
                 logoResSrc.contains("if (ranked.isEmpty() && expectsChinese)")
                         && logoResSrc.contains("TmdbService.isPublicWebCoolingDown()")
@@ -1225,7 +1261,8 @@ public final class MobileFifteenUxOverhaulChecks {
             int gx = 32 + g * 44;
             for (int y = 26; y < 94; y++) {
                 for (int x = gx; x < gx + 32; x++) {
-                    // Alternating metallic chrome/white specular bands inside transparent-bordered glyphs
+                    // Alternating metallic chrome/white specular bands inside transparent-bordered
+                    // glyphs
                     boolean highlight = (((x - gx) / 4 + (y - 26) / 4) & 1) == 0;
                     metallicLogo[y * mw + x] = highlight ? 0xFFF5F5F5 : 0xFFC4C6C8;
                 }
@@ -1278,8 +1315,7 @@ public final class MobileFifteenUxOverhaulChecks {
                         + "<h2><span>我叫白小飞·黑小飞觉醒</span></h2></a>"
                         + "<span class=\"release_date\">2026 年 12 月 28 日</span></div>";
         String[] bxfHit =
-                TmdbService.parsePublicSearchWorkMatch(
-                        htmlBaiXiaoFei, "我叫白小飞·黑小飞觉醒", "2026", "");
+                TmdbService.parsePublicSearchWorkMatch(htmlBaiXiaoFei, "我叫白小飞·黑小飞觉醒", "2026", "");
         check(
                 tabs.size() == 3
                         && "xx".equals(tabs.get(0))
@@ -1293,7 +1329,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && tmdbSrc.contains("SmartDetailQuery anyTypeQuery ="),
                 "Round10 #1B: TMDB public logo gallery discovers non-empty xx/ja/ko tabs and cross-type anime specials bind cleanly");
 
-        // Round10 #2: Portrait Detail hero shifted lower (+~72dp) while tablet landscape stays bounded
+        // Round10 #2: Portrait Detail hero shifted lower (+~72dp) while tablet landscape stays
+        // bounded
         float d = 3f;
         MobileWindowState.InsetsPx bars =
                 new MobileWindowState.InsetsPx(0, Math.round(32 * d), 0, Math.round(24 * d));
@@ -1316,14 +1353,17 @@ public final class MobileFifteenUxOverhaulChecks {
                 phoneSpec.posture == MobilePostureLayout.Posture.COMPACT_PORTRAIT
                         && heroDp >= 540
                         && heroDp <= 560
-                        && detailSrc.contains("portraitBackdrop.setActiveHeroHeightPx(wideTablet ? heroH : (heroH + a.dp(24)))")
+                        && detailSrc.contains(
+                                "portraitBackdrop.setActiveHeroHeightPx(wideTablet ? heroH : (heroH + a.dp(24)))")
                         && detailSrc.contains("Math.round(winH * 0.53f)"),
                 "Round10 #2: Portrait phone Detail hero lowers foreground copy to "
                         + heroDp
                         + "dp while keeping seamless poster-edge dissolve");
 
-        // Round10 #3: Larger default mini-player ClearLogo (44dp vs 30dp) + user-adjustable 80%-160% setting
-        int[] b80 = MobileDetailScreen.computeMiniCompanionTitleBoundsPx(80, Math.round(412 * d), d);
+        // Round10 #3: Larger default mini-player ClearLogo (44dp vs 30dp) + user-adjustable
+        // 80%-160% setting
+        int[] b80 =
+                MobileDetailScreen.computeMiniCompanionTitleBoundsPx(80, Math.round(412 * d), d);
         int[] b100 =
                 MobileDetailScreen.computeMiniCompanionTitleBoundsPx(100, Math.round(412 * d), d);
         int[] b125 =
@@ -1376,15 +1416,22 @@ public final class MobileFifteenUxOverhaulChecks {
         // 1. Pure textless TMDB poster (e.g. w780 780x1170 or 800x1135) upgrades texted 1080x1600
         //    CMS/Douban poster, and once applied, texted posters can never overwrite it.
         check(
-                MobileDetailScreen.shouldAcceptPosterBitmap(1080, 1600, false, 780, 1170, true, true)
-                        && MobileDetailScreen.shouldAcceptPosterBitmap(1080, 1600, false, 800, 1135, true, true)
-                        && !MobileDetailScreen.shouldAcceptPosterBitmap(780, 1170, true, 1080, 1600, true, false)
-                        && !MobileDetailScreen.shouldAcceptPosterBitmap(1080, 1600, false, 780, 1170, true, false)
-                        && MobileHeroArtworkResolver.isPureTextlessSourceTag("tmdb_portrait_textless")
-                        && MobileHeroArtworkResolver.isPureTextlessSourceTag("tmdb_backdrop_textless")
+                MobileDetailScreen.shouldAcceptPosterBitmap(
+                                1080, 1600, false, 780, 1170, true, true)
+                        && MobileDetailScreen.shouldAcceptPosterBitmap(
+                                1080, 1600, false, 800, 1135, true, true)
+                        && !MobileDetailScreen.shouldAcceptPosterBitmap(
+                                780, 1170, true, 1080, 1600, true, false)
+                        && !MobileDetailScreen.shouldAcceptPosterBitmap(
+                                1080, 1600, false, 780, 1170, true, false)
+                        && MobileHeroArtworkResolver.isPureTextlessSourceTag(
+                                "tmdb_portrait_textless")
+                        && MobileHeroArtworkResolver.isPureTextlessSourceTag(
+                                "tmdb_backdrop_textless")
                         && !MobileHeroArtworkResolver.isPureTextlessSourceTag("tmdb_portrait")
                         && tmdbSrc.contains("tmdb_pubart_v4_")
-                        && tmdbSrc.contains("searchPublicWorkMatchSync(a, rawTitle, \"\", year, normMt, \"\")")
+                        && tmdbSrc.contains(
+                                "searchPublicWorkMatchSync(a, rawTitle, \"\", year, normMt, \"\")")
                         && transSrc.contains("final boolean fromImmersiveHero;")
                         && detailSrc.contains("handoffAlreadyHd && posterHandoff.fromImmersiveHero")
                         && !heroResSrc.contains("http://")
@@ -1409,9 +1456,17 @@ public final class MobileFifteenUxOverhaulChecks {
                 MobileClearLogoAudit.inspectPixels(vertPx, vw, vh, true);
         int jaVertScore =
                 MobileClearLogoAudit.scoreTmdbLogoCandidate(
-                        "ja", "JP", "/l6flTgk7jwSzxu8hNcMApcKS5Y4.png", 172, 999, 0.0, false, "zh-CN");
+                        "ja",
+                        "JP",
+                        "/l6flTgk7jwSzxu8hNcMApcKS5Y4.png",
+                        172,
+                        999,
+                        0.0,
+                        false,
+                        "zh-CN");
         int[] normalFit = MobileArtisticTitleView.computeFittedLogoSize(172, 999, 1020, 228, false);
-        int[] vertHeroFit = MobileArtisticTitleView.computeFittedLogoSize(172, 999, 1020, 228, true);
+        int[] vertHeroFit =
+                MobileArtisticTitleView.computeFittedLogoSize(172, 999, 1020, 228, true);
         check(
                 vertAuditAuth.accepted
                         && !vertAuditStrict.accepted
@@ -1419,7 +1474,8 @@ public final class MobileFifteenUxOverhaulChecks {
                         && vertHeroFit[1] >= 560
                         && vertHeroFit[0] > normalFit[0] * 2
                         && artTitleSrc.contains("allowVerticalExpansion")
-                        && artTitleSrc.contains("(!centered && logo.trimmedAspect > 0f && logo.trimmedAspect < 0.45f)")
+                        && artTitleSrc.contains(
+                                "(!centered && logo.trimmedAspect > 0f && logo.trimmedAspect < 0.45f)")
                         && !artTitleSrc.contains("http://")
                         && !artTitleSrc.contains("https://"),
                 "Round11 #2: Vertical East Asian calligraphy ClearLogos (e.g. 平行与垂直 172x999) pass audit and render with dramatic vertical framing on textless Hero/Detail stages");

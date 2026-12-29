@@ -77,7 +77,8 @@ final class MobileCastAvatarService {
     private static final Pattern PAREN_CHAR_EXTRACT_RE =
             Pattern.compile("[\\(（]\\s*(?:饰演|饰|配音|配)\\s*([^\\)）]+)[\\)）]");
     private static final Pattern HTML_TAG_RE = Pattern.compile("<[^>]+>");
-    private static final Pattern STYLE_BLOCK_RE = Pattern.compile("(?is)<style\\b[^>]*>.*?</style>");
+    private static final Pattern STYLE_BLOCK_RE =
+            Pattern.compile("(?is)<style\\b[^>]*>.*?</style>");
     private static final Pattern SCRIPT_BLOCK_RE =
             Pattern.compile("(?is)<script\\b[^>]*>.*?</script>");
     private static final Pattern CSS_AT_RULE_RE =
@@ -98,13 +99,11 @@ final class MobileCastAvatarService {
                     "《([^》]{1,22})》[^，。；\\n]{0,18}?(?:饰演|扮演|出演|配音)\\s*([\\u4e00-\\u9fa5·]{2,10})");
 
     private static final String[] NON_ENTERTAINMENT_DISQUALIFIERS = {
-        "厅长", "局长", "书记", "市长", "县长", "区长", "省长", "州长", "镇长", "乡长",
-        "部长", "副部长", "司长", "处长", "科长", "政委", "司令", "参谋长", "派出所", "民警",
-        "巡视员", "调研员", "党组", "党委", "人大常委会", "政协主席", "政协副主席",
-        "教授", "副教授", "讲师", "博士生导师", "博导", "硕士生导师", "院士", "研究员", "副研究员",
-        "校长", "副校长", "院长", "副院长", "系主任", "主任医师", "副主任医师", "主治医师",
-        "董事长", "总经理", "首席执行官", "党委书记", "高级工程师", "注册会计师", "执业律师",
-        "足球运动员", "篮球运动员", "乒乓球", "羽毛球", "烈士"
+        "厅长", "局长", "书记", "市长", "县长", "区长", "省长", "州长", "镇长", "乡长", "部长", "副部长", "司长", "处长", "科长",
+        "政委", "司令", "参谋长", "派出所", "民警", "巡视员", "调研员", "党组", "党委", "人大常委会", "政协主席", "政协副主席", "教授",
+        "副教授", "讲师", "博士生导师", "博导", "硕士生导师", "院士", "研究员", "副研究员", "校长", "副校长", "院长", "副院长", "系主任",
+        "主任医师", "副主任医师", "主治医师", "董事长", "总经理", "首席执行官", "党委书记", "高级工程师", "注册会计师", "执业律师", "足球运动员",
+        "篮球运动员", "乒乓球", "羽毛球", "烈士"
     };
 
     private static final String[] POSITIVE_ENTERTAINMENT_CUES = {
@@ -121,21 +120,16 @@ final class MobileCastAvatarService {
     };
 
     private static final String[] MAINLAND_KEYWORDS = {
-        "中国大陆", "中国内地", "内地", "大陆", "汉族",
-        "北京", "上海", "天津", "重庆", "河北", "山西", "辽宁", "吉林", "黑龙江",
-        "江苏", "浙江", "安徽", "福建", "江西", "山东", "河南", "湖北", "湖南",
-        "广东", "海南", "四川", "贵州", "云南", "陕西", "甘肃", "青海",
-        "内蒙古", "广西", "西藏", "宁夏", "新疆",
-        "沈阳", "大连", "长春", "哈尔滨", "南京", "苏州", "杭州", "宁波", "合肥",
-        "福州", "厦门", "南昌", "济南", "青岛", "郑州", "武汉", "长沙", "广州", "深圳",
-        "成都", "贵阳", "昆明", "西安", "兰州"
+        "中国大陆", "中国内地", "内地", "大陆", "汉族", "北京", "上海", "天津", "重庆", "河北", "山西", "辽宁", "吉林", "黑龙江",
+        "江苏", "浙江", "安徽", "福建", "江西", "山东", "河南", "湖北", "湖南", "广东", "海南", "四川", "贵州", "云南", "陕西",
+        "甘肃", "青海", "内蒙古", "广西", "西藏", "宁夏", "新疆", "沈阳", "大连", "长春", "哈尔滨", "南京", "苏州", "杭州", "宁波",
+        "合肥", "福州", "厦门", "南昌", "济南", "青岛", "郑州", "武汉", "长沙", "广州", "深圳", "成都", "贵阳", "昆明", "西安",
+        "兰州"
     };
 
     private static final String[] NON_MAINLAND_KEYWORDS = {
-        "香港", "澳门", "台湾", "台北", "高雄",
-        "韩国", "首尔", "汉城", "釜山", "日本", "东京", "大阪", "京都",
-        "美国", "英国", "法国", "德国", "加拿大", "澳大利亚", "俄罗斯", "意大利", "西班牙",
-        "泰国", "曼谷", "新加坡", "马来西亚", "印度"
+        "香港", "澳门", "台湾", "台北", "高雄", "韩国", "首尔", "汉城", "釜山", "日本", "东京", "大阪", "京都", "美国", "英国",
+        "法国", "德国", "加拿大", "澳大利亚", "俄罗斯", "意大利", "西班牙", "泰国", "曼谷", "新加坡", "马来西亚", "印度"
     };
 
     private static final Map<String, String> COMPOUND_SURNAMES = new HashMap<>();
@@ -198,17 +192,19 @@ final class MobileCastAvatarService {
             this.name = name == null ? "" : name.trim();
             this.role = role == null ? "" : role.trim();
             this.avatarUrl = avatarUrl == null ? "" : avatarUrl.trim();
-            this.doubanCelebrityId =
-                    doubanCelebrityId == null ? "" : doubanCelebrityId.trim();
+            this.doubanCelebrityId = doubanCelebrityId == null ? "" : doubanCelebrityId.trim();
             this.tmdbPersonId = Math.max(0, tmdbPersonId);
         }
 
-        CastMember withResolved(String nextRole, String nextAvatar, String nextDoubanId, int nextTmdbId) {
+        CastMember withResolved(
+                String nextRole, String nextAvatar, String nextDoubanId, int nextTmdbId) {
             return new CastMember(
                     name,
                     (nextRole != null && !nextRole.isEmpty()) ? nextRole : role,
                     (nextAvatar != null && !nextAvatar.isEmpty()) ? nextAvatar : avatarUrl,
-                    (nextDoubanId != null && !nextDoubanId.isEmpty()) ? nextDoubanId : doubanCelebrityId,
+                    (nextDoubanId != null && !nextDoubanId.isEmpty())
+                            ? nextDoubanId
+                            : doubanCelebrityId,
                     nextTmdbId > 0 ? nextTmdbId : tmdbPersonId);
         }
     }
@@ -557,9 +553,7 @@ final class MobileCastAvatarService {
                 if (tc == null || tc.name.isEmpty()) continue;
                 String normUrl = normalizePortraitUrl(tc.profileUrl);
                 String cleanRole =
-                        "导演".equals(tc.role)
-                                ? "导演"
-                                : sanitizeChineseWorkRole(tc.role, false);
+                        "导演".equals(tc.role) ? "导演" : sanitizeChineseWorkRole(tc.role, false);
                 Integer existingIdx = indexByName.get(tc.name);
                 if (existingIdx != null) {
                     CastMember prev = out.get(existingIdx);
@@ -610,7 +604,9 @@ final class MobileCastAvatarService {
         String u = normalizePortraitUrl(raw);
         if (u.isEmpty()) return "";
         String lower = u.toLowerCase(Locale.ROOT);
-        if (lower.contains("image.tmdb.org/t/p/") || lower.contains("/t/p/w") || lower.contains("/t/p/h")) {
+        if (lower.contains("image.tmdb.org/t/p/")
+                || lower.contains("/t/p/w")
+                || lower.contains("/t/p/h")) {
             String target = forHero ? "/t/p/original/" : "/t/p/w300/";
             String[] tokens = {
                 "/t/p/w92/", "/t/p/w154/", "/t/p/w185/", "/t/p/w300/",
@@ -624,8 +620,10 @@ final class MobileCastAvatarService {
             return u;
         }
         if (lower.contains("doubanio.com")) {
-            String personTarget = forHero ? "/view/personage/raw/public/" : "/view/personage/m/public/";
-            String celebTarget = forHero ? "/view/celebrity/l/public/" : "/view/celebrity/m/public/";
+            String personTarget =
+                    forHero ? "/view/personage/raw/public/" : "/view/personage/m/public/";
+            String celebTarget =
+                    forHero ? "/view/celebrity/l/public/" : "/view/celebrity/m/public/";
             u =
                     u.replace("/view/personage/s/public/", personTarget)
                             .replace("/view/personage/m/public/", personTarget)
@@ -698,10 +696,7 @@ final class MobileCastAvatarService {
             for (int i = 0; i < cards.length(); i++) {
                 JSONObject c = cards.optJSONObject(i);
                 if (c == null) continue;
-                String k =
-                        cleanHtmlText(c.optString("name", ""))
-                                .replace("　", "")
-                                .replace(" ", "");
+                String k = cleanHtmlText(c.optString("name", "")).replace("　", "").replace(" ", "");
                 String joined = joinJsonValueArray(c.optJSONArray("value"));
                 if (joined.isEmpty()) continue;
                 if (k.contains("职业") || k.contains("职务") || k.contains("身份")) {
@@ -818,8 +813,7 @@ final class MobileCastAvatarService {
         String cleanRole =
                 isCrew
                         ? "导演"
-                        : sanitizeChineseWorkRole(
-                                rawRole.isEmpty() ? defaultRole : rawRole, false);
+                        : sanitizeChineseWorkRole(rawRole.isEmpty() ? defaultRole : rawRole, false);
 
         String avatar = "";
         JSONObject avObj = raw.optJSONObject("avatar");
@@ -1036,7 +1030,8 @@ final class MobileCastAvatarService {
         if (!surname.isEmpty() && !given.isEmpty()) {
             return surname + " " + given;
         }
-        // Fallback when ICU Transliterator is unavailable on Pure-JVM host tests: flip inverted 2-word hint
+        // Fallback when ICU Transliterator is unavailable on Pure-JVM host tests: flip inverted
+        // 2-word hint
         if (hintForeign != null && !hintForeign.trim().isEmpty()) {
             String firstSeg = hintForeign.split("[/,，;；\\(（]")[0].trim();
             String[] words = firstSeg.split("\\s+");
@@ -1079,7 +1074,10 @@ final class MobileCastAvatarService {
             String biography) {
         String cleanName = actorName == null ? "" : actorName.trim();
         String rawF = rawForeignName == null ? "" : rawForeignName.trim();
-        String origin = (nationality == null ? "" : nationality) + " " + (birthplace == null ? "" : birthplace);
+        String origin =
+                (nationality == null ? "" : nationality)
+                        + " "
+                        + (birthplace == null ? "" : birthplace);
         String bioHead =
                 biography == null
                         ? ""
@@ -1113,8 +1111,7 @@ final class MobileCastAvatarService {
             if (!py.isEmpty()) return py;
         }
         if (!rawF.isEmpty()) {
-            String cleaned =
-                    PAREN_ROLE_RE.matcher(rawF.split("[/,，;；]")[0]).replaceAll("").trim();
+            String cleaned = PAREN_ROLE_RE.matcher(rawF.split("[/,，;；]")[0]).replaceAll("").trim();
             if (!cleaned.equals(cleanName)) return cleaned;
         }
         return "";
@@ -1343,7 +1340,8 @@ final class MobileCastAvatarService {
                 continue;
             }
             CastMember found = resolveSingleActorPortrait(a, m);
-            if (found != null && (!found.avatarUrl.isEmpty() || !found.doubanCelebrityId.isEmpty())) {
+            if (found != null
+                    && (!found.avatarUrl.isEmpty() || !found.doubanCelebrityId.isEmpty())) {
                 ACTOR_PORTRAIT_CACHE.put(m.name, found);
                 merged.set(i, found);
             }
@@ -1370,7 +1368,9 @@ final class MobileCastAvatarService {
                     if (it == null) continue;
                     if (!"celebrity".equalsIgnoreCase(it.optString("type", ""))) continue;
                     String title = it.optString("title", "").trim();
-                    if (name.equals(title) || title.startsWith(name + "·") || title.startsWith(name + " ")) {
+                    if (name.equals(title)
+                            || title.startsWith(name + "·")
+                            || title.startsWith(name + " ")) {
                         String cid = it.optString("id", "").trim();
                         String img = upgradeToHdPhotoUrl(it.optString("img", ""), false);
                         if (!img.isEmpty()) {
@@ -1433,8 +1433,7 @@ final class MobileCastAvatarService {
                         String pPath = p0.optString("profile_path", "").trim();
                         if (!pPath.isEmpty()) {
                             String url = TmdbService.imageUrl(a, pPath, "w500");
-                            return seed.withResolved(
-                                    seed.role, url, seed.doubanCelebrityId, pid);
+                            return seed.withResolved(seed.role, url, seed.doubanCelebrityId, pid);
                         }
                     }
                 }
@@ -1462,7 +1461,14 @@ final class MobileCastAvatarService {
         final int wPx = Math.max(64, targetWidthPx);
         final int hPx = Math.max(64, targetHeightPx);
         final String cacheKey =
-                "actor-img|" + cleanUrl + "|" + wPx + "x" + hPx + "|" + (topWeightedCrop ? "tw" : "raw");
+                "actor-img|"
+                        + cleanUrl
+                        + "|"
+                        + wPx
+                        + "x"
+                        + hPx
+                        + "|"
+                        + (topWeightedCrop ? "tw" : "raw");
         if (target != null) {
             target.setTag(cacheKey);
         }
@@ -1480,14 +1486,13 @@ final class MobileCastAvatarService {
         PORTRAIT_IMG_POOL.execute(
                 () -> {
                     if (a.isTerminating() || a.privateMode) return;
-                    byte[] bytes = downloadPortraitBytesWithFallback(cleanUrl, wPx >= 500 || hPx >= 500);
+                    byte[] bytes =
+                            downloadPortraitBytesWithFallback(cleanUrl, wPx >= 500 || hPx >= 500);
                     if (bytes == null || bytes.length < 64) return;
                     Bitmap decoded = decodeScaledBitmap(bytes, wPx, hPx);
                     if (decoded == null || decoded.isRecycled()) return;
                     final Bitmap finalBmp =
-                            topWeightedCrop
-                                    ? cropTopWeightedBitmap(decoded, wPx, hPx)
-                                    : decoded;
+                            topWeightedCrop ? cropTopWeightedBitmap(decoded, wPx, hPx) : decoded;
                     if (a.images != null && finalBmp != null && !finalBmp.isRecycled()) {
                         a.images.put(cacheKey, finalBmp);
                     }
@@ -1524,7 +1529,8 @@ final class MobileCastAvatarService {
         float drawH = sh * scale;
         float dx = (outW - drawW) * 0.5f;
         float extraH = Math.max(0f, drawH - outH);
-        // 12% top headroom bias keeps the actor's face and eyes centered in vertical stadiums & circles
+        // 12% top headroom bias keeps the actor's face and eyes centered in vertical stadiums &
+        // circles
         float dy = -(extraH * 0.12f);
         try {
             Bitmap out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
@@ -1606,7 +1612,8 @@ final class MobileCastAvatarService {
                 conn.setConnectTimeout(4500);
                 conn.setReadTimeout(6500);
                 conn.setRequestProperty("User-Agent", DESKTOP_UA);
-                conn.setRequestProperty("Accept", "image/webp,image/jpeg,image/png,image/*,*/*;q=0.8");
+                conn.setRequestProperty(
+                        "Accept", "image/webp,image/jpeg,image/png,image/*,*/*;q=0.8");
                 ImageLoader.applyArtworkHeaders(conn, cur, null);
                 int code = conn.getResponseCode();
                 if (code >= 300 && code < 400 && code != 304) {
@@ -1640,8 +1647,14 @@ final class MobileCastAvatarService {
         if (b == null || b.length < 16) return false;
         if ((b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8 && (b[2] & 0xFF) == 0xFF) return true;
         if ((b[0] & 0xFF) == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) return true;
-        if (b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F'
-                && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P') return true;
+        if (b[0] == 'R'
+                && b[1] == 'I'
+                && b[2] == 'F'
+                && b[3] == 'F'
+                && b[8] == 'W'
+                && b[9] == 'E'
+                && b[10] == 'B'
+                && b[11] == 'P') return true;
         return b[0] == 'G' && b[1] == 'I' && b[2] == 'F';
     }
 
@@ -1710,7 +1723,8 @@ final class MobileCastAvatarService {
                     if (a.isTerminating() || a.privateMode) return;
                     // Fast local disk cache hit (< 10ms)
                     ActorProfileDetail diskHit = readProfileDiskCache(a, cacheKey);
-                    if (diskHit != null && (!diskHit.works.isEmpty() || !diskHit.biography.isEmpty())) {
+                    if (diskHit != null
+                            && (!diskHit.works.isEmpty() || !diskHit.biography.isEmpty())) {
                         PROFILE_CACHE.put(cacheKey, diskHit);
                         a.ui.post(
                                 () -> {
@@ -1816,7 +1830,8 @@ final class MobileCastAvatarService {
                                     () -> {
                                         try {
                                             if (TmdbService.isAllowedForArtwork(a)
-                                                    && !TmdbService.isDirectTransportCoolingDown(a)) {
+                                                    && !TmdbService.isDirectTransportCoolingDown(
+                                                            a)) {
                                                 PartialBundle b =
                                                         fetchTmdbPersonBundle(
                                                                 a, seed.name, seed.tmdbPersonId);
@@ -1895,8 +1910,7 @@ final class MobileCastAvatarService {
         void accept(PartialBundle partial);
     }
 
-    private static PartialBundle fetchDoubanCelebrityBundle(
-            String actorName, String knownCelebId) {
+    private static PartialBundle fetchDoubanCelebrityBundle(String actorName, String knownCelebId) {
         return fetchDoubanCelebrityBundleProgressive(actorName, knownCelebId, null);
     }
 
@@ -2184,8 +2198,7 @@ final class MobileCastAvatarService {
             if (out.birthplace.isEmpty()) {
                 out.birthplace =
                         firstNonEmpty(
-                                info.optString("born_place", ""),
-                                info.optString("birthplace", ""));
+                                info.optString("born_place", ""), info.optString("birthplace", ""));
             }
             if (out.constellation.isEmpty()) {
                 out.constellation = info.optString("constellation", "").trim();
@@ -2288,7 +2301,10 @@ final class MobileCastAvatarService {
                 double colls = p.optDouble("collections_count", 0);
                 double likes = p.optDouble("likers_count", 0);
                 double comms = p.optDouble("comments_count", 0);
-                double bonus = Math.min(0.10, ((colls * 2.5 + likes) / Math.max(1.0, comms + 10.0)) * 0.015);
+                double bonus =
+                        Math.min(
+                                0.10,
+                                ((colls * 2.5 + likes) / Math.max(1.0, comms + 10.0)) * 0.015);
                 batch.add(
                         new ActorHeroPhoto(
                                 hd,
@@ -2348,7 +2364,11 @@ final class MobileCastAvatarService {
                     }
                 }
                 if (year.isEmpty()) {
-                    year = extractYear4(releaseDate.isEmpty() ? subj.optString("card_subtitle", "") : releaseDate);
+                    year =
+                            extractYear4(
+                                    releaseDate.isEmpty()
+                                            ? subj.optString("card_subtitle", "")
+                                            : releaseDate);
                 }
                 if (releaseDate.isEmpty()) releaseDate = year;
 
@@ -2364,7 +2384,9 @@ final class MobileCastAvatarService {
                 if (rawRole.isEmpty()) rawRole = joinJsonValueArray(subj.optJSONArray("roles"));
                 String cleanRole = sanitizeChineseWorkRole(rawRole, false);
 
-                String subtype = subj.optString("subtype", subj.optString("type", "")).toLowerCase(Locale.ROOT);
+                String subtype =
+                        subj.optString("subtype", subj.optString("type", ""))
+                                .toLowerCase(Locale.ROOT);
                 String cardSub = subj.optString("card_subtitle", "");
                 String genresText = joinJsonValueArray(subj.optJSONArray("genres"));
                 int category = inferWorkCategory(subtype, cleanRole, genresText + " " + cardSub);
@@ -2821,11 +2843,7 @@ final class MobileCastAvatarService {
     private static void ingestKeyVal(String rawKey, String rawVal, PartialBundle out) {
         if (rawKey == null || rawVal == null) return;
         String k =
-                rawKey.replace("　", "")
-                        .replace(" ", "")
-                        .replace("：", "")
-                        .replace(":", "")
-                        .trim();
+                rawKey.replace("　", "").replace(" ", "").replace("：", "").replace(":", "").trim();
         String v = rawVal.trim();
         if (k.isEmpty() || v.isEmpty()) return;
         String ku = k.toUpperCase(Locale.ROOT);
@@ -2850,7 +2868,9 @@ final class MobileCastAvatarService {
             out.measurements = v;
         } else if (k.contains("血型") && out.bloodType.isEmpty()) {
             out.bloodType =
-                    v.endsWith("型") ? v : (v.length() <= 3 ? (v.toUpperCase(Locale.ROOT) + "型") : v);
+                    v.endsWith("型")
+                            ? v
+                            : (v.length() <= 3 ? (v.toUpperCase(Locale.ROOT) + "型") : v);
         } else if ((ku.contains("MBTI") || k.contains("人格类型")) && out.mbti.isEmpty()) {
             out.mbti = v.toUpperCase(Locale.ROOT);
         } else if ((k.contains("毕业院校") || k.contains("毕业学校") || "院校".equals(k) || "母校".equals(k))
@@ -2889,9 +2909,7 @@ final class MobileCastAvatarService {
 
     private static String extractAlmaMaterFromBio(String bio) {
         if (bio == null || bio.isEmpty()) return "";
-        Matcher m =
-                Pattern.compile("毕业于([\\u4e00-\\u9fa5]{3,16}?(?:学院|大学|学校|戏校))")
-                        .matcher(bio);
+        Matcher m = Pattern.compile("毕业于([\\u4e00-\\u9fa5]{3,16}?(?:学院|大学|学校|戏校))").matcher(bio);
         return m.find() ? m.group(1) : "";
     }
 
@@ -2978,7 +2996,9 @@ final class MobileCastAvatarService {
             }
             String wxBody =
                     fetchHttpText(
-                            "https://m.douban.com/rexxar/api/v2/search/weixin?q=" + enc + "&count=6",
+                            "https://m.douban.com/rexxar/api/v2/search/weixin?q="
+                                    + enc
+                                    + "&count=6",
                             "https://m.douban.com/",
                             true);
             if (wxBody != null && wxBody.trim().startsWith("{")) {
@@ -3039,7 +3059,9 @@ final class MobileCastAvatarService {
             }
             String wxBody =
                     fetchHttpText(
-                            "https://m.douban.com/rexxar/api/v2/search/weixin?q=" + enc + "&count=8",
+                            "https://m.douban.com/rexxar/api/v2/search/weixin?q="
+                                    + enc
+                                    + "&count=8",
                             "https://m.douban.com/",
                             true);
             if (wxBody != null && wxBody.trim().startsWith("{")) {

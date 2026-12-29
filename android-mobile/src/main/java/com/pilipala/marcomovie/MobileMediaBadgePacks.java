@@ -1599,7 +1599,13 @@ final class MobileMediaBadgePacks {
                 contentLeft += gw;
             }
             drawStackedTypography(
-                    canvas, contentLeft, w - padH, boxRect.top + dp(0.6f), boxRect.bottom - dp(0.6f), ink, subInk);
+                    canvas,
+                    contentLeft,
+                    w - padH,
+                    boxRect.top + dp(0.6f),
+                    boxRect.bottom - dp(0.6f),
+                    ink,
+                    subInk);
         }
 
         /** Style 1 (Default): Cinema Prism Studio — Split metallic foil blocks, silicon chips & prism bays. */

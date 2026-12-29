@@ -179,14 +179,7 @@ final class MobileRatingBadges {
             final Runnable onOpenMdblistApi,
             final Runnable onSettingsChanged) {
         renderDetailBar(
-                a,
-                host,
-                video,
-                state,
-                onOpenTmdbApi,
-                onOpenMdblistApi,
-                onSettingsChanged,
-                false);
+                a, host, video, state, onOpenTmdbApi, onOpenMdblistApi, onSettingsChanged, false);
     }
 
     static void renderDetailBar(

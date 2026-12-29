@@ -246,8 +246,7 @@ final class MobileLibraryPage {
                     MobileIcons.create(a, MobileIcons.IC_DOWNLOAD, 16.5f, p.textPrimary);
             dlIcon.setStrokeWidthUnits(1.9f);
             downloadBtn.addView(
-                    dlIcon,
-                    new FrameLayout.LayoutParams(a.dp(16.5f), a.dp(16.5f), Gravity.CENTER));
+                    dlIcon, new FrameLayout.LayoutParams(a.dp(16.5f), a.dp(16.5f), Gravity.CENTER));
             MobileMotion.bindTactilePress(downloadBtn, 0.92f);
             downloadBtn.setOnClickListener(v -> MobileDownloads.showSheet(a));
             topRow.addView(downloadBtn, new LinearLayout.LayoutParams(a.dp(36), a.dp(36)));
@@ -406,7 +405,8 @@ final class MobileLibraryPage {
         leftCol.addView(pillRow);
         heroCard.addView(leftCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        // Right: fanned 3-poster mini collage (concentric 10dp inner radius inside 12dp inset -> 22dp outer)
+        // Right: fanned 3-poster mini collage (concentric 10dp inner radius inside 12dp inset ->
+        // 22dp outer)
         List<String> previewPosters = new ArrayList<>(3);
         for (WatchHistory.Entry e : hist) {
             if (e.poster != null && !e.poster.trim().isEmpty()) {
@@ -416,14 +416,16 @@ final class MobileLibraryPage {
         }
         for (Favorites.Entry f : favs) {
             if (previewPosters.size() >= 3) break;
-            if (f.poster != null && !f.poster.trim().isEmpty()
+            if (f.poster != null
+                    && !f.poster.trim().isEmpty()
                     && !previewPosters.contains(f.poster.trim())) {
                 previewPosters.add(f.poster.trim());
             }
         }
         for (WatchHistory.Entry e : hist) {
             if (previewPosters.size() >= 3) break;
-            if (e.poster != null && !e.poster.trim().isEmpty()
+            if (e.poster != null
+                    && !e.poster.trim().isEmpty()
                     && !previewPosters.contains(e.poster.trim())) {
                 previewPosters.add(e.poster.trim());
             }
@@ -441,15 +443,35 @@ final class MobileLibraryPage {
             phBg.setStroke(1, outlineColor);
             placeholder.setBackground(phBg);
             MobileIcons.IconView phIc =
-                    MobileIcons.create(a, MobileIcons.IC_HEART_FILLED, 22f, MobileTheme.withAlpha(p.accent, 0xCC));
-            placeholder.addView(phIc, new FrameLayout.LayoutParams(a.dp(22), a.dp(22), Gravity.CENTER));
-            fanStage.addView(placeholder, new FrameLayout.LayoutParams(miniW, miniH, Gravity.CENTER));
+                    MobileIcons.create(
+                            a,
+                            MobileIcons.IC_HEART_FILLED,
+                            22f,
+                            MobileTheme.withAlpha(p.accent, 0xCC));
+            placeholder.addView(
+                    phIc, new FrameLayout.LayoutParams(a.dp(22), a.dp(22), Gravity.CENTER));
+            fanStage.addView(
+                    placeholder, new FrameLayout.LayoutParams(miniW, miniH, Gravity.CENTER));
         } else {
             int n = Math.min(3, previewPosters.size());
-            float[] rots = n == 1 ? new float[] {0f} : (n == 2 ? new float[] {-6f, 5f} : new float[] {-9f, 7f, 0f});
-            int[] dxs = n == 1 ? new int[] {0} : (n == 2 ? new int[] {-a.dp(8), a.dp(7)} : new int[] {-a.dp(13), a.dp(13), 0});
-            int[] dys = n == 1 ? new int[] {0} : (n == 2 ? new int[] {a.dp(3), -a.dp(2)} : new int[] {a.dp(5), a.dp(4), -a.dp(2)});
-            int[] order = n == 3 ? new int[] {2, 1, 0} : (n == 2 ? new int[] {1, 0} : new int[] {0});
+            float[] rots =
+                    n == 1
+                            ? new float[] {0f}
+                            : (n == 2 ? new float[] {-6f, 5f} : new float[] {-9f, 7f, 0f});
+            int[] dxs =
+                    n == 1
+                            ? new int[] {0}
+                            : (n == 2
+                                    ? new int[] {-a.dp(8), a.dp(7)}
+                                    : new int[] {-a.dp(13), a.dp(13), 0});
+            int[] dys =
+                    n == 1
+                            ? new int[] {0}
+                            : (n == 2
+                                    ? new int[] {a.dp(3), -a.dp(2)}
+                                    : new int[] {a.dp(5), a.dp(4), -a.dp(2)});
+            int[] order =
+                    n == 3 ? new int[] {2, 1, 0} : (n == 2 ? new int[] {1, 0} : new int[] {0});
             for (int k = 0; k < n; k++) {
                 int pIdx = order[k];
                 FrameLayout cardFrame = new FrameLayout(a);
@@ -473,7 +495,8 @@ final class MobileLibraryPage {
                 cardFrame.setRotation(rots[k]);
                 cardFrame.setTranslationX(dxs[k]);
                 cardFrame.setTranslationY(dys[k]);
-                fanStage.addView(cardFrame, new FrameLayout.LayoutParams(miniW, miniH, Gravity.CENTER));
+                fanStage.addView(
+                        cardFrame, new FrameLayout.LayoutParams(miniW, miniH, Gravity.CENTER));
             }
         }
         LinearLayout.LayoutParams fsLp = new LinearLayout.LayoutParams(a.dp(88), a.dp(88));
@@ -767,7 +790,8 @@ final class MobileLibraryPage {
                     MobileIcons.IconView hIc =
                             MobileIcons.create(a, MobileIcons.IC_HEART_FILLED, 12.5f, 0xFFFF4D6D);
                     heartBtn.addView(
-                            hIc, new FrameLayout.LayoutParams(a.dp(12.5f), a.dp(12.5f), Gravity.CENTER));
+                            hIc,
+                            new FrameLayout.LayoutParams(a.dp(12.5f), a.dp(12.5f), Gravity.CENTER));
                     heartBtn.setOnClickListener(v -> confirmRemove.run());
                     FrameLayout.LayoutParams hbLp =
                             new FrameLayout.LayoutParams(
@@ -902,9 +926,7 @@ final class MobileLibraryPage {
             FrameLayout delBtn = new FrameLayout(a);
             delBtn.setContentDescription("取消收藏");
             android.graphics.drawable.Drawable dBg =
-                    forceDarkStage
-                            ? a.bg(0x1FFFFFFF, 999)
-                            : MobileTheme.pillBg(a, false, 999);
+                    forceDarkStage ? a.bg(0x1FFFFFFF, 999) : MobileTheme.pillBg(a, false, 999);
             delBtn.setBackground(dBg);
             MobileIcons.IconView hIc =
                     MobileIcons.create(a, MobileIcons.IC_HEART_FILLED, 13.5f, 0xFFFF4D6D);
@@ -1051,7 +1073,9 @@ final class MobileLibraryPage {
                             if (Math.abs(dy) > touchSlop * 1.15f && Math.abs(dy) > Math.abs(dx)) {
                                 int deltaStep = Math.round(-dy / stepPx);
                                 int candidate =
-                                        Math.max(0, Math.min(count - 1, dragAnchorIndex + deltaStep));
+                                        Math.max(
+                                                0,
+                                                Math.min(count - 1, dragAnchorIndex + deltaStep));
                                 if (candidate != dragAnchorIndex) {
                                     riffleDragging = true;
                                     if (getParent() != null) {

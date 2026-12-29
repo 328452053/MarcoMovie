@@ -148,6 +148,7 @@ final class ImageLoader {
         }
         return sb.toString();
     }
+
     private static final java.util.Map<String, java.util.List<TitlePosterWaiter>>
             TITLE_POSTER_WAITERS = new java.util.HashMap<>();
 
@@ -244,8 +245,7 @@ final class ImageLoader {
                 compactCard
                         ? 360
                         : Math.max(720, Math.min(960, (int) Math.round(a.windowWidth() * 0.68)));
-        final int targetH =
-                compactCard ? 540 : Math.max(1080, Math.round(targetW * 1.5f));
+        final int targetH = compactCard ? 540 : Math.max(1080, Math.round(targetW * 1.5f));
         final String heroCacheKey =
                 (compactCard ? "card-hd|" : "hero-hd|")
                         + rawAddress
@@ -314,7 +314,8 @@ final class ImageLoader {
                                 if (!isPrivateSite && !a.privateMode) {
                                     byte[] diskBytes = readHeroDiskPosterBytes(a, heroDiskKey);
                                     if (diskBytes != null) {
-                                        Bitmap diskBmp = decodeHeroBitmap(diskBytes, targetW, targetH);
+                                        Bitmap diskBmp =
+                                                decodeHeroBitmap(diskBytes, targetW, targetH);
                                         if (diskBmp != null) {
                                             if (ticket != a.generation
                                                     || Thread.currentThread().isInterrupted()) {
@@ -331,7 +332,8 @@ final class ImageLoader {
                                                                     diskBmp.getWidth(),
                                                                     diskBmp.getHeight());
                                             a.images.put(heroCacheKey, diskBmp);
-                                            deliverHeroWaiters(a, flightKey, diskBmp, currentSatisfies);
+                                            deliverHeroWaiters(
+                                                    a, flightKey, diskBmp, currentSatisfies);
                                             if (currentSatisfies) return;
                                         }
                                     }
@@ -346,7 +348,8 @@ final class ImageLoader {
                                                     new com.pilipala.catpaw.CatPawHost(a)
                                                             .resolve(resolvedUrl);
                                         }
-                                        String targetUrl = upgradePosterUrl(resolvedUrl, !compactCard);
+                                        String targetUrl =
+                                                upgradePosterUrl(resolvedUrl, !compactCard);
                                         byte[] bytes =
                                                 fetchPosterBytesWithFallback(
                                                         a,
@@ -1506,7 +1509,8 @@ final class ImageLoader {
                                     if (IN_FLIGHT.get(flightKey) == owned) {
                                         IN_FLIGHT.remove(flightKey);
                                         if (!delivered) {
-                                            failedTargets = new java.util.ArrayList<>(owned.waiters);
+                                            failedTargets =
+                                                    new java.util.ArrayList<>(owned.waiters);
                                         }
                                     }
                                 }
@@ -1741,11 +1745,7 @@ final class ImageLoader {
                 try {
                     byte[] tmdbBytes =
                             TmdbService.fetchImageBytesSync(
-                                    a,
-                                    candidate,
-                                    3500,
-                                    6500,
-                                    (detail ? 8 : 3) * 1024 * 1024);
+                                    a, candidate, 3500, 6500, (detail ? 8 : 3) * 1024 * 1024);
                     if (tmdbBytes != null && tmdbBytes.length > 128) {
                         writeDiskCachedPoster(a, candidate, tmdbBytes);
                         return tmdbBytes;

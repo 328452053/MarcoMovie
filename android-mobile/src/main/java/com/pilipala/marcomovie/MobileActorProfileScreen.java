@@ -354,9 +354,12 @@ final class MobileActorProfileScreen {
             UiCompat.setElevation(root, a.dp(32f));
         }
 
-        final int winW = Math.max(a.dp(320), host.getWidth() > 0 ? host.getWidth() : a.windowWidth());
-        final int winH = Math.max(a.dp(480), host.getHeight() > 0 ? host.getHeight() : a.windowHeight());
-        final int horizPad = winW >= a.dp(840) ? a.dp(32) : (winW >= a.dp(600) ? a.dp(24) : a.dp(16));
+        final int winW =
+                Math.max(a.dp(320), host.getWidth() > 0 ? host.getWidth() : a.windowWidth());
+        final int winH =
+                Math.max(a.dp(480), host.getHeight() > 0 ? host.getHeight() : a.windowHeight());
+        final int horizPad =
+                winW >= a.dp(840) ? a.dp(32) : (winW >= a.dp(600) ? a.dp(24) : a.dp(16));
         final int heroH = computeHeroHeightPx(a, winW, winH);
         final int statusTop = a.statusBarHeight();
         final int navBot = a.navigationBarHeight();
@@ -380,8 +383,7 @@ final class MobileActorProfileScreen {
 
         GradientDrawable monoBg =
                 new GradientDrawable(
-                        GradientDrawable.Orientation.TL_BR,
-                        new int[] {0xFF23335C, 0xFF0C101E});
+                        GradientDrawable.Orientation.TL_BR, new int[] {0xFF23335C, 0xFF0C101E});
         View monoLayer = new View(a);
         monoLayer.setBackground(monoBg);
         heroBox.addView(monoLayer, new FrameLayout.LayoutParams(-1, -1));
@@ -410,7 +412,8 @@ final class MobileActorProfileScreen {
                 new GradientDrawable(
                         GradientDrawable.Orientation.TOP_BOTTOM,
                         new int[] {0x80000000, 0x24000000, 0x00000000}));
-        heroBox.addView(topScrim, new FrameLayout.LayoutParams(-1, statusTop + a.dp(76), Gravity.TOP));
+        heroBox.addView(
+                topScrim, new FrameLayout.LayoutParams(-1, statusTop + a.dp(76), Gravity.TOP));
 
         // Seamless bottom dissolve into CANVAS_BG (#0A0C10)
         View botScrim = new View(a);
@@ -429,10 +432,7 @@ final class MobileActorProfileScreen {
 
         LinearLayout heroTitleCol = a.vertical();
         final TextView roleBadgeTv =
-                a.text(
-                        seedMember.role.contains("导演") ? "导演" : "演员",
-                        11.5f,
-                        0xFFB8DBFF);
+                a.text(seedMember.role.contains("导演") ? "导演" : "演员", 11.5f, 0xFFB8DBFF);
         roleBadgeTv.setTypeface(null, Typeface.BOLD);
         roleBadgeTv.setPadding(a.dp(9), a.dp(3), a.dp(9), a.dp(3));
         GradientDrawable rbBg = a.bg(0x572970E0, 8);
@@ -451,10 +451,7 @@ final class MobileActorProfileScreen {
         String initialSub =
                 MobileCastAvatarService.chineseNameToStandardPinyin(seedMember.name, "");
         final TextView subtitleTv =
-                a.text(
-                        initialSub.isEmpty() ? "正在同步演职员档案…" : initialSub,
-                        13.5f,
-                        0xC7FFFFFF);
+                a.text(initialSub.isEmpty() ? "正在同步演职员档案…" : initialSub, 13.5f, 0xC7FFFFFF);
         subtitleTv.setSingleLine(true);
         subtitleTv.setEllipsize(TextUtils.TruncateAt.END);
         subtitleTv.setPadding(0, a.dp(3), 0, 0);
@@ -483,8 +480,7 @@ final class MobileActorProfileScreen {
         MobileMotion.bindPress(shuffleBtn, 0.96f);
         heroBottomRow.addView(shuffleBtn, new LinearLayout.LayoutParams(-2, -2));
 
-        heroBox.addView(
-                heroBottomRow, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        heroBox.addView(heroBottomRow, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         pageCol.addView(heroBox, new LinearLayout.LayoutParams(-1, heroH));
 
         // =====================================================================
@@ -518,8 +514,7 @@ final class MobileActorProfileScreen {
         bkBg.setColor(0x61000000);
         bkBg.setStroke(MobileTheme.hairlinePx(a), 0x38FFFFFF);
         backBtn.setBackground(bkBg);
-        MobileIcons.IconView bkIc =
-                MobileIcons.create(a, MobileIcons.IC_BACK, 18f, Color.WHITE);
+        MobileIcons.IconView bkIc = MobileIcons.create(a, MobileIcons.IC_BACK, 18f, Color.WHITE);
         backBtn.addView(bkIc, new FrameLayout.LayoutParams(a.dp(18), a.dp(18), Gravity.CENTER));
         MobileMotion.bindPress(backBtn, 0.92f);
 
@@ -588,7 +583,8 @@ final class MobileActorProfileScreen {
         backBtn.setOnClickListener(v -> dismissOverlayAnimated.run());
         topOverlayBar.addView(
                 backBtn,
-                new FrameLayout.LayoutParams(a.dp(38), a.dp(38), Gravity.LEFT | Gravity.CENTER_VERTICAL));
+                new FrameLayout.LayoutParams(
+                        a.dp(38), a.dp(38), Gravity.LEFT | Gravity.CENTER_VERTICAL));
 
         final LinearLayout floatingActorPill = a.row();
         floatingActorPill.setTag(TAG_FLOATING_ACTOR_BADGE);
@@ -635,7 +631,8 @@ final class MobileActorProfileScreen {
 
         topOverlayBar.addView(
                 floatingActorPill,
-                new FrameLayout.LayoutParams(-2, a.dp(36), Gravity.RIGHT | Gravity.CENTER_VERTICAL));
+                new FrameLayout.LayoutParams(
+                        -2, a.dp(36), Gravity.RIGHT | Gravity.CENTER_VERTICAL));
         root.addView(topOverlayBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
         // Scroll-driven reveal of top-right `[ (avatar) 演员名 ]` capsule once Hero title scrolls up
@@ -709,12 +706,7 @@ final class MobileActorProfileScreen {
                     }
 
                     renderBioCard(
-                            a,
-                            bioCardWrap,
-                            d,
-                            isLoading[0],
-                            bioExpanded,
-                            renderSectionsRef[0]);
+                            a, bioCardWrap, d, isLoading[0], bioExpanded, renderSectionsRef[0]);
                     renderWorksSection(
                             a,
                             worksSectionWrap,
@@ -729,7 +721,13 @@ final class MobileActorProfileScreen {
 
         if (!a.privateMode && !currentDetail[0].avatarUrl.isEmpty()) {
             MobileCastAvatarService.loadPortraitBitmap(
-                    a, currentDetail[0].avatarUrl, floatingAvatarImg, a.dp(64), a.dp(64), true, null);
+                    a,
+                    currentDetail[0].avatarUrl,
+                    floatingAvatarImg,
+                    a.dp(64),
+                    a.dp(64),
+                    true,
+                    null);
         }
         loadNextHeroPhoto.run();
         renderSectionsRef[0].run();
@@ -786,9 +784,7 @@ final class MobileActorProfileScreen {
                                 || !UiCompat.isAttached(root)) {
                             return;
                         }
-                        if (isFinal
-                                || !resolved.works.isEmpty()
-                                || !resolved.biography.isEmpty()) {
+                        if (isFinal || !resolved.works.isEmpty() || !resolved.biography.isEmpty()) {
                             isLoading[0] = false;
                         }
                         currentDetail[0] =
@@ -872,8 +868,7 @@ final class MobileActorProfileScreen {
                         final float startT = startBoundsInWindow.top - rootLoc[1];
                         final float startR = startBoundsInWindow.right - rootLoc[0];
                         final float startB = startBoundsInWindow.bottom - rootLoc[1];
-                        final float startCorner =
-                                Math.min(startR - startL, startB - startT) * 0.5f;
+                        final float startCorner = Math.min(startR - startL, startB - startT) * 0.5f;
 
                         final float endL = heroLoc[0] - rootLoc[0];
                         final float endT = heroLoc[1] - rootLoc[1];
@@ -885,8 +880,7 @@ final class MobileActorProfileScreen {
                             originView.setVisibility(View.INVISIBLE);
                         }
                         morphView.setVisibility(View.VISIBLE);
-                        morphView.updateFrame(
-                                startL, startT, startR, startB, startCorner, 1f, 0f);
+                        morphView.updateFrame(startL, startT, startR, startB, startCorner, 1f, 0f);
                         bioCardWrap.setTranslationY(liftPx);
                         worksSectionWrap.setTranslationY(liftPx * 1.25f);
 
@@ -912,20 +906,27 @@ final class MobileActorProfileScreen {
                                                 float radius = startCorner * inv * inv;
                                                 float rimA = Math.max(0f, 1f - t * 2.2f);
                                                 float scrimA =
-                                                        Math.max(0f, Math.min(1f, (t - 0.30f) / 0.70f));
+                                                        Math.max(
+                                                                0f,
+                                                                Math.min(1f, (t - 0.30f) / 0.70f));
                                                 morphView.updateFrame(
                                                         l, top, r, b, radius, rimA, scrimA);
 
                                                 float bgT = Math.min(1f, t / 0.60f);
                                                 rootCanvasDrawable.setAlpha(Math.round(bgT * 255f));
                                                 float overlayT =
-                                                        Math.max(0f, Math.min(1f, (t - 0.34f) / 0.66f));
+                                                        Math.max(
+                                                                0f,
+                                                                Math.min(1f, (t - 0.34f) / 0.66f));
                                                 topOverlayBar.setAlpha(overlayT);
                                                 float bodyT =
-                                                        Math.max(0f, Math.min(1f, (t - 0.24f) / 0.76f));
+                                                        Math.max(
+                                                                0f,
+                                                                Math.min(1f, (t - 0.24f) / 0.76f));
                                                 float bodyEase = 1f - (1f - bodyT) * (1f - bodyT);
                                                 bioCardWrap.setAlpha(bodyEase);
-                                                bioCardWrap.setTranslationY(liftPx * (1f - bodyEase));
+                                                bioCardWrap.setTranslationY(
+                                                        liftPx * (1f - bodyEase));
                                                 worksSectionWrap.setAlpha(bodyEase);
                                                 worksSectionWrap.setTranslationY(
                                                         liftPx * 1.25f * (1f - bodyEase));
@@ -1090,8 +1091,7 @@ final class MobileActorProfileScreen {
                 rlp.topMargin = a.dp(6.5f);
                 row.setLayoutParams(rlp);
             }
-            MobileIcons.IconView ic =
-                    MobileIcons.create(a, rowIcons.get(i)[0], 13.5f, 0xFF4D9BFF);
+            MobileIcons.IconView ic = MobileIcons.create(a, rowIcons.get(i)[0], 13.5f, 0xFF4D9BFF);
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(a.dp(15), a.dp(18));
             ilp.rightMargin = a.dp(8);
             row.addView(ic, ilp);
@@ -1140,7 +1140,8 @@ final class MobileActorProfileScreen {
             for (int i = 0; i < metrics.size(); i += 2) {
                 LinearLayout pRow = a.row();
                 LinearLayout leftPill =
-                        buildMetricPill(a, metricIcons.get(i), metrics.get(i)[0], metrics.get(i)[1]);
+                        buildMetricPill(
+                                a, metricIcons.get(i), metrics.get(i)[0], metrics.get(i)[1]);
                 LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(0, a.dp(32), 1f);
                 lLp.rightMargin = a.dp(8);
                 pRow.addView(leftPill, lLp);
@@ -1167,9 +1168,7 @@ final class MobileActorProfileScreen {
         String bioText =
                 !d.biography.isEmpty()
                         ? d.biography
-                        : (isLoading
-                                ? "正在检索演员个人简介与代表作品…"
-                                : "暂无更多文字简介，可在下方按时间、热度或评分浏览参演作品。");
+                        : (isLoading ? "正在检索演员个人简介与代表作品…" : "暂无更多文字简介，可在下方按时间、热度或评分浏览参演作品。");
         TextView bioTv = a.text(bioText, 13.5f, 0xC2E2E8F0);
         bioTv.setLineSpacing(a.dp(4f), 1.04f);
         boolean canExpand = !d.biography.isEmpty() && d.biography.length() > 86;
@@ -1183,17 +1182,12 @@ final class MobileActorProfileScreen {
             a.gap(card, 8);
             LinearLayout expRow = a.row();
             expRow.setGravity(Gravity.CENTER_VERTICAL);
-            TextView expTv =
-                    a.text(
-                            bioExpanded[0] ? "收起简介" : "展开全部简介",
-                            12.5f,
-                            0xFF4D9BFF);
+            TextView expTv = a.text(bioExpanded[0] ? "收起简介" : "展开全部简介", 12.5f, 0xFF4D9BFF);
             expTv.setTypeface(null, Typeface.BOLD);
             expRow.addView(expTv);
 
             MobileIcons.IconView chev =
-                    MobileIcons.create(
-                            a, MobileIcons.IC_CHEVRON_DOWN, 12f, 0xFF4D9BFF);
+                    MobileIcons.create(a, MobileIcons.IC_CHEVRON_DOWN, 12f, 0xFF4D9BFF);
             chev.setRotation(bioExpanded[0] ? 180f : 0f);
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(a.dp(12), a.dp(12));
             clp.leftMargin = a.dp(4);
@@ -1261,10 +1255,7 @@ final class MobileActorProfileScreen {
         header.addView(wTitle);
 
         TextView countTv =
-                a.text(
-                        d.works.isEmpty() ? "" : ("  " + d.works.size()),
-                        13f,
-                        0x8CE2E8F0);
+                a.text(d.works.isEmpty() ? "" : ("  " + d.works.size()), 13f, 0x8CE2E8F0);
         countTv.setTypeface(null, Typeface.BOLD);
         header.addView(countTv, new LinearLayout.LayoutParams(0, -2, 1f));
 
@@ -1319,9 +1310,7 @@ final class MobileActorProfileScreen {
                     a.text(
                             isLoading
                                     ? "正在同步参演电影与剧集作品海报墙…"
-                                    : (a.privateMode
-                                            ? "隐私空间下已停用外部作品库联网检索"
-                                            : "暂未检索到公开作品记录"),
+                                    : (a.privateMode ? "隐私空间下已停用外部作品库联网检索" : "暂未检索到公开作品记录"),
                             13f,
                             0x99CBD5E1);
             msg.setGravity(Gravity.CENTER);
@@ -1343,9 +1332,7 @@ final class MobileActorProfileScreen {
                 if (c > 0) lp.leftMargin = gapPx;
                 if (idx < sorted.size()) {
                     final MobileCastAvatarService.ActorWorkItem work = sorted.get(idx);
-                    row.addView(
-                            buildWorkPosterCard(a, work, posterH, originSite, originVideo),
-                            lp);
+                    row.addView(buildWorkPosterCard(a, work, posterH, originSite, originVideo), lp);
                 } else {
                     row.addView(new View(a), lp);
                 }
@@ -1373,10 +1360,7 @@ final class MobileActorProfileScreen {
 
         // Fallback title monogram when poster hasn't hydrated yet
         TextView phTv =
-                a.text(
-                        work.title.isEmpty() ? "" : work.title.substring(0, 1),
-                        24f,
-                        0x33FFFFFF);
+                a.text(work.title.isEmpty() ? "" : work.title.substring(0, 1), 24f, 0x33FFFFFF);
         phTv.setTypeface(null, Typeface.BOLD);
         posterBox.addView(phTv, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 
@@ -1422,10 +1406,7 @@ final class MobileActorProfileScreen {
             ratePill.addView(starIc, slp);
 
             TextView rtTv =
-                    a.text(
-                            String.format(Locale.US, "%.1f", work.rating),
-                            10.8f,
-                            Color.WHITE);
+                    a.text(String.format(Locale.US, "%.1f", work.rating), 10.8f, Color.WHITE);
             rtTv.setTypeface(null, Typeface.BOLD);
             ratePill.addView(rtTv);
 
@@ -1526,7 +1507,9 @@ final class MobileActorProfileScreen {
             seedPhotos.add(new MobileCastAvatarService.ActorHeroPhoto(hd, 720, 1020, "seed", 0.05));
         }
         List<MobileCastAvatarService.ActorWorkItem> seedWorks = new ArrayList<>(1);
-        if (originVideo != null && originVideo.title != null && !originVideo.title.trim().isEmpty()) {
+        if (originVideo != null
+                && originVideo.title != null
+                && !originVideo.title.trim().isEmpty()) {
             seedWorks.add(workFromOriginVideo(seed, originVideo));
         }
         return new MobileCastAvatarService.ActorProfileDetail(

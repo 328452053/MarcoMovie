@@ -414,9 +414,7 @@ final class MobileBottomSheet {
                 handleWrap.setContentDescription("上拉展开全屏或下拉收起");
                 handleWrap.setPadding(0, a.dp(8), 0, a.dp(12));
                 handleWrap.addView(
-                        handle,
-                        new FrameLayout.LayoutParams(
-                                a.dp(42), a.dp(4.5f), Gravity.CENTER));
+                        handle, new FrameLayout.LayoutParams(a.dp(42), a.dp(4.5f), Gravity.CENTER));
                 handleWrap.setOnClickListener(v -> sheet.toggleExpandedFullscreen());
                 sheet.addView(handleWrap, new LinearLayout.LayoutParams(-1, -2));
                 handleHitZone = handleWrap;
@@ -522,8 +520,7 @@ final class MobileBottomSheet {
             sheetLp.bottomMargin = navInset + a.dp(16);
         }
         sheetHost.addView(sheet, sheetLp);
-        bindImeInsets(
-                a, sheetHost, sheet, !centeredCard, navInset, winH, statusH, canExpandFull);
+        bindImeInsets(a, sheetHost, sheet, !centeredCard, navInset, winH, statusH, canExpandFull);
 
         dlg.setContentView(
                 backdrop,
@@ -1140,7 +1137,10 @@ final class MobileBottomSheet {
                     }
                     lastSafeTop[0] = Math.max(statusBarH, top);
                     backdrop.setPadding(
-                            left, edgeToEdgeExpandable ? 0 : top, right, backdrop.getPaddingBottom());
+                            left,
+                            edgeToEdgeExpandable ? 0 : top,
+                            right,
+                            backdrop.getPaddingBottom());
                     if (Build.VERSION.SDK_INT >= 30) {
                         int imeB = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom;
                         int navB =
@@ -1207,7 +1207,8 @@ final class MobileBottomSheet {
             sheet.addView(
                     scroll,
                     fillHeight
-                            ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+                            ? new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
                             : new LinearLayout.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1646,7 +1647,8 @@ final class MobileBottomSheet {
 
         void updateFullscreenBounds(int liveWinHeightPx, int safeTopPx, int imeBottomPx) {
             if (!expandableFullscreen || liveWinHeightPx <= 0) return;
-            int nextExpanded = Math.max(collapsedHeightPx + 1, liveWinHeightPx - Math.max(0, imeBottomPx));
+            int nextExpanded =
+                    Math.max(collapsedHeightPx + 1, liveWinHeightPx - Math.max(0, imeBottomPx));
             int nextCollapsed =
                     Math.min(
                             nextExpanded - 1,
@@ -1658,7 +1660,8 @@ final class MobileBottomSheet {
             this.expandedTopPadPx =
                     Math.max(baseTopPadPx, safeTopPx + (host != null ? host.dp(8) : 8));
             if (!draggingExpand && expandAnimator == null) {
-                applyExpandHeightPx(expandedFullscreen ? this.expandedHeightPx : this.collapsedHeightPx);
+                applyExpandHeightPx(
+                        expandedFullscreen ? this.expandedHeightPx : this.collapsedHeightPx);
             }
         }
 
@@ -1678,8 +1681,7 @@ final class MobileBottomSheet {
         }
 
         private void applyExpandHeightPx(int nextHeightPx) {
-            int clamped =
-                    Math.max(collapsedHeightPx, Math.min(expandedHeightPx, nextHeightPx));
+            int clamped = Math.max(collapsedHeightPx, Math.min(expandedHeightPx, nextHeightPx));
             this.currentSheetHeightPx = clamped;
             this.maxHeightPx = clamped;
             ViewGroup.LayoutParams lp = getLayoutParams();
@@ -1722,8 +1724,7 @@ final class MobileBottomSheet {
             va.setDuration(260L);
             va.setInterpolator(
                     Build.VERSION.SDK_INT >= 21
-                            ? new android.view.animation.PathInterpolator(
-                                    0.22f, 1.0f, 0.36f, 1.0f)
+                            ? new android.view.animation.PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)
                             : MotionTokens.createDecelerateInterpolator());
             va.addUpdateListener(anim -> applyExpandHeightPx((Integer) anim.getAnimatedValue()));
             va.addListener(
@@ -1818,8 +1819,7 @@ final class MobileBottomSheet {
                 downRawY = ev.getRawY();
                 touchedScrollBody = scrollBodyAt(this, ev.getX(), ev.getY());
                 startTranslation = sideMode ? getTranslationX() : getTranslationY();
-                startDragHeightPx =
-                        currentSheetHeightPx > 0 ? currentSheetHeightPx : getHeight();
+                startDragHeightPx = currentSheetHeightPx > 0 ? currentSheetHeightPx : getHeight();
                 recycleVelocity();
                 velocityTracker = VelocityTracker.obtain();
                 velocityTracker.addMovement(ev);
@@ -1856,7 +1856,8 @@ final class MobileBottomSheet {
                         if (expandableFullscreen
                                 && (inChromeHeader
                                         || (dy < 0f && !expandedFullscreen)
-                                        || (dy > 0f && !touchedScrollBody.canScrollVertically(-1)))) {
+                                        || (dy > 0f
+                                                && !touchedScrollBody.canScrollVertically(-1)))) {
                             tracking = true;
                             draggingExpand = true;
                             downRawY = ev.getRawY();
@@ -1895,8 +1896,7 @@ final class MobileBottomSheet {
                 downRawX = ev.getRawX();
                 downRawY = ev.getRawY();
                 startTranslation = sideMode ? getTranslationX() : getTranslationY();
-                startDragHeightPx =
-                        currentSheetHeightPx > 0 ? currentSheetHeightPx : getHeight();
+                startDragHeightPx = currentSheetHeightPx > 0 ? currentSheetHeightPx : getHeight();
                 if (springBackStep != null) {
                     stopSpringBack();
                     tracking = true;
@@ -1927,8 +1927,7 @@ final class MobileBottomSheet {
                     float rawH = startDragHeightPx - delta - startTranslation;
                     if (rawH >= collapsedHeightPx) {
                         if (getTranslationY() != 0f) setTranslationY(0f);
-                        int clampedH =
-                                Math.min(expandedHeightPx, Math.round(rawH));
+                        int clampedH = Math.min(expandedHeightPx, Math.round(rawH));
                         applyExpandHeightPx(clampedH);
                         if (rawH > expandedHeightPx) {
                             float over = rawH - expandedHeightPx;
@@ -2069,9 +2068,7 @@ final class MobileBottomSheet {
                 heightMeasureSpec =
                         MeasureSpec.makeMeasureSpec(
                                 bound,
-                                expandableFullscreen
-                                        ? MeasureSpec.EXACTLY
-                                        : MeasureSpec.AT_MOST);
+                                expandableFullscreen ? MeasureSpec.EXACTLY : MeasureSpec.AT_MOST);
                 effectiveMax = bound;
             } else if (hMode != MeasureSpec.UNSPECIFIED) {
                 effectiveMax = hSize;
@@ -2126,8 +2123,7 @@ final class MobileBottomSheet {
                         mode == MeasureSpec.UNSPECIFIED ? maxHeightPx : Math.min(size, maxHeightPx);
                 heightMeasureSpec =
                         MeasureSpec.makeMeasureSpec(
-                                bound,
-                                fillExactHeight ? MeasureSpec.EXACTLY : MeasureSpec.AT_MOST);
+                                bound, fillExactHeight ? MeasureSpec.EXACTLY : MeasureSpec.AT_MOST);
             }
             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
         }

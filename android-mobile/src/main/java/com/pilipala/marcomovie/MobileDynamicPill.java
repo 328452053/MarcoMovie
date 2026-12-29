@@ -1367,9 +1367,7 @@ final class MobileDynamicPill {
 
             cardViews[SLOT_CLOUD] = cloudCard;
             cardTapActions[SLOT_CLOUD] =
-                    () ->
-                            a.ui.post(
-                                    () -> MobileRootShell.openSubscriptionConfigCenter(a, shell));
+                    () -> a.ui.post(() -> MobileRootShell.openSubscriptionConfigCenter(a, shell));
 
             // Card 4: Favorites / Watchlist Quick Entry (Light: Amber-Ivory Ceramic / Dark: Warm
             // Bronze)

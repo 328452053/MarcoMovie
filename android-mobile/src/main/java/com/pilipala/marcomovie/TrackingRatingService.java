@@ -864,7 +864,11 @@ final class TrackingRatingService {
                         payload.put("client_id", clientId);
                         MdblistHttpResponse http =
                                 executeTraktHttp(
-                                        "POST", "/oauth/device/code", payload.toString(), clientId, "");
+                                        "POST",
+                                        "/oauth/device/code",
+                                        payload.toString(),
+                                        clientId,
+                                        "");
                         if (http.statusCode == 200 && http.body.trim().startsWith("{")) {
                             JSONObject obj = new JSONObject(http.body);
                             res =
@@ -902,13 +906,7 @@ final class TrackingRatingService {
                     } catch (Exception e) {
                         res =
                                 new TraktDeviceCodeResult(
-                                        false,
-                                        "",
-                                        "",
-                                        "",
-                                        0,
-                                        5,
-                                        "无法连接 api.trakt.tv，请检查网络后重试");
+                                        false, "", "", "", 0, 5, "无法连接 api.trakt.tv，请检查网络后重试");
                     }
                     final TraktDeviceCodeResult snap = res;
                     a.ui.post(
@@ -947,10 +945,12 @@ final class TrackingRatingService {
                                         "");
                         if (http.statusCode == 200 && http.body.trim().startsWith("{")) {
                             JSONObject tok = new JSONObject(http.body);
-                            String accessToken = sanitizeTraktToken(tok.optString("access_token", ""));
+                            String accessToken =
+                                    sanitizeTraktToken(tok.optString("access_token", ""));
                             String refreshToken =
                                     sanitizeTraktToken(tok.optString("refresh_token", ""));
-                            long createdAt = tok.optLong("created_at", System.currentTimeMillis() / 1000L);
+                            long createdAt =
+                                    tok.optLong("created_at", System.currentTimeMillis() / 1000L);
                             long expiresIn = tok.optLong("expires_in", 86400L);
                             long expiresAtSec = createdAt + Math.max(3600L, expiresIn);
                             String username = fetchTraktUsernameSync(clientId, accessToken);
@@ -1050,10 +1050,7 @@ final class TrackingRatingService {
                                         .apply();
                                 out =
                                         new TraktVerifyResult(
-                                                true,
-                                                true,
-                                                user,
-                                                "Trakt 连接正常 · 已绑定 @" + user);
+                                                true, true, user, "Trakt 连接正常 · 已绑定 @" + user);
                             } else {
                                 out =
                                         new TraktVerifyResult(
@@ -1167,7 +1164,8 @@ final class TrackingRatingService {
                 () -> {
                     final List<CalendarEntry> out = new ArrayList<>();
                     Map<Integer, String> watching = new HashMap<>();
-                    // 1. User's personal Trakt watching calendar (or public airing fallback when only Client ID is set)
+                    // 1. User's personal Trakt watching calendar (or public airing fallback when
+                    // only Client ID is set)
                     String traktClient =
                             sanitizeTraktClientId(
                                     a.secretsPrefs().getString(Prefs.SECRET_TRAKT_CLIENT_ID, ""));
@@ -1184,10 +1182,10 @@ final class TrackingRatingService {
                                                     + weekStart()
                                                     + "/7?extended=full");
                             MdblistHttpResponse trResp =
-                                    executeTraktHttp(
-                                            "GET", calPath, null, traktClient, traktToken);
+                                    executeTraktHttp("GET", calPath, null, traktClient, traktToken);
                             if (trResp.statusCode == 401 && !traktToken.isEmpty()) {
-                                // Token revoked/expired without refresh secret: fallback to public calendar
+                                // Token revoked/expired without refresh secret: fallback to public
+                                // calendar
                                 trResp =
                                         executeTraktHttp(
                                                 "GET",
@@ -1201,7 +1199,10 @@ final class TrackingRatingService {
                             String raw = trResp.statusCode == 200 ? trResp.body : null;
                             if (raw != null && raw.startsWith("[")) {
                                 JSONArray arr = new JSONArray(raw);
-                                int cap = !traktToken.isEmpty() ? arr.length() : Math.min(28, arr.length());
+                                int cap =
+                                        !traktToken.isEmpty()
+                                                ? arr.length()
+                                                : Math.min(28, arr.length());
                                 for (int i = 0; i < cap; i++) {
                                     JSONObject row = arr.getJSONObject(i);
                                     JSONObject show = row.optJSONObject("show");

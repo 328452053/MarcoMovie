@@ -76,7 +76,8 @@ final class MobileGravityParallax {
                         return;
                     }
 
-                    // Ultra-gentle drift recentering so holding angle changes smoothly stay centered
+                    // Ultra-gentle drift recentering so holding angle changes smoothly stay
+                    // centered
                     baseGx += (rawGx - baseGx) * DRIFT_RECENTER_ALPHA;
                     baseGy += (rawGy - baseGy) * DRIFT_RECENTER_ALPHA;
 

@@ -2661,7 +2661,8 @@ final class MobileWalletCardDeck {
                         MobileIcons.create(a, MobileIcons.IC_SEARCH, 15.5f, p.textPrimary);
                 sIc.setStrokeWidthUnits(2.0f);
                 searchCircle.addView(
-                        sIc, new FrameLayout.LayoutParams(a.dp(15.5f), a.dp(15.5f), Gravity.CENTER));
+                        sIc,
+                        new FrameLayout.LayoutParams(a.dp(15.5f), a.dp(15.5f), Gravity.CENTER));
                 MobileMotion.bindTactilePress(searchCircle, 0.94f);
                 searchCircle.setOnClickListener(
                         v -> {
@@ -2941,8 +2942,7 @@ final class MobileWalletCardDeck {
                 cv.baseTiltXDeg = 0f;
                 cv.baseScaleX = poseScaleX;
 
-                boolean inViewport =
-                        isLifted || ((slotY + cardH) >= visMinY && slotY <= visMaxY);
+                boolean inViewport = isLifted || ((slotY + cardH) >= visMinY && slotY <= visMaxY);
                 if (!inViewport) {
                     if (cv.getVisibility() == View.VISIBLE) {
                         cv.setVisibility(View.INVISIBLE);
@@ -3750,7 +3750,8 @@ final class MobileWalletCardDeck {
                 float normalizedVel =
                         Math.max(
                                 -8.5f,
-                                Math.min(0f, -releaseVelocityYPx / Math.abs(returningStartOffsetY)));
+                                Math.min(
+                                        0f, -releaseVelocityYPx / Math.abs(returningStartOffsetY)));
                 pocketReturnSpring.setVelocity(normalizedVel);
             }
             applySingleReturningCardTransform();
@@ -3875,7 +3876,8 @@ final class MobileWalletCardDeck {
                 int n = mountedCards.size();
                 int pitch = computeWalletPitchPx(minPitchPx, maxPitchPx, nextSpread);
                 int desiredH = cardH + Math.max(0, n - 1) * pitch + a.dp(24);
-                boolean largeHeightDelta = Math.abs(desiredH - lastAppliedContainerHeight) >= a.dp(48);
+                boolean largeHeightDelta =
+                        Math.abs(desiredH - lastAppliedContainerHeight) >= a.dp(48);
                 applyLiveDeckTransforms(largeHeightDelta);
                 if (n > 1) {
                     int newDeckH = cardH + (n - 1) * pitch + a.dp(18);

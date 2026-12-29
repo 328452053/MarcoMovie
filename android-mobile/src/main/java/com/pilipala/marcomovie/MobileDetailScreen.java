@@ -407,7 +407,10 @@ final class MobileDetailScreen {
         if (!activeDoubanCategory.isEmpty()) {
             String dbCat = activeDoubanCategory.trim();
             if ("电影".equals(dbCat)) return "movie";
-            if ("电视剧".equals(dbCat) || "剧集".equals(dbCat) || "动漫".equals(dbCat) || "综艺".equals(dbCat)) {
+            if ("电视剧".equals(dbCat)
+                    || "剧集".equals(dbCat)
+                    || "动漫".equals(dbCat)
+                    || "综艺".equals(dbCat)) {
                 return "tv";
             }
         }
@@ -1024,7 +1027,8 @@ final class MobileDetailScreen {
                     hasPrePlayRect = true;
                 }
                 View titleSourceView =
-                        (artisticTitleView != null && artisticTitleView.getVisibility() == View.VISIBLE)
+                        (artisticTitleView != null
+                                        && artisticTitleView.getVisibility() == View.VISIBLE)
                                 ? artisticTitleView
                                 : titleView;
                 if (titleSourceView != null
@@ -1381,8 +1385,7 @@ final class MobileDetailScreen {
                     int rightTopPad =
                             playingInline ? (safeT + a.dp(14)) : (safeT + minTouch + a.dp(14));
                     int rightPadL = a.dp(tabletLandTwoPane ? 8 : 12);
-                    int rightPadR =
-                            Math.max(hMargin, safeR + a.dp(tabletLandTwoPane ? 18 : 12));
+                    int rightPadR = Math.max(hMargin, safeR + a.dp(tabletLandTwoPane ? 18 : 12));
                     lowerBody.setPadding(rightPadL, rightTopPad, rightPadR, safeB + a.dp(32));
                     episodeBleedLeftPx = rightPadL;
                     episodeBleedRightPx = rightPadR;
@@ -1602,8 +1605,10 @@ final class MobileDetailScreen {
                                     immersiveBackdrop, new FrameLayout.LayoutParams(-1, -1));
                         } else {
                             // On portrait phones, keep immersiveBackdrop attached (INVISIBLE) so
-                            // MobilePosterTransition can read its HD bitmap while PortraitBackdropView
-                            // renders one unified full-screen canvas with zero clip seam at y=heroH.
+                            // MobilePosterTransition can read its HD bitmap while
+                            // PortraitBackdropView
+                            // renders one unified full-screen canvas with zero clip seam at
+                            // y=heroH.
                             immersiveBackdrop.setVisibility(View.INVISIBLE);
                             stageFrame.addView(
                                     immersiveBackdrop,
@@ -1693,7 +1698,8 @@ final class MobileDetailScreen {
 
                     // Full-height poster-color canvas: keep lowerBody transparent while browsing so
                     // the poster's lower-edge hue extends seamlessly all the way to the bottom edge
-                    // (never washing out to stark theme white); in inline mini-player mode match the
+                    // (never washing out to stark theme white); in inline mini-player mode match
+                    // the
                     // same deep poster floor for a zero-flash morph.
                     final int deepPosterSurface =
                             portraitBackdrop != null
@@ -1780,11 +1786,13 @@ final class MobileDetailScreen {
                         inlineSheetRef[0].open(lowerBody, enteringInline && !reduced);
                         if (enteringInline && !reduced && capturedTitleOrigin) {
                             final View miniArtTarget =
-                                    companionHeader.findViewWithTag("mini-companion-artistic-title");
+                                    companionHeader.findViewWithTag(
+                                            "mini-companion-artistic-title");
                             final View morphTitleTarget =
                                     miniArtTarget != null
                                             ? miniArtTarget
-                                            : companionHeader.findViewWithTag("mini-companion-title");
+                                            : companionHeader.findViewWithTag(
+                                                    "mini-companion-title");
                             if (morphTitleTarget != null) {
                                 morphTitleTarget
                                         .getViewTreeObserver()
@@ -1808,8 +1816,7 @@ final class MobileDetailScreen {
                                                         float dy = capturedTitleCenterY - destCy;
                                                         float rawScale =
                                                                 Math.min(
-                                                                        capturedTitleW
-                                                                                / (float) dw,
+                                                                        capturedTitleW / (float) dw,
                                                                         capturedTitleH
                                                                                 / (float) dh);
                                                         float startScale =
@@ -4015,8 +4022,10 @@ final class MobileDetailScreen {
             int scrimBase = p.isDark ? dissolveTarget : diff.seamColor;
 
             // Full-height poster-extended cinema backdrop: poster stays anchored & 100% razor-sharp
-            // with ZERO frosted blur band, melts seamlessly into its real lower-edge hue at y = winH,
-            // and extends that poster color all the way to the very bottom edge (never turning white!).
+            // with ZERO frosted blur band, melts seamlessly into its real lower-edge hue at y =
+            // winH,
+            // and extends that poster color all the way to the very bottom edge (never turning
+            // white!).
             canvas.drawColor(diff.softMistColor);
 
             int winH = Math.max(1, posterWindowHeight);
@@ -5648,7 +5657,8 @@ final class MobileDetailScreen {
                 MobileIcons.create(a, MobileIcons.IC_CHEVRON_DOWN, 11.5f, p.textSecondary);
         final Runnable[] openRoutePopoverRef = {null};
 
-        // Top-right Tools Row: Icon-only circular Favorite button (hollow white heart -> solid red heart)
+        // Top-right Tools Row: Icon-only circular Favorite button (hollow white heart -> solid red
+        // heart)
         LinearLayout rightActionPill = a.row();
         rightActionPill.setGravity(Gravity.CENTER_VERTICAL);
         rightActionPill.setMinimumHeight(minTouchPx);
@@ -6349,7 +6359,8 @@ final class MobileDetailScreen {
                                                 + rawDir
                                                 + "|"
                                                 + activeTmdbCastCredits.size();
-                                if (sig.equals(lastCastFetchSig[0]) && castRow.getChildCount() > 0) {
+                                if (sig.equals(lastCastFetchSig[0])
+                                        && castRow.getChildCount() > 0) {
                                     return;
                                 }
                                 lastCastFetchSig[0] = sig;
@@ -6443,7 +6454,8 @@ final class MobileDetailScreen {
                                     descTv.setEllipsize(TextUtils.TruncateAt.END);
                                     synCard.addView(descTv, new LinearLayout.LayoutParams(-1, -2));
 
-                                    final TextView castTv = a.text(castRaw, 12f, DETAIL_INK_TERTIARY);
+                                    final TextView castTv =
+                                            a.text(castRaw, 12f, DETAIL_INK_TERTIARY);
                                     castTv.setTag("detail-cast-text");
                                     castTv.setHorizontallyScrolling(false);
                                     castTv.setPadding(0, a.dp(6), 0, 0);
@@ -6459,7 +6471,8 @@ final class MobileDetailScreen {
                                     LinearLayout toggleRow = a.row();
                                     toggleRow.setGravity(Gravity.CENTER_VERTICAL);
                                     toggleRow.setPadding(0, a.dp(6), 0, 0);
-                                    final TextView toggleHint = a.text("展开简介", 12f, DETAIL_INK_ACCENT);
+                                    final TextView toggleHint =
+                                            a.text("展开简介", 12f, DETAIL_INK_ACCENT);
                                     toggleHint.setTypeface(null, Typeface.BOLD);
                                     toggleRow.addView(toggleHint);
                                     final MobileIcons.IconView toggleChevron =
@@ -6497,8 +6510,7 @@ final class MobileDetailScreen {
                                                     castTv.setEllipsize(TextUtils.TruncateAt.END);
                                                 }
                                                 MobileMotion.crossfadeText(
-                                                        toggleHint,
-                                                        expanded[0] ? "收起简介" : "展开简介");
+                                                        toggleHint, expanded[0] ? "收起简介" : "展开简介");
                                                 float targetRot = expanded[0] ? 180f : 0f;
                                                 if (MobileMotion.isReduced(a)) {
                                                     toggleChevron.setRotation(targetRot);
@@ -9238,14 +9250,7 @@ final class MobileDetailScreen {
         MobileMotion.bindPress(seasonBtn, 0.96f);
         if (discoveredSeasons.size() > 1) {
             populateSmallSeasonDrawerButton(
-                    a,
-                    p,
-                    seasonBtn,
-                    site,
-                    video,
-                    curSeason,
-                    discoveredSeasons,
-                    discoveredLabels);
+                    a, p, seasonBtn, site, video, curSeason, discoveredSeasons, discoveredLabels);
             seasonBtn.setVisibility(View.VISIBLE);
         } else {
             seasonBtn.setVisibility(View.GONE);
@@ -9275,10 +9280,9 @@ final class MobileDetailScreen {
             final int dlEpIdx = Math.max(0, renderedActiveEpIdx);
             final String dlEpName = dlEp != null && dlEp.name != null ? dlEp.name : "";
             downloadIconBtn.setOnClickListener(
-                    v ->
-                            MobileDownloads.pick(
-                                    a, site, video, line, dlEp, dlEpIdx, dlEpName, true));
-            LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(iconBtnSize, iconBtnSize);
+                    v -> MobileDownloads.pick(a, site, video, line, dlEp, dlEpIdx, dlEpName, true));
+            LinearLayout.LayoutParams dlLp =
+                    new LinearLayout.LayoutParams(iconBtnSize, iconBtnSize);
             dlLp.leftMargin = a.dp(8);
             leftHeadingCluster.addView(downloadIconBtn, dlLp);
         }
@@ -9328,7 +9332,8 @@ final class MobileDetailScreen {
                                             MobileDetailScreen.show(a, site, video, video);
                                         }
                                     }));
-            LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(iconBtnSize, iconBtnSize);
+            LinearLayout.LayoutParams scLp =
+                    new LinearLayout.LayoutParams(iconBtnSize, iconBtnSize);
             if (multiEpisode) scLp.rightMargin = iconGap;
             headerRow.addView(scrapeIconBtn, scLp);
         }
@@ -9345,8 +9350,7 @@ final class MobileDetailScreen {
                         15f,
                         descending ? DETAIL_INK_ACCENT : DETAIL_INK_PRIMARY);
         sortIcon.setScaleY(descending ? -1f : 1f);
-        sortBtn.addView(
-                sortIcon, new FrameLayout.LayoutParams(a.dp(15), a.dp(15), Gravity.CENTER));
+        sortBtn.addView(sortIcon, new FrameLayout.LayoutParams(a.dp(15), a.dp(15), Gravity.CENTER));
         MobileMotion.bindTactilePress(sortBtn, 0.92f);
         sortBtn.setOnClickListener(
                 v -> {
@@ -9425,7 +9429,8 @@ final class MobileDetailScreen {
                             discoveredLabels);
                 });
         layoutToggleBtn.setVisibility(multiEpisode ? View.VISIBLE : View.GONE);
-        LinearLayout.LayoutParams layoutLp = new LinearLayout.LayoutParams(iconBtnSize, iconBtnSize);
+        LinearLayout.LayoutParams layoutLp =
+                new LinearLayout.LayoutParams(iconBtnSize, iconBtnSize);
         layoutLp.rightMargin = iconGap;
         headerRow.addView(layoutToggleBtn, layoutLp);
 
@@ -9469,8 +9474,7 @@ final class MobileDetailScreen {
                             sampleEp != null ? sampleEp.url : "",
                             video.remarks);
             LinearLayout specStrip =
-                    MobileMediaBadgePacks.createBadgeStrip(
-                            a, lineSpecBadges, null, 22, 6, true);
+                    MobileMediaBadgePacks.createBadgeStrip(a, lineSpecBadges, null, 22, 6, true);
             if (specStrip.getChildCount() > 0) {
                 HorizontalScrollView specScroll = new HorizontalScrollView(a);
                 specScroll.setTag("detail-media-badges");
@@ -9792,7 +9796,8 @@ final class MobileDetailScreen {
                 bodyHost.addView(compactGrid, new LinearLayout.LayoutParams(-1, -2));
             }
         } else if (curEpStyle == EP_STYLE_LIST && multiEpisode) {
-            // HarmonyOS Style 2: 图文详列 (Horizontal 1~4 Rows Strip OR Vertical 1~3 Cols Adaptive Rows)
+            // HarmonyOS Style 2: 图文详列 (Horizontal 1~4 Rows Strip OR Vertical 1~3 Cols Adaptive
+            // Rows)
             if (isHorizontalFlow) {
                 HorizontalScrollView hsv = new HorizontalScrollView(a);
                 hsv.setTag("detail-episodes-detail-list");
@@ -9890,7 +9895,8 @@ final class MobileDetailScreen {
                 bodyHost.addView(listRoot, new LinearLayout.LayoutParams(-1, -2));
             }
         } else {
-            // HarmonyOS Style 0: 剧照大卡 (Rounded-18 Outer Glass Card · Horizontal 1~4 Rows OR Vertical 1~3 Cols)
+            // HarmonyOS Style 0: 剧照大卡 (Rounded-18 Outer Glass Card · Horizontal 1~4 Rows OR
+            // Vertical 1~3 Cols)
             final boolean verticalStillGrid = (curEpFlow == EP_FLOW_VERTICAL && multiEpisode);
             final int stillCols =
                     verticalStillGrid
@@ -10241,10 +10247,7 @@ final class MobileDetailScreen {
                                 ? (total - g * 50) + " · " + Math.max(1, total - gEnd + 1)
                                 : gStart + " · " + gEnd;
                 TextView tab =
-                        a.text(
-                                label,
-                                12.5f,
-                                selectedGroup ? p.accentOnFill : DETAIL_INK_PRIMARY);
+                        a.text(label, 12.5f, selectedGroup ? p.accentOnFill : DETAIL_INK_PRIMARY);
                 tab.setTypeface(null, Typeface.BOLD);
                 tab.setPadding(a.dp(15), a.dp(6), a.dp(15), a.dp(6));
                 tab.setBackground(
@@ -10980,7 +10983,8 @@ final class MobileDetailScreen {
             item.setTag("detail-cast-nameplate-" + ci);
             item.setGravity(Gravity.CENTER_HORIZONTAL);
 
-            // Outer Luxury Stadium Nameplate Bezel (metallic specular glass rim + dark matting groove)
+            // Outer Luxury Stadium Nameplate Bezel (metallic specular glass rim + dark matting
+            // groove)
             final FrameLayout stadiumBezel = new FrameLayout(a);
             stadiumBezel.setTag("detail-cast-bezel-" + ci);
             stadiumBezel.setBackground(new ActorNameplateRimDrawable(a));
@@ -11011,7 +11015,8 @@ final class MobileDetailScreen {
             portraitImg.setScaleType(ImageView.ScaleType.CENTER_CROP);
             portraitCore.addView(portraitImg, new FrameLayout.LayoutParams(-1, -1));
 
-            // Optical depth sheen + soft bottom framing vignette so bright studio portraits sit recessed
+            // Optical depth sheen + soft bottom framing vignette so bright studio portraits sit
+            // recessed
             View portraitDepthGlaze = new View(a);
             portraitDepthGlaze.setBackground(
                     new GradientDrawable(
@@ -11102,7 +11107,8 @@ final class MobileDetailScreen {
      * combines a frosted titanium outer fill, diagonal specular highlight rim stroke, and recessed
      * inner shadow bevel with zero offscreen bitmap allocations.
      */
-    private static final class ActorNameplateRimDrawable extends android.graphics.drawable.Drawable {
+    private static final class ActorNameplateRimDrawable
+            extends android.graphics.drawable.Drawable {
         private final float strokeOuterPx;
         private final float strokeInnerPx;
         private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -11158,7 +11164,11 @@ final class MobileDetailScreen {
             float r = Math.min(rect.width(), rect.height()) * 0.5f;
             canvas.drawRoundRect(rect, r, r, fillPaint);
             canvas.drawRoundRect(outerStrokeRect, r, r, outerRimPaint);
-            canvas.drawRoundRect(innerStrokeRect, Math.max(0f, r - strokeOuterPx), Math.max(0f, r - strokeOuterPx), innerBevelPaint);
+            canvas.drawRoundRect(
+                    innerStrokeRect,
+                    Math.max(0f, r - strokeOuterPx),
+                    Math.max(0f, r - strokeOuterPx),
+                    innerBevelPaint);
         }
 
         @Override
@@ -11220,9 +11230,7 @@ final class MobileDetailScreen {
         tile.setMinimumHeight(a.dp(42));
         tile.setPadding(a.dp(6), a.dp(10), a.dp(6), a.dp(10));
         tile.setBackground(
-                isCurrent
-                        ? MobileTheme.accentPillBg(a, 12f)
-                        : detailPosterChipBg(a, false, 12f));
+                isCurrent ? MobileTheme.accentPillBg(a, 12f) : detailPosterChipBg(a, false, 12f));
         MobileMotion.bindTactilePress(tile, 0.96f);
         tile.setOnClickListener(
                 v -> {
@@ -11572,11 +11580,7 @@ final class MobileDetailScreen {
         LinearLayout root = a.vertical();
         root.setTag("mini-title-size-config");
 
-        TextView desc =
-                a.text(
-                        "调节小窗播放页下半部分的剧集艺术字高度，调整后立即生效并自动记忆。",
-                        12.5f,
-                        p.textSecondary);
+        TextView desc = a.text("调节小窗播放页下半部分的剧集艺术字高度，调整后立即生效并自动记忆。", 12.5f, p.textSecondary);
         desc.setPadding(a.dp(2), 0, a.dp(2), a.dp(10));
         root.addView(desc);
 
@@ -11608,7 +11612,8 @@ final class MobileDetailScreen {
         previewPill.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
         previewPill.setBackground(a.bg(0x30FFFFFF, 999));
         previewRow.addView(previewPill, new LinearLayout.LayoutParams(-2, -2));
-        previewBox.addView(previewRow, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL));
+        previewBox.addView(
+                previewRow, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL));
         LinearLayout.LayoutParams pvLp = new LinearLayout.LayoutParams(-1, a.dp(104));
         pvLp.bottomMargin = a.dp(12);
         root.addView(previewBox, pvLp);
@@ -11643,13 +11648,7 @@ final class MobileDetailScreen {
                     float density = Math.max(1f, a.getResources().getDisplayMetrics().density);
                     int[] b = computeMiniCompanionTitleBoundsPx(s, a.windowWidth(), density);
                     previewArt.configureLayout(
-                            Math.min(b[0], a.dp(210)),
-                            b[1],
-                            false,
-                            true,
-                            true,
-                            b[2] / 1000f,
-                            true);
+                            Math.min(b[0], a.dp(210)), b[1], false, true, true, b[2] / 1000f, true);
                     previewArt.requestLayout();
                     for (int i = 0; i < presets.length; i++) {
                         boolean sel = Math.abs(s - presets[i]) <= 6;
@@ -11739,8 +11738,7 @@ final class MobileDetailScreen {
         root.addView(resetBtn, new LinearLayout.LayoutParams(-1, -2));
 
         refreshPreview.run();
-        MobileBottomSheet.show(
-                a, "小窗播放页艺术字大小", "支持快捷档位或 80%–160% 精细调节", null, null, root, true);
+        MobileBottomSheet.show(a, "小窗播放页艺术字大小", "支持快捷档位或 80%–160% 精细调节", null, null, root, true);
     }
 
     /**

@@ -2455,8 +2455,7 @@ final class MobileRootShell {
             miniMedallion.setBackground(
                     new MobileTheme.SculptedActionDrawable(p.isDark, false, p.accent, stroke));
             UiCompat.setElevation(miniMedallion, a.dp(p.isDark ? 1.5f : 2.5f));
-            collapsedSearchIcon =
-                    MobileIcons.create(a, MobileIcons.IC_SEARCH, 18f, p.textPrimary);
+            collapsedSearchIcon = MobileIcons.create(a, MobileIcons.IC_SEARCH, 18f, p.textPrimary);
             collapsedSearchIcon.setStrokeWidthUnits(1.9f);
             miniMedallion.addView(
                     collapsedSearchIcon,
@@ -4246,8 +4245,7 @@ final class MobileRootShell {
             View targetBtn = searchBubbleMedallion != null ? searchBubbleMedallion : sb;
             targetBtn.setBackground(
                     new MobileTheme.SculptedActionDrawable(p.isDark, sSel, p.accent, actionStroke));
-            UiCompat.setElevation(
-                    targetBtn, a.dp(sSel ? 4f : (p.isDark ? 1.5f : 2.5f)));
+            UiCompat.setElevation(targetBtn, a.dp(sSel ? 4f : (p.isDark ? 1.5f : 2.5f)));
             if (searchBubbleIcon != null) {
                 searchBubbleIcon.setTint(sSel ? p.accentOnFill : p.textPrimary);
                 searchBubbleIcon.setFilled(sSel);
@@ -4262,8 +4260,7 @@ final class MobileRootShell {
             View targetBtn = collapsedSearchMedallion != null ? collapsedSearchMedallion : csb;
             targetBtn.setBackground(
                     new MobileTheme.SculptedActionDrawable(p.isDark, sSel, p.accent, actionStroke));
-            UiCompat.setElevation(
-                    targetBtn, a.dp(sSel ? 4f : (p.isDark ? 1.5f : 2.5f)));
+            UiCompat.setElevation(targetBtn, a.dp(sSel ? 4f : (p.isDark ? 1.5f : 2.5f)));
             if (collapsedSearchIcon != null) {
                 collapsedSearchIcon.setTint(sSel ? p.accentOnFill : p.textPrimary);
                 collapsedSearchIcon.setFilled(sSel);
@@ -4656,8 +4653,7 @@ final class MobileRootShell {
         String[] labels = new String[cfgSites.size()];
         for (int i = 0; i < cfgSites.size(); i++) {
             Cms.Site cs = cfgSites.get(i);
-            labels[i] =
-                    (cs.name == null || cs.name.trim().isEmpty()) ? cs.key : cs.name.trim();
+            labels[i] = (cs.name == null || cs.name.trim().isEmpty()) ? cs.key : cs.name.trim();
         }
         MobileBottomSheet.showPicker(
                 a,
@@ -4721,9 +4717,7 @@ final class MobileRootShell {
         }
         if (target != null) {
             a.prefs.edit().putString(Prefs.SELECTED_SITE, target.key).apply();
-            if (shell != null
-                    && shell.shellRoot != null
-                    && UiCompat.isAttached(shell.shellRoot)) {
+            if (shell != null && shell.shellRoot != null && UiCompat.isAttached(shell.shellRoot)) {
                 shell.activeSite = target;
                 shell.switchTab(TAB_HOME, true);
             } else {

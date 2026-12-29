@@ -244,7 +244,11 @@ final class MobileImmersiveBackdropView extends View {
             boolean newIsTextless) {
         if (generation != bindGeneration) return false;
         if (bmp == null || bmp.isRecycled()) return false;
-        if (newIsTextless && !preferLandscape && !isLandscape && bmp.getWidth() >= 480 && bmp.getHeight() >= 640) {
+        if (newIsTextless
+                && !preferLandscape
+                && !isLandscape
+                && bmp.getWidth() >= 480
+                && bmp.getHeight() >= 640) {
             return true;
         }
         int curW = 0;

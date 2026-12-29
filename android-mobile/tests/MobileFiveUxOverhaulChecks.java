@@ -543,15 +543,9 @@ public final class MobileFiveUxOverhaulChecks {
                         && MobileWebLivePlayer.shouldBlockNonEssentialSubResource(
                                 "https://img.example/banner/hero.jpg?w=1200", pageUrl, false, noAds)
                         && MobileWebLivePlayer.shouldBlockNonEssentialSubResource(
-                                "https://beacon.tracker.example/stat.js?abc",
-                                pageUrl,
-                                false,
-                                noAds)
+                                "https://beacon.tracker.example/stat.js?abc", pageUrl, false, noAds)
                         && MobileWebLivePlayer.shouldBlockNonEssentialSubResource(
-                                "https://sensorsdata.example/g/collect?v=2",
-                                pageUrl,
-                                false,
-                                noAds)
+                                "https://sensorsdata.example/g/collect?v=2", pageUrl, false, noAds)
                         && !MobileWebLivePlayer.shouldBlockNonEssentialSubResource(
                                 pageUrl, pageUrl, true, noAds)
                         && !MobileWebLivePlayer.shouldBlockNonEssentialSubResource(

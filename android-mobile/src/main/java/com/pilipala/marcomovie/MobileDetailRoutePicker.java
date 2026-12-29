@@ -816,7 +816,8 @@ final class MobileDetailRoutePicker {
     private static final Pattern WORK_MOVIE_PATTERN =
             Pattern.compile(
                     "(?i)(?:电影|剧情片|动作片|喜剧片|爱情片|科幻片|恐怖片|战争片|灾难片|悬疑片|武侠片|古装片|犯罪片|奇幻片|冒险片|惊悚片|纪录片|蓝光电影|院线电影)");
-    private static final Pattern FOUR_DIGIT_YEAR_PATTERN = Pattern.compile("\\b((?:19|20)\\d{2})\\b");
+    private static final Pattern FOUR_DIGIT_YEAR_PATTERN =
+            Pattern.compile("\\b((?:19|20)\\d{2})\\b");
 
     /**
      * Pure-JVM work media-kind classifier separating Anime, Live-Action TV Drama, Movie, and
@@ -1419,8 +1420,7 @@ final class MobileDetailRoutePicker {
             final DepotState st = stateFor(depotId);
             if (st == null) return;
             List<CuratedSourceRace.Match> cachedMatches =
-                    CuratedSourceRace.getAllCached(
-                            context.engineEpoch, st.option.id, targetVideo);
+                    CuratedSourceRace.getAllCached(context.engineEpoch, st.option.id, targetVideo);
             if (cachedMatches.isEmpty()) return;
             boolean added = false;
             for (CuratedSourceRace.Match cm : cachedMatches) {
@@ -1460,8 +1460,7 @@ final class MobileDetailRoutePicker {
 
             // Hydrate multi-match cache immediately for 0ms visual feedback
             List<CuratedSourceRace.Match> cachedMatches =
-                    CuratedSourceRace.getAllCached(
-                            context.engineEpoch, st.option.id, targetVideo);
+                    CuratedSourceRace.getAllCached(context.engineEpoch, st.option.id, targetVideo);
             if (!cachedMatches.isEmpty()) {
                 for (CuratedSourceRace.Match cm : cachedMatches) {
                     if (cm == null
@@ -1703,9 +1702,7 @@ final class MobileDetailRoutePicker {
                                                                     a.config)
                                                             == null) {
                                                 CuratedSourceRace.putCached(
-                                                        context.engineEpoch,
-                                                        targetVideo,
-                                                        match);
+                                                        context.engineEpoch, targetVideo, match);
                                             }
                                         }
                                         boolean eligibleToApply =
