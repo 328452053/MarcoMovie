@@ -120,6 +120,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: MarcoMovie-AppleTV-IPA
+          retention-days: 1
           path: |
             flutter/dist/*.ipa
             flutter/dist/*.sha256
