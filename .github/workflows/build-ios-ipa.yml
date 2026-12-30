@@ -118,6 +118,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: MarcoMovie-iOS-iPadOS-IPA
+          retention-days: 1
           if-no-files-found: error
           path: |
             ios/dist/MarcoMovie-*-ios-unsigned.ipa
