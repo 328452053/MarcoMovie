@@ -664,9 +664,12 @@ class JellyfinLibrary {
           'UserId': user,
           if (sid.isNotEmpty) 'MediaSourceId': sid,
           'IsPlayback': true,
+          'AutoOpenLiveStream': false,
           'EnableDirectPlay': true,
           'EnableDirectStream': true,
           'EnableTranscoding': true,
+          'MaxStreamingBitrate': EmbyLibrary.directPlayMaxBitrate,
+          'DeviceProfile': EmbyLibrary.directPlayDeviceProfile(),
         },
       );
       final sources = (info['MediaSources'] as List? ?? const [])
@@ -678,35 +681,68 @@ class JellyfinLibrary {
           (sources.isNotEmpty ? sources.first : null);
       final session = info['PlaySessionId']?.toString() ?? '';
       if (chosen != null) {
+        final sourceId = chosen['Id']?.toString() ?? sid;
         final rawPath = (chosen['Path']?.toString() ?? '').trim();
-        if (chosen['SupportsDirectPlay'] == true &&
-            (rawPath.toLowerCase().startsWith('http://') ||
-                rawPath.toLowerCase().startsWith('https://'))) {
-          final pathUri = Uri.tryParse(rawPath);
-          final outHeaders = <String, String>{};
-          final reqHeaders = chosen['RequiredHttpHeaders'];
-          if (reqHeaders is Map) {
-            reqHeaders.forEach((k, v) {
-              final ks = k?.toString() ?? '';
-              final vs = v?.toString() ?? '';
-              if (ks.isNotEmpty && vs.isNotEmpty) outHeaders[ks] = vs;
-            });
-          }
-          if (pathUri != null && pathUri.origin == base.origin) {
-            outHeaders.addAll(headers);
-          }
-          return CmsEpisode(name: episode.name, url: rawPath, headers: outHeaders);
+        final rawDirectStream =
+            (chosen['DirectStreamUrl']?.toString() ?? '').trim();
+        final extDirectStream =
+            EmbyLibrary.parseClientReachableHttpUri(base, rawDirectStream);
+        final directPlayUri =
+            (extDirectStream != null && extDirectStream.origin != base.origin)
+                ? extDirectStream
+                : EmbyLibrary.parseClientReachableHttpUri(base, rawPath);
+        if (directPlayUri != null) {
+          return CmsEpisode(
+            name: episode.name,
+            url: directPlayUri.toString(),
+            headers: EmbyLibrary.buildDirectPlayHeaders(
+              chosen,
+              sameOrigin: directPlayUri.origin == base.origin,
+              sameOriginHeaders: headers,
+            ),
+          );
         }
         final direct = chosen['SupportsDirectStream'] == true ||
-            chosen['SupportsDirectPlay'] == true;
+            chosen['SupportsDirectPlay'] == true ||
+            rawDirectStream.isNotEmpty;
+        if (direct && rawDirectStream.isNotEmpty) {
+          try {
+            final cand = EmbyLibrary.resolveServerMediaUri(
+              base,
+              rawDirectStream,
+            );
+            if (cand.origin == base.origin && cand.userInfo.isEmpty) {
+              final query = Map<String, String>.from(cand.queryParameters)
+                ..removeWhere(
+                  (k, _) => ['api_key', 'x-emby-token'].contains(k.toLowerCase()),
+                );
+              query.putIfAbsent('MediaSourceId', () => sourceId);
+              if (session.isNotEmpty) {
+                query.putIfAbsent('PlaySessionId', () => session);
+              }
+              query.putIfAbsent('DeviceId', () => device);
+              return CmsEpisode(
+                name: episode.name,
+                url: cand.replace(queryParameters: query, fragment: '').toString(),
+                headers: EmbyLibrary.buildDirectPlayHeaders(
+                  chosen,
+                  sameOrigin: true,
+                  sameOriginHeaders: headers,
+                ),
+              );
+            }
+          } catch (_) {}
+        }
         final transcode = chosen['TranscodingUrl']?.toString() ?? '';
         if (!direct && transcode.isNotEmpty) {
-          final uri = Uri.parse('${base.toString()}/').resolve(transcode);
-          return CmsEpisode(name: episode.name, url: uri.toString(), headers: headers);
+          final uri = EmbyLibrary.resolveServerMediaUri(base, transcode);
+          if (uri.origin == base.origin && uri.userInfo.isEmpty) {
+            return CmsEpisode(name: episode.name, url: uri.toString(), headers: headers);
+          }
         }
         final stream = _url('/Videos/$id/stream', {
           'Static': 'true',
-          'MediaSourceId': chosen['Id']?.toString() ?? sid,
+          'MediaSourceId': sourceId,
           if (session.isNotEmpty) 'PlaySessionId': session,
           'DeviceId': device,
         });

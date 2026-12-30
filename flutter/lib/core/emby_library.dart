@@ -971,6 +971,142 @@ class EmbyLibrary {
     ]);
   }
 
+  static const int directPlayMaxBitrate = 1000000000;
+
+  static const List<String> _directPlaySubtitles = <String>[
+    'srt', 'subrip', 'ass', 'ssa', 'vtt', 'webvtt', 'pgs', 'pgssub',
+    'dvdsub', 'dvbsub', 'mov_text', 'tx3g', 'smi', 'sub', 'idx',
+  ];
+
+  /// Broad DirectPlay + Subtitle profile so Emby/Jellyfin never falls back to NAS
+  /// transcoding on unprobed .strm files, embedded subtitles, or high-bitrate remuxes.
+  static Map<String, dynamic> directPlayDeviceProfile() => <String, dynamic>{
+    'Name': 'Marco Movie',
+    'MaxStreamingBitrate': directPlayMaxBitrate,
+    'DirectPlayProfiles': <Map<String, dynamic>>[
+      <String, dynamic>{
+        'Type': 'Video',
+        'Container':
+            'mp4,m4v,mkv,matroska,mov,ts,mpegts,m2ts,webm,avi,flv,wmv,rmvb,hls,m3u8,strm,iso',
+        'VideoCodec': 'h264,hevc,h265,vp9,av1,mpeg4,mpeg2video,vc1,dvhe,dvh1',
+        'AudioCodec':
+            'aac,mp3,mp2,ac3,eac3,ec3,dts,dca,truehd,mlp,flac,alac,opus,pcm,pcm_s16le,pcm_s24le,pcm_bluray,vorbis',
+      },
+      // Wildcard allows unprobed .strm / exotic codecs to DirectPlay instead of NAS transcode.
+      <String, dynamic>{'Type': 'Video'},
+    ],
+    'TranscodingProfiles': <Map<String, dynamic>>[
+      <String, dynamic>{
+        'Type': 'Video',
+        'Container': 'ts',
+        'Protocol': 'hls',
+        'VideoCodec': 'h264',
+        'AudioCodec': 'aac',
+        'Context': 'Streaming',
+        'MaxAudioChannels': '2',
+        'MinSegments': 1,
+      },
+    ],
+    'SubtitleProfiles': <Map<String, dynamic>>[
+      for (final fmt in _directPlaySubtitles) ...[
+        <String, dynamic>{'Format': fmt, 'Method': 'Embed'},
+        <String, dynamic>{'Format': fmt, 'Method': 'External'},
+      ],
+    ],
+  };
+
+  static bool _isLoopbackHost(String host) {
+    var h = host.trim().toLowerCase();
+    if (h.startsWith('[') && h.endsWith(']')) {
+      h = h.substring(1, h.length - 1);
+    }
+    return h == 'localhost' ||
+        h == '0.0.0.0' ||
+        h == '::1' ||
+        h == '0:0:0:0:0:0:0:1' ||
+        h.startsWith('127.');
+  }
+
+  static Uri? parseClientReachableHttpUri(Uri serverBase, String raw) {
+    final trimmed = raw.trim();
+    final lower = trimmed.toLowerCase();
+    if (!(lower.startsWith('http://') || lower.startsWith('https://'))) {
+      return null;
+    }
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || uri.host.isEmpty || uri.userInfo.isNotEmpty) return null;
+    if (uri.origin == serverBase.origin) return uri;
+    if (_isLoopbackHost(uri.host)) {
+      return _isLoopbackHost(serverBase.host) ? uri : null;
+    }
+    // Skip NAS-local single-label Docker hostnames (no dot) unless client already talks to
+    // that host.
+    if (!uri.host.contains('.') && !uri.host.contains(':')) {
+      return uri.host.toLowerCase() == serverBase.host.toLowerCase()
+          ? uri
+          : null;
+    }
+    return uri;
+  }
+
+  static Map<String, String> buildDirectPlayHeaders(
+    Map source, {
+    required bool sameOrigin,
+    required Map<String, String> sameOriginHeaders,
+  }) {
+    final out = <String, String>{};
+    final reqHeaders = source['RequiredHttpHeaders'];
+    if (reqHeaders is Map) {
+      reqHeaders.forEach((k, v) {
+        final ks = k?.toString() ?? '';
+        final vs = v?.toString() ?? '';
+        if (ks.isEmpty || vs.isEmpty) return;
+        final lk = ks.toLowerCase();
+        if (!sameOrigin &&
+            (lk == 'x-emby-token' ||
+                lk == 'x-emby-authorization' ||
+                lk == 'authorization')) {
+          return;
+        }
+        out[ks] = vs;
+      });
+    }
+    if (sameOrigin) {
+      out.addAll(sameOriginHeaders);
+    }
+    return out;
+  }
+
+  static Uri resolveServerMediaUri(Uri serverBase, String raw) {
+    final trimmed = raw.trim();
+    final lower = trimmed.toLowerCase();
+    if (lower.startsWith('http://') || lower.startsWith('https://')) {
+      return Uri.parse(trimmed);
+    }
+    if (serverBase.path.isNotEmpty &&
+        trimmed.startsWith('/') &&
+        !trimmed.startsWith('//')) {
+      final bpLower = serverBase.path.toLowerCase();
+      if (!lower.startsWith('$bpLower/')) {
+        if (lower.startsWith('/emby/') && bpLower.endsWith('/emby')) {
+          final proxyPrefix = serverBase.path.substring(
+            0,
+            serverBase.path.length - 5,
+          );
+          if (proxyPrefix.isNotEmpty) {
+            return serverBase.resolve('$proxyPrefix$trimmed');
+          }
+        }
+        return Uri.parse('${serverBase.toString()}/')
+            .resolve(trimmed.substring(1));
+      }
+    }
+    if (trimmed.startsWith('/')) {
+      return serverBase.resolve(trimmed);
+    }
+    return Uri.parse('${serverBase.toString()}/').resolve(trimmed);
+  }
+
   Future<CmsEpisode> resolve(CmsEpisode episode) async {
     final p = Uri.parse(episode.url).queryParameters;
     final id = p['id'] ?? '';
@@ -988,31 +1124,8 @@ class EmbyLibrary {
         'EnableDirectPlay': true,
         'EnableDirectStream': true,
         'EnableTranscoding': true,
-        'MaxStreamingBitrate': 120000000,
-        'DeviceProfile': {
-          'Name': 'Marco Movie',
-          'MaxStreamingBitrate': 120000000,
-          'DirectPlayProfiles': [
-            {
-              'Type': 'Video',
-              'Container': 'mp4,m4v,mkv,mov,ts,m2ts,webm,avi,flv',
-              'VideoCodec': 'h264,hevc,h265,vp9,av1,mpeg4,mpeg2video,vc1',
-              'AudioCodec': 'aac,mp3,ac3,eac3,dts,truehd,flac,alac,opus,pcm,vorbis',
-            },
-          ],
-          'TranscodingProfiles': [
-            {
-              'Type': 'Video',
-              'Container': 'ts',
-              'Protocol': 'hls',
-              'VideoCodec': 'h264',
-              'AudioCodec': 'aac',
-              'Context': 'Streaming',
-              'MaxAudioChannels': '2',
-              'MinSegments': 1,
-            },
-          ],
-        },
+        'MaxStreamingBitrate': directPlayMaxBitrate,
+        'DeviceProfile': directPlayDeviceProfile(),
       },
     );
     if ((info['ErrorCode']?.toString() ?? '').isNotEmpty) {
@@ -1034,39 +1147,45 @@ class EmbyLibrary {
     }
     final session = info['PlaySessionId']?.toString() ?? '';
     if (session.isEmpty) throw const FormatException('Emby 播放会话缺失');
+    final sameOriginHeaders = {'X-Emby-Token': token};
+    final rawSourcePath = (source['Path']?.toString() ?? '').trim();
+    final rawDirectStream =
+        (source['DirectStreamUrl']?.toString() ?? '').trim();
+    // 1. External 302/CDN DirectStreamUrl or client-reachable .strm HTTP(S) Path bypasses NAS.
+    final extDirectStream = parseClientReachableHttpUri(base, rawDirectStream);
+    final directPlayUri =
+        (extDirectStream != null && extDirectStream.origin != base.origin)
+            ? extDirectStream
+            : parseClientReachableHttpUri(base, rawSourcePath);
+    if (directPlayUri != null) {
+      return CmsEpisode(
+        name: episode.name,
+        url: directPlayUri.toString(),
+        headers: buildDirectPlayHeaders(
+          source,
+          sameOrigin: directPlayUri.origin == base.origin,
+          sameOriginHeaders: sameOriginHeaders,
+        ),
+        playbackSession: {
+          'ItemId': id,
+          'MediaSourceId': sourceId,
+          'PlaySessionId': session,
+          'PlayMethod': 'DirectPlay',
+          'CanSeek': true,
+        },
+        sourceSeasonNumber: episode.sourceSeasonNumber,
+        sourceEpisodeNumber: episode.sourceEpisodeNumber,
+        sourceItemId:
+            episode.sourceItemId.isNotEmpty ? episode.sourceItemId : id,
+        originalFileName: episode.originalFileName,
+        directoryPath: episode.directoryPath,
+        containerTags: episode.containerTags,
+      );
+    }
     final direct =
         source['SupportsDirectStream'] == true ||
-        source['SupportsDirectPlay'] == true;
-    final sourceProtocol =
-        (source['Protocol']?.toString() ?? '').trim().toLowerCase();
-    final rawSourcePath = (source['Path']?.toString() ?? '').trim();
-    if (direct && sourceProtocol == 'http' && rawSourcePath.isNotEmpty) {
-      final externalUri = Uri.tryParse(rawSourcePath);
-      if (externalUri != null &&
-          ['http', 'https'].contains(externalUri.scheme.toLowerCase()) &&
-          externalUri.host.isNotEmpty &&
-          externalUri.origin != base.origin) {
-        return CmsEpisode(
-          name: episode.name,
-          url: externalUri.toString(),
-          headers: const <String, String>{},
-          playbackSession: {
-            'ItemId': id,
-            'MediaSourceId': sourceId,
-            'PlaySessionId': session,
-            'PlayMethod': 'DirectPlay',
-            'CanSeek': true,
-          },
-          sourceSeasonNumber: episode.sourceSeasonNumber,
-          sourceEpisodeNumber: episode.sourceEpisodeNumber,
-          sourceItemId:
-              episode.sourceItemId.isNotEmpty ? episode.sourceItemId : id,
-          originalFileName: episode.originalFileName,
-          directoryPath: episode.directoryPath,
-          containerTags: episode.containerTags,
-        );
-      }
-    }
+        source['SupportsDirectPlay'] == true ||
+        rawDirectStream.isNotEmpty;
     if (!direct &&
         (source['SupportsTranscoding'] != true ||
             (source['TranscodingUrl']?.toString() ?? '').isEmpty)) {
@@ -1079,23 +1198,31 @@ class EmbyLibrary {
     };
     Uri stream;
     if (direct) {
-      stream = _url('/Videos/$id/stream', {...parameters, 'Static': 'true'});
-    } else {
-      final raw = source['TranscodingUrl'].toString().trim();
-      if (raw.startsWith('http://') || raw.startsWith('https://')) {
-        stream = Uri.parse(raw);
-      } else if (base.path.isNotEmpty &&
-          raw.startsWith('/') &&
-          !raw.startsWith('${base.path}/')) {
-        stream = Uri.parse('${base.toString()}/').resolve(raw.substring(1));
-      } else if (raw.startsWith('/')) {
-        stream = base.resolve(raw);
-      } else {
-        stream = Uri.parse('${base.toString()}/').resolve(raw);
+      Uri? resolvedDirect;
+      if (rawDirectStream.isNotEmpty) {
+        try {
+          final cand = resolveServerMediaUri(base, rawDirectStream);
+          if (cand.origin == base.origin && cand.userInfo.isEmpty) {
+            final query = Map<String, String>.from(cand.queryParameters)
+              ..removeWhere(
+                (k, _) => ['api_key', 'x-emby-token'].contains(k.toLowerCase()),
+              );
+            for (final e in parameters.entries) {
+              query.putIfAbsent(e.key, () => e.value);
+            }
+            resolvedDirect = cand.replace(queryParameters: query, fragment: '');
+          }
+        } catch (_) {}
       }
+      stream = resolvedDirect ??
+          _url('/Videos/$id/stream', {...parameters, 'Static': 'true'});
+    } else {
+      stream = resolveServerMediaUri(base, source['TranscodingUrl'].toString());
       if (stream.origin != base.origin ||
           stream.userInfo.isNotEmpty ||
-          !stream.path.startsWith('${base.path}/Videos/')) {
+          !stream.path.toLowerCase().startsWith(
+            '${base.path.toLowerCase()}/videos/',
+          )) {
         throw const FormatException('Emby 转码地址与服务器不匹配');
       }
       final query = Map<String, String>.from(stream.queryParameters)
@@ -1110,7 +1237,13 @@ class EmbyLibrary {
     return CmsEpisode(
       name: episode.name,
       url: stream.toString(),
-      headers: {'X-Emby-Token': token},
+      headers: direct
+          ? buildDirectPlayHeaders(
+              source,
+              sameOrigin: true,
+              sameOriginHeaders: sameOriginHeaders,
+            )
+          : sameOriginHeaders,
       playbackSession: {
         'ItemId': id,
         'MediaSourceId': sourceId,

@@ -344,4 +344,116 @@ void main() {
       expect(resolved.url, contains('http://127.0.0.1:${server.port}/Videos/m4k/stream'));
     },
   );
+
+  test(
+    'Emby .strm 302 avoids NAS transcoding via wildcard/subtitle profile, HTTP Path, and DirectStreamUrl',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final root = 'http://127.0.0.1:${server.port}/media';
+      Map<String, dynamic>? seenProfile;
+      int? seenBitrate;
+      server.listen((r) async {
+        final path = r.uri.path;
+        final out = r.response;
+        Object body = {};
+        if (path == '/media/emby/Users/AuthenticateByName') {
+          body = {
+            'AccessToken': 'strm-token',
+            'User': {'Id': 'u1'},
+          };
+        } else if (path.endsWith('/Views')) {
+          body = {
+            'Items': [
+              {'Name': 'STRM', 'Id': 'v1'},
+            ],
+          };
+        } else if (path.endsWith('/System/Info/Public')) {
+          body = {'ServerName': 'StrmNAS', 'Id': 'srv-strm'};
+        } else if (path.endsWith('/PlaybackInfo')) {
+          final input = jsonDecode(await utf8.decoder.bind(r).join()) as Map<String, dynamic>;
+          seenProfile = input['DeviceProfile'] as Map<String, dynamic>?;
+          seenBitrate = input['MaxStreamingBitrate'] as int?;
+          final src = input['MediaSourceId']?.toString() ?? 'strm302';
+          final media = <String, dynamic>{
+            'Id': src,
+            'SupportsDirectPlay': false,
+            'SupportsDirectStream': false,
+            'SupportsTranscoding': true,
+            'TranscodingUrl': 'Videos/e1/master.m3u8?VideoCodec=h264',
+          };
+          if (src == 'strm302') {
+            media['Protocol'] = 'Http';
+            media['Container'] = 'strm';
+            media['Path'] = 'https://strm.example/302/movie.mkv';
+            media['RequiredHttpHeaders'] = {
+              'User-Agent': 'StrmAgent/1.0',
+              'X-Emby-Token': 'must-not-leak',
+            };
+          } else if (src == 'strm-same-origin') {
+            media['Path'] = 'http://127.0.0.1:${server.port}/d/movie.mkv';
+          } else if (src == 'strm-docker') {
+            media['Protocol'] = 'Http';
+            media['Path'] = 'http://x:5244/d/movie.mkv';
+            media['SupportsDirectStream'] = true;
+            media['DirectStreamUrl'] = '/videos/e1/original.mkv?Static=true&api_key=obsolete';
+          } else if (src == 'direct-ext') {
+            media['Path'] = '/mnt/alist/movie.mkv';
+            media['SupportsDirectStream'] = true;
+            media['DirectStreamUrl'] = 'https://cdn.example/302/direct.mkv';
+          }
+          body = {'PlaySessionId': 'ps-$src', 'MediaSources': [media]};
+        } else {
+          out.statusCode = 404;
+        }
+        out.write(jsonEncode(body));
+        await out.close();
+      });
+
+      final entry = await EmbyLibrary.login(
+        root,
+        'user',
+        'pass',
+        group: '默认分组',
+        isPrivate: false,
+      );
+      final store = await StorageService.init();
+      await store.upsertSubscriptions([entry]);
+      final site = store.loadSavedConfig()!.supportedSites.single;
+      final lib = await EmbyLibrary.open(site);
+
+      CmsEpisode epFor(String src) =>
+          CmsEpisode(name: src, url: 'mmemby://play?id=e1&source=$src');
+
+      final strm = await lib.resolve(epFor('strm302'));
+      expect(seenBitrate, greaterThanOrEqualTo(1000000000));
+      final dp = (seenProfile?['DirectPlayProfiles'] as List?) ?? const [];
+      expect(dp.any((p) => p is Map && (p['Container']?.toString() ?? '').contains('strm')), isTrue);
+      expect(dp.any((p) => p is Map && p.length == 1 && p['Type'] == 'Video'), isTrue);
+      final subs = (seenProfile?['SubtitleProfiles'] as List?) ?? const [];
+      expect(subs.any((s) => s is Map && s['Format'] == 'ass' && s['Method'] == 'Embed'), isTrue);
+      expect(strm.url, 'https://strm.example/302/movie.mkv');
+      expect(strm.playbackSession['PlayMethod'], 'DirectPlay');
+      expect(strm.headers['User-Agent'], 'StrmAgent/1.0');
+      expect(strm.headers.containsKey('X-Emby-Token'), isFalse);
+
+      final sameOrigin = await lib.resolve(epFor('strm-same-origin'));
+      expect(sameOrigin.url, 'http://127.0.0.1:${server.port}/d/movie.mkv');
+      expect(sameOrigin.playbackSession['PlayMethod'], 'DirectPlay');
+      expect(sameOrigin.headers['X-Emby-Token'], 'strm-token');
+
+      final docker = await lib.resolve(epFor('strm-docker'));
+      expect(docker.url, contains('/media/emby/videos/e1/original.mkv'));
+      expect(docker.url, contains('Static=true'));
+      expect(docker.url, isNot(contains('api_key')));
+      expect(docker.headers['X-Emby-Token'], 'strm-token');
+      expect(docker.playbackSession['PlayMethod'], 'DirectStream');
+
+      final extDirect = await lib.resolve(epFor('direct-ext'));
+      expect(extDirect.url, 'https://cdn.example/302/direct.mkv');
+      expect(extDirect.playbackSession['PlayMethod'], 'DirectPlay');
+      expect(extDirect.headers.containsKey('X-Emby-Token'), isFalse);
+    },
+  );
 }
