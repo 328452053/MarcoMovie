@@ -195,6 +195,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: MarcoMovie-iOS14-Compat-IPA
+          retention-days: 1
           path: |
             ios/dist/*ios14*.ipa
             ios/dist/*ios14*.sha256
