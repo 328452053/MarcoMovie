@@ -193,6 +193,27 @@ final class MobileBottomSheet {
         return Math.max(minScrollBodyPx, maxSheetHeightPx - Math.max(0, chromeHeightPx));
     }
 
+    /** Pure-JVM check for tight IME-compressed viewports (e.g. landscape phone fullscreen). */
+    static boolean shouldUseCompactImeLayout(
+            int liveHeightPx, int imeBottomPx, int safeTopPx, int thresholdPx) {
+        if (imeBottomPx <= 0 || liveHeightPx <= 0) return false;
+        int available = liveHeightPx - imeBottomPx - Math.max(0, safeTopPx);
+        return available < Math.max(1, thresholdPx);
+    }
+
+    /** Pure-JVM sheet height cap above the soft keyboard without double-counting margins. */
+    static int computeImeSheetMaxHeightPx(
+            int liveHeightPx, int imeBottomPx, int safeTopPx, int bottomMarginPx, int gapPx) {
+        if (liveHeightPx <= 0) return 0;
+        int usable =
+                liveHeightPx
+                        - Math.max(0, imeBottomPx)
+                        - Math.max(0, safeTopPx)
+                        - Math.max(0, bottomMarginPx)
+                        - Math.max(0, gapPx);
+        return Math.max(1, usable);
+    }
+
     static int boundedWidth(int available, int margin, int cap) {
         int safe = Math.max(0, available);
         return Math.min(cap, safe - Math.min(safe / 4, Math.max(0, margin)));
@@ -433,6 +454,7 @@ final class MobileBottomSheet {
         boolean hasAction = actionLabel != null && !actionLabel.isEmpty();
         TextView subtitleView = null;
         TextView actionBtn = null;
+        LinearLayout headerView = null;
         if (hasTitle || hasSub || hasAction || onAction != null) {
             LinearLayout header =
                     new LinearLayout(a) {
@@ -449,6 +471,7 @@ final class MobileBottomSheet {
                             super.onMeasure(w, h);
                         }
                     };
+            headerView = header;
             header.setGravity(Gravity.CENTER_VERTICAL);
 
             LinearLayout titleCol = a.vertical();
@@ -520,7 +543,17 @@ final class MobileBottomSheet {
             sheetLp.bottomMargin = navInset + a.dp(16);
         }
         sheetHost.addView(sheet, sheetLp);
-        bindImeInsets(a, sheetHost, sheet, !centeredCard, navInset, winH, statusH, canExpandFull);
+        bindImeInsets(
+                a,
+                sheetHost,
+                sheet,
+                !centeredCard,
+                navInset,
+                winH,
+                statusH,
+                canExpandFull,
+                (!alert && !canExpandFull) ? handle : null,
+                headerView);
 
         dlg.setContentView(
                 backdrop,
@@ -970,11 +1003,15 @@ final class MobileBottomSheet {
         w.setLayout(
                 WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
         w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        boolean fullscreenPlayerHost =
+                !playerMode && a != null && a.current != null && a.current.player;
         if (playerMode) {
             w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         } else {
             // Keep the sheet truly edge-to-edge without expensive cross-window blur-behind so the
             // system status bar stays responsive, tear-free, and zero-lag on Android 12-16.
+            // Never set FLAG_FULLSCREEN here: on API 23-29 it breaks SOFT_INPUT_ADJUST_RESIZE
+            // (Android Issue #5497); API 30+ hides status bars via WindowInsetsController below.
             if (Build.VERSION.SDK_INT >= 21) {
                 w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
                 w.clearFlags(
@@ -1004,7 +1041,9 @@ final class MobileBottomSheet {
                         View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                                 | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-                if (!MobileTheme.of(a).isDark) {
+                if (fullscreenPlayerHost) {
+                    vis |= View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+                } else if (!MobileTheme.of(a).isDark) {
                     if (Build.VERSION.SDK_INT >= 23) {
                         vis |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
                     }
@@ -1018,12 +1057,19 @@ final class MobileBottomSheet {
                 try {
                     android.view.WindowInsetsController ctrl = w.getInsetsController();
                     if (ctrl != null) {
-                        int mask =
-                                android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                        | android.view.WindowInsetsController
-                                                .APPEARANCE_LIGHT_NAVIGATION_BARS;
-                        boolean lightBars = !MobileTheme.of(a).isDark;
-                        ctrl.setSystemBarsAppearance(lightBars ? mask : 0, mask);
+                        if (fullscreenPlayerHost) {
+                            ctrl.hide(android.view.WindowInsets.Type.statusBars());
+                            ctrl.setSystemBarsBehavior(
+                                    android.view.WindowInsetsController
+                                            .BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                        } else {
+                            int mask =
+                                    android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                            | android.view.WindowInsetsController
+                                                    .APPEARANCE_LIGHT_NAVIGATION_BARS;
+                            boolean lightBars = !MobileTheme.of(a).isDark;
+                            ctrl.setSystemBarsAppearance(lightBars ? mask : 0, mask);
+                        }
                     }
                 } catch (Throwable ignored) {
                 }
@@ -1064,7 +1110,8 @@ final class MobileBottomSheet {
             final int baseNavInset,
             final int winH,
             final int statusBarH) {
-        bindImeInsets(a, backdrop, sheet, portrait, baseNavInset, winH, statusBarH, false);
+        bindImeInsets(
+                a, backdrop, sheet, portrait, baseNavInset, winH, statusBarH, false, null, null);
     }
 
     private static void bindImeInsets(
@@ -1075,45 +1122,106 @@ final class MobileBottomSheet {
             final int baseNavInset,
             final int winH,
             final int statusBarH,
-            final boolean edgeToEdgeExpandable) {
+            final boolean edgeToEdgeExpandable,
+            final View compactHandleView,
+            final View headerView) {
         if (Build.VERSION.SDK_INT < 21 || backdrop == null || sheet == null) return;
+        final boolean fullscreenHost = a.current != null && a.current.player;
         final int padL = sheet.getPaddingLeft();
         final int padT = sheet.getPaddingTop();
         final int padR = sheet.getPaddingRight();
         final int baseBottomPad = a.dp(16);
+        final int baseSheetBottomMargin =
+                sheet.getLayoutParams() instanceof ViewGroup.MarginLayoutParams
+                        ? ((ViewGroup.MarginLayoutParams) sheet.getLayoutParams()).bottomMargin
+                        : 0;
+        final int baseHeaderBottomMargin =
+                headerView != null
+                                && headerView.getLayoutParams()
+                                        instanceof ViewGroup.MarginLayoutParams
+                        ? ((ViewGroup.MarginLayoutParams) headerView.getLayoutParams()).bottomMargin
+                        : 0;
+        final int compactThresholdPx = a.dp(240);
         final int[] lastIme = {-1};
         final int[] lastNav = {-1};
-        final int[] lastSafeTop = {statusBarH};
+        final int[] lastSafeTop = {fullscreenHost ? 0 : statusBarH};
+        final int[] lastAppliedTop = {-1};
 
         final ImeInsetsApplier applyInsets =
                 (imeBottom, navBottom) -> {
                     int ime = Math.max(0, imeBottom);
                     int nav = Math.max(baseNavInset, Math.max(0, navBottom));
-                    if (lastIme[0] == ime && lastNav[0] == nav) return;
+                    int curSafeTop = Math.max(lastSafeTop[0], backdrop.getPaddingTop());
+                    if (lastIme[0] == ime && lastNav[0] == nav && lastAppliedTop[0] == curSafeTop)
+                        return;
                     lastIme[0] = ime;
                     lastNav[0] = nav;
+                    lastAppliedTop[0] = curSafeTop;
                     backdrop.setPadding(
                             backdrop.getPaddingLeft(),
                             edgeToEdgeExpandable ? 0 : backdrop.getPaddingTop(),
                             backdrop.getPaddingRight(),
                             ime);
-                    int sheetBottom =
-                            ime > 0
-                                    ? baseBottomPad
-                                    : (portrait ? nav + baseBottomPad : baseBottomPad);
-                    int curPadT = edgeToEdgeExpandable ? sheet.getPaddingTop() : padT;
-                    if (sheet.getPaddingBottom() != sheetBottom) {
-                        sheet.setPadding(padL, curPadT, padR, sheetBottom);
-                    }
                     int liveHeight = backdrop.getHeight() > 0 ? backdrop.getHeight() : winH;
-                    int safeTop = Math.max(lastSafeTop[0], backdrop.getPaddingTop());
+                    boolean compactIme =
+                            !edgeToEdgeExpandable
+                                    && shouldUseCompactImeLayout(
+                                            liveHeight, ime, curSafeTop, compactThresholdPx);
+                    // Drop decorative bottom margin above the keyboard so landscape centered cards
+                    // reclaim the full nav+16dp gap instead of crushing their content to zero.
+                    int nextSheetBottomMargin = ime > 0 ? 0 : baseSheetBottomMargin;
+                    if (sheet.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
+                        ViewGroup.MarginLayoutParams slp =
+                                (ViewGroup.MarginLayoutParams) sheet.getLayoutParams();
+                        if (slp.bottomMargin != nextSheetBottomMargin) {
+                            slp.bottomMargin = nextSheetBottomMargin;
+                            sheet.setLayoutParams(slp);
+                        }
+                    }
+                    if (compactHandleView != null) {
+                        int wantVis = compactIme ? View.GONE : View.VISIBLE;
+                        if (compactHandleView.getVisibility() != wantVis) {
+                            compactHandleView.setVisibility(wantVis);
+                        }
+                    }
+                    if (headerView != null
+                            && headerView.getLayoutParams()
+                                    instanceof ViewGroup.MarginLayoutParams) {
+                        ViewGroup.MarginLayoutParams hlp =
+                                (ViewGroup.MarginLayoutParams) headerView.getLayoutParams();
+                        int wantHeaderMargin = compactIme ? a.dp(6) : baseHeaderBottomMargin;
+                        if (hlp.bottomMargin != wantHeaderMargin) {
+                            hlp.bottomMargin = wantHeaderMargin;
+                            headerView.setLayoutParams(hlp);
+                        }
+                    }
+                    int sheetTop =
+                            edgeToEdgeExpandable
+                                    ? sheet.getPaddingTop()
+                                    : (compactIme ? a.dp(6) : padT);
+                    int sheetBottom =
+                            compactIme
+                                    ? a.dp(6)
+                                    : (ime > 0
+                                            ? a.dp(10)
+                                            : (portrait ? nav + baseBottomPad : baseBottomPad));
+                    if (sheet.getPaddingTop() != sheetTop
+                            || sheet.getPaddingBottom() != sheetBottom) {
+                        sheet.setPadding(padL, sheetTop, padR, sheetBottom);
+                    }
+                    sheet.setImeActive(ime > 0);
                     if (edgeToEdgeExpandable) {
-                        sheet.updateFullscreenBounds(liveHeight, safeTop, ime);
+                        sheet.updateFullscreenBounds(liveHeight, curSafeTop, ime);
                     } else {
                         int cap =
                                 ime > 0
-                                        ? Math.max(1, liveHeight - ime - safeTop - a.dp(16))
-                                        : computeSafeSheetMaxHeightPx(liveHeight, safeTop, nav);
+                                        ? computeImeSheetMaxHeightPx(
+                                                liveHeight,
+                                                ime,
+                                                curSafeTop,
+                                                nextSheetBottomMargin,
+                                                compactIme ? a.dp(4) : a.dp(12))
+                                        : computeSafeSheetMaxHeightPx(liveHeight, curSafeTop, nav);
                         sheet.setMaxHeightPx(cap);
                     }
                 };
@@ -1135,7 +1243,20 @@ final class MobileBottomSheet {
                         right = Math.max(right, insets.getDisplayCutout().getSafeInsetRight());
                         top = Math.max(top, insets.getDisplayCutout().getSafeInsetTop());
                     }
-                    lastSafeTop[0] = Math.max(statusBarH, top);
+                    if (Build.VERSION.SDK_INT >= 30 && fullscreenHost) {
+                        // In fullscreen player mode, ignore hidden statusBarH so landscape IME
+                        // keeps the full top budget.
+                        int visTop =
+                                insets.getInsets(android.view.WindowInsets.Type.statusBars()).top;
+                        int cutTop =
+                                insets.getInsets(android.view.WindowInsets.Type.displayCutout())
+                                        .top;
+                        top = Math.max(visTop, cutTop);
+                        lastSafeTop[0] = Math.max(0, top);
+                    } else {
+                        lastSafeTop[0] =
+                                fullscreenHost ? Math.max(0, top) : Math.max(statusBarH, top);
+                    }
                     backdrop.setPadding(
                             left,
                             edgeToEdgeExpandable ? 0 : top,
@@ -1568,6 +1689,7 @@ final class MobileBottomSheet {
         private int maxHeightPx;
         private final int minScrollBodyPx;
         private MaxHeightScrollView scrollBody;
+        private boolean imeActive;
 
         private MainActivity host;
         private View backdrop;
@@ -1607,6 +1729,13 @@ final class MobileBottomSheet {
         void setMaxHeightPx(int maxHeightPx) {
             if (this.maxHeightPx != maxHeightPx) {
                 this.maxHeightPx = maxHeightPx;
+                requestLayout();
+            }
+        }
+
+        void setImeActive(boolean imeActive) {
+            if (this.imeActive != imeActive) {
+                this.imeActive = imeActive;
                 requestLayout();
             }
         }
@@ -2090,7 +2219,10 @@ final class MobileBottomSheet {
                     }
                 }
                 int remaining =
-                        computeRemainingScrollHeightPx(effectiveMax, chromeH, minScrollBodyPx);
+                        imeActive
+                                ? Math.max(1, effectiveMax - chromeH)
+                                : computeRemainingScrollHeightPx(
+                                        effectiveMax, chromeH, minScrollBodyPx);
                 scrollBody.setMaxHeightPx(remaining);
             }
 

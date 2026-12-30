@@ -466,8 +466,11 @@ final class PlaybackController {
         boolean merge = CrossSourceHistoryMerger.isEnabled(a);
         if (!merge) {
             String key = s.key + "\n" + v.id;
+            WatchHistory.Entry probe = new WatchHistory.Entry();
+            probe.title = v.title == null ? "" : v.title;
             for (WatchHistory.Entry e : a.watchHistory()) {
-                if (e == null || !key.equals(e.key())) continue;
+                if (e == null || !key.equals(e.key()) || !WatchHistory.areEntriesSameWork(e, probe))
+                    continue;
                 int pos = HistoryResumeMatcher.resolveResumePositionMs(line, ep, epIdx, e);
                 if (pos > 0) {
                     return new CrossSourceHistoryMerger.EpisodeResumeMatch(

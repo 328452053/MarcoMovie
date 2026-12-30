@@ -481,6 +481,16 @@ final class CrossSourceHistoryMerger {
         return new ArrayList<>(keys);
     }
 
+    private static boolean isSameWorkForVideo(
+            WatchHistory.Entry entry, Cms.Video video, String tmdbKey, String doubanId) {
+        if (entry == null || video == null) return false;
+        WatchHistory.Entry probe = new WatchHistory.Entry();
+        probe.title = video.title == null ? "" : video.title;
+        probe.tmdbKey = tmdbKey == null ? "" : tmdbKey;
+        probe.doubanId = doubanId == null ? "" : doubanId;
+        return WatchHistory.areEntriesSameWork(entry, probe);
+    }
+
     /**
      * Finds the freshest watch-history bookmark for {@code (curSite, video)}, checking exact
      * same-source storage first and (when {@code mergeAcrossSources} is {@code true}) comparing
@@ -501,7 +511,8 @@ final class CrossSourceHistoryMerger {
         for (WatchHistory.Entry e : allHistory) {
             if (e != null
                     && WatchHistory.matchesSite(e, curSite)
-                    && Objects.equals(e.id, video.id)) {
+                    && Objects.equals(e.id, video.id)
+                    && isSameWorkForVideo(e, video, tmdbKey, doubanId)) {
                 sameSource = e;
                 break;
             }
@@ -585,7 +596,8 @@ final class CrossSourceHistoryMerger {
         for (WatchHistory.Entry entry : allHistory) {
             if (entry != null
                     && WatchHistory.matchesSite(entry, curSite)
-                    && Objects.equals(video.id, entry.id)) {
+                    && Objects.equals(video.id, entry.id)
+                    && isSameWorkForVideo(entry, video, tmdbKey, doubanId)) {
                 sameSiteEntry = entry;
                 if (HistoryResumeMatcher.matchesBookmarkSelection(line, ep, epIdx, entry)) {
                     sameExact = entry;
@@ -608,7 +620,8 @@ final class CrossSourceHistoryMerger {
                 if (sameExact != null && cand.key().equals(sameExact.key())) continue;
                 boolean sameSiteDiffLine =
                         WatchHistory.matchesSite(cand, curSite)
-                                && Objects.equals(video.id, cand.id);
+                                && Objects.equals(video.id, cand.id)
+                                && isSameWorkForVideo(cand, video, tmdbKey, doubanId);
                 int kind;
                 if (sameSiteDiffLine) {
                     kind = MATCH_TMDB;

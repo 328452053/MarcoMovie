@@ -14,7 +14,9 @@ final class MobilePlaybackPolicy {
     }
 
     static boolean enterOnLeave(int api, boolean eligible) {
-        return eligible && api >= 26 && api < 31;
+        // Android 12+ OEMs (e.g. ColorOS / targetSdk 28) may deliver onUserLeaveHint() instead of
+        // auto-entering via setAutoEnterEnabled(true).
+        return eligible && api >= 26;
     }
 
     static float windowBrightness(boolean remember, float saved) {

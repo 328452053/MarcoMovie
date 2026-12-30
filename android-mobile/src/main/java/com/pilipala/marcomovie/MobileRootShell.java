@@ -3833,7 +3833,7 @@ final class MobileRootShell {
         switchTab(TAB_HOME);
     }
 
-    private FrameLayout slotForTab(int tab) {
+    FrameLayout slotForTab(int tab) {
         int primaryIdx = MobileEditorialChrome.indexOfPrimaryTab(tab);
         if (!classicChromeStyle && primaryIdx >= 0 && swipeHost != null) {
             return swipeHost.getPageHost(primaryIdx);
@@ -3844,11 +3844,23 @@ final class MobileRootShell {
         return null;
     }
 
+    void markHomeHistoryRefreshed() {
+        long curRev = WatchHistory.revision();
+        cachedHomeHistoryRev = curRev;
+        renderedHistoryRev = curRev;
+    }
+
     /**
      * Incrementally updates ONLY the Continue Watching strip (Home) or history list (Library)
      * inside an already-rendered tab container, eliminating 1-second full-page rebuilds on tab
      * switches and post-PiP / post-player returns.
      */
+    boolean refreshHomeHistoryInPlaceAndPill() {
+        boolean refreshed = refreshTabHistoryInPlace(TAB_HOME);
+        refreshDynamicPill(true);
+        return refreshed;
+    }
+
     private boolean refreshTabHistoryInPlace(int tab) {
         FrameLayout slot = slotForTab(tab);
         if (slot == null) return false;

@@ -679,17 +679,15 @@ final class MobileFloatingMiniPlayer {
                         new GestureDetector.SimpleOnGestureListener() {
                             @Override
                             public boolean onSingleTapConfirmed(MotionEvent e) {
-                                if (!inSystemPip) {
-                                    setHudVisible(!hudVisible);
-                                }
+                                if (closed || inSystemPip) return false;
+                                setHudVisible(!hudVisible);
                                 return true;
                             }
 
                             @Override
                             public boolean onDoubleTap(MotionEvent e) {
-                                if (!inSystemPip) {
-                                    expandToOrigin();
-                                }
+                                if (closed || inSystemPip) return false;
+                                expandToOrigin();
                                 return true;
                             }
                         });
@@ -702,8 +700,11 @@ final class MobileFloatingMiniPlayer {
 
         cardView.setOnTouchListener(
                 (v, event) -> {
-                    if (inSystemPip || closed) return false;
+                    if (inSystemPip || closed || cardView == null) return false;
                     detector.onTouchEvent(event);
+                    // onDoubleTap() runs synchronously on the 2nd ACTION_DOWN and closes/nulls
+                    // cardView.
+                    if (inSystemPip || closed || cardView == null) return true;
                     int action = event.getActionMasked();
                     if (action == MotionEvent.ACTION_DOWN) {
                         cardView.animate().cancel();
@@ -804,6 +805,7 @@ final class MobileFloatingMiniPlayer {
         final int snapTop = Math.max(minT, Math.min(maxT, savedCardTopPx));
         if (MobileMotion.isReduced(a) || Math.abs(snapLeft - savedCardLeftPx) <= a.dp(3)) {
             applyClampedCardPosition(snapLeft, snapTop, false);
+            a.syncAutoPip();
             return;
         }
         final int deltaX = snapLeft - savedCardLeftPx;
@@ -813,7 +815,10 @@ final class MobileFloatingMiniPlayer {
                 .translationX(0f)
                 .setDuration(180L)
                 .setInterpolator(MotionTokens.createDecelerateInterpolator())
-                .withEndAction(() -> a.syncAutoPip())
+                .withEndAction(
+                        () -> {
+                            if (!closed) a.syncAutoPip();
+                        })
                 .start();
     }
 
@@ -847,7 +852,7 @@ final class MobileFloatingMiniPlayer {
         applyClampedCardPosition(-1, -1, true);
         overlayHost.addOnLayoutChangeListener(
                 (v, l, t, r, b, ol, ot, or, ob) -> {
-                    if (closed || inSystemPip) return;
+                    if (closed || inSystemPip || cardView == null) return;
                     int newW = r - l;
                     int newH = b - t;
                     if (awaitingPostPipRelayout) {
@@ -873,7 +878,10 @@ final class MobileFloatingMiniPlayer {
                         computeCardDimensions();
                         cardView.post(
                                 () -> {
-                                    if (!closed && !inSystemPip && !awaitingPostPipRelayout) {
+                                    if (!closed
+                                            && !inSystemPip
+                                            && !awaitingPostPipRelayout
+                                            && cardView != null) {
                                         applyClampedCardPosition(
                                                 savedCardLeftPx, savedCardTopPx, true);
                                         snapCardToNearestHorizontalEdge();
@@ -891,6 +899,10 @@ final class MobileFloatingMiniPlayer {
                     .scaleY(1f)
                     .setDuration(200L)
                     .setInterpolator(MotionTokens.createDecelerateInterpolator())
+                    .withEndAction(
+                            () -> {
+                                if (!closed) a.syncAutoPip();
+                            })
                     .start();
         }
         if (userPaused) {
@@ -902,7 +914,10 @@ final class MobileFloatingMiniPlayer {
             hudLayer.setVisibility(View.GONE);
             hudVisible = false;
         }
-        cardView.post(() -> a.syncAutoPip());
+        cardView.post(
+                () -> {
+                    if (!closed) a.syncAutoPip();
+                });
         a.ui.removeCallbacks(progressTicker);
         a.ui.post(progressTicker);
     }

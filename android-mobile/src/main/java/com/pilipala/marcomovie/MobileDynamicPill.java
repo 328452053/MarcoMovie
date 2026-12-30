@@ -1555,6 +1555,8 @@ final class MobileDynamicPill {
                     resumeSubView.setText("播放影片后自动出现在这里");
                     resumeProgressTrack.setVisibility(View.GONE);
                     cachedResumePosterUrl = "";
+                    resumePosterView.setTag(null);
+                    resumePosterView.setImageDrawable(null);
                 } else {
                     resumeArtWrap.setVisibility(View.VISIBLE);
                     resumeEmptyBadge.setVisibility(View.GONE);
@@ -1565,6 +1567,9 @@ final class MobileDynamicPill {
                         cachedResumePosterUrl = posterUrl;
                         if (!posterUrl.isEmpty()) {
                             a.poster(posterUrl, resumePosterView);
+                        } else {
+                            resumePosterView.setTag(null);
+                            resumePosterView.setImageDrawable(null);
                         }
                     }
                     String titleStr =

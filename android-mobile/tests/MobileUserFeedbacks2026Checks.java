@@ -69,6 +69,7 @@ public final class MobileUserFeedbacks2026Checks {
         verifyItem11PlaybackInfoSheetLandscapeWindowBounds(srcDir);
         verifyItem12WalletLiftedCardNoEdgeClip(srcDir);
         verifyItem13MpvDolbyVisionVoGpuBlueScreenFix(srcDir);
+        verifyItem14ContinueWatchingDanmakuImeAndPipCrash(srcDir);
 
         System.out.println("MobileUserFeedbacks2026Checks: ALL " + passed + " CHECKS PASSED");
     }
@@ -1773,6 +1774,255 @@ public final class MobileUserFeedbacks2026Checks {
                         && mpvSrc.contains(
                                 "syncDolbyVisionFallbackShader();\n            MPVLib.setPropertyString(\"vo\", targetVo);"),
                 "MpvPlayer bumps cached shader filenames and syncs glsl-shaders inside rebindAttachedSurfaceVo while vo=null");
+    }
+
+    private static void verifyItem14ContinueWatchingDanmakuImeAndPipCrash(Path srcDir)
+            throws Exception {
+        // 1. Continue-watching poster integrity: colliding numeric vod_id across different titles
+        //    must NEVER copy posters, carry stale TMDB/Douban IDs, or cross-delete unrelated works.
+        WatchHistory.Entry santiNoPoster = new WatchHistory.Entry();
+        santiNoPoster.site = "cms_a";
+        santiNoPoster.id = "10086";
+        santiNoPoster.title = "三体第一季";
+        santiNoPoster.poster = "";
+        santiNoPoster.updated = 2_000_000L;
+
+        WatchHistory.Entry xinsuWithPoster = new WatchHistory.Entry();
+        xinsuWithPoster.site = "cms_a::deadbeef";
+        xinsuWithPoster.id = "10086";
+        xinsuWithPoster.title = "心诉";
+        xinsuWithPoster.poster = "https://img.example/xinsu.jpg";
+        xinsuWithPoster.tmdbKey = "tv:99999";
+        xinsuWithPoster.updated = 1_000_000L;
+
+        WatchHistory.Entry santiTvSibling = new WatchHistory.Entry();
+        santiTvSibling.site = "cms_a::12345678";
+        santiTvSibling.id = "10086";
+        santiTvSibling.title = "三体第一季";
+        santiTvSibling.poster = "https://img.example/santi.jpg";
+        santiTvSibling.updated = 1_500_000L;
+
+        List<WatchHistory.Entry> collapsed =
+                WatchHistory.collapseCrossDeviceDuplicates(
+                        Arrays.asList(santiNoPoster, xinsuWithPoster, santiTvSibling), null);
+        check(
+                collapsed.size() == 2
+                        && "三体第一季".equals(collapsed.get(0).title)
+                        && "https://img.example/santi.jpg".equals(collapsed.get(0).poster)
+                        && "心诉".equals(collapsed.get(1).title)
+                        && "https://img.example/xinsu.jpg".equals(collapsed.get(1).poster),
+                "collapseCrossDeviceDuplicates merges only matching works and never backfills unrelated posters on colliding vod_id");
+
+        List<String> dupKeys =
+                WatchHistory.matchingDuplicateKeys(
+                        Arrays.asList(santiNoPoster, xinsuWithPoster, santiTvSibling),
+                        santiNoPoster,
+                        null);
+        check(
+                dupKeys.contains(santiNoPoster.key())
+                        && dupKeys.contains(santiTvSibling.key())
+                        && !dupKeys.contains(xinsuWithPoster.key()),
+                "matchingDuplicateKeys excludes different titles sharing a colliding vod_id");
+
+        // Reused CMS vod_id in upsert(), buildPlaybackEntry(), CrossSourceHistoryMerger & CloudSync
+        // must not carry stale poster/tmdb/douban metadata across different titles
+        WatchHistory.Entry oldReused = new WatchHistory.Entry();
+        oldReused.site = "cms_a";
+        oldReused.id = "42";
+        oldReused.title = "心诉";
+        oldReused.poster = "https://img.example/xinsu.jpg";
+        oldReused.tmdbKey = "tv:77777";
+        oldReused.doubanId = "1234567";
+        oldReused.updated = 1_000_000L;
+        String rawHist = WatchHistory.upsert("[]", oldReused);
+
+        WatchHistory.Entry newReused = new WatchHistory.Entry();
+        newReused.site = "cms_a";
+        newReused.id = "42";
+        newReused.title = "三体第一季";
+        newReused.poster = "";
+        newReused.updated = 2_000_000L;
+        List<WatchHistory.Entry> afterUpsert =
+                WatchHistory.read(WatchHistory.upsert(rawHist, newReused));
+        check(
+                afterUpsert.size() == 1
+                        && "".equals(afterUpsert.get(0).poster)
+                        && "".equals(afterUpsert.get(0).tmdbKey)
+                        && "".equals(afterUpsert.get(0).doubanId),
+                "WatchHistory.upsert does not carry stale poster/tmdb/douban metadata across different titles reusing a vod_id");
+
+        WatchHistory.Entry builtReused =
+                WatchHistory.buildPlaybackEntry(
+                        "cms_a",
+                        "42",
+                        "三体第一季",
+                        "",
+                        "主线",
+                        "line_1",
+                        "",
+                        "第7集",
+                        "https://play.example/ep7",
+                        6,
+                        695_000,
+                        3_556_000,
+                        2_000_000L,
+                        oldReused,
+                        "",
+                        "",
+                        "");
+        check(
+                "".equals(builtReused.tmdbKey) && "".equals(builtReused.doubanId),
+                "WatchHistory.buildPlaybackEntry never stamps an unrelated reused-id bookmark's tmdb/douban IDs");
+
+        // Same work with matching TMDB ID or CMS serial suffix updates MUST remain compatible
+        WatchHistory.Entry serialV1 = new WatchHistory.Entry();
+        serialV1.site = "cms_a";
+        serialV1.id = "100";
+        serialV1.title = "三体 更新至10集";
+        serialV1.poster = "https://img.example/santi.jpg";
+        serialV1.tmdbKey = "tv:197067";
+        serialV1.doubanId = "26647087";
+        serialV1.updated = 1_000_000L;
+        WatchHistory.Entry serialV2 = new WatchHistory.Entry();
+        serialV2.site = "cms_a";
+        serialV2.id = "100";
+        serialV2.title = "三体 全30集";
+        serialV2.poster = "";
+        serialV2.updated = 2_000_000L;
+        WatchHistory.Entry serialTmdbSibling = new WatchHistory.Entry();
+        serialTmdbSibling.site = "cms_a::deadbeef";
+        serialTmdbSibling.id = "100";
+        serialTmdbSibling.title = "三体 第1季";
+        serialTmdbSibling.tmdbKey = "tv:197067";
+        serialTmdbSibling.updated = 1_500_000L;
+        WatchHistory.Entry season1 = new WatchHistory.Entry();
+        season1.site = "cms_a";
+        season1.id = "100";
+        season1.title = "庆余年 第一季";
+        season1.tmdbKey = "tv:96228";
+        season1.doubanId = "25853071";
+        WatchHistory.Entry season2 = new WatchHistory.Entry();
+        season2.site = "cms_a";
+        season2.id = "100";
+        season2.title = "庆余年 第二季";
+        season2.tmdbKey = "tv:96228";
+        season2.doubanId = "34937650";
+        check(
+                WatchHistory.areEntriesSameWork(serialV1, serialV2)
+                        && WatchHistory.areEntriesSameWork(serialV1, serialTmdbSibling)
+                        && !WatchHistory.areEntriesSameWork(season1, season2)
+                        && !CloudSync.areCrossDeviceHistoryEntriesCompatible(oldReused, newReused),
+                "areEntriesSameWork matches CMS serial suffixes & shared TMDB IDs while blocking conflicting doubanId seasons and same-key unrelated works in CloudSync");
+
+        // Douban/TMDB/Bangumi poster title matching rejects unrelated & single-char covers
+        String unrelatedDoubanJson =
+                "{\"subjects\":{\"items\":[{\"target_type\":\"tv\",\"target\":{\"title\":\"心诉\",\"year\":\"2026\",\"cover_url\":\"https://img1.doubanio.com/view/photo/s_ratio_poster/public/p12345.jpg\"}}]}}";
+        check(
+                ""
+                                .equals(
+                                        ImageLoader.parseDoubanSearchItemsForPoster(
+                                                unrelatedDoubanJson, "三体第一季", "三体", "2023"))
+                        && !ImageLoader.posterTitleMatches("三", "三体第一季")
+                        && !ImageLoader.posterTitleMatches("", "三体第一季")
+                        && ImageLoader.posterTitleMatches("三体", "三体第一季"),
+                "ImageLoader poster title matching rejects unrelated, empty, and single-char covers");
+
+        String homeSrc =
+                new String(
+                        Files.readAllBytes(srcDir.resolve("MobileHomePage.java")),
+                        StandardCharsets.UTF_8);
+        String transSrc =
+                new String(
+                        Files.readAllBytes(srcDir.resolve("MobilePosterTransition.java")),
+                        StandardCharsets.UTF_8);
+        String pillSrc =
+                new String(
+                        Files.readAllBytes(srcDir.resolve("MobileDynamicPill.java")),
+                        StandardCharsets.UTF_8);
+        String histGallerySrc =
+                new String(
+                        Files.readAllBytes(srcDir.resolve("MobileHistoryGalleryPage.java")),
+                        StandardCharsets.UTF_8);
+        String imgSrc =
+                new String(
+                        Files.readAllBytes(srcDir.resolve("ImageLoader.java")),
+                        StandardCharsets.UTF_8);
+        check(
+                homeSrc.contains("ImageLoader.detachImageViews(parent);")
+                        && homeSrc.contains("refreshHomeHistoryInPlaceAndPill()")
+                        && transSrc.contains("slotForTab(MobileRootShell.TAB_HOME)")
+                        && histGallerySrc.contains("ImageLoader.detachImageViews(contentCol);")
+                        && imgSrc.contains("iv.setTag(null);")
+                        && pillSrc.contains(
+                                "cachedResumePosterUrl = \"\";\n"
+                                        + "                    resumePosterView.setTag(null);\n"
+                                        + "                    resumePosterView.setImageDrawable(null);"),
+                "Home/History detach+tag-clear, transition slot target, and dynamic pill empty/null-history poster clear are wired");
+
+        // 2. Fullscreen landscape manual danmaku search IME height compaction
+        //    Reproduces 2000x929 phone landscape with 534px IME (~194dp) and 0px hidden status bar
+        check(
+                MobileBottomSheet.shouldUseCompactImeLayout(929, 534, 0, 660)
+                        && !MobileBottomSheet.shouldUseCompactImeLayout(2400, 750, 100, 660)
+                        && !MobileBottomSheet.shouldUseCompactImeLayout(929, 0, 0, 660),
+                "shouldUseCompactImeLayout triggers strictly when IME leaves tight vertical budget");
+        check(
+                MobileBottomSheet.computeImeSheetMaxHeightPx(929, 534, 0, 0, 11) == 384
+                        && MobileBottomSheet.computeImeSheetMaxHeightPx(929, 534, 100, 140, 11)
+                                < 200,
+                "computeImeSheetMaxHeightPx gives ~384px usable sheet height in 929px fullscreen landscape once redundant bottomMargin & statusBar are reclaimed");
+
+        String sheetSrc =
+                new String(
+                        Files.readAllBytes(srcDir.resolve("MobileBottomSheet.java")),
+                        StandardCharsets.UTF_8);
+        String danmuMgrSrc =
+                new String(
+                        Files.readAllBytes(srcDir.resolve("DanmuSourceManager.java")),
+                        StandardCharsets.UTF_8);
+        check(
+                sheetSrc.contains("shouldUseCompactImeLayout(")
+                        && sheetSrc.contains("computeImeSheetMaxHeightPx(")
+                        && sheetSrc.contains("setImeActive(ime > 0)")
+                        && sheetSrc.contains("Math.max(1, effectiveMax - chromeH)")
+                        && !sheetSrc.contains(
+                                "if (fullscreenPlayerHost) {\n                w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);")
+                        && sheetSrc.contains("android.view.WindowInsets.Type.statusBars()")
+                        && danmuMgrSrc.contains("titleEt.setImeOptions(searchImeOpts);")
+                        && danmuMgrSrc.contains(
+                                "et.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);"),
+                "MobileBottomSheet & DanmuSourceManager preserve API 23-29 IME resize, clamp remaining>=1, and scope IME_ACTION_SEARCH to manual match inputs");
+
+        // 3. System PiP on API 31-37 home gesture + floating mini-player double-tap NPE fix
+        check(
+                MobilePlaybackPolicy.enterOnLeave(31, true)
+                        && MobilePlaybackPolicy.enterOnLeave(37, true)
+                        && !MobilePlaybackPolicy.enterOnLeave(37, false)
+                        && !MobilePlaybackPolicy.enterOnLeave(25, true),
+                "MobilePlaybackPolicy.enterOnLeave allows onUserLeaveHint PiP fallback on API 26..37+");
+
+        String mainSrc =
+                new String(
+                        Files.readAllBytes(srcDir.resolve("MainActivity.java")),
+                        StandardCharsets.UTF_8);
+        String miniSrc =
+                new String(
+                        Files.readAllBytes(srcDir.resolve("MobileFloatingMiniPlayer.java")),
+                        StandardCharsets.UTF_8);
+        int detectorIdx = miniSrc.indexOf("detector.onTouchEvent(event);");
+        int guardIdx =
+                miniSrc.indexOf(
+                        "if (inSystemPip || closed || cardView == null) return true;",
+                        Math.max(0, detectorIdx));
+        int cancelIdx = miniSrc.indexOf("cardView.animate().cancel();", Math.max(0, detectorIdx));
+        check(
+                mainSrc.contains("!isInPipModeSafe()")
+                        && mainSrc.contains("sanitizePipSourceRectHint(")
+                        && mainSrc.contains("catch (IllegalArgumentException badHint)")
+                        && detectorIdx >= 0
+                        && guardIdx > detectorIdx
+                        && cancelIdx > guardIdx,
+                "MainActivity falls back to enterAppPip on onUserLeaveHint with safe sourceRectHint retry, and MobileFloatingMiniPlayer guards null cardView after detector.onTouchEvent");
     }
 
     private static byte[] buildTestBdavM2tsPacket192(long pcrBase90k, long pts90k, long dts90k) {

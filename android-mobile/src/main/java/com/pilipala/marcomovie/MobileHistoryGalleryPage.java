@@ -276,6 +276,7 @@ final class MobileHistoryGalleryPage {
                             Math.max(a.dp(20), a.navigationBarHeight()) + a.dp(36));
 
                     final int savedScroll = sv.getScrollY();
+                    ImageLoader.detachImageViews(contentCol);
                     contentCol.removeAllViews();
 
                     final boolean mergeAcross = CrossSourceHistoryMerger.isEnabled(a);

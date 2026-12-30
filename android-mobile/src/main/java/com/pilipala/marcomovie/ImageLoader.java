@@ -677,6 +677,16 @@ final class ImageLoader {
                 if (item == null) continue;
                 String mt = item.optString("media_type", "");
                 if (!"movie".equals(mt) && !"tv".equals(mt)) continue;
+                String t1 = item.optString("title", "");
+                String t2 = item.optString("name", "");
+                String t3 = item.optString("original_title", "");
+                String t4 = item.optString("original_name", "");
+                if (!posterTitleMatches(t1, cleanTitle)
+                        && !posterTitleMatches(t2, cleanTitle)
+                        && !posterTitleMatches(t3, cleanTitle)
+                        && !posterTitleMatches(t4, cleanTitle)) {
+                    continue;
+                }
                 String pPath = item.optString("poster_path", "");
                 if (!pPath.isEmpty() && !"null".equals(pPath)) {
                     return TmdbService.imageUrl(a, pPath, "w780");
@@ -687,20 +697,21 @@ final class ImageLoader {
         return "";
     }
 
-    private static boolean posterTitleMatches(String candidateTitle, String queryTitle) {
+    static boolean posterTitleMatches(String candidateTitle, String queryTitle) {
         if (candidateTitle == null || queryTitle == null) return false;
         String c = candidateTitle.trim().toLowerCase(Locale.ROOT);
         String q = queryTitle.trim().toLowerCase(Locale.ROOT);
         if (c.isEmpty() || q.isEmpty()) return false;
-        if (c.equals(q) || c.contains(q) || q.contains(c)) return true;
+        if (c.equals(q)) return true;
         String cNorm = c.replaceAll("[\\s·:：\\-—_（）()【】\\[\\]《》!！?？,，.。]+", "");
         String qNorm = q.replaceAll("[\\s·:：\\-—_（）()【】\\[\\]《》!！?？,，.。]+", "");
-        return !cNorm.isEmpty()
-                && !qNorm.isEmpty()
-                && (cNorm.equals(qNorm) || cNorm.contains(qNorm) || qNorm.contains(cNorm));
+        if (cNorm.isEmpty() || qNorm.isEmpty()) return false;
+        if (cNorm.equals(qNorm)) return true;
+        return (qNorm.length() >= 2 && cNorm.contains(qNorm))
+                || (cNorm.length() >= 2 && qNorm.contains(cNorm));
     }
 
-    private static String parseDoubanSearchItemsForPoster(
+    static String parseDoubanSearchItemsForPoster(
             String body, String cleanTitle, String baseTitle, String year) {
         if (body == null || !body.trim().startsWith("{")) return "";
         try {
@@ -710,7 +721,6 @@ final class ImageLoader {
                     subjects == null ? obj.optJSONArray("items") : subjects.optJSONArray("items");
             if (items == null || items.length() == 0) return "";
             String bestFallback = "";
-            String firstValid = "";
             for (int i = 0; i < items.length(); i++) {
                 org.json.JSONObject entry = items.optJSONObject(i);
                 if (entry == null) continue;
@@ -740,7 +750,6 @@ final class ImageLoader {
                     continue;
                 }
                 String resolvedCover = promoteDoubanRexxarCover(cover);
-                if (firstValid.isEmpty()) firstValid = resolvedCover;
                 String title = target.optString("title", "").trim();
                 String itemYear = target.optString("year", "").trim();
                 boolean titleMatch =
@@ -753,7 +762,7 @@ final class ImageLoader {
                     bestFallback = resolvedCover;
                 }
             }
-            return !bestFallback.isEmpty() ? bestFallback : firstValid;
+            return bestFallback;
         } catch (Throwable ignored) {
             return "";
         }
@@ -873,9 +882,8 @@ final class ImageLoader {
                 if (it == null) continue;
                 String nameCn = it.optString("name_cn", "").trim();
                 String name = it.optString("name", "").trim();
-                if (!nameCn.contains(cleanTitle)
-                        && !cleanTitle.contains(nameCn)
-                        && !name.contains(cleanTitle)) {
+                if (!posterTitleMatches(nameCn, cleanTitle)
+                        && !posterTitleMatches(name, cleanTitle)) {
                     continue;
                 }
                 org.json.JSONObject images = it.optJSONObject("images");
@@ -1020,7 +1028,9 @@ final class ImageLoader {
     static void detachImageViews(View view) {
         if (view == null) return;
         if (view instanceof ImageView) {
-            ((ImageView) view).setImageDrawable(null);
+            ImageView iv = (ImageView) view;
+            iv.setTag(null);
+            iv.setImageDrawable(null);
             return;
         }
         if (view instanceof android.view.ViewGroup) {

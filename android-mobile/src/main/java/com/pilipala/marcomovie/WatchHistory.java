@@ -1480,28 +1480,35 @@ final class WatchHistory {
         e.driveKey = driveKey == null ? "" : driveKey;
         e.episode = episodeName == null ? "" : episodeName;
         e.episodeKey = stableEpisodeKey(rawEpisodeUrl);
-        e.episodeMediaId = resolveEpisodeMediaIdForPlayback(rawEpisodeUrl, savedMatchedBookmark);
+        String cleanTmdb = sanitizeTmdbKey(tmdbKey);
+        String cleanDouban = sanitizeDoubanId(doubanId);
+        String cleanYear = sanitizeMediaYear(mediaYear);
+        e.tmdbKey = cleanTmdb;
+        e.doubanId = cleanDouban;
+        e.mediaYear = cleanYear;
+        WatchHistory.Entry compatibleSaved =
+                (savedMatchedBookmark != null && areEntriesSameWork(e, savedMatchedBookmark))
+                        ? savedMatchedBookmark
+                        : null;
+        e.episodeMediaId = resolveEpisodeMediaIdForPlayback(rawEpisodeUrl, compatibleSaved);
         e.episodeUrl = "";
         if (Cms.Site.looksLikeNetdiskShareId(vodId)) {
             e.shareUrl = vodId.trim();
         } else if (Cms.Site.looksLikeNetdiskShareId(rawEpisodeUrl)) {
             e.shareUrl = rawEpisodeUrl.trim();
-        } else if (savedMatchedBookmark != null
-                && savedMatchedBookmark.shareUrl != null
-                && Cms.Site.looksLikeNetdiskShareId(savedMatchedBookmark.shareUrl)) {
-            e.shareUrl = savedMatchedBookmark.shareUrl.trim();
+        } else if (compatibleSaved != null
+                && compatibleSaved.shareUrl != null
+                && Cms.Site.looksLikeNetdiskShareId(compatibleSaved.shareUrl)) {
+            e.shareUrl = compatibleSaved.shareUrl.trim();
         }
-        String cleanTmdb = sanitizeTmdbKey(tmdbKey);
-        if (cleanTmdb.isEmpty() && savedMatchedBookmark != null) {
-            cleanTmdb = sanitizeTmdbKey(savedMatchedBookmark.tmdbKey);
+        if (cleanTmdb.isEmpty() && compatibleSaved != null) {
+            cleanTmdb = sanitizeTmdbKey(compatibleSaved.tmdbKey);
         }
-        String cleanDouban = sanitizeDoubanId(doubanId);
-        if (cleanDouban.isEmpty() && savedMatchedBookmark != null) {
-            cleanDouban = sanitizeDoubanId(savedMatchedBookmark.doubanId);
+        if (cleanDouban.isEmpty() && compatibleSaved != null) {
+            cleanDouban = sanitizeDoubanId(compatibleSaved.doubanId);
         }
-        String cleanYear = sanitizeMediaYear(mediaYear);
-        if (cleanYear.isEmpty() && savedMatchedBookmark != null) {
-            cleanYear = sanitizeMediaYear(savedMatchedBookmark.mediaYear);
+        if (cleanYear.isEmpty() && compatibleSaved != null) {
+            cleanYear = sanitizeMediaYear(compatibleSaved.mediaYear);
         }
         e.tmdbKey = cleanTmdb;
         e.doubanId = cleanDouban;
@@ -2039,22 +2046,31 @@ final class WatchHistory {
         }
         Entry toStore = cloneEntry(entry);
         if (toStore != null) {
+            boolean sameWork = prev != null && areEntriesSameWork(prev, toStore);
             String curMid = sanitizeEpisodeMediaId(toStore.episodeMediaId);
-            if (curMid.isEmpty() && isSameConfirmedEpisodeForMediaIdCarry(prev, toStore)) {
+            if (curMid.isEmpty()
+                    && sameWork
+                    && isSameConfirmedEpisodeForMediaIdCarry(prev, toStore)) {
                 toStore.episodeMediaId = sanitizeEpisodeMediaId(prev.episodeMediaId);
             } else {
                 toStore.episodeMediaId = curMid;
             }
+            if ((toStore.poster == null || toStore.poster.trim().isEmpty())
+                    && sameWork
+                    && prev.poster != null
+                    && !prev.poster.trim().isEmpty()) {
+                toStore.poster = prev.poster;
+            }
             toStore.tmdbKey = sanitizeTmdbKey(toStore.tmdbKey);
-            if (toStore.tmdbKey.isEmpty() && prev != null) {
+            if (toStore.tmdbKey.isEmpty() && sameWork) {
                 toStore.tmdbKey = sanitizeTmdbKey(prev.tmdbKey);
             }
             toStore.doubanId = sanitizeDoubanId(toStore.doubanId);
-            if (toStore.doubanId.isEmpty() && prev != null) {
+            if (toStore.doubanId.isEmpty() && sameWork) {
                 toStore.doubanId = sanitizeDoubanId(prev.doubanId);
             }
             toStore.mediaYear = sanitizeMediaYear(toStore.mediaYear);
-            if (toStore.mediaYear.isEmpty() && prev != null) {
+            if (toStore.mediaYear.isEmpty() && sameWork) {
                 toStore.mediaYear = sanitizeMediaYear(prev.mediaYear);
             }
             toStore.sourceOrigin = sanitizeSourceOrigin(toStore.sourceOrigin);
@@ -2165,6 +2181,42 @@ final class WatchHistory {
         return candidate.position > incumbent.position;
     }
 
+    private static final java.util.regex.Pattern CMS_SERIAL_SUFFIX =
+            java.util.regex.Pattern.compile(
+                    "(?i)(?:(?:[\\s\\[\\(（【\\-·:：/]+)?(?:更新至\\s*第?\\s*\\d+\\s*[集话期部]|更至\\s*第?\\s*\\d+\\s*[集话期部]|全\\s*\\d+\\s*[集话期部]|共\\s*\\d+\\s*[集话期部]|已?完结|抢先版|尝鲜版|高清版|蓝光版|未删减版?)|[\\s\\[\\(（【\\-·:：/]+(?:TC|TS|HD|BD|DVD|中字|国语|粤语|英语))(?:[\\]\\)）】\\s]+)?$");
+
+    private static String normalizeWorkTitle(String title) {
+        if (title == null) return "";
+        String cleaned = EpisodeNameCleaner.cleanSearchTitle(title);
+        for (int i = 0; i < 3; i++) {
+            String next = CMS_SERIAL_SUFFIX.matcher(cleaned).replaceFirst("").trim();
+            if (next.isEmpty() || next.equals(cleaned)) break;
+            cleaned = next;
+        }
+        return normalizeCrossDeviceTitle(cleaned);
+    }
+
+    /**
+     * Guard against merging two different works that share a colliding numeric {@code vod_id}
+     * across re-indexed CMS sites or namespaces, which would otherwise backfill the wrong poster.
+     */
+    static boolean areEntriesSameWork(Entry a, Entry b) {
+        if (a == null || b == null) return false;
+        String tmdbA = sanitizeTmdbKey(a.tmdbKey);
+        String tmdbB = sanitizeTmdbKey(b.tmdbKey);
+        String doubanA = sanitizeDoubanId(a.doubanId);
+        String doubanB = sanitizeDoubanId(b.doubanId);
+        if (!tmdbA.isEmpty() && !tmdbB.isEmpty() && !tmdbA.equals(tmdbB)) return false;
+        if (!doubanA.isEmpty() && !doubanB.isEmpty() && !doubanA.equals(doubanB)) return false;
+        if ((!tmdbA.isEmpty() && !tmdbB.isEmpty()) || (!doubanA.isEmpty() && !doubanB.isEmpty())) {
+            return true;
+        }
+        String titleA = normalizeWorkTitle(a.title);
+        String titleB = normalizeWorkTitle(b.title);
+        if (!titleA.isEmpty() && !titleB.isEmpty() && !titleA.equals(titleB)) return false;
+        return true;
+    }
+
     /**
      * Collapses duplicate cross-device history rows (e.g. TV {@code site::8hex} + Mobile {@code
      * site} for the same show after WebDAV sync) into a single newest-first display list,
@@ -2176,40 +2228,57 @@ final class WatchHistory {
         if (entries == null || entries.size() <= 1) {
             return entries == null ? Collections.<Entry>emptyList() : new ArrayList<>(entries);
         }
-        Map<String, Entry> grouped = new LinkedHashMap<>();
+        Map<String, List<Entry>> grouped = new LinkedHashMap<>();
         for (Entry raw : entries) {
             if (raw == null) continue;
             String groupKey = crossDeviceDisplayGroupKey(raw, availableSites);
-            Entry cur = grouped.get(groupKey);
-            if (cur == null) {
-                grouped.put(groupKey, cloneEntry(raw));
-            } else if (isEntryNewer(raw, cur)) {
-                Entry winner = cloneEntry(raw);
-                if ((winner.poster == null || winner.poster.trim().isEmpty())
-                        && cur.poster != null
-                        && !cur.poster.trim().isEmpty()) {
-                    winner.poster = cur.poster;
+            List<Entry> bucket = grouped.get(groupKey);
+            if (bucket == null) {
+                bucket = new ArrayList<>(1);
+                grouped.put(groupKey, bucket);
+            }
+            int matchIdx = -1;
+            for (int i = 0; i < bucket.size(); i++) {
+                if (areEntriesSameWork(bucket.get(i), raw)) {
+                    matchIdx = i;
+                    break;
                 }
-                if ((winner.title == null || winner.title.trim().isEmpty())
-                        && cur.title != null
-                        && !cur.title.trim().isEmpty()) {
-                    winner.title = cur.title;
-                }
-                grouped.put(groupKey, winner);
+            }
+            if (matchIdx < 0) {
+                bucket.add(cloneEntry(raw));
             } else {
-                if ((cur.poster == null || cur.poster.trim().isEmpty())
-                        && raw.poster != null
-                        && !raw.poster.trim().isEmpty()) {
-                    cur.poster = raw.poster;
-                }
-                if ((cur.title == null || cur.title.trim().isEmpty())
-                        && raw.title != null
-                        && !raw.title.trim().isEmpty()) {
-                    cur.title = raw.title;
+                Entry cur = bucket.get(matchIdx);
+                if (isEntryNewer(raw, cur)) {
+                    Entry winner = cloneEntry(raw);
+                    if ((winner.poster == null || winner.poster.trim().isEmpty())
+                            && cur.poster != null
+                            && !cur.poster.trim().isEmpty()) {
+                        winner.poster = cur.poster;
+                    }
+                    if ((winner.title == null || winner.title.trim().isEmpty())
+                            && cur.title != null
+                            && !cur.title.trim().isEmpty()) {
+                        winner.title = cur.title;
+                    }
+                    bucket.set(matchIdx, winner);
+                } else {
+                    if ((cur.poster == null || cur.poster.trim().isEmpty())
+                            && raw.poster != null
+                            && !raw.poster.trim().isEmpty()) {
+                        cur.poster = raw.poster;
+                    }
+                    if ((cur.title == null || cur.title.trim().isEmpty())
+                            && raw.title != null
+                            && !raw.title.trim().isEmpty()) {
+                        cur.title = raw.title;
+                    }
                 }
             }
         }
-        List<Entry> result = new ArrayList<>(grouped.values());
+        List<Entry> result = new ArrayList<>(entries.size());
+        for (List<Entry> bucket : grouped.values()) {
+            result.addAll(bucket);
+        }
         Collections.sort(result, (a, b) -> Long.compare(b.updated, a.updated));
         return result;
     }
@@ -2227,7 +2296,8 @@ final class WatchHistory {
         String group = crossDeviceDisplayGroupKey(target, availableSites);
         for (Entry e : allEntries) {
             if (e == null) continue;
-            if (group.equals(crossDeviceDisplayGroupKey(e, availableSites))) {
+            if (group.equals(crossDeviceDisplayGroupKey(e, availableSites))
+                    && areEntriesSameWork(target, e)) {
                 String k = e.key();
                 if (k != null && !k.isEmpty()) keys.add(k);
             }

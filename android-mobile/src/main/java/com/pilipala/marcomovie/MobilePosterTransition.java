@@ -1203,8 +1203,14 @@ final class MobilePosterTransition {
                     && WatchHistory.revision() != entry.historyRevBefore) {
                 // Refresh only Continue Watching in-place so the Hero billboard keeps its exact
                 // resolved poster & scroll position with ZERO reload flicker on Back!
-                if (!MobileHomePage.refreshHistoryStripIfAttached(
-                        entry.prevScreen.mobileHome.contentContainer)) {
+                FrameLayout homeSlot =
+                        entry.prevScreen.mobileHome.slotForTab(MobileRootShell.TAB_HOME);
+                if (MobileHomePage.refreshHistoryStripIfAttached(
+                        homeSlot != null
+                                ? homeSlot
+                                : entry.prevScreen.mobileHome.contentContainer)) {
+                    entry.prevScreen.mobileHome.markHomeHistoryRefreshed();
+                } else {
                     entry.prevScreen.mobileHome.switchTab(MobileRootShell.TAB_HOME);
                 }
             }

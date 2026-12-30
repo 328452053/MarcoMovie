@@ -964,24 +964,43 @@ public final class MainActivity extends Activity {
         return null;
     }
 
+    private static android.graphics.Rect sanitizePipSourceRectHint(android.graphics.Rect hint) {
+        return hint != null && !hint.isEmpty() && hint.left >= 0 && hint.top >= 0 ? hint : null;
+    }
+
+    private static android.app.PictureInPictureParams.Builder buildPipParams(
+            android.util.Rational ratio, android.graphics.Rect hint, boolean autoEnter) {
+        android.app.PictureInPictureParams.Builder b =
+                new android.app.PictureInPictureParams.Builder();
+        b.setAspectRatio(ratio);
+        if (hint != null) {
+            b.setSourceRectHint(hint);
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            b.setAutoEnterEnabled(autoEnter);
+            b.setSeamlessResizeEnabled(true);
+        }
+        return b;
+    }
+
     boolean enterAppPip() {
         if (android.os.Build.VERSION.SDK_INT < 26) return false;
         try {
             if (current != null && current.player && playerChrome != null) {
                 showControls(false);
             }
-            android.app.PictureInPictureParams.Builder b =
-                    new android.app.PictureInPictureParams.Builder();
-            b.setAspectRatio(resolvePipAspectRatio());
-            android.graphics.Rect hint = resolvePipSourceRectHint();
-            if (hint != null && !hint.isEmpty()) {
-                b.setSourceRectHint(hint);
+            android.util.Rational ratio = resolvePipAspectRatio();
+            android.graphics.Rect hint = sanitizePipSourceRectHint(resolvePipSourceRectHint());
+            boolean autoEnter = Build.VERSION.SDK_INT >= 31 && canAutoPip();
+            try {
+                return enterPictureInPictureMode(buildPipParams(ratio, hint, autoEnter).build());
+            } catch (IllegalArgumentException badHint) {
+                if (hint != null) {
+                    return enterPictureInPictureMode(
+                            buildPipParams(ratio, null, autoEnter).build());
+                }
+                throw badHint;
             }
-            if (Build.VERSION.SDK_INT >= 31) {
-                b.setAutoEnterEnabled(canAutoPip());
-                b.setSeamlessResizeEnabled(true);
-            }
-            return enterPictureInPictureMode(b.build());
         } catch (Throwable ignored) {
             return false;
         }
@@ -5083,23 +5102,23 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT < 31 || isInPipModeSafe()) return;
         boolean enable = canAutoPip();
         android.util.Rational ratio = enable ? resolvePipAspectRatio() : null;
-        android.graphics.Rect rect = enable ? resolvePipSourceRectHint() : null;
+        android.graphics.Rect rect =
+                enable ? sanitizePipSourceRectHint(resolvePipSourceRectHint()) : null;
         if (autoPipArmed != null
                 && enable == autoPipArmed
                 && java.util.Objects.equals(ratio, lastAutoPipRatio)
                 && java.util.Objects.equals(rect, lastAutoPipRect)) {
             return;
         }
+        android.util.Rational paramRatio = ratio != null ? ratio : resolvePipAspectRatio();
         try {
-            android.app.PictureInPictureParams.Builder b =
-                    new android.app.PictureInPictureParams.Builder()
-                            .setAspectRatio(ratio != null ? ratio : resolvePipAspectRatio())
-                            .setAutoEnterEnabled(enable)
-                            .setSeamlessResizeEnabled(true);
-            if (rect != null && !rect.isEmpty()) {
-                b.setSourceRectHint(rect);
+            try {
+                setPictureInPictureParams(buildPipParams(paramRatio, rect, enable).build());
+            } catch (IllegalArgumentException badHint) {
+                if (rect == null) throw badHint;
+                rect = null;
+                setPictureInPictureParams(buildPipParams(paramRatio, null, enable).build());
             }
-            setPictureInPictureParams(b.build());
             autoPipArmed = enable;
             lastAutoPipRatio = ratio;
             lastAutoPipRect = rect != null ? new android.graphics.Rect(rect) : null;
@@ -5114,9 +5133,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (Build.VERSION.SDK_INT < 31
-                && MobilePlaybackPolicy.enterOnLeave(Build.VERSION.SDK_INT, canAutoPip()))
+        if (!isInPipModeSafe()
+                && MobilePlaybackPolicy.enterOnLeave(Build.VERSION.SDK_INT, canAutoPip())) {
             enterAppPip();
+        }
     }
 
     @Override

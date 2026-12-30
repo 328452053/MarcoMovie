@@ -3515,6 +3515,7 @@ final class MobileHomePage {
 
     private static void renderContinueWatchingStrip(
             MainActivity a, MobileRootShell shell, LinearLayout parent) {
+        ImageLoader.detachImageViews(parent);
         parent.removeAllViews();
         parent.setTag(WatchHistory.revision());
         if (!a.prefs.getBoolean(Prefs.MOBILE_SHOW_HISTORY, true)) {
@@ -3528,7 +3529,6 @@ final class MobileHomePage {
             parent.setVisibility(View.GONE);
             return;
         }
-        List<WatchHistory.Entry> rawItems = a.watchHistory();
         parent.setVisibility(View.VISIBLE);
 
         final int padHPx = resolveHomeHorizontalPadPx(a, shell);
@@ -3600,13 +3600,18 @@ final class MobileHomePage {
                                         CloudSyncDialog.removeHistoriesWithTombstone(
                                                 a,
                                                 CrossSourceHistoryMerger.matchingKeysForRemoval(
-                                                        rawItems,
+                                                        a.watchHistory(),
                                                         e,
                                                         availableSites,
                                                         mergeAcrossSources),
-                                                () ->
+                                                () -> {
+                                                    if (shell == null
+                                                            || !shell
+                                                                    .refreshHomeHistoryInPlaceAndPill()) {
                                                         renderContinueWatchingStrip(
-                                                                a, shell, parent)));
+                                                                a, shell, parent);
+                                                    }
+                                                }));
                         return true;
                     });
 

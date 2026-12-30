@@ -10,13 +10,13 @@ public final class MobilePlaybackPolicyChecks {
             check(MobilePlaybackPolicy.detailTapMode(mode, false) == mode);
             check(MobilePlaybackPolicy.detailTapMode(mode, true) == (mode == 2 ? 0 : mode));
         }
-        for (int api : new int[] {24, 26, 29, 30, 31, 35}) {
+        for (int api : new int[] {24, 26, 29, 30, 31, 35, 37}) {
             for (int flags = 0; flags < 8; flags++) {
                 boolean eligible =
                         MobilePlaybackPolicy.autoPip(
                                 api, (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0);
                 check(eligible == (api >= 26 && flags == 3));
-                check(MobilePlaybackPolicy.enterOnLeave(api, eligible) == (eligible && api < 31));
+                check(MobilePlaybackPolicy.enterOnLeave(api, eligible) == (eligible && api >= 26));
             }
         }
         check(MobilePlaybackPolicy.windowBrightness(false, .6f) == -1f);

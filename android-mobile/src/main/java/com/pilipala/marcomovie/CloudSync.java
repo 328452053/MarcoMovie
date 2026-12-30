@@ -778,36 +778,7 @@ final class CloudSync {
      */
     static boolean areCrossDeviceHistoryEntriesCompatible(
             WatchHistory.Entry a, WatchHistory.Entry b) {
-        if (a == null || b == null) return false;
-        if (a.key().equals(b.key())) return true;
-        String tmdbA = WatchHistory.sanitizeTmdbKey(a.tmdbKey);
-        String tmdbB = WatchHistory.sanitizeTmdbKey(b.tmdbKey);
-        if (!tmdbA.isEmpty() && !tmdbB.isEmpty()) {
-            return tmdbA.equals(tmdbB);
-        }
-        String doubanA = WatchHistory.sanitizeDoubanId(a.doubanId);
-        String doubanB = WatchHistory.sanitizeDoubanId(b.doubanId);
-        if (!doubanA.isEmpty() && !doubanB.isEmpty()) {
-            return doubanA.equals(doubanB);
-        }
-        String titleA = normalizeHistoryTitleForSync(a.title);
-        String titleB = normalizeHistoryTitleForSync(b.title);
-        if (titleA.isEmpty() || titleB.isEmpty()) return true;
-        return titleA.equals(titleB);
-    }
-
-    private static String normalizeHistoryTitleForSync(String title) {
-        if (title == null) return "";
-        String t = title.trim().toLowerCase(Locale.ROOT);
-        if (t.isEmpty()) return "";
-        StringBuilder sb = new StringBuilder(t.length());
-        for (int i = 0; i < t.length(); i++) {
-            char c = t.charAt(i);
-            if (Character.isLetterOrDigit(c) || c >= 0x4E00) {
-                sb.append(c);
-            }
-        }
-        return sb.toString();
+        return WatchHistory.areEntriesSameWork(a, b);
     }
 
     /**
@@ -1008,10 +979,14 @@ final class CloudSync {
                                         || (r.position == cur.position
                                                 && r.duration > cur.duration)))) {
                     WatchHistory.Entry winner = WatchHistory.cloneEntry(r);
-                    backfillSyncedHistoryMetadata(winner, cur);
+                    if (WatchHistory.areEntriesSameWork(winner, cur)) {
+                        backfillSyncedHistoryMetadata(winner, cur);
+                    }
                     histMap.put(key, winner);
                 } else {
-                    backfillSyncedHistoryMetadata(cur, r);
+                    if (WatchHistory.areEntriesSameWork(cur, r)) {
+                        backfillSyncedHistoryMetadata(cur, r);
+                    }
                 }
             }
             // Deduplicate cross-device duplicates for the same base site + show (e.g. TV

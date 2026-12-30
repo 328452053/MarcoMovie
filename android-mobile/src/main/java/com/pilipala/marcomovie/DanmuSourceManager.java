@@ -983,22 +983,28 @@ final class DanmuSourceManager {
         final DanmuSettingsPanel.DanmuConfig cfg = DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
         final String enabledMultiline = enabledOriginsMultiline(configured);
 
-        LinearLayout box = a.vertical();
-        box.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(8));
+        final boolean compactLandscape = !a.isPortrait() && a.windowHeight() < a.dp(500);
 
-        TextView desc =
-                a.text(
-                        "在已配置的 " + configured.size() + " 个弹幕服务中检索本集弹幕，可修改片名、季数与集数，候选将标注来源服务。",
-                        12f,
-                        p.textSecondary);
-        desc.setLineSpacing(a.dp(2), 1f);
-        box.addView(desc);
-        a.gap(box, 10);
+        LinearLayout box = a.vertical();
+        box.setPadding(a.dp(4), a.dp(compactLandscape ? 2 : 4), a.dp(4), a.dp(8));
+
+        if (!compactLandscape) {
+            TextView desc =
+                    a.text(
+                            "在已配置的 " + configured.size() + " 个弹幕服务中检索本集弹幕，可修改片名、季数与集数，候选将标注来源服务。",
+                            12f,
+                            p.textSecondary);
+            desc.setLineSpacing(a.dp(2), 1f);
+            box.addView(desc);
+            a.gap(box, 10);
+        }
 
         final EditText titleEt = buildInput(a, "片名 / 剧名", initialTitle == null ? "" : initialTitle);
         LinearLayout titleRow = a.row();
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        titleRow.addView(titleEt, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, -2, 1);
+        titleLp.rightMargin = a.dp(8);
+        titleRow.addView(titleEt, titleLp);
         TextView filterTitle = buildPillBtn(a, "过滤剧名", false);
         titleRow.addView(filterTitle, new LinearLayout.LayoutParams(-2, a.dp(40)));
         filterTitle.setOnClickListener(
@@ -1009,7 +1015,7 @@ final class DanmuSourceManager {
                     titleEt.setSelection(title.length());
                 });
         box.addView(titleRow, new LinearLayout.LayoutParams(-1, -2));
-        a.gap(box, 8);
+        a.gap(box, compactLandscape ? 6 : 8);
 
         LinearLayout seRow = a.row();
         final EditText seasonEt =
@@ -1024,7 +1030,7 @@ final class DanmuSourceManager {
         epEt.setInputType(InputType.TYPE_CLASS_NUMBER);
         seRow.addView(epEt, new LinearLayout.LayoutParams(0, -2, 1f));
         box.addView(seRow, new LinearLayout.LayoutParams(-1, -2));
-        a.gap(box, 10);
+        a.gap(box, compactLandscape ? 6 : 10);
 
         LinearLayout btnRow = a.row();
         final TextView searchBtn = buildPillBtn(a, "搜索本集弹幕", true);
@@ -1035,7 +1041,7 @@ final class DanmuSourceManager {
         final TextView addSrcBtn = buildPillBtn(a, "添加新源", false);
         btnRow.addView(addSrcBtn, new LinearLayout.LayoutParams(0, a.dp(40), 1f));
         box.addView(btnRow, new LinearLayout.LayoutParams(-1, -2));
-        a.gap(box, 10);
+        a.gap(box, compactLandscape ? 6 : 10);
 
         final TextView statusTv =
                 a.text(
@@ -1200,7 +1206,59 @@ final class DanmuSourceManager {
                             });
                 };
 
-        searchBtn.setOnClickListener(v -> runSearch.run());
+        final Runnable dismissIme =
+                () -> {
+                    try {
+                        android.view.inputmethod.InputMethodManager imm =
+                                (android.view.inputmethod.InputMethodManager)
+                                        a.getSystemService(
+                                                android.content.Context.INPUT_METHOD_SERVICE);
+                        android.view.View focus =
+                                handle.dialog != null && handle.dialog.getWindow() != null
+                                        ? handle.dialog.getWindow().getCurrentFocus()
+                                        : null;
+                        if (imm != null && box.getWindowToken() != null) {
+                            imm.hideSoftInputFromWindow(
+                                    focus != null && focus.getWindowToken() != null
+                                            ? focus.getWindowToken()
+                                            : box.getWindowToken(),
+                                    0);
+                        }
+                        if (focus != null) focus.clearFocus();
+                    } catch (Throwable ignored) {
+                    }
+                };
+        final int searchImeOpts =
+                android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                        | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+        titleEt.setImeOptions(searchImeOpts);
+        seasonEt.setImeOptions(searchImeOpts);
+        epEt.setImeOptions(searchImeOpts);
+        TextView.OnEditorActionListener submitSearchAction =
+                (tv, actionId, ev) -> {
+                    boolean enterKey =
+                            actionId == android.view.inputmethod.EditorInfo.IME_NULL
+                                    && ev != null
+                                    && ev.getAction() == android.view.KeyEvent.ACTION_DOWN
+                                    && ev.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER;
+                    if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                            || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                            || enterKey) {
+                        dismissIme.run();
+                        runSearch.run();
+                        return true;
+                    }
+                    return false;
+                };
+        titleEt.setOnEditorActionListener(submitSearchAction);
+        seasonEt.setOnEditorActionListener(submitSearchAction);
+        epEt.setOnEditorActionListener(submitSearchAction);
+
+        searchBtn.setOnClickListener(
+                v -> {
+                    dismissIme.run();
+                    runSearch.run();
+                });
         if (!enabledMultiline.isEmpty() && initialTitle != null && !initialTitle.trim().isEmpty()) {
             runSearch.run();
         }
@@ -1225,6 +1283,7 @@ final class DanmuSourceManager {
         et.setTextColor(p.textPrimary);
         et.setTextSize(13.5f);
         et.setSingleLine(true);
+        et.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         et.setPadding(a.dp(12), a.dp(9), a.dp(12), a.dp(9));
         et.setBackground(MobileTheme.subtleBg(a, 12));
         return et;
