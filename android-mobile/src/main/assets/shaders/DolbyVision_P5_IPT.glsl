@@ -14,17 +14,19 @@
 //!BIND HOOKED
 
 vec4 hook() {
-    // Sample via object-like HOOKED_* macros directly so strict GLSL ES 3.20 preprocessors
+    // Sample via object-like HOOKED_* macros directly so strict GLSL ES preprocessors
     // (e.g. Qualcomm Adreno) never choke on chained function-like macro aliases.
     vec4 texel = HOOKED_mul * vec4(textureLod(HOOKED_raw, HOOKED_pos, 0.0));
 
-    // When libplacebo already decoded this frame with a valid Dolby Vision RPU (dolbyvision /
-    // bt.2020 / pq), libplacebo's injected linearize() applies PQ EOTF (~49.26 at 1.0).
-    // Pass through untouched so native libplacebo per-frame RPU reshaping owns the frame
-    // with zero race condition across scene cuts, seeks, and B-frame reordering.
+    // When libplacebo (vo=gpu-next) already decoded this frame with a valid Dolby Vision RPU
+    // (dolbyvision / bt.2020 / pq), libplacebo's injected linearize() macro applies PQ EOTF
+    // (~49.26 at 1.0). Guard with #ifdef linearize so even accidental evaluation under legacy
+    // vo=gpu never fails GLSL compilation with an undeclared-identifier blue screen.
+#ifdef linearize
     if (linearize(vec4(1.0)).r > 2.0) {
         return texel;
     }
+#endif
 
     vec3 rgb = texel.rgb;
 

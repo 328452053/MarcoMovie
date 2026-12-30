@@ -67,6 +67,8 @@ public final class MobileUserFeedbacks2026Checks {
         verifyItem9CustomDanmakuApiCompatibilityAndProbe();
         verifyItem10BlurayIsoSubtitleLanguagesAndStyling();
         verifyItem11PlaybackInfoSheetLandscapeWindowBounds(srcDir);
+        verifyItem12WalletLiftedCardNoEdgeClip(srcDir);
+        verifyItem13MpvDolbyVisionVoGpuBlueScreenFix(srcDir);
 
         System.out.println("MobileUserFeedbacks2026Checks: ALL " + passed + " CHECKS PASSED");
     }
@@ -1640,6 +1642,137 @@ public final class MobileUserFeedbacks2026Checks {
                         && !detailsSrc.contains("dm.widthPixels > dm.heightPixels")
                         && !danmuSrc.contains("dm.widthPixels > dm.heightPixels"),
                 "MobilePlaybackDetailsSheet and DanmuSettingsPanel derive orientation & bounds from live MainActivity window dimensions");
+    }
+
+    private static void verifyItem12WalletLiftedCardNoEdgeClip(Path srcDir) throws Exception {
+        // 1. Portrait phone (1200px wide, cardW=1102px, maxPadH=37px, outerMargin=37px, inset=6px)
+        MobileWalletCardDeck.PopupPanelMetrics phone =
+                MobileWalletCardDeck.computePopupPanelMetrics(1200, 1102, 37, 37, 6);
+        int phoneViewportW = phone.panelW - phone.panelPadH * 2;
+        check(
+                phone.panelW <= 1200
+                        && phone.contentW == 1102
+                        && phone.scrollSideInset > 0
+                        && phoneViewportW >= phone.contentW + phone.scrollSideInset * 2,
+                "Wallet lifted card popup on 1200px phone keeps ScrollView wider than action buttons with unclipped side inset");
+
+        // 2. Narrow split-screen (600px wide, cardW=580px): contentW shrinks cleanly inside
+        // viewport
+        MobileWalletCardDeck.PopupPanelMetrics narrow =
+                MobileWalletCardDeck.computePopupPanelMetrics(600, 580, 36, 36, 6);
+        int narrowViewportW = narrow.panelW - narrow.panelPadH * 2;
+        check(
+                narrow.panelW < 600
+                        && narrow.contentW > 0
+                        && narrowViewportW >= narrow.contentW + narrow.scrollSideInset * 2,
+                "Wallet lifted card popup on narrow split-screen never overflows ScrollView horizontally");
+
+        // 3. Wide tablet/landscape (2400px wide, cardW=1296px): full 12dp concentric padding
+        // preserved
+        MobileWalletCardDeck.PopupPanelMetrics wide =
+                MobileWalletCardDeck.computePopupPanelMetrics(2400, 1296, 36, 36, 6);
+        check(
+                wide.panelW == 1296 + 72
+                        && wide.contentW == 1296
+                        && wide.panelPadH + wide.scrollSideInset == 36,
+                "Wallet lifted card popup on tablet/landscape preserves full 12dp concentric framing");
+
+        String walletSrc =
+                new String(
+                        Files.readAllBytes(srcDir.resolve("MobileWalletCardDeck.java")),
+                        StandardCharsets.UTF_8);
+        check(
+                walletSrc.contains("computePopupPanelMetrics(")
+                        && walletSrc.contains(
+                                "detailInnerCol.setPadding(scrollSideInset, a.dp(12), scrollSideInset, a.dp(10))")
+                        && walletSrc.contains(
+                                "detailInnerCol.addView(bodyCard, new LinearLayout.LayoutParams(-1, -2))"),
+                "MobileWalletCardDeck wires computePopupPanelMetrics and MATCH_PARENT width for lifted action tiles and body card");
+    }
+
+    private static void verifyItem13MpvDolbyVisionVoGpuBlueScreenFix(Path srcDir) throws Exception {
+        Path assetsDir = srcDir.getParent().getParent().getParent().getParent().resolve("assets");
+        String forcePqSrc =
+                new String(
+                        Files.readAllBytes(
+                                assetsDir.resolve(MpvPlayer.DOVI_P5_FORCE_IPT_SHADER_ASSET)),
+                        StandardCharsets.UTF_8);
+        String forceSdrSrc =
+                new String(
+                        Files.readAllBytes(
+                                assetsDir.resolve(MpvPlayer.DOVI_P5_FORCE_IPT_SDR_SHADER_ASSET)),
+                        StandardCharsets.UTF_8);
+        String guardSrc =
+                new String(
+                        Files.readAllBytes(assetsDir.resolve(MpvPlayer.DOVI_P5_SHADER_ASSET)),
+                        StandardCharsets.UTF_8);
+
+        String forcePqCode = forcePqSrc.replaceAll("(?m)^\\s*//.*$", "");
+        String forceSdrCode = forceSdrSrc.replaceAll("(?m)^\\s*//.*$", "");
+        String guardCode = guardSrc.replaceAll("(?m)^\\s*//.*$", "");
+
+        // 1. vo=gpu-compatible ForceIPT shaders must NEVER call libplacebo-only linearize()
+        //    (which triggers gl_sc_error_state -> solid RGB(0,13,128) blue screen in vo=gpu)
+        check(
+                !forcePqCode.contains("linearize(")
+                        && !forceSdrCode.contains("linearize(")
+                        && !forcePqCode.contains("textureLod(")
+                        && !forceSdrCode.contains("textureLod(")
+                        && forcePqCode.contains("texture(HOOKED_raw, HOOKED_pos)")
+                        && forceSdrCode.contains("texture(HOOKED_raw, HOOKED_pos)")
+                        && guardCode.contains("#ifdef linearize"),
+                "Dolby Vision ForceIPT shaders omit libplacebo-only linearize() and textureLod() so vo=gpu compiles without blue screen");
+
+        // 2. Profile 7 & Profile 8 with colormatrix=dolbyvision must NOT mount Profile 5 IPT shader
+        // on vo=gpu
+        check(
+                MpvPlayer.resolveDolbyVisionP5ShaderMode(7, "dolbyvision", "pq", "no", "gpu")
+                                == MpvPlayer.DOVI_SHADER_NONE
+                        && MpvPlayer.resolveDolbyVisionP5ShaderMode(
+                                        8, "dolbyvision", "pq", "no", "gpu")
+                                == MpvPlayer.DOVI_SHADER_NONE
+                        && MpvPlayer.resolveDolbyVisionP5ShaderMode(
+                                        5, "dolbyvision", "pq", "no", "gpu")
+                                == MpvPlayer.DOVI_SHADER_FORCE_IPT
+                        && MpvPlayer.resolveDolbyVisionP5ShaderMode(
+                                        -1, "dolbyvision", "pq", "no", "gpu")
+                                == MpvPlayer.DOVI_SHADER_FORCE_IPT
+                        && MpvPlayer.resolveDolbyVisionP5ShaderMode(
+                                        5, "dolbyvision", "pq", "no", "gpu-next")
+                                == MpvPlayer.DOVI_SHADER_PASSTHROUGH_GUARD,
+                "resolveDolbyVisionP5ShaderMode skips Profile 7/8 on vo=gpu while keeping Profile 5 ForceIPT and gpu-next pass-through guard");
+
+        // 3. Downstream PQ vs SDR ForceIPT shader selection & cache version bump
+        check(
+                "/pq.glsl"
+                                .equals(
+                                        MpvPlayer.resolveForceIptShaderPath(
+                                                "pq", "/pq.glsl", "/sdr.glsl"))
+                        && "/pq.glsl"
+                                .equals(
+                                        MpvPlayer.resolveForceIptShaderPath(
+                                                "smpte2084", "/pq.glsl", "/sdr.glsl"))
+                        && "/sdr.glsl"
+                                .equals(
+                                        MpvPlayer.resolveForceIptShaderPath(
+                                                "bt.1886", "/pq.glsl", "/sdr.glsl"))
+                        && "/sdr.glsl"
+                                .equals(
+                                        MpvPlayer.resolveForceIptShaderPath(
+                                                "", "/pq.glsl", "/sdr.glsl")),
+                "resolveForceIptShaderPath routes PQ/HLG streams to PQ shader and BT.1886/empty streams to SDR shader");
+
+        String mpvSrc =
+                new String(
+                        Files.readAllBytes(srcDir.resolve("MpvPlayer.java")),
+                        StandardCharsets.UTF_8);
+        check(
+                mpvSrc.contains("DolbyVision_P5_ForceIPT_v2.glsl")
+                        && mpvSrc.contains("DolbyVision_P5_IPT_v3.glsl")
+                        && mpvSrc.contains("DolbyVision_P5_ForceIPT_SDR_v1.glsl")
+                        && mpvSrc.contains(
+                                "syncDolbyVisionFallbackShader();\n            MPVLib.setPropertyString(\"vo\", targetVo);"),
+                "MpvPlayer bumps cached shader filenames and syncs glsl-shaders inside rebindAttachedSurfaceVo while vo=null");
     }
 
     private static byte[] buildTestBdavM2tsPacket192(long pcrBase90k, long pts90k, long dts90k) {

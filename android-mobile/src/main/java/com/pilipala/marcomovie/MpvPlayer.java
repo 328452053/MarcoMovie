@@ -41,9 +41,13 @@ public final class MpvPlayer extends MoviePlayer {
     static final String ANIME4K_ASSET = "shaders/Anime4K_Upscale_CNN_x2_S.glsl";
     static final String DOVI_P5_SHADER_ASSET = "shaders/DolbyVision_P5_IPT.glsl";
     static final String DOVI_P5_FORCE_IPT_SHADER_ASSET = "shaders/DolbyVision_P5_ForceIPT.glsl";
-    private static final String DOVI_P5_SHADER_CACHE_NAME = "DolbyVision_P5_IPT_v2.glsl";
+    static final String DOVI_P5_FORCE_IPT_SDR_SHADER_ASSET =
+            "shaders/DolbyVision_P5_ForceIPT_SDR.glsl";
+    private static final String DOVI_P5_SHADER_CACHE_NAME = "DolbyVision_P5_IPT_v3.glsl";
     private static final String DOVI_P5_FORCE_IPT_SHADER_CACHE_NAME =
-            "DolbyVision_P5_ForceIPT_v1.glsl";
+            "DolbyVision_P5_ForceIPT_v2.glsl";
+    private static final String DOVI_P5_FORCE_IPT_SDR_SHADER_CACHE_NAME =
+            "DolbyVision_P5_ForceIPT_SDR_v1.glsl";
     static final int DOVI_SHADER_NONE = 0;
     static final int DOVI_SHADER_PASSTHROUGH_GUARD = 1;
     static final int DOVI_SHADER_FORCE_IPT = 2;
@@ -796,7 +800,9 @@ public final class MpvPlayer extends MoviePlayer {
         String vo = configuredVo == null ? "" : configuredVo.trim();
         boolean isDoviCm = isDolbyVisionColorMatrix(videoColorMatrix);
         if ("gpu".equalsIgnoreCase(vo)) {
-            if (dolbyVisionProfile == 5 || isDoviCm) {
+            // Never mount Profile 5 IPT-PQ-C2 shaders on Profile 7/8 streams (which carry
+            // standard BT.2020 YCbCr PQ/HLG base layers even when FFmpeg marks cm=dolbyvision).
+            if (dolbyVisionProfile == 5 || (dolbyVisionProfile <= 0 && isDoviCm)) {
                 return "mediacodec".equalsIgnoreCase(hwdecActive == null ? "" : hwdecActive.trim())
                         ? DOVI_SHADER_NONE
                         : DOVI_SHADER_FORCE_IPT;
@@ -821,6 +827,16 @@ public final class MpvPlayer extends MoviePlayer {
             return DOVI_SHADER_FORCE_IPT;
         }
         return DOVI_SHADER_PASSTHROUGH_GUARD;
+    }
+
+    static String resolveForceIptShaderPath(
+            String videoGamma, String forceIptPqPath, String forceIptSdrPath) {
+        String pq = forceIptPqPath == null ? "" : forceIptPqPath.trim();
+        String sdr = forceIptSdrPath == null ? "" : forceIptSdrPath.trim();
+        if (isHdrTransferGamma(videoGamma)) {
+            return pq;
+        }
+        return !sdr.isEmpty() ? sdr : pq;
     }
 
     static String buildGlslShaderList(String doviP5ShaderPath, String anime4kShaderPath) {
@@ -1904,6 +1920,7 @@ public final class MpvPlayer extends MoviePlayer {
     private String anime4kShaderPath = "";
     private String doviP5ShaderPath = "";
     private String doviP5ForceIptShaderPath = "";
+    private String doviP5ForceIptSdrShaderPath = "";
     private String appliedGlslShaders = "";
     private volatile boolean doviP5ShaderActive;
     private volatile boolean prepared;
@@ -2510,6 +2527,11 @@ public final class MpvPlayer extends MoviePlayer {
                 doviForceShader != null && doviForceShader.isFile()
                         ? doviForceShader.getAbsolutePath()
                         : "";
+        File doviForceSdrShader = extractDolbyVisionP5ForceIptSdrShader(context);
+        doviP5ForceIptSdrShaderPath =
+                doviForceSdrShader != null && doviForceSdrShader.isFile()
+                        ? doviForceSdrShader.getAbsolutePath()
+                        : "";
         appliedGlslShaders = "";
         doviP5ShaderActive = false;
 
@@ -2990,6 +3012,14 @@ public final class MpvPlayer extends MoviePlayer {
                 context, DOVI_P5_FORCE_IPT_SHADER_ASSET, DOVI_P5_FORCE_IPT_SHADER_CACHE_NAME, 256L);
     }
 
+    private static File extractDolbyVisionP5ForceIptSdrShader(Context context) {
+        return extractShaderAsset(
+                context,
+                DOVI_P5_FORCE_IPT_SDR_SHADER_ASSET,
+                DOVI_P5_FORCE_IPT_SDR_SHADER_CACHE_NAME,
+                256L);
+    }
+
     private static File extractShaderAsset(
             Context context, String assetPath, String cacheFileName, long minBytes) {
         File dir = new File(context.getCacheDir(), "shaders");
@@ -3284,6 +3314,7 @@ public final class MpvPlayer extends MoviePlayer {
             if (w > 0 && h > 0) {
                 MPVLib.setPropertyString("android-surface-size", w + "x" + h);
             }
+            syncDolbyVisionFallbackShader();
             MPVLib.setPropertyString("vo", targetVo);
             applyMpvAspectLocked(aspectMode);
             return true;
@@ -3344,6 +3375,7 @@ public final class MpvPlayer extends MoviePlayer {
                                         lastSurfaceWidth + "x" + lastSurfaceHeight);
                             }
                             if (surface.isValid()) {
+                                syncDolbyVisionFallbackShader();
                                 MPVLib.setPropertyString("vo", configuredVo);
                             }
                             Runnable pendingLoad = deferredLoadTask;
@@ -4318,8 +4350,10 @@ public final class MpvPlayer extends MoviePlayer {
                 resolveDolbyVisionP5ShaderMode(
                         dolbyVisionProfile, videoColorMatrix, videoGamma, activeHw, configuredVo);
         String chosenDoviShader = "";
-        if (shaderMode == DOVI_SHADER_FORCE_IPT && !doviP5ForceIptShaderPath.isEmpty()) {
-            chosenDoviShader = doviP5ForceIptShaderPath;
+        if (shaderMode == DOVI_SHADER_FORCE_IPT) {
+            chosenDoviShader =
+                    resolveForceIptShaderPath(
+                            videoGamma, doviP5ForceIptShaderPath, doviP5ForceIptSdrShaderPath);
         } else if (shaderMode != DOVI_SHADER_NONE && !doviP5ShaderPath.isEmpty()) {
             chosenDoviShader = doviP5ShaderPath;
         }
@@ -4433,15 +4467,17 @@ public final class MpvPlayer extends MoviePlayer {
             }
             if (wantGpuNext && !"gpu-next".equalsIgnoreCase(configuredVo)) {
                 configuredVo = "gpu-next";
-                syncDolbyVisionFallbackShader();
                 if (hasValidAttachedSurface()) {
                     rebindAttachedSurfaceVo("gpu-next", lastSurfaceWidth, lastSurfaceHeight);
+                } else {
+                    syncDolbyVisionFallbackShader();
                 }
             } else if (!wantGpuNext && "gpu-next".equalsIgnoreCase(configuredVo)) {
                 configuredVo = "gpu";
-                syncDolbyVisionFallbackShader();
                 if (hasValidAttachedSurface()) {
                     rebindAttachedSurfaceVo("gpu", lastSurfaceWidth, lastSurfaceHeight);
+                } else {
+                    syncDolbyVisionFallbackShader();
                 }
             } else {
                 syncDolbyVisionFallbackShader();

@@ -926,6 +926,44 @@ final class MobileWalletCardDeck {
                 "AL");
     }
 
+    static final class PopupPanelMetrics {
+        final int panelW;
+        final int panelPadH;
+        final int scrollSideInset;
+        final int contentW;
+
+        PopupPanelMetrics(int panelW, int panelPadH, int scrollSideInset, int contentW) {
+            this.panelW = panelW;
+            this.panelPadH = panelPadH;
+            this.scrollSideInset = scrollSideInset;
+            this.contentW = contentW;
+        }
+    }
+
+    /**
+     * Pure-JVM horizontal layout math for lifted Wallet card popups. Guarantees the scroll viewport
+     * is never narrower than the action-tile row or body card (which previously clipped the left
+     * and right edges of buttons when {@code stageW - 12dp - 24dp < cardW}) while keeping a small
+     * side inset inside the ScrollView so rounded borders never touch the clip rect.
+     */
+    static PopupPanelMetrics computePopupPanelMetrics(
+            int stageW, int cardW, int maxPadH, int minOuterMarginTotal, int desiredScrollInset) {
+        int safeCardW = Math.max(1, cardW);
+        int safeMaxPad = Math.max(0, maxPadH);
+        int safeOuter = Math.max(0, minOuterMarginTotal);
+        int safeStageW = stageW > 0 ? stageW : (safeCardW + safeMaxPad * 2 + safeOuter);
+        int maxPanelW = Math.max(1, safeStageW - Math.min(safeOuter, safeStageW / 4));
+        int panelW = Math.min(maxPanelW, safeCardW + safeMaxPad * 2);
+        int totalSidePad =
+                panelW >= safeCardW
+                        ? Math.min(safeMaxPad, (panelW - safeCardW) / 2)
+                        : Math.min(safeMaxPad, Math.max(0, panelW / 24));
+        int scrollInset = Math.min(Math.max(0, desiredScrollInset), Math.max(0, totalSidePad / 2));
+        int panelPadH = Math.max(0, totalSidePad - scrollInset);
+        int contentW = Math.max(1, Math.min(safeCardW, panelW - (panelPadH + scrollInset) * 2));
+        return new PopupPanelMetrics(panelW, panelPadH, scrollInset, contentW);
+    }
+
     static Stack3DPose computeWalletStack3DPose(
             int stackPos, int totalCount, float spread, boolean heroMode) {
         if (heroMode || totalCount <= 1) {
@@ -3546,16 +3584,20 @@ final class MobileWalletCardDeck {
             popupStage.addView(popupBackdropView, new FrameLayout.LayoutParams(-1, -1));
 
             // Layer B: Concentric 34dp Rounded Detail Panel blooming behind the Flying Hero Card
-            int panelW =
-                    Math.min(
-                            stageRoot.getWidth() > 0
-                                    ? stageRoot.getWidth() - a.dp(12)
-                                    : cardW + a.dp(24),
-                            cardW + a.dp(24));
+            int stageW =
+                    stageRoot.getWidth() > 0
+                            ? stageRoot.getWidth()
+                            : Math.max(a.dp(320), a.windowWidth());
+            PopupPanelMetrics panelMetrics =
+                    computePopupPanelMetrics(stageW, cardW, a.dp(12), a.dp(12), a.dp(2));
+            int panelW = panelMetrics.panelW;
+            int panelPadH = panelMetrics.panelPadH;
+            int scrollSideInset = panelMetrics.scrollSideInset;
+            int detailContentW = panelMetrics.contentW;
             this.activePopupPanelW = panelW;
             popupDetailPanel = a.vertical();
             popupDetailPanel.setGravity(Gravity.CENTER_HORIZONTAL);
-            popupDetailPanel.setPadding(a.dp(12), a.dp(8), a.dp(12), a.dp(14));
+            popupDetailPanel.setPadding(panelPadH, a.dp(8), panelPadH, a.dp(14));
             GradientDrawable panelBg = new GradientDrawable();
             panelBg.setColor(p.isDark ? 0xF5131722 : 0xFAF6F8FC);
             panelBg.setCornerRadius(a.dp(34f));
@@ -3574,7 +3616,8 @@ final class MobileWalletCardDeck {
 
             // Reserved card slot directly behind the flying Hero Card
             View heroSlotSpacer = new View(a);
-            popupDetailPanel.addView(heroSlotSpacer, new LinearLayout.LayoutParams(cardW, cardH));
+            popupDetailPanel.addView(
+                    heroSlotSpacer, new LinearLayout.LayoutParams(detailContentW, cardH));
 
             int maxDetailH = Math.max(a.dp(190), Math.round(sh * 0.85f - cardH - a.dp(44)));
             final PopupDetailScrollView detailScroll = new PopupDetailScrollView(a, maxDetailH);
@@ -3582,7 +3625,7 @@ final class MobileWalletCardDeck {
 
             LinearLayout detailInnerCol = a.vertical();
             detailInnerCol.setGravity(Gravity.CENTER_HORIZONTAL);
-            detailInnerCol.setPadding(0, a.dp(12), 0, a.dp(10));
+            detailInnerCol.setPadding(scrollSideInset, a.dp(12), scrollSideInset, a.dp(10));
 
             // 4 Quick-Action Tiles Row (1:1 SourceWallet.ets actionTile)
             final WalletPassItem pass = inDeckCard.item;
@@ -3596,7 +3639,7 @@ final class MobileWalletCardDeck {
                     if (ti + 1 < pass.quickTiles.size()) tLp.rightMargin = a.dp(8);
                     tilesRow.addView(tile, tLp);
                 }
-                LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(cardW, -2);
+                LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(-1, -2);
                 trLp.bottomMargin = a.dp(12);
                 detailInnerCol.addView(tilesRow, trLp);
             }
@@ -3617,7 +3660,7 @@ final class MobileWalletCardDeck {
                             rebuildDeck(false);
                             if (onExternalMutated != null) onExternalMutated.run();
                         });
-                detailInnerCol.addView(bodyCard, new LinearLayout.LayoutParams(cardW, -2));
+                detailInnerCol.addView(bodyCard, new LinearLayout.LayoutParams(-1, -2));
             }
 
             detailScroll.addView(detailInnerCol, new ScrollView.LayoutParams(-1, -2));
