@@ -1049,34 +1049,6 @@ class EmbyLibrary {
     return uri;
   }
 
-  static Map<String, String> buildDirectPlayHeaders(
-    Map source, {
-    required bool sameOrigin,
-    required Map<String, String> sameOriginHeaders,
-  }) {
-    final out = <String, String>{};
-    final reqHeaders = source['RequiredHttpHeaders'];
-    if (reqHeaders is Map) {
-      reqHeaders.forEach((k, v) {
-        final ks = k?.toString() ?? '';
-        final vs = v?.toString() ?? '';
-        if (ks.isEmpty || vs.isEmpty) return;
-        final lk = ks.toLowerCase();
-        if (!sameOrigin &&
-            (lk == 'x-emby-token' ||
-                lk == 'x-emby-authorization' ||
-                lk == 'authorization')) {
-          return;
-        }
-        out[ks] = vs;
-      });
-    }
-    if (sameOrigin) {
-      out.addAll(sameOriginHeaders);
-    }
-    return out;
-  }
-
   static Uri resolveServerMediaUri(Uri serverBase, String raw) {
     final trimmed = raw.trim();
     final lower = trimmed.toLowerCase();
@@ -1161,11 +1133,9 @@ class EmbyLibrary {
       return CmsEpisode(
         name: episode.name,
         url: directPlayUri.toString(),
-        headers: buildDirectPlayHeaders(
-          source,
-          sameOrigin: directPlayUri.origin == base.origin,
-          sameOriginHeaders: sameOriginHeaders,
-        ),
+        headers: directPlayUri.origin == base.origin
+            ? sameOriginHeaders
+            : const <String, String>{},
         playbackSession: {
           'ItemId': id,
           'MediaSourceId': sourceId,
@@ -1237,13 +1207,7 @@ class EmbyLibrary {
     return CmsEpisode(
       name: episode.name,
       url: stream.toString(),
-      headers: direct
-          ? buildDirectPlayHeaders(
-              source,
-              sameOrigin: true,
-              sameOriginHeaders: sameOriginHeaders,
-            )
-          : sameOriginHeaders,
+      headers: sameOriginHeaders,
       playbackSession: {
         'ItemId': id,
         'MediaSourceId': sourceId,

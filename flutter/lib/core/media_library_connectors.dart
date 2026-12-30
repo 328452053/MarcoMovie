@@ -695,11 +695,9 @@ class JellyfinLibrary {
           return CmsEpisode(
             name: episode.name,
             url: directPlayUri.toString(),
-            headers: EmbyLibrary.buildDirectPlayHeaders(
-              chosen,
-              sameOrigin: directPlayUri.origin == base.origin,
-              sameOriginHeaders: headers,
-            ),
+            headers: directPlayUri.origin == base.origin
+                ? headers
+                : const <String, String>{},
           );
         }
         final direct = chosen['SupportsDirectStream'] == true ||
@@ -724,11 +722,7 @@ class JellyfinLibrary {
               return CmsEpisode(
                 name: episode.name,
                 url: cand.replace(queryParameters: query, fragment: '').toString(),
-                headers: EmbyLibrary.buildDirectPlayHeaders(
-                  chosen,
-                  sameOrigin: true,
-                  sameOriginHeaders: headers,
-                ),
+                headers: headers,
               );
             }
           } catch (_) {}

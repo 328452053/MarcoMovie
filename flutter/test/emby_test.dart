@@ -435,8 +435,7 @@ void main() {
       expect(subs.any((s) => s is Map && s['Format'] == 'ass' && s['Method'] == 'Embed'), isTrue);
       expect(strm.url, 'https://strm.example/302/movie.mkv');
       expect(strm.playbackSession['PlayMethod'], 'DirectPlay');
-      expect(strm.headers['User-Agent'], 'StrmAgent/1.0');
-      expect(strm.headers.containsKey('X-Emby-Token'), isFalse);
+      expect(strm.headers, isEmpty);
 
       final sameOrigin = await lib.resolve(epFor('strm-same-origin'));
       expect(sameOrigin.url, 'http://127.0.0.1:${server.port}/d/movie.mkv');
