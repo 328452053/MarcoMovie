@@ -1008,7 +1008,14 @@ public final class DanmuSettingsPanel {
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         DisplayMetrics dm = context.getResources().getDisplayMetrics();
-        final boolean inlineHeaderTabs = isTv || dm.widthPixels > dm.heightPixels;
+        int headerW = dm.widthPixels;
+        int headerH = dm.heightPixels;
+        if (context instanceof MainActivity) {
+            MainActivity ma = (MainActivity) context;
+            if (ma.windowWidth() > 0) headerW = ma.windowWidth();
+            if (ma.windowHeight() > 0) headerH = ma.windowHeight();
+        }
+        final boolean inlineHeaderTabs = isTv || headerW > headerH;
         if (inlineHeaderTabs) {
             LinearLayout.LayoutParams trackLp =
                     new LinearLayout.LayoutParams(

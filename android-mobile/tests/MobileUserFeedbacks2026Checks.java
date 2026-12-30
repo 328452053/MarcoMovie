@@ -66,6 +66,7 @@ public final class MobileUserFeedbacks2026Checks {
         verifyItem8SeamlessBranchingBlurayIsoMplsAndM2tsRestamper();
         verifyItem9CustomDanmakuApiCompatibilityAndProbe();
         verifyItem10BlurayIsoSubtitleLanguagesAndStyling();
+        verifyItem11PlaybackInfoSheetLandscapeWindowBounds(srcDir);
 
         System.out.println("MobileUserFeedbacks2026Checks: ALL " + passed + " CHECKS PASSED");
     }
@@ -1580,6 +1581,65 @@ public final class MobileUserFeedbacks2026Checks {
         check(
                 "韩语 · TextST".equals(subOrd1) && "日语 · EAC3".equals(audOrd1),
                 "MpvPlayer ordinal fallback skips IG 0x1400, maps Secondary Audio 0x1A00 to AUDIO, and overrides 'zzz'");
+    }
+
+    private static void verifyItem11PlaybackInfoSheetLandscapeWindowBounds(Path srcDir)
+            throws Exception {
+        // 1. Landscape phone (2664x1200 @ 3.275x): dialog must recognize landscape, stay strictly
+        // inside 1200px height (never inheriting portrait 2664*0.80 = 2131px!), and use wide 2-col
+        // Bento width.
+        MobilePlaybackDetailsSheet.DialogBounds landPhone =
+                MobilePlaybackDetailsSheet.computeDialogBounds(2664, 1200, 121, 78, 3.275f);
+        check(
+                landPhone.landscape
+                        && landPhone.height <= 1200 - Math.round(12f * 3.275f)
+                        && landPhone.height >= 900
+                        && landPhone.width >= 2000
+                        && landPhone.width < 2664
+                        && landPhone.gravity == android.view.Gravity.CENTER
+                        && landPhone.y == 0,
+                "MobilePlaybackDetailsSheet landscape 2664x1200 dialog stays bounded inside physical height and enables 2-col Bento width");
+
+        // 2. Short landscape (1280x720) & tiny split-screen (1000x360): height never overflows
+        // window
+        MobilePlaybackDetailsSheet.DialogBounds shortLand =
+                MobilePlaybackDetailsSheet.computeDialogBounds(1280, 720, 48, 48, 2.0f);
+        MobilePlaybackDetailsSheet.DialogBounds tinySplit =
+                MobilePlaybackDetailsSheet.computeDialogBounds(1000, 360, 48, 48, 2.0f);
+        check(
+                shortLand.landscape
+                        && shortLand.height < 720
+                        && tinySplit.landscape
+                        && tinySplit.height > 0
+                        && tinySplit.height <= 360 - 24,
+                "MobilePlaybackDetailsSheet clamps height safely below window height even on short landscape & split-screen");
+
+        // 3. Portrait phone (1200x2664 @ 3.275x): bottom-anchored, respects status & nav bar insets
+        MobilePlaybackDetailsSheet.DialogBounds portPhone =
+                MobilePlaybackDetailsSheet.computeDialogBounds(1200, 2664, 121, 78, 3.275f);
+        check(
+                !portPhone.landscape
+                        && portPhone.width < 1200
+                        && portPhone.height + portPhone.y + 121 < 2664
+                        && portPhone.y >= 78,
+                "MobilePlaybackDetailsSheet portrait 1200x2664 sheet stays inside status/nav safe area");
+
+        // 4. Source wiring: live windowWidth/windowHeight + post-show setLayout & DecorView zeroing
+        String detailsSrc =
+                new String(
+                        Files.readAllBytes(srcDir.resolve("MobilePlaybackDetailsSheet.java")),
+                        StandardCharsets.UTF_8);
+        String danmuSrc =
+                new String(
+                        Files.readAllBytes(srcDir.resolve("DanmuSettingsPanel.java")),
+                        StandardCharsets.UTF_8);
+        check(
+                detailsSrc.contains("resolveLiveWindowSize(a)")
+                        && detailsSrc.contains("w.setLayout(bounds.width, bounds.height)")
+                        && detailsSrc.contains("decor.setPadding(0, 0, 0, 0)")
+                        && !detailsSrc.contains("dm.widthPixels > dm.heightPixels")
+                        && !danmuSrc.contains("dm.widthPixels > dm.heightPixels"),
+                "MobilePlaybackDetailsSheet and DanmuSettingsPanel derive orientation & bounds from live MainActivity window dimensions");
     }
 
     private static byte[] buildTestBdavM2tsPacket192(long pcrBase90k, long pts90k, long dts90k) {

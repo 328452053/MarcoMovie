@@ -61,7 +61,10 @@ final class MobilePlaybackDetailsSheet {
             final Runnable onDismissExtra) {
         if (a == null || a.isFinishing()) return null;
         final MobileTheme.Palette p = MobileTheme.of(a);
-        final boolean landscape = isLandscape(a);
+        final int[] winSize = resolveLiveWindowSize(a);
+        final int winW = winSize[0];
+        final int winH = winSize[1];
+        final boolean landscape = winW > winH;
 
         final Dialog dialog = new Dialog(a);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -281,30 +284,37 @@ final class MobilePlaybackDetailsSheet {
                 root,
                 new ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        final DialogBounds bounds =
+                computeDialogBounds(
+                        winW,
+                        winH,
+                        Math.max(0, a.statusBarHeight()),
+                        Math.max(0, a.navigationBarHeight()),
+                        a.getResources().getDisplayMetrics().density);
         Window w = dialog.getWindow();
         if (w != null) {
             w.setBackgroundDrawableResource(android.R.color.transparent);
-            DisplayMetrics dm = a.getResources().getDisplayMetrics();
-            int navInset = Math.max(0, a.navigationBarHeight());
-            int statusInset = Math.max(0, a.statusBarHeight());
-            int safeMaxH = Math.max(a.dp(300), dm.heightPixels - statusInset - navInset - a.dp(24));
-            WindowManager.LayoutParams lp = w.getAttributes();
-            if (landscape) {
-                lp.width = Math.min(dm.widthPixels - a.dp(36), a.dp(740));
-                lp.height = Math.min(safeMaxH, (int) (dm.heightPixels * 0.88f));
-                lp.gravity = Gravity.CENTER;
-            } else {
-                lp.width = dm.widthPixels - a.dp(16);
-                lp.height = Math.min(safeMaxH, (int) (dm.heightPixels * 0.80f));
-                lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-                lp.y = Math.max(a.dp(10), navInset + a.dp(8));
+            if (bounds.landscape) {
+                w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
             }
+            WindowManager.LayoutParams lp = w.getAttributes();
+            lp.width = bounds.width;
+            lp.height = bounds.height;
+            lp.gravity = bounds.gravity;
+            lp.y = bounds.y;
             lp.dimAmount = 0.56f;
             w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             w.setAttributes(lp);
         }
 
         dialog.show();
+        if (w != null) {
+            w.setLayout(bounds.width, bounds.height);
+            View decor = w.getDecorView();
+            if (decor != null) {
+                decor.setPadding(0, 0, 0, 0);
+            }
+        }
         refreshTask[0].run();
         return dialog;
     }
@@ -580,9 +590,60 @@ final class MobilePlaybackDetailsSheet {
         }
     }
 
-    private static boolean isLandscape(MainActivity a) {
-        DisplayMetrics dm = a.getResources().getDisplayMetrics();
-        return dm.widthPixels > dm.heightPixels;
+    static final class DialogBounds {
+        final boolean landscape;
+        final int width;
+        final int height;
+        final int gravity;
+        final int y;
+
+        DialogBounds(boolean landscape, int width, int height, int gravity, int y) {
+            this.landscape = landscape;
+            this.width = width;
+            this.height = height;
+            this.gravity = gravity;
+            this.y = y;
+        }
+    }
+
+    static DialogBounds computeDialogBounds(
+            int winW, int winH, int statusInset, int navInset, float density) {
+        float d = density > 0f ? density : 1f;
+        int safeW = Math.max(1, winW);
+        int safeH = Math.max(1, winH);
+        boolean landscape = safeW > safeH;
+        int hardCapH = Math.max(1, safeH - Math.round(12f * d));
+        if (landscape) {
+            int maxW = Math.max(1, safeW - Math.round(36f * d));
+            int width = Math.min(maxW, Math.round(740f * d));
+            int safeMaxH =
+                    Math.min(hardCapH, Math.max(Math.round(240f * d), safeH - Math.round(20f * d)));
+            int height = Math.min(safeMaxH, Math.round(safeH * 0.88f));
+            return new DialogBounds(true, width, Math.max(1, height), Gravity.CENTER, 0);
+        }
+        int y = Math.max(Math.round(10f * d), Math.max(0, navInset) + Math.round(8f * d));
+        int availH = Math.max(1, safeH - Math.max(0, statusInset) - y - Math.round(16f * d));
+        int width = Math.min(Math.max(1, safeW - Math.round(16f * d)), Math.round(620f * d));
+        int height = Math.min(hardCapH, Math.min(availH, Math.round(safeH * 0.80f)));
+        return new DialogBounds(
+                false, width, Math.max(1, height), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, y);
+    }
+
+    private static int[] resolveLiveWindowSize(MainActivity a) {
+        int w = a != null ? a.windowWidth() : 0;
+        int h = a != null ? a.windowHeight() : 0;
+        if ((w <= 0 || h <= 0) && a != null && a.root != null) {
+            w = a.root.getWidth();
+            h = a.root.getHeight();
+        }
+        if ((w <= 0 || h <= 0) && a != null && a.getResources() != null) {
+            DisplayMetrics dm = a.getResources().getDisplayMetrics();
+            if (dm != null) {
+                w = dm.widthPixels;
+                h = dm.heightPixels;
+            }
+        }
+        return new int[] {Math.max(1, w), Math.max(1, h)};
     }
 
     private static TextView buildActionPill(MainActivity a, String text, int bg, int fg) {
