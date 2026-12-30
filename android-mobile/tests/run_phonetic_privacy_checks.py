@@ -16,6 +16,7 @@ class PhoneticHost {
  static PhoneticSearchIndex sharedPhoneticDictionary;
  static Path assets;
  static class Queue {ArrayList<Runnable> tasks=new ArrayList<>();boolean shutdown;
+  boolean isShutdown(){return shutdown;}
   void execute(Runnable r){if(shutdown)throw new RejectedExecutionException("terminated");tasks.add(r);}
   void shutdownNow(){shutdown=true;tasks.clear();}
   void post(Runnable r){tasks.add(r);}void postDelayed(Runnable r,long d){tasks.add(r);}

@@ -601,7 +601,8 @@ final class NextEpisodePreloader {
             if (resolved == null || Thread.currentThread().isInterrupted()) return;
 
             int manualIntroSec = PlaybackControls.getVideoIntro(a, ownerSite, video);
-            int manualOutroSec = PlaybackControls.getVideoOutro(a, ownerSite, video);
+            boolean blockCommIntro = PlaybackControls.isCommunityIntroBlocked(a, ownerSite, video);
+            boolean blockCommOutro = PlaybackControls.isCommunityOutroBlocked(a, ownerSite, video);
             TmdbService.IntroTimestamps prefetchedIntroDb =
                     prefetchNextIntroDbIfNeeded(
                             a,
@@ -609,8 +610,8 @@ final class NextEpisodePreloader {
                             video,
                             resolved,
                             nextEpNumber,
-                            manualIntroSec,
-                            manualOutroSec,
+                            blockCommIntro,
+                            blockCommOutro,
                             knownTmdbId,
                             knownIsTv,
                             knownSeasonNum);
@@ -619,7 +620,9 @@ final class NextEpisodePreloader {
             int savedResumeMs = savedMatch != null ? Math.max(0, savedMatch.resumePositionMs) : 0;
             int plannedStartMs =
                     IntroSkipEvaluator.computeSeamlessNextStartMs(
-                            savedResumeMs, manualIntroSec, prefetchedIntroDb);
+                            savedResumeMs,
+                            manualIntroSec,
+                            blockCommIntro ? null : prefetchedIntroDb);
 
             final long stamp = android.os.SystemClock.elapsedRealtime();
             PreloadedEntry freshEntry =
@@ -657,15 +660,15 @@ final class NextEpisodePreloader {
             Cms.Video video,
             Cms.Episode nextEp,
             int fallbackEpNumber,
-            int manualIntroSec,
-            int manualOutroSec,
+            boolean blockCommIntro,
+            boolean blockCommOutro,
             int knownTmdbId,
             boolean knownIsTv,
             int knownSeasonNum) {
         if (a == null
                 || site == null
                 || video == null
-                || (manualIntroSec > 0 && manualOutroSec > 0)
+                || (blockCommIntro && blockCommOutro)
                 || "live".equals(site.key)
                 || MobileDownloads.DOWNLOAD_SITE_KEY.equals(site.key)
                 || !a.mobilePrefs().getBoolean(Prefs.THEINTRODB_AUTO_SKIP, true)) {

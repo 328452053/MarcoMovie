@@ -150,15 +150,19 @@ final class TvCuratedHome {
         List<String> titles = new ArrayList<>();
         for (Cms.Video v : dramas) if (v.title != null) titles.add(v.title);
         for (Cms.Video v : movies) if (v.title != null) titles.add(v.title);
-        if (titles.isEmpty()) return;
-        a.phoneticWork.execute(
-                () -> {
-                    try {
-                        PhoneticSearchIndex idx = a.phonetic;
-                        if (idx != null && !a.privateMode) idx.learnHotTitles(titles);
-                    } catch (Throwable ignored) {
-                    }
-                });
+        if (titles.isEmpty() || a.isDestroyed() || a.isFinishing() || a.phoneticWork.isShutdown())
+            return;
+        try {
+            a.phoneticWork.execute(
+                    () -> {
+                        try {
+                            PhoneticSearchIndex idx = a.phonetic;
+                            if (idx != null && !a.privateMode) idx.learnHotTitles(titles);
+                        } catch (Throwable ignored) {
+                        }
+                    });
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+        }
     }
 
     private static List<Cms.Video> mergeCollections(

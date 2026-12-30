@@ -15,7 +15,7 @@ import org.json.JSONObject;
 final class VideoSkipStore {
     static final int MAX_ENTRIES = 500;
     static final int MAX_SKIP_SECONDS = 1200;
-    // Existing records use zero for an unset edge, which inherits the global duration.
+    // Existing records use 0 for unset (inherits global / TheIntroDB); -1 explicitly disables skip.
     static final int EXPLICIT_ZERO = -1;
 
     private static final Map<String, int[]> PRIVATE_RECORDS = new LinkedHashMap<>();
@@ -26,9 +26,9 @@ final class VideoSkipStore {
         return Math.max(0, Math.min(MAX_SKIP_SECONDS, seconds));
     }
 
-    static int editedSeconds(int seconds, int globalSeconds) {
+    static int editedSeconds(int seconds, boolean suppressFallback) {
         int value = clampSkipSeconds(seconds);
-        return value == 0 && globalSeconds > 0 ? EXPLICIT_ZERO : value;
+        return value == 0 && suppressFallback ? EXPLICIT_ZERO : value;
     }
 
     private static int storedSeconds(int seconds) {
@@ -91,7 +91,7 @@ final class VideoSkipStore {
         if (key.isEmpty()) return 0;
         int[] pair = PRIVATE_RECORDS.get(key);
         if (pair == null) return 0;
-        return pair[intro ? 0 : 1];
+        return storedSeconds(pair[intro ? 0 : 1]);
     }
 
     static synchronized void setPrivateSkip(

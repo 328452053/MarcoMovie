@@ -1517,16 +1517,20 @@ public final class MobilePlaybackBugfixChecks {
                 "Bug8 (#240): PlaybackControls.resolveEffectiveSkipSeconds honors per-video"
                         + " override and falls back to global SKIP_INTRO/OUTRO");
 
-        // #364: setting this title to zero is different from clearing its override.
-        int off = VideoSkipStore.editedSeconds(0, 90);
+        // #364: per-drama explicit 0s suppresses global skip AND TheIntroDB without affecting other
+        // dramas; clearing restores defaults.
+        int off = VideoSkipStore.editedSeconds(0, true);
         String skips = VideoSkipStore.writeSkip("[]", "site", "series-a", true, 44, 1L);
         skips = VideoSkipStore.writeSkip(skips, "site", "series-b", true, off, 2L);
         skips = VideoSkipStore.writeSkip(skips, "site", "series-c", false, 35, 3L);
         check(
-                PlaybackControls.resolveEffectiveSkipSeconds(
-                                VideoSkipStore.readIntro(skips, "site", "series-b"), 90)
-                        == 0,
-                "#364: a zero-second intro survives the next episode despite a global default");
+                off == VideoSkipStore.EXPLICIT_ZERO
+                        && PlaybackControls.resolveEffectiveSkipSeconds(
+                                        VideoSkipStore.readIntro(skips, "site", "series-b"), 90)
+                                == 0
+                        && VideoSkipStore.readIntro(skips, "site", "series-b")
+                                == VideoSkipStore.EXPLICIT_ZERO,
+                "#364: explicit 0s intro persists EXPLICIT_ZERO and overrides global default");
         check(
                 VideoSkipStore.readIntro(skips, "site", "series-a") == 44
                         && PlaybackControls.resolveEffectiveSkipSeconds(
@@ -1535,7 +1539,7 @@ public final class MobilePlaybackBugfixChecks {
                         && PlaybackControls.resolveEffectiveSkipSeconds(
                                         VideoSkipStore.readIntro(skips, "other", "series-b"), 90)
                                 == 90,
-                "#364: other titles, sites and the other skip setting are unaffected");
+                "#364: other titles, sites and the other skip edge are unaffected");
         skips = VideoSkipStore.writeSkip(skips, "site", "series-b", false, off, 4L);
         skips = VideoSkipStore.writeSkip(skips, "site", "series-b", true, 0, 4L);
         check(
@@ -1546,20 +1550,38 @@ public final class MobilePlaybackBugfixChecks {
                                         VideoSkipStore.readOutro(skips, "site", "series-b"), 30)
                                 == 0
                         && VideoSkipStore.countRecords(skips) == 3,
-                "#364: clearing the intro restores its global duration without changing the outro");
+                "#364: clearing intro restores default without clearing explicit 0s outro");
         skips = VideoSkipStore.writeSkip(skips, "site", "series-b", false, 0, 5L);
         check(
                 VideoSkipStore.countRecords(skips) == 2
-                        && VideoSkipStore.editedSeconds(0, 0) == 0
-                        && VideoSkipStore.editedSeconds(-5, 90) == off,
-                "#364: empty records are removed and steps below zero stop at zero");
+                        && VideoSkipStore.editedSeconds(0, false) == 0
+                        && VideoSkipStore.editedSeconds(-5, true) == off,
+                "#364: empty records are pruned and steps below zero clamp to explicit zero");
         VideoSkipStore.setPrivateSkip("site", "series-b", false, off);
         check(
-                PlaybackControls.resolveEffectiveSkipSeconds(
-                                VideoSkipStore.getPrivateSkip("site", "series-b", false), 30)
-                        == 0,
-                "#364: private mode keeps the override in memory");
+                VideoSkipStore.getPrivateSkip("site", "series-b", false)
+                                == VideoSkipStore.EXPLICIT_ZERO
+                        && PlaybackControls.resolveEffectiveSkipSeconds(
+                                        VideoSkipStore.getPrivateSkip("site", "series-b", false),
+                                        30)
+                                == 0,
+                "#364: private mode preserves explicit zero override in memory");
         VideoSkipStore.clearPrivateRecords();
+        IntroSkipEvaluator commEval = new IntroSkipEvaluator();
+        commEval.resetForEpisode(1L, 0, 0);
+        commEval.setCommunityBlocks(true, false);
+        commEval.applyCommunityTimestamps(
+                1L,
+                new TmdbService.IntroTimestamps(
+                        java.util.Collections.singletonList(new TmdbService.TimeRange(0L, 90_000L)),
+                        java.util.Collections.singletonList(
+                                new TmdbService.TimeRange(2_400_000L, -1L))));
+        check(
+                commEval.evaluate(10_000L, 2_500_000L, true, true).action
+                                == IntroSkipEvaluator.ACTION_NONE
+                        && commEval.evaluate(2_405_000L, 2_500_000L, true, true).action
+                                == IntroSkipEvaluator.ACTION_NEXT_EPISODE,
+                "#364: explicit 0s blocks TheIntroDB intro skip without blocking unblocked outro");
 
         // 5. Issue #237: CspEngine passes mutable lists to spider.detailContent &
         // spider.playerContent

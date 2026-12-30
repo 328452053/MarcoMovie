@@ -1636,24 +1636,29 @@ final class SourceController {
     }
 
     static void learnTitles(MainActivity a, List<Cms.Video> videos) {
-        if (a.privateMode || a.switchingPrivacy) return;
+        if (a.privateMode || a.switchingPrivacy || a.isDestroyed() || a.isFinishing()) return;
         if (a.phonetic == null || videos == null || videos.isEmpty()) return;
-        for (Cms.Video video : videos)
-            if (video.title != null && !video.title.isEmpty()) a.pendingTitles.add(video.title);
-        while (a.pendingTitles.size() > 400)
-            a.pendingTitles.remove(a.pendingTitles.iterator().next());
+        synchronized (a.pendingTitles) {
+            for (Cms.Video video : videos)
+                if (video.title != null && !video.title.isEmpty()) a.pendingTitles.add(video.title);
+            while (a.pendingTitles.size() > 400)
+                a.pendingTitles.remove(a.pendingTitles.iterator().next());
+        }
         a.ui.removeCallbacks(a.learnPendingTitles);
         a.ui.postDelayed(a.learnPendingTitles, 500);
     }
 
     static void learnPendingTitles(MainActivity a) {
-        List<String> titles = new ArrayList<>(a.pendingTitles);
-        a.pendingTitles.clear();
+        List<String> titles;
+        synchronized (a.pendingTitles) {
+            titles = new ArrayList<>(a.pendingTitles);
+            a.pendingTitles.clear();
+        }
         final PhoneticSearchIndex index = a.phonetic;
         final android.content.SharedPreferences target = a.prefs;
         if (index == null || titles.isEmpty() || a.privateMode || a.switchingPrivacy) return;
         // A request that outlives onDestroy() can queue this after phoneticWork was shut down.
-        if (a.isDestroyed() || a.isFinishing()) return;
+        if (a.isDestroyed() || a.isFinishing() || a.phoneticWork.isShutdown()) return;
         final TvSearchContext context = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
         a.phoneticWork.execute(
                 () -> {

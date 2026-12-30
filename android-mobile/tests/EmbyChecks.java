@@ -58,6 +58,34 @@ public final class EmbyChecks {
         JSONObject direct = client.resolve(stream, false);
         if (!direct.getString("url").contains("PlaySessionId=session-m1"))
             throw new AssertionError("server playback session");
+        JSONObject strm302 =
+                client.resolve(stream.replace("MediaSourceId=m1", "MediaSourceId=strm-302"), false);
+        if (!"https://strm.example/302/movie.mkv".equals(strm302.getString("url"))
+                || !"DirectPlay"
+                        .equals(strm302.getJSONObject("embySession").getString("PlayMethod"))
+                || !"StrmAgent/1.0".equals(strm302.getJSONObject("header").optString("User-Agent"))
+                || strm302.getJSONObject("header").has("X-Emby-Token"))
+            throw new AssertionError("strm 302 direct play and header isolation: " + strm302);
+        JSONObject strmInternal =
+                client.resolve(
+                        stream.replace("MediaSourceId=m1", "MediaSourceId=strm-internal"), false);
+        String internalUrl = strmInternal.getString("url");
+        if (!internalUrl.contains("/media/emby/videos/e1/original.mkv")
+                || !internalUrl.contains("Static=true")
+                || internalUrl.contains("api_key")
+                || !"fixture-token"
+                        .equals(strmInternal.getJSONObject("header").optString("X-Emby-Token"))
+                || !"DirectStream"
+                        .equals(strmInternal.getJSONObject("embySession").getString("PlayMethod")))
+            throw new AssertionError("docker-local strm DirectStreamUrl fallback: " + strmInternal);
+        JSONObject extDirect =
+                client.resolve(
+                        stream.replace("MediaSourceId=m1", "MediaSourceId=direct-url-ext"), false);
+        if (!"https://cdn.example/302/direct.mkv".equals(extDirect.getString("url"))
+                || !"DirectPlay"
+                        .equals(extDirect.getJSONObject("embySession").getString("PlayMethod"))
+                || extDirect.getJSONObject("header").has("X-Emby-Token"))
+            throw new AssertionError("external DirectStreamUrl 302: " + extDirect);
         JSONObject metadata = direct.getJSONObject("embySession");
         client.report(metadata, "Start", 0, false, false);
         client.report(metadata, "Pause", 12500, true, false);

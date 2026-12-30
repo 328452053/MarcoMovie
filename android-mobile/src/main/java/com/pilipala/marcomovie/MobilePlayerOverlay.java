@@ -982,10 +982,10 @@ final class MobilePlayerOverlay {
     }
 
     private void syncManualSkipBlocks() {
-        int manualIntro = PlaybackControls.getVideoIntro(a, this.activeSite, this.activeVideo);
-        int manualOutro = PlaybackControls.getVideoOutro(a, this.activeSite, this.activeVideo);
-        boolean blockIntro = manualIntro > 0;
-        boolean blockOutro = manualOutro > 0;
+        boolean blockIntro =
+                PlaybackControls.isCommunityIntroBlocked(a, this.activeSite, this.activeVideo);
+        boolean blockOutro =
+                PlaybackControls.isCommunityOutroBlocked(a, this.activeSite, this.activeVideo);
         skipEvaluator.setCommunityBlocks(blockIntro, blockOutro);
         if ((!blockIntro || !blockOutro) && introDbDispatchedForToken != episodeToken) {
             dispatchIntroDbLookupIfEligible(episodeToken, deferredPrefetchedTs);
@@ -1008,14 +1008,16 @@ final class MobilePlayerOverlay {
             this.activeVideo = nextVideo;
         }
         if (nextEp != null) this.activeEpisode = nextEp;
-        int manualIntro = PlaybackControls.getVideoIntro(a, this.activeSite, this.activeVideo);
-        int manualOutro = PlaybackControls.getVideoOutro(a, this.activeSite, this.activeVideo);
+        boolean blockIntro =
+                PlaybackControls.isCommunityIntroBlocked(a, this.activeSite, this.activeVideo);
+        boolean blockOutro =
+                PlaybackControls.isCommunityOutroBlocked(a, this.activeSite, this.activeVideo);
         final long epTok = ++episodeToken;
         this.introDbDispatchedForToken = -1L;
         this.deferredPrefetchedTs = prefetchedTs;
         // Fullscreen PlaybackControls already handles manual SKIP_INTRO / SKIP_OUTRO; block only
-        // community intro/credits on sides with manual skip configured without arming manual seek.
-        skipEvaluator.resetForCommunityOnly(epTok, manualIntro > 0, manualOutro > 0);
+        // community intro/credits on sides with manual skip or explicit 0s disable configured.
+        skipEvaluator.resetForCommunityOnly(epTok, blockIntro, blockOutro);
         if (preSkippedIntroMs > 0) {
             skipEvaluator.markLeadingIntroPreSkipped(preSkippedIntroMs);
         }
@@ -1024,7 +1026,7 @@ final class MobilePlayerOverlay {
             skipEvaluator.applyCommunityTimestamps(epTok, prefetchedTs);
         }
         resolveActiveEpisodeTmdbIdentity();
-        if (manualIntro <= 0 || manualOutro <= 0) {
+        if (!blockIntro || !blockOutro) {
             dispatchIntroDbLookupIfEligible(epTok, prefetchedTs);
         }
     }

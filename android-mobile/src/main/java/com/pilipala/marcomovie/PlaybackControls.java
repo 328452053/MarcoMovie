@@ -7913,38 +7913,46 @@ final class PlaybackControls {
         return Prefs.clampSkipSeconds(globalSeconds);
     }
 
-    static int getVideoIntro(MainActivity a, Cms.Site site, Cms.Video video) {
+    private static int rawVideoSkip(MainActivity a, Cms.Site site, Cms.Video video, boolean intro) {
         if (a == null) return 0;
         String siteKey = site == null ? "" : site.key;
         String videoId = VideoSkipStore.videoKeyFrom(video, a.activeEpisode);
-        int perVideo;
         if (a.privateMode) {
-            perVideo = VideoSkipStore.getPrivateSkip(siteKey, videoId, true);
-        } else if (a.prefs != null) {
-            perVideo =
-                    VideoSkipStore.readIntro(
-                            a.prefs.getString(Prefs.VIDEO_SKIP_RECORDS, "[]"), siteKey, videoId);
-        } else {
-            perVideo = 0;
+            return VideoSkipStore.getPrivateSkip(siteKey, videoId, intro);
         }
+        if (a.prefs == null) return 0;
+        String raw = a.prefs.getString(Prefs.VIDEO_SKIP_RECORDS, "[]");
+        return intro
+                ? VideoSkipStore.readIntro(raw, siteKey, videoId)
+                : VideoSkipStore.readOutro(raw, siteKey, videoId);
+    }
+
+    static boolean isVideoIntroSuppressed(MainActivity a, Cms.Site site, Cms.Video video) {
+        return rawVideoSkip(a, site, video, true) == VideoSkipStore.EXPLICIT_ZERO;
+    }
+
+    static boolean isVideoOutroSuppressed(MainActivity a, Cms.Site site, Cms.Video video) {
+        return rawVideoSkip(a, site, video, false) == VideoSkipStore.EXPLICIT_ZERO;
+    }
+
+    static boolean isCommunityIntroBlocked(MainActivity a, Cms.Site site, Cms.Video video) {
+        return getVideoIntro(a, site, video) > 0 || isVideoIntroSuppressed(a, site, video);
+    }
+
+    static boolean isCommunityOutroBlocked(MainActivity a, Cms.Site site, Cms.Video video) {
+        return getVideoOutro(a, site, video) > 0 || isVideoOutroSuppressed(a, site, video);
+    }
+
+    static int getVideoIntro(MainActivity a, Cms.Site site, Cms.Video video) {
+        if (a == null) return 0;
+        int perVideo = rawVideoSkip(a, site, video, true);
         int global = a.prefs != null ? a.prefs.getInt(Prefs.SKIP_INTRO, 0) : 0;
         return resolveEffectiveSkipSeconds(perVideo, global);
     }
 
     static int getVideoOutro(MainActivity a, Cms.Site site, Cms.Video video) {
         if (a == null) return 0;
-        String siteKey = site == null ? "" : site.key;
-        String videoId = VideoSkipStore.videoKeyFrom(video, a.activeEpisode);
-        int perVideo;
-        if (a.privateMode) {
-            perVideo = VideoSkipStore.getPrivateSkip(siteKey, videoId, false);
-        } else if (a.prefs != null) {
-            perVideo =
-                    VideoSkipStore.readOutro(
-                            a.prefs.getString(Prefs.VIDEO_SKIP_RECORDS, "[]"), siteKey, videoId);
-        } else {
-            perVideo = 0;
-        }
+        int perVideo = rawVideoSkip(a, site, video, false);
         int global = a.prefs != null ? a.prefs.getInt(Prefs.SKIP_OUTRO, 0) : 0;
         return resolveEffectiveSkipSeconds(perVideo, global);
     }
@@ -8335,10 +8343,13 @@ final class PlaybackControls {
                         ? 0
                         : Prefs.clampSkipSeconds(
                                 a.prefs.getInt(intro ? Prefs.SKIP_INTRO : Prefs.SKIP_OUTRO, 0));
+        final boolean tv = a.isTvDevice();
+        final boolean introDbOn =
+                !tv && a.mobilePrefs().getBoolean(Prefs.THEINTRODB_AUTO_SKIP, true);
+        final boolean hasFallback = globalSec > 0 || introDbOn;
         final int captureSec =
                 captureSkipSecondsFromPlayback(intro, currentPlayerPosMs, currentPlayerDurMs);
         final boolean hasCapture = captureSec > 0;
-        final boolean tv = a.isTvDevice();
         final int skipAccent = tv ? 0xff34d399 : MobileTheme.of(a).accent;
         final int cardWidth =
                 resolveSkipDialogWidthPx(a.windowWidth(), a.dp(tv ? 452 : 368), a.dp(tv ? 96 : 36));
@@ -8390,7 +8401,7 @@ final class PlaybackControls {
                 a.text(
                         tv
                                 ? (intro ? "单击片头键直接设为当前时间，双击打开此面板微调" : "单击片尾键直接设为当前位置，双击打开此面板微调")
-                                : globalSec > 0 ? "设为 0 秒可停用本片的全局跳过时长" : "仅对当前影片生效，不全局同步其他影视",
+                                : (hasFallback ? "设为 0 秒可永久关闭本片自动跳过" : "仅对当前影片生效，不全局同步其他影视"),
                         11.5f,
                         0xa8ebebf5);
         sub.setSingleLine(true);
@@ -8435,7 +8446,12 @@ final class PlaybackControls {
                     currentSecRef[0] = clamped;
                     if (bar.getProgress() != clamped) bar.setProgress(clamped);
                     if (clamped <= 0) {
-                        valueLabel.setText(globalSec > 0 ? "本片 0 秒" : "未设置");
+                        boolean suppressed =
+                                hasFallback
+                                        && (intro
+                                                ? isVideoIntroSuppressed(a, site, video)
+                                                : isVideoOutroSuppressed(a, site, video));
+                        valueLabel.setText(suppressed ? "本片已关闭 (0秒)" : "未设置");
                         valueLabel.setTextColor(MainActivity.MUTED);
                     } else {
                         String fmt = PlaybackController.formatTime(clamped * 1000);
@@ -8463,7 +8479,7 @@ final class PlaybackControls {
                     renderSec.accept(effective);
                 };
         final PlayerBubble.IntAction editSec =
-                sec -> commitSec.accept(VideoSkipStore.editedSeconds(sec, globalSec));
+                sec -> commitSec.accept(VideoSkipStore.editedSeconds(sec, hasFallback));
         renderSec.accept(savedSec);
 
         // Row 1: 6 equal-weight step buttons (mathematically guaranteed zero overflow)
@@ -8534,7 +8550,7 @@ final class PlaybackControls {
         final TextView clearBtn =
                 makeSkipDialogAction(
                         a,
-                        globalSec > 0 ? "恢复全局" : "清除本片",
+                        hasFallback ? "恢复默认" : "清除本片",
                         "skip-clear",
                         0x24ffffff,
                         0xe6f5f5f7,

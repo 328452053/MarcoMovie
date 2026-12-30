@@ -2027,7 +2027,10 @@ final class MobileInlinePlayer {
         final long epTok = ++episodeToken;
         int manualIntro = PlaybackControls.getVideoIntro(a, s, v);
         int manualOutro = PlaybackControls.getVideoOutro(a, s, v);
+        boolean blockCommIntro = PlaybackControls.isCommunityIntroBlocked(a, s, v);
+        boolean blockCommOutro = PlaybackControls.isCommunityOutroBlocked(a, s, v);
         skipEvaluator.resetForEpisode(epTok, manualIntro, manualOutro);
+        skipEvaluator.setCommunityBlocks(blockCommIntro, blockCommOutro);
         setInlineChromeVisible(true);
 
         a.activeLine = line;
@@ -2095,7 +2098,7 @@ final class MobileInlinePlayer {
         boolean offlineOrLive = s == null || "live".equals(s.key) || "download".equals(s.key);
         if (!offlineOrLive
                 && tmdbId > 0
-                && (manualIntro <= 0 || manualOutro <= 0)
+                && (!blockCommIntro || !blockCommOutro)
                 && a.mobilePrefs().getBoolean(Prefs.THEINTRODB_AUTO_SKIP, true)) {
             TmdbService.lookupIntroDbAsync(
                     a,
@@ -2197,7 +2200,10 @@ final class MobileInlinePlayer {
         final long epTok = ++episodeToken;
         int manualIntro = PlaybackControls.getVideoIntro(a, s, v);
         int manualOutro = PlaybackControls.getVideoOutro(a, s, v);
+        boolean blockCommIntro = PlaybackControls.isCommunityIntroBlocked(a, s, v);
+        boolean blockCommOutro = PlaybackControls.isCommunityOutroBlocked(a, s, v);
         skipEvaluator.resetForEpisode(epTok, manualIntro, manualOutro);
+        skipEvaluator.setCommunityBlocks(blockCommIntro, blockCommOutro);
         skipEvaluator.suppressManualIntro();
 
         a.activeLine = line;
@@ -2359,7 +2365,7 @@ final class MobileInlinePlayer {
         boolean offlineOrLive = s == null || "live".equals(s.key) || "download".equals(s.key);
         if (!offlineOrLive
                 && tmdbId > 0
-                && (manualIntro <= 0 || manualOutro <= 0)
+                && (!blockCommIntro || !blockCommOutro)
                 && a.mobilePrefs().getBoolean(Prefs.THEINTRODB_AUTO_SKIP, true)) {
             TmdbService.lookupIntroDbAsync(
                     a,
@@ -3546,22 +3552,25 @@ final class MobileInlinePlayer {
         int savedResume = savedMatch != null ? savedMatch.resumePositionMs : 0;
         int manualIntro = PlaybackControls.getVideoIntro(a, site, video);
         int manualOutro = PlaybackControls.getVideoOutro(a, site, video);
+        boolean blockCommIntro = PlaybackControls.isCommunityIntroBlocked(a, site, video);
+        boolean blockCommOutro = PlaybackControls.isCommunityOutroBlocked(a, site, video);
         boolean introDbOn = a.mobilePrefs().getBoolean(Prefs.THEINTRODB_AUTO_SKIP, true);
         TmdbService.IntroTimestamps prefetchedTs =
                 (introDbOn && pre != null) ? pre.prefetchedIntroDb : null;
         final int seamlessStartMs =
                 IntroSkipEvaluator.computeSeamlessNextStartMs(
-                        savedResume, manualIntro, prefetchedTs);
+                        savedResume, manualIntro, blockCommIntro ? null : prefetchedTs);
         final boolean autoPreSkippedIntro = savedResume <= 0 && seamlessStartMs > 0;
         a.resumeAt = 0;
 
         final long epTok = ++episodeToken;
         skipEvaluator.resetForEpisode(epTok, manualIntro, manualOutro);
+        skipEvaluator.setCommunityBlocks(blockCommIntro, blockCommOutro);
         if (seamlessStartMs > 0) {
             skipEvaluator.markLeadingIntroPreSkipped(seamlessStartMs);
         }
         boolean offlineOrLive = "live".equals(site.key) || "download".equals(site.key);
-        if (!offlineOrLive && introDbOn && (manualIntro <= 0 || manualOutro <= 0)) {
+        if (!offlineOrLive && introDbOn && (!blockCommIntro || !blockCommOutro)) {
             if (prefetchedTs != null) {
                 skipEvaluator.applyCommunityTimestamps(epTok, prefetchedTs);
             } else if (tmdbId > 0) {

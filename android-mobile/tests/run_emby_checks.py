@@ -29,14 +29,46 @@ class Handler(BaseHTTPRequestHandler):
             errors.append("missing POST authorization")
         if self.path == "/media/emby/Items/e1/PlaybackInfo":
             source = body.get("MediaSourceId", "m1")
-            if body.get("UserId") != "u1" or not body.get("DeviceProfile"):
+            profile = body.get("DeviceProfile")
+            if body.get("UserId") != "u1" or not profile:
                 errors.append("missing playback profile")
+            if source in ("strm-302", "strm-internal", "direct-url-ext"):
+                dp = profile.get("DirectPlayProfiles") or []
+                if not any(p.get("Type") == "Video" and "strm" in (p.get("Container") or "") for p in dp):
+                    errors.append("missing strm direct play container")
+                if not any(p == {"Type": "Video"} for p in dp):
+                    errors.append("missing wildcard direct play profile")
+                subs = profile.get("SubtitleProfiles") or []
+                if not any(s.get("Format") == "ass" and s.get("Method") == "Embed" for s in subs):
+                    errors.append("missing subtitle profiles")
+                if (body.get("MaxStreamingBitrate") or 0) < 1000000000:
+                    errors.append("max bitrate too low for 4k direct play")
             if source == "denied":
                 self.reply({"ErrorCode": "NotAllowed"})
                 return
             media = {"Id": source, "SupportsDirectStream": source == "m1",
                      "SupportsTranscoding": True,
                      "TranscodingUrl": "Videos/e1/master.m3u8?api_key=obsolete&VideoCodec=h264"}
+            if source == "strm-302":
+                # Unprobed .strm: Emby sets SupportsDirectPlay/Stream=false, yet Path is a 302 link.
+                media["Protocol"] = "Http"
+                media["Container"] = "strm"
+                media["Path"] = "https://strm.example/302/movie.mkv"
+                media["RequiredHttpHeaders"] = {
+                    "User-Agent": "StrmAgent/1.0",
+                    "X-Emby-Token": "must-not-leak",
+                }
+            if source == "strm-internal":
+                # Docker-local .strm host unreachable from phone -> must use same-origin DirectStreamUrl.
+                media["Protocol"] = "Http"
+                media["Path"] = "http://x:5244/d/movie.mkv"
+                media["SupportsDirectStream"] = True
+                media["DirectStreamUrl"] = "/videos/e1/original.mkv?Static=true&api_key=obsolete"
+            if source == "direct-url-ext":
+                # 302 proxy rewrites DirectStreamUrl directly to an external CDN link.
+                media["Path"] = "/mnt/alist/movie.mkv"
+                media["SupportsDirectStream"] = True
+                media["DirectStreamUrl"] = "https://cdn.example/302/direct.mkv"
             if source == "foreign":
                 media["TranscodingUrl"] = "https://elsewhere.example/Videos/e1/master.m3u8"
             if source == "missing":

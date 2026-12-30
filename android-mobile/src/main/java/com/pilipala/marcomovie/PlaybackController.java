@@ -2698,12 +2698,13 @@ final class PlaybackController {
                                 ? -1
                                 : (savedMatch != null ? savedMatch.resumePositionMs : 0));
         int manualIntroSec = PlaybackControls.getVideoIntro(a, s, v);
+        boolean blockCommIntro = PlaybackControls.isCommunityIntroBlocked(a, s, v);
         boolean introDbEnabled = a.mobilePrefs().getBoolean(Prefs.THEINTRODB_AUTO_SKIP, true);
         TmdbService.IntroTimestamps prefetchedTs =
                 (introDbEnabled && preloaded != null) ? preloaded.prefetchedIntroDb : null;
         final int seamlessStartMs =
                 IntroSkipEvaluator.computeSeamlessNextStartMs(
-                        explicitOrSaved, manualIntroSec, prefetchedTs);
+                        explicitOrSaved, manualIntroSec, blockCommIntro ? null : prefetchedTs);
         final boolean autoPreSkippedIntro = explicitOrSaved == 0 && seamlessStartMs > 0;
         a.resumeAt = 0;
 

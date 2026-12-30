@@ -650,6 +650,93 @@ public final class MobileEmbyLibrary {
         return resolve(address, legacyPlayer, false);
     }
 
+    private static final String[] DIRECT_PLAY_SUBTITLES = {
+        "srt",
+        "subrip",
+        "ass",
+        "ssa",
+        "vtt",
+        "webvtt",
+        "pgs",
+        "pgssub",
+        "dvdsub",
+        "dvbsub",
+        "mov_text",
+        "tx3g",
+        "smi",
+        "sub",
+        "idx"
+    };
+
+    private static JSONArray buildSubtitleProfiles() throws Exception {
+        JSONArray profiles = new JSONArray();
+        for (String fmt : DIRECT_PLAY_SUBTITLES) {
+            profiles.put(new JSONObject().put("Format", fmt).put("Method", "Embed"));
+            profiles.put(new JSONObject().put("Format", fmt).put("Method", "External"));
+        }
+        return profiles;
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        if (host == null) return false;
+        String h = host.trim().toLowerCase(Locale.US);
+        if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
+        return "localhost".equals(h)
+                || "0.0.0.0".equals(h)
+                || "::1".equals(h)
+                || "0:0:0:0:0:0:0:1".equals(h)
+                || h.startsWith("127.");
+    }
+
+    private boolean isClientReachableHttpUrl(String raw) {
+        if (raw == null || raw.isEmpty()) return false;
+        if (!(raw.regionMatches(true, 0, "http://", 0, 7)
+                || raw.regionMatches(true, 0, "https://", 0, 8))) {
+            return false;
+        }
+        try {
+            URI server = new URI(base);
+            URI target = new URI(raw);
+            String host = target.getHost();
+            if (host == null || host.isEmpty() || target.getUserInfo() != null) return false;
+            if (sameOrigin(server, target)) return true;
+            if (isLoopbackHost(host)) return isLoopbackHost(server.getHost());
+            // Skip NAS-local single-label Docker hostnames (no dot) unless client already talks
+            // to that host.
+            if (host.indexOf('.') < 0 && host.indexOf(':') < 0) {
+                return host.equalsIgnoreCase(server.getHost());
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private Map<String, String> buildDirectPlayHeaders(JSONObject source, String targetUrl) {
+        boolean same = isSameOriginUrl(targetUrl);
+        Map<String, String> outHeaders = new LinkedHashMap<String, String>();
+        JSONObject reqHeaders = source.optJSONObject("RequiredHttpHeaders");
+        if (reqHeaders != null) {
+            Iterator<String> keys = reqHeaders.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                String lk = k.toLowerCase(Locale.US);
+                if (!same
+                        && ("x-emby-token".equals(lk)
+                                || "x-emby-authorization".equals(lk)
+                                || "authorization".equals(lk))) {
+                    continue;
+                }
+                String val = reqHeaders.optString(k, "");
+                if (val.length() > 0) outHeaders.put(k, val);
+            }
+        }
+        if (same) {
+            outHeaders.put("X-Emby-Token", token);
+        }
+        return outHeaders;
+    }
+
     private JSONObject resolve(String address, boolean legacyPlayer, boolean explicitVersion)
             throws Exception {
         URI original = new URI(address);
@@ -667,31 +754,37 @@ public final class MobileEmbyLibrary {
         String id = segment(rest.substring(0, end));
         Map<String, String> q = query(original.getRawQuery());
         String wanted = q.containsKey("MediaSourceId") ? q.get("MediaSourceId") : id;
+        int maxBitrate = legacyPlayer ? 80000000 : 1000000000;
+        JSONArray directProfiles =
+                new JSONArray()
+                        .put(
+                                new JSONObject()
+                                        .put("Type", "Video")
+                                        .put(
+                                                "Container",
+                                                legacyPlayer
+                                                        ? "mp4,m4v"
+                                                        : "mp4,m4v,mkv,matroska,mov,ts,mpegts,m2ts,webm,avi,flv,wmv,rmvb,hls,m3u8,strm,iso")
+                                        .put(
+                                                "VideoCodec",
+                                                legacyPlayer
+                                                        ? "h264"
+                                                        : "h264,hevc,h265,vp9,av1,mpeg4,mpeg2video,vc1,dvhe,dvh1")
+                                        .put(
+                                                "AudioCodec",
+                                                legacyPlayer
+                                                        ? "aac,mp3"
+                                                        : "aac,mp3,mp2,ac3,eac3,ec3,dts,dca,truehd,mlp,flac,opus,vorbis,pcm,pcm_s16le,pcm_s24le,pcm_bluray,alac"));
+        if (!legacyPlayer) {
+            // Wildcard allows unprobed .strm / exotic codecs to DirectPlay instead of NAS
+            // transcode.
+            directProfiles.put(new JSONObject().put("Type", "Video"));
+        }
         JSONObject profile =
                 new JSONObject()
                         .put("Name", "Marco Movie")
-                        .put("MaxStreamingBitrate", 80000000)
-                        .put(
-                                "DirectPlayProfiles",
-                                new JSONArray()
-                                        .put(
-                                                new JSONObject()
-                                                        .put("Type", "Video")
-                                                        .put(
-                                                                "Container",
-                                                                legacyPlayer
-                                                                        ? "mp4,m4v"
-                                                                        : "mp4,m4v,mkv,mov,ts,m2ts,webm,avi,flv")
-                                                        .put(
-                                                                "VideoCodec",
-                                                                legacyPlayer
-                                                                        ? "h264"
-                                                                        : "h264,hevc,h265,vp9,av1,mpeg4,mpeg2video,vc1")
-                                                        .put(
-                                                                "AudioCodec",
-                                                                legacyPlayer
-                                                                        ? "aac,mp3"
-                                                                        : "aac,mp3,ac3,eac3,dts,truehd,flac,opus,vorbis,pcm,alac")))
+                        .put("MaxStreamingBitrate", maxBitrate)
+                        .put("DirectPlayProfiles", directProfiles)
                         .put(
                                 "TranscodingProfiles",
                                 new JSONArray()
@@ -705,6 +798,9 @@ public final class MobileEmbyLibrary {
                                                         .put("Context", "Streaming")
                                                         .put("MaxAudioChannels", "2")
                                                         .put("MinSegments", 1)));
+        if (!legacyPlayer) {
+            profile.put("SubtitleProfiles", buildSubtitleProfiles());
+        }
         JSONObject body =
                 new JSONObject()
                         .put("UserId", user)
@@ -713,7 +809,7 @@ public final class MobileEmbyLibrary {
                         .put("EnableDirectPlay", true)
                         .put("EnableDirectStream", true)
                         .put("EnableTranscoding", true)
-                        .put("MaxStreamingBitrate", 80000000)
+                        .put("MaxStreamingBitrate", maxBitrate)
                         .put("DeviceProfile", profile);
         if (explicitVersion || !wanted.equals(id)) body.put("MediaSourceId", wanted);
         JSONObject info = request(base + "/Items/" + id + "/PlaybackInfo", device, token, body);
@@ -736,26 +832,20 @@ public final class MobileEmbyLibrary {
         if (source.optBoolean("RequiresOpening")) throw new IOException("当前 Emby 资源需要实时流打开协议");
         String session = info.optString("PlaySessionId"), sourceId = source.getString("Id");
         if (session.isEmpty()) throw new IOException("Emby 播放会话缺失");
-        boolean direct =
-                source.optBoolean("SupportsDirectStream")
-                        || source.optBoolean("SupportsDirectPlay");
         String rawPath = source.optString("Path", "").trim();
-        if (source.optBoolean("SupportsDirectPlay")
-                && (rawPath.regionMatches(true, 0, "http://", 0, 7)
-                        || rawPath.regionMatches(true, 0, "https://", 0, 8))) {
-            Map<String, String> outHeaders = new LinkedHashMap<String, String>();
-            JSONObject reqHeaders = source.optJSONObject("RequiredHttpHeaders");
-            if (reqHeaders != null) {
-                Iterator<String> keys = reqHeaders.keys();
-                while (keys.hasNext()) {
-                    String k = keys.next();
-                    String val = reqHeaders.optString(k, "");
-                    if (val.length() > 0) outHeaders.put(k, val);
-                }
-            }
-            if (isSameOriginUrl(rawPath)) {
-                outHeaders.put("X-Emby-Token", token);
-            }
+        String rawDirectStream = source.optString("DirectStreamUrl", "").trim();
+        // 1. External 302/CDN DirectStreamUrl or client-reachable .strm HTTP(S) Path bypasses NAS.
+        String directPlayUrl = null;
+        if (!legacyPlayer
+                && isClientReachableHttpUrl(rawDirectStream)
+                && !isSameOriginUrl(rawDirectStream)) {
+            directPlayUrl = rawDirectStream;
+        } else if ((!legacyPlayer || source.optBoolean("SupportsDirectPlay"))
+                && isClientReachableHttpUrl(rawPath)) {
+            directPlayUrl = rawPath;
+        }
+        if (directPlayUrl != null) {
+            Map<String, String> outHeaders = buildDirectPlayHeaders(source, directPlayUrl);
             JSONObject metadata =
                     new JSONObject()
                             .put("ItemId", id)
@@ -765,20 +855,49 @@ public final class MobileEmbyLibrary {
                             .put("CanSeek", true);
             return new JSONObject()
                     .put("parse", 0)
-                    .put("url", rawPath)
+                    .put("url", directPlayUrl)
                     .put("header", new JSONObject(outHeaders))
                     .put("embySession", metadata);
         }
+        boolean direct =
+                source.optBoolean("SupportsDirectStream")
+                        || source.optBoolean("SupportsDirectPlay")
+                        || (!legacyPlayer && !rawDirectStream.isEmpty());
         Map<String, String> params = new LinkedHashMap<String, String>();
         String stream;
+        URI server = new URI(base);
         if (direct) {
-            stream = base + "/Videos/" + id + "/stream";
-            params.put("Static", "true");
+            String resolvedDirect = null;
+            if (!rawDirectStream.isEmpty()) {
+                try {
+                    URI target = resolveServerMediaUri(server, basePath, rawDirectStream);
+                    if (sameOrigin(server, target) && target.getUserInfo() == null) {
+                        params.putAll(query(target.getRawQuery()));
+                        for (String key : new ArrayList<String>(params.keySet()))
+                            if (key.equalsIgnoreCase("api_key")
+                                    || key.equalsIgnoreCase("x-emby-token")) params.remove(key);
+                        resolvedDirect =
+                                new URI(
+                                                target.getScheme(),
+                                                target.getAuthority(),
+                                                target.getPath(),
+                                                null,
+                                                null)
+                                        .toString();
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            if (resolvedDirect != null) {
+                stream = resolvedDirect;
+            } else {
+                stream = base + "/Videos/" + id + "/stream";
+                params.put("Static", "true");
+            }
         } else {
             if (!source.optBoolean("SupportsTranscoding")
                     || source.optString("TranscodingUrl").isEmpty())
                 throw new IOException("Emby 没有可用的直连或转码方案");
-            URI server = new URI(base);
             URI target =
                     resolveServerMediaUri(server, basePath, source.getString("TranscodingUrl"));
             String targetPath = target.getPath() == null ? "" : target.getPath();
@@ -794,9 +913,11 @@ public final class MobileEmbyLibrary {
                     new URI(target.getScheme(), target.getAuthority(), targetPath, null, null)
                             .toString();
         }
-        params.put("MediaSourceId", sourceId);
-        params.put("PlaySessionId", session);
-        params.put("DeviceId", device);
+        if (!params.containsKey("MediaSourceId")) params.put("MediaSourceId", sourceId);
+        if (!params.containsKey("PlaySessionId")) params.put("PlaySessionId", session);
+        if (!params.containsKey("DeviceId")) params.put("DeviceId", device);
+        Map<String, String> outHeaders =
+                direct ? buildDirectPlayHeaders(source, stream) : headersFor(stream);
         JSONObject metadata =
                 new JSONObject()
                         .put("ItemId", id)
@@ -807,7 +928,7 @@ public final class MobileEmbyLibrary {
         return new JSONObject()
                 .put("parse", 0)
                 .put("url", stream + "?" + queryString(params))
-                .put("header", new JSONObject(headersFor(stream)))
+                .put("header", new JSONObject(outHeaders))
                 .put("embySession", metadata);
     }
 
